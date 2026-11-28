@@ -58,6 +58,18 @@ Shipped before: **v1.2 Swarm leases, workspace install and lessons bank** (2026-
 
 </details>
 
+## Current Milestone: v1.10 zcode Integration
+
+**Goal:** A zcode session authenticates as its own `zcode` surface and uses substrate tools — brief, memory, docs, planning, ledger — through the substrate MCP server, with the integration packaged and verified end-to-end like the other surfaces (claude-code, cursor, hermes, omp).
+
+**Target features:**
+- Surface registration: `zcode` in the substrate surface registry (mcp-server `SURFACES`, CLI `PLUGIN_SURFACES`) with its config paths probed (`~/.zcode/cli/config.json` user scope, `<repo>/.zcode/config.json` workspace scope, `.agents/mcp.json` fallback)
+- Connector: substrate MCP entry for zcode (HTTP `http://127.0.0.1:7410/mcp`, `Authorization: Bearer ${SUBSTRATE_TOKEN}`) plus 0600 per-surface token file provisioning, per the v1.2 workspace-install pattern
+- Session hook: `substrate session hook` trigger configuration wired for zcode sessions (checkpoint/brief triggers, printed host configuration extended for zcode)
+- E2E verification: a zcode session with the connector resolves its brief, `memory_search`/`docs_search`/planning tools answer attributed to the `zcode` surface, ledger records the surface, and `substrate plugins --json` reports zcode compat truthfully
+
+**Key context:** v1.9 Unison Graph Engineering is in flight by other agents in this checkout — this milestone stays off their files and numbers its phases from 87 to stay clear of the v1.9 p79-86 namespace. Local-first proofs against a local substrate-mcp; production deploy stays operator-gated.
+
 ## Next Milestone Goals
 
 Carried into v1.7: the `checkpoint_hint` reader and the `steering` and `baseline` hook triggers (STEER-05; the printed configuration covers all four checkpoint triggers since Run 13, PR #166, and a host install stays operator-gated).
@@ -222,4 +234,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-22 after v1.8 milestone closeout (override, accepted debt); v1.7 remains open*
+*Last updated: 2026-11-28 — milestone v1.10 zcode Integration started; v1.9 Unison in flight (other agents); v1.8 closed with accepted debt*

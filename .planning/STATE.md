@@ -1,21 +1,16 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.8
-milestone_name: "Hardening: Multi-Session, Ledger Integrity, Degradation and Reconciliation"
-status: Awaiting next milestone
-stopped_at: "2026-11-12: Desk Quality gate waived by user (answers what=not_real, needs=greptile_only). Remaining open: Greptile review on PR #199 and PR #215; phase 72 owner decisions (HARD-S2, corpus proof disclosure); v1.7 owner decisions open."
-last_updated: "2026-11-22T00:07:16.201Z"
-last_activity: 2026-11-22
-last_activity_desc: Milestone v1.8 completed and archived
-state_head: b487b30664dc6e247bde83a9ce278e6a72b47a13
+milestone: v1.10
+milestone_name: zcode Integration
+status: planning
+last_updated: "2026-11-28T13:57:09.246Z"
+last_activity: 2026-11-28
 progress:
-  total_phases: 61
-  completed_phases: 47
-  total_plans: 13
-  completed_plans: 10
-  percent: 77
-current_phase: 71
-current_phase_name: multi-session-boundary
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # State
@@ -292,10 +287,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: Milestone v1.8 complete
+Phase: Not started (defining requirements)
 Plan: —
-Status: Awaiting next milestone
-Last activity: 2026-11-22 — Milestone v1.8 completed and archived
+Status: Defining requirements
+Last activity: 2026-11-28 — Milestone v1.10 started
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 
