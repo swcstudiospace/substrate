@@ -883,3 +883,9 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Ledger/SVM verdict: BUILT_NOT_DEPLOYED (no SVM/validator/VM; memo-only devnet design; no anchor tx per v1.7 audit, unverified live this pass).
 - Blockers to COMPLETE: 8 human_verify approvals (46/67 gaps + 61/66/68/71/74/76/77), owner decisions (Phase 72 HARD-S2, corpus), Greptile trial-ended (review unavailable), Wave-7/8 cleanup pending.
 - Roadmap progress updated this pass (phases listed with live states; v1.9 remains planned).
+
+## Ship record (Wave closeout, ut-2c623672b5-7298c601) — 2026-11-28
+
+- Draft PR #234 opened from `audit/ci-gates-verification-2026-11-28` (55 files: VPS verdicts, CI promotion, 10 regenerated VERIFICATIONs, docs scaffold). No checks reported on the branch yet; Greptile review not requested.
+- `ultrathink-ship assess`: done=false (roadmap 0/61, archived human_needed verifications). Gate refused; no review/merge attempted. Merge additionally barred by desk rules (draft-only, Greptile gate).
+- Trackers synced: PR #234 linked on SPE-40363…40369; Notion Task row shows PR #234 / Draft / branch / Checks Pending. No issue states moved (no TODOs done); Linear/Notion record creation for the 10-phase sync still blocked on Notion DB ID + Linear team/key.
