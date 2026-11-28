@@ -1,7 +1,7 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v1.11 — Live Fabric Interop (Wave 9)",
+  "milestone": "v1.12",
   "phases": [
     {
       "number": "16",
@@ -390,9 +390,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-progress",
-    "label": "Show progress",
-    "reason": "Unsure of state — showing progress"
+    "command": "/gsd-discuss-phase",
+    "label": "Discuss the first phase",
+    "reason": "Project initialized — plan your first phase"
   },
-  "updated_at": "2026-11-28T19:32:26.186Z"
+  "updated_at": "2026-11-28T22:25:13.447Z"
 }

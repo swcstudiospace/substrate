@@ -1,58 +1,58 @@
-# Requirements: Agent Substrate v1.11 Live Fabric Interop (Wave 9)
+# Requirements: Agent Substrate v1.12 Live Fabric Hardening (Wave 10)
 
 **Defined:** 2026-11-28
-**Core Value:** Substrate states stay live — FSM states-as-docs reflected in LightRAG in realtime, relationships learned, events refreshing docs, state shared across sessions, steering injected live, recall available mid-session.
+**Core Value:** The live Fabric stays correct, fast, and trustworthy across worktrees, projects, and machines — every recall provenanced, every steer audited, every outage degraded explicitly.
 
 ## v1 Requirements
 
-### F1 Live STATE reflection
+### F8 Cross-machine state sync
 
-- [ ] **F1-01**: Post-write hook ingests STATE.md + phase SUMMARY transitions to LightRAG with run lineage
-- [ ] **F1-02**: Freshness SLI reports ingest lag; stale states detectable, never silently served
+- [ ] **F8-01**: Pair/link/unlink/status/list/revoke flows work with expiry and revocation
+- [ ] **F8-02**: Push/pull snapshots with deterministic conflict resolution; offline queue replays on reconnect; disconnected mode explicit
 
-### F2 Hindsight relationships
+### F9 Ledgered intelligence
 
-- [ ] **F2-01**: Relation extractor records file/markdown relations (imports, refs, phase deps) with provenance
-- [ ] **F2-02**: Recall returns relationship context; loop updates relations on new evidence
+- [ ] **F9-01**: Explicit promote action records receipt (tx id, timestamp, verification status); duplicates spend nothing
+- [ ] **F9-02**: Recall surfaces verified/untrusted/pending badges; outage queues with replay, never silent trust
 
-### F3 Event-driven doc refresh
+### F10 Temporal analytics
 
-- [ ] **F3-01**: File/change events in Greptime map to debounced, coalesced LightRAG re-ingest
-- [ ] **F3-02**: Failed refreshes surface to dead-letter; no event loss on restarts
+- [ ] **F10-01**: Windowed counts and recency ranking correct; late/out-of-order events reconcile without dupes
+- [ ] **F10-02**: Stale-state detector fires past threshold; retention archives explicitly, never silently drops
 
-### F4 State sharing
+### F11 Ephemeral cache
 
-- [ ] **F4-01**: SessionRegistry snapshot read API keyed by session/graph/worktree with freshness metadata
-- [ ] **F4-02**: Cross-project reads work without credential leaks; degraded reads labeled
+- [ ] **F11-01**: Version-keyed hits preserve provenance and version correctness; invalidation on state-version bump verified
+- [ ] **F11-02**: Single-flight refresh; oversized entries chunked by reference; outage still serves correct results
 
-### F5 Steering injection v2
+### F12 Steering auto-apply
 
-- [ ] **F5-01**: Subscription filters select steering-worthy events; injections idempotent + ordered per session
-- [ ] **F5-02**: Injection failures visible with retry; never duplicates a TODO
+- [ ] **F12-01**: Per-session consent modes (propose-only / gated auto-apply); allowlisted TODO mutations with size limits
+- [ ] **F12-02**: Every applied steer audited with revert; kill-switch halts auto-apply immediately; no self-trigger loops
 
-### F6 In-session recall
+### F13 Recall eval
 
-- [ ] **F6-01**: On-demand recall path serves brief + ad-hoc queries with provenance in budget
-- [ ] **F6-02**: Misses degrade gracefully with explicit provenance gaps (never fabricated)
+- [ ] **F13-01**: Eval set with graded queries; judge scores relevance + provenance; regressions fail the gate
+- [ ] **F13-02**: Coverage matrix per plane (LightRAG/Hindsight/cache/temporal) tracked over time
 
-### F7 Ingest + steering test
+### F14 Self-improvement
 
-- [ ] **F7-01**: All 15 repos ingested to live LightRAG with per-repo evidence (operator live window)
-- [ ] **F7-02**: End-to-end test proves doc edit → event → refresh → state update → steering injection
+- [ ] **F14-01**: Scheduler re-scores edges on new evidence; contradictions keep both with lineage, never delete audit history
+- [ ] **F14-02**: Disproven relations decay; traversal bounded (depth limit + visited set) with empty-graph fallback
 
 ## v2 Requirements
 
 Deferred.
 
-- **F8**: Cross-machine state sync over linked machines (linking exists; state sync future)
+- **F15**: Multi-project corpus governance (ingest policies, redaction audit for new repos)
 
 ## Out of Scope
 
 | Feature | Reason |
 |---|---|
-| Hypertable conversion of non-time-series tables | Adopt-gate not met (baseline guardrail) |
-| Reversible LightRAG→RAG cutover | Owner decision 2026-11-16: not reversible |
-| Solana anchor changes | No anchor work in this milestone; ledger as-is |
+| Hypertable conversion of non-time-series tables | Adopt-gate not met |
+| Reversible LightRAG→RAG cutback | Owner decision 2026-11-16: not reversible |
+| Mainnet ledgering | Devnet only, per hard constraint |
 | History rewrite for secrets | Never without explicit HITL approval |
 | Greptile review | Skipped per explicit operator approval (merge-no-greptile) |
 
@@ -60,13 +60,13 @@ Deferred.
 
 | Requirement | Phase | Status |
 |---|---|---|
-| F1-01, F1-02 | Phase 100 | Pending |
-| F2-01, F2-02 | Phase 101 | Pending |
-| F3-01, F3-02 | Phase 102 | Pending |
-| F4-01, F4-02 | Phase 103 | Pending |
-| F5-01, F5-02 | Phase 104 | Pending |
-| F6-01, F6-02 | Phase 105 | Pending |
-| F7-01, F7-02 | Phase 106 | Pending |
+| F8-01, F8-02 | Phase 110 | Pending |
+| F9-01, F9-02 | Phase 111 | Pending |
+| F10-01, F10-02 | Phase 112 | Pending |
+| F11-01, F11-02 | Phase 113 | Pending |
+| F12-01, F12-02 | Phase 114 | Pending |
+| F13-01, F13-02 | Phase 115 | Pending |
+| F14-01, F14-02 | Phase 116 | Pending |
 
 **Coverage:**
 - v1 requirements: 14 total
@@ -75,4 +75,4 @@ Deferred.
 
 ---
 *Requirements defined: 2026-11-28*
-*Last updated: 2026-11-28 after v1.11 milestone creation*
+*Last updated: 2026-11-28 after v1.12 milestone creation*

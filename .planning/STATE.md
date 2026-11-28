@@ -1,21 +1,16 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.11
-milestone_name: Live Fabric Interop (Wave 9)
-current_phase: 106
-current_phase_name: F7 15-repo ingest verification + steering test
-status: complete
-stopped_at: Phase 106 complete; milestone v1.11 shipped as PR #232 (squash 00cba654) 2026-11-28
-last_updated: "2026-11-28T20:00:00.000Z"
+milestone: v1.12
+milestone_name: Live Fabric Hardening (Wave 10)
+status: planning
+last_updated: "2026-11-28T22:25:13.435Z"
 last_activity: 2026-11-28
-last_activity_desc: Milestone v1.11 completed and archived; 7/7 phases verified passed (106 via gap closure)
-state_head: 00cba654f18a3ce46d9dfd2584177236b3cf5ae
 progress:
-  total_phases: 7
-  completed_phases: 7
-  total_plans: 7
-  completed_plans: 7
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # State
@@ -307,10 +302,10 @@ which is why Greptime worked immediately and Postgres did not.
 
 ## Current Position
 
-Phase: 106
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-11-28 — Phase 106 complete
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-11-28 — Milestone v1.12 started
 
 ## Preflight record (2026-10-23, graph ut-mvlknrx6-2849044e)
 

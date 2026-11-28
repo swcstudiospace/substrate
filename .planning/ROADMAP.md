@@ -14,6 +14,7 @@
 - ⚠️ **v1.8 Hardening: Multi-Session, Ledger Integrity, Degradation and Reconciliation** — Phases 71-78; closed 2026-11-22 as an override closeout with accepted debt (audit status gaps_found): 72, 73, 75 passed; 71/74/76/77/78 human_needed on operator-gated live proofs. Merged to main as PR #223 (8 Graph-Engineering features, squash b487b306). Archive: [milestones/v1.8-ROADMAP.md](milestones/v1.8-ROADMAP.md) · audit: [milestones/v1.8-MILESTONE-AUDIT.md](milestones/v1.8-MILESTONE-AUDIT.md). Known verification overrides: 50 newly acknowledged, 3 carried forward.
 - ✅ **v1.9 Cross-Resource Enhancements & Quality Baseline (Wave 8)** — Phases 80-86; shipped 2026-11-28 as PR #229 (squash 4cd42fbd): DG-1a/DG-1b DragonflyDB Gate, E2 shared-context cache, E1 Live Steering multi-worktree, E3+E6 memory fabric/episodic, E4+E7 orchestration/Leader fencing, E5+E8 observability/replay-audit. All 7 verified passed (digests canonical at merge). Pre-existing full-suite reds unchanged from main; one Wave-8 regression fixed (redaction lock). Audit: [milestones/v1.9-MILESTONE-AUDIT.md](milestones/v1.9-MILESTONE-AUDIT.md). Archive: [milestones/v1.9-ROADMAP.md](milestones/v1.9-ROADMAP.md).
 - ✅ **v1.11 Live Fabric Interop (Wave 9)** — Phases 100-106; shipped 2026-11-28 as PR #232 (squash 00cba654): F1 live STATE reflection + T0 contract, F2 Hindsight relationships, F3 event-driven doc refresh, F4 multi-worktree sharing, F5 steering injection v2, F6 in-session recall, F7 15-repo ingest + steering proof. All 7 verified passed (106 via gap closure). Audit: [milestones/v1.11-MILESTONE-AUDIT.md](milestones/v1.11-MILESTONE-AUDIT.md). Archive: [milestones/v1.11-ROADMAP.md](milestones/v1.11-ROADMAP.md).
+- 🚧 **v1.12 Live Fabric Hardening (Wave 10)** — Phases 110-116: cross-machine state sync (F8), ledgered intelligence productization (F9), temporal analytics store (F10), ephemeral cache service (F11), steering auto-apply policies (F12), recall eval harness (F13), Hindsight self-improvement automation (F14). Merge without Greptile on green CI.
   Audited 2026-11-28 (milestone audit Wave 7, STATE.md): gates 94/94 + full-verify gap recorded; SVM verdict BUILT_NOT_DEPLOYED; NOT complete — 8 human_verify approvals, owner decisions (Phase 72 HARD-S2, corpus), Greptile trial-ended, and Wave-8 cleanup pending.
 
 <details>
@@ -168,6 +169,16 @@ Closeout: merged 2026-11-21 as PR #223 after a full green local gate (12615 pass
 - [x] **Phase 104: F5 Live Session Steering injection v2** - event-driven TODO injection with subscription filters, idempotency and ordering (builds on steering + registry) (completed 2026-11-28)
 - [x] **Phase 105: F6 in-session recall** - on-demand recall during sessions with provenance and latency budget (completed 2026-11-28)
 - [x] **Phase 106: F7 15-repo ingest verification + steering test** - ingest all 15 repos, prove realtime markdown→state→session steering updates (completed 2026-11-28)
+
+### 🚧 v1.12 Live Fabric Hardening (Wave 10)
+
+- [ ] **Phase 110: F8 cross-machine state sync** - state sync over the link layer: pair, push/pull snapshots, conflict handling, offline queue with replay
+- [ ] **Phase 111: F9 ledgered intelligence productization** - curated promotion flow with verify-on-read badges in recall surfaces; dedup by hash, outage queue
+- [ ] **Phase 112: F10 temporal analytics store** - windowed recency queries, staleness detection, out-of-order reconcile, retention with explicit archival
+- [ ] **Phase 113: F11 ephemeral cache service** - version-keyed recall cache with TTL + explicit invalidation, stampede protection, bulk invalidation API, outage fallback
+- [ ] **Phase 114: F12 steering auto-apply policies** - consent framework moving consented sessions from propose-only to gated auto-apply with audit + kill-switch
+- [ ] **Phase 115: F13 recall eval harness** - judge-based recall scoring, regression suite, per-plane coverage matrix
+- [ ] **Phase 116: F14 Hindsight self-improvement automation** - scheduled re-scoring, contradiction handling, decay of disproven relations
 
 ### Unison enhancements for coordinated operation of Hindsight, LightRAG, DragonflyDB, GreptimeDB and TimescaleDB (SPE-34076, SPE-34079)
 
@@ -1621,6 +1632,111 @@ Plans:
 
 **Plans**: TBD (run /gsd-plan-phase 106 to break down)
 
+### Phase 110: F8 cross-machine state sync
+
+**Goal**: State snapshots replicate across linked machines with pair/push/pull, conflict handling, and offline queue with replay.
+
+**Status**: Not started
+
+**Depends on**: Phase 103 (session registry snapshot reads)
+
+**Success Criteria**:
+
+  1. Pair/link/unlink/status/list/revoke flows work with expiry and revocation; conflicts resolve deterministically.
+  2. Offline peer queues with replay on reconnect; disconnected mode is explicit, never silent.
+
+**Plans**: TBD (run /gsd-plan-phase 110 to break down)
+
+### Phase 111: F9 ledgered intelligence productization
+
+**Goal**: Curated promotion flow with verify-on-read badges in recall surfaces; dedup by content hash; outage queue with replay.
+
+**Status**: Not started
+
+**Depends on**: Phase 105 (recall surfaces show ledger status)
+
+**Success Criteria**:
+
+  1. Explicit promote action records receipt (tx id, timestamp, verification status); duplicates spend nothing.
+  2. Recall surfaces verified/untrusted/pending badges; outage queues with replay, never silent trust.
+
+**Plans**: TBD (run /gsd-plan-phase 111 to break down)
+
+### Phase 112: F10 temporal analytics store
+
+**Goal**: Windowed recency queries, staleness detection, out-of-order event reconcile, retention with explicit archival.
+
+**Status**: Not started
+
+**Depends on**: Phase 102 (event stream)
+
+**Success Criteria**:
+
+  1. Windowed counts and recency ranking correct; late/out-of-order events reconcile without dupes.
+  2. Stale-state detector fires past threshold; retention archives explicitly, never silently drops.
+
+**Plans**: TBD (run /gsd-plan-phase 112 to break down)
+
+### Phase 113: F11 ephemeral cache service
+
+**Goal**: Version-keyed recall cache with TTL + explicit invalidation, stampede protection, bulk invalidation API, outage fallback to source of truth.
+
+**Status**: Not started
+
+**Depends on**: Phase 105 (recall path)
+
+**Success Criteria**:
+
+  1. Cache hit preserves provenance and version correctness; invalidation on state-version bump verified.
+  2. Single-flight refresh; oversized entries chunked by reference; outage still serves correct results.
+
+**Plans**: TBD (run /gsd-plan-phase 113 to break down)
+
+### Phase 114: F12 steering auto-apply policies
+
+**Goal**: Consent framework moving consented sessions from propose-only to gated auto-apply, with audit and kill-switch.
+
+**Status**: Not started
+
+**Depends on**: Phase 104 (steering injection v2)
+
+**Success Criteria**:
+
+  1. Per-session consent modes (propose-only / gated auto-apply); allowlisted TODO mutations with size limits.
+  2. Every applied steer audited with revert; kill-switch halts auto-apply immediately; no self-trigger loops.
+
+**Plans**: TBD (run /gsd-plan-phase 114 to break down)
+
+### Phase 115: F13 recall eval harness
+
+**Goal**: Judge-based recall scoring, regression suite, per-plane coverage matrix for recall quality.
+
+**Status**: Not started
+
+**Depends on**: Phase 105 (recall path)
+
+**Success Criteria**:
+
+  1. Eval set with graded queries; judge scores relevance + provenance; regressions fail the gate.
+  2. Coverage matrix per plane (LightRAG/Hindsight/cache/temporal) tracked over time.
+
+**Plans**: TBD (run /gsd-plan-phase 115 to break down)
+
+### Phase 116: F14 Hindsight self-improvement automation
+
+**Goal**: Scheduled re-scoring, contradiction handling, and decay of disproven relations in the Hindsight graph.
+
+**Status**: Not started
+
+**Depends on**: Phase 101 (relationships)
+
+**Success Criteria**:
+
+  1. Scheduler re-scores edges on new evidence; contradictions keep both with lineage, never delete audit history.
+  2. Disproven relations decay; traversal stays bounded (depth limit + visited set) with empty-graph fallback.
+
+**Plans**: TBD (run /gsd-plan-phase 116 to break down)
+
 ## Progress
 
 | Phase | Milestone | Plans Complete | Status | Completed |
@@ -1702,3 +1818,10 @@ Plans:
 | 104. F5 steering injection v2 | v1.11 | 1/1 | Complete    | 2026-11-28 |
 | 105. F6 in-session recall | v1.11 | 1/1 | Complete    | 2026-11-28 |
 | 106. F7 ingest + steering test | v1.11 | 1/1 | Complete    | 2026-11-28 |
+| 110. F8 cross-machine state sync | v1.12 | 0/0 | Not started | - |
+| 111. F9 ledgered intelligence | v1.12 | 0/0 | Not started | - |
+| 112. F10 temporal analytics | v1.12 | 0/0 | Not started | - |
+| 113. F11 ephemeral cache service | v1.12 | 0/0 | Not started | - |
+| 114. F12 steering auto-apply | v1.12 | 0/0 | Not started | - |
+| 115. F13 recall eval harness | v1.12 | 0/0 | Not started | - |
+| 116. F14 Hindsight self-improvement | v1.12 | 0/0 | Not started | - |
