@@ -1,431 +1,333 @@
 # Architecture Research
 
-**Domain:** Agent Substrate v1.3 "Build plan completion". This milestone ports the unmerged September Phase 1–6 code onto `main` and builds what was never written.
-**Researched:** 2026-10-08
-**Confidence:** HIGH for the port map and the integration points, which were checked against git objects and `origin/main` source. MEDIUM for the phase sizing. LOW where a line is marked `[UNVERIFIED]` or `[INFERENCE]`.
+**Domain:** v1.10 zcode Integration — registering `zcode` as a substrate surface and connecting zcode sessions to the existing substrate MCP architecture.
+**Researched:** 2026-11-28
+**Confidence:** HIGH for all repo integration points (every claim below was read from source at the cited path). HIGH for zcode configuration facts (taken from the zcode client's own shipped skills: `zcode-configuration-guide`, `diagnosing-mcp`, `diagnosing-hooks`, `diagnosing-plugins` 0.3.0). MEDIUM only where a line is marked **[SPIKE]** — two zcode behaviours are undocumented and need a cheap live probe before the phase that depends on them.
 
-> **Scope correction.** The brief named `substrate/ut-mughkkc0-73909228` (U) and `21652a2` (P) as the unmerged code, but the main port source is a third branch.
->
-> **`docs/data-planes-tailscale`** (`acc30a8`, the same commit locally and on `origin`; merge-base with main `31d236a`):
-> - It has 276 commits that are not on main.
-> - It is a strict superset of U: `git merge-base --is-ancestor substrate/ut-mughkkc0-73909228 docs/data-planes-tailscale` returns true.
-> - Beyond U it adds Phase 3 Lane A, Phase 4 skills, Phase 5 `desktop_run`, Phase 6 ledger primitives, the global chain, and Phase 7 redaction.
-> - Main took only its docs, as `ace4a62`, by way of `docs/data-planes-tailscale-clean` (#2).
->
-> In this file **D** means `acc30a8`. Wherever U and D both contain a file, D's copy is the newer one and the one to port.
->
-> **Where the two missing timer sources live:**
->
-> | File | Introduced by | Branches that contain it |
-> |---|---|---|
-> | `packages/projector/src/skills-sync.ts` | `354310c` "feat(04-04): skills sync timer and Claude/Grok projector" | only `docs/data-planes-tailscale` (local and origin) |
-> | `substrate_miner` | `be77187` "feat(04-07): Hermes pending-skill bridge, queue drain and cron precheck" | same |
->
-> Sources: `git log --all --oneline -- packages/projector/src/skills-sync.ts`, `git log --all -S substrate_miner`, `git branch -a --contains`.
+> **Context.** Milestone v1.10 (`.planning/PROJECT.md` "Current Milestone"): a zcode session authenticates as its own `zcode` surface and uses substrate tools (brief, memory, docs, planning, ledger) through `substrate-mcp` on `127.0.0.1:7410`, packaged and verified like the other surfaces. Phase numbers start at 87 to stay clear of v1.9 (p79–86, other agents' files).
 
 ## Standard Architecture
 
-### System Overview (target state at the end of v1.3)
+### System Overview (the surface model, as it exists)
+
+Every agent surface is a *name* plus a *bearer token*. Nothing else about a surface exists server-side: once a name is in the `SURFACES` registry, every server capability keys off it generically.
 
 ```
-┌──────────────────────────── Control plane (source of truth) ─────────────────────────────┐
-│  Linear (labels dispatch:<s> / agent:<s>, state, comments)    Notion Agent Task Graph    │
-│  hermes-linear-connector :8792 (/v1/complete-issue = DoD gate)                           │
-└───────▲──────────────────────────▲───────────────────────────────▲───────────────────────┘
-        │ poll + label swap        │ mirror (claim/release/done)   │ Agent / Status
-┌───────┴─────────┐   ┌────────────┴───────────────────────────────┴───────────────────────┐
-│ substrate-      │   │                substrate-mcp 127.0.0.1:7410 (bun)                  │
-│ dispatcher (py) │──▶│  server.ts: bearer→surface, auditedRest, /mcp (McpCaller)          │
-│ graph_find      │   │  mcp.ts tools ── service.ts `Substrate` ──┬── IndexStore (Postgres)│
-│ worktree/<gid>  │   │   + graph_find, issue_get, docs_search,   │   leases (lease.ts)     │
-│ launch:         │   │     docs_ingest, skills_propose,          ├── GreptimeClient        │
-│  hermes chat ───┼─┐ │     desktop_run                           │   agent_events, anchors │
-│  host /tasks ───┼┐│ │  mirror.ts→linear.ts/notion.ts/dod-gate.ts├── planes/ (RAG-backend,     │
-└─────────────────┘││ │  desktop/ (docker exec substrate-desktop) │   Hindsight, Dragonfly) │
-                   ││ │  skills/propose.ts (git+gh → agent-skills)└── observer/audit       │
-                   ││ └───────▲───────────────▲───────────────▲────────────────────────────┘
-                   ││         │ POST /events  │ POST /brief   │ POST /skills/propose
-┌──────────────────┴┴───┐ ┌───┴────────────┐ ┌┴─────────────┐ ┌┴───────────────────────────┐
-│ substrate-host (node) │ │ collectors     │ │ collector-   │ │ skills plane               │
-│ :7411 /tasks          │ │ grok, herdr    │ │ muse →       │ │ skills-sync.timer (ff+proj)│
-│ agentOS VM per gid    │ │ (socket),      │ │ .substrate/  │ │ skills-bridge.timer (py)   │
-│ (Lane A, claude-code) │ │ cursor-stop    │ │ BRIEF.md     │ │ Omp ext, Hermes cron miner │
-└───────────────────────┘ └────────────────┘ └──────────────┘ └────────────────────────────┘
-┌──────────────────────────── Ledger plane ────────────────────────────────────────────────┐
-│ packages/ledger: merkle/memo/period/rpc/solana + NEW anchor.ts (hourly timer)            │
-│ → Solana devnet memo (solana CLI argv) → Greptime `anchors`; `substrate verify` re-checks │
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ zcode host (this runtime)                                                │
+│   ~/.zcode/cli/config.json  mcp.servers.{substrate}   ← connector entry  │
+│   <repo>/.zcode/config.json mcp.servers.{substrate}   (workspace scope)  │
+│   .zcode-plugin/plugin.json (plugin bundle: mcpServers + hooks)          │
+│   hooks: SessionStart / UserPromptSubmit / … / Stop (exactly 7 events)   │
+└───────────────┬──────────────────────────────────────────────────────────┘
+                │ MCP streamable HTTP POST /mcp
+                │ Authorization: Bearer <token>   (never a body-claimed surface)
+├───────────────▼──────────────────────────────────────────────────────────┤
+│ substrate-mcp  127.0.0.1:7410  (packages/mcp-server)                     │
+│   surfaceForToken()  bearer → Surface          server.ts:898-899         │
+│   Admission  bucket substrate:v1:budget:zcode:<class>   admission.ts     │
+│   mcp.ts tools — attributed writer/caller = zcode                        │
+├──────────────────────────────────────────────────────────────────────────┤
+│   ledger (Greptime agent_events) · memory (Hindsight sub-zcode)          │
+│   docs (LightRAG) · planning · skills — all reached via the same server  │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
+
+The client-side mirror is the CLI token resolver (`packages/cli/src/token.ts`): `SUBSTRATE_TOKEN` env → `SUBSTRATE_TOKEN_FILE` → the per-surface file `$SUBSTRATE_TOKENS_DIR/zcode` (default `/etc/substrate/tokens/zcode`, `token.ts:19,74-76`). The name `zcode` already passes the resolver's `SURFACE_NAME` regex (`token.ts:25`) — no token.ts change is needed.
 
 ### Component Responsibilities
 
-| Component | Owns | Implementation (where it comes from) |
+| Component | Responsibility for zcode | Change needed |
+|-----------|--------------------------|---------------|
+| `mcp-server` `SURFACES` registry | The one place the surface name exists server-side | **Yes — the core change** |
+| `mcp-server` config/token/admission/RBAC | All derive from `SURFACES`; validate names against it | No code change (auto-derives) |
+| CLI `plugins` probe | Reports zcode compat truthfully (`token_present` / `mcp_entry` / `hook_present`) | **Yes — `PLUGIN_SURFACES` + `PATHS`** |
+| CLI session hooks | Checkpoint triggers; printed host configuration | **Yes — new `zcode` print target** |
+| Projector | Connection bundles per host (`agent-plugins.ts`) | **Yes — new zcode target** (connector) |
+| Ledger / memory / docs / planning planes | Receive events/writes attributed `surface=zcode` | No change |
+| herdr collector | Detects agents in panes → surfaces | No change (herdr 0.9.1 has no zcode id; see pitfalls) |
+
+## Integration Points — the complete inventory
+
+### (1) Registering the surface — substrate side
+
+**The one registry.** `packages/mcp-server/src/types.ts:45-62` — `SURFACES` is a closed literal: 11 agent surfaces, `...SWARM_SURFACES`, `substrate` last. Insert `"zcode"` after `"rivet-agentos"` (before the swarm spread), keeping `substrate` last. **MODIFIED.**
+
+Everything server-side then derives from that one constant with **no further code change**:
+
+| Capability | Where | Why no change |
 |---|---|---|
-| `substrate-mcp` (`packages/mcp-server`) | auth, MCP tools, REST, leases, ledger writes, mirror side effects | main's code (class `Substrate` in `service.ts`). Every port attaches to main's lease-fenced `claimNode` / `releaseNode` / `completeNode` (`service.ts` :892/:1033/:1090 on main). |
-| Mirror (`mirror.ts`, `linear.ts`, `notion.ts`, `dod-gate.ts`) | Linear state, `agent:<surface>` label, a one-line comment, removal of `dispatch:*`; the Notion `Agent`/`Status`; the DoD gate | D's files, mostly as-is (D `mirror.ts`:195-221). Call sites are rewritten onto main. |
-| `substrate-dispatcher` (`packages/dispatcher`, Python) | Linear poll, `graph_find`, a worktree per Graph ID, launching the session, the landed-claim check | D's package. `mcp.py` gets a bearer token; `launcher.py` gets a prompt that handles leases. |
-| Collectors (`packages/collectors`) | herdr socket → `agent.*` events; Muse brief writer → `.substrate/BRIEF.md`; Cursor stop transcript | D's `herdr.ts`, `herdr-map.ts`, `muse.ts`, `cursor-stop.ts` as-is, plus additions to `types.ts`. |
-| Projector (`packages/projector`) | Muse plugin, Cursor hooks, per-skill symlinks, skills sync | D's `muse.ts`, `skills.ts`, `skills-sync.ts` and `omp/substrate-skills.ts`, plus the `cursor.ts` hunk. |
-| Miner (`packages/miner`, Python) | Hermes pending-skill bridge, Omp/Grok queue drain, the Hermes hourly precheck | D's `substrate_miner/*`. P's `teachable.ts` is dropped. |
-| Planes (`packages/mcp-server/src/planes/`, new) | RAG-backend retrieval/ingest, Hindsight recall/retain, Dragonfly cache | Pure helpers from P's `planes.ts`, reshaped to main's `docs/data-planes.md` contract. |
-| Ledger (`packages/ledger`) | Merkle root, memo v1, hour buckets, solana argv, RPC reader, **anchor job** | D's primitives as-is. `anchor.ts` and the verify integration are **new**. |
-| Desktop (`mcp-server/src/desktop/`) | `desktop_run` against the `substrate-desktop` webtop over `docker exec` with xdotool and xwd | D's files. The guard moves to main's `McpCaller`. |
-| `substrate-host` (`packages/host`, node) | Lane A: one agentOS VM per Graph ID, `/tasks` API, resume, the approvals broker | D's package (`@rivet-dev/agentos` 0.2.21). Its substrate client is rewritten for tokens, `lease_id` and heartbeat. |
-| A2A Agent Cards (new) | one card per surface, with skills from the library and teachable moments | **Not on any branch.** `8db99f9` has only stub types (`types.ts`:155-167) and `miner/src/teachable.ts`. Build it new. |
+| Bearer→surface map | `packages/mcp-server/src/config.ts:962-1010` (`tokenConfig`) | Iterates `SUBSTRATE_TOKEN_*` env vars and validates against `SURFACES`. Today `SUBSTRATE_TOKEN_ZCODE` throws a boot `ConfigError` ("names no known surface", config.ts:982-985); after registration it is legal. `tokenEnvName` (config.ts:937-938) derives the spelling automatically. |
+| Request identity | `server.ts:898-899` (`surfaceForToken`, config.ts:2092) | Bearer names the caller; body-claimed surfaces are never the identity. |
+| Admission buckets | `packages/mcp-server/src/admission.ts:70-72,498-515`; per-surface overrides parsed at `config.ts:1869-1881` | Buckets keyed by the bearer's surface; `SUBSTRATE_BUDGET_ZCODE_<CLASS>_RPS/_BURST` overrides start working automatically. |
+| Flag registry | `packages/mcp-server/src/flag-registry.ts:184` | `TOKEN_NAMES` is `SURFACES.map(...)`. |
+| MCP input validation | `packages/mcp-server/src/mcp.ts:73` | `z.enum(SURFACES)`. |
+| Memory RBAC | `packages/mcp-server/src/memory-policy.ts:82,110-163` | Default wildcard grants (`graph-any`, `repo-working`, …) match `"*"` only for known surfaces — zcode becomes a granted writer the moment it is known. |
+| Steering sessions / Agent Card | `planning/steering-sessions-store.ts:20`, `agent-card.ts:20` | Validate against `SURFACES`; `/.well-known/agent-card.json?surface=zcode` serves automatically. |
+| Desktop + repo allowlists | `config.ts:504-507` (`SUBSTRATE_DESKTOP_SURFACES`), `config.ts:499-505` (`SUBSTRATE_REPO_SCOPES`) | Accept zcode automatically; zcode needs its repos listed when repo scoping is on (phase 72). |
+| CLI token resolution | `packages/cli/src/token.ts:25,74-76` | Regex already accepts `zcode`; per-surface file is `$SUBSTRATE_TOKENS_DIR/zcode`. |
 
-## Recommended Project Structure (delta on main)
+**The closed-vocabulary regime — four files change in one diff.** The registry is locked three ways; adding `zcode` breaks all three until they are edited in the same PR (this is by design — the lock test's header, `vocabulary-lock.test.ts:4-10`, states the protocol):
+
+| File | What breaks | Change |
+|---|---|---|
+| `packages/mcp-server/src/vocabulary-lock.test.ts:33-78` | Literal equality on `[...SURFACES]` | **MODIFIED** — add `"zcode"` at its position |
+| `scripts/phase-close-check.ts:99-135` (`REVIEWED_SURFACE_ADDITIONS` / `diffSurfaces`) | `bun run check:phase-close` diffs `SURFACES` index-by-index against baseline + reviewed additions + `substrate`; any insertion shifts indexes and fails | **MODIFIED** — teach the gate the new reviewed addition (and `scripts/phase-close-check.test.ts:115-125`) |
+| `docs/event-vocabulary.md` | The reviewed document pinned to the same diff | **MODIFIED** — record zcode as a reviewed surface addition |
+| `packages/mcp-server/src/types.ts` | The registry itself | **MODIFIED** |
+
+**The CLI probe registry.** `packages/cli/src/plugins.ts` deliberately *replicates* the registry instead of importing it (header comment lines 6-8, 32: importing would couple the CLI to mcp-server's load graph). Two edits, **both MODIFIED**:
+
+- `PLUGIN_SURFACES` (`plugins.ts:33-44`) — add `"zcode"`.
+- `PATHS` (`plugins.ts:111-161`) — add a zcode row. Model: `{ mcp: ".zcode/cli/config.json", marker: "substrate" }` (user-scope config; the marker is the substring proving a substrate entry — `probe()` at 163-175).
+  - Known probe limitation to document rather than fix: `PATHS` paths are home-relative, so the workspace scope (`<repo>/.zcode/config.json`) is invisible to the probe. A workspace-only connector reports `absent`, not `present`. Extending `probe` to take a repo-relative path is a small, optional improvement.
+  - `hook_present`: if the hook ships via the plugin bundle, there is no single hook *file* at a fixed home path — the plugin's `hooks/hooks.json` lives wherever the plugin is installed (the client caches plugins under `~/.zcode/cli/plugins/cache/...`). Probe the workspace `<repo>/.zcode/config.json` `hooks` block, or leave `hook` unset (tri-state `unknown`) for v1.10 and report the plugin path from the bundle's own `--check`.
+- `packages/cli/src/plugins.test.ts` (the `PROBED` map, lines 45-53) — add the zcode row. **MODIFIED.**
+
+**Tests that enumerate surfaces** (verified; none needs more than the edits above):
+
+- `vocabulary-lock.test.ts`, `phase-close-check.test.ts`, `plugins.test.ts` — edited as above.
+- `packages/mcp-server/src/admission.test.ts:578` iterates `SURFACES` generically — zcode is covered automatically.
+- `packages/mcp-server/src/event-sources.test.ts:93` asserts sample surfaces are in `SURFACES` — unaffected (no new event source rows needed; zcode events use the existing `caller` rule).
+- `herdr-map.test.ts` — unchanged (see pitfalls: do not add a herdr mapping).
+
+**Explicitly NOT changed:** `packages/collectors/src/herdr-map.ts:18-28` (`HERDR_AGENT_SURFACES` — herdr 0.9.1's `IntegrationTarget` enum has no zcode id; mapping one would invent detection); `packages/cli/src/token.ts`; `packages/mcp-server/src/config.ts` beyond nothing; `packages/mcp-server/src/hook`-side surface checks (`hook.ts:226` already degrades gracefully for non-claude-code surfaces).
+
+### (2) The zcode-side connector — where the MCP entry lives
+
+Verified against the zcode client's own shipped configuration guide (`~/.zcode/cli/plugins/cache/zcode-plugins-official/zcode-guide/0.3.0/skills/zcode-configuration-guide/SKILL.md` and `diagnosing-mcp/SKILL.md`):
+
+| Scope | File | Key |
+|---|---|---|
+| User | `~/.zcode/cli/config.json` | `mcp.servers` (nested) |
+| User fallback | `~/.agents/mcp.json` | top-level `mcpServers` — read only if the user `.zcode` file has no MCP servers |
+| Workspace | `<repo>/.zcode/config.json` (or `<repo>/zcode.json`) | `mcp.servers` |
+| Workspace fallback | `<repo>/.agents/mcp.json` | top-level `mcpServers`, same fallback rule |
+| Plugin | `<pluginRoot>/.mcp.json` or the manifest's `mcpServers` field | keys namespaced `plugin:<plugin>:<server>` |
+
+- Same-named server: **user overrides workspace**; every scope auto-connects at session start.
+- HTTP entry schema (strict — an unknown key silently drops the server): `{ "type": "http", "url": ..., "headers": { "Authorization": ... }, "enabled"?, "timeoutMs"? }`.
+- The live user config on this host currently holds only a `plugins` key — no conflicting `substrate` entry exists (verified; the entry will not shadow or be shadowed).
+
+**The decisive constraint.** `diagnosing-mcp` §2: *"Template variables `${...}` are expanded only for plugin-provided MCP servers … Configuration-file MCP servers do **not** expand templates — use absolute paths there."* The v1.2 workspace-install pattern writes the literal templates `${SUBSTRATE_URL}/mcp` + `Bearer ${SUBSTRATE_TOKEN}` (`packages/projector/src/swarm-workspace.ts:56-57`) and relies on the runtime expanding them from its own environment. Claude Code, omp and Grok Build do this; **a zcode config-file entry would send the literal string `Bearer ${SUBSTRATE_TOKEN}`** — and because hooks fail open, the agent would look almost healthy while unbriefed and untraced (the exact failure mode `docs/swarm-workspace.md:86-88` warns about).
+
+Three viable connector designs, in order of preference:
+
+1. **Plugin bundle (primary candidate, one spike).** A substrate zcode plugin: `.zcode-plugin/plugin.json` (manifest requires only `name` matching `^[a-z0-9][a-z0-9._-]{0,127}$`; component fields `commands`/`skills`/`hooks`/`mcpServers`/`agents`) + `.mcp.json` with the substrate entry + `hooks/hooks.json`. Plugin-provided servers *do* expand templates, and the manifest compatibility names `.claude-plugin/` and `.codex-plugin/` are recognized — so the existing Claude bundle shape (`packages/projector/src/agent-plugins.ts:51-63`) is nearly a zcode bundle already. **[SPIKE]** the documented expansion set is `${CLAUDE_PLUGIN_ROOT}`/`${ZCODE_PLUGIN_ROOT}`, `${CLAUDE_PROJECT_DIR}`, `${user_config.KEY}`, plugin-data dir (confirmed by live plugin caches on this host, e.g. `android-emulator/0.1.3/.mcp.json`). Whether an arbitrary env template like `${SUBSTRATE_TOKEN}` expands in a plugin MCP entry is *undocumented*. One cheap probe (configure, restart session, read the admission/identity log) settles it.
+2. **stdio shim (recommended default if the spike fails — NEW component).** A small `substrate connect stdio` subcommand (new file, e.g. `packages/cli/src/connect.ts`) bridging stdio ↔ `http://127.0.0.1:7410/mcp`, resolving the bearer itself through `resolveBearer` (`token.ts`) — env → token-file var → `/etc/substrate/tokens/zcode`. The zcode entry is then `{"type":"stdio","command":"<abs path> substrate","args":["connect","stdio"]}`: no template needed, no secret in any config, and the child holds only its own token (the v1.2 "one token per child" property survives intact). Use an absolute command path (`diagnosing-mcp` pitfall 2).
+3. **Literal header (owner decision only, not default).** Write the resolved `Authorization` header into user-scope `~/.zcode/cli/config.json`. It sits outside every checkout (so the ADR 0001 S4 git-checkout rationale does not strictly apply) but it is not a substrate-managed 0600 file, and it breaks the projector rule "no token value is ever written to a bundle". Requires an explicit owner decision; the token file (`/etc/substrate/tokens/zcode`, 0600) remains the provisioning source either way.
+
+**Token provisioning (per the v1.2 split, `docs/swarm-workspace.md:72-97`):** the operator generates `openssl rand -hex 32`, sets the same value as `SUBSTRATE_TOKEN_ZCODE` in `/etc/substrate/substrate.env` (0600, server side) and as the first line of the client's token file `/etc/substrate/tokens/zcode` (0600) — or exports `SUBSTRATE_TOKEN` into the zcode session's env file outside every checkout. Never both under two surface names (config.ts refuses duplicate values across surfaces, 1002-1007).
+
+**Print vs write:** ADR 0007 D55-4 governs *hooks* (print, operator installs). For the MCP entry the v1.2 projector precedent is a strict `--plan|--check|--apply` writer with ownership-by-name, refuse-don't-replace semantics (`swarm-workspace.ts` header). For zcode the analogous artifacts are the plugin bundle directory (safe to `--apply` with `agent-plugins.ts --check`) and the user-scope config (operator-edited; the CLI should **print** the exact JSON block, never edit `~/.zcode/cli/config.json` from code). `diagnosing-mcp` pitfall 3/9 and the strict schema make a hand-edited user config the operator's step.
+
+### (3) The zcode session hook
+
+Verified against `diagnosing-hooks/SKILL.md`:
+
+- **Config-file hooks** live under the top-level `hooks` key of `~/.zcode/cli/config.json` or `<repo>/.zcode/config.json`, shaped `{ enabled?, timeoutMs?, maxOutputBytes?, events: { <Event>: [ { matcher?, hooks: [...] } ] } }` — and are **disabled by default: `hooks.enabled: true` is required** or nothing fires.
+- **Plugin hooks** live in the plugin's `hooks/hooks.json` with the outer `hooks` wrapper — the *same inner shape as Claude Code*, so `TURN_HOOKS` (`agent-plugins.ts:41-45`) is directly reusable; a plugin hook auto-enables the runner.
+- **Events (exactly seven):** `SessionStart` (matcher `startup|resume|clear|compact`), `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop` (matcher tested against the response preview; omit the matcher to match all). `Notification`/`SubagentStop`/`PreCompact` do not exist here.
+- `type: "command"` takes `timeout` in **seconds** — the same convention as `CLAUDE_CODE_TIMEOUT_SECONDS` (`hook-config.ts:26`), so the existing timeout math ports unchanged.
+- Template variables in the hook command/args: `${CLAUDE_PROJECT_DIR}`/`${ZCODE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}` (also injected as an env var).
+
+**Mapping proposal** (record it — ADR 0007 currently maps no host event to `baseline`/`context`, and the print text must name a real event, not invent one):
+
+| zcode event | Substrate trigger | Command printed |
+|---|---|---|
+| `Stop` | `turn` | `substrate session hook turn` (reads `session_id`/`cwd` from the stdin envelope) |
+| `SessionStart` (matcher `startup`) | `baseline` | `substrate session hook baseline --session "${CLAUDE_SESSION_ID}" --surface zcode` |
+| `UserPromptSubmit` (optional differentiator) | `context` | `substrate session hook context --session "${CLAUDE_SESSION_ID}" --surface zcode` |
+
+**CLI changes:**
+
+- `packages/cli/src/session/hook-config.ts:15` — `HOOK_CONFIG_TARGETS` gains `"zcode"`; `renderHookConfig` (112-125) gains the case printing the zcode-shaped configuration (both the config-file `hooks` block **with `enabled: true`** and/or the plugin `hooks/hooks.json` fragment). Deterministic text, pinned by test like the others. **MODIFIED.**
+- `packages/cli/src/session/command.ts` — usage text (line 76) mentions the new target. **MODIFIED.**
+- `packages/cli/src/session/hook.ts` — **no change.** The envelope parser (`hook.ts:129-155`) reads `session_id`/`cwd`/`transcript_path`/`turn_no` and tolerates extra fields (Claude Code's envelope carries extras today). Transcript pointers stay claude-code-only by design (`hook.ts:226`); zcode checkpoints work and rollback is the existing `marker-only` default (`packages/cli/src/session/transcript-port.ts:14,232`). **[SPIKE]** verify zcode's Stop stdin payload carries `session_id` + `cwd` (its hook-input schema is not in the shipped docs; one live run settles it, with `--session "${CLAUDE_SESSION_ID}"` as the printed fallback).
+- `packages/cli/src/session/hook-install.ts` — **no change.** It stays claude-code-only (header, lines 11-13): the config-file hook shape differs from Claude's settings file, and installing stays an operator step (ADR 0007).
+
+### (4) Data flow — zcode session to ledger
 
 ```
-packages/
-├── mcp-server/src/
-│   ├── mirror.ts, linear.ts, notion.ts, dod-gate.ts   # B: from D, as-is
-│   ├── planes/RAG-backend.ts, hindsight.ts, dragonfly.ts  # D: split from P planes.ts
-│   ├── skills/{propose,propose-auth,frontmatter}.ts   # F: from D
-│   ├── desktop/{actions,driver}.ts                    # G: from D
-│   ├── agent-card.ts                                  # F2: new (A2A cards)
-│   └── (edits) types.ts, config.ts, mcp.ts, service.ts, server.ts, redact.ts,
-│               greptime.ts, event.ts, index-store.ts, observe.ts
-├── audit/src/policy.ts            # every new tool goes in FAIL_OPEN or FAIL_CLOSED
-├── collectors/src/{herdr,herdr-map,muse,cursor-stop}.ts   # A (+F feed)
-├── projector/src/{muse,skills,skills-sync}.ts, projector/omp/substrate-skills.ts
-├── dispatcher/ (python: substrate_dispatcher/*, tests/)   # C (+host.py in H)
-├── miner/ (python: substrate_miner/*, skills/, hermes/)   # F
-├── ledger/src/{merkle,memo,period,rpc,solana,anchor,index}.ts  # E
-└── host/ (node + package-lock.json)                         # H
-infra/
-├── vps/substrate-{collector-herdr,collector-muse,dispatcher,host}.service
-├── vps/substrate-skills-{sync,bridge}.{service,timer}
-├── vps/substrate-ledger-anchor.{service,timer}    # new, hourly
-├── desktop/substrate-desktop.sh                    # G
-└── sandbox/Dockerfile                              # H
+operator provisions token (one value, two names)
+  ├─ server: SUBSTRATE_TOKEN_ZCODE in /etc/substrate/substrate.env (0600)
+  └─ client: /etc/substrate/tokens/zcode (0600) or SUBSTRATE_TOKEN in the session env
+        ↓
+zcode session start → connector entry loads (plugin or config, auto-connect)
+        ↓
+MCP POST http://127.0.0.1:7410/mcp   Authorization: Bearer <token>
+        ↓
+server.ts:898  surfaceForToken(config, authorization) → Surface "zcode"
+  (tokenConfig built from SUBSTRATE_TOKEN_*; the bearer names the caller —
+   a body-claimed surface is never the bucket or the attribution)
+        ↓
+admitBatch (admission.ts:498) steps substrate:v1:budget:zcode:<read|write|coordination>
+  (per-surface overrides SUBSTRATE_BUDGET_ZCODE_<CLASS>_* parsed from SURFACES)
+        ↓
+tools run, attributed to zcode (mcp.ts attribution: a tokened caller acts as its own
+  surface; supplied-surface params stand for non-swarm surfaces)
+  ├─ reads: memory_brief / memory_search / docs_search / planning_status / graph_get …
+  └─ writes: memory_write → writer "zcode" (RBAC wildcard grants now match),
+             events_emit → agent_events rows surface=zcode (hash/prev chain)
+        ↓
+ledger (Greptime) · memory bank agent:zcode / sub-zcode · Agent Card ?surface=zcode
+        ↓
+hooks (if installed): Stop → `substrate session hook turn` → checkpoint note,
+  emitted as the caller's surface ("caller" rule, event-sources.ts)
+        ↓
+substrate plugins --json reports zcode truthfully (plugins.ts:192-203)
 ```
 
-### Structure Rationale
+No new plane credentials: zcode reaches every plane through `substrate-mcp` over loopback, like every other surface. The Grok Bot connector pattern (OAuth gateway, separate service) is *not* needed.
 
-- **Keep D's file layout.** The units already installed in `/etc/systemd/system` point at these exact paths. For example, `substrate-collector-herdr` runs `bun packages/collectors/src/herdr.ts --watch` (`systemctl show`). Porting to the same paths repairs those units with no unit change.
-- **Split `planes.ts` into `planes/`.** P's single file mixes three clients, a CLI-shaped solana runner and a dead `dragonflyCommand`. One module per plane matches the per-plane fail-open budget in `docs/data-planes.md` §"Fail-open budget".
-- **The Python packages stay Python.** The dispatcher and the miner come with 149 passing pytest cases on D (`11ba60f` baseline: "dispatcher 149/0"). A rewrite in TypeScript buys nothing.
+### (5) E2E verification surface
 
-## Port Map
+- `scripts/rehearsal.ts` — **no code change.** The harness validates `--surfaces` against `SURFACES` (160-161) and provisions per-surface tokens generically (1067-1074, 0600 token files under the run dir). After registration: `bun run rehearsal up --surfaces claude-code,zcode` works as-is.
+- The proof script then drives a real zcode session with the connector: brief resolves, `memory_search`/`docs_search`/planning tools answer, ledger rows carry `surface=zcode`, admission buckets appear, and `substrate plugins --json` shows zcode `registry=yes, token=yes, mcp=present`.
 
-Legend:
-- **fits** = take D's (or U's) file unchanged.
-- **adapt** = take the file, change the named main module.
-- **rewrite** = reimplement the intent on main's code.
-- **drop** = do not port.
+## Suggested Phase Decomposition (phases 87+)
 
-"Main changed" means `git diff 31d236a origin/main -- <file>` is non-empty.
+```
+87 registration ──► 88 connector ──► 89 hook ──► 90 E2E verification
+      │                  │  ▲              ▲
+      │                  └──┴── both consume the two cheap spikes
+      │                     (plugin template expansion; Stop envelope shape),
+      │                     runnable in 87's spike window
+      └── nothing downstream can start until SURFACES carries zcode:
+          the token var is illegal (boot ConfigError) and the rehearsal
+          harness refuses the surface name before 87 lands
+```
 
-### A. Every file changed on `substrate/ut-mughkkc0-73909228` vs `31d236a` (104 files)
+**Phase 87 — Surface registration and vocabulary gate.**
+Addresses: registry membership, admission, RBAC, agent card, probe truthfulness.
+Files: `types.ts`, `vocabulary-lock.test.ts`, `scripts/phase-close-check.ts` + test, `docs/event-vocabulary.md`, `plugins.ts` (`PLUGIN_SURFACES` + `PATHS`), `plugins.test.ts`.
+Why first: every later artifact (token provisioning, connector, hook print, E2E) is refused until the name is registered. Small, mechanical, reviewable as the "reviewed surface addition" the vocabulary regime demands.
 
-| # | File (U LOC) | Main changed? | Verdict | Target / reason |
-|---|---|---|---|---|
-| 1 | `AGENTS.md` (+5) | yes | **drop** | Main already carries the same substrate-brief block plus desk rules. |
-| pl-1 (5 files) | `.planning/PROJECT.md` (+3), `.planning/ROADMAP.md` (+85), `.planning/STATE.md` (+195), `.planning/WINDOWS.md` (+92), `.planning/state.json` (+43) | yes for PROJECT, ROADMAP and STATE (main rewrote them for v1.1–v1.3) | **drop** | September GSD state. v1.3 has its own. |
-| pl-2 (1) | `.planning/phases/00-brief/0-UAT.md` (67 lines changed) | main keeps an older copy at `milestones/v1.0-phases/00-brief/0-UAT.md` (8 pending) | **drop the file; carry its results into phase 16** | U/D record the UAT run on 2026-09-24: `status: complete`, 5 passed (1, 2, 3, 7, 8), 4 partial, 5 and 6 issues. Scenario 4: the `fetchBrief` hook lives on claude-ultrathink PR #1, which is not merged. Scenario 5: the `ultrathink-kickoff` SKILL.md does not call `graph_register`. Scenario 6: no `.git/hooks/post-commit` and no substrate entries in `~/.cursor/hooks.json`. These are cross-repo fixes, not substrate code. |
-| pl-3 (1) | `.planning/phases/00-brief/0-VERIFICATION.md` (+157) | n/a | **drop** (reference) | Historical evidence. |
-| pl-4 (28) | `.planning/phases/01-lane-b/`: `01-01..01-10-PLAN.md` (10), `01-01..01-10-SUMMARY.md` (10), `01-10-PROOF.md`, `01-BASELINE.md`, `01-PATTERNS.md`, `01-PROOF.md`, `01-RESEARCH.md`, `01-VALIDATION.md`, `01-VERIFICATION.md`, `CONTEXT.md` | n/a (main has a different `milestones/v1.0-phases/01-lane-b/CONTEXT.md`) | **drop** (reference) | Record of the real Phase 1 (`passed`, 10/10). Read it for the herdr and Muse decisions; do not copy it into `.planning/phases`. |
-| pl-5 (31) | `.planning/phases/02-claims-and-dispatch/`: `02-01..02-09-PLAN.md` (9), `02-01..02-07` and `02-09-SUMMARY.md` (8), `02-01-TRACER.md`, `02-09-TRACER.md`, `02-03-BASELINE.md`, `02-05-SMOKE.md`, `02-06-SMOKE.md`, `02-BASELINE.md`, `02-CONTEXT.md`, `02-LINEAR-ARCHIVED.md`, `02-NOTION-SCHEMA.md`, `02-PATTERNS.md`, `02-PROOF.md`, `02-RESEARCH.md`, `02-VALIDATION.md`, `COVERAGE.md` | n/a | **drop** (reference) | Phase 2 record (`passed`, 65/65). Read `02-NOTION-SCHEMA.md` and `02-CONTEXT.md` D-05/D-06 before phase 19. |
-| 62 | `infra/vps/substrate-collector-herdr.service` (36) | no | **fits** | Already installed and running since 2026-09-29 from code that is no longer on disk on main. Porting the file restores it. |
-| 63 | `infra/vps/substrate-collector-muse.service` (35) | no | **fits** (trim) | Remove the dead `SUBSTRATE_COLLECTOR_STATE` line, which `muse.ts` never reads. Needs `SUBSTRATE_MUSE_REPOS` in `substrate.env`. |
-| 64 | `infra/vps/substrate-dispatcher.service` (46) | no | **adapt** | Add a token env line (`SUBSTRATE_TOKEN_*`) for the dispatcher's own MCP calls. The installed unit has `NRestarts=114888` and currently idles on `SUBSTRATE_DISPATCH_DISABLED=1` (journal). |
-| 65 | `packages/collectors/src/herdr-map.ts` (105) | no | **adapt** (`types.ts`) | Maps herdr events to `agent.detected`, `agent.status`, `agent.exited` and `note`. Add those kinds to `EVENT_KINDS` and `herdr` to `SURFACES`. |
-| 66 | `packages/collectors/src/herdr-map.test.ts` (75) | no | **fits** | — |
-| 67 | `packages/collectors/src/herdr.ts` (357) | no | **fits** | herdr 0.9.1 ND-JSON over its Unix socket (`herdr --version` → 0.9.1 on the host). POSTs `/events` with `SUBSTRATE_TOKEN`, as main's `grok.ts` does. |
-| 68 | `packages/collectors/src/muse.ts` (198) | no | **adapt** (`types.ts`) | Writes `<repo>/.substrate/BRIEF.md` from `POST /brief` (main returns text/markdown) and emits `brief.delivered`. Add that kind. |
-| 69 | `packages/collectors/src/muse.test.ts` (120) | no | **fits** | — |
-| 70 | `packages/dispatcher/pyproject.toml` (28) | no | **fits** | httpx ≥ 0.27, pytest. |
-| 71 | `…/substrate_dispatcher/__init__.py` (11) | no | **fits** | — |
-| 72 | `…/__main__.py` (151; D 162) | no | **fits** (take D) | flock plus a 30 s reap→tick loop. D adds the `HostClient` wiring (phase H). Known gap: the session registry is in memory only (Greptile P1). |
-| 73 | `…/dispatch.py` (227; D 279) | no | **adapt** | `DISPATCHABLE_SURFACES = {"hermes","claude-code"}` (D :24). Keep it. Phase C ships hermes only; claude-code is wired in phase H. |
-| 74 | `…/launcher.py` (192; D 222) | no | **adapt** (leases) | `PROMPT_TEMPLATE` tells Hermes to call `graph_claim`/`graph_complete` with no bearer token and no `lease_id`. Main's `graph_release`/`graph_complete` need the holder's `lease_id`, and main's leases expire after `ttl_seconds` (default 900, `lease.ts`), so the prompt must also call `graph_heartbeat`. Pass the surface token through the env allowlist. |
-| 75 | `…/linear.py` (165) | no | **fits** | Additive `removedLabelIds` only (D :160). |
-| 76 | `…/mcp.py` (147) | no | **adapt** (auth) | Sends no `Authorization`. Main answers 401 when any `SUBSTRATE_TOKEN_*` is set (`server.ts` :254). |
-| 77 | `…/sessions.py` (247; D 251) | no | **fits** | The landed-claim test reads `graph_get` `claimed_by`/`claim_session`. Main's `graph_get` still returns those and strips only `lease_id`. |
-| 78 | `…/worktree.py` (147) | no | **fits** | `/var/lib/substrate/worktrees/<gid>` on branch `substrate/<gid>`. Refuses below 5 GiB free; this is the Lane B half of the disk gate. |
-| 79–84 | `packages/dispatcher/tests/test_{clients,dispatch,launcher,main,sessions,worktree}.py` | no | **fits** (take D); `test_launcher`, `test_clients` **adapt** | They follow the source verdicts above. |
-| 85 | `packages/mcp-server/src/config.ts` (+3; D +13) | **yes** (+268) | **adapt** (`config.ts`) | Re-add `hermesLinearUrl` (`HERMES_LINEAR_URL`, default `http://127.0.0.1:8792`) and `dodGateTimeoutMs` (`SUBSTRATE_DOD_GATE_TIMEOUT_MS`) to main's `loadConfig`. Main already has the `linearApiKey`/`notionApiKey`/`notionTaskGraphDataSource` fields, but nothing reads them. |
-| 86 | `packages/mcp-server/src/dod-gate.ts` (80; D 91) | no | **fits** (take D) | `POST {HERMES_LINEAR_URL}/v1/complete-issue`. Never throws. Port 8792 is listening on the host (`ss -ltnp`). |
-| 87 | `packages/mcp-server/src/index-store.ts` (+25) | **yes** (+1202) | **adapt** (leases in `index-store.ts`) | Take `findNodesByLinear` and `LinearNodeMatch`; return `toNode()` with `lease_id` stripped. **Drop** U's `releaseNode` CAS on (`claimed_by`, `claim_session`): main's lease-fenced `releaseNode` supersedes it, and main has deliberately no `setNodeState` (`index-store.ts` :732; tripwire in `service.test.ts` :216). |
-| 88 | `packages/mcp-server/src/index.ts` (+1) | **yes** (+42) | **adapt** | One boot line logging `mirror.describe()` in main's rewritten entry point. |
-| 89 | `packages/mcp-server/src/linear.ts` (201; D 225) | no | **fits** (take D) | `LinearClient`: labels, additive `issueUpdate`, `commentCreate`, and `issueText`, which phase H's `issue_get` needs. |
-| 90 | `packages/mcp-server/src/mcp.ts` (+57) | **yes** (+654) | **adapt + rewrite** (tool registration in `mcp.ts`) | **Adapt** `graph_find` (read-only). **Rewrite** U's `graph_release`/`graph_complete` signatures (`session_id`, `surface`, `dod`): keep main's `{lease_id, force, state}` and add only an optional `dod` object to `graph_complete`. **Drop** `ownerSurface`. Each new tool also goes into `observe.ts` `KNOWN_TOOLS` and `audit/src/policy.ts` (unknown tools are fail-closed). |
-| 91 | `packages/mcp-server/src/mirror.ts` (211; D 240) | no | **fits** (take D) | Its API is `Mirror.claim/release/review/done/linearState`. Its inputs (`GraphNode.linear_issue_id`, `linear_identifier`, `notion_page`) all exist on main. Only the call sites change. |
-| 92 | `packages/mcp-server/src/mirror.test.ts` (442) | no | **fits** | — |
-| 93 | `packages/mcp-server/src/notion.ts` (165) | no | **fits** | Writes only `Agent`, `Status`, `Linear State` and `Completed`. Refuses pages outside `NOTION_TASK_GRAPH_DS`. |
-| 94 | `packages/mcp-server/src/notion.test.ts` (229) | no | **fits** | — |
-| 95 | `packages/mcp-server/src/service.ts` (+239) | **yes** (+1392) | **rewrite** (`service.ts`) | U rebuilds release and complete around `ownershipRefusal` (surface, session) and `setNodeState`. Main uses `lease_id`, epoch CAS, `decideClaim`, and claims that fail closed when the ledger misses (`requireRecordedClaims`). Re-express the mirror and the DoD gate as side effects of main's verdicts: (1) mirror the claim only when `decision === "granted"`, after the event lands; (2) `completeNode` calls `DodGate` **before** the lease-fenced release, and on a fail returns `completed:false` with the lease kept; (3) mirror failures become `warning` events, never errors. Port `findNode` as-is. |
-| 96 | `packages/mcp-server/src/service.test.ts` (+618) | **yes** (+1653) | **rewrite** | Its fakes assume `setNodeState` and session ownership. |
-| 97 | `packages/mcp-server/src/types.ts` (+7) | **yes** (+284) | **adapt** (`EVENT_KINDS`, `SURFACES`) | Add `herdr` to `SURFACES` and `agent.detected`, `agent.status`, `agent.exited`, `brief.delivered` to `EVENT_KINDS`. **Drop** U's `release` and `complete` kinds: main already records release and complete as `note`/`warning` with `payload.action` (`service.ts` :1033). |
-| 98 | `packages/projector/src/muse.ts` (189) | no | **fits** | Muse plugin with a PostToolUse hook emitting `tool.call`. `muse` is at `/root/.local/bin/muse`. The CLI contract for `muse plugins install` is `[UNVERIFIED]`. |
+**Phase 88 — Connector: token provisioning + MCP entry.**
+Addresses: `SUBSTRATE_TOKEN_ZCODE` + 0600 `/etc/substrate/tokens/zcode`, the zcode plugin bundle (`agent-plugins.ts` new target or a dedicated `zcode-connector.ts`), the printed user/workspace config block, the spike verdict (template expansion), and — if needed — the `substrate connect stdio` shim (the only genuinely NEW runtime component).
+Depends on 87. Contains the **[SPIKE]** for plugin template expansion; the shim decision falls out of it.
 
-Totals: 104 files = 66 planning or state files (pl-1..pl-5, all dropped; the 0-UAT results feed phase 16) + 38 code, infra and test files (rows 1 and 62–98; rows 79–84 group the 6 dispatcher test files).
+**Phase 89 — Session hook configuration for zcode.**
+Addresses: `hook-config.ts` `zcode` target printing the `enabled: true` config-file block and/or plugin `hooks/hooks.json`; the trigger-mapping decision (Stop→turn, SessionStart→baseline) recorded alongside ADR 0007; the Stop-envelope **[SPIKE]**.
+Depends on 87 only (the print target is independent of 88); the live hook *proof* folds into 90.
 
-### B. Every file in commit `21652a2` (P)
+**Phase 90 — E2E verification.**
+Addresses: rehearsal twin with `--surfaces zcode`, live zcode session proof (brief, memory, docs, planning attributed to zcode), ledger rows, admission buckets, `substrate plugins --json` truthfulness, repo-scope grant if scoping is enabled (`SUBSTRATE_REPO_SCOPES`).
+Depends on 87+88 (and 89 for the hook leg of the proof). Production deploy stays operator-gated per project constraint.
 
-| File (Δ) | Main changed? | Verdict | Target / reason |
-|---|---|---|---|
-| `.env.example` (+21/−4) | yes | **adapt** | Main already lists `DRAGONFLY_URL`, `HINDSIGHT_URL`/`HINDSIGHT_API_KEY`, `HINDSIGHT_BANK_PREFIX` and `RAG-backend_DATASET_ID`. P's single `HINDSIGHT_BANK` contradicts main's per-surface `sub-<surface>` banks (`docs/data-planes.md` §Hindsight banks). The host's `substrate.env` defines `HINDSIGHT_BANK` and not the prefix, so decide which one wins and record it in REQUIREMENTS. |
-| `packages/cli/src/index.ts` (+33/−12) | yes | **rewrite** | The hunk edits `docs`/`anchor` stub cases from `8db99f9` that main does not have. Main's CLI switch is at `cli/src/index.ts` :369 (brief, emit, run, verify, drift, handoff, evidence, lessons). Add `docs search`, `docs ingest` and `skills propose`, and extend `verify`. Do not add `anchor --graph`. |
-| `packages/mcp-server/src/config.ts` (+7) | yes | **adapt** (`config.ts`) | Re-add `planesFromEnv` fields by hand. The hunk context relies on `8db99f9`'s `loadMemoryPolicy`, which main lacks. |
-| `packages/mcp-server/src/mcp.ts` (+26) | yes | **rewrite** (tool registration) | P's `docs_search` returns raw `{ok,status,body}`. Main's contract requires chunk, heading path, source URL and commit, with a 10-minute Dragonfly cache. It also needs registration in `KNOWN_TOOLS` and the audit policy (FAIL_OPEN). |
-| `packages/mcp-server/src/planes.ts` (+194) | n/a (new) | **adapt** → `planes/` | Keep `planesFromEnv`, `parseRedisUrl`, `hindsightRecall` and `RAG-backendSearch` (`POST {RAG-backend_URL}/api/v1/retrieval`, which needs `dataset_ids` `[UNVERIFIED]`). Replace the raw RESP client, which has no TLS for `rediss://` and no caller, with Bun's built-in Redis client `[UNVERIFIED API in bun 1.4]`. Drop `anchorMemoOnDevnet`: it uses `solana` from PATH with no `--output json` and scrapes the signature with a regex. D's `ledger/src/solana.ts` uses an absolute path, `--fee-payer` and JSON output. |
-| `packages/mcp-server/src/planes.test.ts` (+55) | n/a | **adapt** | Follows the split. |
-| `packages/mcp-server/src/service.ts` (+10) | yes | **rewrite** (`service.ts`) | Main's `brief()` wraps `composeBrief` in observer/SLO timing. Add Hindsight recall as a fail-open section inside the 1.5 s brief budget (`docs/data-planes.md` §Fail-open), reading cross-bank as the docs specify. |
-| `packages/miner/src/teachable.ts` (+18/−6) | n/a (no `packages/miner` on main) | **drop** | It depends on `8db99f9` stub types (`TeachableMoment`, `AgentCard`), and its per-teachable memo `substrate:<graph_id>:<framing>` cannot be checked by D's `memo.ts` `parseMemo`. Teachable anchoring is redesigned below (E). |
+## New Components vs Modified Files
 
-### C. Port map for D-only files (Phases 3–7; not on U)
-
-| Area | Files (LOC) | Verdict | Target / reason |
-|---|---|---|---|
-| A | `packages/collectors/src/cursor-stop.ts` (220) + test | **fits** | Cursor stop hook: copies a redacted transcript and emits `session.end` (already a kind). It feeds the miner. |
-| A/F | `packages/projector/src/cursor.ts` (+25) | **fits** | Main's file is unchanged since `31d236a`, so the hunk applies. Ship it with `cursor-stop.ts`. |
-| F | `mcp-server/src/skills/propose.ts` (640), `propose-auth.ts` (38), `frontmatter.ts` (20), tests | **adapt** (`redact.ts`, `service.ts`, `mcp.ts`, `server.ts`) | git + `gh pr create --repo swcstudiospace/agent-skills` through `execFile`, with gh's stored credential (`/usr/bin/gh`). `propose-auth` is rebuilt on main's `McpCaller`: an authenticated surface, or the `x-substrate-propose-key` header for the root-only key file. Remove the hard-coded `Refs SPE-2734` from the commit message. |
-| F | `mcp-server/src/redact.ts` (+209), `redact.test.ts` | **adapt** (merge) | Add D's D-04 rules (`<private>`, lowercase api-key, AWS/Google/Slack/npm/GitLab/DO/`sk-proj`/`pk-`/`rk-`) and the `redactSkillContent`/`scanSkillFiles` engine. **Keep** main's `COUNTER_KEY`/`isCount`: D would redact `input_tokens` counts. |
-| F | `projector/src/skills.ts` (468), `skills-sync.ts` (137), `omp/substrate-skills.ts` (251), tests | **fits** | Fixes the failing `substrate-skills-sync.timer` without changing the unit. |
-| F | `packages/miner/**` (`substrate_miner/{__init__,__main__,bridge,monitor}.py`, `pyproject.toml`, tests, `skills/substrate-skill-miner/SKILL.md`, `hermes/substrate-skill-miner-monitor.sh`) | **fits** | Fixes the failing `substrate-skills-bridge.timer`. The Hermes cron skill is the "hourly miner". |
-| F | `infra/vps/substrate-skills-{sync,bridge}.{service,timer}` | **fits** | Identical to the installed units, which fire every 5 min and fail (`systemctl list-units`). |
-| G | `mcp-server/src/desktop/actions.ts` (111), `driver.ts` (359), tests; `infra/desktop/substrate-desktop.sh` (146) | **adapt** (`types.ts` `desktop.action`; `mcp.ts`; `service.ts` `runDesktop`; audit and `KNOWN_TOOLS`) | Without `desktop.action` in `EVENT_KINDS`, `normalizeEvent` rejects the driver's events and the failure is swallowed, leaving zero audit rows. Guard: `caller.surface !== null`. This does not depend on Phase 4 `propose-auth`. |
-| H | `packages/host/src/{api,audit,hostfns,main,mcp-proxy,options,sandbox-options,sandbox-provider,seed,substrate,sync,tasks,telegram,vm}.ts` (~4.3k), `package.json`, `package-lock.json` | **adapt**, with `substrate.ts` **rewritten** | `substrate.ts` is an anonymous JSON-RPC client with no `lease_id` and no heartbeat. `tasks.ts` must persist the `lease_id` (0600) and run a heartbeat per task. `seed.ts` writes an MCP entry with no headers. `main.ts` hard-codes the operator checkout path. `api.ts`, `telegram.ts` and `mcp-proxy.ts` fit. Pinned to `@rivet-dev/agentos` 0.2.21, with workarounds for three of its defects in `vm.ts`; npm latest is 0.2.22 per the scout's `npm view`. |
-| H | `dispatcher/.../host.py` (224) + `test_host.py`; `infra/vps/substrate-host.service` (52); `infra/sandbox/Dockerfile` (60) | **fits** after C; the unit needs **adapt** | Unit: add a token line. Its `WorkingDirectory` is the operator checkout's `packages/host`; the unit is inactive and dead now. |
-| H | `server.ts` `POST /issue`, `mcp.ts` `issue_get`, `service.ts` `getIssue` (D hunks) | **adapt** (`server.ts` via `auditedRest`) | Untrusted-text cap and banner (`ISSUE_TEXT_NOTICE`). Needs `linear.ts` `issueText`. |
-| E | `packages/ledger/src/{merkle,memo,period,rpc,solana}.ts` (411) + tests | **fits** | Pure primitives: RFC 6962 Merkle; memo `substrate:v1:<hour>:<root>:<count>`; the solana CLI argv at `/root/.local/share/solana/install/active_release/bin/solana` (present). Nothing on D calls them. |
-| E | `packages/ledger/package.json` | **adapt** | `main: src/index.ts` exists on no branch. Add `src/index.ts`. |
-| E | `mcp-server/src/chain.ts` (253) + test | **drop** (keep the idea) | A global `IngestChain` conflicts with main's per-session `lastHash`/`chainTip`, `ensureAppendMode` and the `EmitResult` shape. See the ledger decision below. |
-| E | `greptime.ts` (+187/−51), `event.ts` (+120), `fixtures/pre-cutover-rows.json` | **adapt selectively** | Take `rowToEvent`, `hourEvents`, `lastEventBefore` and `verifyGlobalChain` (needed to verify the D-era segment), plus the period-keyed `anchors` DDL. Drop `insertEvents`/`chainHead`, and the `lastHash` removal (main's `append` and `handoff` still call it). |
-| E | `cli/src/index.ts` (D +203) | **adapt** | Hour lines in `verify` and `SUBSTRATE_VERIFY_TIMEOUT_MS`. `skills propose` belongs to F. |
-| — | `README.md`, `docs/railway-tailscale.md`, `docs/data-planes.md` | **drop** | Main already took them in `ace4a62`. |
+| # | File | New/Modified | Phase | What |
+|---|------|--------------|-------|------|
+| 1 | `packages/mcp-server/src/types.ts` | Modified | 87 | `"zcode"` in `SURFACES` (after `rivet-agentos`, `substrate` stays last) |
+| 2 | `packages/mcp-server/src/vocabulary-lock.test.ts` | Modified | 87 | Closed literal gains `"zcode"` |
+| 3 | `scripts/phase-close-check.ts` (+ `.test.ts`) | Modified | 87 | Gate accepts the reviewed zcode addition |
+| 4 | `docs/event-vocabulary.md` | Modified | 87 | Reviewed-addition record |
+| 5 | `packages/cli/src/plugins.ts` | Modified | 87 | `PLUGIN_SURFACES` + `PATHS` zcode row |
+| 6 | `packages/cli/src/plugins.test.ts` | Modified | 87 | Probe test rows |
+| 7 | `packages/projector/src/agent-plugins.ts` (or new `packages/projector/src/zcode-connector.ts`) | Modified (new bundle fn) | 88 | `zcodeBundle()`: `.zcode-plugin/plugin.json` + `.mcp.json` + `hooks/hooks.json`, reusing `jsonEntry()`/`TURN_HOOKS` |
+| 8 | `packages/cli/src/connect.ts` (proposed) | **New** | 88 | `substrate connect stdio` — stdio↔HTTP bridge resolving the bearer via `token.ts` (only if the template spike fails; the design hedge) |
+| 9 | `packages/cli/src/session/hook-config.ts` | Modified | 89 | `zcode` target; deterministic printed config |
+| 10 | `packages/cli/src/session/command.ts` | Modified | 89 | Usage text for the new target |
+| 11 | `packages/cli/src/session/hook-config.test.ts` (+ hook tests) | Modified | 89 | Pin the printed zcode text |
+| 12 | `docs/swarm-workspace.md` (or a new `docs/zcode-surface.md`) | Modified/New | 88 | The zcode connector + token split documented |
+| — | `packages/cli/src/token.ts` | Not changed | — | Regex + per-surface file already accept zcode |
+| — | `packages/mcp-server/src/config.ts`, `admission.ts`, `memory-policy.ts`, `flag-registry.ts`, `mcp.ts` | Not changed | — | All derive from `SURFACES` |
+| — | `packages/cli/src/session/hook.ts`, `hook-install.ts`, `transcript-port.ts` | Not changed | — | Graceful defaults for non-claude-code surfaces |
+| — | `scripts/rehearsal.ts` | Not changed | — | Validates against `SURFACES`; per-surface tokens generic |
+| — | `packages/collectors/src/herdr-map.ts` | Not changed | — | herdr has no zcode agent id yet (see pitfalls) |
 
 ## Architectural Patterns
 
-### Pattern 1: Side effects hang off main's lease verdicts, never a second ownership model
+### Pattern 1: Registry-derivative configuration (already built — rely on it)
 
-**What:** Linear and Notion mirroring, the DoD gate and the dispatcher's label swap all run after main's `claimNode`/`releaseNode`/`completeNode` decide. None of them decides ownership.
+**What:** one `as const` surface list; every per-surface capability (tokens, budgets, RBAC, cards, harness) iterates or validates against it.
+**When:** adding a surface. Resist adding per-feature surface lists.
+**Trade-off:** the deliberate CLI replication (`PLUGIN_SURFACES`) and the closed-vocabulary gates mean "add a name" touches 4-6 files in lockstep — by design, so the change is reviewed rather than accidental.
 
-**When to use:** phases B, C and H.
+### Pattern 2: Print-don't-install (ADR 0007 D55-4)
 
-**Trade-offs:** Mirror failures leave Linear briefly stale. They are surfaced as `warning` events, and drift is caught by `coord_drift_scan`. The alternative, U's `ownershipRefusal`, would reintroduce the unfenced (surface, session) ownership that SPE-5053 removed.
+**What:** the CLI prints exact, deterministic host configuration; the operator installs it.
+**When:** anything living in the host's own config (`~/.zcode/cli/config.json`, plugin installs).
+**Trade-off:** one manual step per host; in exchange the repository never edits a host's live config and never holds credentials.
 
-```typescript
-// service.ts (main) — sketch
-const result = await this.index.claimNode(/* … lease … */);
-const verdict = decideClaim(/* … */);
-if (verdict.decision === "granted" && result.action !== "renewed") {
-  const failures = await this.mirror.claim({ graphId, nodeId, surface, sessionId, node: result.node, repo, branch });
-  await this.warn(failures, "claim", { surface, graph_id: graphId, node_id: nodeId });
-}
-// completeNode: gate first, lease-fenced release second
-const gate = await this.dodGate.completeIssue(node, dod);           // never throws
-if (!gate.ok) return { completed: false, reason: gate.reason, lease };  // claim kept, issue In Review
-return this.releaseNode(graphId, nodeId, { lease_id }, caller, "completed");
-```
+### Pattern 3: Token as identity, never as config content (v1.2 workspace split)
 
-### Pattern 2: A new tool takes four registrations
-
-**What:**
-1. `mcp.ts` `server.registerTool`, with its guard on `McpCaller`.
-2. `observe.ts` `KNOWN_TOOLS` (:309).
-3. `audit/src/policy.ts` `FAIL_CLOSED_TOOLS` or `FAIL_OPEN_TOOLS`; `policy.test.ts` pins both sets as exhaustive.
-4. A REST twin also needs `KNOWN_ROUTES` (:52) and `auditedRest`.
-
-**Classification:**
-- Fail-closed: `graph_find`, `skills_propose`, `docs_ingest`, `desktop_run`. `desktop_run` is fail-closed because it acts on a desktop; D's view that it could be fail-open is rejected here.
-- Fail-open: `docs_search`, `issue_get`.
-
-**Trade-offs:** it is boilerplate. It is also the only way the v1.0-era tools stay audited.
-
-### Pattern 3: Collectors and timers are thin REST clients with a surface token
-
-**What:** every out-of-process piece posts to `/events`, `/brief`, `/skills/propose` or `/issue` with `Bearer $SUBSTRATE_TOKEN`. The token is a `SUBSTRATE_TOKEN_<SURFACE>` value, written to a 0600 env file per unit, the pattern v1.2 used for swarm tokens. This covers the collectors (herdr, muse, cursor-stop), the projector, the miner, the dispatcher and the host.
-
-**Trade-offs:** each unit needs its own surface token. New surfaces: `herdr`. The dispatcher should get its own surface rather than borrow `hermes`'s; that is a decision for REQUIREMENTS. D's `docs-scraper` is not needed.
-
-### Pattern 4: Ledger anchoring uses ingest time over the existing per-session chain
-
-**What:**
-- Keep main's per-session `hash`/`prev` chain. Its hash input does not change.
-- Stamp a server-side `ingested_at` at insert, outside the hash.
-- Anchor each closed UTC ingest hour: the Merkle root over the event hashes ordered by (`ingested_at`, `id`), with a lag.
-- Write the memo through D's `solana.ts` and store the row in `anchors`.
-
-**Why:**
-- `ts` is collector-supplied. The Grok collector replays old offsets, so an hour bucketed on `ts` keeps changing after it is anchored (`greptime.ts` :524 comment).
-- Moving an event between hours by editing `ingested_at` changes both hours' roots, so `ingested_at` does not need to be hashed.
-
-**Production state that forces the shape:**
-- D's 06-05 cutover already added `agent_events.ingested_at` (`FIELD timestamp(3)`) to production Greptime.
-- It also replaced `anchors` with a period-keyed table: 11 columns, 0 tags, 0 rows. Source: `acc30a8:.planning/phases/06-ledger/06-05-SUMMARY.md`.
-- Main's `CREATE TABLE IF NOT EXISTS "anchors" … PRIMARY KEY ("root")` is a no-op there, but it would build a different schema on a fresh store. Make D's 11-column DDL canonical in main's `migrate()`.
-- Fresh stores also need the `ingested_at` column, which `assertAppendOnly` (`APPEND_ONLY_VERBS`, :197) refuses to `ALTER`. Two options: allow one exact `ALTER TABLE "agent_events" ADD COLUMN "ingested_at"` statement in `migrate`, or declare the column in `CREATE`. The second is enough because `CREATE IF NOT EXISTS` is a no-op on production.
-
-**Teachable anchors:** a teachable moment is an event (a memory `fact` write plus an event row), so the hourly root anchors it with everything else. No per-teachable transaction.
-
-**Trade-off:** rows written between 2026-09-27 (the genesis event `evt_5d1b8c40…`) and the 2026-10-01 switch carry D's global `prev`. Main's per-session `verifyChain` will report those sessions as broken `[INFERENCE: no Greptime read was done]`. Port `verifyGlobalChain` for that window, or mark the window as a legacy segment in `verify`.
-
-## Data Flow
-
-### Key Data Flows
-
-1. **Dispatch (C + B)**
-   1. A human adds `dispatch:hermes` to an unstarted issue.
-   2. The dispatcher tick (every 30 s) runs the `linear.py` candidate query.
-   3. It resolves the issue with MCP `graph_find`, which returns (gid, nid) or `ambiguous`.
-   4. It creates `worktree.py` `/var/lib/substrate/worktrees/<gid>`, with the 5 GiB floor.
-   5. `launcher.py` starts `hermes chat` with an ids-only prompt and the session's surface token.
-   6. Hermes calls `graph_claim`. Main grants the lease and emits the claim event, then `mirror.claim` runs: Linear goes to In Progress, `agent:hermes` is added, every `dispatch:*` label is removed (D `mirror.ts` :203-205), a one-line comment is posted, and the Notion `Agent` is set to hermes.
-   7. `sessions.py` sees the landed claim through `graph_get`.
-   8. Hermes heartbeats and finally calls `graph_complete {lease_id, dod}`. `DodGate` posts to `:8792/v1/complete-issue`. A pass sets Done, releases the lease and marks the Notion row Completed. A fail keeps the issue In Review and the claim held.
-2. **Lane A (H)**
-   1. `dispatch:claude-code` routes through `make_launch_fn` to `host.py` `POST 127.0.0.1:7411/tasks`.
-   2. `tasks.ts` calls `graph_get`, then `graph_claim(surface=claude-code` or `rivet-agentos` — a decision; main already has `rivet-agentos` in `SURFACES`), then `/brief`, then seeds the VM.
-   3. `vmFor(gid)` gives one agentOS actor per Graph ID, with `permissionPolicy: "ask"`.
-   4. The host heartbeats the lease while the VM works, and the host functions commit, push and open the PR.
-3. **Docs (D)**
-   - `docs_search(query)`: a Dragonfly cache lookup (10 min). On a miss, RAG-backend `/api/v1/retrieval` with `RAG-backend_DATASET_ID`. It returns `{chunk, heading_path, source_url, commit}`. Any error returns an empty result with a reason (fail-open).
-   - `docs_ingest(path|repo)`: `redact()` plus the D-04 rules run, then the RAG-backend dataset upload and parse. It emits `docs.ingest` and is fail-closed for the caller. `POST /docs/ingest` is the GitHub Action route that `docs/data-planes.md` §What goes where describes.
-4. **Brief recall (D):** `brief()` asks Hindsight for recall across banks within the remaining part of the 1.5 s budget. The result is cached in Dragonfly for 10 min, and the brief snapshot for 5 min. A Dragonfly outage counts as a bypass, reported in `/healthz` as hit/miss/bypass.
-5. **Skills (F)**
-   1. Omp, Grok or Hermes produce a skill. The Omp extension or `bridge.py` posts it to `POST /skills/propose`.
-   2. `propose.ts` redacts, scans and locks; works in a shared clone; pushes `skill/<surface>/<name>-<ts>`; and runs `gh pr create`.
-   3. A human merges.
-   4. `skills-sync.timer` fast-forwards `/root/agent-skills` and projects symlinks into `~/.claude/skills`, `~/.grok/skills`, `~/.agents/skills` and `~/.config/muse/skills`.
-   5. The `agent-skills` RAG-backend dataset is re-ingested (D).
-6. **Anchor (E)**
-   1. `substrate-ledger-anchor.timer` fires hourly.
-   2. For each closed hour without an anchor: read the hour's hashes by ingest time, compute `merkleRootHex`, `formatMemo`, run `solana transfer … --with-memo … --output json`, and insert into `anchors` (with `slot`, `signer`, `cluster`).
-   3. `substrate verify <gid>` recomputes each hour that holds the graph's events, compares with `anchors.root`, and fetches the transaction through `rpc.ts` `getTransaction` to match the memo.
-7. **A2A Agent Cards (F2):**
-   - `GET /.well-known/agent-card.json` serves the substrate's own card, the A2A discovery path `[UNVERIFIED against the current A2A spec version]`.
-   - `GET /agents/<surface>/agent-card.json` builds `skills[]` from the library's `SKILL.md` frontmatter (`skills/frontmatter.ts`) plus teachable moments, which are governed memory `fact` entries tagged teachable.
-   - It is read-only and fail-open.
-
-### New surface area (summary)
-
-| Kind | Added | Phase |
-|---|---|---|
-| MCP tools | `graph_find`, `skills_propose`, `docs_search`, `docs_ingest`, `desktop_run`, `issue_get` | C, F, D, D, G, H |
-| Tool changes | `graph_complete` gains optional `dod`. `events_verify` (and `/verify`) gain an anchor and hour report. | B, E |
-| REST (substrate-mcp) | `POST /skills/propose`, `POST /docs/ingest`, `POST /issue`, `GET /.well-known/agent-card.json`, `GET /agents/<surface>/agent-card.json` | F, D, H, F2 |
-| REST (substrate-host :7411) | `GET /healthz`, `POST`/`GET /tasks`, `GET /tasks/<gid>/<nid>`, `POST …/terminate`, `POST …/kill` | H |
-| CLI | `substrate skills propose`, `substrate docs search` / `docs ingest`, `verify` hour and anchor lines; `bun packages/ledger/src/anchor.ts --once`; `python3 -m substrate_dispatcher`; `python3 -m substrate_miner bridge --once` / `monitor` | F, D, E, C |
-| Event kinds | `agent.detected`, `agent.status`, `agent.exited`, `brief.delivered`, `skill.propose`, `docs.ingest`, `desktop.action` | A, A, A, A, F, D, G |
-| Surfaces | `herdr`, plus a dispatcher surface (decision) | A, C |
-| Postgres | No new tables. `findNodesByLinear` uses existing `graph_nodes` columns. | C |
-| Greptime | `agent_events.ingested_at` (already live), period-keyed `anchors` (already live, empty) made canonical in `migrate()` | E |
-| systemd | `substrate-collector-herdr`, `-collector-muse`, `-dispatcher`, `-skills-sync` (+timer), `-skills-bridge` (+timer), `-host`, **new** `-ledger-anchor` (+hourly timer). Hermes hourly miner = Hermes cron skill. `substrate-desktop` = Docker `restart=unless-stopped`. | A, C, F, H, E, G |
-| Env names | `HERMES_LINEAR_URL`, `SUBSTRATE_DOD_GATE_TIMEOUT_MS`, `SUBSTRATE_MUSE_REPOS`, `SUBSTRATE_PROPOSE_KEY_FILE`, `RAG-backend_URL`/`RAG-backend_API_KEY`/`RAG-backend_DATASET_ID`, `HINDSIGHT_URL`/`HINDSIGHT_API_KEY`/`HINDSIGHT_BANK[_PREFIX]`, `DRAGONFLY_URL`, `SOLANA_RPC_URL`, `SOLANA_ANCHOR_KEYPAIR`, `SOLANA_ANCHOR_PUBKEY`, `SUBSTRATE_VERIFY_TIMEOUT_MS`, `SUBSTRATE_HOST_URL`, `SUBSTRATE_DISPATCH_DISABLED`, `SUBSTRATE_DISPATCH_MODEL`, plus the host set (`SUBSTRATE_HOST_ROUTE`, `RIVETKIT_STORAGE_PATH`, `SUBSTRATE_APPROVAL_*`, …) | all |
-
-## Suggested Build Order (phases from 16; one reviewable PR each)
-
-| # | Phase | Areas | Depends on | Ships | Why here |
-|---|---|---|---|---|---|
-| **16** | Production baseline and Phase 0 UAT | I | — | Re-run the 8 UAT scenarios against main (19 tools now, not 9), starting from the September results (5 pass; 4 partial; 5 and 6 issue). Close 4–6 with cross-repo changes: merge the claude-ultrathink `fetchBrief` PR #1, add a `graph_register` call to the `ultrathink-kickoff` skill, install the post-commit hook and the Cursor hook appends (`projector/src/cursor.ts`, `collectors/src/install-git-hook.ts`). The operator resolves the stray `substrate-mcp` holding :7410 so the unit runs main. Scenario 7 (outage) runs under approval. | Every later live proof needs production on main, and today it is not (see Pitfalls). No dependency on substrate code. The other-repo PRs are the long pole. |
-| **17** | Lane B collectors | A | 16 | `types.ts` (`herdr`, `agent.*`, `brief.delivered`); `redact.ts` merge of the D-04 rules (keep `COUNTER_KEY`); `herdr*.ts`, `muse.ts`, `projector/muse.ts`, `cursor-stop.ts` + the `cursor.ts` hunk; the two collector units | Repairs units already running from code that is gone from main. The redact merge lands first because every later phase emits through it. About 1.5k LOC, mostly as-is. |
-| **18** | Skills sync, propose and bridge | F (part 1) | 17 (redact) | Skill redaction engine; `skills/*`; `Substrate.proposeSkill`; `skills_propose` and `POST /skills/propose` on `McpCaller`; CLI `skills propose`; projector `skills.ts`/`skills-sync.ts`; Omp extension; `packages/miner`; the 4 units | Stops the two timers that fail every 5 minutes. Self-contained. |
-| **19** | Claim mirror and DoD gate | B | 16 | `linear.ts`, `notion.ts`, `mirror.ts`, `dod-gate.ts`; config fields; mirror hooks in main's claim/release/complete; `graph_complete.dod`; a rewritten `service.test.ts` | The dispatcher's label swap is `mirror.claim` removing `dispatch:*`, so this phase must come first. |
-| **20** | substrate-dispatcher | C | 19 | `findNodesByLinear` + `graph_find`; `packages/dispatcher` with bearer auth and a lease-aware prompt (heartbeat); the unit; the dispatcher surface token | Proof: label an issue `dispatch:hermes`; a session claims, Linear shows `agent:hermes`, Notion shows Agent hermes. |
-| **21** | Docs plane | D | 17 (redact) | `planes/` (RAG-backend, Hindsight, Dragonfly); `docs_search` with citations and cache; redacting `docs_ingest` and `POST /docs/ingest`; brief recall; `/healthz` cache stats; CLI `docs` | Independent of 19–20; can run in parallel. Its bank-model decision comes from REQUIREMENTS. |
-| **22** | Ledger anchor and verify | E | 16 | `packages/ledger` primitives + `index.ts`; `ingested_at` stamping; canonical `anchors` DDL; `anchor.ts` and the hourly timer; `verify` checking anchors through `rpc.ts`; the legacy D-segment verifier | Independent. The live devnet run needs operator approval and a funded `SOLANA_ANCHOR_PUBKEY`; funding was owner-skipped in 06-03. |
-| **23** | A2A Agent Cards, teachable moments, Hermes hourly miner | F (part 2), E (teachable) | 18, 22 | `agent-card.ts` and its routes; teachable `fact` writes; the Hermes cron miner with `substrate-skill-miner/SKILL.md` | Needs the library (18) and anchoring (22) for "teachable anchors". Only stubs exist anywhere, so this is new design. |
-| **24** | desktop_run | G | 17 | `desktop/*`, `desktop.action` kind, `runDesktop`, a fail-closed audit entry, `substrate-desktop.sh` | Small and independent. Could run in parallel from 18 onward. |
-| **25** | Lane A host | H | 20 (dispatcher), 19 (`issue_get` needs `linear.ts`), 18 (skill library mounts) | `packages/host` with the client rewritten (token, `lease_id`, heartbeat); `host.py`; `issue_get` and `/issue`; the host unit; the sandbox image; the disk gate (≥10 GiB for images, 5 GiB worktree floor) | Heaviest and riskiest: pinned 0.2.21, approvals off, and 22 GB free on `/`. It goes last so the earlier proofs do not wait on it. |
-
-**Critical path:** 16 → 19 → 20 → 25. 17 → 18 → 23 and 22 → 23 are side chains. 21 and 24 float.
-
-## Scaling Considerations
-
-| Scale | Adjustment |
-|---|---|
-| Today: one VPS, about 10 surfaces, 2 concurrent dispatched sessions | Single `substrate-mcp`. The dispatcher caps at 2 (`sessions.py`). The host runs one VM per open Graph ID. |
-| More dispatch | Disk breaks before CPU: worktrees plus sandbox images on a 95%-full `/`. Prune worktrees on `graph_complete`. |
-| More events | Anchoring is O(events per hour) once an hour, which is trivial. The verify read path (`hourEvents`) needs bounded windows. |
-
-### Scaling Priorities
-
-1. **First bottleneck:** free disk (22 GB). The worktree gate (5 GiB), the image gate (10 GiB) and the desktop gate (10 GiB) must all hold together.
-2. **Second bottleneck:** Linear API rate limits from the dispatcher poll (30 s) plus the mirror writes. Tune the cadence and do not poll faster.
+**What:** the same secret has two names — server-side `SUBSTRATE_TOKEN_ZCODE`, client-side `SUBSTRATE_TOKEN` or the 0600 tokens-dir file; config files name the variable, never the value.
+**When:** the connector, always.
+**Trade-off:** zcode's no-template-expansion rule for config files forces either the plugin path (spike) or the stdio shim; do not trade the invariant away for convenience.
 
 ## Anti-Patterns
 
-### Anti-Pattern 1: Cherry-picking U/D `service.ts` / `mcp.ts`
+### Anti-Pattern 1: Registering zcode in only one of the lockstep files
 
-**What people do:** apply the September hunks.
-**Why it's wrong:** they bring back session-based ownership and `setNodeState`, which main removed on purpose, with a tripwire test. Main's `releaseNode` then loses its fencing.
-**Do this instead:** port the standalone modules whole, then write the call sites fresh against `lease_id`.
+**What people do:** edit `types.ts` and ship.
+**Why it's wrong:** `vocabulary-lock.test.ts` and `bun run check:phase-close` fail at close; `docs/event-vocabulary.md` drifts from the table it documents.
+**Do this instead:** one diff: `types.ts` + lock test + `phase-close-check.ts` (+ its test) + `event-vocabulary.md`; and always in tandem `plugins.ts` (`PLUGIN_SURFACES` *and* `PATHS` — the replication is documented and deliberate).
 
-### Anti-Pattern 2: Taking D's `redact.ts` whole
+### Anti-Pattern 2: Assuming Claude Code's config semantics port to zcode
 
-**What people do:** overwrite main's file to get the D-04 rules.
-**Why it's wrong:** main's `COUNTER_KEY` exemption is lost, `input_tokens` counts get redacted, and the cost and token metrics break.
-**Do this instead:** merge the rules and the skill API into main's file.
+**What people do:** print the Claude `${SUBSTRATE_TOKEN}` template entry and tell the operator to paste it into `~/.zcode/cli/config.json`.
+**Why it's wrong:** zcode does not expand config-file templates; the session sends a literal bearer, gets 401/anonymous, and — because everything fails open — looks healthy while unbriefed and untraced.
+**Do this instead:** plugin bundle (after the spike) or the stdio shim; verify with a live authorized call, not a clean exit.
 
-### Anti-Pattern 3: A second global hash chain
+### Anti-Pattern 3: Inventing zcode integrations the host does not declare
 
-**What people do:** port `chain.ts` to get anchoring.
-**Why it's wrong:** it replaces main's `emit`/`EmitResult` and the per-session `lastHash` used by `handoff`, and it duplicates what `append_mode` plus `ensureAppendMode` already guarantee.
-**Do this instead:** stamp `ingested_at` and anchor by hour (Pattern 4).
+**What people do:** add `HERDR_AGENT_SURFACES.zcode`, a zcode `hook-install` target, or transcript-ref support preemptively.
+**Why it's wrong:** herdr 0.9.1 has no zcode `IntegrationTarget` (mapping one invents detection); ADR 0007 maps no zcode events, and `hook-install` is claude-code-only by recorded decision; zcode transcript pointers are unverified.
+**Do this instead:** leave the graceful defaults (marker-only rollback, no transcript pointer) and record the SessionStart→baseline mapping as the one new decision.
 
-### Anti-Pattern 4: Anonymous internal clients
+## Scaling Considerations
 
-**What people do:** keep D's dispatcher, host and seed clients without `Authorization`.
-**Why it's wrong:** main returns 401 as soon as any `SUBSTRATE_TOKEN_*` exists, so they fail silently in production.
-**Do this instead:** give each unit its own surface token through its env file.
+| Scale | Impact of adding zcode |
+|-------|------------------------|
+| One host, a few sessions | One more bearer map entry, one budget bucket per class, one memory bank (`agent:zcode`), one plugin cache dir. Negligible. |
+| All 11 surfaces active + swarm | Bucket keys and metric labels grow linearly with surfaces — already the model (`surface` is a bounded metric label, `admission.ts:388-390`). |
+| Surfaces with distinct load profiles | Use `SUBSTRATE_BUDGET_ZCODE_<CLASS>_RPS/_BURST` overrides after shadow-mode observation; no code. |
 
 ## Integration Points
 
 ### External Services
 
-| Service | Integration | Notes |
-|---|---|---|
-| Linear GraphQL | `linear.ts` (server), `linear.py` (dispatcher) | Label changes are additive only (`addedLabelIds`/`removedLabelIds`), never `labelIds`. `LINEAR_API_KEY` is in `substrate.env`. |
-| Notion API | `notion.ts` | Writes only 4 properties. Refuses pages outside `NOTION_TASK_GRAPH_DS`. |
-| hermes-linear-connector | `dod-gate.ts` → `:8792/v1/complete-issue` | Listening on loopback. The 35 s timeout must exceed the connector's own 30 s. |
-| RAG-backend / Hindsight / Dragonfly | `planes/*` over Tailscale forwarders | Fail-open, except `docs_ingest`. Production endpoint names are in `docs/railway-tailscale.md`. |
-| Solana devnet | `ledger/solana.ts` (CLI argv) + `rpc.ts` (fetch) | Uses the absolute CLI path, because systemd's PATH lacks it. Keypair path from `SOLANA_ANCHOR_KEYPAIR`; `/etc/substrate/ledger-devnet.json` exists. |
-| GitHub `swcstudiospace/agent-skills` | git + `gh` (stored credential, `HOME=/root`) | No token env var. |
-| herdr 0.9.1 | Unix socket ND-JSON | Not the CLI. |
-| agentOS (`@rivet-dev/agentos` 0.2.21) | in-process actor, engine on :6420 | No KVM needed (V8/WASM, per D `03-CONTEXT` D-01). |
-| Docker | `substrate-desktop` webtop (6081), `substrate-sandbox:0.1` | `--pull never`. The keep label stops the daily prune from removing them. |
+| Service | Integration Pattern | Notes |
+|---------|---------------------|-------|
+| zcode client (this runtime) | Plugin bundle and/or config-file MCP entry; plugin/config hooks | Templates expand only for plugin servers; config-file hook schema needs `enabled: true`; strict entry schema drops unknown keys |
+| substrate-mcp (existing) | MCP streamable HTTP `127.0.0.1:7410/mcp`, Bearer | The only door; no direct plane credentials for zcode |
 
 ### Internal Boundaries
 
 | Boundary | Communication | Notes |
-|---|---|---|
-| dispatcher ↔ substrate-mcp | MCP JSON-RPC over `/mcp`, with a bearer token | Reads only: `graph_find`, `graph_get`. |
-| dispatched session ↔ substrate-mcp | MCP with the session's surface token | The session itself claims, heartbeats and completes; the dispatcher never claims for it. |
-| host ↔ substrate-mcp | MCP plus `/brief` and `/issue` | The host holds the lease for its VM tasks and heartbeats it. |
-| collectors, miner, projector ↔ substrate-mcp | REST, `Bearer $SUBSTRATE_TOKEN` | Fail-open on the client side. |
-| substrate-mcp ↔ ledger | in-process import of `packages/ledger` from verify; the anchor job is a separate process | The anchor job reads Greptime directly with the operator store credentials. |
+|----------|---------------|-------|
+| cli ↔ mcp-server | Registry *replication* (`PLUGIN_SURFACES`) | Change both sides in one diff; documented decoupling, not drift |
+| projector ↔ cli | Hook command string contract (`TURN_HOOK_COMMAND` = `CLAUDE_CODE_HOOK_COMMAND`) | Reuse for the zcode bundle so a drift fails a test, not a host |
+| operator ↔ substrate | `/etc/substrate/substrate.env` (server) + 0600 token file (client) | `docs/swarm-workspace.md` split; store-lock secret scan guards tracked files |
 
-## Pitfalls observed on the host (2026-10-08, read-only)
+## Confidence Assessment
 
-- **Production is not on main.** `127.0.0.1:7410` is held by a stray `bun packages/mcp-server/src/index.ts`:
-  - pid 3149064, started 2026-10-01 01:18, parent 1, cgroup `user.slice/session-240.scope`;
-  - cwd is the operator checkout (`ss -ltnp`, `/proc/<pid>/cwd`).
-  - `substrate-mcp.service` crash-loops on "Failed to start server. Is port 7410 in use?" with `NRestarts=119596` (journal 16:30:33).
-  - Phase 16 has to resolve this, with operator approval.
-- **Units installed from D run code that is absent from main:**
-  - `substrate-collector-herdr` and `-muse` have been active since 2026-09-29 from modules already loaded in memory; their next restart fails.
-  - `substrate-dispatcher` has `NRestarts=114888`.
-  - `substrate-host` is inactive.
-  - The operator checkout still holds untracked `packages/{dispatcher,miner,host/node_modules}` leftovers.
-- **Production Greptime has D's schema:** `ingested_at` and the period-keyed `anchors`. It also has D-era global-chain rows (Pattern 4).
+| Area | Confidence | Reason |
+|------|------------|--------|
+| Registration file map (new vs modified) | HIGH | Every file read at source; the lockstep behaviour of the gates is stated in their own headers |
+| Server-side auto-derivation | HIGH | `tokenConfig`, admission, RBAC, flag registry, mcp schema all cite `SURFACES` directly |
+| zcode config locations & schemas | HIGH | From the client's shipped 0.3.0 skills; live host config cross-checked (no existing substrate entry) |
+| Connector design | MEDIUM→HIGH after spike | The no-template-expansion constraint is documented HIGH; arbitrary-env expansion in plugin MCP entries is undocumented — one probe settles it |
+| Hook mapping | MEDIUM→HIGH after spike | Event/matcher/timeout model documented HIGH; zcode's Stop stdin envelope shape is not — one live run settles it |
+| Phase decomposition | MEDIUM | Dependencies are structural (registration precedes everything); sizing is an estimate |
+
+## Open Questions (phase-specific, cheap to close)
+
+- **[SPIKE, phase 88]** Does a plugin-provided zcode MCP entry expand `${SUBSTRATE_TOKEN}` / `${SUBSTRATE_URL}`? If yes, the plugin bundle alone suffices; if no, build `substrate connect stdio` (new component #8).
+- **[SPIKE, phase 89]** Does zcode's `Stop` hook stdin envelope carry `session_id` and `cwd` in the substrate parser's shape? Printed config can hedge with `--session "${CLAUDE_SESSION_ID}"` regardless.
+- **[Owner decision, phase 88]** Whether to permit a literal Authorization header in user-scope config as a last-resort connector (breaks the no-secret-in-config rule; not recommended).
+- **[Owner decision, phase 87]** Placement of `"zcode"` in the `SURFACES` literal (recommended: with the agent surfaces, after `rivet-agentos`) — any position shifts the phase-close index diff, so the gate edit follows the placement either way.
+- **[Deferred]** herdr detection of zcode panes (`HERDR_AGENT_SURFACES.zcode`) — only when herdr grows a zcode `IntegrationTarget`.
 
 ## Sources
 
-- Git (worktree `/root/src/worktrees/agent-substrate-v13`):
-  - `git diff --stat 31d236a substrate/ut-mughkkc0-73909228`
-  - `git diff --stat 31d236a acc30a8`
-  - `git diff substrate/ut-mughkkc0-73909228 acc30a8`
-  - `git show --stat 21652a2`, `8db99f9`
-  - `git merge-base --is-ancestor`, `git branch -a --contains 354310c be77187`
-- Main source: `origin/main` `packages/mcp-server/src/{types,mcp,service,config,server,observe,index-store,lease,greptime,event,redact}.ts`, `packages/audit/src/policy.ts`, `packages/cli/src/index.ts`, `infra/vps/*`
-- D planning: `acc30a8:.planning/phases/0{0..7}-*/…-VERIFICATION.md`, `06-ledger/06-05-SUMMARY.md`, `03-*`/`05-*` summaries (via the read-only worktree `/root/src/worktrees/agent-substrate-p15` at `6708cc3`; `git diff --stat 6708cc3 acc30a8 -- packages infra` is empty)
-- Build plan: `local://build-plan-v02.md` §3.3, §3.4, §4.1, §4.4, §5.1, §7, §10; `local://build-plan-v03.md` §6, §8
-- Repo docs: `docs/data-planes.md`, `.planning/PROJECT.md` (v1.3), `.planning/MILESTONES.md`, `.planning/milestones/v1.0-phases/00-brief/0-UAT.md`
-- Host: `systemctl show/list-units/list-timers substrate-*`, `journalctl -u substrate-mcp|substrate-dispatcher`, `ss -ltnp`, `df -h /`, `herdr --version`, `which orca solana gh muse hermes`
-- npm: `@rivet-dev/agentos` latest is 0.2.22 (scout `npm view`). Pinned at 0.2.21 in D `packages/host/package.json`.
+- Repo (all HIGH, read 2026-11-28): `packages/mcp-server/src/types.ts` (SURFACES), `config.ts` (tokenConfig 962-1010, tokenEnvName 937-938, budget overrides 1869-1881, surfaceForToken 2092), `admission.ts` (buckets, ROUTE/TOOL_CLASSES), `mcp.ts` (surfaceSchema 73, attribution), `memory-policy.ts` (wildcard grants, isKnownSurface), `flag-registry.ts:184`, `planning/steering-sessions-store.ts:20`, `agent-card.ts`; `packages/cli/src/plugins.ts` (PLUGIN_SURFACES, PATHS, probe), `token.ts`, `session/hook-config.ts`, `session/hook.ts` (envelope 129-155, transcript gate 226), `session/hook-install.ts`, `session/transcript-port.ts`, `session/command.ts`, `index.ts` (plugins wiring, DEFAULT surface), `steer/index.ts:73`; `packages/projector/src/swarm-workspace.ts` (templates 54-75), `agent-plugins.ts` (bundles); `packages/collectors/src/herdr-map.ts`, `event-sources.ts` + `event-sources.test.ts`; `scripts/phase-close-check.ts` + test, `scripts/rehearsal.ts`; `packages/mcp-server/src/vocabulary-lock.test.ts`, `admission.test.ts:578`, `plugins.test.ts`
+- Repo docs (HIGH): `docs/swarm-workspace.md` (token split, expand-from-env premise), `docs/event-vocabulary.md` (closed vocabulary), `docs/adr/0007-checkpoint-triggers-and-sibling-hooks.md` (D55-4, printed configuration, operator install), `docs/config-reference.md` (surface-derived flags)
+- Planning (HIGH): `.planning/PROJECT.md` (v1.10 goal, target features, phase numbering 87+), `.planning/STATE.md` (milestone v1.10, status planning)
+- zcode client (HIGH, shipped skills 0.3.0): `zcode-configuration-guide/SKILL.md`, `diagnosing-mcp/SKILL.md` (locations, strict schema, template rule), `diagnosing-hooks/SKILL.md` (7 events, enabled flag, shapes, timeouts), `diagnosing-plugins/SKILL.md`; live plugin caches (`android-emulator/0.1.3/.mcp.json`) and live `~/.zcode/cli/config.json` structure (keys only; no secrets read)
 
 ---
-*Architecture research for: Agent Substrate v1.3 build plan completion*
-*Researched: 2026-10-08*
+*Architecture research for: Agent Substrate v1.10 zcode Integration*
+*Researched: 2026-11-28*

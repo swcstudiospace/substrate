@@ -1,0 +1,3 @@
+# Sync report (Wave 4, n7) — 2026-11-23
+
+Status: **BLOCKED** — no Notion DB ID / Linear team-key confirmed; `/etc/substrate` holds `NOTION_TASK_GRAPH_DS` + `LINEAR_API_KEY` names only (values not read). Local export is the complete artefact (70 issues = 10 phases × 7 tracks); a re-run yields byte-identical keys (sha256 idempotency). No Linear/Notion records created. Retry/backoff spec in notion-linear-mapping.md; partial-success reporting on sync will record `created/updated/skipped/failed` per issue with ledger audit. Unblock on: user confirms Notion DB ID, Linear team/key, and mapping approval.

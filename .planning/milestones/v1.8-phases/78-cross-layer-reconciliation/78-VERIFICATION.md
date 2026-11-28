@@ -1,11 +1,13 @@
 ---
 phase: 78-cross-layer-reconciliation
-verified: 2026-11-18T12:22:19Z
+verified: 2026-11-23T08:44:47Z
 status: human_needed
 score: 2/2 must-haves verified
 covered_files: [
-    ".planning/phases/78-cross-layer-reconciliation/78-01-PLAN.md",
-    ".planning/phases/78-cross-layer-reconciliation/78-SUMMARY.md",
+    ".planning/milestones/v1.8-phases/78-cross-layer-reconciliation/78-01-PLAN.md",
+    ".planning/milestones/v1.8-phases/78-cross-layer-reconciliation/78-SUMMARY.md",
+    ".planning/milestones/v1.8-phases/78-cross-layer-reconciliation/PLAN.md",
+    ".planning/milestones/v1.8-phases/78-cross-layer-reconciliation/SUMMARY.md",
     "package.json",
     "packages/mcp-server/src/cache.ts",
     "packages/mcp-server/src/config.test.ts",
@@ -26,12 +28,12 @@ covered_files: [
     "packages/mcp-server/src/service.ts",
     "scripts/reconcile.ts"
   ]
-covered_digest: "v3:sha256:a508ca57156591b68b10cb67996e85960acfbd6e89fbfd7232e4354b88f9023e"
+covered_digest: "v3:sha256:ed79d15ca3c3637944eb2b5bd91ce7dabf07ced671ffbed7f5cee1a67583b4da"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: human_needed
-  previous_score: 2/2 must-haves verified (record at 0d896577 / c1367953, 2026-11-02)
+  previous_score: 2/2 must-haves verified (record at 357d6b15, 2026-11-18T12:22:19Z)
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -59,9 +61,9 @@ audit_acknowledged:
 # Phase 78: Cross-layer reconciliation Verification Report
 
 **Phase Goal:** The ledger, the index and the cache agree, and any drift is reported with evidence. No drift is repaired destructively without a confirmed plan.
-**Verified:** 2026-11-18T12:22:19Z
+**Verified:** 2026-11-23T08:44:47Z
 **Status:** human_needed
-**Re-verification:** Yes. The prior record (2026-11-02, HEAD `0d896577`, human_needed, 2/2) is superseded. Both success criteria were re-checked against HEAD `357d6b15`. Code changed since `0d896577`: `service.ts` (scheduled tick and single-flight), `index-store.ts`, `config.ts`, `flag-registry.ts`, and the new `reconcile-single-flight.test.ts` (commit `325843e9`). The read and repair modules are unchanged.
+**Re-verification:** Yes. The prior record (2026-11-18T12:22:19Z, HEAD `357d6b15`, human_needed, 2/2) is superseded. Both success criteria were re-checked against HEAD `658c3463`. Since `357d6b15`: `reconcile.ts`, `reconcile-read.ts`, `reconcile-repair.ts`, `reconcile-main.ts`, `reconcile-run.ts` and `scripts/reconcile.ts` are unchanged (zero diff). `service.ts` kept the scheduled tick and single-flight (`startReconcile` :4059, `reconcileTick` :4076, `runScheduledReconcile` :4084) and added the in-memory `/healthz.reconcile` gauge only. `cache.ts` added `readForgetMark` and `redisClient` (additive). `index-store.ts`, `config.ts`, `flag-registry.ts` added the cross-layer graph-pair reads and `SUBSTRATE_RECONCILE_GRAPHS` (additive); the original reconcile reads and flags are intact. `package.json` added unrelated scripts; the `reconcile` script is untouched. The covered set was re-fingerprinted over the moved phase directory (`.planning/milestones/v1.8-phases/`).
 
 ## Goal Achievement
 
@@ -69,8 +71,8 @@ audit_acknowledged:
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1: a scheduled reconcile reports per-layer counts and the first mismatching key, and writes nothing on a clean run | ✓ VERIFIED | `startReconcile` (`service.ts:4079-4090`) starts one unref'd `setInterval` at `SUBSTRATE_RECONCILE_INTERVAL_S`. `reconcileTick` (~:4095) is single-flight through `reconcilePass ??=`. `runScheduledReconcile` (~:4104-4123) calls `runReport` and writes one `[substrate] reconcile {...}` line carrying `counts`, `truncated`, `unchecked_layers`, `first` and `clean`. The read path writes nothing: `reconcile-read.ts` mutates only in-memory `Map`s; `reconcile-run.ts` and `reconcile.ts` make no store writes. Tests: `service.test.ts` "one scheduled tick on a clean fixture logs one clean reconcile line and writes nothing" (:5785) passes. `reconcile-read.test.ts:391` "with the cache off, the cache layer is unchecked..." passes. `reconcile-single-flight.test.ts` "two overlapping ticks run one pass..." passes. |
-| 2 | SC2: repair is a separate confirmed step with a plan record, following the corpus delete rules | ✓ VERIFIED | `executePlan` (`reconcile-repair.ts:134`) is dry by default; `--execute` needs `serverStopped` (refusal at :177-181, before any read or delete). `planRefusal` (:112-123) refuses an item with another action, another match, or an orphan the fresh report does not list as live (checked at :162-165). The flush is a three-pass, prefix-bounded removal (`substrate:v1:*`, bound 1000000, fail-closed) that never removes `budget:` or `emb:` keys. It never touches the ledger or the index. The `plan --out` path refuses to overwrite. Result written to `<file>.result.json` in `finally` (`reconcile-main.ts:212-220`). Tests: `reconcile-repair.test.ts` dry run (:106), digest mismatch (:116), gone orphan (:130), other match (:288), other action (:300), budget/emb preservation (:173); `reconcile-main.test.ts` execute without `--server-stopped` exits 2 (:104), failed flush writes result (:52). Whole file set: 70 pass, 0 fail. |
+| 1 | SC1: a scheduled reconcile reports per-layer counts and the first mismatching key, and writes nothing on a clean run | ✓ VERIFIED | `startReconcile` (`service.ts:4059`) starts one unref'd `setInterval` at `SUBSTRATE_RECONCILE_INTERVAL_S` (:4062). `reconcileTick` (:4076) is single-flight through `reconcilePass ??=` (:4077). `runScheduledReconcile` (:4084) calls `runReport` and writes one `[substrate] reconcile {...}` line carrying `counts`, `truncated`, `unchecked_layers`, `first` and `clean` (:4098). The read path writes nothing: `reconcile-read.ts` mutates only in-memory `Map`s; `reconcile-run.ts` and `reconcile.ts` make no store writes. Tests: `service.test.ts` scheduled-tick tests (2 pass), `reconcile-single-flight.test.ts` and `reconcile-read.test.ts` cache-off covered in the 70-pass run. |
+| 2 | SC2: repair is a separate confirmed step with a plan record, following the corpus delete rules | ✓ VERIFIED | `executePlan` (`reconcile-repair.ts:134`) is dry by default; `--execute` needs `serverStopped` (refusal at :177, before any read or delete). `planRefusal` (:112) refuses an item with another action, another match, or an orphan the fresh report does not list as live (checked at :162). The flush is a three-pass, prefix-bounded removal (`substrate:v1:*`, bound 1000000, fail-closed) that never removes `budget:` or `emb:` keys. It never touches the ledger or the index. The `plan --out` path refuses to overwrite. Result written to `<file>.result.json` in `finally` (`reconcile-main.ts:214-218`). Tests: `reconcile-repair.test.ts` and `reconcile-main.test.ts` in the 70-pass run. |
 
 **Score:** 2/2 must-haves verified. Behavior-unverified: 0 (behavior-dependent truths have named passing tests).
 
@@ -82,16 +84,16 @@ audit_acknowledged:
 | `packages/mcp-server/src/reconcile.ts` | Pure comparators and report | ✓ VERIFIED | `unchecked_layers` on `Report` and `ReportInput`; `clean` derived |
 | `packages/mcp-server/src/reconcile-repair.ts` | Plan-gated flush | ✓ VERIFIED | `planRefusal` (:112), `executePlan` (:134) |
 | `packages/mcp-server/src/reconcile-main.ts` | CLI with plan, repair and result file | ✓ VERIFIED | Exit codes per usage; result file in `finally` |
-| `packages/mcp-server/src/service.ts` | Scheduled timer, single-flight tick, log line | ✓ VERIFIED | `startReconcile`, `stopReconcile`, `reconcileTick`, `runScheduledReconcile`; line object carries `unchecked_layers` (:4118) |
-| `docs/reconcile.md` | Matches the code | ✓ VERIFIED | Line 26 now states the scheduled line carries `unchecked_layers`, which matches `service.ts:4118`. The documentation warning from the prior pass is closed |
+| `packages/mcp-server/src/service.ts` | Scheduled timer, single-flight tick, log line | ✓ VERIFIED | `startReconcile` (:4059), `reconcileTick` (:4076), `runScheduledReconcile` (:4084); line object carries `unchecked_layers` (:4098) |
+| `docs/reconcile.md` | Matches the code | ✓ VERIFIED | Line 26 states the scheduled line carries `unchecked_layers`, which matches `service.ts:4098` |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 | ---- | -- | --- | ------ | ------- |
-| `startReconcile` timer | `reconcileTick` | `setInterval(() => void this.reconcileTick(), ...)` | ✓ WIRED | service.ts:4082 |
-| `reconcileTick` | `runScheduledReconcile` | `reconcilePass ??=` | ✓ WIRED | service.ts:4097 |
-| `runScheduledReconcile` | `runReport` | ledger, index and cache | ✓ WIRED | service.ts ~:4107 |
+| `startReconcile` timer | `reconcileTick` | `setInterval(() => void this.reconcileTick(), ...)` | ✓ WIRED | service.ts:4062 |
+| `reconcileTick` | `runScheduledReconcile` | `reconcilePass ??=` | ✓ WIRED | service.ts:4077 |
+| `runScheduledReconcile` | `runReport` | ledger, index and cache | ✓ WIRED | service.ts:4084 |
 | `repair` CLI | `executePlan` | `reconcile-main.ts` | ✓ WIRED | Tests in reconcile-main.test.ts |
 
 ### Requirements Coverage
@@ -139,15 +141,14 @@ No TODO, FIXME, placeholder or stub markers in the phase-78 files.
 
 ## Gaps Summary
 
-No gaps. Both success criteria hold at HEAD `357d6b15` in code and in named tests. The four items above are live-operator checks, not gaps.
+No gaps. Both success criteria hold at HEAD `658c3463` in code and in named tests. The four items above are live-operator checks, not gaps. Status stays `human_needed`: the staging-host timer, the live Dragonfly flush, the live GreptimeDB lease comparison and the live CLI run have not been exercised, and the cross-layer unit pair is staged under `infra/vps`, not installed. Installing it is an operator step, not a pass.
 
 ## Commands run (targeted, read-only)
 
 - `bun test` on `reconcile.test.ts`, `reconcile-read.test.ts`, `reconcile-repair.test.ts`, `reconcile-main.test.ts`, `reconcile-single-flight.test.ts`: 70 pass, 0 fail.
 - `bun test packages/mcp-server/src/service.test.ts -t "reconcile|scheduled"`: 2 pass, 0 fail.
-- Named checks: `service.test.ts` one-scheduled-tick (1 pass), `reconcile-read.test.ts` cache-off (1 pass).
 
 ---
 
-_Verified: 2026-11-18T12:22:19Z_
+_Verified: 2026-11-23T08:44:47Z_
 _Verifier: Claude (gsd-verifier)_

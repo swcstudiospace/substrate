@@ -1,19 +1,19 @@
 ---
 phase: 61-session-rollback
-verified: 2026-11-18T12:21:28Z
+verified: 2026-11-23T08:46:47Z
 status: human_needed
 score: 5/6 must-haves verified in the repository; criterion 3 code complete, activation is an operator step
 re_verification:
-  previous_status: gaps_found
-  previous_score: 5 of 6 (criterion 3 PARTIAL)
-  previous_verified: 2026-10-28 (main at 31a9bb36)
+  previous_status: human_needed
+  previous_score: 5 of 6 (criterion 3 MET in code, activation human_needed)
+  previous_verified: 2026-11-18T12:21:28Z (HEAD 357d6b15, branch gsd/autonomous-rerun)
   gaps_closed: []
   gaps_remaining: []
   reclassified:
     - "criterion 3: PARTIAL (gaps_found) -> human_needed. The remaining work is installing the printed hook configuration in a host, which ADR 0007 (D55-4) makes an operator step. It is not a repository gap."
   regressions: []
 covered_files: [".planning/milestones/v1.6-phases/61-session-rollback/CONTEXT.md", ".planning/milestones/v1.6-phases/61-session-rollback/SUMMARY.md", "docs/adr/0005-rollback-semantics.md", "docs/adr/0007-checkpoint-triggers-and-sibling-hooks.md", "docs/runbooks/session-rollback.md", "packages/cli/src/session/checkpoint-worker.ts", "packages/cli/src/session/checkpoint.ts", "packages/cli/src/session/client.ts", "packages/cli/src/session/command.ts", "packages/cli/src/session/hook-config.ts", "packages/cli/src/session/hook.ts", "packages/cli/src/session/omp-fork.ts", "packages/cli/src/session/pending.ts", "packages/cli/src/session/rollback.ts", "packages/cli/src/session/steering-consumed.ts", "packages/cli/src/session/testkit.ts", "packages/cli/src/session/transcript-port.ts", "packages/cli/src/session/trigger-policy.ts", "packages/collectors/src/transcript-ref.ts", "packages/mcp-server/src/memory-forget-plane.ts", "packages/mcp-server/src/memory-forget.ts", "packages/mcp-server/src/session-events.ts", "packages/mcp-server/src/session-rollback.ts", "packages/worktree-snapshot/src/apply.ts", "packages/worktree-snapshot/src/errors.ts", "packages/worktree-snapshot/src/index.ts", "packages/worktree-snapshot/src/journal.ts", "packages/worktree-snapshot/src/lock.ts", "packages/worktree-snapshot/src/paths.ts", "packages/worktree-snapshot/src/pin.ts", "packages/worktree-snapshot/src/plan.ts", "packages/worktree-snapshot/src/policy.ts", "packages/worktree-snapshot/src/proc-stat.ts", "packages/worktree-snapshot/src/restore.ts", "packages/worktree-snapshot/src/runner.ts", "packages/worktree-snapshot/src/scenario.ts", "packages/worktree-snapshot/src/snapshot.ts", "packages/worktree-snapshot/src/testkit.ts", "packages/worktree-snapshot/src/tree.ts", "packages/worktree-snapshot/src/types.ts"]
-covered_digest: "v3:sha256:2aba742a1fb54035119f48e1c163b2e6d4e64744b7fa6bddd9e839a6ec558847"
+covered_digest: "v3:sha256:f3e35ee51950f26707a93a81af355f0ba19f21f937e5d0902563f25984093303"
 behavior_unverified: 0
 overrides_applied: 0
 behavior_unverified_items: []
@@ -30,9 +30,9 @@ human_verification:
 # Phase 61: Session rollback to an exact chat moment with file revert — Verification Report
 
 **Phase Goal:** A session can be rolled back to a checkpoint: files are restored exactly, the chat position is recorded, memory written after the checkpoint stops influencing recall, and the rollback is an append-only event. The revert runs as a CLI under the session's own authority; the substrate server stays read-only on worktrees.
-**Verified:** 2026-11-18T12:21:28Z
+**Verified:** 2026-11-23T08:46:47Z
 **Status:** human_needed
-**Re-verification:** Yes — re-verified against HEAD 357d6b15 (branch `gsd/autonomous-rerun`). The 2026-10-28 record was against main at 31a9bb36.
+**Re-verification:** Yes — re-verified against HEAD 658c3463 (main). This 2026-11-23 record refreshes the 2026-11-18 record (HEAD 357d6b15, branch `gsd/autonomous-rerun`); the 2026-10-28 record was against main at 31a9bb36.
 
 ## Scope and method
 
@@ -42,7 +42,7 @@ human_verification:
 - Targeted runs (exit clean):
   - `bun test packages/worktree-snapshot/src/crash.test.ts`: 7 pass, 0 fail.
   - `bun test packages/cli/src/session/rollback.test.ts`: 37 pass, 0 fail.
-- Commits since 31a9bb36 that touch the phase surface (`f64ebdd7` hook-config, `ffe32957` steering hints, `ac313051` steering credentials, `dbf25466` forget dedupe, `ca482e8e` strict types) left every cited file and test title in place. None of the criterion 1, 2, 4, 5 or 6 evidence was removed.
+- Commits since 357d6b15 (HEAD 658c3463) that touch the phase surface: `hook-install` (`command.ts`, `hook-install.ts` new), claude-code transcript pointer and `steer.directiveListing` partial-listing prune guard (`hook.ts`), unique `steering-consumed.ts` temp names, `settleSession` settle-after-digest replay handling in `session-rollback.ts`, plus doc updates (ADR 0007 `hook-install` paragraph, runbook `hook-install` line). Each leaves every cited file and test title in place. None of the criterion 1, 2, 4, 5 or 6 evidence was removed. Phase 67's `hook-install` remains an operator-run command and this repository never runs it (ADR 0007), so the criterion-3 activation remains human_needed; no automatic checkpoint is observed from code alone (zero `refs/substrate/checkpoints/` refs at HEAD).
 
 ## Success criteria
 
@@ -105,5 +105,5 @@ No repository gaps. Criteria 1, 2, 4, 5 and 6 are met, with targeted test runs g
 
 ---
 
-_Verified: 2026-11-18T12:21:28Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-23T08:46:47Z (HEAD 658c3463)_
+_Verifier: Claude (gsd-verifier, re-verification refresh)_

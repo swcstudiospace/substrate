@@ -1,0 +1,226 @@
+{
+  "tokens_version": "1.1.0",
+  "fidelity": "lofi",
+  "provisional": true,
+  "target": "WCAG-2.2-AA",
+  "screens": [
+    {
+      "screen_id": "SCR-Closeout-Audit",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.phase", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["phase", "status", "evidence", "resume"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["human_needed", "gaps_found", "deferred"] } },
+        { "ref": "ds/Input@1.0", "props": { "kind": "filter", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "filter-input", "row-evidence-link", "row-resume-link", "primary-action"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-20", "AC-17"]
+    },
+    {
+      "screen_id": "SCR-Session-Boundary",
+      "flows": ["operator", "security-reviewer"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.suites", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["suite", "status", "counts"] } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "primary", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "suite-filter", "run-suites-button", "result-table", "evidence-link"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-1", "AC-2"]
+    },
+    {
+      "screen_id": "SCR-CrossRepo-Ops",
+      "flows": ["operator"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.operations", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["operation", "step", "effect", "retry"] } },
+        { "ref": "ds/Input@1.0", "props": { "kind": "decision-text", "min_target_px": 44 } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "primary", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "operation-filter", "step-table", "record-decision-button", "decision-input", "submit-decision"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-3", "AC-4"]
+    },
+    {
+      "screen_id": "SCR-Reconcile-Report",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.ticks", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["layer", "rows", "mutations"] } },
+        { "ref": "ds/Select@1.0", "props": { "options": ["clean-tick", "dirty-tick"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "tick-select", "counts-table", "evidence-link"], "min_contrast": 7.09 },
+      "acceptance_refs": ["AC-5", "AC-6"]
+    },
+    {
+      "screen_id": "SCR-Reflect-Citations",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.retrieval", "success"],
+      "components": [
+        { "ref": "ds/Input@1.0", "props": { "kind": "query", "min_target_px": 44 } },
+        { "ref": "ds/List@1.0", "props": { "max_items": 10 } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["shadow", "enforce"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "query-input", "run-search", "citations-list", "rerank-report"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-7", "AC-8"]
+    },
+    {
+      "screen_id": "SCR-Steering-Brief",
+      "flows": ["operator"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.brief", "success"],
+      "components": [
+        { "ref": "ds/Select@1.0", "props": { "options": ["compact", "full"] } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "primary", "min_target_px": 44 } },
+        { "ref": "ds/TextArea@1.0", "props": { "readonly": true } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "profile-select", "queue-directive", "ack-button", "brief-output"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-9", "AC-10", "AC-11"]
+    },
+    {
+      "screen_id": "SCR-Worktree-Fleet",
+      "flows": ["operator"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.worktrees", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["worktree", "branch", "state", "action"] } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "danger", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "fleet-filter", "conflict-table", "prune-button", "prune-result"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-12", "AC-13"]
+    },
+    {
+      "screen_id": "SCR-Ingest-Evidence",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.graph", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["repository", "state", "entities", "relations", "dry_run_marker"] } },
+        { "ref": "ds/Link@1.0", "props": { "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "repo-filter", "presence-table", "sample-entities-link", "sample-relations-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-14", "AC-15"]
+    },
+    {
+      "screen_id": "SCR-Tracker-Mirror",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.mirror", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["phase", "linear", "notion", "evidence", "gate"] } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "primary", "disabled_until": "dod-gate-pass", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "parity-filter", "issue-table", "evidence-link", "gate-verdict", "done-action"], "min_contrast": 6.7 },
+      "acceptance_refs": ["AC-16", "AC-17"]
+    },
+    {
+      "screen_id": "SCR-Ops-Quality",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.quality", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["plane", "idempotency_replay", "breaker_state", "audit_chain"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["closed", "open", "half-open"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "plane-filter", "quality-table", "breaker-state", "evidence-link"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-18", "AC-19"]
+    },
+    {
+      "screen_id": "SCR-Decomposition-Proposals",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.proposals", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["phase", "trace_key", "linear_proposal", "sub_issues", "notion_mirror", "status_enum"] } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "primary", "disabled_until": "operator-confirms-db-team-mapping", "min_target_px": 44 } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["proposed", "approved", "blocked-gated"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "proposal-filter", "proposals-table", "trace-key-link", "approval-action"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-21", "AC-22"]
+    },
+    {
+      "screen_id": "SCR-History-Partitioning",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.history", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["partition", "rows", "compressed_rows", "pruned", "query_p95_ms"] } },
+        { "ref": "ds/Select@1.0", "props": { "options": ["30d-window", "all-history"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["compressed", "hot", "pruned"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "window-select", "partition-table", "evidence-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-23"]
+    },
+    {
+      "screen_id": "SCR-Rollup-Freshness",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.rollups", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["layer", "source_count", "rollup_count", "diff", "rollup_age_s"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["fresh", "stale"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "layer-filter", "rollup-table", "evidence-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-24"]
+    },
+    {
+      "screen_id": "SCR-Telemetry-Views",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.telemetry", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["bucket_hour", "raw_aggregate", "downsampled_aggregate", "diff_pct", "fidelity_30d"] } },
+        { "ref": "ds/Select@1.0", "props": { "options": ["raw", "hourly-downsampled"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "view-select", "bucket-table", "evidence-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-25"]
+    },
+    {
+      "screen_id": "SCR-Burn-Forecast",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.forecast", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["window", "forecast_error_pct", "forecast_p95_ms", "pushdown"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["within-budget", "over-budget"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "window-select", "forecast-table", "evidence-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-26"]
+    },
+    {
+      "screen_id": "SCR-Event-Log-HitRate",
+      "flows": ["operator", "sre"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.eventlog", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["read_path", "ttl_s", "hit_rate_pct", "replay_duplicates", "degraded_authoritative"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["hit", "degraded", "replay-safe"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "path-filter", "hitrate-table", "evidence-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-27"]
+    },
+    {
+      "screen_id": "SCR-Causal-Recall",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.recall", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["item", "source", "chain_link", "banks", "forget_propagated"] } },
+        { "ref": "ds/List@1.0", "props": { "max_items": 50 } },
+        { "ref": "ds/Button@1.0", "props": { "variant": "danger", "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "recall-input", "recall-list", "forget-button", "evidence-link"], "min_contrast": 6.47 },
+      "acceptance_refs": ["AC-28"]
+    },
+    {
+      "screen_id": "SCR-Hybrid-Retrieval",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.retrieval", "success"],
+      "components": [
+        { "ref": "ds/Input@1.0", "props": { "kind": "query", "min_target_px": 44 } },
+        { "ref": "ds/List@1.0", "props": { "max_items": 5, "cited_source_required": true } },
+        { "ref": "ds/Table@1.0", "props": { "columns": ["metric", "value", "threshold"] } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "query-input", "run-search", "citations-list", "metrics-table"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-29"]
+    },
+    {
+      "screen_id": "SCR-Quality-Gate",
+      "flows": ["operator", "auditor"],
+      "states": ["default", "loading", "error.network", "error.validation", "empty.gates", "success"],
+      "components": [
+        { "ref": "ds/Table@1.0", "props": { "columns": ["gate", "result", "baseline", "greptile_findings"] } },
+        { "ref": "ds/StatusChip@1.0", "props": { "variants": ["pass", "fail", "blocked"] } },
+        { "ref": "ds/Link@1.0", "props": { "min_target_px": 44 } }
+      ],
+      "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["h1-title", "gate-filter", "gates-table", "pr-link", "greptile-link"], "min_contrast": 6.19 },
+      "acceptance_refs": ["AC-30", "AC-31"]
+    }
+  ]
+}

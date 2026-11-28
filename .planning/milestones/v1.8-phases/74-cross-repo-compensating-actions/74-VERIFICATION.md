@@ -1,17 +1,17 @@
 ---
 phase: 74-cross-repo-compensating-actions
-verified: 2026-11-19T12:00:00Z
+verified: 2026-11-23T08:44:14Z
 status: human_needed
 score: 3/3 success criteria verified
-covered_files: [".planning/REQUIREMENTS.md", ".planning/phases/74-cross-repo-compensating-actions/74-01-PLAN.md", ".planning/phases/74-cross-repo-compensating-actions/74-01-SUMMARY.md", "docs/worktree-fleet-api.md", "packages/mcp-server/src/admission.ts", "packages/mcp-server/src/cross-repo-ops.ts", "packages/mcp-server/src/cross-repo-store.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/route-policy.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.ts"]
-covered_digest: "v4:sha256:af6f9bc5a12f862516e129ebb47d7c4b8d111dcf0baf84028fe0fa9d5d8719de"
+covered_files: [".planning/milestones/v1.8-phases/74-cross-repo-compensating-actions/74-01-PLAN.md", ".planning/milestones/v1.8-phases/74-cross-repo-compensating-actions/74-01-SUMMARY.md", "docs/worktree-fleet-api.md", "packages/mcp-server/src/admission.ts", "packages/mcp-server/src/cross-repo-ops.ts", "packages/mcp-server/src/cross-repo-store.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/route-policy.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.ts"]
+covered_digest: "v3:sha256:b189431dd6e1c1e974a1e82882861b8b89b37f59bd1afe7990cd165645c6d004"
 overrides_applied: 0
 behavior_unverified: 0
 re_verification:
   previous_status: human_needed
   previous_score: 3/3
   gaps_closed:
-    - "SC1 route decision (prior human_needed ground: no production caller) — production route and MCP tools now exist and wire to runBranchFanout via the service layer"
+    - "Staleness refresh at HEAD 658c3463 (2026-11-23): prior v4 digest was unrecomputable by the current fingerprint (v1-v3) and covered files changed after 2026-11-19 — re-verified SC1-SC3 against current code, no code gaps; only migration step 43 rehearsal remains human_needed"
   gaps_remaining: []
   regressions: []
 human_verification:
@@ -27,9 +27,9 @@ audit_acknowledged:
 # Phase 74: Cross-repo compensating actions Verification Report
 
 **Phase Goal:** A real operation spanning at least two registered repositories records durable per-repository step state. Partial failure leaves compensated state or explicit needs-attention, never silent partial success; each retry is idempotent.
-**Verified:** 2026-11-19T12:00:00Z
+**Verified:** 2026-11-23T08:44:14Z
 **Status:** human_needed
-**Re-verification:** Yes — after route landing (commit 8b8521b9 and related). Prior report (2026-11-12) was used as leads, not evidence.
+**Re-verification:** Yes — staleness refresh at HEAD 658c3463. Prior report (2026-11-19T12:00:00Z, covered_digest v4) had become stale: v4 is not a known fingerprint version (v1-v3) and covered source files changed after 2026-11-19 (server/service/mcp line drift from unrelated refactors). Prior report was used as leads, not evidence; all citations below were re-checked against HEAD 658c3463.
 
 code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gates apply)
 
@@ -37,11 +37,11 @@ code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gate
 
 Prior verification found `runBranchFanout` referenced only from its own tests and recorded SC1 as human_needed on that ground. That is no longer true. Grep evidence (`crossRepoFanoutReply|crossRepoStatusReply|crossRepoCompensateReply|/cross-repo/` over `packages/mcp-server/src`):
 
-- `packages/mcp-server/src/server.ts:1843` — `POST /cross-repo/fanout` handler, audited fail-closed under `cross_repo_fanout`, calls `substrate.crossRepoFanout(parsed, surface)`; `server.ts:1857` `GET /cross-repo/status`; `server.ts:1866` `POST /cross-repo/compensate` (operator-only, 401/403 before body read).
-- `packages/mcp-server/src/service.ts:6974-6986` — `crossRepoFanout` / `crossRepoStatus` / `crossRepoCompensate` delegate via `withCrossRepo` to `crossRepoFanoutReply` / `crossRepoStatusReply` / `crossRepoCompensateReply` in `cross-repo-ops.ts:549,558,566`, with deps `{ scope, surface, store: this.index.crossRepoStore() }` (`service.ts:6993`); 503 `cross-repo.disabled` when no index store.
-- `packages/mcp-server/src/mcp.ts:1681,1713,1731` — MCP tools `cross_repo_fanout`, `cross_repo_status`, `cross_repo_compensate` registered, calling the same service methods.
-- `packages/mcp-server/src/admission.ts:216-218,305-307` — route/tool admission classes (`write`/`read`/`write`); `packages/mcp-server/src/route-policy.ts:35-37,77-79` — repo-gated declarations naming the grant/allowlist check; `packages/mcp-server/src/observe.ts:702-704` — observability names.
-- `packages/mcp-server/src/cross-repo-ops.ts:459` — `runBranchFanout` holds `operationLocks.run(key, …)` (`cross-repo-ops.ts:284`); `cross-repo-ops.ts:548-566` reply functions call `runBranchFanout` / `crossRepoStatus` / `compensateBranchFanout`; `IndexStore.crossRepoStore()` (`index-store.ts:1189`) builds `PgCrossRepoStore` (`cross-repo-store.ts`), whose transitions are compare-and-set `update`s with closed-set row checks.
+- `packages/mcp-server/src/server.ts:1938,1956,1982` — `POST /cross-repo/fanout` handler, audited fail-closed under `cross_repo_fanout`, calls `substrate.crossRepoFanout(parsed, surface)`; `server.ts:1956` `GET /cross-repo/status`; `server.ts:1982` `POST /cross-repo/compensate` (operator-only, 401/403 before body read).
+- `packages/mcp-server/src/service.ts:7357-7380` — `crossRepoFanout` / `crossRepoStatus` / `crossRepoCompensate` delegate via `withCrossRepo` to `crossRepoFanoutReply` / `crossRepoStatusReply` / `crossRepoCompensateReply` in `cross-repo-ops.ts:549,558,566`, with deps `{ scope, surface, store: this.index.crossRepoStore() }` (`service.ts:7380`); 503 `cross-repo.disabled` when no index store.
+- `packages/mcp-server/src/mcp.ts:1796,1814,1831` — MCP tools `cross_repo_fanout`, `cross_repo_status`, `cross_repo_compensate` registered, calling the same service methods.
+- `packages/mcp-server/src/admission.ts:216-218,305-307` — route/tool admission classes (`write`/`read`/`write`); `packages/mcp-server/src/route-policy.ts:35-37,77-79` — repo-gated declarations naming the grant/allowlist check; `packages/mcp-server/src/observe.ts:711-713` — observability names.
+- `packages/mcp-server/src/cross-repo-ops.ts:455,459` — `runBranchFanout` holds `operationLocks.run(key, …)` (`cross-repo-ops.ts:284`); `cross-repo-ops.ts:549-566` reply functions call `runBranchFanout` / `crossRepoStatus` / `compensateBranchFanout`; `IndexStore.crossRepoStore()` (`index-store.ts:1207`) builds `PgCrossRepoStore` (`cross-repo-store.ts`), whose transitions are compare-and-set `update`s with closed-set row checks.
 
 Conclusion: SC1 is delivered as an operator-visible operation (REST + MCP), not module-only. The prior owner-decision item is closed; SC1 is not human_needed on that ground.
 
@@ -101,7 +101,7 @@ Conclusion: SC1 is delivered as an operator-visible operation (REST + MCP), not 
 No code blocker. SC1's prior human_needed ground (no production caller) is closed by the landed REST+MCP route. Overall status remains `human_needed` solely for the operator-gated migration step 43 rehearsal, recorded in `74-UAT.md`. Gates/formatters were skipped per assignment; Greptile review was not run (owner override 2026-11-19).
 
 ---
-_Verified: 2026-11-19T12:00:00Z_
+_Verified: 2026-11-23T08:44:14Z_
 _Verifier: Claude (gsd-verifier)_
 
 ## Addendum — retained origin/main evidence (2026-11-19, HEAD ee998735)
@@ -117,3 +117,7 @@ Merge note: HEAD above (2026-11-19T12:00:00Z, covered_digest v4) is retained as 
 3. **Default surface policy confirmation** — expected: owner confirms that with `SUBSTRATE_REPO_SCOPES` unset, `repo-scope.ts` granting every authenticated surface every registered repository is acceptable for cross-repo writes, or requires `SUBSTRATE_REPO_SCOPES` set wherever cross-repo writes run. Why human: policy choice, recorded as open for the owner in ROADMAP.md Phase 74.
 
 _Headline verdict above is unchanged by this addendum: no code gaps; remaining items are operator/live._
+
+## Refresh note (2026-11-23, HEAD 658c3463)
+
+Staleness refresh via `query verification.fingerprint` (v3 digest `b189431d…645c6d004`). Covered files (`server.ts`, `service.ts`, `mcp.ts`, `observe.ts`, `index-store.ts`) changed since 2026-11-19 only by unrelated refactors/merges (e.g. `b487b306`); cross-repo wiring, store CAS transitions, `scopedGit` gating and closed refusal codes were re-checked line-by-line and hold at the refreshed line numbers above. Status remains `human_needed` solely for the operator-gated migration step 43 rehearsal — no new code gap, no regression.

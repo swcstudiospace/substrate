@@ -16,9 +16,9 @@ name: CI
 # them on PATH first) in RUNNER_TEMP, on 127.0.0.1 and a port picked free per job, so parallel jobs
 # on one runner never clash. It exports SUBSTRATE_TEST_PG_URL.
 #
-# The third job, `boot-gate`, is report-only and opt-in twice over: it needs CI_ENABLED and its own
-# repository variable BOOT_GATE. Its rehearsal harness starts Docker containers, so keep
-# BOOT_GATE unset until the harness has a native-process store backend.
+# The third job, `boot-gate`, is opt-in on its own repository variable BOOT_GATE. It is required:
+# while BOOT_GATE is unset the job is skipped (not failed), and once enabled a red run blocks.
+# Its rehearsal harness starts Docker containers, so keep BOOT_GATE unset until the harness has a native-process store backend.
 on:
   pull_request:
   push:
@@ -96,10 +96,8 @@ jobs:
 
   dependency-audit:
     name: Known-vulnerability audit
-    # Advisories appear without any change here, so this never gates a pull request. It runs
-    # on main, on demand and weekly; a red run is the signal to upgrade.
-    if: vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    # Gate on every push and same-repo pull request so a new unlisted high/critical fails the PR.
+    if: vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 10
     steps:
       - name: Check out the repository
@@ -119,15 +117,13 @@ jobs:
         run: bun scripts/audit-gate.ts
 
   boot-gate:
-    name: Boot and prove (report-only)
+    name: Boot and prove
     # Boots this commit against scratch Postgres and GreptimeDB containers on the runner's Docker
-    # (keep BOOT_GATE unset until the harness gains a native-process backend)
     # (the rehearsal harness), proves it over HTTP, freezes the scratch ledger for a real outage,
-    # and removes everything. `continue-on-error` keeps it advisory: a red run is a report, never a
-    # block. It starts containers, so it is off until `gh variable set BOOT_GATE --body true`, and it
-    # does not run on the weekly schedule. No `services:` block: the harness owns its own stores.
+    # and removes everything. Keep BOOT_GATE unset until the harness gains a native-process backend.
+    # It is off (skipped) until `gh variable set BOOT_GATE --body true` and does not run on the weekly schedule.
+    # No `services:` block: the harness owns its own stores. No continue-on-error: a red run blocks.
     if: vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

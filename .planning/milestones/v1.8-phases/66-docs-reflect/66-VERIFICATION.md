@@ -1,18 +1,18 @@
 ---
 phase: 66-docs-reflect
-verified: 2026-11-18T12:22:47Z
+verified: 2026-11-23T08:45:20Z
 status: human_needed
 score: 4/5 success criteria verified in code and targeted tests; criterion 5 live digest and gap run is operator-gated
-covered_files: [".planning/phases/66-docs-reflect/66-CONTEXT.md", ".planning/phases/66-docs-reflect/66-SUMMARY.md", "docs/corpus-reflect.md", "packages/cli/src/corpus/reflect.ts", "packages/corpus/src/authority.ts", "packages/corpus/src/reflect.ts", "packages/corpus/src/supersession.ts", "packages/mcp-server/src/corpus/authority-index.ts", "packages/mcp-server/src/corpus/digest-retain.ts", "packages/mcp-server/src/corpus/rank.ts", "packages/mcp-server/src/corpus/reflect-service.ts", "packages/mcp-server/src/corpus/reflect-store.ts", "packages/mcp-server/src/corpus/telemetry.ts", "packages/mcp-server/src/docs-search.ts"]
-covered_digest: "v3:sha256:e024b76472337d9e7286b19a523f907dcbcbff7900b3b7a55d64040441dc89ba"
+covered_files: [".planning/milestones/v1.8-phases/66-docs-reflect/66-CONTEXT.md", ".planning/milestones/v1.8-phases/66-docs-reflect/66-SUMMARY.md", "docs/corpus-reflect.md", "packages/cli/src/corpus/reflect.ts", "packages/corpus/src/authority.ts", "packages/corpus/src/reflect.ts", "packages/corpus/src/supersession.ts", "packages/mcp-server/src/corpus/authority-index.ts", "packages/mcp-server/src/corpus/digest-retain.ts", "packages/mcp-server/src/corpus/rank.ts", "packages/mcp-server/src/corpus/reflect-service.ts", "packages/mcp-server/src/corpus/reflect-store.ts", "packages/mcp-server/src/corpus/telemetry.ts", "packages/mcp-server/src/docs-search.ts"]
+covered_digest: "v3:sha256:91873204db3e08a23579641a924119be20ee8126cf01ee92348ab2b7fcbfc326"
 behavior_unverified: 0
 overrides_applied: 0
 gaps: []
 re_verification:
-  previous_status: gaps_found
-  previous_verified: 2026-10-30
-  previous_head: 80afb6e5
-  current_head: 357d6b15
+  previous_status: human_needed
+  previous_verified: 2026-11-18T12:22:47Z
+  previous_head: 357d6b15
+  current_head: 658c3463
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -27,12 +27,13 @@ human_verification:
     expected: "Bounded, redacted rows with the query hash, returned keys and scores; expired rows removed after the retention window."
     why_human: "The live-Postgres store test (packages/mcp-server/src/corpus/reflect-store.test.ts) skips unless SUBSTRATE_TEST_PG_URL is set; it was skipped in this verification's environment. The fake-backed tests pass."
 
+---
 ## Goal Achievement
 
 **Phase Goal:** The docs RAG improves with use: it remembers what was retrieved, learns what helped, prefers the current document to the one it replaced, writes digests of what it knows and reports what it could not answer.
-**Verified:** 2026-11-18T12:22:47Z
+**Verified:** 2026-11-23T08:45:20Z
 **Status:** human_needed
-**Re-verification:** Yes, against the earlier record `66-VERIFICATION.md` (2026-10-30, `gaps_found`, HEAD 80afb6e5). That record read files only and cited no run. This one re-checks the five ROADMAP success criteria at HEAD `357d6b15` (branch `gsd/autonomous-rerun`), where the same modules exist, and runs the targeted tests. The earlier `gaps_found` came from criterion 5 being PARTIAL because no live LightRAG, Hindsight or reflect run existed. A live run is an operator action, so under this verifier's rules it is `human_needed`, not a code gap.
+**Re-verification:** Yes, refreshing the 2026-11-18 record (`human_needed`, HEAD `357d6b15`). Verification was stale because four covered files changed since that run: `docs/corpus-reflect.md`, `packages/mcp-server/src/corpus/reflect-service.ts`, `packages/mcp-server/src/corpus/reflect-store.ts`, and `packages/mcp-server/src/docs-search.ts`. The `docs-search.ts` change is the RAGFlow-to-LightRAG backend swap (`RagflowChunk` → `DocsChunk` via `planes/docs-wire.ts`); the reflect hooks (corpus citations, `stale`/`superseded_by` fields, telemetry wiring) are preserved. The `reflect-service.ts`/`reflect-store.ts` changes are the 2026-11-11 closure (digest retain retry on unchanged, shadow report in `GET /corpus/gaps`, per-surface feedback counts). This refresh re-checks the five ROADMAP success criteria at HEAD `658c3463` and re-runs the targeted fake-backed tests. Criterion 5 still needs the operator's live run, so the status remains `human_needed`, not a code gap.
 
 ### Observable Truths (ROADMAP success criteria)
 
@@ -48,7 +49,7 @@ human_verification:
 
 ### Targeted test run (this session)
 
-`bun test` on authority, supersession, reflect (corpus), rank, telemetry, authority-index, reflect-service, reflect-routes, digest-retain, docs-search.reflect and the CLI reflect test: **218 pass, 0 fail**, 52,358 expect() calls. The stderr lines (`cache bypass`, `connection lost`, `ENOTDIR`) are the expected negative-path logs of fail-open tests, not failures. `corpus status --gaps` CLI tests: **5 pass, 0 fail**.
+`bun test` on authority, supersession, reflect (corpus), rank, telemetry, authority-index, reflect-service, reflect-routes, digest-retain, docs-search.reflect and the CLI reflect test: **226 pass, 0 fail**, 52,384 expect() calls. The stderr lines (`cache bypass`, `connection lost`, `ENOTDIR`) are the expected negative-path logs of fail-open tests, not failures. `corpus status --gaps` CLI tests: **5 pass, 0 fail**.
 
 ### Not run
 
@@ -92,7 +93,7 @@ human_verification:
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Reflect core, authority, supersession, rank, telemetry, routes, digest, docs-search reflect, CLI reflect | `bun test` on 12 targeted files | 218 pass, 0 fail | ✓ PASS |
+| Reflect core, authority, supersession, rank, telemetry, routes, digest, docs-search reflect, CLI reflect | `bun test` on 12 targeted files | 226 pass, 0 fail | ✓ PASS |
 | `corpus status --gaps` CLI | `bun test packages/cli/src/corpus/index.test.ts -t gaps` | 5 pass, 0 fail | ✓ PASS |
 | Live reflect run, live gaps, live Postgres store test | not run | — | ? SKIP (live stack; operator-gated) |
 
@@ -116,13 +117,13 @@ Planning note: `.planning/REQUIREMENTS.md` may still list REFLECT-01..05 uncheck
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| `docs/corpus-reflect.md` | 141 | says a query that returned nothing "counts as best 0"; the code reports `best: null` (`reflect-routes.test.ts`) | ℹ️ Info | documentation wording only; the SQL counts such a query as a gap either way |
+| `docs/corpus-reflect.md` | 145 | says a query that returned nothing "counts as best 0"; the code reports `best: null` (`reflect-routes.test.ts`) | ℹ️ Info | documentation wording only; the SQL counts such a query as a gap either way |
 
 ### Known residual risks (not gaps)
 
-- Verdict stacking: feedback is per surface and session, so repeated verdicts from many sessions add weight. Recorded in the prior record; no criterion forbids it.
-- Feedback bound: `FEEDBACK_MAX_KEYS` (5000) keeps only the most recently voted documents in the re-rank.
-- Column name collision: `corpus_documents.superseded_by` (a repo-relative path) and the citation field `superseded_by` (a document key) share a name with different shapes.
+- Verdict stacking: CLOSED by the 2026-11-11 closure (see below): `feedbackCounts` counts one vote per surface per document; a surface posting under many session ids no longer reaches the stale threshold.
+- Feedback bound: CLOSED by the 2026-11-11 closure: `FEEDBACK_MAX_KEYS` is now 100,000 (the manifest's own read cap) and only documents with an active manifest row are counted.
+- Column name collision: CLOSED by migration step 46 (`corpus_documents_superseded_by_path`): the marker path is written and read only through `superseded_by_path`; the citation field `superseded_by` (a document key) no longer shares a name with any column the code uses. The step-38 column stays until its later contract step (operator-gated rehearsal).
 - Nothing in the repository calls `docs_feedback` or schedules `substrate corpus reflect`. The loop closes only when an operator or agent calls them. This is an operator-gated item, not a criterion failure.
 
 ### Human Verification Required
@@ -133,12 +134,12 @@ Planning note: `.planning/REQUIREMENTS.md` may still list REFLECT-01..05 uncheck
 
 ### Gaps Summary
 
-No gaps. Criteria 1 to 4 are met in code and by 218 passing targeted tests. Criterion 5 is met in code and tests; its live docs-plane, Hindsight and gap-score evidence needs an operator-approved run, so the status is `human_needed`.
+No gaps. Criteria 1 to 4 are met in code and by 226 passing targeted tests. Criterion 5 is met in code and tests; its live docs-plane, Hindsight and gap-score evidence needs an operator-approved run, so the status is `human_needed`.
 
 ---
 # Phase 66 Verification
 
-_Verified: 2026-11-18T12:22:47Z_
+_Verified: 2026-11-23T08:45:20Z_
 _Verifier: Claude (gsd-verifier)_
 At 80afb6e5, `.planning/REQUIREMENTS.md` still lists REFLECT-01 to REFLECT-05 unchecked (lines 41 to 45), and the traceability table lists them as "Planned" (line 97). This record does not change either.
 

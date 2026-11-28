@@ -1,0 +1,243 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Substrate Closeout Boundary",
+    "version": "1.0.0",
+    "description": "Versioned boundary for the v1.8 closeout and v1.7 gap closures. Draft; no live Railway writes are exposed. All writes require a bearer token naming the caller surface; private live-session ops return 404 with one identical body on binding failure (NFR-S1).",
+    "contact": { "name": "A03 Architect" }
+  },
+  "servers": [{ "url": "http://127.0.0.1:7410" }],
+  "tags": [
+    { "name": "brief" },
+    { "name": "cross-repo" },
+    { "name": "reconcile" },
+    { "name": "ingest" }
+  ],
+  "paths": {
+    "/brief": {
+      "post": {
+        "operationId": "composeBrief",
+        "tags": ["brief"],
+        "summary": "Compose the cross-agent session brief (NFR-P1 p95 < 1500 ms at 50 rps)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["graph_id", "surface", "profile"],
+                "properties": {
+                  "graph_id": { "type": "string", "pattern": "^ut-[a-z0-9]+-[0-9a-f]{8}$" },
+                  "surface": { "type": "string" },
+                  "profile": { "type": "string", "enum": ["full", "compact"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Brief composed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BriefResponse" } } } },
+          "401": { "description": "Unauthenticated" },
+          "500": { "description": "Plane unavailable; degraded snapshot returned where possible" }
+        }
+      }
+    },
+    "/cross-repo/fanout": {
+      "post": {
+        "operationId": "crossRepoFanout",
+        "tags": ["cross-repo"],
+        "summary": "Run or resume a durable branch fan-out (AC-3)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "branch", "repos"],
+                "properties": {
+                  "key": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+                  "branch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$" },
+                  "repos": {
+                    "type": "array", "minItems": 2, "maxItems": 16, "uniqueItems": true,
+                    "items": {
+                      "type": "object", "additionalProperties": false,
+                      "required": ["repo", "base"],
+                      "properties": {
+                        "repo": { "type": "string" },
+                        "base": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Operation stored or resumed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "400": { "description": "Malformed request" },
+          "403": { "description": "Repository not addressable by caller" },
+          "409": { "description": "Key reused with different fingerprint" },
+          "422": { "description": "Validation refusal; zero rows persisted (NFR-C1)" }
+        }
+      }
+    },
+    "/cross-repo/status": {
+      "get": {
+        "operationId": "crossRepoStatus",
+        "tags": ["cross-repo"],
+        "summary": "Read one stored operation without revealing repos the caller cannot address",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "key", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Operation", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "404": { "description": "Unknown or not addressable operation (identical body)" }
+        }
+      }
+    },
+    "/cross-repo/compensate": {
+      "post": {
+        "operationId": "crossRepoCompensate",
+        "tags": ["cross-repo"],
+        "summary": "Operator-only compensation of a stored operation",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false, "required": ["key"],
+                "properties": { "key": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Compensated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "403": { "description": "Operator required" },
+          "404": { "description": "Unknown operation" }
+        }
+      }
+    },
+    "/reconcile/scheduled": {
+      "post": {
+        "operationId": "runScheduledReconcile",
+        "tags": ["reconcile"],
+        "summary": "Read-only cross-layer reconcile tick (AC-5)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false,
+                "required": ["graph_id"],
+                "properties": {
+                  "graph_id": { "type": "string" },
+                  "window_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                  "max_keys": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Report with per-layer counts; clean tick writes nothing", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReconcileReport" } } } },
+          "503": { "description": "Layer unavailable" }
+        }
+      }
+    },
+    "/ingest/evidence": {
+      "get": {
+        "operationId": "getIngestEvidence",
+        "tags": ["ingest"],
+        "summary": "Per-repository dry-run ingest evidence (AC-14, AC-15)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Evidence rows", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IngestEvidence" } } } },
+          "401": { "description": "Unauthenticated" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer" }
+    },
+    "schemas": {
+      "BriefResponse": {
+        "type": "object", "required": ["graph_id", "bytes"],
+        "properties": {
+          "graph_id": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "omitted_sections": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "CrossRepoOperation": {
+        "type": "object", "required": ["key", "status", "steps"],
+        "properties": {
+          "key": { "type": "string" },
+          "status": { "type": "string", "enum": ["running", "done", "rolled-back", "needs-attention"] },
+          "steps": {
+            "type": "array", "minItems": 2,
+            "items": {
+              "type": "object", "required": ["repo", "state"],
+              "properties": {
+                "repo": { "type": "string" },
+                "state": { "type": "string", "enum": ["pending", "applying", "applied", "compensating", "compensated", "failed", "parked"] }
+              }
+            }
+          }
+        }
+      },
+      "ReconcileReport": {
+        "type": "object", "required": ["layers", "mutations"],
+        "properties": {
+          "layers": {
+            "type": "object",
+            "required": ["ledger", "index", "cache"],
+            "properties": {
+              "ledger": { "type": "integer", "minimum": 0 },
+              "index": { "type": "integer", "minimum": 0 },
+              "cache": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "first_mismatch_key": { "type": ["string", "null"] },
+          "mutations": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "IngestEvidence": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["repo", "status", "dry_run"],
+          "properties": {
+            "repo": { "type": "string" },
+            "status": { "type": "string", "enum": ["pending", "discovered", "submitted", "polling", "completed", "failed"] },
+            "dry_run": { "type": "boolean" },
+            "entity_sample": { "type": ["string", "null"] },
+            "relation_sample": { "type": ["string", "null"] },
+            "empty_reason": { "type": ["string", "null"] }
+          }
+        }
+      },
+      "ValidationRefusal": {
+        "type": "object", "required": ["reason", "problem"],
+        "properties": {
+          "reason": { "type": "string" },
+          "problem": { "type": "string" }
+        }
+      }
+    }
+  },
+  "x-nfr-bindings": {
+    "NFR-P1": { "metric": "p95_ms", "limit": 1500, "at": "50 rps", "clause": "/brief" },
+    "NFR-S1": { "proofs_plaintext": 0, "clause": "bearerAuth + identical 404" },
+    "NFR-C1": { "validation_pass_pct": 100, "persist_on_invalid_rows": 0 }
+  }
+}

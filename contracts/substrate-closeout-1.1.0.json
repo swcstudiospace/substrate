@@ -1,0 +1,338 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Substrate Closeout Boundary",
+    "version": "1.1.0",
+    "description": "Versioned boundary for the v1.8 closeout, v1.7 gap closures and F1-F7 edge specialist features. Additive minor over 1.0.0: 7 new read/execute operations; the 6 v1.0.0 operations are unchanged. Draft; no live Railway writes are exposed. All writes require a bearer token naming the caller surface; private live-session ops return 404 with one identical body on binding failure (NFR-S1).",
+    "contact": { "name": "A03 Architect" }
+  },
+  "servers": [{ "url": "http://127.0.0.1:7410" }],
+  "tags": [
+    { "name": "brief" },
+    { "name": "cross-repo" },
+    { "name": "reconcile" },
+    { "name": "ingest" },
+    { "name": "graph-history" },
+    { "name": "rollups" },
+    { "name": "telemetry" },
+    { "name": "ledger-analytics" },
+    { "name": "cache" },
+    { "name": "memory" },
+    { "name": "docs" }
+  ],
+  "paths": {
+    "/brief": {
+      "post": {
+        "operationId": "composeBrief",
+        "tags": ["brief"],
+        "summary": "Compose the cross-agent session brief (NFR-P1 p95 < 1500 ms at 50 rps)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["graph_id", "surface", "profile"],
+                "properties": {
+                  "graph_id": { "type": "string", "pattern": "^ut-[a-z0-9]+-[0-9a-f]{8}$" },
+                  "surface": { "type": "string" },
+                  "profile": { "type": "string", "enum": ["full", "compact"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Brief composed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BriefResponse" } } } },
+          "401": { "description": "Unauthenticated" },
+          "500": { "description": "Plane unavailable; degraded snapshot returned where possible" }
+        }
+      }
+    },
+    "/cross-repo/fanout": {
+      "post": {
+        "operationId": "crossRepoFanout",
+        "tags": ["cross-repo"],
+        "summary": "Run or resume a durable branch fan-out (AC-3)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "branch", "repos"],
+                "properties": {
+                  "key": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+                  "branch": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$" },
+                  "repos": {
+                    "type": "array", "minItems": 2, "maxItems": 16, "uniqueItems": true,
+                    "items": {
+                      "type": "object", "additionalProperties": false,
+                      "required": ["repo", "base"],
+                      "properties": {
+                        "repo": { "type": "string" },
+                        "base": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Operation stored or resumed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "400": { "description": "Malformed request" },
+          "403": { "description": "Repository not addressable by caller" },
+          "409": { "description": "Key reused with different fingerprint" },
+          "422": { "description": "Validation refusal; zero rows persisted (NFR-C1)" }
+        }
+      }
+    },
+    "/cross-repo/status": {
+      "get": {
+        "operationId": "crossRepoStatus",
+        "tags": ["cross-repo"],
+        "summary": "Read one stored operation without revealing repos the caller cannot address",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "key", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Operation", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "404": { "description": "Unknown or not addressable operation (identical body)" }
+        }
+      }
+    },
+    "/cross-repo/compensate": {
+      "post": {
+        "operationId": "crossRepoCompensate",
+        "tags": ["cross-repo"],
+        "summary": "Operator-only compensation of a stored operation",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false, "required": ["key"],
+                "properties": { "key": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Compensated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CrossRepoOperation" } } } },
+          "403": { "description": "Operator required" },
+          "404": { "description": "Unknown operation" }
+        }
+      }
+    },
+    "/reconcile/scheduled": {
+      "post": {
+        "operationId": "runScheduledReconcile",
+        "tags": ["reconcile"],
+        "summary": "Read-only cross-layer reconcile tick (AC-5)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false,
+                "required": ["graph_id"],
+                "properties": {
+                  "graph_id": { "type": "string" },
+                  "window_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                  "max_keys": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Report with per-layer counts; clean tick writes nothing", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReconcileReport" } } } },
+          "503": { "description": "Layer unavailable" }
+        }
+      }
+    },
+    "/ingest/evidence": {
+      "get": {
+        "operationId": "getIngestEvidence",
+        "tags": ["ingest"],
+        "summary": "Per-repository dry-run ingest evidence (AC-14, AC-15)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Evidence rows", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IngestEvidence" } } } },
+          "401": { "description": "Unauthenticated" }
+        }
+      }
+    },
+    "/graph/history": {
+      "post": {
+        "operationId": "getGraphHistory",
+        "tags": ["graph-history"],
+        "summary": "Query hyper-partitioned graph history (F1, AC-23)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["graph_id"], "properties": { "graph_id": { "type": "string" }, "from_ts": { "type": "string" }, "to_ts": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "History page with partition stats", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GraphHistoryPage" } } } }, "401": { "description": "Unauthenticated" }, "500": { "description": "Degraded result with reason" } }
+      }
+    },
+    "/rollups/freshness": {
+      "get": {
+        "operationId": "getRollupFreshness",
+        "tags": ["rollups"],
+        "summary": "Read continuous hourly rollups (F2, AC-24)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "description": "Rollup counts and age", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RollupFreshness" } } } }, "401": { "description": "Unauthenticated" }, "500": { "description": "Stale rollup reported, never faked fresh" } }
+      }
+    },
+    "/telemetry/downsample": {
+      "get": {
+        "operationId": "getTelemetryDownsample",
+        "tags": ["telemetry"],
+        "summary": "Query hourly downsampled telemetry views (F3, AC-25)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "description": "Buckets with fidelity flag", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TelemetryBuckets" } } } }, "401": { "description": "Unauthenticated" }, "500": { "description": "Degraded result with reason" } }
+      }
+    },
+    "/ledger/forecast": {
+      "post": {
+        "operationId": "forecastBurn",
+        "tags": ["ledger-analytics"],
+        "summary": "Pushdown error-budget burn forecast (F4, AC-26)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["window_days"], "properties": { "window_days": { "type": "integer", "minimum": 1, "maximum": 90 } } } } } },
+        "responses": { "200": { "description": "Forecast with error bound", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BurnForecast" } } } }, "401": { "description": "Unauthenticated" }, "500": { "description": "Forecast unavailable; ledger untouched" } }
+      }
+    },
+    "/cache/read-through": {
+      "post": {
+        "operationId": "readThroughCache",
+        "tags": ["cache"],
+        "summary": "Ordered event-log read-through with tiered lifetimes (F5, AC-27)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["cache_class", "key"], "properties": { "cache_class": { "type": "string", "enum": ["brief", "memory-search", "graph-view"] }, "key": { "type": "string", "maxLength": 256 } } } } } },
+        "responses": { "200": { "description": "Hit or authoritative fallthrough", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CacheRead" } } } }, "401": { "description": "Unauthenticated" }, "500": { "description": "Authoritative data returned with degraded flag" } }
+      }
+    },
+    "/memory/causal-recall": {
+      "post": {
+        "operationId": "causalRecall",
+        "tags": ["memory"],
+        "summary": "Causal recall with provenance and forget propagation (F6, AC-28)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["query"], "properties": { "query": { "type": "string", "maxLength": 200 }, "forget_id": { "type": "string" }, "context": { "type": "boolean" } } } } } },
+        "responses": { "200": { "description": "Recalled items with source and chain link", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CausalRecall" } } } }, "401": { "description": "Unauthenticated" }, "422": { "description": "Validation refusal; zero rows persisted" } }
+      }
+    },
+    "/docs/search": {
+      "post": {
+        "operationId": "docsSearchHybrid",
+        "tags": ["docs"],
+        "summary": "Hybrid retrieval with TEI embeddings (F7, AC-29, NFR-P2)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["query"], "properties": { "query": { "type": "string", "maxLength": 200 }, "dataset": { "type": "string" }, "context": { "type": "boolean" } } } } } },
+        "responses": { "200": { "description": "Cited results with model and recall metadata", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DocsSearchResult" } } } }, "401": { "description": "Unauthenticated" }, "422": { "description": "Validation refusal; zero rows persisted" }, "500": { "description": "Naive fallback with degraded flag" } }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer" }
+    },
+    "schemas": {
+      "BriefResponse": {
+        "type": "object", "required": ["graph_id", "bytes"],
+        "properties": {
+          "graph_id": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "omitted_sections": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "CrossRepoOperation": {
+        "type": "object", "required": ["key", "status", "steps"],
+        "properties": {
+          "key": { "type": "string" },
+          "status": { "type": "string", "enum": ["running", "done", "rolled-back", "needs-attention"] },
+          "steps": {
+            "type": "array", "minItems": 2,
+            "items": {
+              "type": "object", "required": ["repo", "state"],
+              "properties": {
+                "repo": { "type": "string" },
+                "state": { "type": "string", "enum": ["pending", "applying", "applied", "compensating", "compensated", "failed", "parked"] }
+              }
+            }
+          }
+        }
+      },
+      "ReconcileReport": {
+        "type": "object", "required": ["layers", "mutations"],
+        "properties": {
+          "layers": {
+            "type": "object",
+            "required": ["ledger", "index", "cache"],
+            "properties": {
+              "ledger": { "type": "integer", "minimum": 0 },
+              "index": { "type": "integer", "minimum": 0 },
+              "cache": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "first_mismatch_key": { "type": ["string", "null"] },
+          "mutations": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "IngestEvidence": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["repo", "status", "dry_run"],
+          "properties": {
+            "repo": { "type": "string" },
+            "status": { "type": "string", "enum": ["pending", "discovered", "submitted", "polling", "completed", "failed"] },
+            "dry_run": { "type": "boolean" },
+            "entity_sample": { "type": ["string", "null"] },
+            "relation_sample": { "type": ["string", "null"] },
+            "empty_reason": { "type": ["string", "null"] }
+          }
+        }
+      },
+      "ValidationRefusal": {
+        "type": "object", "required": ["reason", "problem"],
+        "properties": {
+          "reason": { "type": "string" },
+          "problem": { "type": "string" }
+        }
+      },
+      "GraphHistoryPage": { "type": "object", "required": ["graph_id", "rows"], "properties": { "graph_id": { "type": "string" }, "rows": { "type": "array", "items": { "type": "string" } }, "compressed_rows": { "type": "integer", "minimum": 0 }, "p95_ms": { "type": "number", "minimum": 0 } } },
+      "RollupFreshness": { "type": "object", "required": ["ledger", "index", "cache", "age_s"], "properties": { "ledger": { "type": "integer", "minimum": 0 }, "index": { "type": "integer", "minimum": 0 }, "cache": { "type": "integer", "minimum": 0 }, "age_s": { "type": "integer", "minimum": 0 } } },
+      "TelemetryBuckets": { "type": "object", "required": ["buckets"], "properties": { "buckets": { "type": "array", "items": { "type": "object", "required": ["bucket", "count"], "properties": { "bucket": { "type": "string" }, "count": { "type": "integer", "minimum": 0 } } } }, "fidelity_raw_30d": { "type": "boolean" } } },
+      "BurnForecast": { "type": "object", "required": ["forecast", "error_pct", "p95_ms"], "properties": { "forecast": { "type": "number" }, "error_pct": { "type": "number", "minimum": 0 }, "p95_ms": { "type": "number", "minimum": 0 } } },
+      "CacheRead": { "type": "object", "required": ["hit", "degraded"], "properties": { "hit": { "type": "boolean" }, "degraded": { "type": "boolean" }, "hit_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 } } },
+      "CausalRecall": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "type": "object", "required": ["id", "source", "chain_link"], "properties": { "id": { "type": "string" }, "source": { "type": "string" }, "chain_link": { "type": "string" } } } }, "forget_banks": { "type": "integer", "minimum": 0 } } },
+      "DocsSearchResult": { "type": "object", "required": ["results", "cited"], "properties": { "results": { "type": "array", "items": { "type": "string" } }, "cited": { "type": "integer", "minimum": 0 }, "recall_at_5": { "type": "number", "minimum": 0, "maximum": 1 }, "model": { "type": "string" } } }
+    }
+  },
+  "x-nfr-bindings": {
+    "NFR-P1": { "metric": "p95_ms", "limit": 1500, "at": "50 rps", "clause": "/brief" },
+    "NFR-P2": { "metric": "docs_search_p95_ms", "limit": 2000, "at": "20 rps", "throughput_doc_per_s": 0.2, "clause": "/docs/search" },
+    "NFR-S1": { "proofs_plaintext": 0, "clause": "bearerAuth + identical 404" },
+    "NFR-S2": { "persist_on_invalid_rows": 0, "secrets_in_artifacts": 0, "clause": "ValidationRefusal on /memory/causal-recall and /docs/search" },
+    "NFR-A1": { "pages_compliant_pct": 100, "clause": "tracker-mirror component budget" },
+    "NFR-I1": { "mojibake_chars": 0, "fixture_chars": 1000, "clause": "tracker-mirror component budget" },
+    "NFR-C1": { "validation_pass_pct": 100, "persist_on_invalid_rows": 0, "clause": "/cross-repo/fanout" }
+  },
+  "x-features": {
+    "F1": { "store": "TimescaleDB", "feature": "hyper-partitioned graph history, compression after 30 days", "phases": ["71", "77", "78"], "criteria": ["AC-23"] },
+    "F2": { "store": "TimescaleDB", "feature": "continuous hourly rollups", "phases": ["66", "78"], "criteria": ["AC-24"] },
+    "F3": { "store": "GreptimeDB", "feature": "compression plus hourly downsampled views", "phases": ["46", "66", "76"], "criteria": ["AC-25"] },
+    "F4": { "store": "GreptimeDB", "feature": "ledger analytics pushdown for burn forecasting", "phases": ["76", "78"], "criteria": ["AC-26"] },
+    "F5": { "store": "DragonflyDB", "feature": "ordered event log with tiered lifetimes 300/600/60 s", "phases": ["66", "67", "75"], "criteria": ["AC-27"] },
+    "F6": { "store": "Hindsight", "feature": "graph-structured causal recall with provenance and forget", "phases": ["61", "66"], "criteria": ["AC-28"] },
+    "F7": { "store": "LightRAG+TEI", "feature": "hybrid retrieval with BAAI/bge-small-en-v1.5", "phases": ["46", "63", "64", "65", "66", "70"], "criteria": ["AC-29"] }
+  }
+}

@@ -10,6 +10,7 @@ No local SVM/validator/VM is deployed anywhere on this VPS. No custom Solana pro
 - Design: hourly Merkle root of `agent_events` → fixed devnet memo `substrate:v1:<hour>:<root>:<count>` (ADR-0006; `packages/ledger/src/{memo,merkle,rpc,signer-set,devnet-reset}.ts`); custom program explicitly rejected.
 - Anchor transaction: none sent per v1.7 audit (2026-10-26: key funding + anchor timer operator-gated). No live `anchors`-table or signer-history check run this pass — statement is historical, not a live assertion.
 - Devnet reachable (public RPC configured); chain state not queried this pass.
+- Full probe battery (2026-11-28): no SVM/Solana container (podman/docker), no systemd unit, no process, no listener on 8898-8900; no local validator. Keypair file present (`/etc/substrate/anchor-keypair.json`, 600) but unused — `anchors` table does not exist in prod `substrate` DB. Devnet anchoring remains unexercised; no anchor tx supports the shipped ledger.
 
 ## If deployed: Testnet-only readiness (approval-gated)
 

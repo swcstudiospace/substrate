@@ -295,11 +295,11 @@ describe("the gate matches the CI workflow", () => {
 		expect(runLines(between("dependency-audit", "boot-gate"))).toEqual(["bun install --frozen-lockfile --ignore-scripts", audit.argv.join(" ")]);
 	});
 
-	test("the boot-gate job is report-only, opt-in on its own variable, and runs only the install and `bun run gate:boot`", () => {
+	test("the boot-gate job is required, opt-in on its own variable, and runs only the install and `bun run gate:boot`", () => {
 		const job = between("boot-gate");
 		// The harness refuses a checkout without node_modules, so the install is a prerequisite, not part of the gate.
 		expect(runLines(job)).toEqual(["bun install --frozen-lockfile", "bun run gate:boot"]);
-		expect(job).toMatch(/^ {4}continue-on-error: true$/m);
+		expect(job).not.toMatch(/^ {4}continue-on-error:/m);
 		expect(job).toMatch(/^ {4}if: .*vars\.CI_ENABLED == 'true'.*vars\.BOOT_GATE == 'true'/m);
 		// The harness owns its own scratch stores; a service container would be a second, shared one.
 		expect(job).not.toMatch(/^ {4}services:/m);
@@ -320,7 +320,7 @@ describe("the gate matches the CI workflow", () => {
 		// A deliberate table: adding, removing or editing a job's condition must be reflected here.
 		const expected: Record<string, string> = {
 			verify: `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
-			"dependency-audit": "vars.CI_ENABLED == 'true' && github.event_name != 'pull_request'",
+			"dependency-audit": `vars.CI_ENABLED == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 			"boot-gate": `vars.CI_ENABLED == 'true' && vars.BOOT_GATE == 'true' && github.event_name != 'schedule' && ${sameRepoOnly}`,
 		};
 		const jobsSection = workflow.slice(workflow.indexOf("\njobs:\n"));

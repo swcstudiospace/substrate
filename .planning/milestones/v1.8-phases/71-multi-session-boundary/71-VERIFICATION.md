@@ -1,17 +1,18 @@
 ---
 phase: 71-multi-session-boundary
-verified: "2026-11-19T00:00:00Z"
+verified: "2026-11-23T00:00:00Z"
 status: human_needed
 score: 3/5 roadmap success criteria verified (SC1, SC2, SC4 behavior-verified by executed tests; SC3 and SC5 behavior-unverified)
-covered_files: [".env.example", ".planning/REQUIREMENTS.md", ".planning/phases/71-multi-session-boundary/71-01-PLAN.md", ".planning/phases/71-multi-session-boundary/71-01-SUMMARY.md", ".planning/phases/71-multi-session-boundary/71-02-PLAN.md", ".planning/phases/71-multi-session-boundary/71-02-SUMMARY.md", ".planning/phases/71-multi-session-boundary/71-03-PLAN.md", ".planning/phases/71-multi-session-boundary/71-03-SUMMARY.md", ".planning/phases/71-multi-session-boundary/71-04-DOCS-SUMMARY.md", ".planning/phases/71-multi-session-boundary/71-04-PLAN.md", ".planning/phases/71-multi-session-boundary/71-04-SUMMARY.md", ".planning/phases/71-multi-session-boundary/71-05-SUMMARY.md", "docs/config-reference.md", "docs/coordination.md", "docs/data-planes.md", "docs/event-vocabulary.md", "docs/live-steering.md", "docs/runbooks/index-archive.md", "docs/runbooks/rollback-compat.md", "docs/runbooks/session-rollback.md", "packages/audit/src/policy.test.ts", "packages/audit/src/policy.ts", "packages/audit/src/record.test.ts", "packages/cli/src/session/command.test.ts", "packages/cli/src/session/command.ts", "packages/cli/src/session/hook-config.test.ts", "packages/cli/src/session/hook-config.ts", "packages/cli/src/session/hook.test.ts", "packages/cli/src/session/hook.ts", "packages/cli/src/session/steering-consumed.test.ts", "packages/cli/src/session/steering-consumed.ts", "packages/cli/src/steer/binding-record.test.ts", "packages/cli/src/steer/binding-record.ts", "packages/cli/src/steer/client.test.ts", "packages/cli/src/steer/client.ts", "packages/cli/src/steer/index.test.ts", "packages/cli/src/steer/index.ts", "packages/cli/src/steer/render.test.ts", "packages/cli/src/steer/render.ts", "packages/mcp-server/src/admission.test.ts", "packages/mcp-server/src/admission.ts", "packages/mcp-server/src/brief-fast-path.test.ts", "packages/mcp-server/src/brief-sessions.test.ts", "packages/mcp-server/src/brief.ts", "packages/mcp-server/src/config.test.ts", "packages/mcp-server/src/config.ts", "packages/mcp-server/src/docs-plane-hardening.test.ts", "packages/mcp-server/src/docs-search.test.ts", "packages/mcp-server/src/docs-search.ts", "packages/mcp-server/src/event-sources.test.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/event.test.ts", "packages/mcp-server/src/event.ts", "packages/mcp-server/src/flag-registry.test.ts", "packages/mcp-server/src/flag-registry.ts", "packages/mcp-server/src/http.admission.test.ts", "packages/mcp-server/src/index-store.migrate-contract.test.ts", "packages/mcp-server/src/index-store.migrate.test.ts", "packages/mcp-server/src/index-store.migrations.digests.json", "packages/mcp-server/src/index-store.ts", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/live-session-boundary.test.ts", "packages/mcp-server/src/live-session-consumer.test-support.ts", "packages/mcp-server/src/live-session-isolation.test.ts", "packages/mcp-server/src/live-session-restart.pg.test.ts", "packages/mcp-server/src/mcp.brief.test.ts", "packages/mcp-server/src/mcp.steering.test.ts", "packages/mcp-server/src/mcp.test.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/observe.test.ts", "packages/mcp-server/src/observe.ts", "packages/mcp-server/src/planning/live-session-authority.pg.test.ts", "packages/mcp-server/src/planning/live-session-authority.test.ts", "packages/mcp-server/src/planning/live-session.test-support.ts", "packages/mcp-server/src/planning/session-state.test.ts", "packages/mcp-server/src/planning/session-state.ts", "packages/mcp-server/src/planning/steering-delivery.test.ts", "packages/mcp-server/src/planning/steering-delivery.ts", "packages/mcp-server/src/planning/steering-rest.test.ts", "packages/mcp-server/src/planning/steering-rest.ts", "packages/mcp-server/src/planning/steering-session-gate.test.ts", "packages/mcp-server/src/planning/steering-sessions-store.ts", "packages/mcp-server/src/planning/steering-tools.test.ts", "packages/mcp-server/src/planning/steering-tools.ts", "packages/mcp-server/src/planning/steering-waiters.test.ts", "packages/mcp-server/src/planning/steering-waiters.ts", "packages/mcp-server/src/server.steering.test.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/session-context.service.test.ts", "packages/mcp-server/src/session-context.test.ts", "packages/mcp-server/src/session-events.test.ts", "packages/mcp-server/src/steering-wiring.test.ts"]
-covered_digest: "v3:sha256:457e090339c04220242112af2ad7fc06b6b61d9f67d33a45e78043869e0e76de"
+covered_files: [".env.example", ".planning/milestones/v1.8-REQUIREMENTS.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-01-PLAN.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-01-SUMMARY.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-02-PLAN.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-02-SUMMARY.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-03-PLAN.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-03-SUMMARY.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-04-DOCS-SUMMARY.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-04-PLAN.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-04-SUMMARY.md", ".planning/milestones/v1.8-phases/71-multi-session-boundary/71-05-SUMMARY.md", "docs/config-reference.md", "docs/coordination.md", "docs/data-planes.md", "docs/event-vocabulary.md", "docs/live-steering.md", "docs/runbooks/index-archive.md", "docs/runbooks/rollback-compat.md", "docs/runbooks/session-rollback.md", "packages/audit/src/policy.test.ts", "packages/audit/src/policy.ts", "packages/audit/src/record.test.ts", "packages/cli/src/session/command.test.ts", "packages/cli/src/session/command.ts", "packages/cli/src/session/hook-config.test.ts", "packages/cli/src/session/hook-config.ts", "packages/cli/src/session/hook.test.ts", "packages/cli/src/session/hook.ts", "packages/cli/src/session/steering-consumed.test.ts", "packages/cli/src/session/steering-consumed.ts", "packages/cli/src/steer/binding-record.test.ts", "packages/cli/src/steer/binding-record.ts", "packages/cli/src/steer/client.test.ts", "packages/cli/src/steer/client.ts", "packages/cli/src/steer/index.test.ts", "packages/cli/src/steer/index.ts", "packages/cli/src/steer/render.test.ts", "packages/cli/src/steer/render.ts", "packages/mcp-server/src/admission.test.ts", "packages/mcp-server/src/admission.ts", "packages/mcp-server/src/brief-fast-path.test.ts", "packages/mcp-server/src/brief-sessions.test.ts", "packages/mcp-server/src/brief.ts", "packages/mcp-server/src/config.test.ts", "packages/mcp-server/src/config.ts", "packages/mcp-server/src/docs-plane-hardening.test.ts", "packages/mcp-server/src/docs-search.test.ts", "packages/mcp-server/src/docs-search.ts", "packages/mcp-server/src/event-sources.test.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/event.test.ts", "packages/mcp-server/src/event.ts", "packages/mcp-server/src/flag-registry.test.ts", "packages/mcp-server/src/flag-registry.ts", "packages/mcp-server/src/http.admission.test.ts", "packages/mcp-server/src/index-store.migrate-contract.test.ts", "packages/mcp-server/src/index-store.migrate.test.ts", "packages/mcp-server/src/index-store.migrations.digests.json", "packages/mcp-server/src/index-store.ts", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/live-session-boundary.test.ts", "packages/mcp-server/src/live-session-consumer.test-support.ts", "packages/mcp-server/src/live-session-isolation.test.ts", "packages/mcp-server/src/live-session-restart.pg.test.ts", "packages/mcp-server/src/mcp.brief.test.ts", "packages/mcp-server/src/mcp.steering.test.ts", "packages/mcp-server/src/mcp.test.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/observe.test.ts", "packages/mcp-server/src/observe.ts", "packages/mcp-server/src/planning/live-session-authority.pg.test.ts", "packages/mcp-server/src/planning/live-session-authority.test.ts", "packages/mcp-server/src/planning/live-session.test-support.ts", "packages/mcp-server/src/planning/session-state.test.ts", "packages/mcp-server/src/planning/session-state.ts", "packages/mcp-server/src/planning/steering-delivery.test.ts", "packages/mcp-server/src/planning/steering-delivery.ts", "packages/mcp-server/src/planning/steering-rest.test.ts", "packages/mcp-server/src/planning/steering-rest.ts", "packages/mcp-server/src/planning/steering-session-gate.test.ts", "packages/mcp-server/src/planning/steering-sessions-store.ts", "packages/mcp-server/src/planning/steering-tools.test.ts", "packages/mcp-server/src/planning/steering-tools.ts", "packages/mcp-server/src/planning/steering-waiters.test.ts", "packages/mcp-server/src/planning/steering-waiters.ts", "packages/mcp-server/src/server.steering.test.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/session-context.service.test.ts", "packages/mcp-server/src/session-context.test.ts", "packages/mcp-server/src/session-events.test.ts", "packages/mcp-server/src/steering-wiring.test.ts"]
+covered_digest: "v3:sha256:d86257bc97489e4dc9b23aed20d4af16943497b4025c1ca1d54d729547229887"
 behavior_unverified: 2
 overrides_applied: 0
 re_verification:
   previous_status: human_needed
-  previous_score: "1/5 roadmap success criteria verified by source inspection; 3 behavior-unverified; 1 uncertain (regression execution record required)"
+  previous_score: "3/5 roadmap success criteria verified (2026-11-19 report; SC1, SC2, SC4 behavior-verified; SC3/SC5 behavior-unverified) — stale at 2026-11-23 because covered files changed after the verifier last ran"
   gaps_closed:
-    - "SC1: foreign/unknown/wrong-proof/expired/closed -> identical 404; now behavior-verified by executed live-session-isolation.test.ts (34 pass) and mcp.steering.test.ts (21 pass)"
+    - "Stale refresh 2026-11-23 at HEAD 658c3463: re-ran the five-file behavior set (isolation 34 pass, mcp.steering 21 pass, admission 58 pass = 113 pass / 0 fail; restart 18 skip, authority 15 skip with no SUBSTRATE_TEST_PG_URL); SC1/SC2/SC4 remain behavior-verified, SC3/SC5 remain behavior-unverified; covered paths re-pointed after the REQUIREMENTS archive and phase-dir move"
+    - "SC1: foreign/unknown/wrong-proof/expired/closed -> identical 404; behavior-verified by executed live-session-isolation.test.ts (34 pass) and mcp.steering.test.ts (21 pass)"
     - "SC2: principal limiting before binding lookup; now behavior-verified by executed admission.test.ts (58 pass) plus mcp.steering.test.ts principal-429 case"
   gaps_remaining:
     - "SC3 / HARD-S1 durability: present and wired, restart/race/tombstone runtime invariant not exercised (both PG suites skipped, no SUBSTRATE_TEST_PG_URL)"
@@ -46,12 +47,12 @@ audit_acknowledged:
   status: human_needed
 ---
 
-# Phase 71: Multi-Session Boundary — Verification Report (regenerated 2026-11-19)
+# Phase 71: Multi-Session Boundary — Verification Report (regenerated 2026-11-23)
 
 **Phase Goal:** Enforce authenticated bindings on live session-scoped reads and writes. Foreign and unknown targets return indistinguishable not-found responses. Live session identifiers are unguessable and never reused. Preserve operator-only steering writes and the redacted repository-wide `session_context` digest.
-**Verified:** 2026-11-19
+**Verified:** 2026-11-23
 **Status:** human_needed
-**Re-verification:** Yes — prior report 2026-11-15 was human_needed (1/5 source-inspection verified, 3 behavior-unverified, 1 uncertain). This report executes the five listed test files and upgrades SC1/SC2 to behavior-verified.
+**Re-verification:** Yes — prior report 2026-11-19 was human_needed (3/5 verified; SC1/SC2/SC4 behavior-verified; SC3/SC5 behavior-unverified) and stale at 2026-11-23. This refresh re-executes the five listed test files at HEAD 658c3463; verdict unchanged, live-session PG durability remains human_needed.
 
 code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gates apply)
 
@@ -61,7 +62,7 @@ code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gate
 
 | # | Truth | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | Foreign and unknown live session IDs produce the same 404 status, body, and headers on every private session read or write (directive lists, wait/listen, MCP steering tools, docs-session registration/transitions, steering augmentation). No directive, acknowledgement, or session-state change on refusal. | ✓ VERIFIED | Single 404 builder `liveSessionNotFound()` in `packages/mcp-server/src/planning/steering-tools.ts:47`; all denials route through it. Behavioral: `bun test packages/mcp-server/src/live-session-isolation.test.ts` → 34 pass / 0 fail (618 expect); `bun test packages/mcp-server/src/mcp.steering.test.ts` → 21 pass / 0 fail (609 expect). Both assert status 404 + `NOT_FOUND` body across missing/wrong-proof/sibling/foreign-surface/unknown/expired/closed variants. |
+| 1 | Foreign and unknown live session IDs produce the same 404 status, body, and headers on every private session read or write (directive lists, wait/listen, MCP steering tools, docs-session registration/transitions, steering augmentation). No directive, acknowledgement, or session-state change on refusal. | ✓ VERIFIED | Single 404 builder `liveSessionNotFound()` in `packages/mcp-server/src/planning/steering-tools.ts:47`; all denials route through it. Behavioral: `bun test packages/mcp-server/src/live-session-isolation.test.ts` → 34 pass / 0 fail (606 expect); `bun test packages/mcp-server/src/mcp.steering.test.ts` → 21 pass / 0 fail (609 expect). Both assert status 404 + `NOT_FOUND` body across missing/wrong-proof/sibling/foreign-surface/unknown/expired/closed variants. |
 | 2 | Operator authority is explicit; permitted cross-session operations remain available. Refusal audits hash identifiers and record no private body. Principal-keyed limiting runs before binding lookup. | ✓ VERIFIED | `reserve()` at `steering-tools.ts:76-89` precedes `prepareReserved()` at `steering-tools.ts:92,95-97`; operator gate at `steering-tools.ts:120-122`; hash-only refusal `target_sha256` at `steering-tools.ts:148`. Behavioral: `bun test packages/mcp-server/src/admission.test.ts` → 58 pass / 0 fail (956 expect); `mcp.steering.test.ts` principal-429 case passes with zero authority lookup. General admission off/shadow + cache outage covered in steering suite. |
 | 3 | Server-issued identities have ≥128 bits of randomness; durable ownership and closed-session tombstones prevent reissue/takeover after restart; unavailable authority fails closed. | ⚠️ PRESENT_BEHAVIOR_UNVERIFIED | Present and wired: two `entropy(32)` (256-bit) draws per issuance, `ls_` id + hex proof, domain-separated SHA-256 `bindingHash` (`steering-sessions-store.ts:131-133,268-274`); only `binding_proof_hash` persisted; `on conflict do nothing` + 4 attempts; closed rows retained (no `delete from live_session_bindings` in non-test code); migration 42 `live_session_bindings` (`index-store.ts:898-920`); `authorized()` operator exception at `steering-sessions-store.ts:143`. Runtime restart/race not exercised: `live-session-restart.pg.test.ts` 0 pass / 18 skip, `planning/live-session-authority.pg.test.ts` 0 pass / 15 skip (no PG URL). See human verification. |
 | 4 | Operator-only queue/ack and legacy unkeyed command shape unchanged; all callers migrated to explicit lifecycle; no alias bypasses binding. | ✓ VERIFIED | `operator-queue`/`operator-ack` operations at `steering-tools.ts:164,290`; unkeyed path preserved (`if (key === undefined) return enqueueDirective(...)`). CLI sends proof only in `X-Substrate-Session-Binding` (`packages/cli/src/steer/client.ts:419-432`). Queue/ack operator-only covered by isolation + steering behavioral runs above. |
@@ -69,7 +70,7 @@ code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gate
 
 **Score:** 3/5 truths verified (2 present, behavior-unverified)
 
-### HARD-S1 cross-reference (`.planning/REQUIREMENTS.md:112`, status line 133: locally verified, awaiting review)
+### HARD-S1 cross-reference (`.planning/milestones/v1.8-REQUIREMENTS.md:121`, status line 142: locally verified (5/5), awaiting-review / pending QUALITY)
 
 | Clause | Status | Evidence |
 | --- | --- | --- |
@@ -116,19 +117,19 @@ code review skipped (Greptile unavailable, owner override 2026-11-19 — CI gate
 
 | Behavior | Command | Result | Status |
 | --- | --- | --- | --- |
-| Uniform 404 matrix (REST/service/CLI-HTTP) | `bun test packages/mcp-server/src/live-session-isolation.test.ts` | 34 pass / 0 fail (618 expect) | ✓ PASS |
+| Uniform 404 matrix (REST/service/CLI-HTTP) | `bun test packages/mcp-server/src/live-session-isolation.test.ts` | 34 pass / 0 fail (606 expect) | ✓ PASS |
 | MCP private tools + principal 429 pre-lookup | `bun test packages/mcp-server/src/mcp.steering.test.ts` | 21 pass / 0 fail (609 expect) | ✓ PASS |
 | Principal limiting ordering + flood | `bun test packages/mcp-server/src/admission.test.ts` | 58 pass / 0 fail (956 expect) | ✓ PASS |
 | Restart durability, fresh pool, tombstones | `bun test packages/mcp-server/src/live-session-restart.pg.test.ts` (no PG URL) | 0 pass / 18 skip | ? SKIP (no URL) → human |
 | Authority races/tombstones on PG | `bun test packages/mcp-server/src/planning/live-session-authority.pg.test.ts` (no PG URL) | 0 pass / 15 skip | ? SKIP (no URL) → human |
 
-No HTTP server started by verifier; no state mutated. Totals: 113 pass / 0 fail / 33 skip across the five listed files.
+No HTTP server started by verifier; no state mutated. Totals: 113 pass / 0 fail / 33 skip across the five listed files (2171 expect() calls across the three non-PG files).
 
 ### Requirements Coverage
 
 | Requirement | Source Plan | Description | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| HARD-S1 | 71-01, 71-02, 71-03, 71-04 | Session boundary enforcement (randomness, durable ownership/tombstones, uniform not-found, hash-only, redacted digest) | Satisﬁed in source + non-PG behavior; durable/restart clauses await PG run | Table above; 71-PLAN frontmatter `requirements: [HARD-S1]`; REQUIREMENTS.md:112 + :133 |
+| HARD-S1 | 71-01, 71-02, 71-03, 71-04 | Session boundary enforcement (randomness, durable ownership/tombstones, uniform not-found, hash-only, redacted digest) | Satisﬁed in source + non-PG behavior; durable/restart clauses await PG run | Table above; 71-PLAN frontmatter `requirements: [HARD-S1]`; v1.8-REQUIREMENTS.md:121 + :142 |
 
 ### Anti-Patterns Found
 
@@ -140,10 +141,10 @@ No HTTP server started by verifier; no state mutated. Totals: 113 pass / 0 fail 
 ### Fingerprint
 
 ```
-covered_digest: v3:sha256:457e090339c04220242112af2ad7fc06b6b61d9f67d33a45e78043869e0e76de
+covered_digest: v3:sha256:d86257bc97489e4dc9b23aed20d4af16943497b4025c1ca1d54d729547229887
 ```
 
-Computed with `gsd_run query verification.fingerprint /root/src/repos/agent-substrate/.planning/phases/71-multi-session-boundary` over the 94 covered files listed in the frontmatter.
+Computed with `gsd_run query verification.fingerprint /root/src/repos/agent-substrate/.planning/milestones/v1.8-phases/71-multi-session-boundary` over the 94 covered files listed in the frontmatter.
 
 ### Human Verification Required
 
@@ -151,5 +152,5 @@ Computed with `gsd_run query verification.fingerprint /root/src/repos/agent-subs
 
 ---
 
-_Verified: 2026-11-19_
-_Verifier: Claude (gsd-verifier), regenerated with executed test evidence; PG run pending_
+_Verified: 2026-11-23_
+_Verifier: Claude (gsd-verifier), stale refresh with executed test evidence at HEAD 658c3463; PG run pending_
