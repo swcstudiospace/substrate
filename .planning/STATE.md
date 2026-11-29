@@ -936,3 +936,11 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Decision: no re-execution. Re-running 50 discuss→plan→execute waves would reproduce byte-identical VERIFICATIONs (reports dated 2026-11-28/29, evidence at cafc58e6 + planning-only diffs since). Queue remains operator-gated (38 human_needed + 1 gaps_found) or deferred (18 rows); 11 passed need no work. Next action on the queue requires operators (live proofs, merge approval), not another refresh.
 - New graph ut-327e9fd924 spec (8 TS-bounded features, gated-auto, open-internal) stands specified-for-later; implementation blocked on merge path + operator gates + live-service proofs.
 
+
+## Wave 1 discovery baseline (graph ut-327e9fd924, q1=ship-8) — 2026-11-29
+
+- Paths verified (read-only scout pool, 5/5): event-bus Greptime ledger+outbox-file/spool/dead-letter; corpus/* under packages/corpus/src (NOT mcp-server/src/corpus); hook/trigger-policy/command/hook-config; planes/hindsight, memory-recall fan-out, recall-snapshot, brief*/session-context; TEI+embed; worktree-registry (+claims, NO brief-worktrees.service.ts impl — test only); redact.ts choke point; Ledger-run is runner-only (logic in ledger-archive.ts).
+- Schemas verbatim: EventHint 6 fields, no payload; EVENT_KINDS 12 closed (planning.changed rides note payloads); StoredEvent id/hash/prev chain; RecallHit/DerivedMemoryHit/RecallReply (max 4/bank); RecallSnapshot caps (3 hits, 240ch); ContextDigest limits (20/20/30/10/10, 24KB, 2s); checkpoint_hint literal at tool layer, loose string at REST (intentional).
+- BLOCKED (needs operator/live, not assumed): (1) LightRAG track_ids are MOCK — no live verification; (2) 23-vs-30 agent-realm discrepancy; (3) zero-doc repos unverified; (4) no local doc_id manifest; (5) steering auto-apply thresholds + gated pre-approved set unconfirmed (defaults assumed); hook steering/baseline/context triggers print-only (no host binding — ADR 0007).
+- Gates mapping: tsc/biome/bun-test/python/locks via `bun run verify` argv; check:phase-close locks; audit-gate = vuln gate (review_by<=30d); audit-verify = hash-chain walk (NOT vuln gate); parity-gate read-only; reconcile thin wrapper.
+- Next: Wave 2 shared kernel (envelope v1 + validation + idempotency/retry/redaction, inline-first, max 2 new files with justification).
