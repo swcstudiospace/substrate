@@ -7,7 +7,7 @@
  */
 import { epochMsAnyUnit, MAX_QUERY_LIMIT, type GreptimeClient } from "./greptime.ts";
 import type { IndexStore, ReconcileNodeHold } from "./index-store.ts";
-import type { LeaseHold } from "./reconcile.ts";
+import { lateReconcileIds, type EnvelopedRowRef, type LeaseHold, type ReconcileEnvelope } from "./reconcile.ts";
 
 /** The ledger reads: `queryEvents` only, so a fake needs one method. */
 export type LedgerReader = Pick<GreptimeClient, "queryEvents">;
@@ -29,6 +29,10 @@ export interface LedgerRead<T> {
 	value: T;
 	truncated: boolean;
 	events: number;
+	/** Row ids flagged late by per-document `seq`: accepted, never dropped. Empty when no row carries an envelope. */
+	late: string[];
+	/** The run's envelope, echoed so the read carries `doc_id/seq/arrived_ts`. Null for runs made without one. */
+	envelope: ReconcileEnvelope | null;
 }
 
 /** A ledger lease read: the latest transition per node, and the node behind each key. */
@@ -40,6 +44,8 @@ export interface LedgerLeaseRead extends LedgerRead<Map<string, LeaseHold>> {
 export interface IndexRead<T> {
 	value: T;
 	truncated: boolean;
+	/** The run's envelope, echoed so the read carries `doc_id/seq/arrived_ts`. Null for runs made without one. */
+	envelope: ReconcileEnvelope | null;
 }
 
 /** An index lease read: each ledger node's hold (null when free), and the nodes the index currently holds. */
@@ -78,6 +84,38 @@ function payloadOf(row: Row): Record<string, unknown> | null {
 		}
 	}
 	return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+}
+/**
+ * One ledger row's envelope reference, or null when the row carries none.
+ * Rows written through the single ordering path carry `doc_id`/`seq`
+ * columns; older rows carry only the stored `_ik` payload key
+ * (`doc_id:seq`), which is parsed instead. A row with neither reads as
+ * absent — the same way rows written before the envelope read back — and is
+ * never treated as late.
+ */
+export function envelopeOfRow(row: Row): EnvelopedRowRef | null {
+	if (typeof row.id !== "string") return null;
+	if (typeof row.doc_id === "string" && typeof row.seq === "number" && Number.isFinite(row.seq)) {
+		return { id: row.id, doc_id: row.doc_id, seq: Math.trunc(row.seq) };
+	}
+	const payload = payloadOf(row);
+	const key = payload === null ? undefined : payload["_ik"];
+	if (typeof key !== "string") return null;
+	const at = key.lastIndexOf(":");
+	if (at <= 0) return null;
+	const seq = Number(key.slice(at + 1));
+	if (!Number.isFinite(seq)) return null;
+	return { id: row.id, doc_id: key.slice(0, at), seq: Math.trunc(seq) };
+}
+
+/** Row ids flagged late among `rows` in arrival order: accepted, never dropped, never reordered. */
+export function lateRowIds(rows: readonly Row[]): string[] {
+	const refs: EnvelopedRowRef[] = [];
+	for (const row of rows) {
+		const ref = envelopeOfRow(row);
+		if (ref !== null) refs.push(ref);
+	}
+	return lateReconcileIds(refs);
 }
 
 /** A row's ledger time in epoch ms; a row with no usable time sorts oldest. */
@@ -132,7 +170,12 @@ function transitionOf(row: Row): { node: LeaseNode; hold: LeaseHold } | null {
  * a release, forced release or expiry leaves it free (null). `nodes` names every key read, so the index can be read for it.
  * `events` counts the transitions read.
  */
-export async function readLedgerLeases(ledger: LedgerReader, sinceIso: string, cap: number): Promise<LedgerLeaseRead> {
+export async function readLedgerLeases(
+	ledger: LedgerReader,
+	sinceIso: string,
+	cap: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<LedgerLeaseRead> {
 	const { rows, truncated } = await windowRows(ledger, LEASE_KINDS, sinceIso, cap);
 	const value = new Map<string, LeaseHold>();
 	const nodes = new Map<string, LeaseNode>();
@@ -146,7 +189,8 @@ export async function readLedgerLeases(ledger: LedgerReader, sinceIso: string, c
 		value.set(key, transition.hold);
 		nodes.set(key, transition.node);
 	}
-	return { value, nodes, truncated, events };
+	// Out-of-order arrivals are accepted and flagged late at read time; the write path never reorders.
+	return { value, nodes, truncated, events, late: lateRowIds(rows), envelope };
 }
 
 /**
@@ -154,13 +198,19 @@ export async function readLedgerLeases(ledger: LedgerReader, sinceIso: string, c
  * window, which the index still shows held; without this lookup every such hold would read as drift. One query per node,
  * at most {@link LOOKUP_LIMIT} rows each. A node whose rows run out before any transition is reported truncated.
  */
-export async function readLedgerLatestLeases(ledger: LedgerReader, nodes: readonly LeaseNode[], maxLookups: number): Promise<LedgerLeaseRead> {
+export async function readLedgerLatestLeases(
+	ledger: LedgerReader,
+	nodes: readonly LeaseNode[],
+	maxLookups: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<LedgerLeaseRead> {
 	const value = new Map<string, LeaseHold>();
 	const found = new Map<string, LeaseNode>();
 	// One ledger query per node. Past `maxLookups` the lookup stops and the read is truncated, so the run is never clean.
 	const lookups = nodes.slice(0, maxLookups);
 	let truncated = nodes.length > maxLookups;
 	let events = 0;
+	const late: string[] = [];
 	for (const node of lookups) {
 		const rows = await ledger.queryEvents({
 			match: { graph_id: node.graph_id, node_id: node.node_id },
@@ -169,6 +219,8 @@ export async function readLedgerLatestLeases(ledger: LedgerReader, nodes: readon
 			includePayload: true,
 		});
 		rows.sort(newestFirst);
+		// Late is tip-based, so newest-first pages flag the same rows as arrival order; the read itself is never reordered.
+		late.push(...lateRowIds(rows));
 		const key = leaseKey(node);
 		let latest: LeaseHold | undefined;
 		for (const row of rows) {
@@ -184,14 +236,19 @@ export async function readLedgerLatestLeases(ledger: LedgerReader, nodes: readon
 			truncated = true;
 		}
 	}
-	return { value, nodes: found, truncated, events };
+	return { value, nodes: found, truncated, events, late, envelope };
 }
 
 /**
  * The entry ids of accepted memory writes since `sinceIso`: audit events of the memory kinds whose payload says
  * `outcome: "accepted"` and names an `entry_id`. An event without an entry id is not a write and is ignored.
  */
-export async function readLedgerMemoryIds(ledger: LedgerReader, sinceIso: string, cap: number): Promise<LedgerRead<Set<string>>> {
+export async function readLedgerMemoryIds(
+	ledger: LedgerReader,
+	sinceIso: string,
+	cap: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<LedgerRead<Set<string>>> {
 	const { rows, truncated } = await windowRows(ledger, MEMORY_KINDS, sinceIso, cap);
 	const value = new Set<string>();
 	let events = 0;
@@ -202,14 +259,19 @@ export async function readLedgerMemoryIds(ledger: LedgerReader, sinceIso: string
 		events += 1;
 		value.add(payload.entry_id);
 	}
-	return { value, truncated, events };
+	return { value, truncated, events, late: lateRowIds(rows), envelope };
 }
 
 /**
  * The index's lease view: the hold of every ledger node (null when the node is free or has no row), plus every node the
  * index holds. `nodes` names the nodes the index holds, so the caller can look the ledger up for those it did not see.
  */
-export async function readIndexLeases(index: IndexReader, ledgerNodes: readonly LeaseNode[], cap: number): Promise<IndexLeaseRead> {
+export async function readIndexLeases(
+	index: IndexReader,
+	ledgerNodes: readonly LeaseNode[],
+	cap: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<IndexLeaseRead> {
 	const value = new Map<string, LeaseHold>();
 	const nodes = new Map<string, LeaseNode>();
 	for (const node of ledgerNodes) value.set(leaseKey(node), null);
@@ -225,17 +287,26 @@ export async function readIndexLeases(index: IndexReader, ledgerNodes: readonly 
 		value.set(key, hold);
 		if (hold !== null) nodes.set(key, { graph_id: row.graph_id, node_id: row.node_id });
 	}
-	return { value, nodes, truncated: held.truncated };
+	return { value, nodes, truncated: held.truncated, envelope };
 }
 
 /** The ids of `memory_entries` rows created since `sinceIso`, up to `cap`. */
-export async function readIndexMemoryIds(index: IndexReader, sinceIso: string, cap: number): Promise<IndexRead<Set<string>>> {
+export async function readIndexMemoryIds(
+	index: IndexReader,
+	sinceIso: string,
+	cap: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<IndexRead<Set<string>>> {
 	const read = await index.reconcileMemoryIds(sinceIso, cap);
-	return { value: new Set(read.rows), truncated: read.truncated };
+	return { value: new Set(read.rows), truncated: read.truncated, envelope };
 }
 
 /** The ids in `graph_index`, up to `cap`. */
-export async function readIndexGraphIds(index: IndexReader, cap: number): Promise<IndexRead<Set<string>>> {
+export async function readIndexGraphIds(
+	index: IndexReader,
+	cap: number,
+	envelope: ReconcileEnvelope | null = null,
+): Promise<IndexRead<Set<string>>> {
 	const read = await index.reconcileGraphIds(cap);
-	return { value: new Set(read.rows), truncated: read.truncated };
+	return { value: new Set(read.rows), truncated: read.truncated, envelope };
 }

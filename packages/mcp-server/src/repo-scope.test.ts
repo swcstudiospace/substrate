@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	authorizeEnvelopeTarget,
 	authorizeRepo,
 	authorizeRepoPath,
 	grantedRepos,
@@ -266,5 +267,83 @@ describe("RS-07: derived memory hits are filtered by the grant", () => {
 		};
 		const merged = mergeDerivedHits([], recall, undefined, { surface: "omp", repo: "owner/a" });
 		expect(merged.derived.map((item) => item.id)).toEqual(["a", "b"]);
+	});
+});
+
+describe("authorizeEnvelopeTarget", () => {
+	const GRAPHS: Record<string, string | null> = { "ut-a": "owner/a", "ut-b": "owner/b", "ut-new": null, "ut-mixed": "Owner/A" };
+	const resolveRepo = (graphId: string): string | null => GRAPHS[graphId] ?? null;
+
+	test("scoping off: a named repository passes through canonicalised, and a bare target routes nowhere", () => {
+		expect(authorizeEnvelopeTarget(REPO_SCOPE_OFF, null, { repo: "owner/a", graph_id: "ut-a" }, resolveRepo)).toEqual({
+			ok: true,
+			repo: "owner/a",
+			target: null,
+		});
+		expect(authorizeEnvelopeTarget(REPO_SCOPE_OFF, null, {}, resolveRepo)).toEqual({ ok: true, repo: null, target: null });
+	});
+
+	test("a granted repository with no graph is the route", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/a" }, resolveRepo)).toMatchObject({ ok: true, repo: "owner/a" });
+	});
+
+	test("boundary: an ungranted repository is refused before the graph is read", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		let resolved = 0;
+		const gate = authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/b", graph_id: "ut-b" }, (graphId) => {
+			resolved += 1;
+			return resolveRepo(graphId);
+		});
+		expect(gate).toEqual({ ok: false, reason: "repo-not-granted" });
+		expect(resolved).toBe(0);
+	});
+
+	test("a granted repository with its own recorded graph routes; another repository's graph mismatches", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/a", graph_id: "ut-a" }, resolveRepo)).toMatchObject({
+			ok: true,
+			repo: "owner/a",
+		});
+		expect(authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/a", graph_id: "ut-b" }, resolveRepo)).toEqual({
+			ok: false,
+			reason: "graph-repo-mismatch",
+		});
+	});
+
+	test("a granted repository with an unrecorded graph is allowed: its first write creates it there", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/a", graph_id: "ut-new" }, resolveRepo)).toMatchObject({
+			ok: true,
+			repo: "owner/a",
+		});
+	});
+
+	test("an uncanonical recorded repository is normalised before the comparison", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { repo: "owner/a", graph_id: "ut-mixed" }, resolveRepo)).toMatchObject({
+			ok: true,
+			repo: "owner/a",
+		});
+	});
+
+	test("a graph alone routes to its granted repository, and an unresolvable graph is refused", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { graph_id: "ut-a" }, resolveRepo)).toMatchObject({ ok: true, repo: "owner/a" });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { graph_id: "ut-b" }, resolveRepo)).toEqual({ ok: false, reason: "repo-not-granted" });
+		expect(authorizeEnvelopeTarget(scope, "cursor", { graph_id: "ut-new" }, resolveRepo)).toEqual({
+			ok: false,
+			reason: "graph-repo-unresolved",
+		});
+		expect(authorizeEnvelopeTarget(scope, "cursor", { graph_id: "ut-missing" }, resolveRepo)).toEqual({
+			ok: false,
+			reason: "graph-repo-unresolved",
+		});
+	});
+
+	test("boundary: a target naming neither repository nor graph is refused", () => {
+		const scope = scopeFor(layout(), { cursor: ["owner/a"] });
+		expect(authorizeEnvelopeTarget(scope, "cursor", {}, resolveRepo)).toEqual({ ok: false, reason: "all-repos-not-granted" });
+		expect(authorizeEnvelopeTarget(scope, null, {}, resolveRepo)).toEqual({ ok: false, reason: "all-repos-not-granted" });
 	});
 });

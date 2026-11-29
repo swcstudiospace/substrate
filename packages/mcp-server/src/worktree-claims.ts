@@ -12,6 +12,8 @@
  */
 import { leaseExpiry, leaseState, type LeaseSnapshot } from "./lease.ts";
 import type { GraphNode } from "./types.ts";
+import { authorizeRepo, type RepoGate, type RepoScope } from "./repo-scope.ts";
+import type { Surface } from "./types.ts";
 import type { Parsed, WorktreeRefusal } from "./worktree-registry.ts";
 
 /** The shape a graph id may take: also a directory name under a worktree root (keep in step with `worktree-graph.ts`). */
@@ -50,4 +52,16 @@ export function liveClaims(nodes: readonly GraphNode[], now: number): WorktreeCl
 		claims.push({ node_id: node.node_id, holder: { surface: snapshot.surface, session_id: snapshot.session_id ?? "" }, expires_at: new Date(expiry).toISOString() });
 	}
 	return claims.sort((a, b) => a.node_id.localeCompare(b.node_id));
+}
+
+/**
+ * The scope gate for the prune guard's read: claims name the sessions holding a graph's nodes, so under scope the
+ * graph's repository must be granted before they are served. The caller resolves the graph id to its recorded
+ * repository (the service reads the graph row); a null, missing, or empty repository resolves as unresolvable,
+ * never as "every graph". Scoping off returns no repository and no root, which is today's behaviour.
+ */
+export function authorizeClaimsRead(scope: RepoScope, surface: Surface | null, repo: string | null | undefined): RepoGate {
+	if (!scope.enforced) return { ok: true, repo: null, target: null };
+	if (repo === undefined || repo === null || repo === "") return { ok: false, reason: "graph-repo-unresolved" };
+	return authorizeRepo(scope, surface, repo);
 }

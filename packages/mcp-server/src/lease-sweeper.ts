@@ -13,6 +13,7 @@
  * `reapExpiredLeases` is idempotent. It adds no schema and calls no new service method.
  */
 import { redact } from "./redact.ts";
+import type { Surface } from "./types.ts";
 
 /** The environment variable that sets the reap interval. */
 export const LEASE_REAP_INTERVAL_ENV = "SUBSTRATE_LEASE_REAP_INTERVAL_MS";
@@ -67,9 +68,9 @@ const GLOBAL_TIMERS: LeaseTimers = {
 	clearInterval: (timer: LeaseTimerHandle) => clearInterval(timer as ReturnType<typeof setInterval>),
 };
 
-/** The service surface the sweeper reaps through: the existing `coord_reap_leases` method, unscoped. */
+/** The service surface the sweeper reaps through: the existing `coord_reap_leases` method. */
 export interface LeaseReapService {
-	reapExpiredLeases(): Promise<readonly unknown[]>;
+	reapExpiredLeases(repo?: string | null, surface?: Surface | null): Promise<readonly unknown[]>;
 }
 
 export interface LeaseExpirySweeperDeps {
@@ -77,6 +78,14 @@ export interface LeaseExpirySweeperDeps {
 	service: LeaseReapService;
 	/** Milliseconds between passes (`loadLeaseReapSettings().intervalMs`); must be positive. */
 	intervalMs: number;
+	/**
+	 * The identity a pass reaps as. Under scope an identity-less reap targets no granted repository
+	 * (`grantedRepos` of an anonymous caller is empty) and reaps nothing, so a scoped host that wants the
+	 * automatic reap configures its own surface here, and optionally a single repository. Omitted: today's
+	 * anonymous reap of every repository, unchanged.
+	 */
+	repo?: string | null | undefined;
+	surface?: Surface | null | undefined;
 	/** The timers. Omitted: the global ones, unref'd. A test injects its own. */
 	timers?: LeaseTimers;
 	/** Where a reap or a failed pass is reported. Omitted: stderr. */
@@ -134,7 +143,7 @@ export class LeaseExpirySweeper {
 
 	private async passOnce(): Promise<readonly unknown[] | null> {
 		try {
-			const reaped = await this.deps.service.reapExpiredLeases();
+			const reaped = await this.deps.service.reapExpiredLeases(this.deps.repo ?? null, this.deps.surface ?? null);
 			if (reaped.length > 0) this.say(`[substrate] lease expiry: ${reaped.length} reaped`);
 			else this.lastLine = null;
 			return reaped;

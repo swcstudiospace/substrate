@@ -1,6 +1,16 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { ReadThroughCache } from "./cache.ts";
-import { executePlan, findingsDigest, planFromReport } from "./reconcile-repair.ts";
+import { envelopeIdempotencyKey } from "./event.ts";
+import type { EventInput } from "./types.ts";
+import { RECONCILE_REPAIR_DOC_ID } from "./reconcile.ts";
+import {
+	clearEmittedRepairKeys,
+	executePlan,
+	findingsDigest,
+	planFromReport,
+	repairCompensatingInput,
+	repairIdempotencyKey,
+} from "./reconcile-repair.ts";
 import type { IndexReader, LedgerReader } from "./reconcile-read.ts";
 import { DEFAULT_RECONCILE_CAPS, type ReconcileDeps, runReport } from "./reconcile-run.ts";
 
@@ -372,5 +382,113 @@ describe("executePlan", () => {
 		expect(result.error?.length).toBeGreaterThan(0);
 		expect(result.error).not.toContain("hunter2");
 		expect(unlinkKeys).not.toHaveBeenCalled();
+	});
+});
+
+describe("repair as a new compensating event (Wave 3 sole-fabric rule)", () => {
+	test("the compensating input is a new event that reuses the envelope key scheme", async () => {
+		const cache = orphanCache();
+		const plan = planFromReport(await runReport(fakeDeps(cache, [])), NOW);
+		const before = JSON.stringify(plan);
+		const input = repairCompensatingInput(plan, 11, NOW.toISOString());
+		expect(input.surface).toBe("substrate");
+		expect(input.kind).toBe("note");
+		expect(input.doc_id).toBe(RECONCILE_REPAIR_DOC_ID);
+		expect(input.seq).toBe(11);
+		expect(input.payload?.["orphans"]).toEqual([ORPHAN_KEY]);
+		expect(input.payload?.["report_digest"]).toBe(plan.report_digest);
+		// The same doc_id:seq lookup the write path enforces — never a second key scheme.
+		expect(envelopeIdempotencyKey(input)).toBe(repairIdempotencyKey(11));
+		expect(repairIdempotencyKey(11)).toBe(`${RECONCILE_REPAIR_DOC_ID}:11`);
+		// A new event only: the plan it names is untouched.
+		expect(JSON.stringify(plan)).toBe(before);
+		expect(input).not.toBe(plan);
+	});
+
+	test("execute with emit emits one compensating event; a re-repair with the same key emits nothing new", async () => {
+		clearEmittedRepairKeys();
+		const first = orphanCache();
+		const plan = planFromReport(await runReport(fakeDeps(first, [])), NOW);
+		const emitted: EventInput[] = [];
+		const emit = async (input: EventInput): Promise<void> => {
+			emitted.push(input);
+		};
+		const options = { execute: true as const, serverStopped: true as const, emit, repairSeq: 21, repairArrivedTs: NOW.toISOString() };
+		const result = await executePlan(plan, fakeDeps(first, []), options);
+		expect(result.executed).toBe(true);
+		expect(result.repair_event_key).toBe(repairIdempotencyKey(21));
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]?.doc_id).toBe(RECONCILE_REPAIR_DOC_ID);
+		expect(emitted[0]?.seq).toBe(21);
+		// A fresh world with the same findings replays the same key: the flush runs, but nothing is emitted twice.
+		const second = orphanCache();
+		const replay = await executePlan(plan, fakeDeps(second, []), options);
+		expect(replay.executed).toBe(true);
+		expect(replay.repair_event_key).toBe(repairIdempotencyKey(21));
+		expect(emitted).toHaveLength(1);
+		expect(second.removed).toHaveLength(5);
+		clearEmittedRepairKeys();
+	});
+
+	test("the repair never mutates ledger or index history: only reads go there", async () => {
+		clearEmittedRepairKeys();
+		const cache = orphanCache();
+		const ledgerCalls: string[] = [];
+		const indexCalls: string[] = [];
+		const ledger: LedgerReader = {
+			queryEvents: async () => {
+				ledgerCalls.push("queryEvents");
+				return [];
+			},
+		};
+		const indexState = { graphs: [] as string[] };
+		const index: IndexReader = {
+			reconcileHolds: async () => {
+				indexCalls.push("reconcileHolds");
+				return [];
+			},
+			reconcileHeldNodes: async () => {
+				indexCalls.push("reconcileHeldNodes");
+				return { rows: [], truncated: false };
+			},
+			reconcileMemoryIds: async () => {
+				indexCalls.push("reconcileMemoryIds");
+				return { rows: [], truncated: false };
+			},
+			reconcileGraphIds: async (cap) => {
+				indexCalls.push("reconcileGraphIds");
+				return { rows: indexState.graphs.slice(0, cap), truncated: indexState.graphs.length > cap };
+			},
+			reconcileMemoryRowsBefore: async () => {
+				indexCalls.push("reconcileMemoryRowsBefore");
+				return 0;
+			},
+		};
+		const deps: ReconcileDeps & { cache: Pick<ReadThroughCache, "scanKeys" | "unlinkKeys"> } = {
+			ledger,
+			index,
+			cache: cache.cache,
+			now: NOW,
+			windowHours: 24,
+			caps: DEFAULT_RECONCILE_CAPS,
+		};
+		const plan = planFromReport(await runReport(deps), NOW);
+		const emitted: EventInput[] = [];
+		const result = await executePlan(plan, deps, {
+			execute: true,
+			serverStopped: true,
+			emit: async (input) => {
+				emitted.push(input);
+			},
+			repairSeq: 33,
+			repairArrivedTs: NOW.toISOString(),
+		});
+		expect(result.executed).toBe(true);
+		expect(ledgerCalls.every((call) => call === "queryEvents")).toBe(true);
+		expect(indexCalls.every((call) => call.startsWith("reconcile"))).toBe(true);
+		expect(indexState.graphs).toEqual([]);
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]?.payload?.["report_digest"]).toBe(plan.report_digest);
+		clearEmittedRepairKeys();
 	});
 });

@@ -3,15 +3,18 @@ import { type CacheRedis, ReadThroughCache } from "./cache.ts";
 import type { EventQuery } from "./greptime.ts";
 import type { ReconcileNodeHold } from "./index-store.ts";
 import {
+	envelopeOfRow,
 	type IndexReader,
 	type LedgerReader,
+	lateRowIds,
 	readIndexLeases,
 	readIndexMemoryIds,
 	readLedgerLatestLeases,
 	readLedgerLeases,
 	readLedgerMemoryIds,
 } from "./reconcile-read.ts";
-import { runReport } from "./reconcile-run.ts";
+import { createReconcileFlight, flightKeyFor, runReport } from "./reconcile-run.ts";
+import { RECONCILE_RUN_DOC_ID, reconcileEnvelope } from "./reconcile.ts";
 
 type Row = Record<string, unknown>;
 
@@ -404,5 +407,155 @@ describe("runReport", () => {
 		expect(report.truncated["cache.brief"]).toBe(true);
 		expect(report.truncated["cache.gen:graph"]).toBe(true);
 		expect(report.clean).toBe(false);
+	});
+});
+
+describe("reconcile envelope on reads (Wave 3 sole-fabric rule)", () => {
+	test("envelopeOfRow reads doc_id/seq columns, else the stored _ik key, else absent", () => {
+		expect(envelopeOfRow({ id: "a", doc_id: "doc.a", seq: 4 })).toEqual({ id: "a", doc_id: "doc.a", seq: 4 });
+		expect(envelopeOfRow({ id: "b", payload: JSON.stringify({ _ik: "doc.b:9", action: "granted" }) })).toEqual({
+			id: "b",
+			doc_id: "doc.b",
+			seq: 9,
+		});
+		expect(envelopeOfRow({ id: "c", payload: JSON.stringify({ action: "granted" }) })).toBeNull();
+		expect(envelopeOfRow({ id: "d", payload: "not json" })).toBeNull();
+		expect(envelopeOfRow({ doc_id: "doc.e", seq: 1 })).toBeNull();
+		expect(envelopeOfRow({ id: "f", doc_id: "doc.f", seq: Number.NaN })).toBeNull();
+	});
+
+	test("lateRowIds flags what falls behind the tip and never reorders", () => {
+		const rows = [
+			row("tip", 1, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 5 }, doc_id: "doc.a", seq: 5 }),
+			row("late", 2, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 3 }, doc_id: "doc.a", seq: 3 }),
+			row("plain", 3, { kind: "claim", graph_id: "g1", node_id: "B", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 1 } }),
+		];
+		expect(lateRowIds(rows)).toEqual(["late"]);
+		expect(rows.map((candidate) => candidate.id)).toEqual(["tip", "late", "plain"]);
+	});
+
+	test("out-of-order ingest is accepted and flagged late: the newest transition still wins", async () => {
+		const envelope = reconcileEnvelope(NOW.getTime(), NOW.toISOString());
+		const rows = [
+			row("tip", 1, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 5 }, doc_id: "doc.a", seq: 5 }),
+			row("late", 2, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 3 }, doc_id: "doc.a", seq: 3 }),
+		];
+		const read = await readLedgerLeases(fakeLedger(rows, []), SINCE, CAPS.ledgerRows, envelope);
+		expect(read.value.get("g1/A")).toEqual({ surface: "s", session_id: "x", epoch: 5 });
+		expect(read.late).toEqual(["late"]);
+		expect(read.envelope).toEqual(envelope);
+		expect(read.events).toBe(2);
+	});
+
+	test("runs without an envelope report null envelopes and flag late all the same", async () => {
+		const rows = [
+			row("tip", 1, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 5 }, doc_id: "doc.a", seq: 5 }),
+			row("late", 2, { kind: "claim", graph_id: "g1", node_id: "A", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 3 }, doc_id: "doc.a", seq: 3 }),
+		];
+		const read = await readLedgerLeases(fakeLedger(rows, []), SINCE, CAPS.ledgerRows);
+		expect(read.envelope).toBeNull();
+		expect(read.late).toEqual(["late"]);
+	});
+
+	test("runReport echoes the run envelope and collects late rows", async () => {
+		const world = cleanWorld();
+		world.ledgerRows.push(
+			row("tip", 0.5, { kind: "claim", graph_id: "g1", node_id: "n9", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 5 }, doc_id: "doc.a", seq: 5 }),
+			row("late", 1.5, { kind: "claim", graph_id: "g1", node_id: "n9", surface: "s", session_id: "x", payload: { action: "granted", lease_epoch: 3 }, doc_id: "doc.a", seq: 3 }),
+		);
+		const envelope = reconcileEnvelope(NOW.getTime(), NOW.toISOString());
+		const report = await runReport({
+			ledger: fakeLedger(world.ledgerRows, []),
+			index: fakeIndex(world.index, []),
+			cache: new ReadThroughCache({ redis: fakeRedis(world.keys, []), enabled: true, commandTimeoutMs: 1_000 }),
+			now: NOW,
+			windowHours: 24,
+			caps: CAPS,
+			envelope,
+		});
+		expect(report.envelope).toEqual(envelope);
+		expect(report.late).toEqual(["late"]);
+		// Accepted, never reordered: the newest transition still decides the hold the drift names.
+		expect(report.findings.filter((finding) => finding.key === "g1/n9")).toEqual([
+			{ comparison: "lease", key: "g1/n9", detail: "ledger holds surface=s session=x epoch=5; index is free" },
+		]);
+	});
+});
+
+describe("reconcile single-flight and idempotent re-reconcile", () => {
+	function gatedDeps(ledgerCalls: string[], gate: Promise<void>) {
+		const ledger: LedgerReader = {
+			queryEvents: async (_query: EventQuery = {}) => {
+				ledgerCalls.push("queryEvents");
+				await gate;
+				return [];
+			},
+		};
+		const index: IndexReader = {
+			reconcileHolds: async () => [],
+			reconcileHeldNodes: async () => ({ rows: [], truncated: false }),
+			reconcileMemoryIds: async () => ({ rows: [], truncated: false }),
+			reconcileGraphIds: async () => ({ rows: ["g1"], truncated: false }),
+			reconcileMemoryRowsBefore: async () => 0,
+		};
+		const cache = new ReadThroughCache({ redis: fakeRedis(["substrate:v1:gen:graph:g1"], []), enabled: true, commandTimeoutMs: 1_000 });
+		return { ledger, index, cache, now: NOW, windowHours: 24, caps: CAPS };
+	}
+
+	test("overlapping runs with the same envelope share one pass; a replay re-reads nothing", async () => {
+		const flight = createReconcileFlight();
+		const ledgerCalls: string[] = [];
+		const gate = Promise.withResolvers<void>();
+		const envelope = reconcileEnvelope(NOW.getTime(), NOW.toISOString());
+		const deps = { ...gatedDeps(ledgerCalls, gate.promise), envelope };
+		const first = flight.run(deps);
+		const second = flight.run(deps);
+		expect(flight.size()).toBe(1);
+		gate.resolve();
+		const [one, two] = await Promise.all([first, second]);
+		expect(one).toBe(two);
+		expect(one.envelope).toEqual(envelope);
+		const readsAfterPass = ledgerCalls.length;
+		expect(readsAfterPass).toBeGreaterThan(0);
+		// Idempotent re-reconcile: the same envelope is a no-op that re-reads nothing.
+		const replay = await flight.run(deps);
+		expect(replay).toBe(one);
+		expect(ledgerCalls.length).toBe(readsAfterPass);
+		expect(flight.size()).toBe(1);
+	});
+
+	test("a new seq is a new write: it runs a fresh pass", async () => {
+		const flight = createReconcileFlight();
+		const ledgerCalls: string[] = [];
+		const first = { ...gatedDeps(ledgerCalls, Promise.resolve()), envelope: reconcileEnvelope(1, NOW.toISOString()) };
+		await flight.run(first);
+		const readsAfterFirst = ledgerCalls.length;
+		await flight.run({ ...first, envelope: reconcileEnvelope(2, NOW.toISOString()) });
+		expect(ledgerCalls.length).toBeGreaterThan(readsAfterFirst);
+	});
+
+	test("runs without an envelope still single-flight, but never cache across runs", async () => {
+		const flight = createReconcileFlight();
+		const ledgerCalls: string[] = [];
+		const gate = Promise.withResolvers<void>();
+		const deps = gatedDeps(ledgerCalls, gate.promise);
+		const first = flight.run(deps);
+		const second = flight.run(deps);
+		gate.resolve();
+		const [one, two] = await Promise.all([first, second]);
+		expect(one).toBe(two);
+		expect(one.envelope).toBeUndefined();
+		const readsAfterPass = ledgerCalls.length;
+		await flight.run(gatedDeps(ledgerCalls, Promise.resolve()));
+		expect(ledgerCalls.length).toBeGreaterThan(readsAfterPass);
+	});
+
+	test("flight keys pin the window, caps and envelope idempotency key", () => {
+		const envelope = reconcileEnvelope(4, NOW.toISOString());
+		const base = { ...gatedDeps([], Promise.resolve()), envelope };
+		expect(flightKeyFor(base)).toBe(flightKeyFor({ ...base }));
+		expect(flightKeyFor(base)).not.toBe(flightKeyFor({ ...base, envelope: reconcileEnvelope(5, NOW.toISOString()) }));
+		expect(flightKeyFor(base)).not.toBe(flightKeyFor({ ...base, windowHours: 12 }));
+		expect(flightKeyFor(base)).toContain(`${RECONCILE_RUN_DOC_ID}:4`);
 	});
 });

@@ -9,6 +9,93 @@
  * expired hold that has not been reaped yet is not drift, and a free key on
  * both sides is not drift.
  */
+import { detectForks, envelopeIdempotencyKey } from "./event.ts";
+
+/**
+ * Wave 3 sole-fabric rule: every reconcile read and write carries this
+ * envelope, and it is the envelope the write path already uses — never a
+ * second ordering, dedup or replay scheme. `doc_id` names the reconcile
+ * document, `seq` is the run's per-document sequence, and `arrived_ts` is
+ * stamped by the reader at ingest time (a caller clock is never trusted for
+ * arrival order). Per-document ordering is by `seq`: the write path never
+ * reorders, and readers flag a row whose `seq` falls behind its document's
+ * watermark as late (accepted, never dropped).
+ */
+export interface ReconcileEnvelope {
+	doc_id: string;
+	seq: number;
+	arrived_ts: string;
+}
+
+/** The document id every reconcile run reads and writes under. */
+export const RECONCILE_RUN_DOC_ID = "reconcile.report";
+
+/** The document id a repair's compensating event carries. */
+export const RECONCILE_REPAIR_DOC_ID = "reconcile.repair";
+
+/** Build the envelope a run stamps on its reads and writes. `seq` truncates the way `step` does. */
+export function reconcileEnvelope(seq: number, arrivedTs: string, docId: string = RECONCILE_RUN_DOC_ID): ReconcileEnvelope {
+	return { doc_id: docId, seq: Math.trunc(seq), arrived_ts: arrivedTs };
+}
+
+/**
+ * The idempotency key a reconcile write carries: `doc_id:seq` through the
+ * envelope's own lookup — the same `_ik` semantics the write path already
+ * enforces (first write wins, a replay is a no-op). A retried reconcile with
+ * the same envelope therefore changes nothing and spends nothing.
+ */
+export function reconcileIdempotencyKey(envelope: Pick<ReconcileEnvelope, "doc_id" | "seq">): string {
+	return (
+		envelopeIdempotencyKey({ idempotency_key: undefined, doc_id: envelope.doc_id, seq: envelope.seq }) ??
+		`${envelope.doc_id}:${Math.trunc(envelope.seq)}`
+	);
+}
+
+/** One ledger row's envelope reference: the row id and the document position it arrived with. */
+export interface EnvelopedRowRef {
+	id: string;
+	doc_id: string;
+	seq: number;
+}
+
+/**
+ * The late rows among `rows`: every row whose `seq` falls behind its own
+ * document's tip (the document's maximum `seq`). Late rows are accepted —
+ * the flag is derived at read time, so the write path never reorders. The
+ * check is order-independent, so newest-first ledger pages and oldest-first
+ * arrivals flag the same rows. Returns the row ids, in input order. The
+ * input is never mutated.
+ */
+export function lateReconcileIds(rows: readonly EnvelopedRowRef[]): string[] {
+	const tip = new Map<string, number>();
+	for (const row of rows) {
+		const seen = tip.get(row.doc_id);
+		if (seen === undefined || row.seq > seen) tip.set(row.doc_id, row.seq);
+	}
+	return rows.filter((row) => row.seq < (tip.get(row.doc_id) ?? row.seq)).map((row) => row.id);
+}
+
+/**
+ * A read-time view of enveloped rows in per-document `seq` order. Returns a
+ * new array; the input (arrival order, which is what the write path keeps)
+ * is never mutated.
+ */
+export function orderEnvelopedForRead<T extends EnvelopedRowRef>(rows: readonly T[]): T[] {
+	return [...rows].sort(
+		(a, b) => (a.doc_id < b.doc_id ? -1 : a.doc_id > b.doc_id ? 1 : a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+	);
+}
+
+/**
+ * The forked branches among reconcile events: every event whose `prev` was
+ * already claimed by an earlier event, in input order. Both branches are
+ * kept — the result only flags the second claimants so a reader can mark
+ * them, mirroring the fork-resolution rule. Resolution is a new event, never
+ * a mutation.
+ */
+export function detectReconcileForks<T extends { hash: string; prev: string | null }>(events: T[]): T[] {
+	return detectForks(events);
+}
 
 /** The three stores the reconcile compares. */
 export type Layer = "ledger" | "index" | "cache";
@@ -36,6 +123,10 @@ export interface Report {
 	findings: Finding[];
 	first: { lease: Finding | null; memory: Finding | null; generation: Finding | null };
 	clean: boolean;
+	/** The run's envelope, echoed on the write so a replay carries the same `doc_id:seq`. Absent for runs made without one. */
+	envelope?: ReconcileEnvelope | undefined;
+	/** Ledger row ids flagged late by per-document `seq` during the run's reads. Accepted, never dropped. */
+	late?: string[] | undefined;
 }
 
 /** Everything `buildReport` needs. `findings` may mix comparisons. */
@@ -48,6 +139,10 @@ export interface ReportInput {
 	/** Layers the run did not check. `cache` when the cache is off: its counts are absent, so the layer is named here instead. */
 	unchecked_layers: Layer[];
 	findings: readonly Finding[];
+	/** The run's envelope, echoed onto the report when the run carries one. */
+	envelope?: ReconcileEnvelope | undefined;
+	/** Ledger row ids the run's reads flagged late. */
+	late?: readonly string[] | undefined;
 }
 
 /** Cache key prefix for generation counters: `substrate:v1` + `gen:graph:<id>`. */
@@ -208,5 +303,7 @@ export function buildReport(input: ReportInput): Report {
 			generation: firstOf("generation"),
 		},
 		clean: findings.length === 0 && !anyTruncated,
+		...(input.envelope !== undefined ? { envelope: { ...input.envelope } } : {}),
+		...(input.late !== undefined ? { late: [...input.late] } : {}),
 	};
 }

@@ -13,15 +13,19 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { formatMemo, HOUR_MS, type TransactionMemo } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
+import { DeadLetterStore, DEAD_LETTER_CAUSES } from "./event-buffer.ts";
+import { checkEnvelope } from "./event.ts";
 import type { AnchorRow } from "./greptime.ts";
 import {
 	DEFAULT_MAX_HOURS,
+	drainReanchorChain,
 	MAX_CONSECUTIVE_UNREACHABLE,
 	MAX_HOURS_CEILING,
 	openRealContext,
 	parseReanchorArgs,
 	REANCHOR_USAGE,
 	ReanchorUsageError,
+	replayReanchorDeadLetters,
 	resolveWindow,
 	runReanchorPlan,
 	type AnchorsReader,
@@ -30,6 +34,8 @@ import {
 	type ReanchorRunContext,
 	type ReanchorRunResult,
 } from "./reanchor-plan-run.ts";
+import { orderReanchorEvents } from "./reanchor.ts";
+import type { SubstrateEvent } from "./types.ts";
 
 const OLD_GENESIS = DEVNET_GENESIS_HASH;
 const NEW_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
@@ -644,5 +650,107 @@ describe("the entry process", () => {
 		expect(result.code).toBe(2);
 		expect(result.stderr).toContain("SOLANA_RPC_URL refused");
 		expect(result.stdout).toBe("");
+	});
+});
+describe("poison and chain-breaks drain to the existing dead-letter store (wave 3)", () => {
+	const T1 = "2026-10-20T10:00:00.000Z";
+	const T2 = "2026-10-20T10:00:01.000Z";
+
+	const fabricEvt = (id: string, arrived_ts: string, prev: string | null, hash = `${id}-hash`): SubstrateEvent => ({
+		id,
+		ts: T1,
+		surface: "omp",
+		session_id: "sess-1",
+		graph_id: null,
+		node_id: null,
+		linear_identifier: null,
+		step: null,
+		repo: null,
+		branch: null,
+		actor: "agent",
+		kind: "shell",
+		summary: `event ${id}`,
+		payload: {},
+		hash,
+		prev,
+		dataset: null,
+		seq: null,
+		arrived_ts,
+	});
+
+	const validEnvelope = { surface: "omp", kind: "shell", summary: "ok" };
+
+	test("a poison envelope is retried to its bound, then dead-lettered as exhausted", () => {
+		const deadLetters = new DeadLetterStore();
+		const bad = fabricEvt("bad", T1, null, "hb");
+		const result = drainReanchorChain([{ envelope: { surface: "nope", kind: "shell", summary: "" }, event: bad }], deadLetters, {
+			checkEnvelope,
+			now: () => 1,
+		}, { maxAttempts: 2 });
+		expect(result.accepted).toEqual([]);
+		expect(result.deadLettered).toEqual([{ id: "bad", cause: "exhausted" }]);
+		expect(result.attempts["bad"]).toBe(2);
+		const record = deadLetters.get("bad");
+		expect(record?.cause).toBe("exhausted");
+		expect(record?.attempts).toBe(2);
+		for (const entry of result.deadLettered) expect(DEAD_LETTER_CAUSES).toContain(entry.cause);
+	});
+
+	test("a chain break is dead-lettered as chain-blocked; valid links are accepted oldest-first", () => {
+		const deadLetters = new DeadLetterStore();
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const orphan = fabricEvt("orphan", T2, "missing-hash", "ho");
+		const result = drainReanchorChain(
+			[
+				{ envelope: validEnvelope, event: e1 },
+				{ envelope: validEnvelope, event: orphan },
+			],
+			deadLetters,
+			{ checkEnvelope, now: () => 1 },
+		);
+		expect(result.accepted).toEqual(["e1"]);
+		expect(result.deadLettered).toEqual([{ id: "orphan", cause: "chain-blocked" }]);
+	});
+
+	test("dead-letter replay after recovery is oldest-first and idempotent", async () => {
+		const deadLetters = new DeadLetterStore();
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const orphan = fabricEvt("orphan", T2, "missing-hash", "ho");
+		drainReanchorChain(
+			[
+				{ envelope: validEnvelope, event: orphan },
+				{ envelope: validEnvelope, event: e1 },
+			],
+			deadLetters,
+			{ checkEnvelope, now: () => 1 },
+		);
+		// e1 landed through another write while orphan was parked: its replay is a no-op.
+		deadLetters.add({
+			id: e1.id,
+			hash: e1.hash,
+			session_id: e1.session_id,
+			cause: "exhausted",
+			attempts: 2,
+			last_reason: "replay check",
+			dead_at: 1,
+			event: e1,
+		});
+		const calls: string[] = [];
+		const first = await replayReanchorDeadLetters(
+			deadLetters,
+			async (event: SubstrateEvent) => {
+				calls.push(event.id);
+				return "delivered";
+			},
+			{ order: orderReanchorEvents },
+			new Set(["e1"]),
+		);
+		expect(first.delivered).toEqual(["orphan"]);
+		expect(first.skippedDuplicate).toEqual(["e1"]);
+		expect(calls).toEqual(["orphan"]);
+		expect(first.remaining).toEqual([]);
+		const again = await replayReanchorDeadLetters(deadLetters, async () => "delivered", { order: orderReanchorEvents });
+		expect(again.delivered).toEqual([]);
+		expect(again.remaining).toEqual([]);
 	});
 });

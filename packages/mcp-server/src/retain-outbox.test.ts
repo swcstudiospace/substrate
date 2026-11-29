@@ -20,10 +20,14 @@ import { forwardRetain, retainDocumentId, type RetainDeps } from "./memory-retai
 import { FakeStore } from "./memory-write.test.ts";
 import { clearEnsuredBanks, type FetchLike, type HindsightConfig } from "./planes/hindsight.ts";
 import { DURABLE_SPOOL_SCHEDULE, outboxBackoffMs } from "./outbox-file.ts";
+import { DEAD_LETTER_CAUSES } from "./event-buffer.ts";
 import {
 	DEFAULT_RETAIN_MAX_ATTEMPTS,
 	RetainOutbox,
 	retainBackoffMs,
+	retainDeadLetterCause,
+	SESSION_RETAIN_SCHEDULE,
+	sessionRetainBackoffMs,
 	TRANSIENT_RETAIN_REASONS,
 	type RetainDropCause,
 	type RetainOutboxCandidate,
@@ -758,6 +762,83 @@ describe("Substrate retain outbox", () => {
 			expect(substrate.retainOutboxStats().size).toBe(0);
 		} finally {
 			restore();
+		}
+	});
+});
+
+describe("wave 3 session-scoped replay on the shared fabric", () => {
+	test("no second schedule: the session backoff is the shared spool schedule object", () => {
+		expect(SESSION_RETAIN_SCHEDULE).toBe(DURABLE_SPOOL_SCHEDULE);
+		expect(sessionRetainBackoffMs(0, () => 0.5)).toBe(outboxBackoffMs(0, DURABLE_SPOOL_SCHEDULE, () => 0.5));
+		expect(sessionRetainBackoffMs(0, () => 0.5)).toBe(2_000);
+		expect(sessionRetainBackoffMs(1, () => 0.5)).toBe(4_000);
+	});
+
+	test("session entries park on the shared schedule; sessionless entries keep theirs", () => {
+		const time = clock();
+		const outbox = new RetainOutbox({ now: time.now, random: () => 0.5 });
+		const parked = outbox.enqueue(candidate({ document_id: "s1", session_id: "sess-A", entry_id: "e1" }));
+		const plain = outbox.enqueue(candidate({ document_id: "p1", entry_id: "e2" }));
+		expect(parked.next_at).toBe(T0 + 2_000);
+		expect(plain.next_at).toBe(T0 + 30_000);
+	});
+
+	test("replay preserves session order oldest-first and parks successors without blocking other sessions", async () => {
+		const time = clock();
+		const outbox = new RetainOutbox({ now: time.now, random: () => 0.5 });
+		outbox.enqueue(candidate({ document_id: "a1", session_id: "sess-A", entry_id: "a1" }));
+		time.advance(1);
+		outbox.enqueue(candidate({ document_id: "a2", session_id: "sess-A", entry_id: "a2" }));
+		time.advance(1);
+		outbox.enqueue(candidate({ document_id: "b1", session_id: "sess-B", entry_id: "b1" }));
+		time.advance(2_000);
+		const order: string[] = [];
+		await outbox.drain(async (entry) => {
+			order.push(entry.document_id);
+			if (entry.document_id === "a1") return { transient: "retain-server" };
+			return "delivered" as const;
+		});
+		// a1 fails, so a2 waits behind it for the rest of the pass; sess-B is untouched.
+		expect(order).toEqual(["a1", "b1"]);
+		expect(outbox.list().map((entry) => [entry.document_id, entry.attempts, entry.last_reason])).toEqual([
+			["a1", 2, "retain-server"],
+			["a2", 1, "retain-server"],
+		]);
+		time.advance(4_000);
+		const second: string[] = [];
+		await outbox.drain(async (entry) => {
+			second.push(entry.document_id);
+			return "delivered" as const;
+		});
+		expect(second).toEqual(["a1", "a2"]);
+		expect(outbox.size()).toBe(0);
+	});
+
+	test("exhaustion dead-letters with the last reason and chain-blocks the session", async () => {
+		const time = clock();
+		const dropped: Array<[RetainOutboxEntry, RetainDropCause]> = [];
+		const outbox = new RetainOutbox({ now: time.now, random: () => 0.5, maxAttempts: 2, onDrop: (entry, cause) => dropped.push([entry, cause]) });
+		outbox.enqueue(candidate({ document_id: "a1", session_id: "sess-A", entry_id: "a1", reason: "retain-server" }));
+		time.advance(1);
+		outbox.enqueue(candidate({ document_id: "a2", session_id: "sess-A", entry_id: "a2", reason: "retain-server" }));
+		time.advance(1);
+		outbox.enqueue(candidate({ document_id: "b1", session_id: "sess-B", entry_id: "b1", reason: "retain-server" }));
+		await outbox.drain(async () => ({ transient: "retain-network" }), { all: true });
+		expect(dropped.map(([entry, cause]) => [entry.document_id, cause, entry.attempts, entry.last_reason])).toEqual([
+			["a1", "exhausted", 2, "retain-network"],
+			["a2", "chain-blocked", 1, "retain-server"],
+			["b1", "exhausted", 2, "retain-network"],
+		]);
+		expect(outbox.size()).toBe(0);
+	});
+
+	test("retain drops map onto the existing dead-letter vocabulary", () => {
+		expect(retainDeadLetterCause("outbox-full")).toBe("overflow");
+		expect(retainDeadLetterCause("exhausted")).toBe("exhausted");
+		expect(retainDeadLetterCause("chain-blocked")).toBe("chain-blocked");
+		expect(retainDeadLetterCause("abandoned")).toBe("abandoned");
+		for (const cause of ["outbox-full", "exhausted", "chain-blocked", "abandoned"] as const) {
+			expect(DEAD_LETTER_CAUSES).toContain(retainDeadLetterCause(cause));
 		}
 	});
 });

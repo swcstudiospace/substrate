@@ -299,3 +299,72 @@ export function buildReanchorEvent(fields: Omit<ReanchorPayload, "action">): Rea
 		idempotency_key: `reanchor:${payload.period_start}:${payload.new_tx_sig}`,
 	};
 }
+// ---------------------------------------------------------------------------
+// Wave 3 event-fabric reanchor plan: oldest-first, idempotent
+// ---------------------------------------------------------------------------
+//
+// Planning deduplicates and orders; it never validates and never mutates.
+// The plan comes out oldest-first by `arrived_ts`, so execution and replay
+// walk one order, and a link already planned is dropped as a duplicate:
+// planning the same chain twice plans each write once.
+//
+// Ordering and verification arrive through `EventReanchorPorts` (the
+// `orderReanchorEvents` / `verifyReanchorChain` pair from the reanchor
+// module, wired to the write path's kernel): this module takes no new
+// imports, so its no-send pin cannot drift.
+
+/** The verification flags a plan carries along, however they were produced. */
+export interface EventReanchorFlags {
+	/** Accepted but predating the tip: flagged, never dropped. */
+	lateIds: string[];
+	/** Second claimants of one `prev`: kept, for a resolving event to name. */
+	forkIds: string[];
+	/** Links whose `prev` is absent from the chain: the `chain-blocked` dead letters. */
+	breaks: Array<{ at: string; reason: string }>;
+}
+
+/** The ordering and verification a plan runs through, owned by the caller. */
+export interface EventReanchorPorts<Link> {
+	order(events: readonly Link[]): Link[];
+	verify(events: readonly Link[], tipArrivedTs: string | null | undefined): EventReanchorFlags;
+}
+
+/** The executable form of a reanchored chain: deduplicated, oldest-first, with the verification flags carried along. */
+export interface EventReanchorPlan<Link> {
+	/** The links to write, oldest-first by server-stamped `arrived_ts`. */
+	ordered: Link[];
+	/** Accepted but predating the tip: flagged, never dropped. */
+	lateIds: string[];
+	/** Second claimants of one `prev`: kept, for a resolving event to name. */
+	forkIds: string[];
+	/** Links whose `prev` is absent from the chain: the `chain-blocked` dead letters. */
+	breaks: Array<{ at: string; reason: string }>;
+	/** Links dropped as already-planned duplicates (same id): the plan is idempotent. */
+	droppedDuplicates: number;
+}
+
+/**
+ * Plan the reanchoring of `events` against the session tip's `arrived_ts`.
+ * Deterministic: the same chain plans the same order however it arrived, and
+ * re-planning a planned chain adds nothing.
+ */
+export function planEventReanchorChain<Link extends { id: string }>(
+	events: readonly Link[],
+	tipArrivedTs: string | null | undefined,
+	ports: EventReanchorPorts<Link>,
+): EventReanchorPlan<Link> {
+	const seen = new Set<string>();
+	const unique: Link[] = [];
+	let droppedDuplicates = 0;
+	for (const event of events) {
+		if (seen.has(event.id)) {
+			droppedDuplicates += 1;
+			continue;
+		}
+		seen.add(event.id);
+		unique.push(event);
+	}
+	const ordered = ports.order(unique);
+	const verdict = ports.verify(ordered, tipArrivedTs);
+	return { ordered, lateIds: verdict.lateIds, forkIds: verdict.forkIds, breaks: verdict.breaks, droppedDuplicates };
+}

@@ -8,8 +8,15 @@
 import { createHash } from "node:crypto";
 import { type CacheKeyClass, classOf, FORGET_MARK_KEY, type ReadThroughCache } from "./cache.ts";
 import { type ReconcileDeps, runReport } from "./reconcile-run.ts";
-import type { Finding, Report } from "./reconcile.ts";
+import {
+	RECONCILE_REPAIR_DOC_ID,
+	reconcileIdempotencyKey,
+	type Finding,
+	type ReconcileEnvelope,
+	type Report,
+} from "./reconcile.ts";
 import { redact } from "./redact.ts";
+import type { EventInput } from "./types.ts";
 
 /** The whole cache prefix, scanned once. A flush never narrows below it: a counter alone can revive a stale answer (D78-5). */
 const FLUSH_MATCH = "substrate:v1:*";
@@ -42,6 +49,8 @@ export interface Plan {
 	window_hours: number;
 	report_digest: string;
 	items: PlanItem[];
+	/** The run's envelope, echoed so a replayed repair keys on the same `doc_id:seq`. Absent for plans made without one. */
+	envelope?: ReconcileEnvelope | undefined;
 }
 
 /** What a repair did. `listed` is the plan's item count; `repaired` is the keys removed, so it reads against `listed`. */
@@ -54,6 +63,12 @@ export interface RepairResult {
 	refused: boolean;
 	/** Set when the flush failed part way; `repaired` is then the keys removed before the failure. */
 	error?: string;
+	/**
+	 * The compensating event's idempotency key (`doc_id:seq`), set when the
+	 * repair emitted one through `options.emit`. A re-repair with the same
+	 * envelope reuses the key and emits nothing new.
+	 */
+	repair_event_key?: string | undefined;
 }
 
 /**
@@ -102,7 +117,52 @@ export function planFromReport(report: Report, now: Date): Plan {
 		window_hours: report.window_hours,
 		report_digest: findingsDigest(report.findings),
 		items,
+		// The report's envelope rides the plan, so the repair below keys its compensating event on the same `doc_id:seq`.
+		...(report.envelope !== undefined ? { envelope: { ...report.envelope } } : {}),
 	};
+}
+
+/**
+ * The idempotency key a repair's compensating event carries: the repair
+ * document's `doc_id:seq` through the envelope's own lookup — the same `_ik`
+ * semantics the write path enforces, never a second key scheme. A re-repair
+ * with the same envelope reuses the key and emits nothing new.
+ */
+export function repairIdempotencyKey(seq: number): string {
+	return reconcileIdempotencyKey({ doc_id: RECONCILE_REPAIR_DOC_ID, seq });
+}
+
+/**
+ * The compensating event a repair emits for its flush. It is a new event
+ * that names the flushed orphans and the digest it repaired — mirroring the
+ * fork-resolution rule — never a mutation of ledger or index history, which
+ * this repair does not write. The key is the envelope's own `doc_id:seq`
+ * (left for `envelopeIdempotencyKey` to derive), so a replay is a no-op.
+ */
+export function repairCompensatingInput(plan: Plan, seq: number, arrivedTs: string): EventInput {
+	const orphans = plan.items.flatMap((item) => item.orphans);
+	return {
+		surface: "substrate",
+		kind: "note",
+		summary: `reconcile repair flushed the derived cache for ${orphans.length} generation orphan(s)`,
+		doc_id: RECONCILE_REPAIR_DOC_ID,
+		seq: Math.trunc(seq),
+		payload: {
+			repair: "flush-derived-cache",
+			match: FLUSH_MATCH,
+			orphans: [...orphans].sort(),
+			report_digest: plan.report_digest,
+			repair_arrived_ts: arrivedTs,
+		},
+	};
+}
+
+/** Compensating-event keys already emitted by this process. A replay with the same key emits nothing new. */
+const emittedRepairKeys = new Set<string>();
+
+/** Forget emitted repair keys. Tests use it to isolate cases; the server never calls it. */
+export function clearEmittedRepairKeys(): void {
+	emittedRepairKeys.clear();
 }
 
 /**
@@ -134,10 +194,25 @@ function planRefusal(items: readonly PlanItem[], liveOrphans: ReadonlySet<string
 export async function executePlan(
 	plan: Plan,
 	deps: ReconcileDeps & { cache: Pick<ReadThroughCache, "scanKeys" | "unlinkKeys"> },
-	options: { execute: boolean; serverStopped: boolean },
+	options: {
+		execute: boolean;
+		serverStopped: boolean;
+		/**
+		 * Where the repair's compensating event goes. The repair never
+		 * mutates ledger or index history: it only flushes the derived cache
+		 * and, when this is set, emits one new event naming the flush.
+		 * Absent for callers without an event path: the flush still runs.
+		 */
+		emit?: ((input: EventInput) => Promise<void>) | undefined;
+		/** The repair document's `seq`. Defaults to the plan envelope's, else 0. */
+		repairSeq?: number | undefined;
+		/** The compensating event's arrival stamp. Defaults to the plan envelope's. */
+		repairArrivedTs?: string | undefined;
+	},
 ): Promise<RepairResult> {
 	const listed = plan.items.length;
-	const live = await runReport(deps);
+	// The re-run reads under the plan's envelope, so the digest comparison replays the same `doc_id:seq` the plan was made from.
+	const live = await runReport(plan.envelope === undefined ? deps : { ...deps, envelope: { ...plan.envelope } });
 	if (findingsDigest(live.findings) !== plan.report_digest) {
 		return {
 			executed: false,
@@ -224,6 +299,15 @@ export async function executePlan(
 		const error = failureReason(cause);
 		return { executed: false, reason: `failed: the flush of ${FLUSH_MATCH} stopped: ${error}`, listed, repaired, truncated: false, refused: false, error };
 	}
+	// The flush touched the derived cache only. The compensating event is a new event naming it — never a history mutation —
+	// keyed on the envelope's own `doc_id:seq`, so a re-repair with the same envelope emits nothing new.
+	const seq = Math.trunc(options.repairSeq ?? plan.envelope?.seq ?? 0);
+	const arrivedTs = options.repairArrivedTs ?? plan.envelope?.arrived_ts ?? new Date().toISOString();
+	const repairEventKey = repairIdempotencyKey(seq);
+	if (options.emit !== undefined && !emittedRepairKeys.has(repairEventKey)) {
+		await options.emit(repairCompensatingInput(plan, seq, arrivedTs));
+		emittedRepairKeys.add(repairEventKey);
+	}
 	return {
 		executed: true,
 		reason: `flushed ${repaired} key(s) in three passes: answers and snapshots, then generation counters, then the forget mark; budget and embedding keys untouched; the cache is cold until it refills`,
@@ -231,5 +315,6 @@ export async function executePlan(
 		repaired,
 		truncated: false,
 		refused: false,
+		...(options.emit === undefined ? {} : { repair_event_key: repairEventKey }),
 	};
 }

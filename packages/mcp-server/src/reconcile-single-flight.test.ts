@@ -94,4 +94,73 @@ describe("the scheduled reconcile single-flight guard (phase 78)", () => {
 			stderr.mockRestore();
 		}
 	});
+
+	test("three concurrent ticks share one pass, and a failed pass releases the guard", async () => {
+		// The first ledger read of a pass is the gate: `reached` signals the pass is in flight, and it stays there until `release`.
+		let ledgerReads = 0;
+		let failing = false;
+		const reached = Promise.withResolvers<void>();
+		const released = Promise.withResolvers<void>();
+		const ledger = {
+			queryEvents: async () => {
+				ledgerReads += 1;
+				if (failing) throw new Error("boom");
+				reached.resolve();
+				await released.promise;
+				return [];
+			},
+		};
+		const index = {
+			reconcileHolds: async () => [],
+			reconcileHeldNodes: async () => ({ rows: [], truncated: false }),
+			reconcileMemoryIds: async () => ({ rows: [], truncated: false }),
+			reconcileGraphIds: async () => ({ rows: [], truncated: false }),
+			reconcileMemoryRowsBefore: async () => 0,
+			liveSessions: () => null,
+		};
+		const redis: CacheRedis = {
+			get: async () => null,
+			set: async () => {},
+			incr: async () => 0,
+			eval: async () => null,
+			scan: async () => ["0", []],
+			unlink: async () => 0,
+		};
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_RECONCILE_INTERVAL_S: "60" }), {
+			index: index as never,
+			greptime: ledger as never,
+			cache: new ReadThroughCache({ redis, enabled: true, log: () => {} }),
+		});
+		live = substrate;
+
+		const stdout = spyOn(process.stdout, "write").mockImplementation(() => true);
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const seam = substrate as unknown as { reconcilePass: Promise<void> | null; reconcileTick(): Promise<void> };
+
+			// Three concurrent ticks: all three join the one pass in flight and start nothing beside it.
+			const first = seam.reconcileTick();
+			const second = seam.reconcileTick();
+			const third = seam.reconcileTick();
+			await reached.promise;
+			expect(ledgerReads).toBe(1);
+			expect(second).toBe(first);
+			expect(third).toBe(first);
+			released.resolve();
+			await Promise.all([first, second, third]);
+			expect(seam.reconcilePass).toBeNull();
+			expect(stdout.mock.calls.filter((call) => String(call[0]).startsWith(REPORT_PREFIX))).toHaveLength(1);
+
+			// A failed pass releases the guard too: the next tick runs a fresh pass instead of sticking.
+			failing = true;
+			const readsBeforeFailure = ledgerReads;
+			await seam.reconcileTick();
+			expect(ledgerReads).toBe(readsBeforeFailure + 1);
+			expect(seam.reconcilePass).toBeNull();
+			expect(stderr.mock.calls.length).toBeGreaterThan(0);
+		} finally {
+			stdout.mockRestore();
+			stderr.mockRestore();
+		}
+	});
 });

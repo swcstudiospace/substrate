@@ -890,3 +890,125 @@ export async function executeReanchor(plan: SavedPlan, options: ReanchorOptions,
 		return done("unexpected", reasonOf(cause));
 	}
 }
+// ---------------------------------------------------------------------------
+// Wave 3 event-fabric reanchor chain: the sole ordering/dedup/replay path
+// ---------------------------------------------------------------------------
+//
+// A reanchored event chain is verified, ordered and replayed through the one
+// fabric every write already uses — never a parallel one:
+//
+// - Verification reads the envelope: `doc_id`+`seq` feed the idempotency key
+//   and `arrived_ts`, stamped by the server at ingest, orders arrivals. A
+//   collector's `ts` is never trusted for order.
+// - A late arrival is still accepted and flagged against the session tip's
+//   `arrived_ts`; the write path never reorders.
+// - A fork keeps both branches (only the second claimants are flagged);
+//   resolution is a new event, never a mutation of either branch.
+// - A chain break routes to the existing dead-letter store with the existing
+//   cause vocabulary; replay after recovery is oldest-first and idempotent
+//   (a replayed write is a no-op).
+//
+// The shared kernel (`checkEnvelope`, `envelopeIdempotencyKey`,
+// `isLateArrival`, `detectForks` from the event module) arrives through
+// `ReanchorChainChecks`: this module defines no validation of its own and
+// takes no new imports, so its send-path pin cannot drift. Callers pass the
+// write path's own functions; tests do exactly that.
+
+/** One link of a reanchored chain: the identity, linkage and server-stamped arrival a verification reads. A stored event carries all of these. `arrived_ts` stays optional so pre-envelope rows read back unchanged: absent reads as not-yet-stamped, never as late. */
+export interface ReanchorChainLink {
+	id: string;
+	session_id: string | null;
+	prev: string | null;
+	hash: string;
+	arrived_ts?: string | null | undefined;
+}
+
+/** What chain verification answers: everything accepted, with the late and forked members flagged and the breaks named. Nothing is mutated. */
+export interface ReanchorChainVerdict {
+	/** Every link handed in, in hand-in order. Out-of-order arrivals stay: they are flagged, not dropped or reordered. */
+	accepted: ReanchorChainLink[];
+	/** Ids whose `arrived_ts` predates the session tip's: accepted, but late. */
+	lateIds: string[];
+	/** Ids claiming an already-claimed `prev`: kept alongside the first claimant, flagged for a resolving event to name. */
+	forkIds: string[];
+	/** Links whose `prev` names no event among the reanchored ones (and is not null): the chain-breaks to dead-letter. */
+	breaks: Array<{ at: string; reason: string }>;
+}
+
+/** The write path's own envelope kernel, passed in so verification reuses it instead of reimplementing it. */
+export interface ReanchorChainChecks {
+	checkEnvelope(value: unknown): { ok: true; input: unknown } | { ok: false; reason: string };
+	idempotencyKey(input: { idempotency_key?: unknown; doc_id?: unknown; seq?: unknown }): string | null;
+	isLateArrival(candidateTs: string, tipTs: string | null | undefined): boolean;
+	detectForks<T extends { hash: string; prev: string | null }>(events: T[]): T[];
+}
+
+/**
+ * The envelope check a reanchor verification runs: the shared kernel, so no
+ * second validation vocabulary can drift.
+ */
+export function checkReanchorEnvelope(
+	value: unknown,
+	checks: ReanchorChainChecks,
+): { ok: true; input: unknown } | { ok: false; reason: string } {
+	return checks.checkEnvelope(value);
+}
+
+/**
+ * The idempotency key of a reanchored write: the request's `idempotency_key`
+ * when present, else `doc_id:seq` — the shared derivation, so a retried
+ * write is a no-op and a new write appends, exactly like the write path.
+ */
+export function reanchorChainKey(
+	input: { idempotency_key?: unknown; doc_id?: unknown; seq?: unknown },
+	checks: ReanchorChainChecks,
+): string | null {
+	return checks.idempotencyKey(input);
+}
+
+/**
+ * Order links oldest-first by the server-stamped `arrived_ts`. The
+ * collector's clock never participates: a skewed clock cannot reorder a
+ * replay. Links without a parseable `arrived_ts` sort last, stably.
+ */
+export function orderReanchorEvents<T extends { arrived_ts?: string | null | undefined }>(events: readonly T[]): T[] {
+	const stamp = (event: T): number => (typeof event.arrived_ts === "string" ? Date.parse(event.arrived_ts) : Number.NaN);
+	return [...events].sort((a, b) => {
+		const first = stamp(a);
+		const second = stamp(b);
+		if (Number.isNaN(first) && Number.isNaN(second)) return 0;
+		if (Number.isNaN(first)) return 1;
+		if (Number.isNaN(second)) return -1;
+		return first - second;
+	});
+}
+
+/**
+ * Verify a reanchored chain without mutating it: accept every link, flag the
+ * late ones against the tip's server-stamped arrival and the forked ones,
+ * and name the breaks. Chain-break handling (the dead-letter
+ * `chain-blocked` path) and replay live in `reanchor-plan-run.ts` and
+ * `reanchor-run.ts`; this only reports.
+ */
+export function verifyReanchorChain(
+	events: readonly ReanchorChainLink[],
+	tipArrivedTs: string | null | undefined,
+	checks: ReanchorChainChecks,
+): ReanchorChainVerdict {
+	const accepted: ReanchorChainLink[] = [...events];
+	const lateIds: string[] = [];
+	if (tipArrivedTs !== null && tipArrivedTs !== undefined) {
+		for (const event of accepted) {
+			if (typeof event.arrived_ts === "string" && checks.isLateArrival(event.arrived_ts, tipArrivedTs)) lateIds.push(event.id);
+		}
+	}
+	const forkIds = checks.detectForks(accepted).map((event) => event.id);
+	const hashes = new Set(accepted.map((event) => event.hash));
+	const breaks: ReanchorChainVerdict["breaks"] = [];
+	for (const event of accepted) {
+		if (event.prev !== null && !hashes.has(event.prev)) {
+			breaks.push({ at: event.id, reason: `prev ${event.prev} is not among the reanchored events` });
+		}
+	}
+	return { accepted, lateIds, forkIds, breaks };
+}

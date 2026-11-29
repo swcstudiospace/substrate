@@ -220,3 +220,32 @@ describe("LeaseExpirySweeper via timers", () => {
 		expect(calls).toBe(1);
 	});
 });
+
+describe("LeaseExpirySweeper reap identity", () => {
+	test("a pass without an identity reaps anonymously across repositories, as before", async () => {
+		const seen: Array<{ repo: string | null | undefined; surface: string | null | undefined }> = [];
+		const service: LeaseReapService = {
+			reapExpiredLeases: async (repo, surface) => {
+				seen.push({ repo, surface });
+				return [];
+			},
+		};
+		const { sweeper } = sweeperOver({ service });
+		expect(await sweeper.pass()).toEqual([]);
+		expect(seen).toEqual([{ repo: null, surface: null }]);
+	});
+
+	test("a configured identity is forwarded, so a scoped host reaps as itself instead of reaping nothing", async () => {
+		const seen: Array<{ repo: string | null | undefined; surface: string | null | undefined }> = [];
+		const service: LeaseReapService = {
+			reapExpiredLeases: async (repo, surface) => {
+				seen.push({ repo, surface });
+				return [];
+			},
+		};
+		const timers = new FakeTimers();
+		const sweeper = new LeaseExpirySweeper({ service, intervalMs: 5_000, repo: "owner/a", surface: "substrate", timers });
+		expect(await sweeper.pass()).toEqual([]);
+		expect(seen).toEqual([{ repo: "owner/a", surface: "substrate" }]);
+	});
+});

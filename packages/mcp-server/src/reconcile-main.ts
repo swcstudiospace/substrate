@@ -19,7 +19,7 @@ import { IndexStore } from "./index-store.ts";
 import type { IndexReader, LedgerReader } from "./reconcile-read.ts";
 import { DEFAULT_RECONCILE_CAPS, type ReconcileDeps, runReport } from "./reconcile-run.ts";
 import { executePlan, failureReason, planFromReport, type Plan, type RepairResult } from "./reconcile-repair.ts";
-import type { Report } from "./reconcile.ts";
+import { reconcileEnvelope, type Report } from "./reconcile.ts";
 
 /** The three layers a run reads, and the call that releases the index socket once the run is over. */
 export interface ReconcileClients {
@@ -169,13 +169,19 @@ export async function reconcileMain(argv: readonly string[], io: ReconcileIo): P
 	let clients: ReconcileClients | null = null;
 	try {
 		clients = (io.open ?? openReconcileClients)(config);
+		// One envelope for the whole command: every read and write of the run
+		// carries the same `doc_id/seq/arrived_ts`, so a replay keys on the
+		// same idempotency key and a re-run is a no-op.
+		const at = now();
+		const envelope = reconcileEnvelope(at.getTime(), at.toISOString());
 		const deps: ReconcileDeps & { cache: ReconcileClients["cache"] } = {
 			ledger: clients.ledger,
 			index: clients.index,
 			cache: clients.cache,
-			now: now(),
+			now: at,
 			windowHours: config.reconcile.windowHours,
 			caps: DEFAULT_RECONCILE_CAPS,
+			envelope,
 		};
 
 		if (command.command === "report") {
@@ -186,7 +192,7 @@ export async function reconcileMain(argv: readonly string[], io: ReconcileIo): P
 
 		if (command.command === "plan") {
 			const report = await runReport(deps);
-			const plan = planFromReport(report, now());
+			const plan = planFromReport(report, at);
 			await writeFile(command.out, `${JSON.stringify(plan, null, 2)}\n`, { flag: "wx" });
 			io.out(`plan written to ${command.out}: ${plan.items.length} item(s) from ${report.findings.length} finding(s)`);
 			return 0;
@@ -215,7 +221,7 @@ export async function reconcileMain(argv: readonly string[], io: ReconcileIo): P
 			if (command.execute) {
 				// Written after the flush, whether or not the plan was refused or failed, so every outcome of an execute is on
 				// record. It overwrites: an earlier record must not block the one that follows a flush.
-				await writeFile(`${command.plan}.result.json`, `${JSON.stringify({ result, recorded_at: now().toISOString() }, null, 2)}\n`);
+				await writeFile(`${command.plan}.result.json`, `${JSON.stringify({ result, recorded_at: at.toISOString(), envelope }, null, 2)}\n`);
 			}
 		}
 		if (result.refused || result.error !== undefined) {

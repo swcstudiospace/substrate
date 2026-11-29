@@ -14,7 +14,17 @@ import {
 	type IndexReader,
 	type LedgerReader,
 } from "./reconcile-read.ts";
-import { buildReport, compareGenerations, compareLeases, compareMemory, type Finding, type Layer, type Report } from "./reconcile.ts";
+import {
+	buildReport,
+	compareGenerations,
+	compareLeases,
+	compareMemory,
+	reconcileIdempotencyKey,
+	type Finding,
+	type Layer,
+	type ReconcileEnvelope,
+	type Report,
+} from "./reconcile.ts";
 
 /** Row caps for one run. A capped read reports `truncated`, and a truncated report is never clean. */
 export interface ReconcileCaps {
@@ -39,44 +49,110 @@ export interface ReconcileDeps {
 	now: Date;
 	windowHours: number;
 	caps: ReconcileCaps;
+	/**
+	 * The run's envelope (`doc_id/seq/arrived_ts`). Every read echoes it and
+	 * the report carries it, so a replayed run keys on the same
+	 * `doc_id:seq`. Absent for runs made without one: the reads then report
+	 * `envelope: null`.
+	 */
+	envelope?: ReconcileEnvelope | undefined;
 }
 
 const MS_PER_HOUR = 3_600_000;
 /** The generation counters of graphs: `substrate:v1:gen:graph:<id>`. */
 const GENERATION_PREFIX = `${CACHE_PREFIX}:gen:graph:`;
 
+/**
+ * One run's single-flight and idempotency scope (Wave 3 sole-fabric rule).
+ * Overlapping `run` calls with the same key share the one in-flight pass, so
+ * a tick while a run is in flight starts nothing; a completed enveloped run
+ * is kept under its `doc_id:seq` idempotency key, so a re-reconcile with the
+ * same envelope is a no-op that re-reads nothing. The flight holds reports
+ * only, never layer rows.
+ */
+export interface ReconcileFlight {
+	run(deps: ReconcileDeps): Promise<Report>;
+	/** In-flight passes plus cached idempotent reports. Tests use it to watch the guard settle. */
+	size(): number;
+	clear(): void;
+}
+
+/** The flight key: the window, the caps and the envelope's idempotency key when the run carries one. */
+export function flightKeyFor(deps: ReconcileDeps): string {
+	const sinceIso = new Date(deps.now.getTime() - deps.windowHours * MS_PER_HOUR).toISOString();
+	const key = deps.envelope === undefined ? "no-envelope" : reconcileIdempotencyKey(deps.envelope);
+	return `${sinceIso}|${deps.windowHours}|${deps.caps.ledgerRows}|${deps.caps.ledgerLookups}|${deps.caps.indexRows}|${deps.caps.cacheKeys}|${key}`;
+}
+
+/** A fresh single-flight scope. One server pass shares one; tests make one per case. */
+export function createReconcileFlight(): ReconcileFlight {
+	const inflight = new Map<string, Promise<Report>>();
+	const done = new Map<string, Report>();
+	return {
+		run(deps: ReconcileDeps): Promise<Report> {
+			const key = flightKeyFor(deps);
+			const cached = done.get(key);
+			if (cached !== undefined) return Promise.resolve(cached);
+			const running = inflight.get(key);
+			if (running !== undefined) return running;
+			const pass = runReport(deps).then(
+				(report) => {
+					inflight.delete(key);
+					// Only an enveloped run is replayable by key: without one there is nothing to dedup on.
+					if (deps.envelope !== undefined) done.set(key, report);
+					return report;
+				},
+				(cause) => {
+					inflight.delete(key);
+					throw cause;
+				},
+			);
+			inflight.set(key, pass);
+			return pass;
+		},
+		size(): number {
+			return inflight.size + done.size;
+		},
+		clear(): void {
+			inflight.clear();
+			done.clear();
+		},
+	};
+}
+
 /** Run the reconcile once over the window ending at `deps.now`. Reads only. */
 export async function runReport(deps: ReconcileDeps): Promise<Report> {
 	const { caps } = deps;
 	const sinceIso = new Date(deps.now.getTime() - deps.windowHours * MS_PER_HOUR).toISOString();
+	const envelope = deps.envelope ?? null;
 	const counts: Record<string, number> = {};
 	const truncated: Record<string, boolean> = {};
 
-	const ledgerLeases = await readLedgerLeases(deps.ledger, sinceIso, caps.ledgerRows);
+	const ledgerLeases = await readLedgerLeases(deps.ledger, sinceIso, caps.ledgerRows, envelope);
 	counts["ledger.lease_transitions"] = ledgerLeases.events;
 	truncated["ledger.leases"] = ledgerLeases.truncated;
 
-	const ledgerMemory = await readLedgerMemoryIds(deps.ledger, sinceIso, caps.ledgerRows);
+	const ledgerMemory = await readLedgerMemoryIds(deps.ledger, sinceIso, caps.ledgerRows, envelope);
 	counts["ledger.memory_writes"] = ledgerMemory.events;
 	truncated["ledger.memory"] = ledgerMemory.truncated;
 
-	const indexLeases = await readIndexLeases(deps.index, [...ledgerLeases.nodes.values()], caps.indexRows);
+	const indexLeases = await readIndexLeases(deps.index, [...ledgerLeases.nodes.values()], caps.indexRows, envelope);
 	counts["index.holds"] = indexLeases.nodes.size;
 	truncated["index.holds"] = indexLeases.truncated;
 
 	// A hold granted before the window is still held by the index, but the window cannot see its grant. Look up the newest
 	// transition of each such node, unbounded in time, so it is not reported as drift.
 	const unseen = [...indexLeases.nodes].filter(([key]) => !ledgerLeases.value.has(key)).map(([, node]) => node);
-	const lookups = await readLedgerLatestLeases(deps.ledger, unseen, caps.ledgerLookups);
+	const lookups = await readLedgerLatestLeases(deps.ledger, unseen, caps.ledgerLookups, envelope);
 	truncated["ledger.lease_lookups"] = lookups.truncated;
 	const ledgerView = new Map([...ledgerLeases.value, ...lookups.value]);
 
-	const indexMemory = await readIndexMemoryIds(deps.index, sinceIso, caps.indexRows);
+	const indexMemory = await readIndexMemoryIds(deps.index, sinceIso, caps.indexRows, envelope);
 	counts["index.memory_rows"] = indexMemory.value.size;
 	truncated["index.memory"] = indexMemory.truncated;
 	const uncheckedMemoryRows = await deps.index.reconcileMemoryRowsBefore(sinceIso);
 
-	const indexGraphs = await readIndexGraphIds(deps.index, caps.indexRows);
+	const indexGraphs = await readIndexGraphIds(deps.index, caps.indexRows, envelope);
 	counts["index.graphs"] = indexGraphs.value.size;
 	truncated["index.graphs"] = indexGraphs.truncated;
 
@@ -102,6 +178,8 @@ export async function runReport(deps: ReconcileDeps): Promise<Report> {
 		...compareMemory(indexMemory.value, ledgerMemory.value),
 		...compareGenerations(generationGraphIds, indexGraphs.value),
 	];
+	// Late arrivals are accepted everywhere above and only flagged here; the write path never reorders.
+	const late = [...ledgerLeases.late, ...ledgerMemory.late, ...lookups.late];
 
 	return buildReport({
 		generated_at: deps.now.toISOString(),
@@ -111,5 +189,7 @@ export async function runReport(deps: ReconcileDeps): Promise<Report> {
 		unchecked_memory_rows: uncheckedMemoryRows,
 		unchecked_layers: uncheckedLayers,
 		findings,
+		...(envelope !== null ? { envelope } : {}),
+		...(late.length > 0 ? { late } : {}),
 	});
 }

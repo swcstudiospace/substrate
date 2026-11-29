@@ -322,3 +322,92 @@ if (import.meta.main) {
 	if (result.stderr.length > 0) process.stderr.write(result.stderr);
 	process.exit(result.code);
 }
+// ---------------------------------------------------------------------------
+// Wave 3 event-fabric reanchor replay: breaker-open spool, ordered, idempotent
+// ---------------------------------------------------------------------------
+//
+// While the ledger's breaker is open the spool holds every reanchored link
+// unsent — an open breaker refuses the call before any attempt is spent, so
+// nothing is lost and no backoff is consumed. After recovery the spool drains
+// oldest-first by `arrived_ts`, and a link already landed is skipped: the
+// replayed write is a no-op (the ledger's ON CONFLICT DO-NOTHING), never a
+// second row.
+import type { EventDelivery } from "./event-buffer.ts";
+import { GreptimeUnavailable } from "./greptime.ts";
+import { orderReanchorEvents } from "./reanchor.ts";
+import type { SubstrateEvent } from "./types.ts";
+
+/** What one replay pass over the spool answers: what landed, what is still parked, and what was already there. */
+export interface ReanchorReplayResult {
+	/** Ids written by this pass, oldest-first. */
+	delivered: string[];
+	/** Ids skipped because they already landed: the replayed write is a no-op. */
+	skippedDuplicate: string[];
+	/** The first transient failure, when one stopped the pass; its link and everything after it stays spooled. */
+	blocked: { id: string; reason: string } | null;
+	/** True when the breaker was open: nothing was attempted and no attempt was spent. */
+	heldOpen: boolean;
+	/** Everything still spooled after this pass, oldest-first. */
+	remaining: SubstrateEvent[];
+}
+
+/**
+ * Park reanchored links for replay: oldest-first by server-stamped
+ * `arrived_ts`, however they arrived.
+ */
+export function spoolReanchorEvents(events: readonly SubstrateEvent[]): SubstrateEvent[] {
+	return orderReanchorEvents(events);
+}
+
+/**
+ * Drain the spool oldest-first. `seen` holds the ids already in the ledger:
+ * a replayed write is a no-op, so those links are skipped without calling
+ * `deliver`. A `GreptimeUnavailable` (an open breaker refuses the same way an
+ * unreachable ledger does) parks the link and everything after it with
+ * nothing spent. The first transient failure stops the pass the same way, so
+ * one session's links never land out of order. Deterministic: no clock, no
+ * timers — the caller owns the schedule.
+ */
+export async function replayReanchorSpool(
+	spool: readonly SubstrateEvent[],
+	deliver: (event: SubstrateEvent) => Promise<EventDelivery>,
+	seen: ReadonlySet<string> = new Set(),
+): Promise<ReanchorReplayResult> {
+	const ordered = orderReanchorEvents(spool);
+	const delivered: string[] = [];
+	const skippedDuplicate: string[] = [];
+	let blocked: ReanchorReplayResult["blocked"] = null;
+	let heldOpen = false;
+	let rest: SubstrateEvent[] = [];
+	for (let index = 0; index < ordered.length; index += 1) {
+		const event = ordered[index] as SubstrateEvent;
+		if (seen.has(event.id)) {
+			skippedDuplicate.push(event.id);
+			continue;
+		}
+		let outcome: EventDelivery;
+		try {
+			outcome = await deliver(event);
+		} catch (cause) {
+			if (cause instanceof GreptimeUnavailable) {
+				heldOpen = true;
+				rest = ordered.slice(index);
+				break;
+			}
+			throw cause;
+		}
+		if (outcome === "delivered") {
+			delivered.push(event.id);
+			continue;
+		}
+		if (outcome === "held") {
+			heldOpen = true;
+			rest = ordered.slice(index);
+			break;
+		}
+		blocked = { id: event.id, reason: outcome.transient };
+		rest = ordered.slice(index);
+		break;
+	}
+	return { delivered, skippedDuplicate, blocked, heldOpen, remaining: rest };
+}

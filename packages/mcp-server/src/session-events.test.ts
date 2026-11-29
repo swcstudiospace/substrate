@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { IDEMPOTENCY_KEY_PATTERN, normalizeEvent } from "./event.ts";
+import { checkEnvelope, envelopeIdempotencyKey, IDEMPOTENCY_KEY_PATTERN, normalizeEvent } from "./event.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import {
 	buildCheckpointEvent,
@@ -8,6 +8,7 @@ import {
 	buildRollbackRefusedEvent,
 	CHECKPOINT_TRIGGERS,
 	checkpointIdempotencyKey,
+	checkSessionEventEnvelope,
 	LEDGER_PAYLOAD_MAX_BYTES,
 	newCheckpointId,
 	newRollbackId,
@@ -21,6 +22,11 @@ import {
 	ROLLBACK_TRANSCRIPT_OUTCOMES,
 	rollbackIdempotencyKey,
 	SessionEventError,
+	sessionCheckpointDocumentId,
+	sessionCheckpointEnvelope,
+	sessionEnvelopeIdempotencyKey,
+	stampSessionArrivedTs,
+	toSessionEventInput,
 	type SessionEventRule,
 } from "./session-events.ts";
 import { SURFACES } from "./types.ts";
@@ -706,5 +712,52 @@ describe("the EVENT_SOURCES rows for these events", () => {
 		expect(buildRollbackEvent(SESSION, withoutAction(parseRollbackPayload(rollbackSample.payload))).summary).toBe(rollbackSample.summary);
 		const refusedSample = row("session.rollback.refused").sample();
 		expect(buildRollbackRefusedEvent(withoutAction(parseRefusedPayload(refusedSample.payload))).summary).toBe(refusedSample.summary);
+	});
+});
+
+describe("wave 3 sole-fabric envelope", () => {
+	const { action: _a, ...checkpointFields } = checkpoint({ seq: 4, trigger: "plan-step", transcript_ref: transcriptRef() });
+	const { action: _b, ...rollbackFields } = rollback();
+
+	test("a checkpoint emission carries doc_id/seq and the envelope key replays as the builder key", () => {
+		const draft = buildCheckpointEvent(SESSION, checkpointFields as never);
+		const input = toSessionEventInput("claude-code", SESSION, draft);
+		expect(input.session_id).toBe(SESSION);
+		expect(input.doc_id).toBe(sessionCheckpointDocumentId(SESSION));
+		expect(input.seq).toBe(4);
+		expect(input).toEqual({ ...input, doc_id: sessionCheckpointEnvelope(SESSION, 4).doc_id, seq: 4 });
+		// The shared kernel accepts it, and the envelope-derived key is the
+		// builder's own key: a retry is a no-op on the same dedup path.
+		expect(checkSessionEventEnvelope(input)).toEqual({ ok: true, input });
+		expect(checkEnvelope(input)).toEqual({ ok: true, input });
+		expect(sessionEnvelopeIdempotencyKey(input)).toBe(draft.idempotency_key ?? null);
+		expect(envelopeIdempotencyKey(input)).toBe(draft.idempotency_key ?? null);
+		// The stored row keeps the per-document sequence.
+		const stored = normalizeEvent(input, null, { key: draft.idempotency_key ?? null });
+		expect(stored.seq).toBe(4);
+		expect(typeof stored.arrived_ts).toBe("string");
+	});
+
+	test("a rollback rides the builder key with no envelope document", () => {
+		const draft = buildRollbackEvent(SESSION, rollbackFields as never);
+		const input = toSessionEventInput("omp", SESSION, draft);
+		expect(input.doc_id).toBeUndefined();
+		expect(input.seq).toBeUndefined();
+		expect(checkSessionEventEnvelope(input)).toEqual({ ok: true, input });
+		expect(sessionEnvelopeIdempotencyKey(input)).toBe(draft.idempotency_key ?? null);
+	});
+
+	test("arrived_ts is always server-stamped, never caller-supplied", () => {
+		const draft = buildCheckpointEvent(SESSION, checkpointFields as never);
+		// A caller-supplied arrival smuggled onto the draft never reaches the wire.
+		const doctored = toSessionEventInput("claude-code", SESSION, { ...draft, arrived_ts: "2020-01-01T00:00:00.000Z" } as never);
+		expect("arrived_ts" in doctored).toBe(false);
+		const stored = normalizeEvent(doctored, null, { key: draft.idempotency_key ?? null });
+		expect(stored.arrived_ts).not.toBe("2020-01-01T00:00:00.000Z");
+		expect(Number.isNaN(Date.parse(stored.arrived_ts ?? ""))).toBe(false);
+		// The explicit stamp overwrites any caller value with the server clock.
+		const stampAt = Date.parse("2026-10-13T00:00:00.000Z");
+		const stamped = stampSessionArrivedTs({ ...stored, arrived_ts: "2020-01-01T00:00:00.000Z" }, stampAt);
+		expect(stamped.arrived_ts).toBe("2026-10-13T00:00:00.000Z");
 	});
 });

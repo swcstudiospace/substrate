@@ -1,17 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildSignerRotateEvent, classifyChainEvidence, formatMemo, formatMemoV2, HOUR_MS, parseRotationPayload } from "@substrate/ledger";
-import { normalizeEvent } from "./event.ts";
+import { checkEnvelope, detectForks, envelopeIdempotencyKey, isLateArrival, normalizeEvent } from "./event.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import type { AnchorRow } from "./greptime.ts";
 import {
 	ANCHOR_REANCHOR_ACTION,
 	buildReanchorEvent,
+	type EventReanchorPorts,
 	type HourChainEvidence,
 	parseReanchorPayload,
+	planEventReanchorChain,
 	planReanchor,
 	ReanchorEventError,
 } from "./reanchor-plan.ts";
+import { orderReanchorEvents, verifyReanchorChain } from "./reanchor.ts";
+import type { SubstrateEvent } from "./types.ts";
 
 /**
  * Proof for phase 59b: the re-anchor plan is a dry run over stored rows and chain evidence, and the
@@ -270,5 +274,71 @@ describe("the phase 59b events are valid ledger events", () => {
 		expect(reanchorRow).toMatchObject({ phase: 59, kind: "note", surface: "caller", actions: ["anchor.reanchor"], carriesRepo: false, periodic: false });
 		expect(parseRotationPayload(rotateRow?.sample().payload)).toMatchObject({ action: "anchor.signer.rotate" });
 		expect(parseReanchorPayload(reanchorRow?.sample().payload)).toMatchObject({ action: "anchor.reanchor" });
+	});
+});
+describe("event-fabric reanchor plan (wave 3: oldest-first, idempotent)", () => {
+	const checks = { checkEnvelope, idempotencyKey: envelopeIdempotencyKey, isLateArrival, detectForks };
+	const ports: EventReanchorPorts<SubstrateEvent> = {
+		order: orderReanchorEvents,
+		verify: (events: SubstrateEvent[], tip: string | null | undefined) => verifyReanchorChain(events, tip, checks),
+	};
+
+	const T1 = "2026-10-20T10:00:00.000Z";
+	const T2 = "2026-10-20T10:00:01.000Z";
+	const T3 = "2026-10-20T10:00:02.000Z";
+
+	const fabricEvt = (id: string, arrived_ts: string, prev: string | null, hash = `${id}-hash`): SubstrateEvent => ({
+		id,
+		ts: T1,
+		surface: "omp",
+		session_id: "sess-1",
+		graph_id: null,
+		node_id: null,
+		linear_identifier: null,
+		step: null,
+		repo: null,
+		branch: null,
+		actor: "agent",
+		kind: "shell",
+		summary: `event ${id}`,
+		payload: {},
+		hash,
+		prev,
+		dataset: null,
+		seq: null,
+		arrived_ts,
+	});
+
+	test("the plan is oldest-first by arrived_ts however the chain arrived", () => {
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const e2 = fabricEvt("e2", T2, "h1", "h2");
+		const e3 = fabricEvt("e3", T3, "h2", "h3");
+		const plan = planEventReanchorChain([e3, e1, e2], T3, ports);
+		expect(plan.ordered.map((event) => event.id)).toEqual(["e1", "e2", "e3"]);
+		expect(plan.lateIds.sort()).toEqual(["e1", "e2"]);
+		expect(plan.droppedDuplicates).toBe(0);
+	});
+
+	test("re-planning is idempotent: the same ids plan once", () => {
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const e2 = fabricEvt("e2", T2, "h1", "h2");
+		const plan = planEventReanchorChain([e2, e1, e2, e1], T2, ports);
+		expect(plan.ordered.map((event) => event.id)).toEqual(["e1", "e2"]);
+		expect(plan.droppedDuplicates).toBe(2);
+	});
+
+	test("a forked chain keeps both branches and the resolving event links one of them, unmutated", () => {
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const e2a = fabricEvt("e2a", T2, "h1", "h2a");
+		const e2b = fabricEvt("e2b", T2, "h1", "h2b");
+		const before = JSON.stringify([e1, e2a, e2b]);
+		const forked = planEventReanchorChain([e1, e2a, e2b], T2, ports);
+		expect(forked.ordered).toHaveLength(3);
+		expect(forked.forkIds).toEqual(["e2b"]);
+		expect(forked.breaks).toEqual([]);
+		const resolved = planEventReanchorChain([e1, e2a, e2b, fabricEvt("e3r", T3, "h2b", "h3r")], T3, ports);
+		expect(resolved.ordered).toHaveLength(4);
+		expect(resolved.breaks).toEqual([]);
+		expect(JSON.stringify([e1, e2a, e2b])).toBe(before);
 	});
 });

@@ -981,7 +981,7 @@ describe("the retain outbox over 72 hours", () => {
 		// 100, not the production default of 200: an entry exhausts its ten attempts after about 190 minutes of outage, so a larger bound
 		// is never reached and the queue-full drop path would go unexercised. At 100 both the full and the exhausted paths run.
 		const MAX = 100;
-		const dropped: Record<RetainDropCause, number> = { "outbox-full": 0, exhausted: 0, abandoned: 0 };
+		const dropped: Record<RetainDropCause, number> = { "outbox-full": 0, exhausted: 0, abandoned: 0, "chain-blocked": 0 };
 		let replayed = 0;
 		const outbox = new RetainOutbox({
 			max: MAX,

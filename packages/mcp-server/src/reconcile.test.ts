@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { envelopeIdempotencyKey } from "./event.ts";
 import {
 	type Finding,
 	type LeaseHold,
@@ -6,6 +7,13 @@ import {
 	compareGenerations,
 	compareLeases,
 	compareMemory,
+	detectReconcileForks,
+	lateReconcileIds,
+	orderEnvelopedForRead,
+	RECONCILE_REPAIR_DOC_ID,
+	RECONCILE_RUN_DOC_ID,
+	reconcileEnvelope,
+	reconcileIdempotencyKey,
 } from "./reconcile.ts";
 
 /**
@@ -281,5 +289,96 @@ describe("buildReport", () => {
 		expect(report.first.lease?.key).toBe("g1/n1");
 		expect(report.first.memory?.key).toBe("m1");
 		expect(report.first.generation?.key).toBe("substrate:v1:gen:graph:gone");
+	});
+});
+
+describe("reconcile envelope (Wave 3 sole-fabric rule)", () => {
+	test("the run and repair documents are distinct envelope ids", () => {
+		expect(RECONCILE_RUN_DOC_ID).not.toBe(RECONCILE_REPAIR_DOC_ID);
+		expect(RECONCILE_RUN_DOC_ID.length).toBeGreaterThanOrEqual(8);
+		expect(RECONCILE_REPAIR_DOC_ID.length).toBeGreaterThanOrEqual(8);
+	});
+
+	test("the idempotency key reuses the envelope's own doc_id:seq scheme, never a second scheme", () => {
+		const envelope = reconcileEnvelope(7, "2026-11-02T12:00:00.000Z");
+		expect(envelope.doc_id).toBe(RECONCILE_RUN_DOC_ID);
+		expect(reconcileIdempotencyKey(envelope)).toBe(
+			envelopeIdempotencyKey({ idempotency_key: undefined, doc_id: envelope.doc_id, seq: envelope.seq })!,
+		);
+		expect(reconcileIdempotencyKey(envelope)).toBe(`${RECONCILE_RUN_DOC_ID}:7`);
+	});
+
+	test("the same envelope replays to the same key; a new seq is a new write", () => {
+		const first = reconcileEnvelope(3, "2026-11-02T12:00:00.000Z");
+		const replay = reconcileEnvelope(3, "2026-11-02T12:00:01.000Z");
+		expect(reconcileIdempotencyKey(replay)).toBe(reconcileIdempotencyKey(first));
+		expect(reconcileIdempotencyKey(reconcileEnvelope(4, replay.arrived_ts))).not.toBe(reconcileIdempotencyKey(first));
+	});
+
+	test("out-of-order arrivals are accepted and flagged late, in either page order", () => {
+		const rows = [
+			{ id: "tip", doc_id: "doc.a", seq: 5 },
+			{ id: "late", doc_id: "doc.a", seq: 3 },
+			{ id: "other", doc_id: "doc.b", seq: 1 },
+		];
+		expect(lateReconcileIds(rows)).toEqual(["late"]);
+		expect(lateReconcileIds([...rows].reverse())).toEqual(["late"]);
+		expect(lateReconcileIds([])).toEqual([]);
+	});
+
+	test("a repeated seq is not late: only what falls behind the tip is flagged", () => {
+		const rows = [
+			{ id: "a", doc_id: "doc.a", seq: 2 },
+			{ id: "b", doc_id: "doc.a", seq: 2 },
+		];
+		expect(lateReconcileIds(rows)).toEqual([]);
+	});
+
+	test("the read-time ordering never reorders the write path's input", () => {
+		const rows = [
+			{ id: "b", doc_id: "doc.a", seq: 2 },
+			{ id: "a", doc_id: "doc.a", seq: 1 },
+		];
+		const ordered = orderEnvelopedForRead(rows);
+		expect(ordered.map((row) => row.id)).toEqual(["a", "b"]);
+		expect(rows.map((row) => row.id)).toEqual(["b", "a"]);
+	});
+
+	test("fork detection keeps both branches and flags only the second claimant", () => {
+		const events = [
+			{ hash: "h1", prev: null },
+			{ hash: "h2", prev: "h1" },
+			{ hash: "h3", prev: "h1" },
+		];
+		expect(detectReconcileForks(events)).toEqual([{ hash: "h3", prev: "h1" }]);
+		expect(events).toHaveLength(3);
+	});
+
+	test("buildReport echoes the envelope and late flags, and omits both when the run carries none", () => {
+		const envelope = reconcileEnvelope(9, "2026-11-02T12:00:00.000Z");
+		const withEnvelope = buildReport({
+			generated_at: envelope.arrived_ts,
+			window_hours: 24,
+			counts: {},
+			truncated: {},
+			unchecked_memory_rows: 0,
+			unchecked_layers: [],
+			findings: [],
+			envelope,
+			late: ["row-1"],
+		});
+		expect(withEnvelope.envelope).toEqual(envelope);
+		expect(withEnvelope.late).toEqual(["row-1"]);
+		const without = buildReport({
+			generated_at: envelope.arrived_ts,
+			window_hours: 24,
+			counts: {},
+			truncated: {},
+			unchecked_memory_rows: 0,
+			unchecked_layers: [],
+			findings: [],
+		});
+		expect(without.envelope).toBeUndefined();
+		expect(without.late).toBeUndefined();
 	});
 });

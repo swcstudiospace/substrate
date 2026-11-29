@@ -13,9 +13,21 @@ import { join, relative } from "node:path";
 import { describe, expect, spyOn, test } from "bun:test";
 import { formatMemo, HOUR_MS, hourIso, type Rpc, type RunResult } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
+import type { EventDelivery } from "./event-buffer.ts";
+import { GreptimeBreakerOpen } from "./greptime.ts";
 import type { ReanchorDeps, ReanchorOptions } from "./reanchor.ts";
-import { fileLock, LOCK_STALE_MS, openRealContext, reanchorLockPath, runReanchorCli, type ReanchorCliDeps } from "./reanchor-run.ts";
+import {
+	fileLock,
+	LOCK_STALE_MS,
+	openRealContext,
+	reanchorLockPath,
+	replayReanchorSpool,
+	runReanchorCli,
+	spoolReanchorEvents,
+	type ReanchorCliDeps,
+} from "./reanchor-run.ts";
 import { Substrate } from "./service.ts";
+import type { SubstrateEvent } from "./types.ts";
 
 const GENESIS = "GH7ome3EiwEr7tu9JuTh2dpYWBJK3z69Xm1ZE3MEE6JC";
 
@@ -621,5 +633,70 @@ describe("the entry process", () => {
 		const result = await spawn(["--plan", "/nonexistent/plan.json"]);
 		expect(result.code).toBe(2);
 		expect(result.stderr).toContain("the plan file cannot be read");
+	});
+});
+describe("breaker-open spool and ordered replay (wave 3)", () => {
+	const T1 = "2026-10-20T10:00:00.000Z";
+	const T2 = "2026-10-20T10:00:01.000Z";
+	const T3 = "2026-10-20T10:00:02.000Z";
+
+	const fabricEvt = (id: string, arrived_ts: string, prev: string | null, hash = `${id}-hash`): SubstrateEvent => ({
+		id,
+		ts: T1,
+		surface: "omp",
+		session_id: "sess-1",
+		graph_id: null,
+		node_id: null,
+		linear_identifier: null,
+		step: null,
+		repo: null,
+		branch: null,
+		actor: "agent",
+		kind: "shell",
+		summary: `event ${id}`,
+		payload: {},
+		hash,
+		prev,
+		dataset: null,
+		seq: null,
+		arrived_ts,
+	});
+
+	test("an open breaker parks the spool with nothing spent, in oldest-first order", async () => {
+		const spool = spoolReanchorEvents([fabricEvt("e3", T3, "h2", "h3"), fabricEvt("e1", T1, null, "h1")]);
+		expect(spool.map((event) => event.id)).toEqual(["e1", "e3"]);
+		const writes: string[] = [];
+		const result = await replayReanchorSpool(spool, async (event): Promise<EventDelivery> => {
+			// The breaker refuses before any write: the attempt is never spent.
+			if (writes.length >= 0) throw new GreptimeBreakerOpen("breaker open");
+			writes.push(event.id);
+			return "delivered";
+		});
+		expect(writes).toEqual([]);
+		expect(result.delivered).toEqual([]);
+		expect(result.heldOpen).toBe(true);
+		expect(result.remaining.map((event) => event.id)).toEqual(["e1", "e3"]);
+	});
+
+	test("recovery replays oldest-first; a replayed write is a no-op", async () => {
+		const spool = spoolReanchorEvents([
+			fabricEvt("e3", T3, "h2", "h3"),
+			fabricEvt("e2", T2, "h1", "h2"),
+			fabricEvt("e1", T1, null, "h1"),
+		]);
+		const calls: string[] = [];
+		const deliver = async (event: SubstrateEvent): Promise<EventDelivery> => {
+			calls.push(event.id);
+			return "delivered";
+		};
+		const first = await replayReanchorSpool(spool, deliver, new Set(["e1"]));
+		expect(first.delivered).toEqual(["e2", "e3"]);
+		expect(first.skippedDuplicate).toEqual(["e1"]);
+		expect(calls).toEqual(["e2", "e3"]);
+		expect(first.remaining).toEqual([]);
+		const again = await replayReanchorSpool(spool, deliver, new Set(["e1", "e2", "e3"]));
+		expect(again.delivered).toEqual([]);
+		expect(again.skippedDuplicate).toEqual(["e1", "e2", "e3"]);
+		expect(again.remaining).toEqual([]);
 	});
 });

@@ -11,7 +11,9 @@ import { createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
 import type { GraphNode, SubstrateEvent } from "./types.ts";
-import { liveClaims, parseClaimsQuery } from "./worktree-claims.ts";
+import { liveClaims, parseClaimsQuery, authorizeClaimsRead } from "./worktree-claims.ts";
+import { REPO_SCOPE_OFF, type RepoScope } from "./repo-scope.ts";
+import type { Surface } from "./types.ts";
 
 const NOW = Date.parse("2026-10-29T12:00:00.000Z");
 const GRAPH = "ut-mu1-abcd1234";
@@ -156,5 +158,32 @@ describe("GET /worktrees/claims", () => {
 		const anonymous = await claims(base, `?graph_id=${GRAPH}`, null);
 		expect(anonymous.status).toBe(401);
 		expect(String(anonymous.json.error)).toContain("authenticated surface");
+	});
+});
+
+describe("authorizeClaimsRead", () => {
+	const granted = (repos: readonly string[]): RepoScope => ({
+		enforced: true,
+		registry: new Map(),
+		grants: new Map<Surface, ReadonlySet<string>>([["cursor", new Set(repos)]]),
+	});
+
+	test("scoping off: any graph's claims read, with no repository or root", () => {
+		expect(authorizeClaimsRead(REPO_SCOPE_OFF, null, null)).toEqual({ ok: true, repo: null, target: null });
+		expect(authorizeClaimsRead(REPO_SCOPE_OFF, "cursor", "owner/a")).toEqual({ ok: true, repo: null, target: null });
+	});
+
+	test("boundary: a graph with no resolvable repository is refused, never read as every graph", () => {
+		const scope = granted(["owner/a"]);
+		for (const repo of [null, undefined, ""] as const) {
+			expect(authorizeClaimsRead(scope, "cursor", repo)).toEqual({ ok: false, reason: "graph-repo-unresolved" });
+		}
+	});
+
+	test("a granted repository's claims read; an ungranted or anonymous one is refused", () => {
+		const scope = granted(["owner/a"]);
+		expect(authorizeClaimsRead(scope, "cursor", "owner/a")).toMatchObject({ ok: true, repo: "owner/a" });
+		expect(authorizeClaimsRead(scope, "cursor", "owner/b")).toEqual({ ok: false, reason: "repo-not-granted" });
+		expect(authorizeClaimsRead(scope, null, "owner/a")).toEqual({ ok: false, reason: "repo-not-granted" });
 	});
 });

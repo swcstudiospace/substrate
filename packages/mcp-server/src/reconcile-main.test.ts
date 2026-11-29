@@ -6,6 +6,7 @@ import { loadConfig } from "./config.ts";
 import { planFromReport } from "./reconcile-repair.ts";
 import type { IndexReader, LedgerReader } from "./reconcile-read.ts";
 import { DEFAULT_RECONCILE_CAPS, runReport } from "./reconcile-run.ts";
+import { RECONCILE_RUN_DOC_ID } from "./reconcile.ts";
 import { type ReconcileClients, type ReconcileIo, reconcileMain } from "./reconcile-main.ts";
 
 /** A run's io: the lines each stream received, and an `open` that records it was reached and then fails the test. */
@@ -116,5 +117,54 @@ describe("reconcileMain", () => {
 		expect(await reconcileMain(["report", "--server-stopped"], io)).toBe(2);
 		expect(err.join("\n")).toMatch(/unknown argument: --server-stopped/);
 		expect(opened).toEqual([]);
+	});
+
+	test("report, plan and the repair record carry the run envelope", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "reconcile-envelope-"));
+		try {
+			const env: Record<string, string> = {
+				SUBSTRATE_PG_URL: "postgres://user:pw@127.0.0.1:5432/db",
+				DRAGONFLY_URL: "redis://127.0.0.1:6379",
+			};
+			env["GREPTIME_URL"] = "http://127.0.0.1:4000";
+			const now = new Date("2026-11-02T12:00:00.000Z");
+			const keys = ["substrate:v1:gen:graph:g-gone"];
+			const ledger: LedgerReader = { queryEvents: async () => [] };
+			const index: IndexReader = {
+				reconcileHolds: async () => [],
+				reconcileHeldNodes: async () => ({ rows: [], truncated: false }),
+				reconcileMemoryIds: async () => ({ rows: [], truncated: false }),
+				reconcileGraphIds: async () => ({ rows: [], truncated: false }),
+				reconcileMemoryRowsBefore: async () => 0,
+			};
+			const cache = {
+				scanKeys: async (match: string, limit: number) => {
+					const prefix = match.endsWith("*") ? match.slice(0, -1) : match;
+					const found = keys.filter((key) => key.startsWith(prefix)).sort();
+					return { keys: found.slice(0, limit), truncated: found.length > limit };
+				},
+				unlinkKeys: async (list: readonly string[]) => list.length,
+			};
+			const clients: ReconcileClients = { ledger, index, cache, close: async () => {} };
+			const stdout: string[] = [];
+			const stderr: string[] = [];
+			const io: ReconcileIo = { out: (line) => stdout.push(line), err: (line) => stderr.push(line), now: () => now, env, open: () => clients };
+			const envelope = { doc_id: RECONCILE_RUN_DOC_ID, seq: now.getTime(), arrived_ts: now.toISOString() };
+
+			// The orphan makes the report unclean (exit 1), and the report carries the envelope.
+			expect(await reconcileMain(["report"], io)).toBe(1);
+			expect(JSON.parse(stdout[stdout.length - 1] ?? "{}").envelope).toEqual(envelope);
+
+			// The plan pins the same envelope, and the repair record stamps it too.
+			const planPath = join(dir, "plan.json");
+			expect(await reconcileMain(["plan", "--out", planPath], io)).toBe(0);
+			expect(JSON.parse(await readFile(planPath, "utf8")).envelope).toEqual(envelope);
+			expect(await reconcileMain(["repair", "--plan", planPath, "--execute", "--server-stopped"], io)).toBe(0);
+			const record = JSON.parse(await readFile(`${planPath}.result.json`, "utf8")) as { recorded_at: string; envelope: unknown };
+			expect(record.recorded_at).toBe(now.toISOString());
+			expect(record.envelope).toEqual(envelope);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });

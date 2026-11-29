@@ -260,6 +260,47 @@ export function authorizeRepoPath(scope: RepoScope, surface: Surface | null, pat
 	return { ok: true, repo: located.repo, target: located.target };
 }
 
+/** The write target an envelope names: the repository it lands in, and the graph it may belong to. */
+export interface EnvelopeTarget {
+	readonly repo?: string | null | undefined;
+	readonly graph_id?: string | null | undefined;
+}
+
+/**
+ * The pure gate for an envelope write target: which repository it routes to, and whether `surface` may write it.
+ * The decision table is the service's `scopedWriteRefusal` without the I/O: `resolveRepo` is the graph row's recorded
+ * repository (anything uncanonical is normalised; null when the graph is unknown, names no repository, or cannot be
+ * read). A named repository carries the grant, so only positive evidence — the graph already recorded under another
+ * repository — refuses; an unrecorded graph is allowed, since its first write creates it under the named repository.
+ * With no repository the graph's repository is the target, and with neither the write is refused.
+ */
+export function authorizeEnvelopeTarget(
+	scope: RepoScope,
+	surface: Surface | null,
+	target: EnvelopeTarget,
+	resolveRepo: (graphId: string) => string | null,
+): RepoGate {
+	const repo = target.repo === undefined || target.repo === null || target.repo === "" ? null : target.repo;
+	const graphId = target.graph_id === undefined || target.graph_id === null || target.graph_id === "" ? null : target.graph_id;
+	if (!scope.enforced) {
+		if (repo !== null) return authorizeRepo(scope, surface, repo);
+		return { ok: true, repo: null, target: null };
+	}
+	if (repo !== null) {
+		const gate = authorizeRepo(scope, surface, repo);
+		if (!gate.ok || graphId === null) return gate;
+		const recorded = scopeRepoId(resolveRepo(graphId));
+		if (recorded === "" || recorded === gate.repo) return gate;
+		return { ok: false, reason: "graph-repo-mismatch" };
+	}
+	if (graphId !== null) {
+		const recorded = scopeRepoId(resolveRepo(graphId));
+		if (recorded === "") return { ok: false, reason: "graph-repo-unresolved" };
+		return authorizeRepo(scope, surface, recorded);
+	}
+	return { ok: false, reason: "all-repos-not-granted" };
+}
+
 /**
  * The key the refusal digest is keyed with: random per process and never written anywhere. A digest of an unkeyed hash of a path
  * can be checked against guessed paths by anyone who reads the audit; a keyed one cannot, and a restart changes the key.

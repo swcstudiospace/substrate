@@ -24,7 +24,8 @@
  * caller through `onDrop`, so the warning shape stays the forward's own.
  */
 import { randomBytes } from "node:crypto";
-import { OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
+import { DURABLE_SPOOL_SCHEDULE, OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
+import type { DeadLetterCause } from "./event-buffer.ts";
 
 /** A failure the plane may recover from; everything else is a refusal. */
 export const TRANSIENT_RETAIN_REASONS: readonly string[] = [
@@ -64,7 +65,7 @@ export type RetainOutboxCandidate = Pick<RetainOutboxEntry, "bank" | "document_i
 	reason: string;
 };
 
-export type RetainDropCause = "outbox-full" | "exhausted" | "abandoned";
+export type RetainDropCause = "outbox-full" | "exhausted" | "chain-blocked" | "abandoned";
 
 export type RetainDeliveryOutcome = "delivered" | "gone" | "permanent" | { transient: string };
 
@@ -108,6 +109,31 @@ const RETAIN_BACKOFF = { base: 30_000, cap: 3_600_000 };
  */
 export function retainBackoffMs(attempt: number, random: () => number = Math.random): number {
 	return outboxBackoffMs(attempt, RETAIN_BACKOFF, random);
+}
+
+
+/**
+ * Wave 3 sole-fabric rule: session-scoped retained items pace retries from
+ * the shared durable spool schedule (`DURABLE_SPOOL_SCHEDULE` in
+ * `outbox-file.ts`), the same object the ledger event buffer drains from —
+ * not a copy. There is no second spool and no second schedule: `toBe` holds
+ * between this and the shared schedule.
+ */
+export const SESSION_RETAIN_SCHEDULE: { base: number; cap: number } = DURABLE_SPOOL_SCHEDULE;
+
+/** Session-scoped backoff: shared schedule, ±20 % jitter, `attempt` zero-based. */
+export function sessionRetainBackoffMs(attempt: number, random: () => number = Math.random): number {
+	return outboxBackoffMs(attempt, SESSION_RETAIN_SCHEDULE, random);
+}
+
+/**
+ * The dead-letter cause a retain drop carries on the existing dead-letter
+ * path (`event-buffer.ts` vocabulary). The outbox is keyed by document, so
+ * its `outbox-full` is the buffer's `overflow`; every other cause is shared
+ * verbatim.
+ */
+export function retainDeadLetterCause(cause: RetainDropCause): DeadLetterCause {
+	return cause === "outbox-full" ? "overflow" : cause;
 }
 
 function keyOf(entry: { bank: string; document_id: string }): string {
@@ -223,7 +249,7 @@ export class RetainOutbox {
 			entry_hash: candidate.entry_hash,
 			...(candidate.session_id !== undefined ? { session_id: candidate.session_id } : {}),
 			attempts: 1,
-			next_at: at + retainBackoffMs(0, this.random),
+			next_at: at + (candidate.session_id !== undefined ? sessionRetainBackoffMs(0, this.random) : retainBackoffMs(0, this.random)),
 			last_reason: candidate.reason,
 			enqueued_at: at,
 		};
@@ -281,13 +307,24 @@ export class RetainOutbox {
 			return;
 		}
 		this.heldByGate = false;
-		const at = this.now();
-		const due = [...this.entries.values()].filter((entry) => all || entry.next_at <= at);
+		// Oldest-first per session: age order across sessions, so a session's
+		// events replay in the order they parked. A session with an entry that
+		// is not due, or that failed in this pass, is left alone for the rest
+		// of the pass (chain-blocked parks successors) without blocking other
+		// sessions — the event-buffer drain's rule, on the same vocabulary.
+		const ordered = [...this.entries.values()].sort((a, b) => a.enqueued_at - b.enqueued_at);
+		const blocked = new Set<string>();
 		let changed = false;
-		for (const entry of due) {
+		for (const entry of ordered) {
 			const key = keyOf(entry);
 			// Replaced or forgotten while an earlier delivery ran: not ours anymore.
 			if (this.entries.get(key) !== entry) continue;
+			const session = entry.session_id;
+			if (session !== undefined && blocked.has(session)) continue;
+			if (!all && entry.next_at > this.now()) {
+				if (session !== undefined) blocked.add(session);
+				continue;
+			}
 			if (!this.allow()) {
 				// The breaker opened mid-pass: stop here, keep the rest for later.
 				this.heldByGate = true;
@@ -298,6 +335,7 @@ export class RetainOutbox {
 			if (entry.attempts >= this.maxAttempts) {
 				this.entries.delete(key);
 				this.onDrop(entry, "exhausted");
+				if (session !== undefined) this.deadLetterSession(session);
 				changed = true;
 				continue;
 			}
@@ -315,14 +353,28 @@ export class RetainOutbox {
 			}
 			entry.attempts += 1;
 			entry.last_reason = outcome.transient;
+			if (session !== undefined) blocked.add(session);
 			if (entry.attempts >= this.maxAttempts) {
 				this.entries.delete(key);
 				this.onDrop(entry, "exhausted");
+				// Every parked entry after this one in its session chains onto
+				// the document that will not land: chain-blocked, like the
+				// ledger event buffer, without touching other sessions.
+				if (session !== undefined) this.deadLetterSession(session);
 				continue;
 			}
-			entry.next_at = this.now() + retainBackoffMs(entry.attempts - 1, this.random);
+			entry.next_at = this.now() + (session !== undefined ? sessionRetainBackoffMs(entry.attempts - 1, this.random) : retainBackoffMs(entry.attempts - 1, this.random));
 		}
 		if (changed) this.compact();
+	}
+
+	/** Every entry still parked for one session: successors of the event that just exhausted. */
+	private deadLetterSession(sessionId: string): void {
+		for (const entry of [...this.entries.values()]) {
+			if (entry.session_id !== sessionId) continue;
+			this.entries.delete(keyOf(entry));
+			this.onDrop(entry, "chain-blocked");
+		}
 	}
 
 	/** Drop the oldest entries past the bound; true when anything was dropped. */

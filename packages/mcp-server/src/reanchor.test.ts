@@ -10,20 +10,25 @@ import { describe, expect, test } from "bun:test";
 import { type Commitment, formatMemo, formatMemoV2, headsRoot, HOUR_MS, hourIso, type AddressMemo, type Rpc, type RunResult, type SignerSet, type TransactionMemo } from "@substrate/ledger";
 import type { ReanchorNotes, ReanchorRecord } from "./anchor-verify-deps.ts";
 import { buildGraphHeads, DEVNET_GENESIS_HASH, MAX_HOURS_PER_RUN, REQUIRED_BALANCE_LAMPORTS } from "./anchor.ts";
+import { checkEnvelope, detectForks, envelopeIdempotencyKey, isLateArrival } from "./event.ts";
 import type { AnchorRow } from "./greptime.ts";
 import {
+	checkReanchorEnvelope,
 	DISCOVERY_MAX_PAGES,
 	DISCOVERY_PAGE_SIZE,
 	dryRunReanchor,
 	executeReanchor,
 	MAINNET_BETA_GENESIS_HASH,
+	orderReanchorEvents,
 	parseReanchorRunArgs,
 	parseSavedPlan,
+	reanchorChainKey,
 	ReanchorPlanError,
 	ReanchorRunUsageError,
 	repairIdempotencyKey,
 	SEND_FEE_LAMPORTS,
 	TESTNET_GENESIS_HASH,
+	verifyReanchorChain,
 	type LockAttempt,
 	type ReanchorDeps,
 	type ReanchorLock,
@@ -32,7 +37,7 @@ import {
 } from "./reanchor.ts";
 import { buildReanchorEvent, parseReanchorPayload } from "./reanchor-plan.ts";
 import { runReanchorPlan } from "./reanchor-plan-run.ts";
-import type { EventInput } from "./types.ts";
+import type { EventInput, SubstrateEvent } from "./types.ts";
 
 /** A reset devnet's new genesis hash: valid base58, none of the three public clusters'. */
 const GENESIS = "GH7ome3EiwEr7tu9JuTh2dpYWBJK3z69Xm1ZE3MEE6JC";
@@ -1584,5 +1589,73 @@ describe("the signer set decides which transactions count", () => {
 		foreign.chain.set(sigA, byA(memoOf(H1, 1), null));
 		foreign.listing = [hintA];
 		expect(await foreign.run(ONE)).toMatchObject({ code: 0, sent: 1, adopted: 0 });
+	});
+});
+describe("event-fabric reanchor chain (wave 3: sole ordering/dedup/replay path)", () => {
+	const checks = { checkEnvelope, idempotencyKey: envelopeIdempotencyKey, isLateArrival, detectForks };
+
+	const T1 = "2026-10-20T10:00:00.000Z";
+	const T2 = "2026-10-20T10:00:01.000Z";
+	const T3 = "2026-10-20T10:00:02.000Z";
+
+	const fabricEvt = (id: string, arrived_ts: string, prev: string | null, hash = `${id}-hash`, ts = T1): SubstrateEvent => ({
+		id,
+		ts,
+		surface: "omp",
+		session_id: "sess-1",
+		graph_id: null,
+		node_id: null,
+		linear_identifier: null,
+		step: null,
+		repo: null,
+		branch: null,
+		actor: "agent",
+		kind: "shell",
+		summary: `event ${id}`,
+		payload: {},
+		hash,
+		prev,
+		dataset: null,
+		seq: null,
+		arrived_ts,
+	});
+
+	test("verification reuses the envelope kernel: doc_id+seq keys the write, arrived_ts orders it", () => {
+		const checked = checkReanchorEnvelope({ surface: "omp", kind: "shell", summary: "ok", doc_id: "doc_abc123", seq: 2 }, checks);
+		expect(checked.ok).toBe(true);
+		expect(reanchorChainKey({ doc_id: "doc_abc123", seq: 2 }, checks)).toBe("doc_abc123:2");
+		expect(reanchorChainKey({ idempotency_key: "k1", doc_id: "doc_abc123", seq: 2 }, checks)).toBe("k1");
+		const refused = checkReanchorEnvelope({ surface: "omp", kind: "shell", summary: "" }, checks);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) expect(refused.reason).toBe("summary is required");
+	});
+
+	test("out-of-order reanchor is accepted and flagged late; order follows arrived_ts, never the client clock", () => {
+		// e1 carries a *later* client ts than the tip: a skewed clock must not reorder the replay.
+		const e1 = fabricEvt("e1", T1, null, "h1", T3);
+		const e2 = fabricEvt("e2", T2, "h1", "h2");
+		const e3 = fabricEvt("e3", T3, "h2", "h3");
+		const verdict = verifyReanchorChain([e3, e1, e2], T3, checks);
+		expect(verdict.accepted.map((event) => event.id)).toEqual(["e3", "e1", "e2"]);
+		expect(verdict.lateIds.sort()).toEqual(["e1", "e2"]);
+		expect(verdict.forkIds).toEqual([]);
+		expect(verdict.breaks).toEqual([]);
+		expect(orderReanchorEvents([e3, e1, e2]).map((event) => event.id)).toEqual(["e1", "e2", "e3"]);
+	});
+
+	test("a forked chain keeps both branches; resolution is a new event and mutates nothing", () => {
+		const e1 = fabricEvt("e1", T1, null, "h1");
+		const e2a = fabricEvt("e2a", T2, "h1", "h2a");
+		const e2b = fabricEvt("e2b", T2, "h1", "h2b");
+		const before = JSON.stringify([e1, e2a, e2b]);
+		const verdict = verifyReanchorChain([e1, e2a, e2b], T2, checks);
+		expect(verdict.accepted.map((event) => event.id).sort()).toEqual(["e1", "e2a", "e2b"]);
+		expect(verdict.forkIds).toEqual(["e2b"]);
+		expect(JSON.stringify([e1, e2a, e2b])).toBe(before);
+		const resolve = fabricEvt("e3r", T3, "h2b", "h3r");
+		const after = verifyReanchorChain([e1, e2a, e2b, resolve], T3, checks);
+		expect(after.breaks).toEqual([]);
+		expect(after.accepted).toHaveLength(4);
+		expect(JSON.stringify([e1, e2a, e2b])).toBe(before);
 	});
 });

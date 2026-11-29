@@ -501,3 +501,153 @@ if (import.meta.main) {
 	if (result.stderr.length > 0) process.stderr.write(result.stderr);
 	process.exit(result.code);
 }
+// ---------------------------------------------------------------------------
+// Wave 3 event-fabric reanchor drain: poison and chain-breaks to the DLQ
+// ---------------------------------------------------------------------------
+//
+// The drain walks one oldest-first plan and sorts every link: valid links are
+// accepted, links that fail the envelope check through their whole bounded
+// budget are poison and go to the dead-letter store as `exhausted`, and
+// links whose `prev` names nothing in the chain go as `chain-blocked`. No
+// new mechanism, no new reason strings: every cause is one of the existing
+// four, and replay walks the dead letters oldest-first with the same
+// idempotent write.
+//
+// Validation, the clock and the store arrive through ports: this module
+// keeps its read-only import pin (no send path), so it defines no
+// validation of its own. Tests pass the write path's envelope check and a
+// real dead-letter store.
+
+/** Why a reanchored link was given up: the existing vocabulary, nothing added. */
+export type ReanchorDeadLetterCause = "exhausted" | "overflow" | "chain-blocked" | "abandoned";
+
+/** One dead-letter record the drain writes: the event whole, with the existing cause and the last refusal. */
+export interface ReanchorDeadLetterRecord<Link> {
+	id: string;
+	hash: string;
+	session_id: string | null;
+	cause: ReanchorDeadLetterCause;
+	attempts: number;
+	last_reason: string;
+	dead_at: number;
+	event: Link;
+}
+
+/** What one drain pass answers, in drain order. */
+export interface ReanchorDrainResult {
+	/** Ids accepted for write, in plan order (the plan is oldest-first). */
+	accepted: string[];
+	/** Ids given up, with their existing-vocabulary cause. */
+	deadLettered: Array<{ id: string; cause: ReanchorDeadLetterCause }>;
+	/** Validation attempts spent per dead-lettered id: exactly the bound for poison. */
+	attempts: Record<string, number>;
+}
+
+/**
+ * Drain one reanchored chain into accepts and dead letters. `maxAttempts`
+ * bounds the poison budget: an envelope that fails the check on every
+ * attempt is dead-lettered as `exhausted` with the last refusal as its
+ * reason. A valid envelope whose `prev` names nothing in the chain is
+ * `chain-blocked`. Apart from the store it fills this is pure;
+ * deterministic — pass the clock in through ports.
+ */
+export function drainReanchorChain<Link extends { id: string; hash: string; session_id: string | null; prev: string | null }>(
+	items: readonly { envelope: unknown; event: Link }[],
+	deadLetters: { add(record: ReanchorDeadLetterRecord<Link>): void },
+	ports: {
+		checkEnvelope(value: unknown): { ok: true; input: unknown } | { ok: false; reason: string };
+		now(): number;
+	},
+	options: { maxAttempts?: number } = {},
+): ReanchorDrainResult {
+	const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+	const hashes = new Set(items.map((item) => item.event.hash));
+	const accepted: string[] = [];
+	const deadLettered: ReanchorDrainResult["deadLettered"] = [];
+	const attempts: Record<string, number> = {};
+	for (const item of items) {
+		const { event } = item;
+		let reason: string | null = null;
+		let spent = 0;
+		for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+			const checked = ports.checkEnvelope(item.envelope);
+			spent = attempt;
+			if (checked.ok) {
+				reason = null;
+				break;
+			}
+			reason = checked.reason;
+		}
+		const at = ports.now();
+		if (reason !== null) {
+			attempts[event.id] = spent;
+			deadLetters.add({
+				id: event.id,
+				hash: event.hash,
+				session_id: event.session_id,
+				cause: "exhausted",
+				attempts: spent,
+				last_reason: reason.slice(0, 300),
+				dead_at: at,
+				event,
+			});
+			deadLettered.push({ id: event.id, cause: "exhausted" });
+			continue;
+		}
+		if (event.prev !== null && !hashes.has(event.prev)) {
+			attempts[event.id] = 0;
+			deadLetters.add({
+				id: event.id,
+				hash: event.hash,
+				session_id: event.session_id,
+				cause: "chain-blocked",
+				attempts: 0,
+				last_reason: `prev ${event.prev} is not among the reanchored events`.slice(0, 300),
+				dead_at: at,
+				event,
+			});
+			deadLettered.push({ id: event.id, cause: "chain-blocked" });
+			continue;
+		}
+		accepted.push(event.id);
+	}
+	return { accepted, deadLettered, attempts };
+}
+
+/**
+ * Replay dead-lettered links after recovery, oldest-first by `arrived_ts`.
+ * A link already in the ledger (`seen`) is a no-op write: its record is
+ * dropped and counted, never rewritten. The first held or transient link
+ * stops the pass, so order is preserved. Returns what landed, what was
+ * already there, and the ids still dead-lettered. Ordering arrives through
+ * ports (the reanchor module's oldest-first sort): this module sorts
+ * nothing itself.
+ */
+export async function replayReanchorDeadLetters<Link extends { id: string }>(
+	deadLetters: {
+		list(): Array<{ id: string; event: Link }>;
+		remove(id: string): boolean;
+	},
+	deliver: (event: Link) => Promise<"delivered" | "held" | { transient: string }>,
+	ports: { order(events: Array<Link>): Array<Link> },
+	seen: ReadonlySet<string> = new Set<string>(),
+): Promise<{ delivered: string[]; skippedDuplicate: string[]; remaining: string[] }> {
+	const ordered = ports.order(deadLetters.list().map((record) => record.event));
+	const delivered: string[] = [];
+	const skippedDuplicate: string[] = [];
+	for (const event of ordered) {
+		if (seen.has(event.id)) {
+			skippedDuplicate.push(event.id);
+			deadLetters.remove(event.id);
+			continue;
+		}
+		const outcome = await deliver(event);
+		if (outcome === "delivered") {
+			delivered.push(event.id);
+			deadLetters.remove(event.id);
+			continue;
+		}
+		break;
+	}
+	return { delivered, skippedDuplicate, remaining: deadLetters.list().map((record) => record.id) };
+}

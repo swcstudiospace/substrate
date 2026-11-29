@@ -22,8 +22,8 @@
  * ledger ignores the key, so a replay dedupes only under `accept` or `enforce`.
  */
 import { createHash } from "node:crypto";
-import { IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
-import { SURFACES, type EventInput, type EventKind, type Surface } from "./types.ts";
+import { checkEnvelope, envelopeIdempotencyKey, IDEMPOTENCY_KEY_PATTERN, type EnvelopeCheck } from "./event.ts";
+import { SURFACES, type EventInput, type EventKind, type SubstrateEvent, type Surface } from "./types.ts";
 
 /** The ledger's per-event payload cap (`MAX_PAYLOAD_BYTES` in `event.ts`): a larger payload is replaced by a marker. */
 export const LEDGER_PAYLOAD_MAX_BYTES = 16_000;
@@ -576,4 +576,78 @@ export function buildRollbackRefusedEvent(fields: Omit<RefusedPayload, "action">
 		summary: `session rollback refused: ${payload.reason}${payload.to_ckpt_id ? ` (${payload.to_ckpt_id})` : ""}`,
 		payload,
 	};
+}
+
+// ---------------------------------------------------------------------------
+// Envelope (wave 3 sole-fabric rule)
+// ---------------------------------------------------------------------------
+
+/**
+ * Wave 3 sole-fabric rule: session events flow through the single
+ * ordered/dedup/replay path. `checkEnvelope` is that path's shared kernel, so
+ * every emission below is checked with it and no new refusal vocabulary
+ * reaches any caller.
+ */
+
+/**
+ * The writer-assigned document id for a session's checkpoint sequence. Built
+ * from the checkpoint key's `ckpt:<token>` prefix, so the envelope-derived
+ * key (`doc_id:seq` via `envelopeIdempotencyKey`) replays as the builder's
+ * own idempotency key and a retry is a no-op on the same path.
+ */
+export function sessionCheckpointDocumentId(sessionId: string): string {
+	const key = checkpointIdempotencyKey(sessionId, 1);
+	return key.slice(0, key.lastIndexOf(":"));
+}
+
+/** The envelope a checkpoint emission carries: the session's document and its per-document sequence. */
+export function sessionCheckpointEnvelope(sessionId: string, seq: number): { doc_id: string; seq: number } {
+	return { doc_id: sessionCheckpointDocumentId(sessionId), seq };
+}
+
+/**
+ * Lift a builder draft into a full `EventInput`. Checkpoints carry the
+ * envelope (`doc_id`/`seq`); rollbacks and refusals ride on the builder's
+ * idempotency key alone. A caller-supplied `arrived_ts` is never carried: the
+ * server stamps it at write (`normalizeEvent`), so a skewed caller clock can
+ * never rewrite arrival order.
+ */
+export function toSessionEventInput(
+	surface: Surface,
+	sessionId: string,
+	draft: SessionEventDraft<SessionEventPayload>,
+): EventInput {
+	const { arrived_ts: _dropped, ...owned } = draft as SessionEventDraft<SessionEventPayload> & { arrived_ts?: unknown };
+	const input: EventInput = {
+		surface,
+		session_id: sessionId,
+		kind: owned.kind,
+		summary: owned.summary,
+		payload: { ...(owned.payload as unknown as Record<string, unknown>) },
+	};
+	if (owned.idempotency_key !== undefined) input.idempotency_key = owned.idempotency_key;
+	if (owned.payload.action === SESSION_CHECKPOINT_ACTION) {
+		const envelope = sessionCheckpointEnvelope(sessionId, (owned.payload as CheckpointPayload).seq);
+		input.doc_id = envelope.doc_id;
+		input.seq = envelope.seq;
+	}
+	return input;
+}
+
+/** The envelope schema check on a session emission. Never throws, even for non-objects. */
+export function checkSessionEventEnvelope(value: unknown): EnvelopeCheck {
+	return checkEnvelope(value);
+}
+
+/**
+ * Stamp a stored session event's arrival from the server clock, at write.
+ * Any caller-supplied value is overwritten, never trusted.
+ */
+export function stampSessionArrivedTs(event: SubstrateEvent, nowMs: number = Date.now()): SubstrateEvent {
+	return { ...event, arrived_ts: new Date(nowMs).toISOString() };
+}
+
+/** The idempotency key a session emission carries on the shared path. */
+export function sessionEnvelopeIdempotencyKey(input: Pick<EventInput, "idempotency_key" | "doc_id" | "seq">): string | null {
+	return envelopeIdempotencyKey(input);
 }
