@@ -1529,6 +1529,6 @@ Plans:
 | 78. Cross-layer reconciliation | v1.8 | 0/1 | Partial: memory.forget pair only (46956358); scheduler unwired | - |
 | 87. Surface registration and vocabulary gate | v1.10 | 1/1 | Complete (6a18c13 on gsd/v1-10-87-surface-registration; Linear SPE-40842–SPE-40848; check:phase-close green) | 2026-11-29 |
 | 88. Connector + token provisioning | v1.10 | 1/1 | Complete (d675edb on gsd/v1-10-88-connector; spike S1 FAIL -> Branch B; Linear SPE-40849–SPE-40858) | 2026-11-29 |
-| 89. Session hook configuration | v1.10 | 0/0 | Proposed | - |
+| 89. Session hook configuration | v1.10 | 1/1 | Complete (d7890d3 on gsd/v1-10-89-hook; spike S2 FALLBACK-LOCKED; Linear SPE-40859–SPE-40864) | 2026-11-29 |
 | 90. E2E verification | v1.10 | 0/0 | Proposed | - |
 | 91. Closeout | v1.10 | 0/0 | Proposed | - |
