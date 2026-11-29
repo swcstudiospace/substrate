@@ -527,3 +527,30 @@ describe("a surface token variable holds a list", () => {
 		expect(isOperator(config, "Bearer tok-c1")).toBe(false);
 	});
 });
+
+describe("the zcode surface token", () => {
+	test("SUBSTRATE_TOKEN_ZCODE resolves to the zcode surface", () => {
+		expect(tokenEnvName("zcode")).toBe("SUBSTRATE_TOKEN_ZCODE");
+		const config = loadConfig({ SUBSTRATE_TOKEN_ZCODE: "test-token-zcode-rehearsal" });
+		expect(surfaceForToken(config, "Bearer test-token-zcode-rehearsal")).toBe("zcode");
+	});
+
+	test("a zcode value duplicated under another surface is refused, naming both variables", () => {
+		const env = {
+			SUBSTRATE_TOKEN_ZCODE: "test-token-zcode-rehearsal",
+			SUBSTRATE_TOKEN_CURSOR: "tok-c1, test-token-zcode-rehearsal",
+		};
+		let thrown: unknown;
+		try {
+			tokenConfig(env);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(ConfigError);
+		const message = (thrown as ConfigError).message;
+		expect(message).toContain("SUBSTRATE_TOKEN_ZCODE");
+		expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
+		expect(message).not.toContain("test-token-zcode-rehearsal");
+		expect(() => loadConfig(env)).toThrow(ConfigError);
+	});
+});

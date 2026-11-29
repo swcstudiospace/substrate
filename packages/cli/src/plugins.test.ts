@@ -115,3 +115,43 @@ describe("runPlugins", () => {
 		expect(d.outText).toEqual([]);
 	});
 });
+
+describe("zcode probe semantics", () => {
+	const PRIMARY = "/fake/home/.zcode/cli/config.json";
+	const FALLBACK = "/fake/home/.agents/mcp.json";
+	const ENTRY = '{"mcp":{"servers":{"substrate-mcp":{"type":"http","url":"http://127.0.0.1:7410/mcp"}}}}';
+
+	function zcodeRow(files: Record<string, string>): string {
+		const rows = collectPlugins(deps(files));
+		return rows.find((r) => r.surface === "zcode")?.mcp_entry ?? "missing-row";
+	}
+
+	test("user-scope primary: the substrate-mcp server key reads present", () => {
+		expect(zcodeRow({ [PRIMARY]: ENTRY })).toBe("present");
+		expect(JSON.stringify(collectPlugins(deps({ [PRIMARY]: ENTRY })))).not.toContain(SECRET);
+	});
+
+	test(".agents fallback counts only while the primary holds no servers", () => {
+		const fallback = { [FALLBACK]: '{"mcpServers":{"substrate-mcp":{"type":"http"}}}' };
+		expect(zcodeRow(fallback)).toBe("present");
+		expect(zcodeRow({ [PRIMARY]: '{"mcp":{"servers":{}}}', ...fallback })).toBe("present");
+		expect(zcodeRow({ [PRIMARY]: '{"mcp":{"servers":{"other":{"type":"http"}}}}', ...fallback })).toBe("absent");
+		expect(zcodeRow({ [PRIMARY]: ENTRY, ...fallback })).toBe("present");
+		expect(zcodeRow({})).toBe("absent");
+	});
+
+	test("wrong-shape mentions read honestly: absent, never present", () => {
+		expect(zcodeRow({ [PRIMARY]: '{"mcpServers":{"substrate":{"url":"x"}}}' })).toBe("absent");
+		expect(zcodeRow({ [PRIMARY]: '{"plugins":{"enabledPlugins":{"substrate-thing":true}}}' })).toBe("absent");
+		expect(zcodeRow({ [PRIMARY]: '{"mcp":{"servers":{"substrate-mcp":null}}}' })).toBe("absent");
+	});
+
+	test("an unreadable primary reads unknown and never consults the fallback", () => {
+		const fs = fakeFs({ [FALLBACK]: '{"mcpServers":{"substrate-mcp":{}}}' });
+		const d = deps({});
+		d.fs = { ...fs, read: () => null, exists: (path) => path === PRIMARY || fs.exists(path) };
+		const rows = collectPlugins(d);
+		expect(rows.find((r) => r.surface === "zcode")?.mcp_entry).toBe("unknown");
+		expect(zcodeRow({ [PRIMARY]: "{not json", [FALLBACK]: '{"mcpServers":{"substrate-mcp":{}}}' })).toBe("unknown");
+	});
+});
