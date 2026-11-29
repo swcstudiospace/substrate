@@ -1530,5 +1530,5 @@ Plans:
 | 87. Surface registration and vocabulary gate | v1.10 | 1/1 | Complete (6a18c13 on gsd/v1-10-87-surface-registration; Linear SPE-40842–SPE-40848; check:phase-close green) | 2026-11-29 |
 | 88. Connector + token provisioning | v1.10 | 1/1 | Complete (d675edb on gsd/v1-10-88-connector; spike S1 FAIL -> Branch B; Linear SPE-40849–SPE-40858) | 2026-11-29 |
 | 89. Session hook configuration | v1.10 | 1/1 | Complete (d7890d3 on gsd/v1-10-89-hook; spike S2 FALLBACK-LOCKED; Linear SPE-40859–SPE-40864) | 2026-11-29 |
-| 90. E2E verification | v1.10 | 1/1 | Partial: connector-install proven + combination pinned (344b7d7); live twin+session blocked on host assets (image + provider config, operator-pending); Linear SPE-40865–SPE-40868 | 2026-11-29 |
+| 90. E2E verification | v1.10 | 1/1 | Partial: twin+protocol+hook-leg live-proven under owner image override v1.1.4 (twin up, brief/MCP attribution writer:surface:zcode, spoof refused, hook turn checkpoint landed, teardown clean; deviation recorded); live zcode agent session still operator-pending (provider asset); Linear SPE-40865–SPE-40868 | 2026-11-29 |
 | 91. Closeout | v1.10 | 0/0 | Proposed | - |

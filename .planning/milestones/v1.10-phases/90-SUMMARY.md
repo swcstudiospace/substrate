@@ -28,3 +28,14 @@ Two missing host assets, both operator-pending, both verified not workaround-abl
 ## Tracking
 
 Linear 90-n1 SPE-40865, 90-n2 SPE-40869 (verdict comments to be posted). Notion mirror rows present. Next: operator decision — repair host assets and rerun live legs, or accept bounded proof and close v1.10 with Phase 91 recording the carry-over.
+
+## Live twin leg (owner image override v1.1.4, deviation recorded)
+
+Unit P90Live, `rehearsal up --name p90e2e-z --port 17410 --surfaces claude-code,zcode`: twin up, all assertions executed against it, teardown clean (containers + run dir removed; only the harness lock dir persists, consistent with other names).
+
+- Healthz/brief/MCP attribution: 200s; `memory_write` echoed `writer:zcode`; docs/planning served with honest degraded/disabled reasons (auth passed).
+- Ledger/admission: emit stored; rows `surface:zcode`, hash-chained; wrong/missing token 401; claude-code bearer with spoofed `surface:zcode` still attributed `writer:claude-code` (bearer decides; spoof fails). Bucket-stepping evidenced by admitted-per-surface behavior + code (no public counter endpoint; cache plane off on twin).
+- Hook leg against twin: `turn` created attributed checkpoint (exit 0, ledger recorded); `baseline` skip-by-policy; `context` fail-open on 503 (identical with JSON envelope and `</dev/null`).
+- No repo changes (worktree clean after proofs); no co-located tests added (twin-dependent tests don't belong in repo).
+
+Still open: live zcode agent session (provider asset), pinned-image twin rerun (remove override), protocol negotiation beyond MCP handshake. Re-run the live legs when the host is repaired.
