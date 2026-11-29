@@ -154,4 +154,26 @@ describe("zcode probe semantics", () => {
 		expect(rows.find((r) => r.surface === "zcode")?.mcp_entry).toBe("unknown");
 		expect(zcodeRow({ [PRIMARY]: "{not json", [FALLBACK]: '{"mcpServers":{"substrate-mcp":{}}}' })).toBe("unknown");
 	});
+
+	test("co-installed hook block alongside the projector entry still reads present", () => {
+		// The operator merges the printed `hook-config zcode` block (shape pinned
+		// by hook-config.test.ts) under `hooks` in the same user-scope file the
+		// projector wrote. The probe must keep reading the mcp entry as present.
+		const combined = JSON.stringify({
+			mcp: { servers: { "substrate-mcp": { type: "http", url: "http://127.0.0.1:7410/mcp" } } },
+			hooks: {
+				enabled: true,
+				events: {
+					Stop: [{ hooks: [{ type: "command", command: "substrate session hook turn" }] }],
+					SessionStart: [{ hooks: [{ type: "command", command: "substrate session hook baseline" }] }],
+					UserPromptSubmit: [{ hooks: [{ type: "command", command: "substrate session hook context" }] }],
+				},
+			},
+		});
+		expect(zcodeRow({ [PRIMARY]: combined })).toBe("present");
+		const parsed = JSON.parse(combined) as { mcp: unknown; hooks: { enabled: boolean; events: Record<string, unknown> } };
+		expect(parsed.hooks.enabled).toBe(true);
+		expect(Object.keys(parsed.hooks.events).sort()).toEqual(["SessionStart", "Stop", "UserPromptSubmit"]);
+		expect(JSON.stringify(collectPlugins(deps({ [PRIMARY]: combined })))).not.toContain(SECRET);
+	});
 });
