@@ -61,3 +61,7 @@ Review rounds are visible only in the commit messages, not in the Greptile threa
 - The live-claim check runs only for a worktree whose first segment under a root is graph-id shaped. A checkout outside every root is never asked about, by design (merge-back.ts lines 12-13).
 - Operator-gated and not done: installing a timer or hook that runs `scan --report` or `prune` on any host; setting `SUBSTRATE_WORKTREE_REGISTRY` in any environment; running `prune --execute` on a real host (this record ran no prune; the context counts 106 directories under the worktree root on this host); the doctor row is report only.
 - The REQUIREMENTS.md checkboxes for FLEET-01 to FLEET-06 and the "Planned" table row are unchanged in this worktree. This record does not edit them.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

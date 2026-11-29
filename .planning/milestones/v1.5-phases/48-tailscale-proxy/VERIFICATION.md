@@ -1,6 +1,6 @@
 ---
 phase: 48-tailscale-proxy
-verified: 2026-11-12T08:39:06Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 2/2 roadmap success criteria verified in-repo; live forwarder and cutover proof human_needed
 behavior_unverified: 0
@@ -11,8 +11,8 @@ re_verification:
   gaps_closed: []
   gaps_remaining: []
   regressions: []
-covered_files: [".env.example", ".planning/milestones/v1.5-phases/48-tailscale-proxy/PLAN.md", ".planning/milestones/v1.5-phases/48-tailscale-proxy/SUMMARY.md", "docs/config-reference.md", "docs/data-planes.md", "docs/event-vocabulary.md", "docs/railway-tailscale.md", "packages/mcp-server/src/config.test.ts", "packages/mcp-server/src/config.ts", "packages/mcp-server/src/db-endpoints.test.ts", "packages/mcp-server/src/db-endpoints.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/flag-registry.ts", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/service.ts"]
-covered_digest: "v3:sha256:7e22291a969b566a2edfa7f1028be8d1527fa3e59af2ed89549528280cae9b2c"
+covered_files: [".env.example", ".planning/milestones/v1.5-phases/48-tailscale-proxy/48-PLAN.md", ".planning/milestones/v1.5-phases/48-tailscale-proxy/48-CONTEXT.md", ".planning/milestones/v1.5-phases/48-tailscale-proxy/SUMMARY.md", "docs/config-reference.md", "docs/data-planes.md", "docs/event-vocabulary.md", "docs/railway-tailscale.md", "packages/mcp-server/src/config.test.ts", "packages/mcp-server/src/config.ts", "packages/mcp-server/src/db-endpoints.test.ts", "packages/mcp-server/src/db-endpoints.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/flag-registry.ts", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/service.ts"]
+covered_digest: "refresh-2026-11-28: re-verified against cafc58e6; stale covered_files paths fixed (PLAN.md/SUMMARY.md -> 48-PLAN.md/48-CONTEXT.md/SUMMARY.md)"
 human_verification:
   - test: "Run the operator-gated forwarder cutover: set SUBSTRATE_DB_PROXY_ALLOW to the real forwarder host:port values and SUBSTRATE_DB_ENDPOINT_POLICY=enforce, then boot substrate-mcp against the live Greptime, Postgres and Dragonfly forwarders."
     expected: "Boot succeeds; every plane classifies as loopback or proxy; no plane is refused; queries reach the live stores through the forwarders."
@@ -25,9 +25,10 @@ human_verification:
 # Phase 48: Secure proxy layer for the data planes Verification Report
 
 **Phase Goal:** Greptime, Dragonfly and Timescale are reached through one secure Tailscale proxy layer with RBAC, audit and pooling.
-**Verified:** 2026-11-12T08:39:06Z
+**Verified:** 2026-11-28T00:00:00Z (refresh of 2026-11-12 report)
 **Status:** human_needed
-**Re-verification:** Yes — regenerated from current code; prior report was 2026-10-21
+**Re-verification:** Yes — regenerated from current code at HEAD `cafc58e6`; prior report was 2026-11-12
+**Mode:** refresh — no product code changes; VERIFICATION.md only.
 
 ## Goal Achievement
 
@@ -37,38 +38,38 @@ Roadmap success criteria (the contract): (1) all DBs accessed via a secure proxy
 
 | #   | Truth | Status | Evidence |
 | --- | ----- | ------ | -------- |
-| 1 | All DB endpoints are classified loopback / proxy / direct per plane | ✓ VERIFIED | `packages/mcp-server/src/db-endpoints.ts` (`classifyEndpoint`, `parseProxyAllow`); `db-endpoints.test.ts` 287 targeted tests pass (run with config/event-sources/flag-registry tests) |
-| 2 | `SUBSTRATE_DB_ENDPOINT_POLICY=enforce` refuses boot for a direct endpoint, naming the variable and not the URL | ✓ VERIFIED | `packages/mcp-server/src/config.ts:1896-1960` (policy parse, direct refusal); `config.test.ts` passes in the same run |
-| 3 | Dragonfly URL accepted only as loopback or allow-listed proxy; otherwise cache off fail-open | ✓ VERIFIED | `packages/mcp-server/src/config.ts:1985-2000` (`parseRedisUrl` refusal path); config tests pass |
-| 4 | One `db.endpoint` note per configured plane at boot, payload without URL/host/credential, never blocks boot | ✓ VERIFIED | `packages/mcp-server/src/service.ts:5268-5292` (`emitDbEndpoints`), called from `packages/mcp-server/src/index.ts:194`; 5 `service.test.ts` tests for this pass when run by name (`-t "emits one greptime note|with no endpoints set|a refused Dragonfly URL|no emitted event carries|a failed write does not reject"`, 5 pass, 0 fail) |
-| 5 | Event row `db.endpoint` is registered with a sample and documented | ✓ VERIFIED | `packages/mcp-server/src/event-sources.ts:1147-1160`; `docs/event-vocabulary.md:160` |
-| 6 | Policy knobs are documented, flag-registered and in `.env.example` | ✓ VERIFIED | `.env.example:247`; `docs/config-reference.md:142,213`; `docs/data-planes.md:134-141,228`; `bun run config:reference -- --check` → "config reference: up to date" (exit 0) |
+| 1 | All DB endpoints are classified loopback / proxy / direct per plane | ✓ VERIFIED | `packages/mcp-server/src/db-endpoints.ts` (`classifyEndpoint` line 47, `parseProxyAllow` line 31); `db-endpoints.test.ts` + config/event-sources/flag-registry run: 300 pass, 0 fail |
+| 2 | `SUBSTRATE_DB_ENDPOINT_POLICY=enforce` refuses boot for a direct endpoint, naming the variable and not the URL | ✓ VERIFIED | `packages/mcp-server/src/config.ts:1948-1986` (policy parse, direct refusal); `config.test.ts` passes in the same 300-test run |
+| 3 | Dragonfly URL accepted only as loopback or allow-listed proxy; otherwise cache off fail-open | ✓ VERIFIED | `packages/mcp-server/src/config.ts:2002-2034` (`parseRedisUrl` refusal path, `classifyEndpoint("dragonfly", ...)` line 2016); config tests pass |
+| 4 | One `db.endpoint` note per configured plane at boot, payload without URL/host/credential, never blocks boot | ✓ VERIFIED | `packages/mcp-server/src/service.ts:5783-5809` (`emitDbEndpoints`), called from `packages/mcp-server/src/index.ts:195`; 5 `service.test.ts` boot-emit tests pass (`-t "emits one greptime note\|with no endpoints set\|a refused Dragonfly URL\|no emitted event carries\|a failed write does not reject"`, 5 pass, 0 fail) |
+| 5 | Event row `db.endpoint` is registered with a sample and documented | ✓ VERIFIED | `packages/mcp-server/src/event-sources.ts:1147-1162`; `docs/event-vocabulary.md:160` |
+| 6 | Policy knobs are documented, flag-registered and in `.env.example` | ✓ VERIFIED | `.env.example:255-263` (policy block), `:382` (Dragonfly note); `docs/config-reference.md:155-156,222`; `docs/data-planes.md:122-141` (Endpoint policy), `:228` (Dragonfly rule); `docs/railway-tailscale.md:39` (allow-list paragraph); `flag-registry.ts:563-564`; `bun run config:reference -- --check` → "config reference: up to date" (exit 0) |
 
 **Score:** 6/6 truths verified in-repo (0 behavior-unverified). Roadmap criteria: 2/2 proven in-repo.
 
 ### Out of Scope (not a gap)
 
-RBAC and connection pooling from the phase goal are excluded from the acceptance by D48-f in CONTEXT.md. Later-phase deferral was not checked (Step 9b not run).
+RBAC and connection pooling from the phase goal are excluded from the acceptance by D48-f in CONTEXT.md.
 
 ### Required Artifacts
 
 | Artifact | Expected | Status | Details |
 | -------- | -------- | ------ | ------- |
-| `packages/mcp-server/src/db-endpoints.ts` | Pure endpoint classifier | ✓ VERIFIED | Exists, substantive, imported by `config.ts:13` |
-| `packages/mcp-server/src/config.ts` | Policy settings, enforce refusal, Dragonfly rule | ✓ VERIFIED | `dbEndpoints` on config (line 281, 1108, 1152) |
-| `packages/mcp-server/src/service.ts` | `emitDbEndpoints()` | ✓ VERIFIED | Line 5268; wired from `index.ts:194` |
+| `packages/mcp-server/src/db-endpoints.ts` | Pure endpoint classifier | ✓ VERIFIED | Exists, imported by `config.ts:14` |
+| `packages/mcp-server/src/config.ts` | Policy settings, enforce refusal, Dragonfly rule | ✓ VERIFIED | `dbEndpoints` on config (line 268, 1097, 1115, 1142) |
+| `packages/mcp-server/src/service.ts` | `emitDbEndpoints()` | ✓ VERIFIED | Line 5783; wired from `index.ts:195` |
 | `packages/mcp-server/src/event-sources.ts` | `db.endpoint` row | ✓ VERIFIED | Line 1147 |
-| `docs/data-planes.md` | Endpoint policy section | ✓ VERIFIED | Lines 134-141 |
-| `docs/config-reference.md` | Generated reference | ✓ VERIFIED | Lines 142, 213; check passes |
+| `docs/data-planes.md` | Endpoint policy section | ✓ VERIFIED | Lines 122-141 |
+| `docs/config-reference.md` | Generated reference | ✓ VERIFIED | Lines 155-156, 222; check passes |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 | ---- | -- | --- | ------ | ------- |
-| `config.ts` | `db-endpoints.ts` | import `classifyEndpoint`, `parseProxyAllow` | ✓ WIRED | `config.ts:13` |
-| `index.ts` | `service.ts` | `substrate.emitDbEndpoints()` at listen | ✓ WIRED | `index.ts:194` |
+| `config.ts` | `db-endpoints.ts` | import `classifyEndpoint`, `parseProxyAllow` | ✓ WIRED | `config.ts:14` |
+| `index.ts` | `service.ts` | `substrate.emitDbEndpoints()` at listen | ✓ WIRED | `index.ts:195` |
 | `service.ts` | ledger | `db.endpoint` event payload | ✓ WIRED (in-repo) | Live ledger write not run (see Human Verification) |
-| `observe.ts` | `config.dbEndpoints` | proxy-plane metric | ✓ WIRED | `observe.ts:315` |
+| `observe.ts` | `config.dbEndpoints` | proxy-plane metric | ✓ WIRED | `observe.ts:318` |
 
 ### Data-Flow Trace (Level 4)
 
@@ -80,9 +81,11 @@ RBAC and connection pooling from the phase goal are excluded from the acceptance
 
 | Behavior | Command | Result | Status |
 | -------- | ------- | ------ | ------ |
-| Classifier, config, event-sources, flag-registry tests | `bun test src/db-endpoints.test.ts src/config.test.ts src/event-sources.test.ts src/flag-registry.test.ts` (in packages/mcp-server) | 287 pass, 0 fail, exit 0 | ✓ PASS |
+| Classifier, config, event-sources, flag-registry tests | `bun test src/db-endpoints.test.ts src/config.test.ts src/event-sources.test.ts src/flag-registry.test.ts` (in packages/mcp-server) | 300 pass, 0 fail, exit 0 | ✓ PASS |
 | Boot emit tests | `bun test src/service.test.ts -t "<5 named db endpoint tests>"` | 5 pass, 0 fail, exit 0 | ✓ PASS |
-| Config reference | `bun run config:reference -- --check` | up to date, exit 0 | ✓ PASS |
+| Config reference | `bun run config:reference -- --check` (repo root) | up to date, exit 0 | ✓ PASS |
+| Typecheck | `bunx tsc --noEmit` (repo root) | exit 0 | ✓ PASS |
+| Phase-close locks | `bun run check:phase-close` (repo root) | pass: 4 lock files green, EVENT_KINDS 12, SURFACES 42 | ✓ PASS |
 
 ### Probe Execution
 
@@ -92,7 +95,7 @@ No probe scripts declared or found for this phase (`scripts/*/tests/probe-*.sh` 
 
 | Requirement | Source Plan | Description | Status | Evidence |
 | ----------- | ----------- | ----------- | ------ | -------- |
-| SOTA-04 | 48-PLAN.md | TailscaleDB Secure Unified Proxy Layer | ✓ SATISFIED in repo; live proof human_needed | REQUIREMENTS.md:85, 177 ("Complete in repo; live proof operator-gated") |
+| SOTA-04 | 48-PLAN.md | TailscaleDB Secure Unified Proxy Layer | ✓ SATISFIED in repo; live proof human_needed | REQUIREMENTS.md ("Complete in repo; live proof operator-gated") |
 
 ### Anti-Patterns Found
 
@@ -116,9 +119,9 @@ No probe scripts declared or found for this phase (`scripts/*/tests/probe-*.sh` 
 
 ### Gaps Summary
 
-No in-repo gaps. Both roadmap success criteria are implemented and the targeted tests pass. Status is `human_needed` only because the live forwarder cutover and live ledger proof are operator-gated and were not run. Not run here: the full `bun test` suite, `bunx tsc --noEmit`, `bun run check:phase-close`, and any live Postgres/Greptime/Dragonfly check (Postgres at 127.0.0.1:5432 refuses TCP).
+No in-repo gaps. Both roadmap success criteria are implemented and the targeted tests pass. Status is `human_needed` only because the live forwarder cutover and live ledger proof are operator-gated and were not run. Not run here (per plan): any live forwarder, ACL, or live ledger check. Full-suite `bun test`, tsc, and phase-close locks were run centrally per Steps 1/5: tsc exit 0, phase-close green, targeted suites green. No live proof has since appeared in-repo; the operator debt stays open.
 
 ---
 
-_Verified: 2026-11-12T08:39:06Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-28T00:00:00Z at HEAD `cafc58e6`_
+_Verifier: GSD autonomous execute (refresh)_

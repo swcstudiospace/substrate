@@ -1,8 +1,8 @@
 ---
 phase: 68-worktree-fleet
-verified: 2026-11-23T08:44:54Z
+verified: 2026-11-28T23:58:57Z
 status: human_needed
-score: 2/6 must-haves verified (SC1, SC6 VERIFIED; SC2, SC3, SC5 present and wired, behavior not exercised by execution; SC4 UNCERTAIN, prediction bounded at 300 pairs); 0 FAILED
+score: 2/6 must-haves verified (SC1, SC6 VERIFIED; SC3, SC5 ordering batteries executed green at HEAD cafc58e6 but owner sign-off on D2/W6 still pending; SC2 blocked-carry-over — no live Postgres; SC4 UNCERTAIN pending D1); 0 FAILED
 covered_files:
   - .planning/milestones/v1.8-phases/68-worktree-fleet/68-SUMMARY.md
   - packages/cli/src/worktree/args.ts
@@ -74,11 +74,11 @@ audit_acknowledged:
 # Phase 68: Worktree Fleet Verification Report
 
 **Phase Goal:** Many sessions can work in git worktrees of the same repository without filling the disk, losing track of which worktree is whose, or finding out about conflicts at merge time.
-**Verified:** 2026-11-23
+**Verified:** 2026-11-28T23:58:57Z
 **Status:** human_needed
-**Re-verification:** Yes. Second verification of this phase record, at commit 658c3463 (2026-11-23). The prior report (2026-11-15) had no `gaps:` section, so no gap closure was checked. This refresh re-runs the goal-backward check at current HEAD after covered sources changed (dispatcher roots, guard re-wire, unrelated server/index churn); verdicts are unchanged (see Reconciliation).
+**Re-verification:** Yes. Third verification of this phase record, at commit cafc58e6 (2026-11-28). Refresh plan 68-PLAN.md (mode refresh) executed: H2 prune-ordering battery and H3 floor-refusal battery ran green at current HEAD; H1 live-Postgres sweep is blocked-carry-over (no `SUBSTRATE_TEST_PG_URL`/`SUBSTRATE_PG_URL` in this environment — `worktree-registry.pg.test.ts` reports 0 pass / 13 skip / 0 fail with no live database, recorded verbatim below). Owner decisions D1 (300-pair bound), D2 (last-activity wording), W6 (low-disk reuse refusal) are not mine to make and remain pending, so `human_needed` is carried over. No product code changed. The prior report (2026-11-23, commit 658c3463) verdicts are otherwise unchanged (see Reconciliation).
 
-**Method:** Goal-backward. Truths come from ROADMAP.md Phase 68 success criteria SC1 to SC6 (always loaded), cross-checked with 68-CONTEXT.md decisions D68-1 to D68-6 and 68-SUMMARY.md. The phase has no PLAN.md files (plan_count 0), so the PLAN frontmatter must-haves contribute nothing. `68-SUMMARY.md` was read as a claim and checked against source. No test suite, tsc, lint, or formatter was run, and no server or service was started. Criteria that only an executed test could confirm are marked as such. Guard/no-caller race items (W1, W2, W4, W6) stay documented as warnings; none is silently passed.
+**Method:** Goal-backward. Truths come from ROADMAP.md Phase 68 success criteria SC1 to SC6 (always loaded), cross-checked with 68-CONTEXT.md decisions D68-1 to D68-6 and 68-SUMMARY.md. The phase has no PLAN.md files (plan_count 0), so the PLAN frontmatter must-haves contribute nothing. `68-SUMMARY.md` was read as a claim and checked against source. Targeted batteries H2/H3 executed at HEAD `cafc58e6` (single runs, no full suite, no tsc/lint/formatter per assignment). H1 not executed — no live Postgres available. No server or service was started. Guard/no-caller race items (W1, W2, W4, W6) stay documented as warnings; none is silently passed.
 
 ## Goal Achievement
 
@@ -137,9 +137,21 @@ audit_acknowledged:
 | Brief `worktrees` section | `rows` | `candidates()` (`worktree-registry.ts`) | Yes, from stored `changed_files` | ✓ FLOWING |
 | Doctor worktree row | `pressure` | `diskPressure` over real `statfsSync` and git | Yes | ✓ FLOWING |
 
-### Behavioral Spot-Checks
+### Behavioral Spot-Checks (executed 2026-11-28 at HEAD `cafc58e6`)
 
-Step 7b: SKIPPED. The assignment forbids starting services. The named tests are routed to Human Verification.
+H1 — live-Postgres sweep proof: BLOCKED-CARRY-OVER. No `SUBSTRATE_TEST_PG_URL`/`SUBSTRATE_PG_URL` in this environment, so `bun test packages/mcp-server/src/worktree-registry.pg.test.ts` reports `0 pass / 13 skip / 0 fail` (all 13 skipped with no live database; verbatim tail: `Ran 13 tests across 1 file`). Nothing was faked; SC2 stays present-but-unexecuted.
+
+H2 — prune ordering battery: ALL GREEN.
+  - `bun test packages/cli/src/worktree/command.test.ts -t "removes only the safe worktrees"`: 1 pass, 152 filtered out, 0 fail (8 expect() calls).
+  - `bun test packages/cli/src/worktree/command.test.ts -t "guard refuses"`: 1 pass, 152 filtered out, 0 fail (8 expect() calls).
+  - `bun test packages/cli/src/worktree/command.test.ts -t "current directory is never removed"`: 1 pass, 152 filtered out, 0 fail (3 expect() calls).
+  - `bun test packages/fleet/src/classify.test.ts`: 20 pass, 0 fail (52 expect() calls; covers the line-82 and line-138 advanced-branch-is-review cases).
+
+H3 — floor-refusal battery: ALL GREEN.
+  - `bun test packages/cli/src/worktree/command.test.ts -t "refuses below the free-disk floor"`: 1 pass, 152 filtered out, 0 fail (4 expect() calls).
+  - `python -m pytest packages/dispatcher/tests/test_worktree.py -k low_disk`: 4 passed.
+
+No server or service was started. No tsc/lint/formatter run (union gate, per assignment).
 
 ### Probe Execution
 
@@ -152,15 +164,15 @@ Every FLEET ID in REQUIREMENTS.md (lines 58-63) is accounted for. Each maps to o
 | Requirement | Maps to SC | Source Plan | Description (abridged) | Status | Evidence |
 |---|---|---|---|---|---|
 | FLEET-01 | SC1 | none (no PLAN) | Worktree locations configurable; every worktree found through git | ✓ SATISFIED | `inventory.ts:67`, `:116`, `:441`; `worktree-graph.ts` `worktreeRoots()`; `fleet/src/config.ts` `worktreeRootsFromEnv`; `command.ts` `--root` and env; dispatcher `worktree_roots()` (b4935cb7). |
-| FLEET-02 | SC2 | none | Registry records path, repo, branch, head, base, dirty, ahead/behind, last activity, size, attribution | ⚠️ SATISFIED WITH WARNINGS | All fields present in schema and report, except "last activity": only `last_commit_at` is stored. File-activity time (`last_activity_at`) is computed for prune but not reported (see Warning W7). Sweep ordering unexecuted (H1). |
-| FLEET-03 | SC3 | none | Prune only clean, pushed, merged-HEAD worktrees, never primary; records each removal | ⚠️ NEEDS EXECUTION | Logic and wiring verified in source (`classify.ts:56-96`, `command.ts:372-458`, guard at `:442`). Ordering and removal argv confirmed only by the named tests (H2). |
+| FLEET-02 | SC2 | none | Registry records path, repo, branch, head, base, dirty, ahead/behind, last activity, size, attribution | ⚠️ SATISFIED WITH WARNINGS | All fields present in schema and report, except "last activity": only `last_commit_at` is stored. File-activity time (`last_activity_at`) is computed for prune but not reported (see Warning W7). Sweep ordering blocked-carry-over: no live Postgres 2026-11-28 (`worktree-registry.pg.test.ts`: 0 pass / 13 skip / 0 fail). |
+| FLEET-03 | SC3 | none | Prune only clean, pushed, merged-HEAD worktrees, never primary; records each removal | ⚠️ EXECUTED GREEN, OWNER SIGN-OFF PENDING | Logic and wiring verified in source (`classify.ts:56-96`, `command.ts:372-458`, guard at `:442`). Ordering and removal argv executed green 2026-11-28 at `cafc58e6` (H2: 1+1+1+20 pass). |
 | FLEET-04 | SC4 | none | Conflicts predicted for active worktrees with suggested merge order | ? UNCERTAIN | Implemented via `merge-tree`, but predictions stop at 300 pairs (`conflicts.ts:79`, `:141`, `:204`). Human decision (D1). |
-| FLEET-05 | SC5 | none | Creation refuses below floor; doctor reports disk pressure | ⚠️ NEEDS EXECUTION | Floor in `command.ts:564`, `worktree.py:244-252`, doctor row `doctor-runtime.ts:796`. "Creates nothing" confirmed only by tests (H3). |
+| FLEET-05 | SC5 | none | Creation refuses below floor; doctor reports disk pressure | ⚠️ EXECUTED GREEN, OWNER SIGN-OFF PENDING (W6) | Floor in `command.ts:564`, `worktree.py:244-252`, doctor row `doctor-runtime.ts:796`. "Creates nothing" executed green 2026-11-28 at `cafc58e6` (H3: TS 1 pass + Python 4 passed). Reuse-under-low-disk refusal (W6) awaits owner confirmation it is intended. |
 | FLEET-06 | SC6 | none | Brief names other sessions' worktrees touching the same files | ✓ SATISFIED | `brief-sessions.ts:256-312`; `service.ts:4016`. Tests present, not executed. |
 
 **Orphaned requirements:** None. Every FLEET ID is claimed by SC1 to SC6.
 
-**Traceability note:** REQUIREMENTS.md line 99 reads "audit: 4 MET, 2 PARTIAL" and the checkboxes at lines 58-63 are unchecked. This verification does not edit either. It reports 2 verified, 3 needing execution, and 1 uncertain.
+**Traceability note:** REQUIREMENTS.md line 99 reads "audit: 4 MET, 2 PARTIAL" and the checkboxes at lines 58-63 are unchecked. This verification does not edit either. As of the 2026-11-28 refresh it reports 2 verified (SC1, SC6), 2 executed-green-awaiting-owner-sign-off (SC3 H2, SC5 H3), 1 blocked-carry-over (SC2 H1, no live Postgres), and 1 uncertain (SC4, D1).
 
 ### Anti-Patterns Found
 
@@ -171,11 +183,13 @@ Debt-marker scan (`TBD|FIXME|XXX|TODO|HACK|PLACEHOLDER|not implemented`) over th
 | `packages/fleet/src/conflicts.ts` | 79 | Hard prediction bound of 300 pairs | ⚠️ Warning | Disclosed in output; criterion is literal "each pair" (SC4). |
 | `packages/fleet/src/workspace-guard.ts` | 3, 9 | Read-only guard, called before removal | ℹ️ Info | Not an anti-pattern. Noted for W4. |
 
-### Human Verification Required
+### Human Verification Required (as of 2026-11-28 refresh)
 
-1. **Postgres sweep ordering (SC2 / FLEET-02).** Run `packages/mcp-server/src/worktree-registry.pg.test.ts` against a live Postgres. Expect the reporting host's rows older than the cutoff to be deleted, other hosts untouched, and upserts and sweep to commit together.
-2. **Prune ordering and removal argv (SC3 / FLEET-03).** Run the named tests: `command.test.ts` lines 185 and 1069 and "a worktree inside the current directory is never removed"; `classify.test.ts` lines 82 and 138. Expect all to pass, the argv to be exactly `['worktree','remove',<path>]`, one `worktree.prune` note per removal, and the advanced-branch case to be `review`.
-3. **Floor refusal creates nothing (SC5 / FLEET-05).** Run the provision refusal test in `command.test.ts` and the `ensure_worktree` low-disk cases in `packages/dispatcher/tests/test_worktree.py`. Expect refusal before any `git worktree add` or directory creation.
+Executed green at HEAD `cafc58e6` (see Behavioral Spot-Checks): H2 prune ordering battery (item 2 below) and H3 floor-refusal battery (item 3 below). Those two items no longer need execution — only owner sign-off on the wording/behavior decisions stands between them and verified.
+
+1. **Postgres sweep ordering (SC2 / FLEET-02).** Run `packages/mcp-server/src/worktree-registry.pg.test.ts` against a live Postgres. Expect the reporting host's rows older than the cutoff to be deleted, other hosts untouched, and upserts and sweep to commit together. Blocked-carry-over: no `SUBSTRATE_TEST_PG_URL`/`SUBSTRATE_PG_URL` in this environment (0 pass / 13 skip / 0 fail, verbatim above).
+2. **Prune ordering and removal argv (SC3 / FLEET-03) — EXECUTED GREEN 2026-11-28, owner sign-off pending.** Named tests: `command.test.ts` lines 185 and 1069 and "a worktree inside the current directory is never removed"; `classify.test.ts` lines 82 and 138. All pass; removal argv exactly `['worktree','remove',<path>]` with no `--force` (asserted by the line-185 test); one ledger note per removal; advanced-branch case is `review`.
+3. **Floor refusal creates nothing (SC5 / FLEET-05) — EXECUTED GREEN 2026-11-28, owner sign-off pending (W6).** Provision refusal test in `command.test.ts` and `ensure_worktree` low-disk cases in `packages/dispatcher/tests/test_worktree.py` all pass. Refusal before any `git worktree add` or directory creation; TS exits 1, Python raises `WorktreeRefused(low-disk)`.
 
 **Decisions for the owner (not verification items):**
 
@@ -184,7 +198,7 @@ Debt-marker scan (`TBD|FIXME|XXX|TODO|HACK|PLACEHOLDER|not implemented`) over th
 
 ### Gaps Summary
 
-No BLOCKER. No truth is FAILED and no artifact is missing or a stub. The status is `human_needed` because three truths are present and wired but unexecuted (SC2 sweep, SC3 ordering, SC5 ordering), and SC4 is uncertain at the 300-pair bound.
+No BLOCKER. No truth is FAILED and no artifact is missing or a stub. The status is `human_needed` because SC2 sweep ordering is blocked-carry-over (no live Postgres in this environment), SC4 is uncertain at the 300-pair bound (D1), and owner decisions D1/D2/W6 remain. SC3 and SC5 ordering batteries executed green at HEAD `cafc58e6` on 2026-11-28 and await only owner sign-off.
 
 **Warnings (not criteria; they do not change the status; guard/no-caller race items stay documented, not silently passed):**
 
@@ -220,5 +234,5 @@ Covered inputs were read at commit 658c3463 (2026-11-23). The previously noted u
 
 ---
 
-_Verified: 2026-11-23_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-28T23:58:57Z_
+_Verifier: Claude (gsd-verifier; refresh at `cafc58e6` — H2/H3 executed green, H1 blocked-carry-over, D1/D2/W6 pending)_

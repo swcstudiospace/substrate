@@ -30,7 +30,7 @@ Herdr state suite after the final fix: 18 pass, 0 fail. Collectors suite after t
 1. The graph comes from the path only. An explicit `graph_id` on a transition is never replaced.
 2. Muse's only per-repo request is the brief fetch, so inference applies to the brief body, not to events.
 3. Herdr events inside a graph worktree now carry `graph_id`, so they appear in that graph's evidence. This is the requirement, A-D1.
-4. The worktree root is a constant mirroring `worktree.py`. No environment knob was added.
+4. The worktree root was a constant mirroring `worktree.py` when this phase shipped; later commit `8f1ce16c` (FLEET-01..05) added the `SUBSTRATE_WORKTREE_ROOTS` multi-root knob — pure string work, no must-have change.
 5. A-D1's trigger text says "once dispatcher worktrees exist in production". The code is merged ahead of that trigger. It has no live effect until a Lane B host runs these collectors. Deploying is a live action and waits for operator approval.
 6. The ETag stays per repo. The server computes it over the returned content, so one graph's tag cannot validate another graph's brief.
 7. A graph change ends the session and starts a new one (`end_reason: "graph_changed"`). The alternative, retagging a live session, would leave its earlier events outside the new graph's chain. `end_reason` is a payload value; the server does not validate it.
@@ -38,3 +38,6 @@ Herdr state suite after the final fix: 18 pass, 0 fail. Collectors suite after t
 
 ## Verification run in this phase
 See VERIFICATION.md for the full-suite count and the exact commands.
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

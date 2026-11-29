@@ -67,3 +67,7 @@ Greptile 5/5 and the ship-loop merge gate for each PR are reported by the orches
 - The SLO defaults (`recall5` 0.6, ingest 0.2 documents/s, freshness one day) have no derivation in the commit [INFERENCE: no source states how they were chosen].
 - The docs lint does not check anchors: `brokenRelativeLinks` strips `#fragment` before the existence check, and `scripts/docs-lint.test.ts` asserts "does not check anchors alone".
 - The runbook drift listed under Deviations.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped)

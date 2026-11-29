@@ -45,6 +45,9 @@ SLUG = "rhsmoke/smoke-repo"
 REPO_NAME = "smoke-repo"
 GID = ""
 FAILURES: list[str] = []
+# The rehearsal runs in small containers: keep the worktree free-disk floor
+# below the 5 GiB product default unless the operator already set it.
+os.environ.setdefault("SUBSTRATE_WORKTREE_MIN_FREE_GB", "1")
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -197,7 +200,7 @@ def main() -> int:
     log = lines.append
     launch_fn = dispatch.make_launch_fn(
         log=log,
-        checkout=partial(worktree.repo_checkout, root=repos_root),
+        checkout=partial(worktree.repo_checkout, roots=[repos_root]),
         ensure=partial(worktree.ensure_worktree, root=trees_root),
         state_dir=state_dir,
         hermes_bin=str(fake_hermes),
@@ -386,7 +389,14 @@ def main() -> int:
     settle(reg9)
     spawns = record.read_text().count("argv: ")
     decisions = run_tick(reg9)
-    check("s9 active issue skipped", [d.action for d in decisions] == ["skip"])
+    check("s9 active issue comments once never relaunches",
+          [d.action for d in decisions] == ["comment"]
+          and all(d.marker == "already-running" for d in decisions))
+    check("s9 already-running once-only comment",
+          len(world.comments.get("i-9", [])) == 1 and "[already-running]" in world.comments["i-9"][0])
+    check("s9 already-running emits nothing",
+          all(e.get("payload", {}).get("reason") != "already-running"
+              for evts in world.events.values() for e in evts))
     check("s9 no second spawn", record.read_text().count("argv: ") == spawns)
     try:
         from substrate_dispatcher.sessions import Session
@@ -444,7 +454,7 @@ def main() -> int:
                 transport=httpx.MockTransport(self.handler), bearer="rh-smoke-bearer")
             return dispatch.make_launch_fn(
                 log=log,
-                checkout=partial(worktree.repo_checkout, root=repos_root),
+                checkout=partial(worktree.repo_checkout, roots=[repos_root]),
                 ensure=partial(worktree.ensure_worktree, root=trees_root),
                 open_task=client.launch,
             )
@@ -548,7 +558,7 @@ def main() -> int:
     check("s15 label removed and given up",
           ("i-25", "l-claude-code-25") in world.label_removals and "i-25" in reg15.given_up)
 
-    # S16: double-launch guards — active issue skipped (no second POST), restart never relaunches.
+    # S16: double-launch guards — active issue comments once (no second POST), restart never relaunches.
     g16 = gid("cc-double")
     world.candidates = [issue(26, "claude-code")]
     world.graphs = {"i-26": {"find": hit(g16), "node": hit(g16)["node"]}}
@@ -558,7 +568,11 @@ def main() -> int:
     run_cc_tick(reg16, host16.launch_fn_for())
     posts16 = len(host16.bodies)
     decisions = run_cc_tick(reg16, host16.launch_fn_for())
-    check("s16 active issue skipped", [d.action for d in decisions] == ["skip"])
+    check("s16 active issue comments once never relaunches",
+          [d.action for d in decisions] == ["comment"]
+          and all(d.marker == "already-running" for d in decisions))
+    check("s16 already-running once-only comment",
+          len(world.comments.get("i-26", [])) == 1 and "[already-running]" in world.comments["i-26"][0])
     check("s16 no second POST", len(host16.bodies) == posts16)
     host16.exit_code = 1
     reg16.reap(6000.0, mcp=mcp, linear=linear, log=log)

@@ -44,3 +44,7 @@ status: implemented on gsd/v16-int (ff51cc7, a26841d, 99ec7e3, 824ceda, 979b5e2,
 ## What remains
 
 - Hooks that take `turn`, `plan-step` and `steering` checkpoints; Swarm's allowlist; the live rehearsal; the `substrate session` commands are not yet used by any sibling.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped)

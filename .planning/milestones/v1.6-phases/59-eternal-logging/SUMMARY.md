@@ -36,3 +36,7 @@ status: implemented on gsd/v16-int (7b37ea6, 084eb69, a26841d, 2aaa19a, 824ceda,
 ## What remains (operator-gated)
 
 Funding the anchor key, installing `substrate-anchor.timer`, any devnet send, the re-anchor send and the live devnet proof (phase 41); the replace-or-ignore check of the `anchors` table; a decision on a re-anchor mode of the job.
+
+## Pstack Dispatch
+
+phase=59 playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

@@ -95,3 +95,7 @@ Gaps:
 - The watcher only sees directories it was given. New documentation directories are picked up by the next sweep.
 - `planning_page_hashes` is not in the index archive. The migrate contract records the reason as the planning refresh rebuilding it (`index-store.migrate-contract.test.ts`).
 - The lag gauge keeps the last value reported by any caller.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

@@ -1,10 +1,10 @@
 ---
 phase: 21-skills-propose
-verified: 2026-10-11T02:10:00Z
+verified: 2026-11-29T00:00:00Z
 status: passed
 score: 24/24 must-haves verified
-covered_files: [".env.example", ".planning/phases/21-skills-propose/21-01-PLAN.md", ".planning/phases/21-skills-propose/21-01-SUMMARY.md", ".planning/phases/21-skills-propose/21-02-PLAN.md", ".planning/phases/21-skills-propose/21-02-SUMMARY.md", ".planning/phases/21-skills-propose/21-03-PLAN.md", ".planning/phases/21-skills-propose/21-03-SUMMARY.md", ".planning/phases/21-skills-propose/21-04-PLAN.md", ".planning/phases/21-skills-propose/21-04-SUMMARY.md", ".planning/phases/21-skills-propose/21-05-PLAN.md", ".planning/phases/21-skills-propose/21-05-SUMMARY.md", ".planning/phases/21-skills-propose/21-06-PLAN.md", ".planning/phases/21-skills-propose/21-06-SUMMARY.md", "docs/event-vocabulary.md", "docs/mcp-audit.md", "docs/rehearsal.md", "docs/skills-propose.md", "package.json", "packages/audit/src/policy.test.ts", "packages/cli/src/index.ts", "packages/cli/src/skills.test.ts", "packages/cli/src/skills.ts", "packages/mcp-server/src/event-sources.test.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/http.test.ts", "packages/mcp-server/src/mcp.test.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/observe.test.ts", "packages/mcp-server/src/observe.ts", "packages/mcp-server/src/rehearsal-env.test.ts", "packages/mcp-server/src/rehearsal-env.ts", "packages/mcp-server/src/rehearsal-fake-gh.ts", "packages/mcp-server/src/rehearsal-skills.test.ts", "packages/mcp-server/src/rehearsal-skills.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/skills/frontmatter.ts", "packages/mcp-server/src/skills/propose.ts", "packages/mcp-server/src/skills/request.test.ts", "packages/mcp-server/src/skills/request.ts", "scripts/rehearsal.test.ts", "scripts/rehearsal.ts", "scripts/skills-propose-smoke.test.ts", "scripts/skills-propose-smoke.ts"]
-covered_digest: "v3:sha256:1c10d749d7a855fba786d611144becd3eafefb3d7a1311829301a93c4e6d79f6"
+covered_files: [".env.example", ".planning/milestones/v1.3-phases/21-skills-propose/21-01-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-01-SUMMARY.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-02-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-02-SUMMARY.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-03-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-03-SUMMARY.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-04-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-04-SUMMARY.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-05-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-05-SUMMARY.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-06-PLAN.md", ".planning/milestones/v1.3-phases/21-skills-propose/21-06-SUMMARY.md", "docs/event-vocabulary.md", "docs/mcp-audit.md", "docs/rehearsal.md", "docs/skills-propose.md", "package.json", "packages/audit/src/policy.test.ts", "packages/cli/src/index.ts", "packages/cli/src/skills.test.ts", "packages/cli/src/skills.ts", "packages/mcp-server/src/config.test.ts", "packages/mcp-server/src/event-sources.test.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/http.test.ts", "packages/mcp-server/src/mcp.test.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/observe.test.ts", "packages/mcp-server/src/observe.ts", "packages/mcp-server/src/rehearsal-env.test.ts", "packages/mcp-server/src/rehearsal-env.ts", "packages/mcp-server/src/rehearsal-fake-gh.ts", "packages/mcp-server/src/rehearsal-skills.test.ts", "packages/mcp-server/src/rehearsal-skills.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/skills/frontmatter.ts", "packages/mcp-server/src/skills/propose.git.test.ts", "packages/mcp-server/src/skills/propose.test.ts", "packages/mcp-server/src/skills/propose.ts", "packages/mcp-server/src/skills/registry.test.ts", "packages/mcp-server/src/skills/registry.ts", "packages/mcp-server/src/skills/request.test.ts", "packages/mcp-server/src/skills/request.ts", "scripts/rehearsal.test.ts", "scripts/rehearsal.ts", "scripts/skills-propose-smoke.test.ts", "scripts/skills-propose-smoke.ts"]
+covered_digest: "v3:sha256:813cae0b5bdc11cce821fd20550bcdb15ee723233a0ddd0b84020073e59f9683"
 behavior_unverified: 0
 overrides_applied: 0
 deferred:
@@ -17,6 +17,8 @@ re_verification:
   gaps_closed: []
   gaps_remaining: []
   regressions: []
+  owned_source_delta: "phase-21-owned sources are NOT byte-identical to ed696ef: propose.ts +124/-8 (batch proposeBatch, beforeWork gate, LIBRARY_BASE, diff_patch, exactOptionalPropertyTypes), request.ts extensions, new skills/registry.ts + registry.test.ts, event-sources.ts +1086 (later-phase rows), propose.test.ts +170. All additive hardening/extensions from landed later phases; every phase gate below is green at cafc58e6, so no truth regressed. Recorded as an observed deviation from the plan's zero-delta assumption, not a gap."
+  union_gate: "bunx tsc --noEmit and full bun test NOT run by this worker per harness policy (union gate, orchestrator runs centrally); all targeted gates below were observed green at cafc58e6."
 ---
 
 # Phase 21: skills_propose Verification Report
@@ -122,3 +124,60 @@ the `mcp`/`observe` test extensions. Every phase-21-owned source (`skills/*`,
 
 Verdict: 24/24 truths stand, no regressions, no new gaps. Digest refreshed to
 `v3:sha256:1c10d749d7a855fba786d611144becd3eafefb3d7a1311829301a93c4e6d79f6`.
+
+---
+
+## Re-verification (2026-11-29, HEAD `cafc58e6`)
+
+Base: `cafc58e6` (`docs(state): record PR #234 and ship refusal for ut-2c623672b5`).
+Dirty tree noted, not cleaned: unrelated `.planning` doc edits, one `notion.ts`/`notion.test.ts`
+modification, and this run's own planner artifacts (`21-PLAN.md`, `SUMMARY.md`,
+`21-CONTEXT.md` edits) — none inside the covered set. All 50 covered files are clean
+at HEAD, so the refreshed digest below fingerprints HEAD state exactly.
+Twin `up` reported `commit cafc58e6 dirty=false` (fresh detached worktree).
+
+### Owned-source delta (deviation from the plan's zero-delta assumption)
+
+`git log --oneline ed696ef..HEAD` on the phase-owned paths shows landed later-phase work:
+`c67d99e5` (`expected_version` for skill proposals), `257ba757` (refusal-shape checks),
+`08fb470c` (MCP-transport oversize refusal), `ca482e8e` (`exactOptionalPropertyTypes`),
+plus `skills/registry.ts` (new, 494 lines) and `event-sources.ts` +1086 (later-phase rows).
+The delta is additive hardening/extensions; no owned behavior was removed. Every gate below
+is green, so no truth regressed — recorded here as an observed deviation, not a gap
+(gap-closure is out of this plan's scope and nothing needs fixing).
+
+### Gate evidence (all observed at `cafc58e6`)
+
+| Gate | Result |
+|---|---|
+| `propose/propose.git/config` test files | 197 pass / 0 fail (baseline was 126; +71 from batch/gate/registry tests) |
+| `service.test.ts` | 299 pass / 0 fail (baseline was 206) |
+| `server/mcp/observe/memory-policy/admission` test files (`policy.test.ts` has since been split into `route-policy.ts`/`memory-policy.ts`/`admission` suites) | 365 pass / 0 fail (baseline was 155) |
+| `skills/event-sources/rehearsal-env/rehearsal-skills/http/redact-lock` test files | 580 pass / 0 fail (baselines were 162 + http + 19) |
+| `bun run check:phase-close` | pass (4 lock files green, EVENT_KINDS 12; SURFACES 42 = baseline 27 + later-phase surfaces + `substrate`) |
+| isolated proof (detached worktree at `cafc58e6`, twin `p21-verify` on `:17421` with `--skills-fixture`, `smoke:skills-propose`, `rehearsal down`) | 47/47; torn down (2 containers removed, run dir removed, worktree removed) |
+| wiring spot-checks | route + MCP tool end in `Substrate.proposeSkill` (a sibling `proposeSkills` batch plural now exists alongside); `skills_propose` fail-closed in `packages/audit/src/policy.test.ts`; registered in `mcp.ts`/`observe.ts` |
+| `bunx tsc --noEmit`, full `bun test` | union gate (orchestrator) — not run by this worker per harness policy |
+
+Isolated-proof note: the harness refused the pinned `greptime/greptimedb:v0.14.4` (not present
+locally; the harness never pulls) while `v1.1.4` is present, so the twin was started with the
+harness's documented image-override knob
+(`SUBSTRATE_REHEARSAL_GREPTIME_IMAGE=greptime/greptimedb:v1.1.4`). Ledger-gated assertions
+still passed (event-trail and audit checks green in the 47/47), so the substitution did not
+weaken the proof. No production tokens touched; `/var/lib/substrate/skills/propose.key`
+untouched (Phase 22 cutover owns both).
+
+Covered-file changes in this refresh: 12 planning paths rewritten from the stale
+`.planning/phases/21-skills-propose/` prefix to the canonical
+`.planning/milestones/v1.3-phases/21-skills-propose/`; 5 phase-owned files added
+(`skills/propose.test.ts`, `skills/propose.git.test.ts`, `skills/registry.ts`,
+`skills/registry.test.ts`, `packages/mcp-server/src/config.test.ts`) so the fingerprint covers
+the current owned set. Digest `v3:sha256:813cae0b…f9683` = sha256 over sorted `path + NUL + content`
+of the 50 covered files. WR-01 audit-fix narrative stays cited, not folded:
+see `21-REVIEW.md` "WR-01 (CLOSED)" (non-object bodies now audited shape-only).
+
+Verdict: 24/24 truths stand, no regressions, no new gaps. `status: passed` with the live-PR
+proof still deferred to Phase 22 (`human_needed` carried over for the owner-gated live PR +
+T-21-SC owner accept) and `tsc` + full suite delegated to the union gate.
+
+_Verifier: Phase21Verify (gsd execute-phase re-verification at gates only; no code delta)_

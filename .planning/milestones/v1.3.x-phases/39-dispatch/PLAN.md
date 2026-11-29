@@ -18,7 +18,7 @@ Context and decisions: `CONTEXT.md`. Goal and criteria: ROADMAP.md, Phase 39.
 | 3 | Confirm no product code changed since the full-suite run (3aea2d0) | `git diff` over `packages` and `docs` |
 | 4 | Record the C-D2 wording decision (issue identifier, DISP-07) | `.planning/REQUIREMENTS.md`, `.planning/ROADMAP.md` |
 | 5 | Post-merge corrections: phases 37 and 38 are merged (PR #89, PR #90) in STATE, ROADMAP and REQUIREMENTS | `.planning/STATE.md`, `.planning/ROADMAP.md`, `.planning/REQUIREMENTS.md` |
-| 6 | Records: CONTEXT, PLAN, SUMMARY, VERIFICATION | `.planning/phases/39-dispatch/` |
+| 6 | Records: CONTEXT, PLAN, SUMMARY, VERIFICATION | `.planning/milestones/v1.3.x-phases/39-dispatch/` |
 
 ## Verification plan
 

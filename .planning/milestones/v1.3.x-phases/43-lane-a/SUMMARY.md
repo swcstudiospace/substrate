@@ -39,3 +39,7 @@ status: in review (draft PR). In-repo gates green. The live egress proof and a l
 ## Cleanup
 
 - The worktree `/root/pr-fix/v143-lanea` stays until close-out, with the other phase worktrees, after the user approves cleanup.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

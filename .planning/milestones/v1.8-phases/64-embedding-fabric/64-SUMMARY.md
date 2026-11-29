@@ -68,3 +68,7 @@ Residuals are listed in [64-VERIFICATION.md](64-VERIFICATION.md).
 - Operator: make a TEI forwarder reachable from the host, set `TEI_URL` (and `TEI_API_KEY`), copy the model and dimension the fabric row shows into the two pin flags, then enable `SUBSTRATE_EMBED_CACHE`. The URL, model, dimension and batch limit are not recorded in the repository (D64 open facts).
 - No run against a real TEI has happened; the vector dimension, latency and cache hit rate on real documents are unknown.
 - Nothing consumes near-duplicates but the printed plan section; acting on them (for example in ingest) is not built and was ruled out by D64-5.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

@@ -1,17 +1,41 @@
 # Phase 70: Docs SLO and eval - Context
 
-**Gathered:** 2026-10-29 (Run 14)
-**Status:** Decisions fixed by the orchestrator from the Run 14 scout evidence; the owner's request is in `.planning/STATE.md` (Run 14).
+**Gathered:** 2026-11-28
+**Status:** Ready for planning
 
-## Phase boundary
-Measurement and guards: a self-supervised golden set, an offline CI harness, SLO series and thresholds, a docs lint and the operator runbook. It does not change ranking itself (phase 66).
+<domain>
+## Phase Boundary
 
-## Decisions
-- **D70-1:** a golden set exists today as `scripts/docs-golden.ts` and a daily canary timer that is staged and not installed (`infra/vps/substrate-docs-canary.timer`, runs at 04:41 UTC, emits a `docs.canary` warning when the failing set changes). This phase generates queries from the corpus itself (title and heading to document key), so it grows with the corpus and needs no labels.
-- **D70-2:** CI cannot call a live RAG, so a lexical retriever over a fixture corpus stands in; it guards the pipeline logic (ranking inputs, de-duplication, re-rank) rather than embedding quality.
-- **D70-3:** metrics reuse the existing history path (`metric_samples`, created only when `SUBSTRATE_METRICS_HISTORY=on`, `greptime.ts:2437`) and the freshness settings in `docs-freshness.ts`.
-- **D70-4:** the docs lint is a `bun test` file, like `scripts/planning-integrity.test.ts`, so the CI workflow's four commands stay unchanged (`docs/ci.md`); it also repairs the archived roadmap links recorded as broken in Run 13.
-- **D70-5:** the operator runbook is the deliverable that turns this milestone's staged units into steps someone can follow: deploy, first ingest, timers, rollback.
+Verification-refresh only: code shipped in PR #182 + PR #176; the 2026-11-19 record (HEAD ffacc938, 4/5 in code, criterion 5 partial on its live clause) is stale because HEAD has moved and covered files changed (RAGFlow removal, LightRAG orchestration, docs-ingest secret gate). No new behavior is planned — re-verify the four code-level truths at current HEAD and re-confirm the two live-only human items.
+</domain>
 
-## Canonical references
-`scripts/docs-golden.ts`, `docs/dashboards.md`, `docs/observability.md`, `docs/ci.md`, `scripts/planning-integrity.test.ts` (legacy archive list)
+<decisions>
+## Auto-accepted recommendations
+
+- **Re-run the read-only code verification at current HEAD:** criteria 1, 2, 4 carried; re-check criterion 3 wiring (thresholds → fabric_status → canary → staged timer) against the LightRAG-orchestration tree.
+- **Treat the LightRAG/RAGFlow swap as the refresh's focus:** confirm SLO series, `docs-eval` live path, and canary entry still reference the live backend (`measureGoldenRecall`, `readSloReadings`, `runCanary`).
+- **Keep both live-only items human-gated:** first live ingest + rank check (criterion 5 "the eval finds it"), and the host canary run with omp token scope (W3 route-scope).
+- **Close or re-affirm the runbook drift notes from 70-SUMMARY:** re-rank flag, `substrate corpus reconcile`, sync-unit staging — check each against current main, fix text only if still wrong.
+
+### Claude's Discretion
+- Re-execution depth (read-only inspection vs re-running `bun test scripts/docs-eval.test.ts scripts/docs-golden.test.ts`); cite which was done.
+- Whether the baseline (`scripts/docs-eval.baseline.json`, self-supervised 1.0) needs regeneration after the backend swap, or only a note.
+</decisions>
+
+<code_context>
+## Reusable Assets
+- `packages/corpus/src/eval.ts`, `eval-lexical.ts`, `eval-live.ts`, `slo.ts` — generator, offline retriever, live runner, thresholds.
+- `scripts/docs-eval.ts`, `scripts/docs-golden.ts`, `scripts/docs-eval.baseline.json` — harness, canary entry (`--live --emit --fixtures`), baseline.
+- `scripts/docs-lint.test.ts` — relative-link + level-1-title guards in `bun test`.
+- `infra/vps/substrate-docs-canary.service` + `.timer` — staged daily 04:41 UTC unit (`SUBSTRATE_CORPUS=on`).
+- `docs/runbooks/docs-rag-operations.md`, `docs/corpus-eval.md` — operator + eval docs.
+</code_context>
+
+<specifics>
+- Since ffacc938: `ea2c802b`, `c7099ef0` (RAGFlow removal, LightRAG orchestration), `ab1fc338`, `9a50d240` touch the measured plane — these are the staleness delta.
+- Unchanged expectations: `SLO_DEFAULTS` freshness 86400 s / recall5 0.6 / ingest 0.2 docs/s; canary cap 200 (`CANARY_GOLDEN_MAX_QUERIES`); timer staged, never installed.
+</specifics>
+
+<deferred>
+- Live ingest rank check and host canary run stay deferred to an operator window; the refresh itself must stay read-only (no servers, timers, or installs started).
+</deferred>

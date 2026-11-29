@@ -106,7 +106,7 @@ describe("buildProperty", () => {
 	});
 });
 
-describe("NotionClient.updatePage — D-07 allowlist", () => {
+describe("NotionClient.writeShaped — D-07 allowlist", () => {
 	test("NOTION_WRITABLE is exactly Agent, Status, Linear State, Completed", () => {
 		expect([...NOTION_WRITABLE]).toEqual(["Agent", "Status", "Linear State", "Completed"]);
 	});
@@ -115,7 +115,7 @@ describe("NotionClient.updatePage — D-07 allowlist", () => {
 		test(`refuses ${name} before any request`, async () => {
 			const { requests, client } = fakeNotion({ [PAGE]: ISSUE_ROW });
 
-			const attempt = client.updatePage(PAGE, { Agent: buildProperty("rich_text", "hermes"), [name]: { url: "x" } });
+			const attempt = client.writeShaped(PAGE, { Agent: "hermes", [name]: "x" });
 
 			await expect(attempt).rejects.toBeInstanceOf(NotionError);
 			await expect(attempt).rejects.toThrow(name);
@@ -195,27 +195,32 @@ describe("NotionClient — Agent Task Graph parent check (the key is a workspace
 			await expect(client.getPage(id)).rejects.toThrow("not a row of the Agent Task Graph");
 		});
 
-		test(`updatePage GETs the page first and never PATCHes one outside the task graph (${defined(defined(foreign[id]).parent).type})`, async () => {
+		test(`writeShaped GETs the page first and never PATCHes one outside the task graph (${defined(defined(foreign[id]).parent).type})`, async () => {
 			const { requests, client } = fakeNotion(foreign);
 
-			const attempt = client.updatePage(id, { Agent: buildProperty("rich_text", "hermes") });
+			const attempt = client.writeShaped(id, { Agent: "hermes" });
 
 			await expect(attempt).rejects.toBeInstanceOf(NotionError);
 			expect(requests.map((r) => r.method)).toEqual(["GET"]);
 		});
 	}
 
-	test("updatePage on a task-graph row: GET, then one PATCH carrying exactly the properties", async () => {
+	test("writeShaped on a task-graph row: GET, then one PATCH carrying the shaped properties", async () => {
 		const { requests, client } = fakeNotion({ [PAGE]: ISSUE_ROW });
-		const properties = { Agent: buildProperty("rich_text", "hermes"), "Linear State": buildProperty("select", "In Progress") };
 
-		await client.updatePage(PAGE, properties);
+		const skipped = await client.writeShaped(PAGE, { Agent: "hermes", "Linear State": "In Progress" });
 
+		expect(skipped).toEqual([]);
 		expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
 			`GET https://api.notion.com/v1/pages/${PAGE}`,
 			`PATCH https://api.notion.com/v1/pages/${PAGE}`,
 		]);
-		expect(defined(requests[1]).body).toEqual({ properties });
+		expect(defined(requests[1]).body).toEqual({
+			properties: {
+				Agent: { rich_text: [{ text: { content: "hermes" } }] },
+				"Linear State": { select: { name: "In Progress" } },
+			},
+		});
 		expect(defined(requests[1]).headers.Authorization).toBe(`Bearer ${KEY}`);
 		expect(defined(requests[1]).headers["Notion-Version"]).toBe(NOTION_VERSION);
 	});

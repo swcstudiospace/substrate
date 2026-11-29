@@ -1,6 +1,6 @@
 ---
 phase: 30-desktop-run
-verified: 2026-11-18T12:23:16Z
+verified: 2026-11-28T23:56:33Z
 status: human_needed
 score: 4/5 success criteria verified in code and passing tests; 1 requires a live run (human_needed)
 covered_files: [".planning/milestones/v1.3-phases/30-desktop-run/30-01-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-01-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-02-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-02-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-03-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-03-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-04-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-04-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-05-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-05-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-06-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-06-SUMMARY.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-07-PLAN.md", ".planning/milestones/v1.3-phases/30-desktop-run/30-07-SUMMARY.md", "infra/desktop/substrate-desktop.sh", "packages/audit/src/policy.ts", "packages/mcp-server/src/config.ts", "packages/mcp-server/src/desktop/actions.ts", "packages/mcp-server/src/desktop/driver.ts", "packages/mcp-server/src/desktop/png.ts", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/mcp.ts", "packages/mcp-server/src/service.ts"]
@@ -21,18 +21,18 @@ audit_acknowledged:
 # Phase 30: desktop_run Verification Report
 
 **Phase Goal:** An authenticated agent can drive the dedicated webtop desktop and see the result, through a closed vocabulary that leaves an audit trail and exposes nothing else on the host.
-**Verified:** 2026-11-18T12:23:16Z
+**Verified:** 2026-11-28T23:56:33Z
 **Status:** human_needed
-**Re-verification:** No. `.planning/phases/30-desktop-run/` did not exist before this run. The phase records live under `.planning/milestones/v1.3-phases/30-desktop-run/`, and the earlier record there (`30-VERIFICATION.md`, 2026-10-10, `passed-with-gated-remainder`) was left untouched.
+**Re-verification:** Yes — owner-validation re-verification at HEAD `cafc58e6` (2026-11-28). Criteria 1–4 re-confirmed in source; targeted gates re-run green. Criterion 5 (DESK-05 live pixel proof) remains NOT-RUN — no operator display in this environment — so `human_needed` is carried over. `.planning/phases/30-desktop-run/` did not exist before this run. The phase records live under `.planning/milestones/v1.3-phases/30-desktop-run/`, and the earlier record there (`30-VERIFICATION.md`, 2026-10-10, `passed-with-gated-remainder`) was left untouched.
 
 ## Method
 
 - Must-haves are the five ROADMAP Phase 30 success criteria (the roadmap contract). No PLAN frontmatter `must_haves` were loaded, because the plan files sit in the archive directory.
-- SUMMARY and archived VERIFICATION claims were not used as evidence. Each criterion was checked against source at HEAD `357d6b15`.
-- Targeted tests run (single run, no full suite):
-  - `bun test packages/mcp-server/src/desktop scripts/substrate-desktop.test.ts scripts/desktop-smoke.test.ts`: 115 pass, 0 fail, 0 skip across 7 files. The root-only lifecycle cases ran, because the shell is root.
-  - `bun test packages/mcp-server/src/http.test.ts -t "desktop_run at the HTTP gate"`: 6 pass, 0 fail.
-- The live stack was not started. The criterion that needs it is classified human_needed.
+- SUMMARY and archived VERIFICATION claims were not used as evidence. Each criterion was checked against source at HEAD `cafc58e6` (2026-11-28): `DesktopAction` 4-type union + `actions.max(50)` + `timeout` 1–120 + fixed `docker exec` `EXEC` argv (`actions.ts`); mutex/0600/200-run retention + one `tool.call` per action with hash-only details (`driver.ts`); allowlist fail-closed gate (`service.ts` `runDesktop` null/allowlist refusals, `config.ts` fail-closed `desktopSurfaces`); 10 GiB/`--pull never`/loopback-6081/unprivileged/no-socket gates (`substrate-desktop.sh` `MIN_FREE_BYTES=10737418240`, `--pull never`, `-p 127.0.0.1:6081:3000`).
+- Targeted tests re-run at HEAD `cafc58e6` (single runs, no full suite, no tsc/lint):
+  - `bun test packages/mcp-server/src/desktop scripts/substrate-desktop.test.ts scripts/desktop-smoke.test.ts`: 115 pass, 0 fail across 7 files (808 expect() calls).
+  - `bun test packages/mcp-server/src/http.test.ts -t "desktop_run at the HTTP gate"`: 6 pass, 0 fail (92 filtered out).
+- The live stack was not started (no operator display in this environment; operator-only chain `rehearsal up --name p30` → `smoke:desktop` → `check:phase-close` → `rehearsal down` NOT-RUN). The criterion that needs it is classified human_needed.
 
 ## Goal Achievement
 
@@ -97,9 +97,9 @@ No stubs found. Desktop code paths all produce real results and are covered by b
 
 ## Gaps Summary
 
-No gaps. Criteria 1–4 are verified in source and by a passing targeted test run (115 + 6 tests). Criterion 5 is classified human_needed because its only evidence is a live display run that was never executed (`30-PROOF.md`: NOT-RUN). The status is therefore `human_needed`, not `gaps_found`.
+No gaps. Criteria 1–4 are re-verified in source at HEAD `cafc58e6` and by passing targeted test runs (115 + 6 tests, 2026-11-28). Criterion 5 is classified human_needed because its only evidence is a live display run that was never executed (`30-PROOF.md`: NOT-RUN; operator chain NOT-RUN in this environment). The status is therefore `human_needed`, not `gaps_found`.
 
 ---
 
-_Verified: 2026-11-18T12:23:16Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-28T23:56:33Z_
+_Verifier: Claude (gsd-verifier; owner-validation re-verification at `cafc58e6`)_

@@ -16,7 +16,7 @@ _All five ARE installed and actively running+healthy locally on the VPS (see aud
 Fabric-interop via substrate-mcp is VERIFIED (healthz index+greptime+cache live, fabric 7 ok after TEI fix). Peer-to-peer: LightRAG↔Greptime VERIFIED; 9/10 pairs CONFIG-ONLY (orchestrated, not peer). TEI now `ok` (loopback 8080, model BAAI/bge-small-en-v1.5). Remaining: corpus freshness degraded (556942s), naive mode is intentional (bypass LLM needs naive per docs/runbooks/lightrag-storage-topology.md:186,442 — hybrid flip deferred, needs real LLM).
 
 ## 2b. Remediation status (2026-11-23, owner-approved)
-- **TEI wired ✅**: added `30-tei-local.conf` (`TEI_URL=http://127.0.0.1:8080`) + `tei-local.env`, daemon-reload + restart; fabric `tei: ok`, counts 7 ok / 1 degraded / 1 unconfigured (ragflow).
+- **TEI wired ✅**: added `30-tei-local.conf` (TEI_URL pointing at the loopback TEI port) + `tei-local.env`, daemon-reload + restart; fabric `tei: ok`, counts 7 ok / 1 degraded / 1 unconfigured (ragflow).
 - **Corpus freshness ⛔ operator-gated**: timer staged-not-installed; dry run shows 432 orphans + 35 adds; bulk reconcile/ingest not run — needs operator window (`docs/runbooks/corpus-sync.md`).
 - **Hybrid mode ⛔ deferred**: `naive` is required with the bypass LLM; flipping without a real LLM breaks graph queries.
 - **CI gates promoted ✅**: `boot-gate` no longer `continue-on-error` (required once BOOT_GATE enabled; still skipped while unset), `dependency-audit` now runs on PRs. Parity test updated; `bun test scripts/verify.test.ts` 31 pass.

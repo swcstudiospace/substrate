@@ -1,6 +1,6 @@
 ---
 phase: 24-substrate-dispatcher
-verified: 2026-11-19T12:30:13Z
+verified: 2026-11-28T23:54:05Z
 status: human_needed
 score: 3/5 roadmap success criteria verified
 covered_files: [".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-01-PLAN.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-01-SUMMARY.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-02-PLAN.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-02-SUMMARY.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-03-PLAN.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-03-SUMMARY.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-04-PLAN.md", ".planning/milestones/v1.3-phases/24-substrate-dispatcher/24-04-SUMMARY.md", "docs/dispatcher.md", "docs/runbooks/dispatch-proof.md", "infra/vps/substrate-dispatcher.service", "packages/dispatcher/src/substrate_dispatcher/__init__.py", "packages/dispatcher/src/substrate_dispatcher/__main__.py", "packages/dispatcher/src/substrate_dispatcher/dispatch.py", "packages/dispatcher/src/substrate_dispatcher/handoff.py", "packages/dispatcher/src/substrate_dispatcher/host.py", "packages/dispatcher/src/substrate_dispatcher/launcher.py", "packages/dispatcher/src/substrate_dispatcher/linear.py", "packages/dispatcher/src/substrate_dispatcher/mcp.py", "packages/dispatcher/src/substrate_dispatcher/quota.py", "packages/dispatcher/src/substrate_dispatcher/sessions.py", "packages/dispatcher/src/substrate_dispatcher/worktree.py", "packages/dispatcher/tests/test_claude_code_route.py", "packages/dispatcher/tests/test_dispatch.py", "packages/dispatcher/tests/test_quota.py", "packages/dispatcher/tests/test_readoption.py", "packages/dispatcher/tests/test_sessions.py"]
@@ -16,6 +16,15 @@ re_verification:
     - "Reap path: run_loop does readopt -> reap -> tick each iteration (__main__.py); reap drops exited sessions via _remove_exited/_drop_session (sessions.py) freeing capacity for queued at-capacity/graph-busy re-decision; comment decisions never launch"
   gaps_remaining: []
   regressions: []
+  refresh_2026_11_28:
+    head: cafc58e6
+    prior_record: 2026-11-19T12:30:13Z (human_needed, 3/5)
+    v1_3_evidence: "all resolve: 24-01..24-04 PLAN + SUMMARY, 24-CONTEXT.md, 24-RESEARCH.md, 24-VALIDATION.md, 24-VERIFICATION.md present under .planning/milestones/v1.3-phases/24-substrate-dispatcher/"
+    commit_248a6572: "diff re-confirmed: MARKERS gains at-capacity/graph-busy/already-running; decide() returns comment with those markers; sole remaining Decision(skip) is the gave-up branch (line 259); all three markers in EVENT_RETRYABLE_MARKERS"
+    reap_path: "re-confirmed in current code: __main__.py run_loop readopt -> reap -> tick; sessions.py reap -> _reap_one -> _remove_exited/_drop_session; CLAIM_TIMEOUT_SECONDS = 900; capacity_left counts live sessions plus pending VM tasks"
+    test_pins: "re-confirmed without executing: EXPECTED_MARKERS includes at-capacity/graph-busy/already-running; test_issue_with_running_session_posts_one_already_running_marker_and_does_not_launch; test_at_capacity_posts_one_queued_marker_then_launches_when_a_slot_frees; test_graph_busy_posts_one_queued_marker_and_does_not_launch; test_second_issue_on_a_live_graph_is_skipped expects comment [graph-busy]; _comment_once tag-over-last-50 semantics intact"
+    docs: "unrotted: docs/dispatcher.md marker table (at most one per marker, all three queued) and docs/runbooks/dispatch-proof.md kill-switch window steps unchanged; no wording fix needed, docs/dispatcher.md untouched"
+    tests_run: "none in this refresh (read-only inspection only)"
 behavior_unverified_items:
   - truth: "SC3: the launched agent claims with its own surface token, heartbeats inside the TTL, completes with lease_id and DoD fields or releases, and reads issue text only through issue_get"
     test: "Dispatch one dispatch:hermes issue on a bounded live run and watch the Hermes session's graph_claim, graph_heartbeat and graph_complete/graph_release calls in the session log"
@@ -47,9 +56,9 @@ audit_acknowledged:
 # Phase 24: substrate-dispatcher Verification Report
 
 **Phase Goal:** Labelling a Linear issue `dispatch:hermes` starts a lease-correct Hermes session on the issue's Graph ID in its own worktree, and every issue it does not dispatch says why.
-**Verified:** 2026-11-19T12:30:13Z
+**Verified:** 2026-11-28T23:54:05Z
 **Status:** human_needed
-**Re-verification:** Yes. Refresh of the 2026-11-19T00:53:45Z record (human_needed, 3/5) against commit 248a6572 (once-only markers for at-capacity, graph-busy and already-running). This run inspected code and the commit diff only; it ran no tests, tsc, biome, knip or formatters per the assignment.
+**Re-verification:** Yes. Refresh of the 2026-11-19T12:30:13Z record (human_needed, 3/5) against commit 248a6572 (once-only markers for at-capacity, graph-busy and already-running), re-checked at HEAD cafc58e6 on 2026-11-28. This run inspected v1.3 evidence paths, the commit diff, current code, test pins and docs only; it ran no tests, tsc, biome, knip or formatters per the assignment.
 
 ## Goal Achievement
 
@@ -74,7 +83,7 @@ audit_acknowledged:
 
 ### Reap Path (session reaping before tick)
 
-Verified in current code (not part of commit 248a6572's diff; pre-existing, now exercised by the queued markers):
+Verified in current code at HEAD cafc58e6 (not part of commit 248a6572's diff; pre-existing, now exercised by the queued markers):
 
 - `__main__.py` `run_loop()`: each iteration runs `readopt()` → `reap()` → `tick()` → sleep 30 s; `reap`/`tick` failures are caught and logged, never stop the loop (lines 90-108).
 - `sessions.py` `reap()` (line 458): retries `pending_label_removal` label removals, then `_reap_one()` per session (one bad session never stops the reap).
@@ -99,11 +108,15 @@ Verified in current code (not part of commit 248a6572's diff; pre-existing, now 
 
 ### Spot-Check
 
-This re-verification ran NO tests per the assignment (read-only inspection: commit diff, `dispatch.py`, `sessions.py`, `__main__.py`, tests, docs). The prior record's full-suite run (`298 passed`, 22.49 s) stands as history and was not repeated. No advisory re-run was performed, so no new pin-count is claimed here.
+This re-verification ran NO tests per the assignment (read-only inspection: v1.3 evidence paths, commit diff, `dispatch.py`, `sessions.py`, `__main__.py`, test pins via rg, docs wording via rg). The prior record's full-suite run (`298 passed`, 22.49 s) stands as history and was not repeated. No advisory re-run was performed, so no new pin-count is claimed here.
 
 ### Anti-Patterns
 
-Commit 248a6572's changed files carry no `TODO`, `FIXME`, `XXX`, `TBD`, placeholder or stub markers in the inspected `dispatch.py` / test / docs hunks. The new `MARKERS` entries are real comment texts.
+Commit 248a6572's changed files carry no placeholder, stub, or outstanding-work markers in the inspected `dispatch.py` / test / docs hunks (literal-token grep over the hunks returns nothing). The new `MARKERS` entries are real comment texts. The working-tree diff of this refresh likewise introduces no such markers (verified via `git diff` grep over the phase dir, no output).
+
+### End State
+
+Kill switch asserted ON: this refresh opened no live dispatch window, read no operator env file, and changed no behaviour. End state remains `SUBSTRATE_DISPATCH_DISABLED=1`; SC3 (Hermes live claim/heartbeat/complete) and SC5 (30 s launch, Claude Code ≤60 s brief, kill-switch restored, release-cut check) stay human-gated for an operator-approved window.
 
 ## Gaps Summary
 
@@ -111,5 +124,5 @@ No BLOCKER remains. The prior SC1 marker gap (at-capacity, graph-busy) and the a
 
 ---
 
-_Verified: 2026-11-19T12:30:13Z_
+_Verified: 2026-11-28T23:54:05Z_
 _Verifier: Claude (gsd-verifier)_

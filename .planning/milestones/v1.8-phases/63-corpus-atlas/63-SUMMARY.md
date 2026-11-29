@@ -58,3 +58,7 @@ Greptile found 16 inline issues on PR #177 (12 P1, 4 P2); its last summary count
 - The manifest is not in the index archive: after a lost database it is rebuilt by a full ingest, which re-parses every document.
 - The single-flight lock is per server process; two server processes would not exclude each other.
 - Phases 64 to 66, 69 and 70 build on this manifest.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped)

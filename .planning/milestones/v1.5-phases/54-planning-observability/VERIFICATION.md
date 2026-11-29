@@ -1,10 +1,10 @@
 ---
 phase: 54-planning-observability
-verified: 2026-11-12T08:39:03Z
+verified: 2026-11-29T00:00:00Z
 status: human_needed
 score: 3/3 success criteria met in the repository; 1 operator-gated live check not run
 covered_files: [".planning/milestones/v1.5-phases/54-planning-observability/PLAN.md", ".planning/milestones/v1.5-phases/54-planning-observability/SUMMARY.md", "docs/dashboards.md", "docs/observability.md", "docs/runbooks/railway-migration-inventory.md", "infra/vps/dashboards/substrate-data-planes.json", "packages/mcp-server/src/index.ts", "packages/mcp-server/src/metrics-history.ts", "packages/mcp-server/src/planning/config.ts", "packages/mcp-server/src/planning/observer.test.ts", "packages/mcp-server/src/planning/observer.ts", "packages/mcp-server/src/planning/read.test.ts", "packages/mcp-server/src/planning/read.ts", "packages/mcp-server/src/planning/states.test.ts", "packages/mcp-server/src/planning/states.ts", "packages/mcp-server/src/planning/telemetry.test.ts", "packages/mcp-server/src/planning/telemetry.ts", "packages/mcp-server/src/service.ts", "scripts/dashboards.test.ts", "scripts/dashboards.ts"]
-covered_digest: "v3:sha256:601070fd1809c2c377e86a1202259ae2594cbaa679547acf4b77a52a071f40f3"
+covered_digest: "v3:sha256:7336f86462892dcb8fd46369516a6e1aaa165ce63d990c082a05ae35a425ce56"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -14,6 +14,7 @@ re_verification:
   gaps_remaining: []
   regressions: []
   note: "Re-run at HEAD 708e03e6 (branch reconcile/main-2026-11-11). Status downgraded from passed to human_needed: the GreptimeDB rehearsal of planning.transition is operator-gated and has not run (ROADMAP phase 54 status says so). The earlier record listed it as a residual risk, not as a human item."
+  closeout_2026_11_29: "Close-out attempt at HEAD cafc58e6. In-repo gates re-run green (states/telemetry 32/0, observer-transition 10/0, dashboards 21/21); stdout-fallback half of the rehearsal agent-run green (one JSON line on unreachable GreptimeDB). Live-write half NOT run: no operator available in this run and no agent may write to a shared store; no operator refusal on record either. Status stays human_needed with the exact blocking reason in the appended section. Digest refreshed (sha256 over sorted path+NUL+content of the 20 covered files; covered SUMMARY.md carries a concurrent planner edit, noted below)."
 behavior_unverified_items: []
 human_verification:
   - test: "Run the GreptimeDB rehearsal of planning.transition on a non-production GreptimeDB (metrics-history switch on), then read one applied and one refused row back on the planning.transition series."
@@ -116,3 +117,32 @@ No gaps. All three ROADMAP success criteria are met in the repository, and their
 
 _Verified: 2026-11-12T08:39:03Z_
 _Verifier: Claude (gsd-verifier)_
+
+---
+
+## Owner-validation close-out attempt (2026-11-29, HEAD `cafc58e6`)
+
+**Status stays `human_needed`.** Per the plan, `passed` requires the operator to confirm
+both rows read back (or record an explicit refusal with rationale). Neither happened in
+this run: no operator was available, no agent may write to a shared store, and the repo
+holds no operator refusal. Exact blocking reason: the live-write half of the rehearsal
+(one `applied` + one `refused` row on `planning.transition` in a non-production
+GreptimeDB, metrics-history switch on, both rows read back) is still unrunnable by agents.
+
+### Step evidence
+
+| Step | Result |
+|---|---|
+| 1. `bun test planning/states.test.ts planning/telemetry.test.ts` | 32 pass / 0 fail (plan baseline 30; +2 from later test additions) |
+| 1. `bun test planning/observer.test.ts -t "planning.transition"` | 10 pass / 0 fail (106 filtered out) |
+| 1. `bun test scripts/dashboards.test.ts` | 21 pass / 0 fail |
+| 2. Operator rehearsal, live write | NOT RUN — operator-gated; no operator in this run; no refusal on record |
+| 3. Stdout fallback (agent-run half) | PASS — unreachable-GreptimeDB primary throws, `emitTransition` returns `status: "fallback"`, exactly one stdout line: `{"metric":"planning.transition","phaseId":"54","from":"STALE","to":"SUCCESS","outcome":"applied","ts":"2026-11-29T00:00:00.000Z"}`, valid JSON, closed fields only (throwaway script in `/tmp`, removed afterwards; no repo file added) |
+| 5. No-code confirmation | `git status --porcelain` scoped to covered sources: zero delta; only `VERIFICATION.md` changed by this close-out |
+
+Digest note: the refreshed `covered_digest` fingerprints the working tree, in which covered
+`SUMMARY.md` carries a concurrent planner-agent edit (pre-existing dirt, not this run's).
+All covered source, test, doc, and wiring files are clean at `cafc58e6`.
+F1–F10 stay parked; Greptile P2 disposition stays with the orchestrator's Greptile gate.
+
+_Verifier: Phase54Closeout (gsd execute-phase close-out attempt; no code delta)_

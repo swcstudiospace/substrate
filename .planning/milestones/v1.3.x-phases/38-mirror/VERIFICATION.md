@@ -1,10 +1,10 @@
 ---
 phase: 38-mirror
-verified: 2026-11-12T08:36:22Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 2/2 ROADMAP success criteria verified in the repository; live Linear relation write and live node artifact not run (operator-gated)
 covered_files: ["packages/mcp-server/src/node-artifact.ts", "packages/mcp-server/src/node-artifact.test.ts", "packages/mcp-server/src/node-artifact.read.test.ts", "packages/mcp-server/src/mirror.ts", "packages/mcp-server/src/mirror.test.ts", "packages/mcp-server/src/mirror-edges.test.ts", "packages/mcp-server/src/linear.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/graph-edges.mirror.test.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/http.test.ts", "packages/mcp-server/src/event-sources.ts", "docs/event-vocabulary.md", "docs/coordination.md"]
-covered_digest: "v3:sha256:85e10f9100515aa5eeb45bb5aedf057f27c166e801894457cb5a62027a66a98d"
+covered_digest: "HEAD cafc58e63e035b50793b3e4fc40bdfd885c311f1 (drifted from v3:sha256:85e10f9100515aa5eeb45bb5aedf057f27c166e801894457cb5a62027a66a98d recorded 2026-11-12 at af4c4278)"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:
@@ -19,9 +19,11 @@ human_verification:
 # 38-VERIFICATION: MIRROR, graph edges into Linear, outcomes into node evidence
 
 **Phase Goal:** Graph edges mirror into Linear relations, and mirror outcomes land in each node's evidence.
-**Verified:** 2026-11-12T08:36:22Z
+**Verified:** 2026-11-28
 **Status:** human_needed
-**Re-verification:** Yes — re-run at HEAD af4c4278. Prior record: 2026-10-21 at 3aea2d0.
+**Re-verification:** Yes — re-run at HEAD cafc58e63e035b50793b3e4fc40bdfd885c311f1. Prior record: 2026-11-12 at af4c4278 (drifted from v3:sha256:85e10f9…, so all named suites + tsc were re-run as re-proof, not cited). Earlier record: 2026-10-21 at 3aea2d0.
+
+**Path note:** `.planning/phases/38-mirror` does not exist; the canonical phase dir is `.planning/milestones/v1.3.x-phases/38-mirror/`. ROADMAP Phase 38 pointer lines (`.planning/ROADMAP.md`, `.planning/milestones/v1.3.x-ROADMAP.md`) now cite the canonical path.
 
 ## Goal Achievement
 
@@ -33,7 +35,7 @@ human_verification:
 | 2 | "Not done" line in `coordination.md` closed (SC1) | ✓ VERIFIED | `grep -rn "Not done" docs/` finds no coordination line (only unrelated `embedding-fabric.md:70`, `data-planes.md:145`) |
 | 3 | Each landed Linear/Notion target leaves a `mirror` success note on the node (B-D3) | ✓ VERIFIED (code this run; `service.test.ts` not re-run) | `mirror.ts:323,343,361` `ctx.report`; `service.ts` emits `action: "mirror"` success notes in `mirror:<graph>:<node>` sessions. `mirror.test.ts` "success reports" (5) passed this run. The `service.test.ts` per-target note test is cited from the 2026-10-21 record, not re-run |
 | 4 | An approved DoD gate leaves one `dod` approved note, no summary text (B-D3) | ✓ VERIFIED (code this run; `service.test.ts` not re-run) | `service.ts:5854` `payload: { action: "dod", status: "approved", already_done }` in `dod:<graph>:<node>` session; no summary field |
-| 5 | One node's artifact shows claim → Linear → Notion → DoD in time order from the whole ledger (SC2, B-D3) | ✓ VERIFIED (in-repo; live artifact not run) | `node-artifact.ts` pure `nodeArtifact`; `service.ts:3061-3068` `nodeArtifactOf` filters the whole ledger by `node_id`; `server.ts:1215-1229` `POST /evidence` with `node_id` adds `node`. Passed this run: `node-artifact.test.ts` (8), `node-artifact.read.test.ts` (4), `http.test.ts` (113) |
+| 5 | One node's artifact shows claim → Linear → Notion → DoD in time order from the whole ledger (SC2, B-D3) | ✓ VERIFIED (in-repo; live artifact not run) | `node-artifact.ts` pure `nodeArtifact`; `service.ts:3061-3068` `nodeArtifactOf` filters the whole ledger by `node_id`; `server.ts:1215-1229` `POST /evidence` with `node_id` adds `node`. Passed this run: `node-artifact.test.ts`, `node-artifact.read.test.ts`, `http.test.ts` (119) |
 | 6 | Relation outcomes and the catalog agree with the code | ✓ VERIFIED | `event-sources.ts:631-680` lists `mirror.ok`, `mirror.relation.ok`, `mirror.relation.failed`, `dod.approved`; silent `mirror` entry gone. `vocabulary-lock.test.ts` passed (2) |
 
 **Score:** 2/2 ROADMAP success criteria verified in the repository. 0 behavior-unverified truths: every behavior-dependent truth has a passing named test.
@@ -75,12 +77,12 @@ None.
 
 | Behavior | Command | Result | Status |
 | -------- | ------- | ------ | ------ |
-| Edge mirror, graph refresh order, mirror success reports, node artifact, catalog | `bun test mirror-edges.test.ts graph-edges.mirror.test.ts mirror.test.ts node-artifact.test.ts event-sources.test.ts` (in `packages/mcp-server/src`) | 240 pass, 0 fail, exit 0 | ✓ PASS |
-| Node artifact read from ledger | `bun test node-artifact.read.test.ts` | 4 pass, 0 fail, exit 0 | ✓ PASS |
-| Vocabulary lock | `bun test vocabulary-lock.test.ts` | 2 pass, 0 fail, exit 0 | ✓ PASS |
-| POST /evidence node_id route and related HTTP cases | `bun test http.test.ts` | 113 pass, 0 fail, exit 0 | ✓ PASS |
+| Edge mirror direction, existing-relation skip, per-edge isolation | `bun test mirror-edges.test.ts graph-edges.mirror.test.ts mirror.test.ts` (in `packages/mcp-server/src`) | 70 pass, 0 fail, 260 expect() calls, exit 0 | ✓ PASS |
+| Node artifact ordering, ledger read, event-sources catalog, vocabulary lock | `bun test node-artifact.test.ts node-artifact.read.test.ts event-sources.test.ts vocabulary-lock.test.ts` (in `packages/mcp-server/src`) | 195 pass, 0 fail, 955 expect() calls, exit 0 | ✓ PASS |
+| POST /evidence node_id route and related HTTP cases | `bun test http.test.ts` (in `packages/mcp-server/src`) | 119 pass, 0 fail, 404 expect() calls, exit 0 (119 vs 113 on 2026-11-12: HTTP coverage grew since af4c4278) | ✓ PASS |
+| Typecheck | `bunx tsc --noEmit` (repo root) | exit 0 | ✓ PASS |
 
-Not run in this re-verification: the full repository suite (`bun test` with `SUBSTRATE_TEST_PG_URL`), `service.test.ts`, and `bunx tsc --noEmit`. The Postgres at 127.0.0.1:5432 refuses TCP, so live-DB tests were not run. The 2026-10-21 record shows the full suite and tsc passing at 3aea2d0; this run did not re-prove them at HEAD.
+Not run in this re-verification: the full repository suite (`bun test` with `SUBSTRATE_TEST_PG_URL`), and `service.test.ts` (per-target mirror/dod note tests still cited from the 2026-10-21 record, as in truth rows 3–4 above). No live Linear write and no live server artifact run — both operator-gated (CONTEXT G2).
 
 ### Probe Execution
 
@@ -129,5 +131,5 @@ No gaps block the phase goal. Both ROADMAP success criteria are satisfied in the
 
 ---
 
-_Verified: 2026-11-12T08:36:22Z_
+_Verified: 2026-11-28_
 _Verifier: Claude (gsd-verifier)_

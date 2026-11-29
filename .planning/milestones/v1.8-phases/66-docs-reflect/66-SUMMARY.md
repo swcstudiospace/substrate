@@ -51,3 +51,7 @@ The squash message records "reflect review round 1" and "round 2" and eight furt
 - Operator-gated and not done: setting any of the four flags; enabling `SUBSTRATE_CORPUS` and LightRAG for the reflect, feedback and gaps doors; running `substrate corpus reflect --execute`; wiring any agent or hook to call `docs_feedback`; rehearsing step 38 on a restored dump. There is no scheduler for reflect, and nothing in the repository calls `docs_feedback`.
 - The re-rank and the stale annotations depend on corpus citations, which exist only after the phase 63 ingest. That ingest has not run in production.
 - The shadow report described in `docs/corpus-reflect.md` cannot be read by any shipped command. The residual risks, with their evidence, are in [66-VERIFICATION.md](66-VERIFICATION.md).
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

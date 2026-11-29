@@ -1,18 +1,49 @@
 # Phase 66: Docs Reflect - Context
 
-**Gathered:** 2026-10-29 (Run 14)
-**Status:** Decisions fixed by the orchestrator from the Run 14 scout evidence; the owner's request is in `.planning/STATE.md` (Run 14).
+**Gathered:** 2026-11-28
+**Status:** Ready for planning
 
-## Phase boundary
-The learning loop around retrieval: telemetry, feedback, authority, supersession, digests and gaps. It is deterministic and needs no LLM route.
+<domain>
+## Phase Boundary
 
-## Decisions
-- **D66-1:** nothing records retrieval feedback today; the only trace of a search is the `docs.search` note listing returned URLs without the query text (`docs-search.ts`, no feedback or usefulness match). Telemetry stores a query hash and a capped, redacted text.
-- **D66-2:** Hindsight's self-improving surface is mostly unused. The client (`planes/hindsight.ts`) calls retain (with `document_id` and `update_mode: "replace"`), recall, document get, delete and tag patch, bank create and config, health and version; it never calls reflect, mental-model creation, observations, directives or entities, and the pin is 0.9.1 (`.github/hindsight-pin.json`, 0.10.x is blocked by an upstream recall hang). Digests therefore use the verified retain path; reflect and mental models stay out until their request shapes are verified against the pin.
-- **D66-3:** retention goes through the governance gate (`memory-write.ts`): only accepted, verified entries reach Hindsight, and refusals are closed reasons. A digest is a governed `fact` entry at repo scope with a deterministic key.
-- **D66-4:** authority is a pure function so it can be tested without a store; the re-rank ships in shadow first (`off|shadow|on`), like the tandem and brief flags.
-- **D66-5:** supersession is detected from facts the corpus already has: the same path with a newer sha, a live document and its `milestones/` archive, and an explicit `superseded-by` front-matter marker.
-- **D66-6:** a gap is a query that returned no citation or only low scores, aggregated by query hash; it is the corpus telling the owner which documents are missing.
+The docs RAG improves with use: remembers retrievals, learns feedback, prefers current documents, writes digests, reports unanswered queries (REFLECT-01..05; shipped PR #184, PARTIAL; depends on Phase 63 manifest).
+1. Retrieval telemetry: `SUBSTRATE_DOCS_TELEMETRY=on` appends bounded redacted rows (query hash, capped text, keys+scores, backend) to `corpus_retrievals` (migration step 38), with retention sweep.
+2. `docs_feedback` (MCP + `POST /docs/feedback`): helpful/unhelpful/stale/wrong/duplicate per document key, audited, admission-limited, idempotent per session+document.
+3. `scoreDocument` pure (tier/kind/recency/supersession/feedback); `SUBSTRATE_DOCS_RERANK` off (default) / shadow (records) / on (applies).
+4. Supersession: newer sha of same path, live doc vs `milestones/` archive, explicit `superseded-by` marker; citations carry `stale` + `superseded_by`.
+5. `substrate corpus reflect` writes one digest per repo (STATE+ROADMAP+PROJECT.md, deterministic) into docs plane, retains in Hindsight with `document_id` replace; `corpus status --gaps` lists unanswered queries.
+Out of scope: Hindsight reflect/mental-models (D66-2, pin 0.9.1), changing flag defaults, scheduler for reflect, phase 63 live ingest.
+</domain>
 
-## Canonical references
-`memory-retain.ts`, `memory-policy.ts`, `memory-forget-plane.ts`, `docs-search.ts` (citation building at ~1073), `docs/memory-governance.md`, `docs/lessons-bank.md`
+<decisions>
+## Auto-accepted recommendations
+- Treat the 2026-11-23 VERIFICATION.md (`human_needed`, 4/5 code-verified, 226+5 tests pass) as current; 2026-11-11 closure already closed repo-buildable risks (stacking, bound, shadow read, retry, loop test).
+- No code changes: criteria 1-4 met in code+tests; criterion 5 met in code+tests with only its live half outstanding.
+- OWNER-GATE: criterion 5 live run stays human — `substrate corpus reflect --execute` against live LightRAG+Hindsight, `status --gaps` after real traffic, Postgres telemetry/store test with `SUBSTRATE_TEST_PG_URL`. Needs operator-approved window; nothing here can verify it from a checkout.
+- Keep `off` defaults and no scheduler; wiring an agent/hook to `docs_feedback` is an operator decision, not a planning default.
+
+### Claude's Discretion
+- If the operator defers the live run again, carry `human_needed` forward rather than replanning code; doc wording nit (`best: null` vs "best 0") may ride along free.
+</decisions>
+
+<code_context>
+## Reusable assets / patterns / integration points
+- `packages/mcp-server/src/corpus/telemetry.ts` (`retrievalRowOf`, `RetrievalRecorder`, 2 s budget) + `reflect-store.ts` (`appendRetrieval`, `sweepRetrievals`, `gaps`, `shadowReport`, `feedbackCounts` per-surface) + migration step 38 (+ step 46 `superseded_by_path`).
+- `packages/corpus/src/authority.ts` (`scoreDocument`) + `supersession.ts` (`detectSupersession`) + `reflect.ts` (`buildDigest`, `digestSessionOf`) + `mcp-server/src/corpus/rank.ts` (`reflectCitations` off/shadow/on) + `authority-index.ts` (30 s snapshot, 60 s feedback cache, fail-open).
+- `reflect-service.ts` (`docsFeedbackReply`, `corpusReflectReply`, `corpusGapsReply`) + `digest-retain.ts` (governed `corpus-digest:` retain, replace) + `docs-search.ts` (telemetry + rerank hooks preserved across LightRAG swap) + `cli/src/corpus/reflect.ts` (dry-run unless `--execute`).
+- `docs/corpus-reflect.md` operator page; `flag-registry.ts` (`SUBSTRATE_DOCS_TELEMETRY`, `SUBSTRATE_DOCS_RERANK`, `SUBSTRATE_DOCS_GAP_SCORE`).
+</code_context>
+
+<specifics>
+## Human verification steps (operator window only)
+1. Live reflect: configure `SUBSTRATE_CORPUS` + LightRAG + Hindsight, run `corpus reflect --execute`; expect one digest/repo in docs plane, Hindsight retain with replace, no duplicate on second run.
+2. Live gaps: after real searches with telemetry on, run `corpus status --gaps`; expect rows (query hash, count, best score, redacted text) for unanswered queries.
+3. Live Postgres: run `reflect-store.test.ts` with `SUBSTRATE_TEST_PG_URL` (or telemetry against migrated Postgres); expect one bounded row/search, expired rows swept.
+</specifics>
+
+<deferred>
+## Deferred / not doing
+- No test/timing runs in this step (read-only discuss); targeted suites belong to plan execution.
+- No live LightRAG/Hindsight/Postgres runs, no flag flips, no migration rehearsal (steps 38/46 per rollback-compat runbook) from here.
+- No shared-cache redesign for the 30 s/60 s per-process bound (accepted design); no CLI shadow-report rendering.
+</deferred>

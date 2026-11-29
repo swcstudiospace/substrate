@@ -889,3 +889,21 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Draft PR #234 opened from `audit/ci-gates-verification-2026-11-28` (55 files: VPS verdicts, CI promotion, 10 regenerated VERIFICATIONs, docs scaffold). No checks reported on the branch yet; Greptile review not requested.
 - `ultrathink-ship assess`: done=false (roadmap 0/61, archived human_needed verifications). Gate refused; no review/merge attempted. Merge additionally barred by desk rules (draft-only, Greptile gate).
 - Trackers synced: PR #234 linked on SPE-40363…40369; Notion Task row shows PR #234 / Draft / branch / Checks Pending. No issue states moved (no TODOs done); Linear/Notion record creation for the 10-phase sync still blocked on Notion DB ID + Linear team/key.
+- §4 pstack gate (post-discovery, pre-first-discuss): skipped — no documented fixed-literal runnable doctor/host entry (checkPstack needs DoctorDeps, no doctor CLI in bin/); legacy discuss→plan→execute loop unchanged.
+
+## Autonomous refresh wave record (ut-2c623672b5 follow-on, gsd-autonomous) — 2026-11-29
+
+- Queue: 50 phases (55 incomplete minus deferred 71/74/76/77/78, which stay on resume commands above). All 50 ran discuss→plan→execute in parallel waves (CONTEXT.md + PLAN.md + refreshed VERIFICATION.md each); 3c.5 code-review chain ran CLEAN on the only product-adjacent diffs (notion dead-code removal, docs-search/data-planes wording, harness scripts); union gates green (tsc 0, biome lint clean, phase-close pass).
+- Outcome: 11 passed (18, 27, 35, 36, 51, 52, 53, 54, 62, 72, 75) / 38 human_needed (operator/live gates carried over, honestly recorded) / 1 gaps_found (46: criteria 2/4/5 need archive volume, live comparator gate, removal approvals).
+- Tooling notes (deviations recorded, not hidden): init.phase-op/init.manager cannot resolve milestone phase dirs (phase_dir None, has_context/has_plans false despite files present) — per-phase gates were enforced by direct artifact checks instead; `dispatch-should-flatten=true`, plan:pre research/pattern hooks folded into planner briefs, UI hooks absent (ui_phase false, 3a.5 skipped); pstack §4 skipped (§4d line above).
+- Milestone audit: `.planning/v1.10-MILESTONE-AUDIT.md` status gaps_found. No phase marked complete; no milestone completion claimed. Next: owner decision on gaps (accept → complete/cleanup; stop → fix manually).
+
+## Deferred Verification (append 2026-11-29; prior rows retained above)
+
+| Phase | State | Resume |
+|-------|-------|--------|
+| 46 | verification_deferred_gaps | /gsd:plan-phase 46 --gaps |
+
+## Phase 67 criterion-4 amendment record — 2026-11-28
+
+- Owner decision 2026-11-19 recorded: session authority is mandatory `live_session_bindings` (migration v42, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT=100/pass`); `steering_sessions` v37 retained as inert history; 1,000-row cap clause stated/dropped. ROADMAP Phase 67 criterion 4 amended; STEER-04 follows the amended wording. Dir-local record: `milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md`. Postgres restart proof (`live-session-restart.pg.test.ts`, `live-session-authority.pg.test.ts`) blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided.

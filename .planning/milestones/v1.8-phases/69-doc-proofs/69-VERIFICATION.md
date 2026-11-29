@@ -1,9 +1,9 @@
 ---
 phase: 69-doc-proofs
-verified: 2026-11-19T00:53:01Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 3/4 success criteria verified (criterion 3 anchored branch awaits the operator-gated devnet anchor)
-covered_files: [".planning/phases/69-doc-proofs/69-CONTEXT.md", ".planning/phases/69-doc-proofs/69-SUMMARY.md", "docs/event-vocabulary.md", "packages/cli/src/corpus/index.ts", "packages/cli/src/corpus/proof.ts", "packages/cli/src/corpus/render.ts", "packages/corpus/src/leaf.ts", "packages/mcp-server/src/corpus/anchor.ts", "packages/mcp-server/src/corpus/proofs.test.ts", "packages/mcp-server/src/corpus/root.test.ts", "packages/mcp-server/src/corpus/root.ts", "packages/mcp-server/src/docs-search.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/reserved-actions.ts", "packages/mcp-server/src/service.ts"]
+covered_files: [".planning/milestones/v1.8-phases/69-doc-proofs/69-CONTEXT.md", ".planning/milestones/v1.8-phases/69-doc-proofs/69-SUMMARY.md", "docs/event-vocabulary.md", "packages/cli/src/corpus/index.ts", "packages/cli/src/corpus/proof.ts", "packages/cli/src/corpus/render.ts", "packages/corpus/src/leaf.ts", "packages/mcp-server/src/corpus/anchor.ts", "packages/mcp-server/src/corpus/proofs.test.ts", "packages/mcp-server/src/corpus/root.test.ts", "packages/mcp-server/src/corpus/root.ts", "packages/mcp-server/src/docs-search.ts", "packages/mcp-server/src/event-sources.ts", "packages/mcp-server/src/reserved-actions.ts", "packages/mcp-server/src/service.ts"]
 covered_digest: "v3:sha256:9c07af2de0876e145d4048224c16ce7b5ecf6da15b67861f1387c78203387aa8"
 behavior_unverified: 0
 overrides_applied: 0
@@ -24,7 +24,7 @@ audit_acknowledged:
 # Phase 69: Doc Proofs Verification Report
 
 **Phase Goal:** Which documents the corpus held, and when, can be proved from the Solana devnet anchor the ledger already writes every hour.
-**Verified:** 2026-11-19T00:53:01Z
+**Verified:** 2026-11-28T00:00:00Z (refresh of the 2026-11-19 record; HEAD cafc58e6; no product-code files changed by this run)
 **Status:** human_needed
 **Re-verification:** Yes — after gap closure (previous record: gaps_found, criteria 2 and 4 partial)
 
@@ -34,12 +34,12 @@ audit_acknowledged:
 
 | #   | Truth (ROADMAP Phase 69 success criterion) | Status     | Evidence |
 | --- | ------------------------------------------ | ---------- | -------- |
-| 1   | `corpusRoot` is the RFC 6962 root over sorted `(repo, path, sha256)` leaves built with `@substrate/ledger`, identical for equal manifests and different for any change | ✓ VERIFIED | `root.ts` uses `merkleRootHex` / `merkleProofHex` from `@substrate/ledger`, sorts with `compareEntries`. `bun test root.test.ts proofs.test.ts`: 35 pass, 0 fail, including "is the ledger's RFC 6962 root ... whatever order the rows arrive in" and "a changed hash, path or repository changes the root". |
+| 1   | `corpusRoot` is the RFC 6962 root over sorted `(repo, path, sha256)` leaves built with `@substrate/ledger`, identical for equal manifests and different for any change | ✓ VERIFIED | `root.ts` uses `merkleRootHex` / `merkleProofHex` from `@substrate/ledger`, sorts with `compareEntries`. This run `bun test root.test.ts proofs.test.ts --timeout 60000`: 42 pass, 0 fail, 238 expect() calls (prior baseline 35; delta is added keeper/docs_search coverage, recorded here, not a failure), including "is the ledger's RFC 6962 root ... whatever order the rows arrive in" and "a changed hash, path or repository changes the root". |
 | 2   | Each changing sync emits one `docs.corpus.root` note carrying root, count and manifest version (event-sources row; no new kind or memo format) | ✓ VERIFIED (see WARNING W1, W2) | `corpus/service.ts` and `corpus/reflect-service.ts` bracket each ingest with `writeStarted()` / `writeSettled(changed)`. `CorpusRootKeeper.manifestChanged()` increments `owed`; `emitOnce()` writes one `note` per owed change (`surface: substrate`, `session_id: corpus-root`, `payload: { action: docs.corpus.root, root, count, manifest_version }`) and never waits on a window (`scheduleEmit` uses a 0 ms timer). No `ROOT_EMIT_MIN_INTERVAL_MS` or other window exists in `packages/mcp-server/src`. Event-sources row present at `event-sources.ts:1447`; `docs.corpus.root` in `RESERVED_NOTE_ACTIONS` per `docs/event-vocabulary.md:120`. Tests: "a change schedules one root event, written after the timer ..."; "two changing syncs that land before the timer runs each owe and write their own event, on one timer" (expects two events, manifest_version [3, 3]); "a changing sync writes its event at once, not after a window ..."; "every changing sync writes its own event, even when its root is the same as the last one written". All pass. |
-| 3   | `substrate corpus prove` returns an inclusion proof; `substrate corpus verify` accepts valid proofs offline, rejects tampered leaf/path/sibling, and reports anchored hour and transaction when chain evidence exists, `unanchored` when not | ? UNCERTAIN (human) | Code present: `packages/cli/src/corpus/proof.ts` and `index.ts` expose prove/verify; the server proof door is covered by `proofs.test.ts` "the proof of a live row verifies against the root the server reports for the same manifest" (pass). Tamper and unanchored tests exist in `packages/cli/src/corpus/proof.test.ts` (lines ~119-127, 176-184, 238-243) but were not run in this pass (outside the two named test files). The anchored branch needs a funded devnet key and a live ledger; see Human Verification. |
-| 4   | `docs_search` replies carry `corpus_root` (short form) so a session's ledger trail says which corpus it read | ✓ VERIFIED | `service.ts` `withCorpusRoot` (line ~6797) is async and awaits `this.corpusRoots().current()` before returning, so a cold reply carries the root instead of omitting it. Every `searchDocs` return path flows through it (`final = await this.withCorpusRoot(...)` at line 6298, covering the cached and uncached branches). `docs-search.ts` declares `corpus_root` / `corpus_count`. Test "with the corpus off the reply has neither field, and with it on the reply is the same reply plus exactly those two" asserts the cold reply's `coldRoot` equals `shortRoot(corpusRoot([DOC_A, DOC_B]).root)` and `coldCount` is 2. "a request that moved the manifest drops the cached root" covers the during-ingest reply. All pass. |
+| 3   | `substrate corpus prove` returns an inclusion proof; `substrate corpus verify` accepts valid proofs offline, rejects tampered leaf/path/sibling, and reports anchored hour and transaction when chain evidence exists, `unanchored` when not | ◐ PARTIAL (offline VERIFIED, anchored branch human) | Offline path now evidenced this run: `bun test packages/cli/src/corpus/proof.test.ts --timeout 60000`: 21 pass, 0 fail, 100 expect() calls — "rejects a changed repo, path or hash", "rejects a changed leaf, sibling, root or index", "each tampering of the file exits 1 and says invalid", "unanchored is an answer, not a failure: exit 0, said plainly" (`anchor: unanchored`), "with no server the offline result stands", all green with no funded key and no devnet transaction sent. The anchored branch (hour + tx printed after the operator enables the anchor job) still needs a funded devnet key and a live ledger; see Human Verification. |
+| 4   | `docs_search` replies carry `corpus_root` (short form) so a session's ledger trail says which corpus it read | ✓ VERIFIED | `service.ts` `withCorpusRoot` (def ~7330) is async and awaits `this.corpusRoots().current()` before returning, so a cold reply carries the root instead of omitting it. Every `searchDocs` return path flows through it (`final = await this.withCorpusRoot(...)` at line 6778, covering the cached and uncached branches). `docs-search.ts` declares `corpus_root` / `corpus_count` (lines 207-208). Test "with the corpus off the reply has neither field, and with it on the reply is the same reply plus exactly those two" asserts the cold reply's `coldRoot` equals `shortRoot(corpusRoot([DOC_A, DOC_B]).root)` and `coldCount` is 2. "a request that moved the manifest drops the cached root" covers the during-ingest reply. All pass (42/42 in step 1). |
 
-**Score:** 3/4 truths verified (criterion 3 UNCERTAIN, routed to human verification)
+**Score:** 3/4 truths verified (criterion 3 offline path VERIFIED this run via the CLI suite; its anchored branch stays human_needed, routed to human verification)
 
 ### Deferred Items
 
@@ -83,8 +83,8 @@ None.
 
 | Behavior | Command | Result | Status |
 | -------- | ------- | ------ | ------ |
-| Root, proof, keeper, cold and warm docs_search carry root | `bun test packages/mcp-server/src/corpus/root.test.ts packages/mcp-server/src/corpus/proofs.test.ts --timeout 60000` | 35 pass, 0 fail, 142 expect() calls, 1.61 s | ✓ PASS |
-| Offline prove/verify tamper and unanchored paths | not run (outside the two named test files) | — | ? SKIP |
+| Root, proof, keeper, cold and warm docs_search carry root | `bun test packages/mcp-server/src/corpus/root.test.ts packages/mcp-server/src/corpus/proofs.test.ts --timeout 60000` | 42 pass, 0 fail, 238 expect() calls | ✓ PASS |
+| Offline prove/verify tamper and unanchored paths | `bun test packages/cli/src/corpus/proof.test.ts --timeout 60000` | 21 pass, 0 fail, 100 expect() calls; tamper exits 1 invalid, `unanchored` exits 0; no funded key, no devnet tx | ✓ PASS |
 | Anchored hour and devnet transaction | requires funded devnet key and live ledger | — | ? SKIP (operator-gated) |
 
 ### Probe Execution
@@ -97,7 +97,7 @@ No probes declared for this phase.
 | ----------- | ----------- | ----------- | ------ | -------- |
 | PROOF-01 | none (no plans written) | Deterministic Merkle root over (repo, path, sha256) | ✓ SATISFIED | Criterion 1 tests pass |
 | PROOF-02 | none (no plans written) | Each sync records the root as a ledger event | ✓ SATISFIED | Criterion 2 tests pass; event row and reserved action present |
-| PROOF-03 | none (no plans written) | `prove` / `verify` offline and against the anchored hour | ? NEEDS HUMAN | Offline code present, CLI tests not run in this pass; anchored branch needs live devnet |
+| PROOF-03 | none (no plans written) | `prove` / `verify` offline and against the anchored hour | ◐ PARTIAL | Offline evidenced this run (CLI tamper + unanchored tests green); anchored branch needs live devnet |
 | PROOF-04 | none (no plans written) | `docs_search` replies carry the short corpus root | ✓ SATISFIED | Criterion 4 tests pass |
 
 ### Anti-Patterns Found
@@ -127,9 +127,9 @@ No TODO/FIXME/XXX debt markers in the phase's modified implementation files.
 
 ### Gaps Summary
 
-No blocking gaps. The two gaps in the previous record (criteria 2 and 4) are closed in the code and covered by passing tests. Criterion 3's offline path exists and was not re-run here; its anchored branch is operator-gated and routes to human verification. Warnings W1 (stale five-second docs) and W2 (empty-manifest emit decision) do not block.
+No blocking gaps. The two gaps in the previous record (criteria 2 and 4) are closed in the code and covered by passing tests. Criterion 3's offline path is now evidenced in this run (21/21 CLI tests green, no funded key); its anchored branch is operator-gated and routes to human verification. This run also re-confirmed: no `ROOT_EMIT_MIN_INTERVAL_MS` in `packages/mcp-server/src`; `docs.corpus.root` row at `event-sources.ts:1447` with the reserved action wired via `CORPUS_ROOT_ACTION` (`corpus/root.ts:22`, imported at `reserved-actions.ts:19`, member of `RESERVED_NOTE_ACTIONS` at `:34`); cold-reply await at `service.ts:6778` with `withCorpusRoot` def at `~7330`; reply fields at `docs-search.ts:207-208`; leaf vectors green (`packages/corpus/src/leaf.test.ts`: 7 pass, 0 fail, 19 expect() calls). Warnings W1 (stale five-second docs) and W2 (empty-manifest emit decision) do not block. `bunx tsc --noEmit` / lint / formatters are the union gate and run centrally (orchestrator); not run here.
 
 ---
 
-_Verified: 2026-11-19T00:53:01Z_
+_Verified: 2026-11-28T00:00:00Z (refresh; prior record 2026-11-19T00:53:01Z)_
 _Verifier: Claude (gsd-verifier)_

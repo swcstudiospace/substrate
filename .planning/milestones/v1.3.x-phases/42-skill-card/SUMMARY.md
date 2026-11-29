@@ -2,8 +2,7 @@
 phase: 42-skill-card
 requirements: [F-D3, F-D4]
 status: merge-ready on 02261d7 (CI, Greptile and threads to be re-confirmed on the pushed head). F-D3 satisfied by existing code and tests. F-D4 satisfied in-repo with a fake RAGFlow (retired, superseded by LightRAG). The live fast-forward proof is operator-gated and not run
-PUT 22? no line, use summary lines
- (skip for now if not exact)
+
 ---
 
 # 42-SUMMARY: SKILL-CARD
@@ -58,3 +57,7 @@ PUT 22? no line, use summary lines
 - Creating the RAGFlow `agent-skills` dataset, and its keys.
 - Installing the `substrate-skills-sync` unit on the host (`infra/vps/substrate-skills-sync.service.d/30-sandbox.conf.example` is an example only), and setting `SUBSTRATE_AGENT_SKILLS_ROOT`.
 - A live fast-forward proof on the host.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

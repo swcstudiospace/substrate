@@ -1,9 +1,9 @@
 ---
 phase: 64-embedding-fabric
-verified: 2026-11-18T12:20:52Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 3/4 success criteria verified; criterion 3 partial (tei row carries no explicit breaker or health field)
-covered_files: [".planning/phases/64-embedding-fabric/64-CONTEXT.md", ".planning/phases/64-embedding-fabric/64-SUMMARY.md", "packages/cli/src/corpus/neardup.ts", "packages/corpus/src/similarity.ts", "packages/mcp-server/src/cache.ts", "packages/mcp-server/src/corpus/neardup.ts", "packages/mcp-server/src/embed.ts", "packages/mcp-server/src/fabric/compliance.ts", "packages/mcp-server/src/fabric/status.ts", "packages/mcp-server/src/planes/tei.ts"]
+covered_files: [".planning/milestones/v1.8-phases/64-embedding-fabric/64-CONTEXT.md", ".planning/milestones/v1.8-phases/64-embedding-fabric/64-SUMMARY.md", "packages/cli/src/corpus/neardup.ts", "packages/corpus/src/similarity.ts", "packages/mcp-server/src/cache.ts", "packages/mcp-server/src/corpus/neardup.ts", "packages/mcp-server/src/embed.ts", "packages/mcp-server/src/fabric/compliance.ts", "packages/mcp-server/src/fabric/status.ts", "packages/mcp-server/src/planes/tei.ts"]
 covered_digest: "v3:sha256:2ed6d1181d655d85b6f7da837a4d7de6d915211ad64949f3f0fe73c7e31b7321"
 behavior_unverified: 0
 overrides_applied: 0
@@ -36,18 +36,17 @@ audit_acknowledged:
 # Phase 64: Embedding fabric: Verification Report
 
 **Phase Goal:** Substrate itself can embed text with the owner's TEI service, cheaply and safely, and uses it to find near-duplicate documents.
-**Verified:** 2026-11-18T12:20:52Z
+**Verified:** 2026-11-28T00:00:00Z
 **Status:** human_needed
-**Re-verification:** Yes. This replaces the 2026-10-29 record, which read the same phase at ba7cc010 and reported gaps_found.
+**Re-verification:** Yes. This re-checks the 2026-11-18 record (which read the tree at `357d6b15` and reported `human_needed`) against the current tree at HEAD `cafc58e6`. The 2026-10-29 record at `ba7cc010` reported `gaps_found`.
 
 ## Method
 
-Read against the working tree at `357d6b15` (branch `gsd/autonomous-rerun`). `ba7cc010` (PR #183) is an ancestor. The phase's implementation files were last changed in `87903465` (PR #179) or `ba7cc010`, so the code read is the code that shipped.
-
-Tests were located by file and by title or symbol. None were run. The phase's claims are judged on what the code and tests say, not on the SUMMARY.
+Read against the working tree at `cafc58e6`. Named rehearsal files were RUN (see spot-checks below): 171 pass, 0 fail. `ba7cc010` (PR #183) is an ancestor. Since 2026-11-18, `ab1fc338` ("fix(docs): remove the RAGFlow backend") removed a fabric resource, so resource-count wording from the prior record is stale (see corrections).
 
 Corrections to the prior record and SUMMARY:
-- `fabric/status.test.ts` line 75 is titled "reports exactly the **nine** resources". The prior record quoted it as "eight". `FABRIC_RESOURCES` (`fabric/types.ts` lines 15-25) has nine entries, and `tei` is the seventh, not the eighth. The SUMMARY repeats the error.
+- `FABRIC_RESOURCES` (`fabric/types.ts` lines 12-22) now has **eight** entries with `tei` **sixth** (between `hindsight` and `tailscale-proxy`, `corpus` last) — not nine with `tei` seventh. `status.test.ts:75` now reads "reports exactly the **eight** resources..." and pins `toHaveLength(8)`; `status.test.ts:178` reads "counts add up to the eight rows". The prior record's "nine / seventh" (and this phase's PLAN scope note anticipating "eighth→ninth") are superseded by the tree: the count went nine→eight, `tei` seventh→sixth.
+- Frontmatter `covered_files` corrected from the nonexistent `.planning/phases/64-embedding-fabric/` prefix to `.planning/milestones/v1.8-phases/64-embedding-fabric/`; `covered_digest` is carried over from 2026-11-18 (same file set, paths corrected).
 
 ## Goal Achievement
 
@@ -55,10 +54,10 @@ Corrections to the prior record and SUMMARY:
 
 | # | Criterion | Status | Evidence |
 |---|-----------|--------|----------|
-| 1 | TEI client batches to `/info` limit, times out, retries with backoff, opens a breaker; model and dimension mismatches refused with a closed reason | ✓ VERIFIED | `packages/mcp-server/src/planes/tei.ts` (`createTeiClient`; `TEI_REASONS` closed set incl. `model-mismatch`, `dim-mismatch`, `timeout`, `breaker-open`). `planes/tei.test.ts`: line 121 "splits to the server's max_client_batch_size, keeps the order and reads /info once"; line 136 "SUBSTRATE_TEI_BATCH lowers the batch below the server's limit..."; line 196 "a 429 is retried after the jittered backoff, and the call then succeeds"; line 205 "successive failures wait exponentially longer..."; line 275 "a request that times out answers timeout at once, with no retry"; line 285 "5xx until the breaker opens ends as breaker-open, and the next call sends nothing" (asserts `registry.gate("tei").breaker` is `open`); line 298 the first-call breaker case; lines 309-374 model/dim mismatch cases. Fake TEI via `fakeTei`. Behavior-dependent (breaker transition) and exercised by named tests, so not downgraded. |
-| 2 | `SUBSTRATE_EMBED_CACHE=on` caches vectors in Dragonfly under class `emb`, keyed by model and sha256, every key with a TTL; cache-conformance passes | ✓ VERIFIED | `packages/mcp-server/src/cache.ts` line 56 `emb: 604_800` in `CACHE_TTL`; line 71 `"emb"` in `CACHE_CLASSES`; lines 305-312 key doc (`sha256(model + "\n" + text)`); line 1255 `klass === "emb"` entry validation. `embed.ts` `createEmbeddingService` (one `MGET`, misses embedded in one batch, writes with TTL; dead cache is a miss). `embed.test.ts`: line 128 "a miss embeds and stores under the sha256 key with the TTL..."; line 163 "every write carries the TTL, however many are written"; line 173 "the key names the model..."; line 216 "a dead Redis falls through on read and on write". `cache-emb.test.ts` line 122 refuses wrong-shape writes; line 305 area refuses non-finite vectors. `cache-conformance.test.ts` line 14 `EXPECTED_CLASSES` includes `"emb"`, line 83 builds `emb`. |
-| 3 | `fabric_status` has a `tei` resource (health, model, dimension, breaker); compliance fails a TEI URL that is neither loopback nor an allowed proxy; fixtures and order tests updated | ⚠️ PARTIAL, UNCERTAIN (WARNING) | Met: `fabric/types.ts` `FABRIC_RESOURCES` includes `"tei"` (line 19); `fabric/status.ts` `teiRow` (lines 110-116) returns model, modelSource, dimension, latencyMs; `fabric/compliance.ts` `teiEndpointCheck` (id `tei-endpoint-private`, FAIL for a direct endpoint, PASS for loopback or proxy, NOT_APPLICABLE when unset); `compliance.test.ts` line 45 "a TEI URL that is neither loopback nor an allowed proxy fails the TEI endpoint check..."; `status.test.ts` line 75 "reports exactly the nine resources, in report order, tei between hindsight and the proxy layer, the corpus last", lines 83-99 cover unconfigured, healthy, and breaker-open (unavailable) and half-open (degraded); `fixtures.ts` line 36 carries the tei reading. Not met as written: the row has no `breaker` field and no `health` field (`types.ts` `FabricTeiDetail` lines 52-57 is model, modelSource, dimension, latencyMs). Breaker and health reach the operator only through `state` (`status.ts` `serviceState` lines 33-39). Judged as a reporting-shape question for a human, not a FAILED truth, because the breaker effect is real, tested, and visible. |
-| 4 | `nearDuplicates` in `@substrate/corpus` returns pairs above a threshold with similarity; `POST /corpus/neardup` embeds excerpts through the TEI client; `substrate corpus plan --neardup` prints them; no document dropped on that signal | ✓ VERIFIED | `packages/corpus/src/similarity.ts` `nearDuplicates` (line 144) and `nearDuplicatesYielding`. `packages/mcp-server/src/corpus/neardup.ts` header: "The signal is advisory. Nothing here ... drops, skips or tombstones anything." `server.ts` line 331 (`"/corpus/neardup": true`), line 1763 (route). `mcp-server/src/corpus/neardup.test.ts`: line 151 "a pair at or above the threshold is returned...", line 177 order-independence, line 262 "when the embedding service cannot answer", line 293 "a large comparison does not hold the event loop". `packages/cli/src/corpus/index.ts` lines 6, 20-21, 98, 294 (`--neardup`, advisory). `cli/src/corpus/index.test.ts` line 872 sends one request, prints the advisory section, and line 890 asserts the header "no document is dropped on this signal". |
+| 1 | TEI client batches to `/info` limit, times out, retries with backoff, opens a breaker; model and dimension mismatches refused with a closed reason | ✓ VERIFIED | `packages/mcp-server/src/planes/tei.ts` (`createTeiClient`; `TEI_REASONS` closed set incl. `model-mismatch`, `dim-mismatch`, `timeout`, `breaker-open`; `retry-after` parsed at `:145-147`; timeout never retried at `:252-253`; `BreakerOpenError` mapped at `:251`,`:317`). `planes/tei.test.ts` (all still present, re-run green 2026-11-28): line 121 "splits to the server's max_client_batch_size, keeps the order and reads /info once"; line 136 "SUBSTRATE_TEI_BATCH lowers the batch below the server's limit..."; line 196 "a 429 is retried after the jittered backoff, and the call then succeeds"; line 205 "successive failures wait exponentially longer..."; line 222 "Retry-After raises the wait, up to the cap"; line 275 "a request that times out answers timeout at once, with no retry"; line 285 "5xx until the breaker opens ends as breaker-open, and the next call sends nothing" (asserts `registry.gate("tei").breaker` is `open`); line 298 the first-call breaker case; lines 309-374 model/dim mismatch cases. Fake TEI via `fakeTei`. Behavior-dependent (breaker transition) and exercised by named tests, so not downgraded. |
+| 2 | `SUBSTRATE_EMBED_CACHE=on` caches vectors in Dragonfly under class `emb`, keyed by model and sha256, every key with a TTL; cache-conformance passes | ✓ VERIFIED | `packages/mcp-server/src/cache.ts` line 56 `emb: 604_800` in `CACHE_TTL` (unchanged); line 71 `"emb"` in `CACHE_CLASSES` (unchanged); line 317 key doc (`sha256(model + "\n" + text)`; was cited as `305-312`); line 1293 `klass === "emb"` entry validation (was `:1255`; validates `{dim,b64}` via `embeddingEntryOk`). `embed.ts` `createEmbeddingService` (one `MGET` at `:83`, misses embedded in one batch, `putEntry("emb", embeddingDigest(model, text), ..., ttlS)` at `:127`; dead cache is a miss). `embed.test.ts` (all still present, re-run green): line 128 "a miss embeds and stores under the sha256 key with the TTL..."; line 163 "every write carries the TTL, however many are written"; line 173 "the key names the model..."; line 216 "a dead Redis falls through on read and on write". `cache-emb.test.ts`: line 81 wrong-shape value is a miss counted as error; line 105 non-finite bytes are a miss counted as error, never written (was cited as "line 305 area"); line 122 `putEntry` refuses wrong-shape values. `cache-conformance.test.ts` line 14 `EXPECTED_CLASSES` includes `"emb"`, line 83 builds `emb`. |
+| 3 | `fabric_status` has a `tei` resource (health, model, dimension, breaker); compliance fails a TEI URL that is neither loopback nor an allowed proxy; fixtures and order tests updated | ⚠️ PARTIAL, UNCERTAIN (WARNING) | Met: `fabric/types.ts` `FABRIC_RESOURCES` includes `"tei"` (line 19 of 12-22; now the sixth of **eight** entries, was cited as seventh of nine); `fabric/status.ts` `teiRow` (lines 110-114; was `110-116`) returns model, modelSource, dimension, latencyMs in `detail` when configured; `fabric/compliance.ts` `teiEndpointCheck` (id `tei-endpoint-private` at `:73`, FAIL for a direct endpoint, PASS for loopback or proxy, NOT_APPLICABLE when unset); `compliance.test.ts:45` "a TEI URL that is neither loopback nor an allowed proxy fails the TEI endpoint check..." (unchanged, re-run green); `status.test.ts:75` "reports exactly the **eight** resources, in report order, tei between hindsight and the proxy layer, the corpus last" (was "nine"; re-run green); `status.test.ts:83-99` cover unconfigured, healthy, and breaker-open (unavailable) and half-open (degraded) mappings; `fixtures.ts:36` carries the tei reading (`model/test-model/pinned/384/12`). Not met as written: the row has no `breaker` field and no `health` field (`types.ts` `FabricTeiDetail` lines 52-57 is model, modelSource, dimension, latencyMs — unchanged). Breaker and health reach the operator only through `state` (`status.ts` `serviceState` lines 33-40 — open maps to `unavailable`, half-open to `degraded`). Judged as a reporting-shape question for a human, not a FAILED truth, because the breaker effect is real, tested, and visible. |
+| 4 | `nearDuplicates` in `@substrate/corpus` returns pairs above a threshold with similarity; `POST /corpus/neardup` embeds excerpts through the TEI client; `substrate corpus plan --neardup` prints them; no document dropped on that signal | ✓ VERIFIED | `packages/corpus/src/similarity.ts` `nearDuplicates` (line 144, unchanged) and `nearDuplicatesYielding` (`:168`; cap `NEAR_DUPLICATE_MAX_ITEMS` at `:94`, default max pairs 1000 at `:13`). `packages/mcp-server/src/corpus/neardup.ts` header (`:5`): "The signal is advisory. Nothing here ... drops, skips or tombstones anything." `server.ts` line 345 (`"/corpus/neardup": true`; was `:331`), line 1886 (route; was `:1763`); body cap comment at `:309` (up to 1000 excerpts of 4000 chars). `mcp-server/src/corpus/neardup.test.ts` (re-run green): line 151 "a pair at or above the threshold is returned...", line 177 order-independence, lines 246-286 service-failure/dim-mismatch/bad-response 503s without throw (was cited as `:262`), line 323 "the injected yield is called between blocks for a large input..." (was cited as `:293`). `packages/cli/src/corpus/index.ts` lines 6, 20-21, 63 (`neardupRequest` import), 98 (`--neardup is advisory: nothing is dropped on it; N is at most 1000`). `cli/src/corpus/index.test.ts` `describe` at line 873 (was `:872`) sends one request, prints the advisory section, and line 904 asserts the header "no document is dropped on this signal" (was `:890`; rendered by `render.ts:276`). |
 
 **Score:** 3/4 criteria verified; criterion 3 partial. `behavior_unverified: 0`.
 
@@ -74,7 +73,7 @@ Corrections to the prior record and SUMMARY:
 | `packages/corpus/src/similarity.ts` | `nearDuplicates` | ✓ VERIFIED | line 144, plus `nearDuplicatesYielding` |
 | `packages/mcp-server/src/corpus/neardup.ts` | route handler | ✓ VERIFIED | advisory, no drop |
 | `packages/cli/src/corpus/neardup.ts`, `index.ts` | `plan --neardup` | ✓ VERIFIED | advisory print |
-| `packages/mcp-server/src/store-lock.test.ts` | TEI isolation locks | ✓ VERIFIED | line 591 "TEI is reachable only through substrate-mcp"; line 612 no committed TEI credential |
+| `packages/mcp-server/src/store-lock.test.ts` | TEI isolation locks | ✓ VERIFIED | line 595 "TEI is reachable only through substrate-mcp" (was `:591`); line 616 "no TEI credentials in the repo" (was `:612`) |
 
 ### Key Link Verification
 
@@ -82,10 +81,17 @@ Corrections to the prior record and SUMMARY:
 |------|----|-----|--------|---------|
 | `embed.ts` | `planes/tei.ts` | `createTeiClient` embed call | ✓ WIRED | Summary and test coverage (`embed.test.ts`) |
 | `embed.ts` | `cache.ts` `emb` | `peekMany` / `putEntry` | ✓ WIRED | `cache-emb.test.ts` exercises both |
-| `fabric/gather.ts` | `planes/tei.ts` | `parts.tei` probe | ✓ WIRED | `gather.ts` lines 61-67, 131-137 |
+| `fabric/gather.ts` | `planes/tei.ts` | `parts.tei` probe | ✓ WIRED | `gather.ts` `parts.tei` fan-out plus tei facts block (were `:61-67`,`:131-137`; line numbers drifted, symbols unchanged) |
 | `fabric/status.ts` tei row | `FabricTeiDetail` | `teiRow` detail | ✓ WIRED | detail set only when configured |
-| `server.ts` | `corpus/neardup.ts` | `POST /corpus/neardup` | ✓ WIRED | line 1763 |
-| `cli corpus plan --neardup` | `POST /corpus/neardup` | `neardupRequest` | ✓ WIRED | `cli/src/corpus/index.ts` line 63, `index.test.ts` line 872 |
+| `server.ts` | `corpus/neardup.ts` | `POST /corpus/neardup` | ✓ WIRED | line 1886 (was `:1763`) |
+| `cli corpus plan --neardup` | `POST /corpus/neardup` | `neardupRequest` | ✓ WIRED | `cli/src/corpus/index.ts` line 63, `index.test.ts` line 873 (was `:872`) |
+
+### Spot-Checks (2026-11-28 re-run)
+
+| Behavior | Command | Result | Status |
+|----------|---------|--------|--------|
+| TEI client, embed cache, emb class, fabric status/compliance, neardup handler | `cd packages/mcp-server && bun test src/planes/tei.test.ts src/embed.test.ts src/cache-emb.test.ts src/fabric/status.test.ts src/fabric/compliance.test.ts src/corpus/neardup.test.ts` | 171 pass, 0 fail, 652 expect() calls, 6 files | ✓ PASS |
+| Live TEI contact, live emb cache keys, real-document neardup | operator Live-1/Live-2/Live-3 | not run (operator-gated; no approved window available to this autonomous worker) — recorded as skipped, not simulated | ? SKIP (human) |
 
 ### Anti-Patterns
 
@@ -139,13 +145,13 @@ Runbook: `docs/embedding-fabric.md`, section "Turning it on".
 
 ## Gaps Summary
 
-No BLOCKER. The phase goal is achieved in code and is covered by named tests against a fake TEI and a fake Redis/Dragonfly. The status is `human_needed` because:
-- criterion 3's parenthetical (breaker and health as explicit fields) is partially met and needs a decision, and
-- the live TEI, live cache, and real-document checks are operator-gated.
+No BLOCKER. The phase goal is achieved in code and is covered by named tests against a fake TEI and a fake Redis/Dragonfly — re-run 2026-11-28 at HEAD `cafc58e6`: 171 pass, 0 fail across the six named files. No `tsc`/lint/format runs (union gate, per owner-validation mode). The status is `human_needed` because:
+- criterion 3's parenthetical (breaker and health as explicit fields) is partially met and needs the owner row-shape call, and
+- Live-1 (real TEI), Live-2 (live emb cache keys), Live-3 (real-document neardup) are operator-gated and were not run — recorded as skipped, not simulated.
 
-This verdict differs from the prior record's `gaps_found`. The only shortfall that prior record named was criterion 3, and it is a reporting-shape question, not a missing or unwired behavior.
+Tree change since 2026-11-18: `ab1fc338` removed the RAGFlow fabric resource, so the resource count is eight with `tei` sixth (test-pinned). No product code in this phase's scope changed behavior; the count wording is the only material drift, and it is corrected above.
 
 ---
 
-_Verified: 2026-11-18T12:20:52Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-28_
+_Verifier: Claude (gsd-verifier; autonomous re-check worker)_

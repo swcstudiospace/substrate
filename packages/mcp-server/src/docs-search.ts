@@ -4,8 +4,11 @@
  *
  * Every retrieval carries explicit `dataset_ids` resolved from configured
  * dataset names — never caller-supplied raw ids, never an open-ended tenant
- * default. Results are citation-shaped, redacted, capped and framed
- * untrusted; one `note` event lists the returned URLs and any error yields
+ * default. On the live LightRAG plane (single knowledge base) the ids are
+ * accepted-ignored labels: they key pins and the note payload, not wire
+ * scope (see `planes/lightrag.ts` `retrieveForSearch`).
+ * Results are citation-shaped, redacted, capped and framed untrusted; one
+ * `note` event lists the returned URLs and any error yields
  * an empty result with a reason (fail-open: search must never fail an
  * agent's turn).
  *
@@ -1043,6 +1046,9 @@ async function searchDocsLightrag(deps: SearchDeps, question: string, surface: S
 		payload: {
 			action: "docs.search",
 			backend: "lightrag",
+			// Requested dataset labels, not proof of scoped retrieval: the live
+			// LightRAG plane serves one knowledge base and ignores scope on the
+			// wire (see `planes/lightrag.ts` `retrieveForSearch`).
 			dataset_ids: readable.map((dataset) => dataset.id),
 			...(repoId !== null ? { repo_id: repoId, scope: repoScopePrefix(repoId) } : {}),
 			...(deps.eventQuestion === undefined ? {} : { question: deps.eventQuestion }),

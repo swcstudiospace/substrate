@@ -43,4 +43,4 @@ Acceptance: the docs describe exactly what the tests pin.
 
 - `bunx tsc --noEmit` exit 0.
 - Full `bun test` against a phase-49 verification database, plus `bun run check:phase-close`.
-- Records: CONTEXT, PLAN, SUMMARY, VERIFICATION under `.planning/phases/49-graph-memory/`.
+- Records: CONTEXT, PLAN, SUMMARY, VERIFICATION under `.planning/milestones/v1.5-phases/49-graph-memory/`.

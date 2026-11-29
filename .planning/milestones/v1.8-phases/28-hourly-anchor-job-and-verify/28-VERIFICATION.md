@@ -1,10 +1,10 @@
 ---
 phase: 28-hourly-anchor-job-and-verify
-verified: 2026-11-18T12:00:00Z
+verified: 2026-11-28T12:00:00Z
 status: human_needed
 score: 3/4 roadmap success criteria verified in code; criterion 4 requires the operator devnet window
 covered_files: ["infra/vps/substrate-anchor.service", "infra/vps/substrate-anchor.service.d/10-environment.conf", "infra/vps/substrate-anchor.timer", "packages/cli/src/index.ts", "packages/ledger/src/rpc.ts", "packages/ledger/src/solana.ts", "packages/mcp-server/src/anchor-run.ts", "packages/mcp-server/src/anchor-verify-deps.ts", "packages/mcp-server/src/anchor.ts", "packages/mcp-server/src/greptime.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.ts", "scripts/greptime-smoke.ts"]
-covered_digest: "v3:sha256:6eb4fbfb536b3f7d9cd8587b02063deb954d529cd8ad8bb9c64b3043eb55001e"
+covered_digest: "v3:sha256:7ee483fe8b1529fe94b48e8a8c12af20d36232d01e30a3d9a702d1ef08949ec1"
 behavior_unverified: 2
 overrides_applied: 0
 prior_record: ".planning/milestones/v1.3-phases/28-hourly-anchor-job-and-verify/28-VERIFICATION.md (archived, verified at 2026-10-10/11 on a different HEAD; not reused as evidence)"
@@ -37,7 +37,7 @@ audit_acknowledged:
 # Phase 28: Hourly Anchor Job and Verify Verification Report
 
 **Phase Goal:** Each closed hour is anchored exactly once on Solana devnet, and anyone can check a graph's events against those anchors.
-**Verified:** 2026-11-18 (HEAD `357d6b15` on branch `gsd/autonomous-rerun`)
+**Verified:** 2026-11-28 (HEAD `cafc58e6`)
 **Status:** human_needed
 **Re-verification:** No for this directory. The phase directory `.planning/phases/28-hourly-anchor-job-and-verify/` did not exist before this record; the v1.3 record in `.planning/milestones/` was read for context only and is not evidence.
 
@@ -49,9 +49,9 @@ Source of truth: the four Success Criteria in `.planning/ROADMAP.md` (Phase 28).
 
 | # | Truth (roadmap success criterion) | Status | Evidence |
 |---|---|---|---|
-| 1 | Hourly timer anchors the previous hour idempotently; re-run adopts an existing signer-checked memo; root mismatch alarms and exits 1 | ✓ VERIFIED | Timer: `infra/vps/substrate-anchor.timer` has `OnCalendar=hourly` and `Persistent=true`; service `infra/vps/substrate-anchor.service` is `Type=oneshot` with no `Restart=`, `ExecStart` runs `packages/mcp-server/src/anchor-run.ts`. Job: `packages/mcp-server/src/anchor.ts` `checkAdopt` (~L269-330) adopts only a memo whose `transactionMemo` confirm has payer = pubkey, `payerSigned`, `err === null`, v1 parse and this period, with same root and count; a different root or count returns `alarm`, which writes `root-mismatch`, prints `ALARM` to stderr, and sets exit 1 (~L676-677; result code at L485-487). Targeted run: `bun test src/anchor.test.ts src/anchor-run.test.ts` gives 52 pass, 0 fail. Note: the job anchors every closed, non-empty, unanchored hour in a 7-day lookback (cap 24), not only the literal previous hour. The hourly tick makes the two the same in steady state. |
-| 2 | Anchor sent through solana CLI with only the keypair path on argv, devnet only, writes an `anchors` row with ten fields; DDL matches production | ✓ VERIFIED (code). Live-match part is a human item. | argv: `packages/ledger/src/solana.ts` `transferMemoArgv` builds `cli transfer <pubkey> <0|1-lamport> --with-memo <memo> --url --keypair <path> --fee-payer <path> --commitment confirmed --allow-unfunded-recipient --output json`, no shell (`execFileRunner`). Keypair is passed as a path only. Devnet: `anchor.ts` `assertDevnetCluster` compares `getGenesisHash` to `DEVNET_GENESIS_HASH` (L59) before adopt (L305) and before send; `packages/ledger/src/rpc.ts` refuses mainnet or testnet hostnames (L22, L48); `anchorRow` sets `cluster: "devnet"` (anchor.ts L350). Row: `greptime.ts` `insertAnchor` writes ten populated fields (period_start, period_end, root, event_count, memo, tx_sig, signer, cluster, slot, anchored_at) plus `stale_hashes` NULL, which is the 11-column production shape. DDL: `greptime.ts` `CREATE TABLE IF NOT EXISTS "anchors"` matches the canonical shape guard (`canonicalShape`, ~L1080); a live mismatch only raises a startup warning, and nothing here reads the live table. |
-| 3 | `substrate verify <graph_id>` and `POST /verify` check the chain and per hour compare recomputed root with memo read by `tx_sig`; `pending` up to 3 h after close; `unverified` when devnet cannot be read | ✓ VERIFIED | Route: `packages/mcp-server/src/server.ts` L1615 `POST /verify` calls `substrate.verifyGraph`. CLI: `packages/cli/src/index.ts` posts to `/verify` and prints per-hour lines; exits `body.ok ? 0 : 1`. Hour logic: `service.ts` `checkHour` (~L8515-8580) returns `pending` while the hour is open or `now < hourEnd + VERIFY_PENDING_MS` (`VERIFY_PENDING_MS = 3 * HOUR_MS`, L792); `unverified` for missing pubkey, genesis-read failure, non-devnet genesis, unreadable or missing tx, and `ReanchorReadIncomplete`; `mismatch` for a missing memo or a bad signer; `unanchored` after 3 h. `ok` is false on any hour not `anchored` or `pending` (service.ts ~L8308). Targeted run: `bun test src/service.test.ts -t "pending|unverified|unanchored past|mismatch"` gives 23 pass, 0 fail. |
+| 1 | Hourly timer anchors the previous hour idempotently; re-run adopts an existing signer-checked memo; root mismatch alarms and exits 1 | ✓ VERIFIED | Timer: `infra/vps/substrate-anchor.timer` has `OnCalendar=hourly` and `Persistent=true`; service `infra/vps/substrate-anchor.service` is `Type=oneshot` with no `Restart=`, `ExecStart` runs `packages/mcp-server/src/anchor-run.ts`. Job: `packages/mcp-server/src/anchor.ts` `checkAdopt` (~L291-330) adopts only a memo whose `transactionMemo` confirm has payer = pubkey, `payerSigned`, `err === null`, v1 parse and this period, with same root and count; a different root or count returns `alarm`, which writes `root-mismatch`, prints `ALARM` to stderr, and sets exit 1 (~L665-677; result code at L485-487). Targeted run: `bun test src/anchor.test.ts src/anchor-run.test.ts` gives 52 pass, 0 fail. Note: the job anchors every closed, non-empty, unanchored hour in a 7-day lookback (cap 24), not only the literal previous hour. The hourly tick makes the two the same in steady state. |
+| 2 | Anchor sent through solana CLI with only the keypair path on argv, devnet only, writes an `anchors` row with ten fields; DDL matches production | ✓ VERIFIED (code). Live-match part is a human item. | argv: `packages/ledger/src/solana.ts` `transferMemoArgv` builds `cli transfer <pubkey> <0\|1-lamport> --with-memo <memo> --url --keypair <path> --fee-payer <path> --commitment confirmed --allow-unfunded-recipient --output json`, no shell (`execFileRunner`). Keypair is passed as a path only. Devnet: `anchor.ts` `assertDevnetCluster` compares `getGenesisHash` to `DEVNET_GENESIS_HASH` (L59) before adopt (L305) and before send; `packages/ledger/src/rpc.ts` refuses mainnet or testnet hostnames (L22, L48); `anchorRow` sets `cluster: "devnet"` (anchor.ts L350). Row: `greptime.ts` `insertAnchor` writes ten populated fields (period_start, period_end, root, event_count, memo, tx_sig, signer, cluster, slot, anchored_at) plus `stale_hashes` NULL, which is the 11-column production shape. DDL: `greptime.ts` `CREATE TABLE IF NOT EXISTS "anchors"` matches the canonical shape guard (`canonicalShape`, ~L1080); a live mismatch only raises a startup warning, and nothing here reads the live table. |
+| 3 | `substrate verify <graph_id>` and `POST /verify` check the chain and per hour compare recomputed root with memo read by `tx_sig`; `pending` up to 3 h after close; `unverified` when devnet cannot be read | ✓ VERIFIED | Route: `packages/mcp-server/src/server.ts` L1733 `POST /verify` calls `substrate.verifyGraph`. CLI: `packages/cli/src/index.ts` posts to `/verify` and prints per-hour lines; exits `body.ok ? 0 : 1`. Hour logic: `service.ts` `checkHour` (~L9078-9130) returns `pending` while the hour is open or `now < hourEnd + VERIFY_PENDING_MS` (`VERIFY_PENDING_MS = 3 * HOUR_MS`, L857); `unverified` for missing pubkey, genesis-read failure, non-devnet genesis, unreadable or missing tx, and `ReanchorReadIncomplete`; `mismatch` for a missing memo or a bad signer; `unanchored` after 3 h. `ok` is false on any hour not `anchored` or `pending` (service.ts ~L8870). Targeted run: `bun test src/service.test.ts -t "pending\|unverified\|unanchored past\|mismatch"` gives 23 pass, 0 fail. |
 | 4 | Closed hour anchored on devnet with memo root equal to recomputed root; altering one event on scratch ledger makes verify exit 1 naming that hour; untouched graph verifies with every hour anchored; re-run adopts | ? UNCERTAIN (human). Partly proven in code. | Devnet anchor: needs the live operator window, so it is human_needed by the verification rules. Re-run adopts: `anchor.test.ts` adopt block (passes in the targeted run); `scripts/greptime-smoke.ts` beat 4 (crash between send and row write, next run adopts) and beat 2 (untouched graph, every hour anchored). Tamper: `scripts/greptime-smoke.ts` beat 5 appends one event after anchoring and asserts `verify` fails with `hours[0].status === "mismatch"` naming the hour, with `chain.ok` still true and no send. **Deviation:** the criterion says *altering* one event; the proof *appends* one. Append moves the root, so the mismatch logic is the same, but an in-place alteration of a stored event is not driven end to end through `verifyGraph` anywhere in the repo. `service.test.ts` ~L2600 covers only the digest-level root change. The smoke harness was not re-run here. |
 
 **Score:** 3/4 criteria verified in code; criterion 4 needs the operator devnet window and an in-place tamper run. No criterion is FAILED.
@@ -69,7 +69,7 @@ Source of truth: the four Success Criteria in `.planning/ROADMAP.md` (Phase 28).
 | `packages/ledger/src/rpc.ts` | getGenesisHash, devnet host guard | ✓ VERIFIED | NON_DEVNET_HOST_RE |
 | `packages/mcp-server/src/greptime.ts` | anchors DDL, insertAnchor, anchorForPeriod | ✓ VERIFIED (code) | 11-column DDL; live match is human |
 | `packages/mcp-server/src/service.ts` | verifyGraph hour report, checkHour, VERIFY_PENDING_MS | ✓ VERIFIED | pending, unverified, mismatch, unanchored |
-| `packages/mcp-server/src/server.ts` | POST /verify | ✓ VERIFIED | L1615 |
+| `packages/mcp-server/src/server.ts` | POST /verify | ✓ VERIFIED | L1733 |
 | `packages/cli/src/index.ts` | `substrate verify` prints hours, exit 1 on failure | ✓ VERIFIED | `return body.ok ? 0 : 1` |
 | `scripts/greptime-smoke.ts` | Scratch six-beat proof (send, untouched, re-run, crash, tamper) | ⚠️ PARTIAL | Exists; tamper is an append; not re-run (needs loopback stack) |
 
@@ -81,7 +81,7 @@ Source of truth: the four Success Criteria in `.planning/ROADMAP.md` (Phase 28).
 | service | anchor job | `ExecStart=... anchor-run.ts` | ✓ WIRED | anchor-run imports runAnchorJob |
 | anchor job | solana CLI | `transferMemoArgv` through `execFileRunner` | ✓ WIRED | argv, no shell |
 | anchor job | anchors row | `storeAnchor` to `greptime.insertAnchor` | ✓ WIRED | after the read-back check |
-| verify (CLI) | POST /verify | `post("/verify", ...)` | ✓ WIRED | server.ts L1615 |
+| verify (CLI) | POST /verify | `post("/verify", ...)` | ✓ WIRED | server.ts L1733 |
 | POST /verify | verifyGraph | `substrate.verifyGraph` | ✓ WIRED | |
 | verifyGraph | devnet read-back | `checkHour` uses `readRpc().transactionMemo` | ✓ WIRED | with genesis check |
 
@@ -97,7 +97,7 @@ Source of truth: the four Success Criteria in `.planning/ROADMAP.md` (Phase 28).
 | Behavior | Command | Result | Status |
 |---|---|---|---|
 | Anchor job adopt, alarm, send, candidates, exits | `cd packages/mcp-server && bun test src/anchor.test.ts src/anchor-run.test.ts` | 52 pass, 0 fail | ✓ PASS |
-| Verify hour verdicts: pending, unverified, unanchored, mismatch | `cd packages/mcp-server && bun test src/service.test.ts -t "pending\|unverified\|unanchored past\|mismatch"` | 23 pass, 0 fail | ✓ PASS |
+| Verify hour verdicts: pending, unverified, unanchored, mismatch | `cd packages/mcp-server && bun test src/service.test.ts -t "pending\|unverified\|unanchored past\|mismatch"` | 23 pass, 0 fail (276 filtered out) | ✓ PASS |
 | Scratch six-beat proof (tamper by append) | `scripts/greptime-smoke.ts` | Not run | ? SKIP (needs loopback GreptimeDB; harness refuses this checkout) |
 | Live devnet anchor | none | Not run | ? SKIP (operator window, funded key) |
 
@@ -107,7 +107,7 @@ No `scripts/*/tests/probe-*.sh` is declared for this phase. Skipped.
 
 ### Requirements Coverage
 
-ANCHOR-03, ANCHOR-04, ANCHOR-05, ANCHOR-06 are the roadmap requirements for Phase 28. `.planning/REQUIREMENTS.md` was not re-read for this record; the roadmap success criteria map to them 1:1 (criterion 1 to ANCHOR-03, 2 to ANCHOR-04, 3 to ANCHOR-05, 4 to ANCHOR-06). Criteria 1 to 3 are SATISFIED by the evidence above. ANCHOR-06 is SATISFIED for the scratch tamper with append, and the devnet and in-place alteration parts remain human items.
+ANCHOR-03, ANCHOR-04, ANCHOR-05, ANCHOR-06 are the roadmap requirements for Phase 28. There is no `.planning/REQUIREMENTS.md` in this checkout, so the roadmap success criteria are used directly and map to them 1:1 (criterion 1 to ANCHOR-03, 2 to ANCHOR-04, 3 to ANCHOR-05, 4 to ANCHOR-06). Criteria 1 to 3 are SATISFIED by the evidence above. ANCHOR-06 is SATISFIED for the scratch tamper with append, and the devnet and in-place alteration parts remain human items.
 
 ### Anti-Patterns Found
 
@@ -141,9 +141,9 @@ No `TBD`, `FIXME`, `XXX`, or `TODO` markers were found in the covered implementa
 
 No BLOCKER gaps. Criteria 1 to 3 hold in code and in the targeted tests run above. Criterion 4 is `human_needed`: the devnet half needs the operator window, and the tamper half is proven only for appended events in the scratch harness, which was not re-run here.
 
-**Notes on scope:** This record checks HEAD `357d6b15` on `gsd/autonomous-rerun`. The v1.3 record in `.planning/milestones/` (verified at `35c8f5b` and `ed696ef`) is a different HEAD and was not used as evidence. No live stack was run, no test suite beyond the two targeted runs, and no code or commits were changed.
+**Notes on scope:** This record checks HEAD `cafc58e6`. The v1.3 record in `.planning/milestones/` (verified at `35c8f5b` and `ed696ef`) is a different HEAD and was not used as evidence; the prior v1.8 record at `357d6b15` is on a diverged lineage (not an ancestor of this HEAD) and was used as a template only, with every check re-run above. Line references were refreshed for drift (`server.ts` POST /verify L1615→L1733, `VERIFY_PENDING_MS` L792→L857, `checkHour` ~L8515→~L9078, ok-false ~L8308→~L8870). No live stack was run, no test suite beyond the two targeted runs, and no code or commits were changed.
 
 ---
 
-_Verified: 2026-11-18_
+_Verified: 2026-11-28_
 _Verifier: Claude (gsd-verifier)_

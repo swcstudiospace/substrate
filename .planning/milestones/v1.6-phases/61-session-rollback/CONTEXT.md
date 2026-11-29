@@ -1,28 +1,94 @@
----
-phase: 61-session-rollback
-milestone: v1.6
-requirements: [SOTA-17]
-discussed: 2026-10-26
-status: implemented on gsd/v16-int; partial (criterion 3: no automatic checkpoint triggers); no live rehearsal
----
+# Phase 61: Session rollback to an exact chat moment with file revert - Context
 
-# 61-CONTEXT: Session rollback to an exact chat moment with file revert
+**Gathered:** 2026-11-28
+**Status:** Ready for planning
 
-## Goal
+<domain>
 
-A session can be rolled back to a checkpoint: files are restored exactly, the chat position is recorded, memory written after the checkpoint stops influencing recall, and the rollback is an append-only event. The revert runs as a CLI under the session's own authority; the substrate server stays read-only on worktrees. The roadmap block is ROADMAP.md, Phase 61.
+## Phase Boundary
 
-## Locked decisions
+A session rolls back to a checkpoint: files restored exactly, chat position recorded,
+post-checkpoint memory excluded from recall, rollback as append-only event. CLI runs
+under the session's own authority; server stays read-only on worktrees. Code complete
+and merged (PRs #128, #129, #146, #148); re-verified 2026-11-23 at HEAD `658c3463`:
+5/6 criteria MET in-repo. Criterion 3 (automatic checkpoints) is MET in code but its
+activation is an operator step per ADR 0007 — no host hook is installed by this repo.
 
-- **D55-1: nothing is hard-deleted.** A rollback appends a `session.rollback` note pointing at an earlier event (`target_event_id`, `target_hash`); memory the surface wrote in the session after the checkpoint is forgotten through the phase 57 marker, so recall excludes it and `include_superseded` still returns it for audit.
-- **D55-3 and decision D52-g: the server never touches a worktree.** `substrate session rollback` restores files locally; the server plans, verifies and audits through three MCP tools (`session_checkpoint`, `session_rollback_plan`, `session_rollback_commit`). No REST twin was built. D55-3 planned a `baseline` checkpoint at a pre-feature session's first checkpoint-aware turn; the CLI accepts `--trigger baseline` but nothing creates it automatically (ADR 0007), so such a session can only be rolled back to a checkpoint someone took.
-- **The local registry is git.** Checkpoints are parentless commits pinned at `refs/substrate/checkpoints/<ckpt id>`, so listing and rolling back work with the server unreachable. No TimescaleDB step was built for this phase (the ROADMAP once listed one; see ROADMAP Phase 61 "Repos").
-- **A rollback is crash-recoverable, not atomic.** Each file is replaced atomically, the set of files is journaled, and `recover` (or the next rollback) completes an interrupted restore forward.
-- **Transcripts are never rewritten.** omp gets a forked session file holding the root-to-checkpoint path (the original is untouched); other surfaces get a marker (the ledger note).
-- **Edits stay in this repository (D55-4).** Hooks the sibling repositories would need are proposals in ADR 0007; no sibling repository was changed.
+In scope: operator installs printed hook config on a host and observes one automatic
+checkpoint; operator decides wiring for `steering`/`baseline` triggers.
+Out of scope: any repo code change (snapshot/restore, CLI, server tools, omp fork all
+verified, targeted suites green: crash 7/7, rollback 37/37).
 
-## Links
+</domain>
 
-- Code: `packages/worktree-snapshot/src`; `packages/cli/src/session/*` (`checkpoint`, `rollback`, `client`, `pending`, `omp-fork`, `transcript-port`, `command`); `packages/collectors/src/transcript-ref.ts`; `packages/mcp-server/src/{session-rollback,session-events,memory-forget}.ts`
-- Docs: `docs/runbooks/session-rollback.md`, `docs/event-vocabulary.md`, ADR 0005 (`docs/adr/0005-rollback-semantics.md`), ADR 0007 (checkpoint triggers and sibling hooks)
-- Discovery: `../55-migration-safety/CONTEXT.md`
+<decisions>
+
+## Implementation Decisions
+
+- **Auto-accept: install `substrate session hook-config claude-code` (turn) and
+  `git-post-commit` (plan-step) output on one host, run one turn/commit, then
+  `substrate session checkpoints` must list the checkpoint with its pinned ref under
+  `refs/substrate/checkpoints/`. [OWNER-GATE: host hook install; repo installs nothing.]**
+- **Auto-accept: operator chooses the host event for `steering` and `baseline` triggers
+  (`hook-config steering`, `hook-config baseline`) and wires it, or explicitly defers
+  them to manual checkpoints. [OWNER-GATE: ADR 0007 maps no host event; decision is the operator's.]**
+- **Auto-accept: no code, test, or doc work in this phase.** Criterion-3 code (triggers,
+  `checkpoint.ts` lock from PR #146, `hook-install` from Phase 67) is verified; the only
+  open items are the two human_verification tests above.
+- **Auto-accept: treat the 2026-11-23 re-verification as the planning baseline** (HEAD
+  `658c3463`); re-check `git log` on the phase surface for drift before the live run.
+
+### Claude's Discretion
+
+- Which host receives the hook install, and whether the loopback/live rehearsal runs first.
+- Whether `steering`/`baseline` get wired now or deferred (recommend: wire turn +
+  plan-step now, defer the other two with a recorded decision).
+
+</decisions>
+
+<code_context>
+
+## Existing Code Insights
+
+### Reusable Assets
+
+- `packages/worktree-snapshot/src/` (snapshot, journaled atomic restore, pins as
+  parentless commits, lock, crash recovery) — criterion 1, suites green.
+- `packages/cli/src/session/` (`rollback`, `checkpoint`, `hook`, `hook-config`,
+  `pending`, `omp-fork`, `command` exit codes 0–4) — criteria 2, 3, 5, 6.
+- `packages/mcp-server/src/session-rollback.ts`, `session-events.ts`
+  (`CHECKPOINT_TRIGGERS`), `memory-forget*.ts` — criterion 4 (supersede/forget).
+- Runbook `docs/runbooks/session-rollback.md`; ADRs 0005 (semantics), 0007 (triggers).
+
+### Established Patterns
+
+- Server never touches a worktree or reads a transcript; local git refs are the facts,
+  so rollback works offline (reports `unanchored`, exit 4, `sync` delivers later).
+- Transcripts never rewritten: omp gets a forked file, others a marker event.
+
+### Integration Points
+
+- Host hook install point only (`hook-config` printed text → host `.claude/` / git hooks).
+  Phase 67 `hook-install` remains an operator-run command; repo never runs it.
+
+</code_context>
+
+<specifics>
+
+## Specific Ideas
+
+- Residual (not gaps): omp forked-file resume unverified for installed omp; never
+  rehearsed against live server/ledger; `refs/substrate/*` must not be pushed.
+- Rollback is crash-recoverable, not atomic across files (`substrate session recover`).
+
+</specifics>
+
+<deferred>
+
+## Deferred Ideas
+
+- TimescaleDB opt-in schema step (ROADMAP once listed; corrected, not built).
+- Swarm tool-allowlist entry for the new tools; sibling-repo hook adoption.
+- Live-server rehearsal (not a success criterion).
+
+</deferred>

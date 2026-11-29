@@ -48,3 +48,7 @@ status: in review (draft PR). In-repo gates green. Causality is the session orde
 ## Cleanup
 
 - The worktree `/root/pr-fix/v149-graph` stays until close-out, with the other phase worktrees, after the user approves cleanup.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

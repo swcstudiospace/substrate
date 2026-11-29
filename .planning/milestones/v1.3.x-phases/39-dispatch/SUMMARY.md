@@ -23,3 +23,7 @@ Nothing new in product code. The phase verifies what the U3 work (SPE-10477) alr
 ## Post-merge corrections (phases 37 and 38)
 
 - STATE, ROADMAP and REQUIREMENTS said phases 37 and 38 were in review. Both are merged: PR #89 at a1b7152, and PR #90 at 1d4e4aa. Corrected in this phase's PR.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

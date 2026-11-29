@@ -1,6 +1,6 @@
 ---
 phase: 29-agent-cards-and-teachable-moments
-verified: 2026-11-12T08:31:11Z
+verified: 2026-11-28T23:58:00Z
 status: human_needed
 score: 4/4 roadmap success criteria verified in-repo; spec fidelity (G1) and live legs (G2, G3) human_needed
 covered_files: [".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-01-PLAN.md", ".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-01-SUMMARY.md", ".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-02-PLAN.md", ".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-02-SUMMARY.md", ".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-03-PLAN.md", ".planning/milestones/v1.3-phases/29-agent-cards-and-teachable-moments/29-03-SUMMARY.md", "docs/agent-cards.md", "packages/mcp-server/src/agent-card.fixtures.ts", "packages/mcp-server/src/agent-card.test.ts", "packages/mcp-server/src/agent-card.ts", "packages/mcp-server/src/server.test.ts", "packages/mcp-server/src/server.ts", "packages/mcp-server/src/service.ts", "packages/mcp-server/src/teachable-anchor.test.ts", "packages/mcp-server/src/teachable.fixtures.ts", "packages/mcp-server/src/teachable.test.ts", "packages/mcp-server/src/teachable.ts"]
@@ -27,9 +27,9 @@ audit_acknowledged:
 # Phase 29: Agent Cards and teachable moments Verification Report
 
 **Phase Goal:** Each agent surface publishes a spec-valid A2A Agent Card whose skills include what it has been taught, and every teachable is covered by the hourly anchor.
-**Verified:** 2026-11-12T08:31:11Z
+**Verified:** 2026-11-28T23:58:00Z (refresh re-verification at HEAD `cafc58e6`; no product-code changes)
 **Status:** human_needed
-**Re-verification:** No — initial verification in this form. The previous `29-VERIFICATION.md` (status `passed`, 2026-10-11) listed G1–G3 as operator-gated while reporting `passed`; this report supersedes it.
+**Re-verification:** Yes — refresh of the 2026-11-12 report. All in-repo suites re-run green at HEAD `cafc58e6` (teachable 136 pass, teachable-anchor 116 pass, agent-card + server 235 pass; `tsc --noEmit` clean; `check:phase-close` pass with EVENT_KINDS 12, SURFACES 42). G1/G2/G3 carried over verbatim below, still operator-gated. The previous `29-VERIFICATION.md` (status `passed`, 2026-10-11) listed G1–G3 as operator-gated while reporting `passed`; the 2026-11-12 report superseded it.
 
 ## Goal Achievement
 
@@ -81,14 +81,16 @@ None. (Re-verification mode was not used; no new-scope findings were raised.)
 
 ### Behavioral Spot-Checks
 
-| Behavior | Command | Result | Status |
+| Behavior | Command | Result (re-run 2026-11-28 @ `cafc58e6`) | Status |
 | -------- | ------- | ------ | ------ |
-| Teachable write/emit/reader, card route and validator, server route, anchor proof | `bun test packages/mcp-server/src/teachable.test.ts packages/mcp-server/src/teachable-anchor.test.ts packages/mcp-server/src/agent-card.test.ts packages/mcp-server/src/server.test.ts` | 258 pass, 0 fail | ✓ PASS |
-| Anchor proof file alone | `bun test packages/mcp-server/src/teachable-anchor.test.ts` | 116 pass, 0 fail | ✓ PASS |
-| Phase lock gate | `bun run check:phase-close` | pass: 4 lock files green; EVENT_KINDS unchanged at 12 | ✓ PASS |
+| Teachable predicate/emit/reader suite | `bun test packages/mcp-server/src/teachable.test.ts` | 136 pass, 0 fail | ✓ PASS |
+| Anchor proof suite (anchored-hour + tamper-names-hour assertions hold at `teachable-anchor.test.ts:200` and `:230`) | `bun test packages/mcp-server/src/teachable-anchor.test.ts` | 116 pass, 0 fail | ✓ PASS |
+| Card builder/validator + server route suite (per-surface 200, 400 on missing/unknown surface) | `bun test packages/mcp-server/src/agent-card.test.ts packages/mcp-server/src/server.test.ts` | 235 pass, 0 fail | ✓ PASS |
+| Typecheck | `bunx tsc --noEmit` | clean, exit 0 | ✓ PASS |
+| Phase lock gate | `bun run check:phase-close` | pass: 4 lock files green; EVENT_KINDS unchanged at 12; SURFACES equals baseline plus substrate at 42 | ✓ PASS |
 | Live G1 spec diff, G2 loopback per surface, G3 devnet anchor | not run | operator-gated | ? SKIP → human |
 
-Not run: `bunx tsc --noEmit`, the full `bun test` suite, and the Python suites. `SUBSTRATE_TEST_PG_URL` was unset, so the live Postgres index tests did not run; the scratch-ledger proofs use in-process stores and a fake RPC.
+Not run: the full `bun test` suite and the Python suites. `SUBSTRATE_TEST_PG_URL` was unset, so the live Postgres index tests did not run; the scratch-ledger proofs use in-process stores and a fake RPC.
 
 ### Probe Execution
 
@@ -100,15 +102,15 @@ No probes declared for this phase (no `scripts/*/tests/probe-*.sh` found; none r
 | ----------- | ----------- | ----------- | ------ | -------- |
 | CARD-01 | 29-02 | A2A v1.0 Agent Card per surface on loopback, valid against spec | ✓ SATISFIED in-repo; spec fidelity human (G1) | `server.ts:1193-1210`, `agent-card.ts:82-170` |
 | CARD-02 | 29-01, 29-02 | Teachable = governed fact via `memory_write`; appears in `skills[]` | ✓ SATISFIED | `teachable.ts:36-44`, `service.ts:3429-3455`, `agent-card.ts:82-103` |
-| CARD-03 | 29-01, 29-03 | Teachable events covered by hourly anchor; verify reports anchored | ✓ SATISFIED in-repo; live (human G3) | `service.ts:3160-3168`, `teachable-anchor.test.ts:194` |
-| CARD-04 | 29-03 | Session teachable appears in card; event inside anchored hour | ✓ SATISFIED in-repo; live (human G3) | `agent-card.test.ts` card e2e; `teachable-anchor.test.ts:194` |
+| CARD-03 | 29-01, 29-03 | Teachable events covered by hourly anchor; verify reports anchored | ✓ SATISFIED in-repo; live (human G3) | `service.ts:3160-3168`, `teachable-anchor.test.ts:200` |
+| CARD-04 | 29-03 | Session teachable appears in card; event inside anchored hour | ✓ SATISFIED in-repo; live (human G3) | `agent-card.test.ts` card e2e; `teachable-anchor.test.ts:200` |
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 | ---- | ---- | ------- | -------- | ------ |
 | `packages/mcp-server/src/agent-card.ts` | 8-16, 121 | Explicit UNVERIFIED marker on the card field set | ℹ️ Info | Documented and operator-gated (G1). Not a stub. |
-| `29-01-SUMMARY.md` / `29-VERIFICATION.md` (prior) | — | Records SURFACES at 27; `check:phase-close` now reports SURFACES at 42 (baseline plus substrate). Lock passes. | ℹ️ Info | Summary drift only; no gate fails. |
+| `29-01-SUMMARY.md` / prior verification | — | Records SURFACES at 27; `check:phase-close` reports SURFACES at 42 (baseline plus substrate), re-confirmed 2026-11-28 at HEAD `cafc58e6`. Lock passes. | ℹ️ Info | Summary drift only; no gate fails. |
 
 No TODO/FIXME/placeholder/stub returns in the four new source files.
 
@@ -138,5 +140,5 @@ No in-repo gaps. All four ROADMAP success criteria are implemented, wired, and c
 
 ---
 
-_Verified: 2026-11-12T08:31:11Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified: 2026-11-28T23:58:00Z (refresh; HEAD `cafc58e6`)_
+_Verifier: Claude (gsd-verifier)_ · _Refresh: execute-12 (2026-11-28, read-only checks + VERIFICATION.md only, no product-code changes)_

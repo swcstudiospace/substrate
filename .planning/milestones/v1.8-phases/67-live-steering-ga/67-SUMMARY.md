@@ -54,3 +54,7 @@ From the squash commit message of PR #180 (review rounds 1 to 5, a merge repair 
 
 - **Operator-gated:** installing the printed `steering` and `context` hook configuration in a host (ADR 0007 maps no host event to them); enabling the flags and creating the opt-in table in production; issuing operator tokens; exercising delivery to a real session end to end. Nothing in this repository edits a host's settings.
 - **Gaps:** the hint is lost across a restart; the TTL does not apply to a running process; no test shows the live brief sections inside the compact byte cap; a long poll holds one admission slot for as long as it waits.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

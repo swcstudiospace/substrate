@@ -108,21 +108,6 @@ export class NotionClient {
 	}
 
 	/**
-	 * One PATCH of already-shaped values. Refuses, before any request, a
-	 * property outside NOTION_WRITABLE; then GETs the page and refuses one that
-	 * is not a task-graph row.
-	 */
-	async updatePage(pageId: string, properties: Record<string, unknown>): Promise<void> {
-		const refused = Object.keys(properties).filter((name) => !(NOTION_WRITABLE as readonly string[]).includes(name));
-		if (refused.length) {
-			throw new NotionError(
-				`refusing to write ${refused.join(", ")}: substrate writes only ${NOTION_WRITABLE.join(", ")} (D-07)`,
-			);
-		}
-		const id = (await this.taskGraphPage(pageId)).id;
-		await this.request("PATCH", id, { properties });
-	}
-	/**
 	 * One shaped write: a single GET (with the task-graph parent check) whose
 	 * response supplies the property types, then one PATCH of the values
 	 * shaped for those types. Returns a description per skipped property —

@@ -49,3 +49,7 @@ No cutover, no DNS change, no production deploy, no change to a live Railway ser
 ## Verification status
 
 See `VERIFICATION.md` (status `passed`, delta re-verified at f2a4949). The gates have not been run by the verifier; the orchestrator runs them.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

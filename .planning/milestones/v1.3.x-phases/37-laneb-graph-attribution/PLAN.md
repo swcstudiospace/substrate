@@ -11,7 +11,7 @@ One plan, four tasks. Source files are in `packages/collectors/src/`.
 3. **Muse** — `muse.ts` (`fetchBrief(..., graphId)` sends `graph_id` only when one is given; `pass` infers it from the repo root).
    Acceptance: `muse-etag.test.ts` "the graph on the brief request" (1 test).
 
-4. **Records** — `.planning/phases/37-laneb-graph-attribution/{CONTEXT,PLAN,SUMMARY,VERIFICATION}.md`; STATE frontmatter to milestone `v1.3.x`; ROADMAP checkbox, plan line and progress row; REQUIREMENTS A-D1 checked and traced.
+4. **Records** — `.planning/milestones/v1.3.x-phases/37-laneb-graph-attribution/{CONTEXT,PLAN,SUMMARY,VERIFICATION}.md`; STATE frontmatter to milestone `v1.3.x`; ROADMAP checkbox, plan line and progress row; REQUIREMENTS A-D1 checked and traced.
 
 ## Verification gate
 - `bun test packages/collectors`: 0 fail, 0 skip.

@@ -602,7 +602,7 @@ Plans:
   1. Graph edges (`requires` / `blocks` / `gated_by`) mirror into Linear relations, closing `coordination.md:321` "Not done".
   2. One artifact per node shows claim → Linear → Notion → DoD.
 
-**Plans**: 1 plan (PLAN.md); verified in phases/38-mirror/VERIFICATION.md; merged in PR #90 (1d4e4aa)
+**Plans**: 1 plan (PLAN.md); verified in .planning/milestones/v1.3.x-phases/38-mirror/VERIFICATION.md; merged in PR #90 (1d4e4aa)
 
 ### Phase 39: DISPATCH
 
@@ -1186,11 +1186,13 @@ Plans:
   1. `substrate steer sessions|status|queue|ack|list|listen` work over REST routes that carry the same audit, admission and operator guard as the MCP tools; agents still cannot author directives.
   2. `session_context` (MCP tool and `GET /session/context`) returns a bounded, redacted digest of the other live sessions of the caller's repository: presence, worktree and branch, claims, recent events, handoffs and planning changes, each with its source and age.
   3. `memory_brief` gains `sessions`, `steering` and `handoffs` sections behind `SUBSTRATE_BRIEF_SESSIONS`, within the existing size bound.
-  4. With `SUBSTRATE_STEERING_SESSIONS_TABLE` on, session state lives in `steering_sessions` (its own migration step, opt-in like the audit table) and survives a restart; TTL and cap are enforced.
+  4. Session state lives in `live_session_bindings` (mandatory migration v42) and survives a restart; expiry is enforced in SQL (`expires_at`, at most `EXPIRY_PASS_LIMIT = 100` expiries per pass). The `steering_sessions` table (migration v37, opt-in) is retained as inert history with no runtime role. Amended per owner decision 2026-11-19 (recorded 2026-11-28; see amendment note below) — the former `steering_sessions`/TTL/cap wording is superseded and the 1,000-row cap clause is stated and dropped (no live-session count cap exists).
   5. `substrate session hook` reads `checkpoint_hint` from an acknowledged directive and writes the named checkpoint; a `context` trigger prints the digest; `hook-config` prints all five triggers.
   6. `GET /steering/wait` long-polls for a directive for one session with a bounded timeout; `steer listen` uses it.
 
 **Plans**: none written (no gsd-plan-phase run; built in one orchestrated wave of edit-only units, recorded in SUMMARY.md)
+
+**Amendment (owner decision 2026-11-19, recorded 2026-11-28):** criterion 4 and STEER-04 name `live_session_bindings` (mandatory, migration v42 at `index-store.ts:898`, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT = 100` per pass per `steering-sessions-store.ts:169`) as the session authority; `steering_sessions` (migration v37, opt-in, `SUBSTRATE_STEERING_SESSIONS_TABLE` documented inert at `flag-registry.ts:544`) has no runtime role. The 1,000-row cap clause is stated and dropped. Restart proof: `live-session-restart.pg.test.ts` + `live-session-authority.pg.test.ts` on Postgres (blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided). Dir-local record: [67-CRITERION-4-AMENDMENT.md](milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md).
 
 ### Phase 68: Worktree Fleet
 

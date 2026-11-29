@@ -54,3 +54,7 @@ During implementation, two edits were corrupted by stale line numbers and repair
 - The live devnet proof (`docs/agent-cards.md` G1 to G3) is operator-gated and not run.
 - No CLI-level test for the request budget. The server-side budget is tested.
 - `docs/agent-cards.md` is unchanged. Nothing in it contradicted the change.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

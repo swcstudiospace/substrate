@@ -1,6 +1,6 @@
 ---
 phase: 16-production-parity-and-rehearsal-harness
-verified: 2026-11-18T12:21:13Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 2/4 success criteria verified (criteria 3 and 4-reproduction need the live operator window)
 covered_files: [".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-01-PLAN.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-01-SUMMARY.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-02-PLAN.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-02-SUMMARY.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-03-PLAN.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-03-SUMMARY.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-04-PLAN.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-04-SUMMARY.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-05-PLAN.md", ".planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-05-SUMMARY.md", "docs/runbooks/production-parity.md", "packages/mcp-server/src/rehearsal-env.ts", "scripts/parity-check.ts", "scripts/rehearsal.ts"]
@@ -19,18 +19,18 @@ human_verification:
 ## Goal Achievement
 
 **Phase Goal:** Production `substrate-mcp` serves the code on `main`, and every later proof has an isolated twin of it to rehearse against before anything live runs.
-**Verified:** 2026-11-18T12:21:13Z
+**Verified:** 2026-11-28T00:00:00Z
 **Status:** human_needed
-**Re-verification:** No — initial verification of this phase directory. The phase directory is absent under `.planning/phases/`; the prior verifier record lives at `.planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-VERIFICATION.md` (2026-10-10, HEAD `589a27c`). This record re-checks the four ROADMAP success criteria against HEAD `357d6b15` on branch `gsd/autonomous-rerun`.
+**Re-verification:** Refresh of the 2026-11-18 v1.8 record (HEAD `357d6b15`, status human_needed, 2/4). Re-checked at HEAD `cafc58e6`. Prior verifier record also at `.planning/milestones/v1.3-phases/16-production-parity-and-rehearsal-harness/16-VERIFICATION.md` (2026-10-10, HEAD `589a27c`). No product-code changes in scope; static evidence re-read, targeted tests re-run, no live-stack or live-host commands run.
 
 ### Observable Truths (ROADMAP success criteria)
 
 | # | Criterion | Status | Evidence |
 |---|-----------|--------|----------|
-| 1 | One command starts main's `substrate-mcp` on a scratch port against scratch Postgres and GreptimeDB with configurable surface tokens; one command tears it down. | ✓ VERIFIED | `scripts/rehearsal.ts` header (lines 1-14) defines `bun run rehearsal up|down|status|smoke|pause|unpause`; `up` starts the checkout's server on a scratch port (`DEFAULT_MCP_PORT = 17410`) in labelled local Docker containers (`REHEARSAL_LABEL = "substrate.rehearsal"`), and `down` removes them by that label. Per-surface tokens come from `--surfaces` (`DEFAULT_SURFACES_RAW`) and `parseOperator`. Store env is built by `buildRehearsalEnv` in `packages/mcp-server/src/rehearsal-env.ts`. Targeted run this session: `bun test packages/mcp-server/src/rehearsal-env.test.ts scripts/parity-check.test.ts scripts/rehearsal.test.ts` → 187 pass, 0 fail. A live `up`/`down` was not re-run here. |
-| 2 | With `SUBSTRATE_URL` pointed at the harness, a brief, an emit and a claim succeed, and production stores receive no row from the run. | ✓ VERIFIED (code path and recorded proof; not re-executed) | `scripts/rehearsal.ts` ~1632-1701: the fixed-order wire proof `smoke` calls `/brief`, `/events` (emit, expects 202 + `stored: true`), and `graph_claim` (expects `decision: granted`), reads only `consumer.env`, and refuses `:7410`. `rehearsal-env.ts` has `assertLoopback`, an allowlisted env (PATH/HOME/BUN_*), and a sentinel leak test that rejects `substrate.env`, `LINEAR_API_KEY`, `NOTION_API_KEY`. No-production-row evidence is the recorded 2026-10-08 proof run in `docs/runbooks/production-parity.md` (tag `rh-p16-proof-mv00v314`): production Greptime `agent_events` = 0; Postgres `graph_index`, `graph_nodes`, `graph_steps` = 0. That run is historical; it was not repeated because the live stack is out of scope for this verifier. |
-| 3 | After the operator's approved window, the PID of `substrate-mcp.service` owns `127.0.0.1:7410`, the unit has stopped restarting, and `/healthz` answers from `main`. | ? HUMAN_NEEDED (live operator state) | `infra/vps/substrate-mcp.service` and its drop-ins (`20-watchdog.conf` with `Type=notify`, `WatchdogSec=30`, `StartLimitIntervalSec=0`, `ConditionPathExists` on `/opt/agent-substrate/current`) exist and are documented. `scripts/parity-check.ts` encodes the check (`WATCHED_PORTS = [7410]`, `HEALTHZ_URL`, owner == `MainPID`, `/proc` cgroup). Whether the stray holder was retired and the unit now owns the port on the current release is a live fact. `.planning/milestones/v1.3-CLOSEOUT.md:34, :39, :123` says the parity restart was not verified after the 2026-10-14 correction merge. Not a code gap: the operator's window is the required action. |
-| 4 | A runbook records the parity check (unit PID owns the port, `/healthz` answers) and its rollback; running the check read-only reproduces criterion 3. | ✓ VERIFIED (runbook and rollback) / ? HUMAN_NEEDED (reproduction) | `docs/runbooks/production-parity.md` documents the check, exit codes (0 pass, 1 failed criterion, 2 could not ask), `--expect-restarts`/`--expect-start`, the two-mode "from main" rule, and a `## Rollback` section (line 211) for `deploy-release.sh rollback` and the harness `down`. The read-only reproduction against production needs the live host, so it is recorded above as a human item. |
+| 1 | One command starts main's `substrate-mcp` on a scratch port against scratch Postgres and GreptimeDB with configurable surface tokens; one command tears it down. | ✓ VERIFIED | `scripts/rehearsal.ts` header (line 3) defines `bun run rehearsal up|down|status|smoke|pause|unpause`; `up` starts the checkout's server on a scratch port (`DEFAULT_MCP_PORT = 17410`, line 75) in labelled local Docker containers (`REHEARSAL_LABEL = "substrate.rehearsal"`, line 69), and `down` removes them by that label. Per-surface tokens come from `--surfaces` (`DEFAULT_SURFACES_RAW`) and `parseOperator`. Store env is built by `buildRehearsalEnv` in `packages/mcp-server/src/rehearsal-env.ts` (line 292). Targeted run this session: `bun test packages/mcp-server/src/rehearsal-env.test.ts scripts/parity-check.test.ts scripts/rehearsal.test.ts` — 187 pass, 0 fail, 548 expect() calls. |
+| 2 | With `SUBSTRATE_URL` pointed at the harness, a brief, an emit and a claim succeed, and production stores receive no row from the run. | ✓ VERIFIED (code path and recorded proof; not re-executed) | `scripts/rehearsal.ts` (smoke wire proof ~1592-1701: `smokeCall`/`smokeTool` drive `/healthz`, `/brief`, `/events` emit expecting 202 + `stored: true`, `graph_register`, then `graph_claim` expecting granted; smoke refusals at ~1495-1513 reject production ports and non-loopback hosts; `PRODUCTION_PORTS = [7410, 7411, 6420]` line 72; `refusePort` line 137). `rehearsal-env.ts` has `assertLoopback` (line 220), an allowlisted env (`EXTRA_ENV_ALLOWLIST` line 64, `parseExtraEnv` line 86), and a sentinel leak test that rejects `substrate.env`, `LINEAR_API_KEY`, `NOTION_API_KEY`. No-production-row evidence is the recorded 2026-10-08 proof run in `docs/runbooks/production-parity.md` (tag `rh-p16-proof-mv00v314`, lines 131-132, zero-write evidence lines 153-155, results lines 299-301). |
+| 3 | After the operator's approved window, the PID of `substrate-mcp.service` owns `127.0.0.1:7410`, the unit has stopped restarting, and `/healthz` answers from `main`. | ? HUMAN_NEEDED (live operator state) | `infra/vps/substrate-mcp.service` (`ConditionPathExists` on `/opt/agent-substrate/current`, lines 12-13) and its drop-in `infra/vps/substrate-mcp.service.d/20-watchdog.conf.example` (`Type=notify` line 58, `WatchdogSec=30` line 60; operator-installed as `20-watchdog.conf`, not stored under `infra/vps/` directly — stale bare `20-watchdog.conf` path in prior records corrected here) exist and are documented. `scripts/parity-check.ts` encodes the check (652 lines; `WATCHED_PORTS = [7410]` line 20, `HEALTHZ_URL` line 284, owner == `MainPID`, `/proc` cgroup). Whether the stray holder was retired and the unit now owns the port on the current release is a live fact. `.planning/milestones/v1.3-CLOSEOUT.md:123` says the parity restart was not verified after the 2026-10-14 merge. |
+| 4 | A runbook records the parity check (unit PID owns the port, `/healthz` answers) and its rollback; running the check read-only reproduces criterion 3. | ✓ VERIFIED (runbook and rollback) / ? HUMAN_NEEDED (reproduction) | `docs/runbooks/production-parity.md` (322 lines) documents the check, exit codes (0 pass, 1 failed criterion, 2 could not ask), `--expect-restarts`/`--expect-start`, the two-mode "from main" rule, stray-holder retirement window (pid 3149064 retired ~17:14 UTC 2026-10-08, line 6; readings lines 105-106), and a `## Rollback` section (line 211) for `deploy-release.sh rollback` and the harness `down`. The read-only reproduction against production needs the live host, so it is recorded above as a human item. |
 
 **Score:** 2/4 criteria verified; 2 need the live operator window (criteria 3 and the reproduction half of 4).
 
@@ -38,19 +38,19 @@ human_verification:
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `scripts/rehearsal.ts` | Harness `up/down/status/smoke` CLI | ✓ VERIFIED | Present; refuses production ports `[7410, 7411, 6420]`; smoke wire proof at ~1632-1701. |
-| `packages/mcp-server/src/rehearsal-env.ts` | Scratch env builder | ✓ VERIFIED | `buildRehearsalEnv`, `assertLoopback`, allowlist, `parseExtraEnv`. |
+| `scripts/rehearsal.ts` | Harness `up/down/status/smoke/pause/unpause` CLI | ✓ VERIFIED | Present (usage line 1766 lists all six verbs); refuses production ports `[7410, 7411, 6420]` (`refusePort` line 137); smoke wire proof at ~1592-1701. |
+| `packages/mcp-server/src/rehearsal-env.ts` | Scratch env builder | ✓ VERIFIED | `buildRehearsalEnv` (line 292), `assertLoopback` (line 220), `EXTRA_ENV_ALLOWLIST` (line 64), `parseExtraEnv` (line 86). |
 | `scripts/parity-check.ts` | Read-only parity check | ✓ VERIFIED | 652 lines; read-only systemctl/ss/proc/`/healthz`; `bun run parity:check` in `package.json:43`. |
-| `docs/runbooks/production-parity.md` | Runbook with check and rollback | ✓ VERIFIED | Sections: check, parity evidence, isolated harness proof, installing the unit, rollback (line 211), two approved probes, who does what. |
-| `infra/vps/substrate-mcp.service` (+ drop-ins) | Unit that owns `:7410` | ✓ VERIFIED (file) / ? HUMAN_NEEDED (live) | Present; live ownership not checked here. |
-| Targeted tests | Harness and parity logic | ✓ VERIFIED | `bun test` on `rehearsal-env.test.ts`, `parity-check.test.ts`, `rehearsal.test.ts`: 187 pass, 0 fail (run this session). |
+| `docs/runbooks/production-parity.md` | Runbook with check and rollback | ✓ VERIFIED | Sections: check, parity evidence, isolated harness proof, installing the unit, rollback (line 211 `## Rollback`), two approved probes, who does what; proof tag `rh-p16-proof-mv00v314`. |
+| `infra/vps/substrate-mcp.service` (+ drop-ins) | Unit that owns `:7410` | ✓ VERIFIED (file) / ? HUMAN_NEEDED (live) | Present; `ConditionPathExists` on `/opt/agent-substrate/current`. Drop-in lives at `infra/vps/substrate-mcp.service.d/20-watchdog.conf.example` (operator installs as `20-watchdog.conf`); live ownership not checked here. |
+| Targeted tests | Harness and parity logic | ✓ VERIFIED | `bun test` on `rehearsal-env.test.ts`, `parity-check.test.ts`, `rehearsal.test.ts`: 187 pass, 0 fail, 548 expect() calls (run this session at HEAD `cafc58e6`). |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 |------|----|-----|--------|---------|
 | `scripts/rehearsal.ts` | `rehearsal-env.ts` | `buildRehearsalEnv` / `consumerEnvRecord` imports | ✓ WIRED | Imported at the top of `rehearsal.ts`. |
-| `scripts/rehearsal.ts` smoke | substrate-mcp `/brief`, `/events`, `graph_claim` | `smokeCall` / `smokeTool` against `SUBSTRATE_URL` from `consumer.env` | ✓ WIRED | Fixed order brief → emit → register → claim. |
+| `scripts/rehearsal.ts` smoke | substrate-mcp `/brief`, `/events`, `graph_claim` | `smokeCall` / `smokeTool` against `SUBSTRATE_URL` from `consumer.env` | ✓ WIRED | Fixed order brief → emit → register → claim (~1668-1696). |
 | `package.json` | `scripts/parity-check.ts` | `parity:check` script | ✓ WIRED | `package.json:43`. |
 | `docs/runbooks/production-parity.md` | `scripts/parity-check.ts` | documented command `bun run parity:check` | ✓ WIRED | Runbook names the command, flags and exit codes. |
 
@@ -83,7 +83,7 @@ None blocking. No TODO/FIXME/placeholder markers were introduced in the covered 
 
 ### Advisory (New Scope)
 
-None.
+None. One stale-path correction applied in this refresh: prior records named `infra/vps/20-watchdog.conf`; the file is actually tracked at `infra/vps/substrate-mcp.service.d/20-watchdog.conf.example` and operator-installed as `20-watchdog.conf`. No product-code change.
 
 ### Human Verification Required
 
@@ -92,10 +92,10 @@ None.
 
 ### Gaps Summary
 
-No gaps. The harness, the scratch env, the parity check and the runbook (with rollback) are present in the codebase, and the targeted tests pass. Criteria 3 and the reproduction half of 4 are live operator facts, so the status is `human_needed`, not `gaps_found`.
+No gaps. The harness, the scratch env, the parity check and the runbook (with rollback) are present in the codebase, and the targeted tests pass (187 pass / 0 fail at HEAD `cafc58e6`). Criteria 3 and the reproduction half of 4 are live operator facts, so the status is `human_needed`, not `gaps_found`.
 
 ---
 # Phase 16 Verification
 
-_Verified: 2026-11-18T12:21:13Z_
+_Verified: 2026-11-28T00:00:00Z_
 _Verifier: Claude (gsd-verifier)_

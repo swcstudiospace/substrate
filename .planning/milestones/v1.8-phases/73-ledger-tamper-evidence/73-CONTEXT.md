@@ -1,48 +1,32 @@
-# Phase 73 Context: Ledger tamper evidence
+# Phase 73: Ledger tamper evidence - Context
 
-Source of truth: `.planning/ROADMAP.md` Phase 73 (success criteria 1 and 2). Discovery map: scout pass on origin/main `b1b42f92`, 2026-11-01.
+Gathered: 2026-11-28
+Status: Ready for planning
+Classification: verification-refresh (code shipped in PR #201; report stale, no behavior change)
 
-## Goal
+<domain>
+Refresh-only. Tamper-evidence (memo v2 `heads_root`, `graph_chain_leaves`, `compareToAnchoredHead`, `verifyGraph` trusted verdict) merged to main as PR #201 (83779a1d). Latest VERIFICATION.md (2026-11-20) is passed 2/2 at 13bdade5. Since then HEAD moved; phase-73 paths are behaviorally unchanged (ledger pkg + anchor.ts + reanchor-plan.ts zero-diff; event.ts only gained additive phase-76 `StoredEvent`; greptime.ts hunks touch no leaves/heads symbols). Live devnet/operator items stay deferred by design (D73-05).
+</domain>
 
-A rewrite, reorder, deletion or tail truncation of the event ledger is detected by recomputing the chain from stored rows, and the verified head is anchored. Criterion 1 is proven by tests against a head saved before the change. Criterion 2 requires each graph's chain head to be recorded in the hourly anchor, and that recorded head is the only trusted proof. A head recomputed from stored rows is never used as the proof.
+<decisions>
+- Refresh, don't reimplement: re-run the recorded suites at HEAD and re-anchor refs. Rationale: zero behavioral diff in phase-73 paths since the passed verification.
+- Fix stale `covered_files` paths (`.planning/phases/73-…` no longer exists; archive lives at `milestones/v1.8-phases/73-ledger-tamper-evidence/`). Rationale: path-stale entries break the next verifier's file reads.
+- Keep the four live-network items operator-gated (devnet v2 send, adoption path, boot DDL, mixed-version verify). Rationale: D73-05 defers them by design; not closable from the repo.
+- Leave the older `73-VERIFICATION.md` (human_needed + owner override) as history. Rationale: superseded by the passed VERIFICATION.md; rewriting history hides the override trail.
 
-## Verified facts (scout, file:line on origin/main)
+### Claude's Discretion
+- If the refresh run surfaces a real regression in shared files (`service.ts`, `greptime.ts`), escalate to gap-closure instead of forcing a pass.
+</decisions>
 
-- Ledger events live in GreptimeDB table `agent_events` (`packages/mcp-server/src/greptime.ts` ~968-991). The primary key is `(surface, repo, graph_id, kind)`. There is no sequence column, so order comes only from `prev` links.
-- `verifyChain` (`packages/mcp-server/src/event.ts:313-326`) recomputes each `hash` and checks each `prev`. It returns `{ok, brokenAt, reason}`. It takes no external head, cannot detect tail truncation, and cannot detect a self-consistent rewrite.
-- `verifyGraph` (`packages/mcp-server/src/service.ts:7144-7184`) reads rows, groups by session, calls `verifyChain`, then `hourReport`. Missing ids come from the `event_ingest` table (~7513-7516). `VerifyVerdict` is at 715-731.
-- The hourly anchor (`packages/mcp-server/src/anchor.ts`, `runAnchorJob` 356, `anchorRow` 327-345) records one root and one count per UTC hour across all graphs. No per-graph head is recorded anywhere today.
-- Memo (`packages/ledger/src/memo.ts`): `MEMO_PREFIX = "substrate:v1:"` (line 8), `MEMO_RE` line 9, `formatMemo` 22, `parseMemo` 32. The v1 memo has no room for a graph id or head.
-- Merkle: `merkleRootHex` (`packages/ledger/src/merkle.ts:44`, RFC 6962); `merkleAuditPath` 46, `verifyAuditPath` 81 (`merkle-proof.ts`).
-- Real devnet send: `anchor-run.ts` via `execFileRunner` (`packages/ledger/src/solana.ts:89`). `Runner` (line 86) is the fake-transport seam.
+<code_context>
+Reusable: `packages/ledger/src/{memo,heads,merkle}.ts`, `packages/mcp-server/src/{anchor,event,greptime,reanchor-plan}.ts`, tests `{memo,heads,anchor}.test.ts` + `service.test.ts:5261-5355`, docs `greptime-ledger.md:550-556`, `corpus-proofs.md:120`. Patterns: heads keyed by (graph, session); leaves written before the anchors row; `trusted` only against on-chain v2 `heads_root`.
+Integration: anchor job → devnet memo; `verifyGraph` → `compareToAnchoredHead` + stored-leaves `heads_root` reproduction.
+</code_context>
 
-## Locked decisions (autonomous, per DECISION_POLICY)
+<specifics>
+Refresh steps: `bun test` the ledger + anchor/event/service tamper suites at HEAD; confirm 2/2 criteria still green; rewrite VERIFICATION `covered_files` to the `milestones/v1.8-phases/…` paths and re-anchor `service.ts`/`anchor.ts` line refs; keep status passed with the D73-05 operator deferrals noted.
+</specifics>
 
-**D73-01 Memo version.** Keep the v1 memo and its root derivation unchanged so existing anchors still verify. Add memo `substrate:v2:` that carries the v1 hour root and count plus `heads_root`, a Merkle root over per-(graph, session) head records sorted by graph id and then session id. Options considered: (a) change v1 derivation, rejected because it invalidates every anchored hour; (b) keep heads off-chain only, rejected because off-chain heads are not trusted proof; (c) chosen, a backward-compatible v2 memo. `parseMemo` accepts both versions.
-
-**D73-02 Per-(graph, session) head record.** Chains are per session: `verifyGraph` groups events by `session_id` before `inChainOrder` (`service.ts:7157-7168`), and `inChainOrder` follows one start through `prev` links (`event.ts:291-305`), so a graph-level leaves list would depend on read order. For each (graph, session) pair with events in a UTC hour, record `{graph_id, session_id, period_start, count, leaves_root, head_event_id, head_hash}`. `session_id` is the empty string for events without one, the same bucket `verifyGraph` uses. `leaves_root` is the Merkle root of that pair's event hashes in chain order. Also store the ordered `(event_id, hash)` list in a new GreptimeDB table `graph_chain_leaves` keyed by (graph_id, session_id, period_start), written at anchor time. The list lets the verifier name the first differing event id after a rewrite, which a head hash alone cannot do. The on-chain `heads_root` commits to every `leaves_root`, so a tampered stored list is detectable.
-
-**D73-03 Verdict language.** `verifyChain` keeps its current signature. A new `compareToAnchoredHead` takes the trusted head and the stored leaves, then reports: `first_differing_event_id` for edits and rewrites; `first_missing_event_id` for deletion and tail truncation, using the stored leaf list as the expected set. A separate verdict, `stored-leaves-mismatch`, means the stored list does not match the on-chain `leaves_root`.
-
-**D73-04 Trusted head only.** `verifyGraph` reports `trusted: true` only when the comparison runs against a v2 anchored head whose `heads_root` verified on chain. v1-only hours and unanchored hours report `trusted: false` with an explicit reason. They never fall back to a recomputed head.
-
-**D73-05 Live steps are not run.** The code path, memo v2 and table DDL ship and are tested with the `Runner` fake and fake Greptime. No devnet transaction is sent, and no production DDL is applied. Those are operator-gated per the v1.8 milestone rules.
-
-**D73-06 Storage pattern.** The new table follows the existing `CREATE TABLE IF NOT EXISTS` DDL pattern in `greptime.ts`. There is no PostgreSQL migration.
-
-**D73-07 Test harness.** Criterion 1 tests use the existing fake Greptime and runner harnesses from the anchor and event tests. Real PostgreSQL is not needed, because ledger events live in GreptimeDB.
-
-## Scope boundaries
-
-- In: memo v2 and parser; per-(graph, session) head builder; stored leaves table and writer; `compareToAnchoredHead`; `verifyGraph` trusted verdict; tests for edit, middle deletion, tail truncation, full rewrite with recalculated `hash` and `prev`; a two-session graph whose chains verify per session and give the same verdict under every read order; the untrusted-v1 and unanchored cases; a documentation update to the memo contract.
-- Out: live devnet sends, anchor funding, production DDL, any change to `agent_events` columns, any new event kind (Phase 17 froze the vocabulary).
-
-## Risks
-
-- A stored-leaves table that grows without bound. Mitigation: one row per graph-event per hour, bounded by the hour's events, and a documented retention note rather than deletion.
-- A verifier that trusts stored leaves without checking `leaves_root`. Mitigation: D73-03 requires the on-chain check first.
-- Memo size. v2 stays far below the Solana memo limit (`heads_root` adds 64 hex characters).
-
-## Execution order
-
-Serial, because each unit consumes the previous unit's output: U1 (ledger memo v2) → U2 (head builder, leaves table, anchor writer) → U3 (verifier and `verifyGraph` verdict, with criterion 1 tests) → U4 (docs). Parallel work is not safe here: U2 and U3 share the leaf record type, and STATE writes are serialized.
+<deferred>
+Live devnet v2 send + read-back; live adoption-path behavior; boot-time leaves DDL decision; mixed v1/v2 verify on a real graph. All operator-gated, none blocking the refresh.
+</deferred>

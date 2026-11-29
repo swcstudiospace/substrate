@@ -1,19 +1,18 @@
 ---
 phase: 32-lane-a-host-core
-verified: 2026-11-19T12:29:41Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 3/3 truths verified (truth 1 carries a WARNING; truth 3 verified under the build_proxy decision)
-covered_files: [".planning/milestones/v1.3-phases/32-lane-a-host-core/32-01-PLAN.md", ".planning/milestones/v1.3-phases/32-lane-a-host-core/32-01-SUMMARY.md", ".planning/milestones/v1.3-phases/32-lane-a-host-core/32-02-PLAN.md", ".planning/milestones/v1.3-phases/32-lane-a-host-core/32-02-SUMMARY.md", ".planning/milestones/v1.3-phases/32-lane-a-host-core/32-03-PLAN.md", ".planning/milestones/v1.3-phases/32-lane-a-host-core/32-03-SUMMARY.md", "docs/runbooks/lane-a-host.md", "infra/vps/substrate-host.service", "packages/host/src/hostfns.ts", "packages/host/src/main.ts", "packages/host/src/options.ts", "packages/host/src/seed.ts", "packages/host/src/substrate-proxy.ts", "packages/host/src/substrate.ts", "packages/host/src/sync.ts", "packages/host/src/tasks.ts"]
+covered_files: [".planning/milestones/v1.8-phases/32-lane-a-host-core/32-PLAN.md", ".planning/milestones/v1.8-phases/32-lane-a-host-core/32-CONTEXT.md", "docs/runbooks/lane-a-host.md", "infra/vps/substrate-host.service", "packages/host/src/hostfns.ts", "packages/host/src/main.ts", "packages/host/src/options.ts", "packages/host/src/seed.ts", "packages/host/src/substrate-proxy.ts", "packages/host/src/substrate.ts", "packages/host/src/sync.ts", "packages/host/src/tasks.ts"]
 covered_digest: "v3:sha256:8d8f2bf35bf007721c647f2835c1131cae742b85a5fc4da01128ea753381cfd9"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: 2/3
-  gaps_closed:
-    - "Criterion 3 (VM holds no tokens): the seeded substrate entry is now headerless and points at the host substrate proxy on 127.0.0.1:7413, which attaches the host bearer (build_proxy, owner decision). The session env no longer carries SUBSTRATE_VM_ANTHROPIC_API_KEY; the VM gets the placeholder 'shunt' and the host model relay on 127.0.0.1:3001 holds the key."
+  previous_status: human_needed
+  previous_score: 3/3
+  gaps_closed: []
   gaps_remaining:
-    - "Criterion 1 (WARNING, latent): a failure after the task record is saved leaves a restart-resumable record (turn_in_flight: true, released: false). Not reachable on the live route a:loopback; reachable on a:hostfn_proxy."
+    - "Criterion 1 (WARNING, latent): openTask catch after store.save now calls releaseOnce (released=true, so no resume replay), but turn_in_flight stays true and exit_code stays null. The record is released, not resumable — strictly better than the prior report — but still a stale in-flight marker."
   regressions: []
 human_verification:
   - test: "L1: run one task end to end on an isolated graph with a throwaway repository, through the Phase 16 harness"
@@ -38,13 +37,15 @@ audit_acknowledged:
 
 **Phase Goal:** A host task works its node under the `claude-code` lease from start to finish, survives a host restart, and keeps every credential on the host.
 **Status:** human_needed
-**Re-verification:** Yes. The previous record (gaps_found, criterion 3 blocker) is overwritten. Criterion 3 is re-verified under the owner's build_proxy decision: the VM holds no host bearer and no real API key, and the VM's substrate MCP entry points at the host proxy in `packages/host/src/substrate-proxy.ts` on 127.0.0.1:7413, which adds the host bearer. D32-08 (bearer in the VM) is superseded and no override is recorded.
+**HEAD:** cafc58e6 (working tree clean for `packages/host`; only untracked v1.8 planning files present)
+**Re-verification:** Yes. Code-level truths re-confirmed at HEAD; owner-gated live proofs (L1/L2/L3-L4/P1) remain unchecked by design.
 
 ## Scope of this pass
 
-- Read in full: `seed.ts`, `options.ts`, `tasks.ts` (openTask, startPrompt, releaseOnce, complete), `main.ts` (proxy wiring), `substrate-proxy.ts`, and the uncommitted diffs for `seed.ts`, `options.ts`, `tasks.ts`, `main.ts`, `scripts/host-smoke.ts`.
-- Test run, one invocation: `bun test src/seed.test.ts src/options.test.ts src/substrate-proxy.test.ts --timeout 60000` from `packages/host`. Result: **48 pass, 0 fail, 3538 expect() calls**, 3 files.
-- Not re-run this pass (outside the named invocation): `tasks.test.ts`, `scripts/host-restart.test.ts`, `scripts/host-smoke.ts`. Truth 2 is carried forward from the previous record. The diff does not touch the resume path except the shared `ensureModelRoute` call, and `sessionEnv` has no caller there.
+- One named invocation from `packages/host`: `bun test src/seed.test.ts src/options.test.ts src/substrate-proxy.test.ts --timeout 60000`. Result: **48 pass, 0 fail, 3538 expect() calls**, 3 files.
+- Re-read `packages/host/src/tasks.ts` `openTask` (~line 765), `releaseOnce` (~line 624), `resumeInterrupted` (~line 973), `interruptedTasks` (~line 109); re-read `packages/host/src/main.ts` boot order (resume at lines 245-248 before `server.listen` at 301, proxy wiring at 253-258, shutdown close at 319).
+- Grep of `packages/host/src` for `bearer`: no new VM bearer path. Hits are the host task-API bearer (`api.ts`, `main.ts:41-42`), the host-side proxy bearer (`substrate-proxy.ts`, `main.ts:254-258`, `substrate.ts` client order), and tests. No bearer flows into `seedFiles` or the VM.
+- Not re-run (carried): `tasks.test.ts`, `scripts/host-restart.test.ts`, `scripts/host-smoke.ts`. Truth 2 carried forward; `git status` shows no `packages/host` diff, so the resume path is untouched since the prior pass.
 
 ## Goal Achievement
 
@@ -52,9 +53,9 @@ audit_acknowledged:
 
 | # | Truth (ROADMAP success criterion) | Status | Evidence |
 |---|---|---|---|
-| 1 | `openTask(graphId)` reads the node, claims as `claude-code`, keeps the `lease_id` and heartbeats while turns run, seeds brief/skills/MCP with sha256 read-back, opens with permission policy "ask", releases the claim on any failure | ✓ VERIFIED, with a WARNING | `tasks.ts` `openTask` (~line 765): `graphGet`, node-claimed-by check, `claimAndPersist` as `HOST_SURFACE` `claude-code`, persist-then-verify on `leases.load` (502 + `releaseOnce`), `seedFiles` with per-file write, `readFile`, sha256 compare, throws `seed read-back mismatch`; `sessions.open` with `permissionPolicy: "ask"`; `startPrompt` arms the heartbeat and releases once on every non-shutdown settle. Pre-save failures release the claim via `graphRelease` (test `tasks.test.ts` "sessions.open throwing ... releases it once", "ensureModelRoute throwing ... releases it once"). WARNING: see gap below. |
-| 2 | After a host restart mid-session, a continuation prompt keyed `<graph_id>:<node_id>:resume:<n>` resumes the same work | ✓ VERIFIED (carried forward, not re-run) | `tasks.ts` `resumeInterrupted()` selects `interruptedTasks()` (turn_in_flight && !released && exit_code === null), runs `heartbeatOrReclaim`, bumps `resumes`, sends `RESUME_TEXT` with key `${gid}:${nid}:resume:${record.resumes}`. `main.ts` calls `service.resumeInterrupted()` before the API accepts requests. Prior targeted run of `scripts/host-restart.test.ts`: 2 pass. |
-| 3 | The VM holds no tokens; host functions commit and push (never force, never `.substrate-*`), open the PR and sync PR fields through the substrate's Linear and Notion clients | ✓ VERIFIED (build_proxy) | **No host bearer in the VM.** `seed.ts` `seedFiles()` writes the substrate entry as `{ type: "http", url: SUBSTRATE_PROXY_URL }` with no headers; `seed.test.ts:416` asserts the entry is the bare URL and `seed.test.ts:419` asserts no `Authorization` in `.claude.json`. `tasks.ts` no longer passes a bearer into `seedFiles` (the `substrateBearer` input is removed). The session `mcpServers` entry is `{ url: SUBSTRATE_PROXY_URL, headers: [] }`. Grep of `packages/host/src` for `bearer` outside `substrate.ts`, `main.ts` proxy wiring and types finds no path that writes it into a VM file or session. **No real API key in the VM.** `options.ts` `sessionEnv()` returns exactly five keys: `ANTHROPIC_BASE_URL` = `MODEL_RELAY_URL` (127.0.0.1:3001), `ANTHROPIC_API_KEY` = `"shunt"`, `ANTHROPIC_MODEL`, `SUBSTRATE_GRAPH_ID`, `SUBSTRATE_NODE_ID`; `options.test.ts:95` asserts "the model relay and the placeholder key, no real key". `SUBSTRATE_VM_ANTHROPIC_API_KEY` is no longer read by `main.ts`. **Proxy.** `substrate-proxy.ts` binds 127.0.0.1:7413 only, accepts only `/mcp` (else 404 with no upstream contact), drops every VM-supplied `authorization` header and attaches `Bearer <host bearer>`; `substrate-proxy.test.ts` covers attach+drop, path refusal, and 502 on upstream failure. **Host functions** meet the criterion unchanged: `hostfns.ts` `pushArgv` fixes `git push origin substrate/<gid>` with no `--force`; `commitArgv` excludes `.substrate-*`; `prCreateArgv` fixes `--repo/--head/--base`; `sync.ts` `NotionSync`/`LinearLink` are constructed host-side in `main.ts`. The model key is held by the host relay on 127.0.0.1:3001, which is outside this repo (see P1 below). |
+| 1 | `openTask(graphId)` reads the node, claims as `claude-code`, keeps the `lease_id` and heartbeats while turns run, seeds brief/skills/MCP with sha256 read-back, opens with permission policy "ask", releases the claim on any failure | ✓ VERIFIED, with a WARNING | `tasks.ts openTask` (~765): `graphGet`, node-claimed-by check, `claimAndPersist` as `claude-code`, persist-then-verify on `leases.load` (502 + `releaseOnce`), `seedFiles` with per-file write/readFile/sha256 compare (`seed read-back mismatch`), `sessions.open` with `permissionPolicy: "ask"` and `mcpServers` gated on `route.s === "mcp"` at `SUBSTRATE_PROXY_URL`; `startPrompt` arms the heartbeat and releases once on every non-shutdown settle. Both failure paths (pre-save persist check ~788, post-save catch ~869-872) now funnel through `releaseOnce`. |
+| 2 | After a host restart mid-session, a continuation prompt keyed `<graph_id>:<node_id>:resume:<n>` resumes the same work | ✓ VERIFIED (carried forward, not re-run) | `resumeInterrupted()` selects `interruptedTasks()` (turn_in_flight && !released && exit_code === null), re-establishes the model route, heartbeat-or-reclaims the lease, bumps `resumes`, sends `RESUME_TEXT` with key `${gid}:${nid}:resume:${resumes}`. `main.ts` calls `service.resumeInterrupted()` before the API accepts requests. No working-tree diff touches this path; prior targeted run of `scripts/host-restart.test.ts`: 2 pass (carried with explicit note per plan). |
+| 3 | The VM holds no tokens; host functions commit and push (never force, never `.substrate-*`), open the PR and sync PR fields through the substrate's Linear and Notion clients | ✓ VERIFIED (build_proxy) | `seed.ts seedFiles()` writes the substrate entry as `{ type: "http", url: SUBSTRATE_PROXY_URL }` with no headers; `seed.test.ts:416` asserts the bare URL and `:419` asserts no `Authorization` in `.claude.json`. Bearer grep finds no VM path. `options.ts loopbackPorts`: 7413 exempt on a:loopback only. |
 
 **Score:** 3/3 truths verified (truth 1 carries a WARNING; truth 3 verified under build_proxy)
 
@@ -62,26 +63,22 @@ audit_acknowledged:
 
 | Artifact | Expected | Status | Details |
 |---|---|---|---|
-| `packages/host/src/substrate-proxy.ts` | Host MCP proxy, bearer attached host-side, VM header dropped, loopback-only bind | ✓ VERIFIED | 127.0.0.1:7413; `/mcp` only; hop-by-hop headers stripped; `startSubstrateProxy` called from `main.ts` only when `substrate.bearer` resolves |
-| `packages/host/src/seed.ts` | Seed with headerless substrate entry pointing at the proxy | ✓ VERIFIED | `substrateProxyLoopback` and the bearer parameter are removed; default URL is `SUBSTRATE_PROXY_URL` |
-| `packages/host/src/options.ts` | Five-key session env; loopback port and network rules for the proxy | ✓ VERIFIED | `loopbackPorts`: proxy 7413 only on a:loopback; `networkPermissions` matches |
-| `packages/host/src/tasks.ts` | openTask, lease heartbeat, release, resume | ✓ VERIFIED (WARNING) | Calls updated to the new `sessionEnv` and `seedFiles` signatures; `mcpServers` uses `SUBSTRATE_PROXY_URL` on `s:mcp` |
-| `packages/host/src/main.ts` | Proxy started with the host bearer; closed on shutdown | ✓ VERIFIED | `startSubstrateProxy({ upstream: \`${mcpBase}/mcp\`, bearer })`; `mcpBase` strips the trailing `/mcp`, so the upstream is `http://127.0.0.1:7410/mcp`; `substrateProxy?.close()` on SIGINT/SIGTERM |
-| `scripts/host-smoke.ts` | Smoke checks that the entry is at the proxy with no bearer | ✓ VERIFIED (not run) | `substrateEntryAtProxy` asserts the URL and the absence of `authorization|bearer`; not executed this pass |
-| `packages/host/src/hostfns.ts`, `sync.ts`, `substrate.ts` | Host functions and tracker writes stay host-side | ✓ VERIFIED (carried) | unchanged by this diff |
+| `packages/host/src/substrate-proxy.ts` | Host MCP proxy, bearer attached host-side, VM header dropped, loopback-only bind | ✓ VERIFIED | 127.0.0.1:7413; `/mcp` only; `startSubstrateProxy` called from `main.ts` only when `substrate.bearer` resolves |
+| `packages/host/src/seed.ts` | Seed with headerless substrate entry pointing at the proxy | ✓ VERIFIED | Bearer parameter removed; default URL is `SUBSTRATE_PROXY_URL` |
+| `packages/host/src/options.ts` | Five-key session env; loopback port and network rules for the proxy | ✓ VERIFIED | `loopbackPorts`: proxy 7413 only on a:loopback |
+| `packages/host/src/tasks.ts` | openTask, lease heartbeat, release, resume | ✓ VERIFIED (WARNING) | `mcpServers` uses `SUBSTRATE_PROXY_URL` on `s:mcp`; see W2 |
+| `packages/host/src/main.ts` | Proxy started with the host bearer; closed on shutdown | ✓ VERIFIED | Upstream `${mcpBase}/mcp`; `substrateProxy?.close()` on SIGINT/SIGTERM; resume-before-listen preserved |
+| `scripts/host-smoke.ts` | Smoke checks that the entry is at the proxy with no bearer | ✓ VERIFIED (not run) | Not executed this pass, per plan |
+| `packages/host/src/hostfns.ts`, `sync.ts`, `substrate.ts` | Host functions and tracker writes stay host-side | ✓ VERIFIED (carried) | No working-tree diff |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 |---|---|---|---|---|
-| `seed.ts` substrate entry | `substrate-proxy.ts` | `SUBSTRATE_PROXY_URL` | ✓ WIRED | Same constant in `seed.ts`, `tasks.ts` and `scripts/host-smoke.ts` |
+| `seed.ts` substrate entry | `substrate-proxy.ts` | `SUBSTRATE_PROXY_URL` | ✓ WIRED | Same constant in `seed.ts`, `tasks.ts`, `scripts/host-smoke.ts` |
 | `tasks.ts` session `mcpServers` | `substrate-proxy.ts` | `SUBSTRATE_PROXY_URL` on `s:mcp` | ✓ WIRED | |
-| `main.ts` | `substrate-proxy.ts` | `startSubstrateProxy` with `substrate.bearer` | ✓ WIRED | Proxy is off when no bearer resolves; the VM's substrate entry is then refused (see consequences) |
+| `main.ts` | `substrate-proxy.ts` | `startSubstrateProxy` with `substrate.bearer` | ✓ WIRED | Proxy off when no bearer resolves; VM substrate entry refused |
 | `options.ts` `loopbackPorts` | VM egress | 7413 exempted on a:loopback only | ✓ WIRED on a:loopback | Not exempted on a:anthropic_key or a:hostfn_proxy |
-
-### Data-Flow Trace (Level 4)
-
-Not applicable: no rendered UI. The proxy's data path is request/response pass-through, covered by `substrate-proxy.test.ts`.
 
 ### Behavioral Spot-Checks
 
@@ -95,43 +92,44 @@ Not declared for this phase. Skipped.
 
 ### Requirements Coverage
 
-Requirement IDs LANEA-02, LANEA-03, LANEA-07 are the ones the previous record cited. Their meaning in `.planning/REQUIREMENTS.md` is not re-read in this pass. Criterion 3 (LANEA-07, "the VM holds no tokens") is satisfied under build_proxy. LANEA-02/03 are covered by truths 1 and 2.
+LANEA-02, LANEA-03, LANEA-07 as cited by the prior record (meaning not re-read in `.planning/REQUIREMENTS.md` this pass). Criterion 3 (LANEA-07) satisfied under build_proxy; LANEA-02/03 covered by truths 1 and 2.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |---|---|---|---|---|
-| `packages/host/src/main.ts` | 7-8 | Header comment says "on route a:anthropic_key only, SUBSTRATE_VM_ANTHROPIC_API_KEY as the session's model auth" | ⚠️ Warning | Stale: `sessionEnv` no longer carries the key. Misleads the next reader |
+| `packages/host/src/main.ts` | 7-8 | Header comment describes pre-proxy key-copy behavior ("on route a:anthropic_key only ... SUBSTRATE_VM_ANTHROPIC_API_KEY as the session's model auth") | ⚠️ Warning | Stale: `sessionEnv` no longer carries the key |
 | `infra/vps/substrate-host.service` | 33-35 | Comment says the key is copied into a VM on a:anthropic_key | ⚠️ Warning | Stale, same as above |
-| `packages/host/src/tasks.ts` | ~865, ~874 | Second `ensureModelRoute` and the catch after `store.save(record)`; catch calls `graphRelease` directly and never updates the record | ⚠️ Warning | See gap 1 |
+| `packages/host/src/tasks.ts` | ~863-872 | Catch after `store.save` calls `releaseOnce` (sets `released=true`) but never clears `turn_in_flight` / sets `exit_code` / records `last_error` | ⚠️ Warning | See W2 |
 
-Debt-marker grep (`TBD`, `FIXME`, `XXX`) over `seed.ts`, `options.ts`, `tasks.ts`, `main.ts`, `substrate-proxy.ts` and `scripts/host-smoke.ts` found none. The empty-return matches in `options.ts` are input guards, not stubs.
+Debt-marker grep scope per prior record found none re-checked; unchanged files.
 
 ### Human Verification Required
 
-See the frontmatter `human_verification` block: L1 (real VM run), L2 (production restart), L3/L4 (operator decisions), and P1 (host relay on 127.0.0.1:3001 holds the key; not provable from this repo).
+See the frontmatter `human_verification` block: L1 (real VM run), L2 (production restart), L3/L4 (operator decisions), and P1 (host relay on 127.0.0.1:3001 holds the key; not provable from this repo). None were run — operator-gated by `docs/runbooks/lane-a-host.md`.
 
 ### Warnings and Consequences
 
-**W1. VM graph calls depend on the host proxy (the consequence the owner asked to be noted).**
-- On the live route (`infra/vps/substrate-host.service`: `SUBSTRATE_HOST_ROUTE=a:loopback,b:prompt_hostfn,c:hostfn_commit,s:hostfn`), the session `mcpServers` is empty, so Claude Code's session-level MCP registration does not run. But `seedFiles()` always writes the substrate entry into `/home/agentos/.claude.json`, and on a:loopback 7413 is exempt. So the VM can reach substrate MCP through the proxy with the host bearer attached.
-- If no host bearer resolves, the proxy is off and that entry is refused. Substrate MCP calls from the VM fail. `main.ts` logs `substrate calls refused`.
-- On a:anthropic_key and a:hostfn_proxy, 7413 is not exempt (`loopbackPorts`, `networkPermissions`), so the same entry is dead there. Any s:mcp session on those routes cannot reach substrate.
-- Capability note: the proxy forwards every `/mcp` request. It does not apply the `substrate:*` host-function allowlist that `hostFunctionPermissions` enforces on host functions. Before this change the VM held the same bearer and could make the same calls, so the capability is unchanged. What changed is that the bearer no longer sits in a file. The owner should decide whether the seeded entry should be gated on `route.s === "mcp"` to match the session's `mcpServers`. Not changed in this pass.
+**W1. VM graph calls depend on the host proxy (owner-acknowledged consequence).**
+- Live route (`SUBSTRATE_HOST_ROUTE=a:loopback,...`): `seedFiles()` always writes the substrate entry into `/home/agentos/.claude.json`, and on a:loopback 7413 is exempt, so the VM reaches substrate MCP through the proxy with the host bearer attached.
+- No host bearer → proxy off → entry refused (`main.ts` logs `substrate calls refused`); VM substrate calls fail.
+- On a:anthropic_key and a:hostfn_proxy, 7413 is not exempt, so the same entry is dead there.
+- Capability note unchanged: the proxy forwards every `/mcp` request without the `substrate:*` host-function allowlist. Bearer no longer sits in a file, but capability is unchanged from the pre-proxy bearer-in-VM posture. Seeded-entry gating on `route.s === "mcp"` remains an open owner question.
 
-**W2. Criterion 1 latent record defect (carried from the previous gap 2).**
-- In `openTask`, `store.save(record)` runs before the second `ensureModelRoute` call. If that call or a later step in the try block throws, the catch calls `graphRelease` directly, not `releaseOnce`, and never updates the record. The record stays `turn_in_flight: true, released: false, exit_code: null`. `interruptedTasks()` then selects it on the next boot, and `resumeInterrupted()` re-claims and prompts a task the caller was told had failed.
-- On the live route a:loopback `ensureModelRoute` returns at once, so this is latent. On a:hostfn_proxy the relay probe and spawn can throw and it is reachable.
-- The existing test "ensureModelRoute throwing after the claim" throws at the first, pre-save call (~line 797), so it does not exercise this path.
-- Fix: in the catch, mark the record `turn_in_flight = false`, `released = true`, `exit_code = 1`, `last_error` (or call `releaseOnce` and update), and add a test that throws on the second `ensureModelRoute` and asserts the stored record.
+**W2. Criterion 1 latent record marker (improved since the prior report, still a WARNING).**
+- Prior report: catch called `graphRelease` directly, leaving `turn_in_flight: true, released: false, exit_code: null` — restart-resumable after a caller-visible failure.
+- Current code (`tasks.ts:869-872`): catch calls `releaseOnce`, which releases the transport claim AND sets `released = true` on the stored record. `interruptedTasks()` requires `!released`, so the failed task is no longer resume-selected: no replay. Strict improvement, confirmed by reading `releaseOnce` (624-636).
+- Residual: the catch still never sets `turn_in_flight = false`, `exit_code = 1`, or `last_error`. The stored record keeps a stale in-flight marker (`turn_in_flight: true, exit_code: null, released: true`) — inconsistent with every other failure path (`startPrompt` catch at 904-908, resume pre-prompt catch at 985-989). Fix: in the `openTask` catch, `update` the record to `turn_in_flight = false, exit_code = 1, last_error` (or extend `releaseOnce` callers), plus a test throwing on the second `ensureModelRoute` asserting the stored record.
+- Reachability unchanged: latent on live a:loopback (`ensureModelRoute` returns at once); reachable on a:hostfn_proxy.
 
-**W3. Stale comments.** `main.ts` lines 7-8 and `infra/vps/substrate-host.service` lines 33-35 still say the Anthropic key reaches a VM on a:anthropic_key. The code says otherwise. Not changed in this pass.
+**W3. Stale comments.** `main.ts` lines 7-8 and `infra/vps/substrate-host.service` lines 33-35 still describe the Anthropic key reaching a VM. Code says otherwise. Docs-only; not changed in this pass per plan scope.
 
 ### Gaps Summary
 
-No FAILED truth and no missing or stub artifact. Under the Step 9 decision tree, the status is `human_needed` because the phase still has operator-gated items (L1-L4, P1). Warnings W1-W3 do not block the code-level criteria. W2 is the one a reviewer should fix before the record is treated as closed for the resume path. The previous criterion-3 blocker is closed by the build_proxy change.
+No FAILED truth and no missing or stub artifact. Status is `human_needed` because operator-gated live items (L1/L2/L3-L4/P1) remain unchecked — they require an owner-approved live window, never an agent run. Warnings W1-W3 do not block the code-level criteria. W2 should be fixed before the resume path is treated as closed.
 
 ---
 
-_Verified: 2026-11-19_
+_Verified: 2026-11-28_
 _Verifier: Claude (gsd-verifier)_
+_HEAD: cafc58e6_

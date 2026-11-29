@@ -1,7 +1,7 @@
 ---
 phase: 49-graph-memory
 requirements: [SOTA-05]
-status: designed on origin/main f2138e1; not yet implemented
+status: implemented and verified in-repo at cafc58e6; live-ledger proof operator-gated (human_needed)
 ---
 
 # 49-CONTEXT: Graph-linked memory and causal recall from Greptime events

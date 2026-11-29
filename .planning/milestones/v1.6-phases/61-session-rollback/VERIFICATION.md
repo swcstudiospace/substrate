@@ -1,12 +1,12 @@
 ---
 phase: 61-session-rollback
-verified: 2026-11-23T08:46:47Z
+verified: 2026-11-28T23:58:49Z
 status: human_needed
 score: 5/6 must-haves verified in the repository; criterion 3 code complete, activation is an operator step
 re_verification:
   previous_status: human_needed
   previous_score: 5 of 6 (criterion 3 MET in code, activation human_needed)
-  previous_verified: 2026-11-18T12:21:28Z (HEAD 357d6b15, branch gsd/autonomous-rerun)
+  previous_verified: 2026-11-23T08:46:47Z (HEAD 658c3463)
   gaps_closed: []
   gaps_remaining: []
   reclassified:
@@ -29,20 +29,19 @@ human_verification:
 
 # Phase 61: Session rollback to an exact chat moment with file revert — Verification Report
 
-**Phase Goal:** A session can be rolled back to a checkpoint: files are restored exactly, the chat position is recorded, memory written after the checkpoint stops influencing recall, and the rollback is an append-only event. The revert runs as a CLI under the session's own authority; the substrate server stays read-only on worktrees.
-**Verified:** 2026-11-23T08:46:47Z
+**Verified:** 2026-11-28T23:58:49Z
 **Status:** human_needed
-**Re-verification:** Yes — re-verified against HEAD 658c3463 (main). This 2026-11-23 record refreshes the 2026-11-18 record (HEAD 357d6b15, branch `gsd/autonomous-rerun`); the 2026-10-28 record was against main at 31a9bb36.
+**Re-verification:** Yes — re-verified against HEAD cafc58e6. This 2026-11-28 record refreshes the 2026-11-23 record (HEAD 658c3463, itself a refresh of the 2026-11-18 record at 357d6b15 on branch `gsd/autonomous-rerun`); the 2026-10-28 record was against main at 31a9bb36.
 
 ## Scope and method
 
 - Phase directory: the phase is archived under `.planning/milestones/v1.6-phases/61-session-rollback/`. `.planning/phases/` on this branch has no `61-*` directory, so this record is written in the archived location.
 - Criteria are taken from `.planning/ROADMAP.md` Phase 61 (`roadmap.get-phase 61`).
 - Evidence is file reads and test-title presence checks at HEAD, plus targeted runs of two existing test files (below). The full suite was not run.
-- Targeted runs (exit clean):
-  - `bun test packages/worktree-snapshot/src/crash.test.ts`: 7 pass, 0 fail.
-  - `bun test packages/cli/src/session/rollback.test.ts`: 37 pass, 0 fail.
-- Commits since 357d6b15 (HEAD 658c3463) that touch the phase surface: `hook-install` (`command.ts`, `hook-install.ts` new), claude-code transcript pointer and `steer.directiveListing` partial-listing prune guard (`hook.ts`), unique `steering-consumed.ts` temp names, `settleSession` settle-after-digest replay handling in `session-rollback.ts`, plus doc updates (ADR 0007 `hook-install` paragraph, runbook `hook-install` line). Each leaves every cited file and test title in place. None of the criterion 1, 2, 4, 5 or 6 evidence was removed. Phase 67's `hook-install` remains an operator-run command and this repository never runs it (ADR 0007), so the criterion-3 activation remains human_needed; no automatic checkpoint is observed from code alone (zero `refs/substrate/checkpoints/` refs at HEAD).
+- Targeted runs (exit clean, observed 2026-11-28 at HEAD cafc58e6):
+  - `bun test packages/worktree-snapshot/src/crash.test.ts`: 7 pass, 0 fail, 927 expect() calls.
+  - `bun test packages/cli/src/session/rollback.test.ts`: 37 pass, 0 fail, 383 expect() calls.
+- Drift since baseline 658c3463: `git log --oneline 658c3463..HEAD` over `packages/worktree-snapshot/src`, `packages/cli/src/session`, `packages/mcp-server/src/session-rollback.ts`, `packages/mcp-server/src/session-events.ts`, `docs/runbooks/session-rollback.md`, `docs/adr/0005-rollback-semantics.md` and `docs/adr/0007-checkpoint-triggers-and-sibling-hooks.md` returns zero commits — no drift in the phase surface. All criterion 1/2/4/5/6 evidence files confirmed present, and `CHECKPOINT_TRIGGERS` remains defined in `session-events.ts`. Criterion-3 activation (host hook install, steering/baseline wiring) remains an operator step per ADR 0007 and was not performed in this run; no automatic checkpoint is observed from code alone.
 
 ## Success criteria
 
@@ -101,9 +100,9 @@ No stub, placeholder or debt-marker finding was recorded in this verification. T
 
 ## Gaps Summary
 
-No repository gaps. Criteria 1, 2, 4, 5 and 6 are met, with targeted test runs green for criteria 1, 2 and 6. Criterion 3 is complete in code; checkpoints at the turn, plan-step and steering boundaries appear only after an operator installs the printed host configuration. That is recorded as human_needed.
+No repository gaps. Criteria 1, 2, 4, 5 and 6 are met at HEAD cafc58e6, with targeted test runs green for criteria 1, 2 and 6 (7/7 crash, 37/37 rollback, zero drift since 658c3463). Criterion 3 is complete in code; checkpoints at the turn, plan-step and steering boundaries appear only after an operator installs the printed host configuration. Both owner gates (turn/plan-step activation, steering/baseline wiring) were not performed in this run — host-only operator steps — and are carried over as human_needed.
 
 ---
 
-_Verified: 2026-11-23T08:46:47Z (HEAD 658c3463)_
-_Verifier: Claude (gsd-verifier, re-verification refresh)_
+_Verified: 2026-11-28T23:58:49Z (HEAD cafc58e6)_
+_Verifier: Claude (execute-6)_

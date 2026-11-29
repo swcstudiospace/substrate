@@ -75,7 +75,7 @@ The brief can carry cross-session recall from Hindsight as a `Recalled context` 
 
 ## Docs datasets
 
-The table below records the dataset names `docs_search` and `docs_ingest` still accept (`packages/mcp-server/src/docs-datasets.ts`). LightRAG keeps one workspace and sends no workspace on the wire; the names are labels.
+The table below records the dataset names `docs_search` and `docs_ingest` still accept (`packages/mcp-server/src/docs-datasets.ts`). LightRAG dataset layout decided (Phase 25, 2026-11-28): one shared workspace — LightRAG keeps one workspace and sends no workspace on the wire; the names are labels.
 
 `docs_search` serves from LightRAG (SOTA-02, Phase 46): hybrid retrieval by default, and Hindsight context on `context: true`. The table lists the dataset names and sources.
 

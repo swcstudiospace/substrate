@@ -34,6 +34,7 @@ import { LeaseStore } from "../packages/host/src/substrate.ts";
 import { HostSync, LinearLink, NotionSync, syncTask } from "../packages/host/src/sync.ts";
 import { TaskService, TaskStore, type VmHandle } from "../packages/host/src/tasks.ts";
 import { createApprovals, decodeCallback } from "../packages/host/src/telegram.ts";
+import { SUBSTRATE_PROXY_URL } from "../packages/host/src/substrate-proxy.ts";
 import {
 	workedRunner,
 	workedSubstrate,
@@ -112,8 +113,25 @@ function tapUpdate(data: string, id: string): unknown {
 	};
 }
 
-type InlineKeyboard = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+/**
+ * Phase-32 credential isolation: the VM never holds a bearer. The seeded
+ * substrate MCP entry must point at the host proxy URL with no Authorization
+ * header anywhere in the file (mirrors substrateEntryAtProxy in host-smoke.ts).
+ */
+function substrateEntryAtProxy(claudeJson: string): boolean {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(claudeJson);
+	} catch {
+		return false;
+	}
+	const servers = typeof parsed === "object" && parsed !== null && "mcpServers" in parsed ? parsed.mcpServers : undefined;
+	const entry = typeof servers === "object" && servers !== null && "substrate" in servers ? servers.substrate : undefined;
+	const url = typeof entry === "object" && entry !== null && "url" in entry ? entry.url : undefined;
+	return url === SUBSTRATE_PROXY_URL && !/authorization|bearer/i.test(claudeJson);
+}
 
+ type InlineKeyboard = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
 function approveData(calls: FetchCall[]): string {
 	const sent = calls.find((c) => c.method === "sendMessage");
 	// scriptedFetch posts this shape for sendMessage; named const per the unchecked-cast rule.
@@ -218,7 +236,7 @@ function helperSource(repoRoot: string): string {
 		"client = HostClient(transport=httpx.MockTransport(handler), bearer='lane33-bearer')",
 		"lines = []",
 		"launch_fn = dispatch.make_launch_fn(log=lines.append,",
-		"    checkout=partial(drv.worktree.repo_checkout, root=run_dir / 'repos'),",
+		"    checkout=partial(drv.worktree.repo_checkout, roots=[run_dir / 'repos']),",
 		"    ensure=partial(drv.worktree.ensure_worktree, root=run_dir / 'worktrees'),",
 		"    open_task=client.launch)",
 		"from substrate_dispatcher.linear import Candidate",
@@ -280,6 +298,7 @@ async function runHelper(py: string, helper: string, runDir: string, mode: strin
 			SUBSTRATE_TOKEN: "lane33-fake",
 			SUBSTRATE_TOKEN_SUBSTRATE: "lane33-fake",
 			LINEAR_API_KEY: "lane33-fake",
+			SUBSTRATE_WORKTREE_MIN_FREE_GB: process.env.SUBSTRATE_WORKTREE_MIN_FREE_GB ?? "1",
 		},
 		stdout: "pipe",
 		stderr: "pipe",
@@ -377,10 +396,10 @@ async function main(argv: string[]): Promise<number> {
 	check("openTask 202", open.status === 202, `status ${open.status}`);
 	check("claim persisted with the lease id", leases.load(GID, NID)?.lease_id === leaseId, leases.load(GID, NID)?.lease_id ?? "no lease");
 	check(
-		"seed read back with bearer header",
+		"seed read back with proxy substrate entry",
 		(actor.files.get("/home/agentos/SUBSTRATE_BRIEF.md") ?? "").length > 0 &&
-			(actor.files.get("/home/agentos/.claude.json") ?? "").includes("Bearer"),
-		"brief or bearer entry missing",
+			substrateEntryAtProxy(actor.files.get("/home/agentos/.claude.json") ?? ""),
+		"brief or proxy substrate entry missing",
 	);
 	check("ask-policy open", askPolicy(actor), JSON.stringify(actor.opens[0] ?? "no-open").slice(0, 120));
 

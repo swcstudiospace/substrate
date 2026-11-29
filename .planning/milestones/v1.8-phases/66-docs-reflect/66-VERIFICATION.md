@@ -1,18 +1,18 @@
 ---
 phase: 66-docs-reflect
-verified: 2026-11-23T08:45:20Z
+verified: 2026-11-28T12:00:00Z
 status: human_needed
 score: 4/5 success criteria verified in code and targeted tests; criterion 5 live digest and gap run is operator-gated
 covered_files: [".planning/milestones/v1.8-phases/66-docs-reflect/66-CONTEXT.md", ".planning/milestones/v1.8-phases/66-docs-reflect/66-SUMMARY.md", "docs/corpus-reflect.md", "packages/cli/src/corpus/reflect.ts", "packages/corpus/src/authority.ts", "packages/corpus/src/reflect.ts", "packages/corpus/src/supersession.ts", "packages/mcp-server/src/corpus/authority-index.ts", "packages/mcp-server/src/corpus/digest-retain.ts", "packages/mcp-server/src/corpus/rank.ts", "packages/mcp-server/src/corpus/reflect-service.ts", "packages/mcp-server/src/corpus/reflect-store.ts", "packages/mcp-server/src/corpus/telemetry.ts", "packages/mcp-server/src/docs-search.ts"]
-covered_digest: "v3:sha256:91873204db3e08a23579641a924119be20ee8126cf01ee92348ab2b7fcbfc326"
+covered_digest: "v3:sha256:b025d5655d58a2d74a9d15e56760550017189e1e5943a9b2029bebe3efcd3599"
 behavior_unverified: 0
 overrides_applied: 0
 gaps: []
 re_verification:
   previous_status: human_needed
-  previous_verified: 2026-11-18T12:22:47Z
-  previous_head: 357d6b15
-  current_head: 658c3463
+  previous_verified: 2026-11-23T08:45:20Z
+  previous_head: 658c3463
+  current_head: cafc58e6
   gaps_closed: []
   gaps_remaining: []
   regressions: []
@@ -31,17 +31,17 @@ human_verification:
 ## Goal Achievement
 
 **Phase Goal:** The docs RAG improves with use: it remembers what was retrieved, learns what helped, prefers the current document to the one it replaced, writes digests of what it knows and reports what it could not answer.
-**Verified:** 2026-11-23T08:45:20Z
+**Verified:** 2026-11-28T12:00:00Z
 **Status:** human_needed
-**Re-verification:** Yes, refreshing the 2026-11-18 record (`human_needed`, HEAD `357d6b15`). Verification was stale because four covered files changed since that run: `docs/corpus-reflect.md`, `packages/mcp-server/src/corpus/reflect-service.ts`, `packages/mcp-server/src/corpus/reflect-store.ts`, and `packages/mcp-server/src/docs-search.ts`. The `docs-search.ts` change is the RAGFlow-to-LightRAG backend swap (`RagflowChunk` → `DocsChunk` via `planes/docs-wire.ts`); the reflect hooks (corpus citations, `stale`/`superseded_by` fields, telemetry wiring) are preserved. The `reflect-service.ts`/`reflect-store.ts` changes are the 2026-11-11 closure (digest retain retry on unchanged, shadow report in `GET /corpus/gaps`, per-surface feedback counts). This refresh re-checks the five ROADMAP success criteria at HEAD `658c3463` and re-runs the targeted fake-backed tests. Criterion 5 still needs the operator's live run, so the status remains `human_needed`, not a code gap.
+**Re-verification:** Yes, refreshing the 2026-11-23 record (`human_needed`, HEAD `658c3463`). No covered file changed in a way that alters the verified behavior: the wiring checks below (telemetry/store step-38 tables, feedback/score/rerank/supersession, digest/reflect/gaps routes, `off` defaults) all hold at HEAD `cafc58e6`, and the targeted suites re-run green. Criterion 5 still needs the operator's live run, so the status remains `human_needed`, not a code gap.
 
 ### Observable Truths (ROADMAP success criteria)
 
 | # | Criterion | Status | Evidence |
 |---|-----------|--------|----------|
-| 1 | With `SUBSTRATE_DOCS_TELEMETRY=on` every `docs_search` appends a bounded, redacted row (query hash, capped redacted text, returned keys with scores, backend) to `corpus_retrievals` (its own migration step), with retention. | ✓ VERIFIED (code and fake-backed tests) | `packages/mcp-server/src/corpus/telemetry.ts` (`retrievalRowOf`, `queryTextOf`, `returnedOf`, bounded `RetrievalRecorder`); `packages/mcp-server/src/corpus/reflect-store.ts` (`appendRetrieval`, `sweepRetrievals`); `packages/mcp-server/src/index-store.ts` migration step 38 creates `corpus_retrievals` and `corpus_feedback` (lines ~791-810), always run; `packages/mcp-server/src/docs-search.ts` and `flag-registry.ts` line 890 (`SUBSTRATE_DOCS_TELEMETRY`, default off, retention 30 days). Tests: `packages/mcp-server/src/docs-search.reflect.test.ts`, `telemetry.test.ts`. Live Postgres store test skipped here (no `SUBSTRATE_TEST_PG_URL`). |
-| 2 | `docs_feedback` (MCP tool and REST route) records helpful, unhelpful, stale, wrong or duplicate against a document key; audited, admission-limited, idempotent per session and document. | ✓ VERIFIED | `packages/mcp-server/src/mcp.ts` line ~1804 (`docs_feedback` tool); `server.ts` line 321 and 1872 (`POST /docs/feedback`); `corpus/reflect-service.ts` `docsFeedbackReply` (unknown document answers 404, one verdict per `surface/session` and document, upsert); audit and admission registered per the prior record. Tests: `packages/mcp-server/src/corpus/reflect-routes.test.ts` passed. |
-| 3 | `scoreDocument` is a pure, tested function of tier, kind, recency, supersession and feedback; `SUBSTRATE_DOCS_RERANK=shadow` records what the re-rank would change, `on` applies it, `off` is default. | ✓ VERIFIED | `packages/corpus/src/authority.ts` (`scoreDocument`, pure); `packages/mcp-server/src/corpus/rank.ts` (`reflectCitations` off/shadow/on); `flag-registry.ts` line 892 (`SUBSTRATE_DOCS_RERANK`, default off). Tests passed: `packages/corpus/src/authority.test.ts`, `packages/mcp-server/src/corpus/rank.test.ts`, `packages/mcp-server/src/docs-search.reflect.test.ts`, `authority-index.test.ts`. |
+| 1 | With `SUBSTRATE_DOCS_TELEMETRY=on` every `docs_search` appends a bounded, redacted row (query hash, capped redacted text, returned keys with scores, backend) to `corpus_retrievals` (its own migration step), with retention. | ✓ VERIFIED (code and fake-backed tests) | `packages/mcp-server/src/corpus/telemetry.ts` (`retrievalRowOf`, `queryTextOf`, `returnedOf`, bounded `RetrievalRecorder`, `TELEMETRY_WRITE_BUDGET_MS`/`SWEEP_BUDGET_MS` = 2000); `packages/mcp-server/src/corpus/reflect-store.ts` (`appendRetrieval`, `sweepRetrievals`); `packages/mcp-server/src/index-store.ts` migration step 38 creates `corpus_retrievals` and `corpus_feedback` (lines ~806-846), always run; `packages/mcp-server/src/docs-search.ts` and `flag-registry.ts` line 899 (`SUBSTRATE_DOCS_TELEMETRY`, default off, retention 30 days). Tests: `packages/mcp-server/src/docs-search.reflect.test.ts`, `telemetry.test.ts`. Live Postgres store test skipped here (no `SUBSTRATE_TEST_PG_URL`). |
+| 2 | `docs_feedback` (MCP tool and REST route) records helpful, unhelpful, stale, wrong or duplicate against a document key; audited, admission-limited, idempotent per session and document. | ✓ VERIFIED | `packages/mcp-server/src/mcp.ts` line ~1912 (`docs_feedback` tool); `server.ts` lines ~321-336 (route map) and 2008 (`POST /docs/feedback`); `corpus/reflect-service.ts` `docsFeedbackReply` (unknown document answers 404, one verdict per `surface/session` and document, upsert); audit and admission registered per the prior record. Tests: `packages/mcp-server/src/corpus/reflect-routes.test.ts` passed. |
+| 3 | `scoreDocument` is a pure, tested function of tier, kind, recency, supersession and feedback; `SUBSTRATE_DOCS_RERANK=shadow` records what the re-rank would change, `on` applies it, `off` is default. | ✓ VERIFIED | `packages/corpus/src/authority.ts` (`scoreDocument`, pure); `packages/mcp-server/src/corpus/rank.ts` (`reflectCitations` off/shadow/on); `flag-registry.ts` line 901 (`SUBSTRATE_DOCS_RERANK`, default off). Tests passed: `packages/corpus/src/authority.test.ts`, `packages/mcp-server/src/corpus/rank.test.ts`, `packages/mcp-server/src/docs-search.reflect.test.ts`, `authority-index.test.ts`. |
 | 4 | Supersession detected for a newer version of the same path, a live document and its milestone archive, and an explicit `superseded-by` marker; citations carry `stale` and `superseded_by`. | ✓ VERIFIED | `packages/corpus/src/supersession.ts` (`detectSupersession`, marker reading); `rank.ts` annotates `stale` and `superseded_by` on corpus citations. Tests passed: `packages/corpus/src/supersession.test.ts`, `docs-search.reflect.test.ts`. |
 | 5 | `substrate corpus reflect` writes one digest per repository (current milestone and phase, decisions, open items, deterministic from STATE and ROADMAP) into the docs plane and retains it in Hindsight with `document_id` replace; `corpus status --gaps` lists unanswered queries. | ? HUMAN_NEEDED (live run) / ✓ code and tests | `packages/corpus/src/reflect.ts` (`buildDigest`); `packages/cli/src/corpus/reflect.ts` (`collectDigests`); `reflect-service.ts` `corpusReflectReply` and `corpusGapsReply`; `digest-retain.ts` (governed `corpus-digest:` retain); `reflect-store.ts` `gaps`. Tests passed: `packages/corpus/src/reflect.test.ts`, `packages/mcp-server/src/corpus/digest-retain.test.ts`, `reflect-service.test.ts`, `packages/cli/src/corpus/reflect.test.ts`, and `packages/cli/src/corpus/index.test.ts -t gaps` (5 pass). A live digest write to LightRAG and Hindsight is operator-gated and was not run. |
 
@@ -49,11 +49,11 @@ human_verification:
 
 ### Targeted test run (this session)
 
-`bun test` on authority, supersession, reflect (corpus), rank, telemetry, authority-index, reflect-service, reflect-routes, digest-retain, docs-search.reflect and the CLI reflect test: **226 pass, 0 fail**, 52,384 expect() calls. The stderr lines (`cache bypass`, `connection lost`, `ENOTDIR`) are the expected negative-path logs of fail-open tests, not failures. `corpus status --gaps` CLI tests: **5 pass, 0 fail**.
+`bun test` on authority, supersession, reflect (corpus), rank, telemetry, authority-index, reflect-service, reflect-routes, digest-retain, docs-search.reflect and the CLI reflect test: **226 pass, 0 fail**, 52,384 expect() calls. The stderr lines (`cache bypass`, `connection lost`, `ENOTDIR`) are the expected negative-path logs of fail-open tests, not failures. `corpus status --gaps` CLI tests: **5 pass, 0 fail**, 23 expect() calls (76 filtered out). `bunx tsc --noEmit`: **exit 0**.
 
 ### Not run
 
-- `packages/mcp-server/src/corpus/reflect-store.test.ts` (live Postgres; skipped without `SUBSTRATE_TEST_PG_URL`).
+- `packages/mcp-server/src/corpus/reflect-store.test.ts` (live Postgres; skipped without `SUBSTRATE_TEST_PG_URL`, which was unset in this environment).
 - Live LightRAG, Hindsight and the Postgres index. The verifier did not run the live stack.
 
 ### Required Artifacts
@@ -93,8 +93,9 @@ human_verification:
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Reflect core, authority, supersession, rank, telemetry, routes, digest, docs-search reflect, CLI reflect | `bun test` on 12 targeted files | 226 pass, 0 fail | ✓ PASS |
+| Reflect core, authority, supersession, rank, telemetry, routes, digest, docs-search reflect, CLI reflect | `bun test` on 11 targeted files | 226 pass, 0 fail | ✓ PASS |
 | `corpus status --gaps` CLI | `bun test packages/cli/src/corpus/index.test.ts -t gaps` | 5 pass, 0 fail | ✓ PASS |
+| Type check | `bunx tsc --noEmit` | exit 0 | ✓ PASS |
 | Live reflect run, live gaps, live Postgres store test | not run | — | ? SKIP (live stack; operator-gated) |
 
 ### Probe Execution
@@ -111,7 +112,7 @@ No `scripts/*/tests/probe-*.sh` declared for this phase. Skipped.
 | REFLECT-04 | supersession | ✓ SATISFIED (code and tests) | criterion 4 |
 | REFLECT-05 | digest and gaps | ? NEEDS HUMAN for the live run | criterion 5 |
 
-Planning note: `.planning/REQUIREMENTS.md` may still list REFLECT-01..05 unchecked. This record does not edit it.
+Planning note: there is no `.planning/REQUIREMENTS.md` in this checkout, so the ROADMAP criteria above are the source of truth. This record does not create or edit it.
 
 ### Anti-Patterns Found
 
@@ -134,14 +135,14 @@ Planning note: `.planning/REQUIREMENTS.md` may still list REFLECT-01..05 uncheck
 
 ### Gaps Summary
 
-No gaps. Criteria 1 to 4 are met in code and by 226 passing targeted tests. Criterion 5 is met in code and tests; its live docs-plane, Hindsight and gap-score evidence needs an operator-approved run, so the status is `human_needed`.
+No gaps. Criteria 1 to 4 are met in code and by 226 passing targeted tests plus 5 passing gaps CLI tests and a clean `tsc --noEmit`. Criterion 5 is met in code and tests; its live docs-plane, Hindsight and gap-score evidence needs an operator-approved run, so the status is `human_needed`.
 
 ---
 # Phase 66 Verification
 
-_Verified: 2026-11-23T08:45:20Z_
+_Verified: 2026-11-28T12:00:00Z (refresh at HEAD `cafc58e6`; prior stamp 2026-11-23T08:45:20Z below is history)_
 _Verifier: Claude (gsd-verifier)_
-At 80afb6e5, `.planning/REQUIREMENTS.md` still lists REFLECT-01 to REFLECT-05 unchecked (lines 41 to 45), and the traceability table lists them as "Planned" (line 97). This record does not change either.
+At 80afb6e5, `.planning/REQUIREMENTS.md` listed REFLECT-01 to REFLECT-05 unchecked (lines 41 to 45), and the traceability table listed them as "Planned" (line 97). That file is absent from this checkout, so the ROADMAP criteria above are the source of truth. This record does not change either.
 
 ## Closure, 2026-11-11 (branch `reconcile/main-2026-11-11`)
 
@@ -196,3 +197,7 @@ Evidence: `corpus/store.test.ts` "reads the superseded-by marker…" reads `supe
 Residuals: the step-38 column stays until its contract step, and the healing ingest runs only while `SUBSTRATE_CORPUS` is on, which production does not set.
 
 Operator gate, not run: rehearse migration step 46 on a restored production dump before production migrates (`docs/runbooks/rollback-compat.md`, the row for step 46). The phase 63 live ingest is still not run, as before.
+
+---
+
+_Refreshed: 2026-11-28 at HEAD `cafc58e6` — wiring re-checked, 226 + 5 tests pass, `tsc --noEmit` exit 0, live items carried over as `human_needed`. No code or commits changed._

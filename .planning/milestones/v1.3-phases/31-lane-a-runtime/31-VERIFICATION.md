@@ -1,6 +1,6 @@
 ---
 phase: 31-lane-a-runtime
-verified: 2026-11-12T00:00:00Z
+verified: 2026-11-28T00:00:00Z
 status: human_needed
 score: 1/3 roadmap success criteria verified in-repo; 2/3 human_needed (operator-gated live G1-G4); 0 failed
 covered_files: [".planning/milestones/v1.3-phases/31-lane-a-runtime/31-01-PLAN.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-01-SUMMARY.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-02-PLAN.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-02-SUMMARY.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-03-PLAN.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-03-SUMMARY.md", ".planning/milestones/v1.3-phases/31-lane-a-runtime/31-SPIKE.md", "docs/runbooks/lane-a-host.md", "infra/sandbox/Dockerfile", "infra/vps/substrate-host.service", "packages/host/src/api.ts", "packages/host/src/main.ts", "packages/host/src/sandbox-provider.test.ts", "packages/host/src/sandbox-provider.ts", "packages/host/src/substrate.ts", "packages/host/src/tasks.ts", "packages/host/src/vm.ts", "scripts/host-smoke.test.ts", "scripts/host-smoke.ts", "scripts/host-spike.test.ts", "scripts/host-spike.ts"]
@@ -28,18 +28,18 @@ Requirements: LANEA-01 (runtime, VM per Graph ID, port 7411/6420), LANEA-05 (10 
 
 ## Must-have truths from PLAN frontmatter (condensed)
 
-- 31-01: step-0 read-only asserts and gated tail stop: VERIFIED (`host-spike.ts --check` exit 0; `host-spike.test.ts` + `host-smoke.test.ts` 18/18 pass). Gated G1–G3 stop at the operator gate by design.
-- 31-02: host package port, bearer/lease rewrite, pinned deps: VERIFIED in code (`substrate.ts`, `api.ts` bearer and 127.0.0.1 Host check, `packages/host` tests 314/314 pass).
-- 31-03: main.ts checkout fix and engine env, staged unit, disk gate, two-VM rehearsal: VERIFIED for the in-repo parts (`main.ts:63-76`, `infra/vps/substrate-host.service` has `ConditionPathExists`, `EnvironmentFile`, `Restart=always`, `RestartSec=5`, no `RIVET_RUN_ENGINE`, and is not installed). Two-VM rehearsal is fake-based, see SC2.
+- 31-01: step-0 read-only asserts and gated tail stop: VERIFIED (`host-spike.ts --check` exit 0 with SUBSTRATE_URL override to 7411; bare env run refuses on the Phase-16 7410 guard by design; `host-spike.test.ts` + `host-smoke.test.ts` 18/18 pass). Gated G1–G3 stop at the operator gate by design. NOTE: this host now reports disk avail 2787557376 bytes, below the 10 GiB floor — `--check` prints a DRIFT line (exit stays 0); the fail-closed disk gate would refuse pulls, which is the designed SC3 behavior.
+- 31-02: host package port, bearer/lease rewrite, pinned deps: VERIFIED in code (`substrate.ts`, `api.ts` bearer and 127.0.0.1 Host check, `packages/host` tests 315/315 pass across 13 files).
+- 31-03: main.ts checkout fix and engine env, staged unit, disk gate, two-VM rehearsal: VERIFIED for the in-repo parts (`main.ts:63-76`, `infra/vps/substrate-host.service` has `ConditionPathExists`, `EnvironmentFile`, `Restart=always`, `RestartSec=5`, no `RIVET_RUN_ENGINE`, and is not installed by this run). `systemctl cat substrate-host` still shows the staged-header September unit, untouched. Two-VM rehearsal is fake-based, see SC2.
 
-## Verified commands (this run, 2026-11-12, no repo files changed by this run)
+## Verified commands (this run, 2026-11-28, HEAD cafc58e6, no product-code files changed by this run)
 
-- `bun test packages/host/`: 314 pass / 0 fail / 12 files.
-- `bun run smoke:host`: 38 checks green (fakes only).
-- `bun test scripts/host-spike.test.ts scripts/host-smoke.test.ts`: 18 pass / 0 fail.
-- `bun scripts/host-spike.ts --check`: exit 0. Facts: kvm absent, no vmx/svm, 6420 served, 7411 free, disk avail 26939781120 bytes (above 10737418240 floor), substrate-sandbox:0.1 absent.
+- `bun test packages/host/`: 315 pass / 0 fail / 5644 expect() calls / 13 files (prior baseline 314/12; delta is one added test file, recorded here, not a failure).
+- `bun run smoke:host`: 38 checks green (fakes only), including `two actors — 2 vm handles for 2 graph ids` and per-graph `substrate.graph_id` labels (`ut-smoke-aaa11111`, `ut-smoke-bbb22222`).
+- `bun test scripts/host-spike.test.ts scripts/host-smoke.test.ts`: 18 pass / 0 fail / 60 expect() calls / 2 files.
+- `SUBSTRATE_URL=http://127.0.0.1:7411 bun scripts/host-spike.ts --check`: exit 0. Facts: kvm absent, no vmx/svm, 6420 served, 7411 free, disk avail 2787557376 bytes (BELOW 10737418240 floor → prints `[host-spike] DRIFT disk avail` line, exit stays 0), substrate-sandbox:0.1 absent, agentos store 332755760 bytes. Bare-env run without the override refuses on the Phase-16 SUBSTRATE_URL 7410 guard (`refusing: SUBSTRATE_URL must not point at guarded port 7410`, exit 0) — guard working as designed, not a failure.
 
-Not run: `bunx tsc --noEmit`, full `bun test`, `bun run check:phase-close` (not required for the verifier's must-have checks). No live `npm ci`, image pull, `systemctl`, Docker container start, model call, or Linear/Notion call was run, and none is to be run without operator approval.
+Staged-unit invariant (read-only): repo `infra/vps/substrate-host.service` has `ConditionPathExists`, `EnvironmentFile`, `Restart=always`, `RestartSec=5`, and no `RIVET_RUN_ENGINE`; `systemctl cat substrate-host` shows the same staged-header unit (September install untouched). No install/restart/pull/boot was run.
 
 ## Human verification required (operator-gated)
 
@@ -53,6 +53,9 @@ These are never `passed` under this phase's own rules (31-SPIKE.md, runbook docs
 ## Gaps / notes
 
 - No BLOCKER. No must-have is FAILED.
+- Host-suite count moved 314/12 → 315/13 (one added test file); exact current counts recorded above — not a regression.
+- Host disk is now below the 10 GiB floor (2787557376 bytes avail); `--check` reports DRIFT by design and the SC3 fail-closed gate would refuse pulls — code behavior unchanged, no product-code diff in this run.
+- `bunx tsc --noEmit` / lint / formatters are the union gate and run centrally (orchestrator); not run here.
 - Prior `31-VERIFICATION.md` (status passed, paths under `.planning/phases/31-lane-a-runtime/`, which do not exist, and a `covered_digest` that no longer matches) is superseded by this file. Its "passed" status is not carried forward: its live-gate items were never run.
 - `.planning/milestones/v1.3-REQUIREMENTS.md` still lists LANEA-01 and LANEA-05 as unchecked. LANEA-05 is code-verified here; LANEA-01 stays open until G1–G4.
 - No `*-SECURITY.md` exists in the phase dir, so the security gate does not block.

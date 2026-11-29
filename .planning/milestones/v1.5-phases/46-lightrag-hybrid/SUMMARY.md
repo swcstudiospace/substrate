@@ -78,3 +78,6 @@ None. No criterion is passed on manual evidence.
 - Criteria are unchanged. 1 passes in repository. 2 and 3 are human_needed. 4 and 5 are not met. 6 is the standing rule. See VERIFICATION.md.
 - Commands and outcomes this run: `bun run verify` exit 0 with 6086 pass and 0 fail after the Python gate and after D-14; `bun scripts/audit-gate.ts` exit 0 with 0 unlisted high or critical; `bun run check:phase-close` exit 0 in three runs at 2.2 to 2.3 s; the Python suites pass with 321 tests.
 - The earlier stale line "the decision brief Q1-Q4 awaits discuss answers" is superseded: decisions D46-1 to D46-5 are recorded in CONTEXT.md, and criterion 1 is in the repository.
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

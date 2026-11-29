@@ -48,3 +48,7 @@ The new notes and the review fixes changed what some tests counted, compared or 
 - A removed edge leaves its Linear relation in place (CONTEXT G4).
 - The `mirror.failed` warnings are emitted in the holder's session, as they were before this phase. One holder's session can still hold two graphs' failures. Changing it moves an existing session assertion, so it is recorded and not changed here.
 - No live run has produced a node artifact from real Linear and Notion writes. The end-to-end check needs a running substrate and a graph with tracker issues.
+
+## Pstack Dispatch
+
+phase=38 playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

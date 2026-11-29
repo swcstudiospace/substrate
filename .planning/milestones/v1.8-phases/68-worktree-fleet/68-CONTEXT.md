@@ -1,21 +1,52 @@
 # Phase 68: Worktree Fleet - Context
 
-**Gathered:** 2026-10-29 (Run 14)
-**Status:** Decisions fixed by the orchestrator from the Run 14 scout evidence; the owner's request is in `.planning/STATE.md` (Run 14).
+**Gathered:** 2026-11-28
+**Status:** Ready for planning
 
-## Phase boundary
-Inventory, hygiene, conflict forecasts and disk limits for the git worktrees that many sessions create. It does not take over worktree creation for interactive sessions beyond `provision`, and it never deletes anything it cannot prove is merged, clean and pushed.
+<domain>
+## Phase Boundary
+Close the `human_needed` tail only. Fleet code shipped (PRs #178–#193 plus
+gap-close 45550f94); v1.8 verification (2026-11-28 regen) holds 2/6 verified,
+3 present-but-unexecuted, 1 uncertain. No new features, no schema changes,
+no scheduler installation in this phase — decisions and executed evidence only.
+Out of scope: changing prune classes, the 300-pair bound value itself, production
+registry enablement, running `prune --execute` on a real host.
+</domain>
 
-## Decisions
-- **D68-1 (what exists):** claims are per graph node (`graph_nodes`, lease epoch and expiry, `index-store.ts:377-390,1014-1089`), never per file; the only mapping from a worktree path to a graph is `WORKTREE_ROOT=/var/lib/substrate/worktrees` hard-coded in `packages/collectors/src/worktree-graph.ts:9,20-25`, so this host's 106 directories under `/root/src/worktrees` map to nothing; the dispatcher is the only creator (`packages/dispatcher/src/substrate_dispatcher/worktree.py:106-147`) and its only guard is a 5 GiB floor at creation (`:23,119-129`); drift is per repository and never compares two worktrees (`drift.ts:230`); planning conflicts compare (phase, plan) pairs only (`planning/conflicts.ts`); nothing removes a worktree and the doctor excludes them.
-- **D68-2:** discovery uses git, not a path convention: `git worktree list --porcelain` from each repository under the roots finds linked worktrees wherever they are.
-- **D68-3:** prune classes are conservative: `safe` (clean, where ignored files that hold work, such as an ignored `.planning/` or local notes, count as not clean because `git worktree remove` deletes them silently and only regenerable directories such as `node_modules` are exempt; head pushed, idle past the threshold, and the current `HEAD` is an ancestor of the default branch or equals the head commit of a merged PR: a branch can gain commits after its PR merged and still be clean and pushed, so the branch name or the PR state alone proves nothing), `review` (everything else with a reason) and `never` (primary checkout, current directory, dirty, unpushed, locked). `--execute` removes `safe` only, with `git worktree remove`, never `--force`.
-- **D68-4:** conflict forecast uses `git merge-tree --write-tree` (git 2.38 or newer; this host has 2.43), which predicts a conflict without touching either worktree.
-- **D68-5:** the registry is a report the CLI and collectors post; the server does not touch worktrees (ADR 0005 and 0007).
-- **D68-6:** the disk floor is one flag read by both the TypeScript provision command and the Python dispatcher.
+<decisions>
+## Implementation Decisions (auto-accepted)
+- **Run the live-Postgres sweep test** (`worktree-registry.pg.test.ts`, H1). Rationale: only execution proves the one-transaction upsert+sweep invariant.
+- **Run the named prune batteries** (`command.test.ts:185,1069,cwd` + `classify.test.ts:82,138`, H2). Rationale: ordering across git/HTTP steps is test-only evidence.
+- **Run the floor-refusal batteries** (provision + `test_worktree.py` low-disk, H3). Rationale: "creates nothing" is an ordering invariant.
+- **Owner rules on the 300-pair bound** (D1): accept as the meaning of "each pair" or lift it. Rationale: SC4 stays UNCERTAIN until decided.
+- **Owner rules on last-activity** (D2) and confirms low-disk reuse refusal is intended (W6). Rationale: wording vs. behavior mismatches only a person can settle.
+- **Races W2/W4 stay documented warnings** unless the owner orders an external lock. Rationale: cannot be closed in-repo; never silently pass.
 
-## Evidence on this host
-106 directories under `/root/src/worktrees` (48 `as-*`, 34 `agent-*`, 16 `claude-*`); the root filesystem is 98 percent used.
+### Claude's Discretion
+- Order of the three test batteries and where their output is recorded.
+- Whether W1 (no scheduler) becomes a follow-up phase proposal or stays a warning.
+</decisions>
 
-## Canonical references
-`packages/worktree-snapshot` (rollback snapshots), `packages/projector`, `docs/swarm-workspace.md`, `docs/coordination.md`, `scripts/doctor-runtime.ts`
+<code_context>
+## Existing Code Insights
+### Reusable Assets
+- `packages/fleet/src/{inventory,classify,conflicts,disk,report,config,workspace-guard}.ts` — discovery, prune classes, merge-tree forecast, floor, guard.
+- `packages/cli/src/worktree/command.test.ts` — named prune/floor cases; `classify.test.ts:82,138` — advanced-branch case.
+- `packages/mcp-server/src/worktree-registry.ts:351-392` — one-transaction report+sweep; `.pg.test.ts` — live proof.
+### Patterns
+- Floor check before creation; guard + live-claim recheck before `git worktree remove` (never `--force`); one ledger note per removal.
+### Integration Points
+- `POST /worktrees/report` → `PgWorktreeRegistry.report`; `GET /worktrees[/claims]`; brief `worktreesSection`; doctor worktree disk row; dispatcher `ensure_worktree`.
+</code_context>
+
+<specifics>
+## Specific Ideas
+- Exact removal argv `['worktree','remove',<path>]`; advanced-after-merge branch is `review`, never `safe`.
+- `last_commit_at` vs file-activity time; `BRIEF_WORKTREE_WINDOW_MS` 24 h, max 5 worktrees × 5 files.
+</specifics>
+
+<deferred>
+## Deferred Ideas
+- Host timer running `scan --report`/`prune`; external lock closing the merge-back race.
+- REST `worktrees_report` tool name (deviation; report stays REST-only by design).
+</deferred>

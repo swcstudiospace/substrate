@@ -48,3 +48,7 @@ Recorded in CONTEXT.md as D45-a to D45-o. The ones that change behaviour:
 - Set `RAILWAY_API_TOKEN` and `SUBSTRATE_RAILWAY_PROJECT_IDS` on the server. Read one live `railway_list` and `railway_monitor`.
 - Confirm the metric units on that read, then set `SUBSTRATE_RAILWAY_PRICE_*` only from the Railway pricing sheet.
 - Enable writes only for a named window, with `SUBSTRATE_RAILWAY_WRITES=on` and an approval reference per call.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

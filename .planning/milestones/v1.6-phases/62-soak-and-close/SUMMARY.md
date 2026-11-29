@@ -34,3 +34,7 @@ status: written on gsd/v16-int (soak tests 8752578; ADRs 0004 to 0007 and docs/u
 ## What remains
 
 - A real multi-day run against production is not done; milestone completion, archive and cleanup are operator decisions.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

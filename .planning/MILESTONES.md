@@ -176,3 +176,7 @@
 **Deferred:** Phase 0 UAT, 8 scenarios (`milestones/v1.0-phases/00-brief/0-UAT.md`), acknowledged as deferred at the v1.1 close.
 
 ---
+
+## Phase 67 criterion-4 amendment record — 2026-11-28
+
+- Owner decision 2026-11-19 recorded in ROADMAP (Phase 67 amendment note), STATE.md, and `milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md`: session authority is mandatory `live_session_bindings` (migration v42, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT=100/pass`); `steering_sessions` v37 is inert history; the 1,000-row cap clause is stated and dropped. Postgres restart proof remains blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided.

@@ -1,6 +1,6 @@
 ---
 phase: 47-forecast-preload
-verified: 2026-11-12T08:36:05Z
+verified: 2026-11-28T23:57:59Z
 status: human_needed
 score: 2/2 must-haves verified in-repo; live proofs human_needed
 behavior_unverified: 0
@@ -19,9 +19,9 @@ human_verification:
 # 47-VERIFICATION: Predictive SLO rows and pattern-based cache preload
 
 **Phase Goal:** Time-series forecasting predicts SLO burn, and the Dragonfly cache pre-warms from observed patterns.
-**Verified:** 2026-11-12T08:36:05Z
+**Verified:** 2026-11-28T23:57:59Z
 **Status:** human_needed
-**Re-verification:** No — initial verification of this phase under the GSD verifier (supersedes the 2026-10-21 record, which is left in place as VERIFICATION.md)
+**Re-verification:** Yes (refresh) — re-verified 2026-11-28 at HEAD `cafc58e6`; initial verification was under the GSD verifier (supersedes the 2026-10-21 record). No product-code changes; VERIFICATION.md timestamp and spot-check evidence refreshed only.
 
 ## Goal Achievement
 
@@ -68,12 +68,12 @@ None.
 
 ### Behavioral Spot-Checks
 
-| Behavior | Command | Result | Status |
+| Behavior | Command | Result (2026-11-28, HEAD `cafc58e6`) | Status |
 | -------- | ------- | ------ | ------ |
-| Forecast arithmetic and statuses | `bun test packages/observability/src/forecast.test.ts packages/mcp-server/src/preload.test.ts packages/mcp-server/src/slo-history.test.ts` | 43 pass, 0 fail | ✓ PASS |
-| Brief path unchanged by refresh/preload refactor | `bun test packages/mcp-server/src/brief-recall.test.ts` | 149 pass, 0 fail | ✓ PASS |
+| Forecast arithmetic and statuses | `bun test packages/observability/src/forecast.test.ts packages/mcp-server/src/preload.test.ts packages/mcp-server/src/slo-history.test.ts` | 43 pass, 0 fail (168 expect() calls) | ✓ PASS |
+| Brief path unchanged by refresh/preload refactor | `bun test packages/mcp-server/src/brief-recall.test.ts` | 149 pass, 0 fail (1056 expect() calls) | ✓ PASS |
 | Config reference in sync | `bun run config:reference -- --check` | "config reference: up to date" | ✓ PASS |
-
+| Typecheck | `bunx tsc --noEmit` | exit 0 | ✓ PASS |
 ### Probe Execution
 
 No probe scripts declared or conventional for this phase (`scripts/*/tests/probe-*.sh` not found for this phase). Skipped.
@@ -108,10 +108,10 @@ No gaps. Both ROADMAP success criteria are met in the repository. Status is `hum
 
 ### Not run
 
-- Full `bun test` suite and `bunx tsc --noEmit` (not re-run here; the SUMMARY reports them green on the review-fixed tree).
-- Any live Postgres/Dragonfly check (127.0.0.1:5432 refuses TCP; not attempted).
+- Full `bun test` suite (only the targeted forecast/preload/slo-history and brief-recall files were re-run here).
+- Any live Postgres/Dragonfly check (operator-gated; not attempted).
 
 ---
 
-_Verified: 2026-11-12T08:36:05Z_
+_Verified: 2026-11-28T23:57:59Z (refresh at HEAD `cafc58e6`; original verifier: Claude (gsd-verifier))_
 _Verifier: Claude (gsd-verifier)_

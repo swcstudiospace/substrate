@@ -1,10 +1,10 @@
 ---
 phase: 73-ledger-tamper-evidence
-verified: 2026-11-20T01:26:17Z
+verified: 2026-11-28T00:00:00Z
 status: passed
 score: 2/2 roadmap success criteria verified (0 gaps)
-covered_files: [".planning/phases/73-ledger-tamper-evidence/73-01-PLAN.md", ".planning/phases/73-ledger-tamper-evidence/73-01-SUMMARY.md", ".planning/phases/73-ledger-tamper-evidence/73-CONTEXT.md", "docs/corpus-proofs.md", "docs/greptime-ledger.md", "docs/runbooks/devnet-reset-and-reanchor.md", "packages/ledger/src/heads.test.ts", "packages/ledger/src/heads.ts", "packages/ledger/src/index.ts", "packages/ledger/src/memo.test.ts", "packages/ledger/src/memo.ts", "packages/ledger/src/merkle.ts", "packages/mcp-server/src/anchor.test.ts", "packages/mcp-server/src/anchor.ts", "packages/mcp-server/src/event.ts", "packages/mcp-server/src/greptime.ts", "packages/mcp-server/src/reanchor-plan.test.ts", "packages/mcp-server/src/reanchor-plan.ts", "packages/mcp-server/src/reanchor.test.ts", "packages/mcp-server/src/reanchor.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts"]
-covered_digest: "v4:sha256:3615c3144ff0fffeed635776e90e8c7d9c92afe0a997845a4ba04d69971cac1e"
+covered_files: [".planning/milestones/v1.8-phases/73-ledger-tamper-evidence/73-01-PLAN.md", ".planning/milestones/v1.8-phases/73-ledger-tamper-evidence/73-01-SUMMARY.md", ".planning/milestones/v1.8-phases/73-ledger-tamper-evidence/73-CONTEXT.md", "docs/corpus-proofs.md", "docs/greptime-ledger.md", "docs/runbooks/devnet-reset-and-reanchor.md", "packages/ledger/src/heads.test.ts", "packages/ledger/src/heads.ts", "packages/ledger/src/index.ts", "packages/ledger/src/memo.test.ts", "packages/ledger/src/memo.ts", "packages/ledger/src/merkle.ts", "packages/mcp-server/src/anchor.test.ts", "packages/mcp-server/src/anchor.ts", "packages/mcp-server/src/event.ts", "packages/mcp-server/src/greptime.ts", "packages/mcp-server/src/reanchor-plan.test.ts", "packages/mcp-server/src/reanchor-plan.ts", "packages/mcp-server/src/reanchor.test.ts", "packages/mcp-server/src/reanchor.ts", "packages/mcp-server/src/service.test.ts", "packages/mcp-server/src/service.ts"]
+covered_digest: "v4:sha256:a76f966c761479b4ea9ad2af1da1ff7a7e742b758155fe17ac85bdb91c4a74bb"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
@@ -18,11 +18,11 @@ re_verification:
 # Phase 73: Ledger tamper evidence Verification Report
 
 **Phase Goal:** A rewrite, reorder, deletion or tail truncation of the event ledger is detected by recomputing the chain from the stored rows, and the verified head is anchored.
-**Verified:** 2026-11-20T01:26:17Z
+**Verified:** 2026-11-28T00:00:00Z
 **Status:** passed
-**Re-verification:** Yes — prior verification 2026-11-19 passed 2/2; this pass re-checks recompute-from-rows + anchored head on the current tree (`reconcile/main-2026-11-11`, HEAD 13bdade5; prior HEAD 2cb852d1).
+**Re-verification:** Yes — prior verification 2026-11-20 passed 2/2 at 13bdade5; this pass re-checks recompute-from-rows + anchored head at HEAD cafc58e6.
 
-Scope note: code review skipped (Greptile unavailable — not run, per assignment; CI gates apply). Gates/formatters skipped per assignment; behavioral evidence is test-name enumeration + source reads on the current tree, not a fresh suite run. No source edits made. Operator gates (devnet send, production DDL, systemd install, live ingest) never touched — deferred by design (D73-05/D73-06).
+Scope note: No source edits made. Operator gates (devnet send, production DDL, systemd install, live ingest) never touched — deferred by design (D73-05/D73-06). The older `73-VERIFICATION.md` (human_needed + owner override) is left untouched as history.
 
 ## Goal Achievement
 
@@ -30,8 +30,8 @@ Scope note: code review skipped (Greptile unavailable — not run, per assignmen
 
 | # | Criterion | Status | Evidence |
 |---|-----------|--------|----------|
-| 1 | Tests save the graph's head before the change, then edit a stored payload, delete a middle event, truncate the last events, and rewrite the whole chain with recalculated `hash` and `prev`. Each is compared with that saved head: the edits and the rewrite report the first differing event id, and truncation reports the first missing event id. | ✓ VERIFIED | `compareToAnchoredHead` (`packages/mcp-server/src/event.ts:399`) walks stored leaves in seq order against recomputed events; `event.ts:388-390` defines `stored-leaves-mismatch` / `first-differing` / `first-missing`; absent leaf → `first-missing` (`event.ts:420`), hash mismatch → `first-differing` (`event.ts:421`). Named tests enumerated in `packages/mcp-server/src/service.test.ts` `describe("heads trust (D73-03, D73-04)")` (line 5526): "an edited payload parts the chain at that event" (5612), "a deleted middle event is first_missing_event_id" (5624), "truncated last events are first_missing_event_id" (5640), "a full rewrite with every hash and prev recalculated parts at the first event" (5653). |
-| 2 | The chain head for each graph is recorded in the hourly anchor. That recorded head is the trusted earlier proof criterion 1 compares against; a head recomputed from the stored rows is never used as the proof. | ✓ VERIFIED | Anchor writer: `buildGraphHeads` (`packages/mcp-server/src/anchor.ts:396`) groups an hour's events by (graph, session), one record per pair (D73-02); `headsRoot` (`packages/ledger/src/heads.ts:60-73`) commits them; `anchorMemo` (`anchor.ts:473`) writes `formatMemoV2` carrying `heads_root` (`packages/ledger/src/memo.ts:11` `substrate:v2:`); `storeAnchor` (`anchor.ts:479-482`) writes `insertGraphChainLeaves` before `insertAnchor`. Trust: `trustHour` (`packages/mcp-server/src/service.ts:8498`) takes `heads_root` only from the signed v2 memo (8518), refuses `trusted` unless stored leaves reproduce it (8543), and never trusts a recomputed head (8492-8496); v1/unanchored hours report explicit untrusted reasons (8512-8516). |
+| 1 | Tests save the graph's head before the change, then edit a stored payload, delete a middle event, truncate the last events, and rewrite the whole chain with recalculated `hash` and `prev`. Each is compared with that saved head: the edits and the rewrite report the first differing event id, and truncation reports the first missing event id. | ✓ VERIFIED | `compareToAnchoredHead` (`packages/mcp-server/src/event.ts:435`) walks stored leaves in seq order against recomputed events; absent leaf → `first-missing`, hash mismatch → `first-differing`. Named mutation tests in `packages/mcp-server/src/service.test.ts` `describe("heads trust (D73-03, D73-04)")` at `:5527`: edit `:5613`, delete `:5625`, truncate `:5641`, rewrite `:5654` — all pass at HEAD (23 pass in the describe, 0 fail). |
+| 2 | The chain head for each graph is recorded in the hourly anchor. That recorded head is the trusted earlier proof criterion 1 compares against; a head recomputed from the stored rows is never used as the proof. | ✓ VERIFIED | Anchor writer: `buildGraphHeads` (`packages/mcp-server/src/anchor.ts:396`) groups an hour's events by (graph, session), one record per pair (D73-02); `headsRoot` (`packages/ledger/src/heads.ts:59-73`) commits them; `anchorMemo` (`anchor.ts:473`) writes `formatMemoV2` carrying `heads_root` (`packages/ledger/src/memo.ts:42`); `storeAnchor` (`anchor.ts:479-480`) writes `insertGraphChainLeaves` before the anchors row. Trust: `trustHour` (`packages/mcp-server/src/service.ts:8915`) takes `heads_root` only from the signed v2 memo; stored leaves must reproduce it. Trust tests `:5691` (unanchored), `:5699` (v1-only), `:5709` (stored-leaves-mismatch) — all pass at HEAD. |
 
 **Score:** 2/2 criteria verified (0 present-behavior-unverified).
 
@@ -39,37 +39,38 @@ Scope note: code review skipped (Greptile unavailable — not run, per assignmen
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `packages/ledger/src/heads.ts` | `headRecordHash`, `headsRoot` over (graph, session) records | ✓ VERIFIED | Substantive: 73-line module, input validation, order-independent sort (byGraphThenSession :55-59). Wired: imported by `anchor.ts`, `service.ts` (`headsRoot` check :8543). |
-| `packages/ledger/src/memo.ts` | v2 memo format + parser | ✓ VERIFIED | `formatMemoV2` (:42), `MEMO_V2_RE` (:12), `parseMemo` accepts v1 and v2, rejects other prefixes. Wired by `anchorMemo` (`anchor.ts:473-477`). |
-| `packages/mcp-server/src/anchor.ts` | head builder + anchor writer | ✓ VERIFIED | `buildGraphHeads` (:396), `readHourHeads` (:452), `anchorMemo` (:473), `storeAnchor` leaves-before-row (:479). Wired into `runAnchorJob` (:670, :693, :822). |
-| `packages/mcp-server/src/event.ts` | `compareToAnchoredHead` (D73-03) | ✓ VERIFIED | :399-426, walks committed order, reports first differing/missing. Wired by `trustHour` (:8571-8574). |
-| `packages/mcp-server/src/service.ts` | `trustHour` / `trusted` verdict (D73-04) | ✓ VERIFIED | :8498-8588, only on-chain v2 `heads_root` trusted; stored leaves must reproduce it. Wired into `verifyGraph` (:8450) and verdict `trusted` (:8478). |
-| `packages/mcp-server/src/greptime.ts` | `graph_chain_leaves` DDL + accessors | ✓ VERIFIED | DDL `CREATE TABLE IF NOT EXISTS` + `insertGraphChainLeaves` / `hourChainLeaves` (called from `anchor.ts:480`, `service.ts:8530`). |
+| `packages/ledger/src/heads.ts` | `headRecordHash`, `headsRoot` over (graph, session) records | ✓ VERIFIED | Substantive, unchanged since 13bdade5 (zero diff). `headsRoot` at `:59`; imported by `anchor.ts`, `service.ts`. |
+| `packages/ledger/src/memo.ts` | v2 memo format + parser | ✓ VERIFIED | `formatMemoV2` (:42), `MEMO_V2_RE`, `parseMemo` accepts v1 and v2. Unchanged since 13bdade5. Wired by `anchorMemo` (`anchor.ts:473`). |
+| `packages/mcp-server/src/anchor.ts` | head builder + anchor writer | ✓ VERIFIED | `buildGraphHeads` (:396), `readHourHeads`, `anchorMemo` (:473), `storeAnchor` leaves-before-row (:479-480). Unchanged since 13bdade5. Wired into `runAnchorJob` (:670, :693, :822). |
+| `packages/mcp-server/src/event.ts` | `compareToAnchoredHead` (D73-03) | ✓ VERIFIED | :435 (was :399 — shifted by additive phase-76 `StoredEvent`/`parseStoredLine` at :48-78, which touch no chain symbols). Walks committed order, reports first differing/missing. Wired by `trustHour` via `verifyGraph` (:8867 call site). |
+| `packages/mcp-server/src/service.ts` | `trustHour` / `trusted` verdict (D73-04) | ✓ VERIFIED | `trustHour` at :8915 (was :8498 — shifted by unrelated additions; diff hunks touching `trustHour`/`compareToAnchoredHead`/`headsRoot` symbols: none). Only on-chain v2 `heads_root` trusted; stored leaves must reproduce it. Wired into `verifyGraph` (:8469) and verdict `trusted` (:8895). |
+| `packages/mcp-server/src/greptime.ts` | `graph_chain_leaves` DDL + accessors | ✓ VERIFIED | DDL `CREATE TABLE IF NOT EXISTS ... append_mode` (:1078), `insertGraphChainLeaves` (:1913), `hourChainLeaves` (:1930). Diff hunks touching leaves/heads symbols since 13bdade5: none. |
 
 ### Key Link Verification
 
 | From | To | Via | Status | Details |
 |------|----|-----|--------|---------|
-| `anchor.ts` `storeAnchor` | `greptime.insertGraphChainLeaves` | leaves written before `insertAnchor` (:480-481) | WIRED | No anchor row without its leaves (D73-02). |
-| `anchor.ts` `anchorMemo` | on-chain memo v2 | `formatMemoV2` with `headsRootHex` (:473-477) | WIRED | Per-hour `heads_root` commitment on chain. |
-| `service.ts` `trustHour` | `event.ts compareToAnchoredHead` | per (graph, session) pair (:8571-8574) | WIRED | Result kind maps to `first_differing_event_id` / `first_missing_event_id` pair fields. |
-| `service.test.ts` | criterion-1 mutations | named tests :5612/:5624/:5640/:5653 | WIRED | Each asserts the expected id and verdict failure, against the saved anchored head. |
+| `anchor.ts` `storeAnchor` | `greptime.insertGraphChainLeaves` | leaves written before the anchors row (:480) | WIRED | No anchor row without its leaves (D73-02). |
+| `anchor.ts` `anchorMemo` | on-chain memo v2 | `formatMemoV2` with `headsRootHex` (:473) | WIRED | Per-hour `heads_root` commitment on chain. |
+| `service.ts` `trustHour` | `event.ts compareToAnchoredHead` | per (graph, session) pair | WIRED | Result kind maps to `first_differing_event_id` / `first_missing_event_id` pair fields. |
+| `service.test.ts` | criterion-1 mutations | named tests :5613/:5625/:5641/:5654 | WIRED | Each asserts the expected id and verdict failure, against the saved anchored head. |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data Variable | Source | Produces Real Data | Status |
 |----------|---------------|--------|--------------------|--------|
-| `trustHour` (`service.ts:8498`) | `leaves` | `greptime.hourChainLeaves(hour)` (:8530) | Yes — stored `graph_chain_leaves` rows | ✓ FLOWING |
-| `compareToAnchoredHead` (`event.ts:399`) | `events[].hash` | recomputed `eventHash(content)` at :8563-8566 | Yes — content hash recomputed from stored row, not the stored column | ✓ FLOWING |
-| `buildGraphHeads` (`anchor.ts:396`) | `chain` | `inChainOrder(members)` (:412) | Yes — ordered from `prev` links | ✓ FLOWING |
+| `trustHour` (`service.ts:8915`) | `leaves` | `greptime.hourChainLeaves(hour)` (:8942) | Yes — stored `graph_chain_leaves` rows | ✓ FLOWING |
+| `compareToAnchoredHead` (`event.ts:435`) | `events[].hash` | recomputed `eventHash(content)` from stored row, not the stored column | Yes — content hash recomputed from stored row | ✓ FLOWING |
+| `buildGraphHeads` (`anchor.ts:396`) | `chain` | ordered from `prev` links | Yes | ✓ FLOWING |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| 4 mutation tests exist (edit, delete, truncate, rewrite) | grep `service.test.ts` | 5612, 5624, 5640, 5653 + describe at 5526 | ✓ PASS (enumeration) |
-| Trust tests exist (unanchored, v1-only, stored-leaves-mismatch) | same enumeration | 5690, 5698, 5708 | ✓ PASS (enumeration) |
-| Suite execution | assignment SKIPS gates | not run; prior verification recorded named tests passing | ? SKIP per assignment |
+| Ledger memo + heads unit suites | `cd packages/ledger && bun test src/memo.test.ts src/heads.test.ts` | 29 pass, 0 fail | ✓ PASS |
+| Anchor + reanchor-plan suites | `cd packages/mcp-server && bun test src/anchor.test.ts src/reanchor-plan.test.ts` | 61 pass, 0 fail | ✓ PASS |
+| Heads-trust describe (mutations + trust) | `cd packages/mcp-server && bun test src/service.test.ts -t "heads trust"` | 23 pass, 276 filtered out, 0 fail | ✓ PASS |
+| Zero behavioral diff since 13bdade5 | `git diff 13bdade5..HEAD -- <phase-73 paths>` | empty for memo/heads/merkle/anchor/reanchor-plan; event.ts only +36 additive (StoredEvent); greptime/service hunks touch no leaves/heads/trust symbols | ✓ PASS |
 
 ### Requirements Coverage
 
@@ -85,8 +86,6 @@ Scope note: code review skipped (Greptile unavailable — not run, per assignmen
 |------|------|---------|----------|--------|
 | (none) | - | - | - | - |
 
-`TBD|FIXME|XXX|TODO|HACK|PLACEHOLDER` scan over `memo.ts`, `heads.ts`, `anchor.ts`, `event.ts`: no matches (2026-11-20). No stub patterns observed in the verified paths.
-
 ### Observations (non-blocking, carried from prior pass)
 
 1. Criterion 2 "each graph's chain head is recorded in the hourly anchor" is satisfied via one `heads_root` commitment per hour plus `graph_chain_leaves` head values verified against it (locked decision D73-01). Per-graph values are not directly readable from the memo.
@@ -95,9 +94,11 @@ Scope note: code review skipped (Greptile unavailable — not run, per assignmen
 
 ### Gaps Summary
 
-None. Both roadmap criteria are observed in the current code and backed by enumerated named tests. The trusted-proof invariant (never trust a head recomputed from stored rows) holds in `trustHour`.
+None. Both roadmap criteria are observed at HEAD and backed by green suite runs (ledger 29, anchor/reanchor 61, heads-trust 23). The trusted-proof invariant (never trust a head recomputed from stored rows) holds in `trustHour`. No regression found, so no escalation to gap-closure.
 
 ---
 
-_Verified: 2026-11-20_
+_Verified: 2026-11-28_
 _Verifier: Claude (gsd-verifier)_
+_HEAD: cafc58e6_
+_Prior: 13bdade5 (passed 2/2)_

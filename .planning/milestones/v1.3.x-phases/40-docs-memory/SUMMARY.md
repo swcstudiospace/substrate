@@ -50,3 +50,7 @@ status: in review (draft PR). D-D1 done in-repo, with no live effect until the o
 
 - Six `grok-bot` memory writes today were accepted and then refused at the retain step with `retain.unsourced`, because they carry no source event. Refusal is local and happens before any Hindsight call (`memory-retain.ts:203`). The fix belongs in the grok-bot write path.
 - The root filesystem is at 99% with 4.5 GB free. Nothing was deleted; other workloads' files are not ours to remove.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)

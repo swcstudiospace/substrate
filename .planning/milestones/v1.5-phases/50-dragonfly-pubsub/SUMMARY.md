@@ -49,3 +49,7 @@ status: in review (draft PR). In-repo gates green. A live Dragonfly subscription
 ## Cleanup
 
 - The worktree `/root/pr-fix/v150-pubsub` stays until close-out, with the other phase worktrees, after the user approves cleanup.
+
+## Pstack Dispatch
+
+phase=execute playbook=vanilla fleet=none outcome=vanilla units=0/0 fallback=vanilla (dispatcher unavailable; gate §4 recorded skipped; unit runs vanilla)
