@@ -17,6 +17,7 @@ import {
 	IndexStore,
 	indexPoolSettingsFromEnv,
 	indexSqlOptions,
+	toFileProvenance,
 	toLinearNodeMatch,
 	toMemoryEntry,
 	type LinearNodeMatch,
@@ -150,6 +151,71 @@ describe("toLinearNodeMatch", () => {
 		expect(match.repo).toBe("swcstudiospace/x");
 		expect(match.branch).toBe("main");
 		expect(match.graph_status).toBe("open");
+	});
+});
+
+describe("toFileProvenance", () => {
+	/** The shape Postgres hands back for a file row with a full sidecar. */
+	function fileRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+		return {
+			repo: "acme/docs",
+			path: "planning/phase.md",
+			sha256: "f".repeat(64),
+			manifest_seq: "42",
+			ingested_at: new Date("2026-03-01T10:00:00.000Z"),
+			updated_at: new Date("2026-03-02T10:00:00.000Z"),
+			prov_generated_at: new Date("2026-02-28T10:00:00.000Z"),
+			prov_class: "verified",
+			...over,
+		};
+	}
+
+	test("carries the five sidecar fields inline, so recall needs no second lookup", () => {
+		expect(toFileProvenance(fileRow())).toEqual({
+			checksum: "f".repeat(64),
+			seq: 42,
+			"generated-at": "2026-02-28T10:00:00.000Z",
+			"ingested-at": "2026-03-01T10:00:00.000Z",
+			class: "verified",
+		});
+	});
+
+	test("a row written before the sidecar reads as legacy, with the stored digest, sequence and ingest time intact", () => {
+		// Step-35 rows hold a digest, a sequence and an ingest time but no sidecar:
+		// the mapping must not invent verified from those, and the recall line
+		// still carries what the row holds.
+		expect(toFileProvenance({ ...fileRow(), prov_generated_at: null, prov_class: null })).toEqual({
+			checksum: "f".repeat(64),
+			seq: 42,
+			"generated-at": null,
+			"ingested-at": "2026-03-01T10:00:00.000Z",
+			class: "legacy",
+		});
+	});
+
+	test("a drifted file stays drifted through the mapping", () => {
+		expect(toFileProvenance(fileRow({ prov_class: "drifted" })).class).toBe("drifted");
+	});
+
+	test("a class outside the closed list reads as legacy, never as verified", () => {
+		// The column is text: only the writer may mark a file verified and only a
+		// drift transition may mark it drifted, so the reader treats anything else
+		// as a legacy file rather than guessing.
+		for (const prov_class of ["legacy-unverified", "stale", "", 42, null, undefined]) {
+			expect(toFileProvenance(fileRow({ prov_class })).class).toBe("legacy");
+		}
+	});
+
+	test("ingested-at falls back to the update time and then to null", () => {
+		expect(toFileProvenance(fileRow({ ingested_at: null }))["ingested-at"]).toBe("2026-03-02T10:00:00.000Z");
+		expect(toFileProvenance(fileRow({ ingested_at: "not a date" }))["ingested-at"]).toBe("2026-03-02T10:00:00.000Z");
+		expect(toFileProvenance(fileRow({ ingested_at: null, updated_at: null }))["ingested-at"]).toBeNull();
+		expect(toFileProvenance(fileRow({ ingested_at: "not a date", updated_at: "not a date either" }))["ingested-at"]).toBeNull();
+	});
+
+	test("a missing or unparseable digest or sequence reads as null, not zero", () => {
+		expect(toFileProvenance(fileRow({ sha256: "", manifest_seq: "not-a-number" }))).toMatchObject({ checksum: null, seq: null });
+		expect(toFileProvenance(fileRow({ manifest_seq: null }))).toMatchObject({ seq: null });
 	});
 });
 

@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { CORPUS_PROTOCOL, corpusDocumentName, type CorpusDocument, type CorpusIngestRequest } from "@substrate/corpus";
+import { toFileProvenance, type FileProvenanceClass } from "../index-store.ts";
 import type { EventInput } from "../types.ts";
 import { defined } from "../test-support.ts";
-import { chunkByLimits, corpusGate, ingestCorpus, type CorpusIngestSettings } from "./ingest.ts";
+import { PROVENANCE_RETRY_ATTEMPTS, chunkByLimits, clearDriftGraph, corpusGate, driftedFiles, driftStatusOf, ingestCorpus, parseProjectionHeader, type CorpusIngestSettings } from "./ingest.ts";
 import { planeDocumentIdForName } from "./names.ts";
 import { planCorpus } from "./plan.ts";
 import { FakePlane, FakeStore, makeDocument, makeRow, sha256Hex } from "./testkit.ts";
@@ -246,7 +247,7 @@ describe("ingestCorpus: changes and shared plane documents", () => {
 		const response = await run([after]);
 		const newId = planeDocumentIdForName(nameOf(after));
 		expect(response.results[0]).toMatchObject({ status: "ingested", documentId: newId });
-		expect(log).toEqual([`plane:${nameOf(after)}`, "record:docs/a.md", `delete:${oldId}`]);
+	expect(log).toEqual([`plane:${nameOf(after)}`, "record:docs/a.md", "prov:docs/a.md=legacy", `delete:${oldId}`]);
 		expect(store.row(REPO, "docs/a.md")).toMatchObject({ sha256: after.sha256, documentId: newId });
 		expect([...plane.documents.keys()]).toEqual([nameOf(after)]);
 	});
@@ -572,5 +573,315 @@ describe("ingestCorpus: the superseded-by marker (phase 66)", () => {
 		await run([makeDocument(REPO, "docs/old.md", "# old", { supersededBy: "docs/new.md" })]);
 		await run([makeDocument(REPO, "docs/old.md", "# old, edited")]);
 		expect(store.row(REPO, "docs/old.md")?.supersededBy).toBeNull();
+	});
+});
+
+describe("parseProjectionHeader", () => {
+	const rest = "content";
+	const checksum = sha256Hex(rest);
+	const valid = `runtimeId="r1" seq="12" checksum="${checksum}" generated-at="2024-01-02T03:04:05.000Z" correlation-id="c1"`;
+	const headed = (attrs: string, body = `${`<!-- substrate:projection ${attrs} -->`}\n${rest}`): string => body;
+
+	test("a body without the marker is legacy-unverified with missing-header and no field values", () => {
+		expect(parseProjectionHeader("# A\nbody")).toEqual({ verdict: "legacy-unverified", reason: "missing-header", runtimeId: null, seq: null, checksum: null, generatedAt: null, correlationId: null });
+	});
+
+	test("a marker past the first line is not a header", () => {
+		expect(parseProjectionHeader(`intro\n<!-- substrate:projection ${valid} -->\n${rest}`).reason).toBe("missing-header");
+	});
+
+	test("a well-formed matching header verifies with every field carried", () => {
+		expect(parseProjectionHeader(headed(valid))).toEqual({ verdict: "verified", reason: null, runtimeId: "r1", seq: 12, checksum, generatedAt: "2024-01-02T03:04:05.000Z", correlationId: "c1" });
+	});
+
+	test("unknown attributes are ignored and a missing checksum still verifies", () => {
+		expect(parseProjectionHeader(headed(`runtimeId="r1" seq="3" future="1"`))).toEqual({ verdict: "verified", reason: null, runtimeId: "r1", seq: 3, checksum: null, generatedAt: null, correlationId: null });
+	});
+
+	test("each malformed field names the field, never its value", () => {
+		const cases: Array<[field: string, attrs: string]> = [
+			["runtimeId", `runtimeId="" seq="1" checksum="${checksum}"`],
+			["runtimeId", `runtimeId="${"r".repeat(65)}" seq="1" checksum="${checksum}"`],
+			["seq", `seq="12x" checksum="${checksum}"`],
+			["seq", `seq="-1" checksum="${checksum}"`],
+			["seq", `seq="9007199254740993" checksum="${checksum}"`],
+			["checksum", `seq="1" checksum="zzzz"`],
+			["generated-at", `seq="1" generated-at="not-a-date"`],
+			["correlation-id", `seq="1" correlation-id="has space"`],
+		];
+		for (const [field, attrs] of cases) {
+			const parsed = parseProjectionHeader(headed(attrs));
+			expect(parsed.verdict).toBe("legacy-unverified");
+			expect(parsed.reason).toBe(`malformed-field:${field}`);
+			expect(JSON.stringify(parsed)).not.toContain("12x");
+		}
+	});
+
+	test("a generated-at within the future skew verifies; one past it is future-dated", () => {
+		const soon = new Date(Date.now() + 30_000).toISOString();
+		const later = new Date(Date.now() + 120_000).toISOString();
+		expect(parseProjectionHeader(headed(`seq="1" generated-at="${soon}"`), Date.now()).verdict).toBe("verified");
+		const future = parseProjectionHeader(headed(`seq="1" generated-at="${later}"`));
+		expect(future).toMatchObject({ verdict: "legacy-unverified", reason: "future-dated", generatedAt: later });
+	});
+
+	test("a checksum that does not match the canonical bytes is a mismatch, with the header values carried", () => {
+		const parsed = parseProjectionHeader(headed(`runtimeId="r1" seq="7" checksum="${sha256Hex("other")}"`));
+		expect(parsed).toMatchObject({ verdict: "legacy-unverified", reason: "checksum-mismatch", runtimeId: "r1", seq: 7 });
+	});
+
+	test("an unclosed marker and a header with no recognized fields are unreadable", () => {
+		expect(parseProjectionHeader(`<!-- substrate:projection seq="1"\n${rest}`).reason).toBe("unreadable-header");
+		expect(parseProjectionHeader(`<!-- substrate:projection -->\n${rest}`).reason).toBe("unreadable-header");
+		expect(parseProjectionHeader(`<!-- substrate:projection unknown="1" -->\n${rest}`).reason).toBe("unreadable-header");
+	});
+
+	test("a CRLF body verifies and the canonical bytes exclude the header line only", () => {
+		expect(parseProjectionHeader(`<!-- substrate:projection seq="2" checksum="${checksum}" -->\r\n${rest}`).verdict).toBe("verified");
+	});
+
+	test("a repeated attribute takes the last value and an uppercase checksum matches", () => {
+		const upper = checksum.toUpperCase();
+		expect(parseProjectionHeader(headed(`seq="1" seq="2" checksum="${upper}"`))).toMatchObject({ verdict: "verified", seq: 2, checksum });
+	});
+
+	test("a header-only body checksums the empty canonical bytes", () => {
+		const empty = sha256Hex("");
+		expect(parseProjectionHeader(`<!-- substrate:projection checksum="${empty}" -->`)).toMatchObject({ verdict: "verified", checksum: empty });
+	});
+});
+
+describe("ingestCorpus: projection provenance", () => {
+	const restOf = (text: string, attrs: string): string => `<!-- substrate:projection ${attrs} -->\n${text}`;
+	const verifiedAttrs = (text: string, extra = ""): string => `runtimeId="r1" seq="12" checksum="${sha256Hex(text)}" generated-at="2024-01-02T03:04:05.000Z" correlation-id="c1"${extra}`;
+	const provenanceWarnings = (events: EventInput[]): string[] =>
+		events.filter((event) => event.kind === "warning" && event.summary.startsWith("corpus ingest provenance:")).map((event) => event.summary);
+
+	test("a headerless document ingests exactly as today and is marked legacy-unverified", async () => {
+		const { store, plane, events, run } = harness();
+		const document = makeDocument(REPO, "docs/a.md", "# A\nbody");
+		const response = await run([document]);
+		const id = planeDocumentIdForName(nameOf(document));
+		expect(response.results).toEqual([{ repo: REPO, path: "docs/a.md", status: "ingested", documentId: id }]);
+		expect(plane.documents.get(nameOf(document))?.text).toBe("# A\nbody");
+		expect(store.row(REPO, "docs/a.md")).toMatchObject({ sha256: document.sha256, state: "active", documentId: id });
+		const note = defined(events.find((event) => event.kind === "note"), "the request note");
+		expect(note.payload).toMatchObject({ action: "docs.corpus.ingest", ingested: 1, provenance_verified: 0, provenance_legacy_unverified: 1, provenance_retries: 0 });
+		expect(provenanceWarnings(events)).toEqual(["corpus ingest provenance: missing-header"]);
+	});
+
+	test("a verified header ingests with its body untouched and no provenance warning", async () => {
+		const { plane, events, run } = harness();
+		const text = "projected content";
+		const document = makeDocument(REPO, "docs/a.md", restOf(text, verifiedAttrs(text)));
+		const response = await run([document]);
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		expect(plane.documents.get(nameOf(document))?.text).toBe(document.body);
+		const note = defined(events.find((event) => event.kind === "note"), "the request note");
+		expect(note.payload).toMatchObject({ provenance_verified: 1, provenance_legacy_unverified: 0 });
+		expect(provenanceWarnings(events)).toEqual([]);
+	});
+
+	test("a drifted header (checksum mismatch, malformed, future-dated) still ingests, marked with its reason", async () => {
+		const { events, run } = harness();
+		const text = "projected content";
+		const drifted = makeDocument(REPO, "docs/drifted.md", restOf(text, `runtimeId="r1" seq="9" checksum="${sha256Hex("edited elsewhere")}" generated-at="2024-01-02T03:04:05.000Z"`));
+		const malformed = makeDocument(REPO, "docs/malformed.md", restOf(text, `runtimeId="r1" seq="nope" checksum="${sha256Hex(text)}"`));
+		const future = makeDocument(REPO, "docs/future.md", restOf(text, `seq="1" checksum="${sha256Hex(text)}" generated-at="2999-01-01T00:00:00.000Z"`));
+		const response = await run([drifted, malformed, future]);
+		expect(response.results.map((result) => [result.path, result.status])).toEqual([
+			["docs/drifted.md", "ingested"],
+			["docs/malformed.md", "ingested"],
+			["docs/future.md", "ingested"],
+		]);
+		expect(response.counts).toMatchObject({ ingested: 3, failed: 0, refused: 0 });
+		expect(provenanceWarnings(events).sort()).toEqual(["corpus ingest provenance: checksum-mismatch", "corpus ingest provenance: future-dated", "corpus ingest provenance: malformed-field:seq"]);
+		const note = defined(events.find((event) => event.kind === "note"), "the request note");
+		expect(note.payload).toMatchObject({ provenance_verified: 0, provenance_legacy_unverified: 3 });
+	});
+
+	test("a drift-suspect batch retries a transient plane failure and is logged once", async () => {
+		const { plane, events, run } = harness();
+		const text = "retry me";
+		const document = makeDocument(REPO, "docs/a.md", restOf(text, `runtimeId="r1" seq="1" checksum="${sha256Hex("stale")}"`));
+		const name = nameOf(document);
+		plane.failNames.set(name, "timeout");
+		const running = run([document]);
+		// The first attempt's answer is in (`insert-end` trails the outcome); only then lift the failure,
+		// so the bounded retry — the module's own real backoff — is the attempt that succeeds.
+		for (let turn = 0; turn < 1000 && !plane.calls.includes(`insert-end:${name}`); turn += 1) await Promise.resolve();
+		expect(plane.calls).toContain(`insert-end:${name}`);
+		plane.failNames.delete(name);
+		const response = await running;
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		expect(plane.batches).toEqual([[name], [name]]);
+		const retry = defined(events.find((event) => event.summary === "corpus ingest provenance retry"), "the retry warning");
+		expect(retry.payload).toMatchObject({ action: "docs.corpus.provenance-retry", reason: "timeout", attempts: 2 });
+		const note = defined(events.find((event) => event.kind === "note"), "the request note");
+		expect(note.payload).toMatchObject({ provenance_retries: 1 });
+	});
+
+	test("a drift-suspect batch gives up after a bounded number of attempts", async () => {
+		const { plane, events, run } = harness();
+		const text = "always down";
+		const document = makeDocument(REPO, "docs/a.md", restOf(text, `runtimeId="r1" seq="1" checksum="${sha256Hex("stale")}"`));
+		plane.failNames.set(nameOf(document), "timeout");
+		const response = await run([document]);
+		expect(response.results[0]).toMatchObject({ status: "failed", reason: "timeout" });
+		expect(plane.batches.length).toBe(PROVENANCE_RETRY_ATTEMPTS);
+		const retry = defined(events.find((event) => event.summary === "corpus ingest provenance retry"), "the retry warning");
+		expect(retry.payload).toMatchObject({ attempts: PROVENANCE_RETRY_ATTEMPTS });
+	});
+
+	test("a headerless batch never retries: one attempt, same as before", async () => {
+		const { plane, events, run } = harness();
+		const document = makeDocument(REPO, "docs/a.md", "plain body");
+		plane.failNames.set(nameOf(document), "timeout");
+		const response = await run([document]);
+		expect(response.results[0]).toMatchObject({ status: "failed", reason: "timeout" });
+		expect(plane.batches.length).toBe(1);
+		expect(events.some((event) => event.summary === "corpus ingest provenance retry")).toBe(false);
+	});
+
+	test("a verified header does not earn a retry on a deterministic plane refusal", async () => {
+		const { plane, events, run } = harness();
+		const text = "good content";
+		const document = makeDocument(REPO, "docs/a.md", restOf(text, verifiedAttrs(text)));
+		plane.failNames.set(nameOf(document), "pipeline-failed: boom");
+		const response = await run([document]);
+		expect(response.results[0]).toMatchObject({ status: "failed", reason: "pipeline-failed" });
+		expect(plane.batches.length).toBe(1);
+		expect(events.some((event) => event.summary === "corpus ingest provenance retry")).toBe(false);
+	});
+});
+
+describe("ingestCorpus: drift wiring", () => {
+	const DREPO = "acme/drift-fixture";
+	const headed = (text: string, attrs: string): string => `<!-- substrate:projection ${attrs} -->\n${text}`;
+	const driftWarnings = (events: EventInput[]): EventInput[] => events.filter((event) => event.kind === "warning" && event.summary.startsWith("corpus ingest drift:"));
+	const lastNote = (events: EventInput[]): EventInput => defined([...events].reverse().find((event) => event.kind === "note"), "the request note");
+
+	beforeEach(() => clearDriftGraph());
+
+	test("a hand-edited fixture is caught edit -> ingest -> finding -> recorded evidence", async () => {
+		const { events, run } = harness();
+		const text = "canonical body v1";
+		const v1 = makeDocument(DREPO, "docs/edited.md", headed(text, `runtimeId="r1" seq="12" checksum="${sha256Hex(text)}" generated-at="2024-01-02T03:04:05.000Z"`));
+		const first = await run([v1]);
+		const firstId = defined(first.results[0]?.documentId, "the first plane document");
+		expect(driftStatusOf(DREPO, "docs/edited.md")).toBeNull();
+		expect(driftWarnings(events)).toEqual([]);
+
+		// A hand edit: the bytes change without a new header, and the sequence goes backwards.
+		const edited = "canonical body v2, edited by hand";
+		const tampered = makeDocument(DREPO, "docs/edited.md", headed(edited, `runtimeId="r1" seq="9" checksum="${sha256Hex(text)}" generated-at="2024-01-02T03:04:05.000Z"`));
+		const second = await run([tampered]);
+		expect(second.results[0]).toMatchObject({ status: "ingested" });
+
+		const entry = defined(driftStatusOf(DREPO, "docs/edited.md"), "the drifted entry");
+		// Recall carries the class inline with the hit: the recorded class is the closed recall-inline value.
+		expect(entry.class satisfies FileProvenanceClass).toBe("drifted");
+		expect(entry.findings.map((finding) => finding.field)).toEqual(["checksum", "transition-seq"]);
+		for (const finding of entry.findings) {
+			expect(finding.ids).toEqual({ repo: DREPO, path: "docs/edited.md" });
+			expect(finding.expectedPrefix.length).toBeLessThanOrEqual(12);
+			expect(finding.actualPrefix.length).toBeLessThanOrEqual(12);
+		}
+		// The prior verified version stays referenceable on the entry: its checksum prefix, sequence and plane document.
+		expect(entry.prior?.shaPrefix).toBe(sha256Hex(v1.body).slice(0, 12));
+		expect(entry.prior?.seq).toBe(12);
+		expect(entry.prior?.documentId).toBe(firstId);
+		// Drifted relationships are queryable as drifted.
+		expect(driftedFiles().map((graphed) => graphed.ids.path)).toEqual(["docs/edited.md"]);
+
+		// The brief/report path carries the finding as recorded evidence: one warning with ids, fields and prefixes only.
+		const warnings = driftWarnings(events);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.payload).toMatchObject({ action: "docs.corpus.drift", repo: DREPO, path: "docs/edited.md", class: "drifted" });
+		expect(lastNote(events).payload).toMatchObject({ drifted: 1 });
+		expect(JSON.stringify(events)).not.toContain(edited);
+		expect(JSON.stringify(events)).not.toContain(sha256Hex(edited));
+	});
+
+	test("a first-sight header whose claim does not match recomputes to one checksum finding", async () => {
+		const { run } = harness();
+		const text = "fresh body";
+		const document = makeDocument(DREPO, "docs/fresh.md", headed(text, `runtimeId="r1" checksum="${sha256Hex("something else")}"`));
+		const response = await run([document]);
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		const entry = defined(driftStatusOf(DREPO, "docs/fresh.md"), "the drifted entry");
+		expect(entry.class satisfies FileProvenanceClass).toBe("drifted");
+		expect(entry.findings.map((finding) => finding.field)).toEqual(["checksum"]);
+		expect(entry.prior).toBeNull();
+	});
+
+	test("a re-issued header with a matching claim but an older sequence is a transition-seq regression", async () => {
+		const { run } = harness();
+		const v1text = "release twelve";
+		await run([makeDocument(DREPO, "docs/seq.md", headed(v1text, `runtimeId="r1" seq="12" checksum="${sha256Hex(v1text)}"`))]);
+		const v9text = "release nine reissued";
+		const response = await run([makeDocument(DREPO, "docs/seq.md", headed(v9text, `runtimeId="r1" seq="9" checksum="${sha256Hex(v9text)}"`))]);
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		const entry = defined(driftStatusOf(DREPO, "docs/seq.md"), "the drifted entry");
+		expect(entry.findings.map((finding) => finding.field)).toEqual(["transition-seq"]);
+		expect(entry.observed.seq).toBe(9);
+		expect(entry.prior?.seq).toBe(12);
+	});
+
+	test("a clean re-ingest clears the drifted mark and the note stops counting it", async () => {
+		const { events, run } = harness();
+		await run([makeDocument(DREPO, "docs/healed.md", headed("good", `runtimeId="r1" seq="3" checksum="${sha256Hex("tampered")}"`))]);
+		expect(driftStatusOf(DREPO, "docs/healed.md")?.class).toBe("drifted");
+		const healed = makeDocument(DREPO, "docs/healed.md", headed("good", `runtimeId="r1" seq="3" checksum="${sha256Hex("good")}"`));
+		const response = await run([healed]);
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		expect(driftStatusOf(DREPO, "docs/healed.md")).toBeNull();
+		expect(driftWarnings(events)).toHaveLength(1);
+		expect(lastNote(events).payload).toMatchObject({ drifted: 0 });
+	});
+
+	test("headerless files are never graphed as drifted", async () => {
+		const { run } = harness();
+		await run([makeDocument(DREPO, "docs/plain.md", "no header here")]);
+		await run([makeDocument(DREPO, "docs/plain.md", "no header here either")]);
+		expect(driftStatusOf(DREPO, "docs/plain.md")).toBeNull();
+		expect(driftedFiles()).toEqual([]);
+	});
+
+	test("a drifted ingest stores prov_class drifted for recall, and a clean re-ingest flips it back", async () => {
+		const { store, run } = harness();
+		// The recall-side row for one file: the manifest columns plus the stored step-53 sidecar.
+		const recallRow = (path: string): Record<string, unknown> => {
+			const held = defined(store.row(DREPO, path), "the recorded row");
+			const sidecar = defined(store.provOf(DREPO, path), "the stored sidecar");
+			return { sha256: held.sha256, manifest_seq: held.manifestSeq, ingested_at: held.ingestedAt, updated_at: held.ingestedAt, prov_class: sidecar.prov_class, prov_generated_at: sidecar.prov_generated_at };
+		};
+		const v1text = "sidecar body v1";
+		await run([makeDocument(DREPO, "docs/sidecar.md", headed(v1text, `runtimeId="r1" seq="12" checksum="${sha256Hex(v1text)}" generated-at="2024-01-02T03:04:05.000Z"`))]);
+		expect(toFileProvenance(recallRow("docs/sidecar.md"))).toMatchObject({ class: "verified", "generated-at": "2024-01-02T03:04:05.000Z" });
+		// A hand edit: the bytes change without a new header, and the sequence goes backwards.
+		const edited = "sidecar body v2, edited by hand";
+		const tampered = makeDocument(DREPO, "docs/sidecar.md", headed(edited, `runtimeId="r1" seq="9" checksum="${sha256Hex(v1text)}" generated-at="2024-01-02T03:04:05.000Z"`));
+		expect((await run([tampered])).results[0]).toMatchObject({ status: "ingested" });
+		expect(driftStatusOf(DREPO, "docs/sidecar.md")?.class).toBe("drifted");
+		expect(toFileProvenance(recallRow("docs/sidecar.md"))).toMatchObject({ class: "drifted", "generated-at": "2024-01-02T03:04:05.000Z" });
+		// A clean re-issue recovers: the graph entry goes and the stored class flips back to verified.
+		const healed = makeDocument(DREPO, "docs/sidecar.md", headed(edited, `runtimeId="r1" seq="12" checksum="${sha256Hex(edited)}" generated-at="2024-01-02T03:04:05.000Z"`));
+		expect((await run([healed])).results[0]).toMatchObject({ status: "ingested" });
+		expect(driftStatusOf(DREPO, "docs/sidecar.md")).toBeNull();
+		expect(toFileProvenance(recallRow("docs/sidecar.md"))).toMatchObject({ class: "verified" });
+	});
+
+	test("a sidecar write failure fails the commit and leaves the graph at its pre-commit state", async () => {
+		const { store, run } = harness();
+		const text = "failover body";
+		await run([makeDocument(DREPO, "docs/failover.md", headed(text, `runtimeId="r1" seq="4" checksum="${sha256Hex(text)}"`))]);
+		expect(driftStatusOf(DREPO, "docs/failover.md")).toBeNull();
+		// The next commit's sidecar write is lost: the document fails and the graph is never drifted while the store is clean.
+		store.failProvOnce.add(`${DREPO}\n${"docs/failover.md"}`);
+		const tampered = makeDocument(DREPO, "docs/failover.md", headed("changed", `runtimeId="r1" seq="3" checksum="${sha256Hex(text)}"`));
+		expect((await run([tampered])).results[0]).toMatchObject({ status: "failed", reason: "manifest-unavailable" });
+		expect(driftStatusOf(DREPO, "docs/failover.md")).toBeNull();
+		expect(store.provOf(DREPO, "docs/failover.md")?.prov_class).toBe("verified");
 	});
 });

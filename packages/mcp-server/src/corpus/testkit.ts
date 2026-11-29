@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { CORPUS_NAME_PREFIX, type CorpusDocument, type CorpusEntry } from "@substrate/corpus";
 import type { BulkDocumentOutcome, BulkTextDocument, LightragBulkPlane, PlaneListedDocument, PlaneListing } from "../planes/lightrag-bulk.ts";
 import { planeDocumentIdForName } from "./names.ts";
-import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, RecordedDocument, RefreshedMetadata } from "./store.ts";
+import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, MarkedProvenance, RecordedDocument, RefreshedMetadata } from "./store.ts";
 
 export function sha256Hex(text: string): string {
 	return createHash("sha256").update(text, "utf8").digest("hex");
@@ -45,6 +45,10 @@ export class FakeStore implements CorpusStore {
 	readonly rows = new Map<string, ManifestRow>();
 	/** Keys whose `recordIngested` throws once, as a database that went away between the plane write and the manifest write. */
 	readonly failRecordOnce = new Set<string>();
+	/** The step-53 sidecar per file key, mirroring the `prov_class` / `prov_generated_at` columns. */
+	readonly prov = new Map<string, { prov_class: string | null; prov_generated_at: string | null }>();
+	/** Keys whose `markProvenance` throws once, as a database that went away at the drift-commit point. */
+	readonly failProvOnce = new Set<string>();
 	/** The instants `status()` reports; a test sets them to age the manifest. */
 	lastIngestAt: string | null = null;
 	newestChangeAt: string | null = null;
@@ -99,6 +103,22 @@ export class FakeStore implements CorpusStore {
 		this.seq += 1;
 		this.rows.set(this.key(repo, path), { ...row, state: "tombstoned", manifestSeq: this.seq });
 		return true;
+	}
+	async markProvenance(row: MarkedProvenance): Promise<boolean> {
+		const key = this.key(row.repo, row.path);
+		if (this.failProvOnce.delete(key)) throw new Error("connection lost");
+		const held = this.row(row.repo, row.path);
+		if (held === undefined || held.state !== "active") return false;
+		this.log.push(`prov:${row.path}=${row.provClass}`);
+		this.seq += 1;
+		this.rows.set(key, { ...held, manifestSeq: this.seq });
+		this.prov.set(key, { prov_class: row.provClass, prov_generated_at: row.provGeneratedAt });
+		return true;
+	}
+
+	/** The stored step-53 sidecar for one file, as the raw row columns recall reads. */
+	provOf(repo: string, path: string): { prov_class: string | null; prov_generated_at: string | null } | undefined {
+		return this.prov.get(this.key(repo, path));
 	}
 
 	async activeReferences(documentId: string): Promise<number> {

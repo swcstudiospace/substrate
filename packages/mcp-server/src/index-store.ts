@@ -1194,6 +1194,24 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists causal_recall_items_graph_created_idx on causal_recall_items (graph_id, created_at);
 			create index if not exists retrieval_evals_mode_eval_idx on retrieval_evals (mode, evaluated_at desc)`,
 	},
+	// Phase 92 file provenance sidecar (v1.11 phase 92, U2): the two columns the
+	// (repo, path) row does not already carry. `sha256`, `manifest_seq` and
+	// `ingested_at` already store the checksum, the sequence and the ingested-at,
+	// so only `generated-at` (the header instant, as written) and the recall-inline
+	// `class` are new. Both are nullable: a row written before this step reads as
+	// legacy, never as verified. Writers: ingest stores verified/legacy at write;
+	// only a drift transition stores drifted. Additive and idempotent: two nullable
+	// columns, no existing row touched; an older release never names them.
+	// OPERATORS: rehearse on a restored dump before production, like steps 33 to 35.
+	{
+		version: 53,
+		name: "corpus_documents_provenance_sidecar",
+		phase: "expand",
+		down: `alter table corpus_documents drop column if exists prov_generated_at; alter table corpus_documents drop column if exists prov_class`,
+		sql: `
+			alter table corpus_documents add column if not exists prov_generated_at timestamptz;
+			alter table corpus_documents add column if not exists prov_class text constraint corpus_documents_prov_class_check check (prov_class is null or prov_class in ('verified', 'legacy', 'drifted'))`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -3590,6 +3608,55 @@ function toNode(row: GraphNode): GraphNode {
 export function toLinearNodeMatch(row: LinearNodeMatch): LinearNodeMatch {
 	const { repo, branch, graph_status } = row;
 	return { ...toNode(row), repo, branch, graph_status };
+}
+/**
+ * Phase 92 file provenance, as recall carries it inline with the hit: no second
+ * lookup. Field names are the spec's (`checksum`, `seq`, `generated-at`,
+ * `ingested-at`, `class`). Values are ids/counts/checksums/enums/ISO instants
+ * only, so the redaction allowlist holds by construction: no content, subjects,
+ * bodies or full paths ever ride the sidecar.
+ */
+export type FileProvenanceClass = "verified" | "legacy" | "drifted";
+export interface FileProvenance {
+	checksum: string | null;
+	seq: number | null;
+	"generated-at": string | null;
+	"ingested-at": string | null;
+	class: FileProvenanceClass;
+}
+
+/** Whether a stored value is a recall-inline provenance class (type guard: narrows the stored `prov_class`). */
+function isFileProvenanceClass(value: unknown): value is FileProvenanceClass {
+	return value === "verified" || value === "legacy" || value === "drifted";
+}
+
+/** A `timestamptz` column as an ISO instant, or null for no value or an unparseable one. */
+function instantOf(value: unknown): string | null {
+	const at = value instanceof Date ? value : typeof value === "string" && value.length > 0 ? new Date(value) : null;
+	return at === null || Number.isNaN(at.getTime()) ? null : at.toISOString();
+}
+
+/**
+ * A `corpus_documents` row's provenance sidecar, for the recall line that cites
+ * the file. `checksum`, `seq` and `ingested-at` reuse the row's `sha256`,
+ * `manifest_seq` and `ingested_at` (falling back to `updated_at`, like the
+ * manifest mapping does); `generated-at` and `class` read the step-53 columns.
+ * Exported for the mapping test: the SQL itself needs a live Postgres.
+ */
+export function toFileProvenance(row: Record<string, unknown>): FileProvenance {
+	const checksum = typeof row.sha256 === "string" && row.sha256.length > 0 ? row.sha256 : null;
+	const rawSeq = row.manifest_seq;
+	const seqNumber = rawSeq === null || rawSeq === undefined || rawSeq === "" ? NaN : Number(rawSeq);
+	return {
+		checksum,
+		seq: Number.isFinite(seqNumber) && seqNumber >= 0 ? Math.trunc(seqNumber) : null,
+		"generated-at": instantOf(row.prov_generated_at),
+		"ingested-at": instantOf(row.ingested_at) ?? instantOf(row.updated_at),
+		// A row written before step 53, or holding a class outside the closed list,
+		// reads as legacy: the reader never upgrades a file to verified on its own,
+		// and a partial sidecar is a legacy file, not a confident one.
+		class: isFileProvenanceClass(row.prov_class) ? row.prov_class : "legacy",
+	};
 }
 
 

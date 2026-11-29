@@ -55,6 +55,17 @@ export interface RefreshedMetadata {
 	commit?: string | undefined;
 	supersededBy?: string | undefined;
 }
+/** The recall-inline provenance class a file row carries (the step-53 sidecar values). */
+export type ProvenanceClass = "verified" | "legacy" | "drifted";
+
+/** What `markProvenance` writes: the step-53 sidecar of one file row. */
+export interface MarkedProvenance {
+	repo: string;
+	path: string;
+	provClass: ProvenanceClass;
+	/** The header instant as written; null when the header carries none. */
+	provGeneratedAt: string | null;
+}
 
 /** What the Merkle root covers of one document. */
 export interface ManifestLeaf {
@@ -99,6 +110,13 @@ export interface CorpusStore {
 	refreshMetadata(row: RefreshedMetadata): Promise<boolean>;
 	/** Marks an active row `tombstoned`; false when there was no active row, so a repeat is a no-op. */
 	markTombstoned(repo: string, path: string): Promise<boolean>;
+	/**
+	 * Writes the step-53 provenance sidecar (`prov_class`, `prov_generated_at`) of the ACTIVE row at
+	 * `(repo, path)` and takes the next `manifest_seq`. False when there is no active row, so a repeat
+	 * after a tombstone is a no-op. The ingest calls this at the drift-commit point, after the row is
+	 * recorded: a failed sidecar write fails the commit, so the graph and the sidecar never disagree.
+	 */
+	markProvenance(row: MarkedProvenance): Promise<boolean>;
 	/** How many ACTIVE rows hold this plane document id. */
 	activeReferences(documentId: string): Promise<number>;
 	/**
@@ -221,6 +239,17 @@ export function bunCorpusStore(sql: SQL): CorpusStore {
 					updated_at = now(),
 					manifest_seq = nextval(pg_get_serial_sequence('corpus_documents', 'manifest_seq'))
 				where repo = ${repo} and path = ${path} and state = 'active'
+				returning 1 as changed`;
+			return rows.length === 1;
+		},
+		async markProvenance(row: MarkedProvenance): Promise<boolean> {
+			const rows = await sql`
+				update corpus_documents
+				set prov_class = ${row.provClass},
+					prov_generated_at = ${row.provGeneratedAt},
+					updated_at = now(),
+					manifest_seq = nextval(pg_get_serial_sequence('corpus_documents', 'manifest_seq'))
+				where repo = ${row.repo} and path = ${row.path} and state = 'active'
 				returning 1 as changed`;
 			return rows.length === 1;
 		},
