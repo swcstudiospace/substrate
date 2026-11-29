@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { CORPUS_PROTOCOL, corpusDocumentName, type CorpusDocument, type CorpusIngestRequest } from "@substrate/corpus";
+import { IngestLagTracker, readIngestLag } from "@substrate/observability";
 import { toFileProvenance, type FileProvenanceClass } from "../index-store.ts";
 import type { EventInput } from "../types.ts";
 import { defined } from "../test-support.ts";
@@ -11,7 +12,7 @@ import { FakePlane, FakeStore, makeDocument, makeRow, sha256Hex } from "./testki
 const REPO = "swcstudiospace/agent-substrate";
 const SETTINGS: CorpusIngestSettings = { concurrency: 4, batchDocs: 20, batchBytes: 1_000_000 };
 
-function harness(settings: Partial<CorpusIngestSettings> = {}) {
+function harness(settings: Partial<CorpusIngestSettings> = {}, feed?: IngestLagTracker | null) {
 	const log: string[] = [];
 	const store = new FakeStore(log);
 	const plane = new FakePlane(log);
@@ -19,7 +20,7 @@ function harness(settings: Partial<CorpusIngestSettings> = {}) {
 	const run = (documents: CorpusDocument[], tombstones: Array<{ repo: string; path: string }> = []) => {
 		const request: CorpusIngestRequest = { protocol: CORPUS_PROTOCOL, documents, tombstones };
 		return ingestCorpus(
-			{ store, plane, settings: { ...SETTINGS, ...settings }, surface: "claude-code", sessionId: "sess-corpus", emit: async (event) => void events.push(event) },
+			{ store, plane, settings: { ...SETTINGS, ...settings }, surface: "claude-code", sessionId: "sess-corpus", emit: async (event) => void events.push(event), ingestLag: feed ?? undefined },
 			request,
 		);
 	};
@@ -883,5 +884,50 @@ describe("ingestCorpus: drift wiring", () => {
 		expect((await run([tampered])).results[0]).toMatchObject({ status: "failed", reason: "manifest-unavailable" });
 		expect(driftStatusOf(DREPO, "docs/failover.md")).toBeNull();
 		expect(store.provOf(DREPO, "docs/failover.md")?.prov_class).toBe("verified");
+	});
+});
+
+describe("ingestCorpus: freshness feed (phase 93)", () => {
+	const FREPO = "acme/freshness-fixture";
+	const headed = (text: string, attrs: string): string => `<!-- substrate:projection ${attrs} -->\n${text}`;
+	const headedDoc = (generatedAt: string): CorpusDocument => {
+		const text = "freshness fixture body";
+		return makeDocument(FREPO, "docs/fed.md", headed(text, `runtimeId="r1" seq="1" checksum="${sha256Hex(text)}" generated-at="${generatedAt}"`));
+	};
+
+	test("a header-seen change waits in the tracker until the plane reflects it", async () => {
+		const tracker = new IngestLagTracker();
+		const { plane, run } = harness({}, tracker);
+		const generatedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+		const document = headedDoc(generatedAt);
+		plane.failNames.set(nameOf(document), "timeout");
+		expect((await run([document])).results[0]).toMatchObject({ status: "failed", reason: "timeout" });
+		// Header seen but nothing reflected: one waiting change, no success.
+		expect(tracker.counts(FREPO)).toEqual({ success: 0, backlog: 1, error: 0, retries: 0 });
+		const waiting = readIngestLag(tracker, FREPO, Date.now());
+		expect(waiting.asOf).toBe(generatedAt);
+		expect(waiting.degraded).toBe(true);
+		expect(waiting.lagMs).toBeGreaterThan(0);
+		// The retry reflects it: the waiting change clears and one success counts.
+		plane.failNames.delete(nameOf(document));
+		expect((await run([document])).results[0]).toMatchObject({ status: "ingested" });
+		expect(tracker.counts(FREPO)).toEqual({ success: 1, backlog: 0, error: 0, retries: 0 });
+		expect(readIngestLag(tracker, FREPO, Date.now())).toEqual({ lagMs: null, asOf: null, degraded: false });
+	});
+
+	test("a headerless ingest feeds nothing: the tracker stays empty", async () => {
+		const tracker = new IngestLagTracker();
+		const { run } = harness({}, tracker);
+		expect((await run([makeDocument(FREPO, "docs/plain.md", "no header here")])).results[0]).toMatchObject({ status: "ingested" });
+		expect(tracker.counts(FREPO)).toEqual({ success: 0, backlog: 0, error: 0, retries: 0 });
+		expect(readIngestLag(tracker, FREPO, Date.now())).toEqual({ lagMs: null, asOf: null, degraded: false });
+	});
+
+	test("no tracker configured ingests exactly as today: reflected, no feed to observe", async () => {
+		const { run } = harness();
+		const generatedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+		const response = await run([headedDoc(generatedAt)]);
+		expect(response.results[0]).toMatchObject({ status: "ingested" });
+		expect(response.counts).toMatchObject({ ingested: 1, failed: 0 });
 	});
 });

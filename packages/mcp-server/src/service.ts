@@ -10,9 +10,12 @@ import { RedisClient } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
 import { acceptsSigner, createRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
 import {
+	INGEST_STALE_MS,
+	IngestLagTracker,
 	PLANES,
 	PlaneRegistry,
 	gatedFetch,
+	readIngestLag,
 	type AdmissionClass,
 	type AdmissionDecision,
 	type BreakerSnapshot,
@@ -145,6 +148,7 @@ import {
 	type HandoffPacket,
 	type HandoffVerdict,
 } from "./handoff.ts";
+import { FreshnessAlerter, LinearClient } from "./linear.ts";
 import { holderOf, leaseView, normalizeTtlSeconds, type LeaseView } from "./lease.ts";
 import { createMirror, type EdgeOutcome, type EdgeRelation, type Mirror, type MirrorContext, type MirrorFailure, type MirrorOp, type MirrorSuccess } from "./mirror.ts";
 import { runDodGate, type DodEvidence } from "./dod-gate.ts";
@@ -569,6 +573,28 @@ export interface EventQueryResult {
 /** Bound a surface name to the surface list for a metric label; anything else, a body-claimed name included, is `unknown`. */
 function boundedSurface(surface: string | null | undefined): string {
 	return typeof surface === "string" && (SURFACES as readonly string[]).includes(surface) ? surface : "unknown";
+}
+
+/**
+ * Phase 93: the freshness alerter's dedup window. One breach spanning any
+ * number of projects still files once per window (the alerter keys on
+ * `floor(nowMs / windowMs)`); a new window breaches a new issue and
+ * supersedes the old one. The default reconcile schedule is far coarser than
+ * this, so at most one issue opens per pass.
+ */
+export const FRESHNESS_ALERT_WINDOW_MS = 3_600_000;
+
+/**
+ * Phase 93: the production freshness alerter from config. Live only when a
+ * Linear team destination is configured (`SUBSTRATE_FRESHNESS_LINEAR_TEAM`)
+ * and a Linear key can file there; otherwise null, so the scheduled tick is
+ * the no-op it is today. Filing without a key would only 401 fail-open every
+ * pass, so a team without a key stays inert too.
+ */
+export function freshnessAlerterFromConfig(config: Pick<SubstrateConfig, "freshnessLinearTeam" | "linearApiKey" | "linearApiUrl">): FreshnessAlerter | null {
+	const teamId = config.freshnessLinearTeam;
+	if (teamId === null || teamId.length === 0 || config.linearApiKey === undefined) return null;
+	return new FreshnessAlerter(new LinearClient(config.linearApiKey, { endpoint: config.linearApiUrl }), teamId, FRESHNESS_ALERT_WINDOW_MS);
 }
 
 /** Keeps the section-shaped brief entry apart from the plain-text entries older processes wrote under the same cache class. */
@@ -1611,6 +1637,16 @@ export class Substrate {
 	readonly greptime: GreptimeClient | null;
 	/** The claim mirror; null when neither tracker key is configured. Tests inject a fake through the seam. */
 	readonly mirror: Mirror | null;
+	/**
+	 * Phase 93: per-project projection ingest lag. The ingest path will feed
+	 * it; until then it answers `unknown`, so quiet briefs render exactly
+	 * today's text and only a real backlog gains header lines. Never null
+	 * after construction: tests replace it through the seam to force a
+	 * backlog, production builds a fresh one.
+	 */
+	readonly ingestLagTracker: IngestLagTracker;
+	/** Phase 93: the stale-backlog alerter the scheduled reconcile ticks. Null while no Linear team destination is configured. */
+	private freshnessAlerter: FreshnessAlerter | null;
 	/** The one git path proposals take; inert until plan 02's `proposeSkill` calls it. */
 	readonly skills: SkillProposer;
 	/** The gh/git runner. The proposer's, and the one `skills_approve` asks `gh pr view` through. */
@@ -1829,6 +1865,15 @@ export class Substrate {
 				/** Phase 67: the long-poll registry. A test injects one with its own timers; production builds the default. */
 				waiters?: SteeringWaiters;
 			};
+			/**
+			 * Phase 93: the projection ingest-lag tracker and the freshness
+			 * alerter. Tests inject both to force a backlog and observe the
+			 * filing; production builds a tracker and derives the alerter
+			 * from `SUBSTRATE_FRESHNESS_LINEAR_TEAM` (null without it, so the
+			 * tick is the no-op it is today).
+			 */
+			ingestLagTracker?: IngestLagTracker | null;
+			freshnessAlerter?: FreshnessAlerter | null;
 		},
 		observer: SubstrateObserver = {},
 		private readonly liveAudit?: LiveSessionAuditPort,
@@ -1884,6 +1929,8 @@ export class Substrate {
 				: config.linearApiKey || config.notionApiKey
 					? createMirror(config)
 					: null;
+		this.ingestLagTracker = stores?.ingestLagTracker ?? new IngestLagTracker();
+		this.freshnessAlerter = stores?.freshnessAlerter ?? freshnessAlerterFromConfig(config);
 		this.skillRun = stores?.skillRun ?? createExecFileRunner({ gh: config.skills.gh });
 		this.skills =
 			stores?.skills ??
@@ -2479,6 +2526,7 @@ export class Substrate {
 						...this.briefOptions,
 						granted: this.memoryGrant(request.surface),
 						...recallOptions,
+						...this.freshnessBriefOptions(request),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -2799,6 +2847,27 @@ export class Substrate {
 			this.recallGraphId(request),
 			GRAPH_RECALL_MAX_HITS,
 		);
+	}
+
+	/**
+	 * Phase 93: the compose options freshness adds. A one-line adapter over
+	 * U1's `readIngestLag` binding this process's tracker, read under the
+	 * brief's normalized repo. Absent when the request names no repo, and
+	 * absent when nothing is waiting: a quiet tracker reads `unknown`, and an
+	 * `unknown` header would still stamp every brief with a wall-clock
+	 * `generated-at`, making each compose unique and defeating ETags, 304s
+	 * and the off/shadow text equality the recall tests hold. So a quiet
+	 * project renders exactly today's text, and only a real backlog — a
+	 * waiting change, stale or within budget — gains the header lines. The
+	 * pre-read never throws the brief: `readIngestLag` fails open.
+	 */
+	private freshnessBriefOptions(request: BriefRequest): Partial<BriefOptions> {
+		const project = normalizeIdentifier(request.repo) ?? request.repo;
+		if (typeof project !== "string" || project.length === 0) return {};
+		const tracker = this.ingestLagTracker;
+		const reading = readIngestLag(tracker, project, Date.now());
+		if (reading.lagMs === null && !reading.degraded) return {};
+		return { freshness: { project, read: (name, nowMs) => readIngestLag(tracker, name, nowMs) } };
 	}
 
 	/** The compose options recall adds: the subject sink in `shadow` and `enforce`, and the fan-out read only in `enforce` (the shadow text is exactly today's). `onCut` runs when the read is cut at the cap. */
@@ -3983,6 +4052,9 @@ export class Substrate {
 							sessionId: checked.access.sessionId, state: checked.snapshot.session.state, steering: checked.snapshot.session.steering ?? null,
 							pending: (notice?.entries ?? []).map((entry) => ({ id: entry.id, action: entry.action, priority: entry.priority, body: entry.body, ageS: Math.floor(entry.age_ms / 1000) })),
 							pendingTotal: notice?.count ?? 0,
+							// Phase 93: the repo's lag reading, so a stale graph labels (never withholds: `withholdStale` stays off) the
+							// suggestions. Null with no repo: an unread lag withholds and refuses nothing.
+							...(repo === null ? {} : { freshness: readIngestLag(this.ingestLagTracker, repo, nowMs) }),
 						};
 						return input;
 					},
@@ -4072,6 +4144,27 @@ export class Substrate {
 		this.reconcileStop = null;
 	}
 
+	/**
+	 * Phase 93: one freshness-alerter tick per scheduled pass, under the same
+	 * single-flight guard as the pass itself. Reads the worst waiting lag
+	 * across every tracked project — never per-file, so one breach spanning
+	 * any number of projects still files once per window — and judges it
+	 * against `INGEST_STALE_MS`, the settled stale threshold U1's `degraded`
+	 * flag already carries. Null while no alerter is configured, and never
+	 * throws the pass: a filing failure is a stderr line, like the report's.
+	 */
+	private async tickFreshnessAlerter(): Promise<void> {
+		const alerter = this.freshnessAlerter;
+		if (alerter === null) return;
+		try {
+			const nowMs = Date.now();
+			const worst = this.ingestLagTracker.worstMs(nowMs);
+			await alerter.tick({ lagMs: worst, degraded: worst !== null && worst >= INGEST_STALE_MS });
+		} catch (cause) {
+			process.stderr.write(`[substrate] freshness alert: tick failed — ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+		}
+	}
+
 	/** One scheduled run, single-flight: a tick while a run is in flight starts nothing. Never rejects. */
 	private reconcileTick(): Promise<void> {
 		this.reconcilePass ??= this.runScheduledReconcile().finally(() => {
@@ -4080,8 +4173,13 @@ export class Substrate {
 		return this.reconcilePass;
 	}
 
-	/** One read-only reconcile over the ledger, the index and the cache: one JSON log line on success, a stderr line on failure. */
+	/**
+	 * One read-only reconcile over the ledger, the index and the cache: one JSON log line on success, a stderr line on failure.
+	 * The freshness alerter ticks first, so a stale backlog files even when the ledger or the index is unconfigured and the
+	 * report below skips: the tracker's worst lag depends on neither.
+	 */
 	private async runScheduledReconcile(): Promise<void> {
+		await this.tickFreshnessAlerter();
 		if (this.greptime === null || this.index === null) {
 			process.stderr.write("[substrate] reconcile: skipped, the ledger and the index are both needed\n");
 			return;
@@ -7308,6 +7406,7 @@ export class Substrate {
 			roots: this.corpusRoots(),
 			anchor: { ports: () => this.anchorVerifyPorts(), verify: this.corpusSeam?.anchorVerifier },
 			repoScope: this.config.repoScope,
+			ingestLag: this.ingestLagTracker,
 		};
 	}
 

@@ -27,6 +27,7 @@
  * first makes the plane store the text under its new name, so a search citation names the new path.
  */
 import { createHash } from "node:crypto";
+import type { IngestLagTracker } from "@substrate/observability";
 import {
 	CORPUS_PROTOCOL,
 	DOCUMENT_REFUSALS,
@@ -101,6 +102,13 @@ export interface CorpusIngestDeps {
 	surface: Surface;
 	sessionId: string;
 	signal?: AbortSignal | undefined;
+	/**
+	 * Phase 93: the service-owned ingest-lag tracker. `prepareDocument` feeds
+	 * it on a header-seen change entering the plane flow and `recordOutcome`
+	 * on the plane reflection; absent (the census scratch runs) feeds
+	 * nothing. The tracker never throws, so feeding never breaks the ingest.
+	 */
+	ingestLag?: IngestLagTracker | null | undefined;
 }
 
 /**
@@ -617,6 +625,11 @@ async function prepareDocument(deps: CorpusIngestDeps, tally: Tally, document: C
 	if (provenance.verdict === "verified") tally.provenance.verified += 1;
 	else tally.provenance.legacy += 1;
 	if (provenance.reason !== null) tally.provenanceReasons.set(provenance.reason, (tally.provenanceReasons.get(provenance.reason) ?? 0) + 1);
+	// Phase 93: the header seen on a change entering the plane flow feeds the
+	// service-owned lag tracker. A missing `generated-at` (headerless files)
+	// feeds nothing — the tracker ignores it — so headerless batches behave
+	// exactly as before; refused/unchanged documents returned above never feed.
+	deps.ingestLag?.noteChange(document.repo, provenance.generatedAt);
 	return { document, name, text, size: Buffer.byteLength(text, "utf8") + Buffer.byteLength(name, "utf8"), prior: prior?.state === "active" ? prior : null, provenance, driftFindings, driftPrior };
 }
 
@@ -682,6 +695,15 @@ async function recordOutcome(deps: CorpusIngestDeps, tally: Tally, item: Prepare
 		return;
 	}
 	settle(tally, repo, path, "ingested", { documentId: outcome.documentId });
+	// Phase 93: the plane reflection feeds the service-owned lag tracker with
+	// the row's `generated-at` and the reflection instant, clearing the change
+	// this request's header-seen feed noted. Only recorded reflections feed,
+	// so a failed commit keeps its backlog instead of hiding pending work;
+	// headerless documents carry no `generated-at` and feed nothing, so a
+	// headerless batch exports exactly the metrics it always did.
+	if (item.provenance.generatedAt !== null) {
+		deps.ingestLag?.noteIngested(repo, item.provenance.generatedAt, new Date().toISOString());
+	}
 	const old = item.prior?.documentId;
 	if (old !== undefined && old !== null && old !== outcome.documentId) tally.superseded.add(old);
 }

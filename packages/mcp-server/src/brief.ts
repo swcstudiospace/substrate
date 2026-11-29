@@ -66,6 +66,77 @@ export interface BriefOptions {
 	 * whatever its scope. Absent while scoping is off.
 	 */
 	granted?: ((repo: string) => boolean) | undefined;
+	/**
+	 * Phase 93: ingest-freshness header. When present the brief gains fixed
+	 * parseable header lines (`generated-at`, `graph-as-of`, `ingest-lag-ms`)
+	 * plus one human line, read through U1's lag-read contract (`read`). Absent:
+	 * the text is exactly today's. The read never throws the brief: a throwing
+	 * or misshapen reader fails open to `unknown`.
+	 */
+	freshness?: { project: string; read: FreshnessReader };
+}
+
+/**
+ * Phase 93: U1's lag-read contract (packages/observability ingest-lag),
+ * restated structurally so the brief never imports the implementation (the
+ * orchestrator proves the integration; unit tests mock the reader). `lagMs`
+ * is null when nothing is waiting (or the project is unknown); `asOf` is the
+ * newest unreflected `generated-at` as written, or null with no waiting
+ * change; `degraded` is the stale label. The reader never throws.
+ */
+export interface FreshnessReading {
+	lagMs: number | null;
+	asOf: string | null;
+	degraded: boolean;
+}
+
+/** Phase 93: `(project, nowMs) => FreshnessReading`. Mocked in unit tests. */
+export type FreshnessReader = (project: string, nowMs: number) => FreshnessReading;
+
+/** Phase 93: what a missing or faulty freshness read degrades to — unknown, never stale. */
+const FRESHNESS_UNKNOWN_READING: FreshnessReading = { lagMs: null, asOf: null, degraded: false };
+
+/** Phase 93: read through the injected lag reader, failing open to `unknown` on any fault. */
+function readFreshness(reader: FreshnessReader, project: string, nowMs: number): FreshnessReading {
+	try {
+		const reading = reader(project, nowMs);
+		if (!reading || typeof reading.degraded !== "boolean") return { ...FRESHNESS_UNKNOWN_READING };
+		return {
+			lagMs: typeof reading.lagMs === "number" && Number.isFinite(reading.lagMs) ? Math.max(0, reading.lagMs) : null,
+			asOf: typeof reading.asOf === "string" ? reading.asOf : null,
+			degraded: reading.degraded,
+		};
+	} catch {
+		return { ...FRESHNESS_UNKNOWN_READING };
+	}
+}
+
+/** Whole minutes, hours or days, coarse so two calls a second apart print the same text. */
+function freshnessAge(lagMs: number): string {
+	const minutes = Math.floor(lagMs / 60_000);
+	if (minutes < 1) return "under a minute";
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 48) return `${hours}h`;
+	return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * Phase 93: the brief's fixed parseable freshness header lines plus one human
+ * line. `generated-at` is when this brief was composed; `graph-as-of` is the
+ * newest unreflected change the lag reader reported (`unknown` with nothing
+ * waiting); `ingest-lag-ms` is the lag (`unknown` ditto).
+ */
+export function freshnessHeaderLines(generatedAtMs: number, reading: FreshnessReading): string[] {
+	const asOf = reading.asOf ?? "unknown";
+	const lag = reading.lagMs === null ? "unknown" : String(Math.floor(reading.lagMs));
+	const human =
+		reading.lagMs === null
+			? "Freshness: no unreflected changes; the graph is current."
+			: reading.degraded
+				? `Freshness: STALE — the graph is ${freshnessAge(reading.lagMs)} behind (as of ${asOf}).`
+				: `Freshness: the graph is ${freshnessAge(reading.lagMs)} behind, within budget (as of ${asOf}).`;
+	return [`generated-at: ${new Date(generatedAtMs).toISOString()}`, `graph-as-of: ${asOf}`, `ingest-lag-ms: ${lag}`, human];
 }
 
 /** The most nodes one brief lists; past it the line says how many were left out (the cached encoding caps a section at 2000 items). */
@@ -318,7 +389,14 @@ export async function composeBriefSections(
 		.filter(Boolean)
 		.join(" ");
 	const headingLine = `## Substrate brief: ${heading}`;
-	section("heading", [headingLine], [{ text: headingLine }]);
+	// Phase 93: the freshness header rides the heading section, so both profiles
+	// print it and no cached encoding has to learn a new section. Absent without
+	// `options.freshness`: the text is exactly today's.
+	const generatedAtMs = now();
+	const freshnessLines = options.freshness
+		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
+		: [];
+	section("heading", [headingLine, ...freshnessLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead ? await graphRead : null;
 

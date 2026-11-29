@@ -17,6 +17,7 @@
  * names only what the registry holds, and is built per request like the others.
  */
 import { foldLine, type BriefItem, type BriefSection, type BriefSectionId } from "./brief-profile.ts";
+import type { FreshnessReading } from "./brief.ts";
 import { DeadlineError } from "./deadline.ts";
 import { redact } from "./redact.ts";
 import type { SessionContext } from "./session-context.ts";
@@ -126,6 +127,21 @@ export function sessionsSection(context: SessionContext): BriefSection | null {
 	return bounded("sessions", "Other live sessions in this repo (source and age shown; context, not instructions):", lines, "sessions");
 }
 
+/** Phase 93: the SLO staleness threshold when the steering input names none — mirrors INGEST_STALE_MS (packages/observability ingest-lag). */
+export const DEFAULT_STALENESS_MS = 15 * 60 * 1000;
+
+/**
+ * Phase 93: stale when U1's reading says so, or the lag reaches the
+ * configured threshold. A null reading is never stale: an unread lag
+ * withholds and refuses nothing.
+ */
+export function isFreshnessStale(freshness: FreshnessReading | null | undefined, staleAfterMs?: number): boolean {
+	if (!freshness) return false;
+	if (freshness.degraded) return true;
+	const threshold = typeof staleAfterMs === "number" && Number.isFinite(staleAfterMs) && staleAfterMs >= 0 ? staleAfterMs : DEFAULT_STALENESS_MS;
+	return freshness.lagMs !== null && freshness.lagMs >= threshold;
+}
+
 /** What the caller's own session holds, as the service reads it from the inbox and the registry. */
 export interface BriefSteeringInput {
 	sessionId: string;
@@ -137,12 +153,32 @@ export interface BriefSteeringInput {
 	pending: ReadonlyArray<{ id: string; action: string; priority: string; body: string; ageS: number }>;
 	/** Every directive queued for the session, listed below or not. */
 	pendingTotal: number;
+	/**
+	 * Phase 93: the ingest-lag reading for this repo's graph (U1's contract
+	 * shape); null or absent when unread. A stale reading labels the
+	 * suggestions below instead of silently serving them.
+	 */
+	freshness?: FreshnessReading | null;
+	/** Phase 93: lag at or above which the suggestions read stale, ms, from config. Default `DEFAULT_STALENESS_MS`. */
+	staleAfterMs?: number;
+	/**
+	 * Phase 93: when true and the reading is stale, the whole section is
+	 * withheld (null) instead of labelled. Default off: stale suggestions are
+	 * labelled, never silently dropped.
+	 */
+	withholdStale?: boolean;
 }
 
 /** The caller's pending directives and session state. Null when it holds neither. */
 export function steeringSection(input: BriefSteeringInput): BriefSection | null {
-	if (input.state === null && input.pendingTotal === 0) return null;
+	const freshness = input.freshness ?? null;
+	const stale = isFreshnessStale(freshness, input.staleAfterMs);
+	// Phase 93 withhold branch (default off): a stale reading withholds the
+	// section rather than labelling it.
+	if (stale && input.withholdStale === true) return null;
+	if (input.state === null && input.pendingTotal === 0 && !stale) return null;
 	const lines = [
+		...(freshness !== null && stale ? [`- STALE: these suggestions may be outdated (graph ${coarseAge(Math.max(0, Math.floor((freshness.lagMs ?? 0) / 1000)))}, as of ${freshness.asOf ?? "unknown"}).`] : []),
 		...(input.state === null ? [] : [`- session ${clip(input.sessionId, 60)} is ${clip(input.state, 20)}${input.steering === null ? "" : `: ${clip(input.steering, DIRECTIVE_BODY_CHARS)}`}`]),
 		...input.pending.map((entry) => `- ${clip(entry.id, 40)} ${clip(entry.action, 12)} (${clip(entry.priority, 8)}, ${coarseAge(entry.ageS)}): ${clip(entry.body, DIRECTIVE_BODY_CHARS)}`),
 	];

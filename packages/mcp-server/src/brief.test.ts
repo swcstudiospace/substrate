@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeBrief, toDate } from "./brief.ts";
+import { composeBrief, freshnessHeaderLines, toDate } from "./brief.ts";
 
 describe("toDate", () => {
 	test("reads a Greptime millisecond epoch, which arrives as an integer", () => {
@@ -186,5 +186,76 @@ describe("recent-actions quoting follows the ledger's dialect", () => {
 		await composeBrief({ repo: "acme\\app", surface: "cursor" }, { index: null, greptime: greptime as never }, undefined, undefined, { budgetMs: 0 });
 		expect(sent).toHaveLength(1);
 		expect(sent[0]).toContain(`"repo" = 'acme\\\\app'`);
+	});
+});
+
+describe("freshness header (phase 93)", () => {
+	const NOW = Date.parse("2026-11-29T10:00:00.000Z");
+	const sources = { index: null, greptime: null };
+
+	test("absent reader leaves the text exactly today's", async () => {
+		const brief = await composeBrief({ repo: "r", surface: "omp" }, sources, undefined, undefined, { now: () => NOW });
+		expect(brief).not.toContain("generated-at:");
+		expect(brief).not.toContain("Freshness:");
+	});
+
+	test("a healthy reading adds parseable lines plus a human line", async () => {
+		const seen: Array<[string, number]> = [];
+		const brief = await composeBrief({ repo: "r", surface: "omp" }, sources, undefined, undefined, {
+			now: () => NOW,
+			freshness: {
+				project: "acme/app",
+				read: (project, nowMs) => {
+					seen.push([project, nowMs]);
+					return { lagMs: 60_000, asOf: "2026-11-29T09:59:00.000Z", degraded: false };
+				},
+			},
+		});
+		expect(seen).toEqual([["acme/app", NOW]]);
+		expect(brief).toContain("generated-at: 2026-11-29T10:00:00.000Z");
+		expect(brief).toContain("graph-as-of: 2026-11-29T09:59:00.000Z");
+		expect(brief).toContain("ingest-lag-ms: 60000");
+		expect(brief).toContain("Freshness: the graph is 1m behind, within budget (as of 2026-11-29T09:59:00.000Z).");
+		expect(brief).not.toContain("STALE");
+	});
+
+	test("a stale reading labels the brief STALE with the as-of instant", async () => {
+		const brief = await composeBrief({ repo: "r", surface: "omp" }, sources, undefined, undefined, {
+			now: () => NOW,
+			freshness: { project: "acme/app", read: () => ({ lagMs: 20 * 60_000, asOf: "2026-11-29T09:40:00.000Z", degraded: true }) },
+		});
+		expect(brief).toContain("graph-as-of: 2026-11-29T09:40:00.000Z");
+		expect(brief).toContain("ingest-lag-ms: 1200000");
+		expect(brief).toContain("Freshness: STALE — the graph is 20m behind (as of 2026-11-29T09:40:00.000Z).");
+	});
+
+	test("nothing waiting reads unknown, and a throwing reader still renders a brief", async () => {
+		const quiet = await composeBrief({ repo: "r", surface: "omp" }, sources, undefined, undefined, {
+			now: () => NOW,
+			freshness: { project: "ghost", read: () => ({ lagMs: null, asOf: null, degraded: false }) },
+		});
+		expect(quiet).toContain("graph-as-of: unknown");
+		expect(quiet).toContain("ingest-lag-ms: unknown");
+		expect(quiet).toContain("Freshness: no unreflected changes; the graph is current.");
+		const throwing = await composeBrief({ repo: "r", surface: "omp" }, sources, undefined, undefined, {
+			now: () => NOW,
+			freshness: {
+				project: "ghost",
+				read: () => {
+					throw new Error("lag store down");
+				},
+			},
+		});
+		expect(throwing).toContain("ingest-lag-ms: unknown");
+		expect(throwing).toContain("## Substrate brief:");
+	});
+
+	test("the header builder is fixed and parseable", () => {
+		expect(freshnessHeaderLines(NOW, { lagMs: 3_600_000, asOf: "2026-11-29T09:00:00.000Z", degraded: false })).toEqual([
+			"generated-at: 2026-11-29T10:00:00.000Z",
+			"graph-as-of: 2026-11-29T09:00:00.000Z",
+			"ingest-lag-ms: 3600000",
+			"Freshness: the graph is 1h behind, within budget (as of 2026-11-29T09:00:00.000Z).",
+		]);
 	});
 });
