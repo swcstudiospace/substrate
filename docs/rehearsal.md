@@ -139,7 +139,7 @@ Image overrides, for the day the operator loads a newer ledger image locally:
 
 The host's daily `docker-image-prune` job removes images no container references.
 `postgres:16` and this ledger tag stay because the v1.2 scratch containers
-(`substrate-smoke-pg`, `substrate-smoke-greptime`) still reference them. Keep those
+(`substrate-test-pg-5432`, `substrate-test-greptime`) still reference them. Keep those
 containers, or give the prune a label filter, before removing them.
 
 Local ledger v0.14.4 against production v1.1.4 is accepted: pulling v1.1.4 is
