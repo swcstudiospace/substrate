@@ -1,4 +1,4 @@
-# Phase 94 SUMMARY — Storage eval, decided by evidence (PARTIAL: decided, demote pending)
+# Phase 94 SUMMARY — Storage eval, decided by evidence (STAGE 1 EXECUTED, observing; Stage 2 pending)
 
 Branch `gsd/v1-11-94-storage-eval` (from main; waved on stacked worktree). Pre-registered rule applied verbatim under owner sign-off.
 
@@ -19,6 +19,7 @@ ADR 0012 (`docs/adr/0012-demote-greptime-and-lightrag-to-standby.md`): demote BO
 
 ## Not done (explicit)
 
-- Demote execution (docker stop per staged plan) + one-milestone observation — separate step with monitoring.
+- Demote execution: STAGE 1 DONE (see below); STAGE 2 (Greptime) pending its data story + one-milestone observation of Stage 1.
+- **STAGE 1 EXECUTED 2026-11-29 ~19:23 UTC**: `docker stop substrate-prod-lightrag` (exit 0, ~12s). Post-stop: tei/dragonfly/greptime/pg unaffected; /healthz greptime/index/cache/hindsight true, lightrag false (breaker open, honest); eventsWritable true; MCP logs zero errors; host session (this one) fully working = live fail-open proof. TEI/bridge/Greptime untouched. Rollback: `docker start substrate-prod-lightrag` (~30s to serve per proof). Observation window: one milestone; re-promote criteria: any recall/brief degradation attributable to the missing plane, or owner call.
 - My v1.10-wave lock-doc precedent applied here too: the new-harness exemption follows the greptime-smoke pattern.
 - Dogfood recall still degraded (SPE-41320 open); 93-SUMMARY noted it as the gate item.
