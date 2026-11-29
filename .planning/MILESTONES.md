@@ -180,3 +180,15 @@
 ## Phase 67 criterion-4 amendment record — 2026-11-28
 
 - Owner decision 2026-11-19 recorded in ROADMAP (Phase 67 amendment note), STATE.md, and `milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md`: session authority is mandatory `live_session_bindings` (migration v42, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT=100/pass`); `steering_sessions` v37 is inert history; the 1,000-row cap clause is stated and dropped. Postgres restart proof remains blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided.
+
+---
+
+## v1.10 zcode Integration (Proposed: 2026-11-29, planning)
+
+**Goal:** A zcode session authenticates as its own `zcode` surface and uses substrate tools — brief, memory, docs, planning, ledger — through the substrate MCP server, packaged and verified end-to-end like the other surfaces (claude-code, cursor, hermes, omp).
+
+**Phases proposed (87–91, ROADMAP.md):** 87 surface registration + vocabulary gate (in progress, branch `gsd/v1-10-87-surface-registration`) · 88 connector + token provisioning (spike-gated branch) · 89 session hook configuration · 90 E2E verification · 91 closeout.
+
+**Tracking:** Linear SPE-40842–SPE-40879 (12 node issues + 20 sub-issues + 5 deferred verifications + 1 closeout record); Notion mirror rows in Agent Task Graph.
+
+**Key context:** v1.9 Unison in flight by other agents — v1.10 stays off their files, phases numbered from 87. Local-first proofs; production deploy operator-gated.

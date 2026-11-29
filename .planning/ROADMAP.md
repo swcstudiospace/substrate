@@ -1391,6 +1391,74 @@ Plans:
 
 **Plans**: none written
 
+### Phase 87: Surface registration and vocabulary gate
+
+**Goal**: `zcode` is a first-class substrate surface: the server accepts its token, budgets/admission/RBAC/compat-probe all derive from the registry, and the closed-vocabulary gates stay green.
+
+**Status**: In progress (Linear SPE-40842–SPE-40848; Notion mirror rows present; branch `gsd/v1-10-87-surface-registration`)
+
+**Depends on**: Nothing (first v1.10 phase)
+
+**Success Criteria** (what must be TRUE):
+
+  1. `SURFACES` (`packages/mcp-server/src/types.ts`) carries `"zcode"` after `"rivet-agentos"`, `substrate` stays last; no other position change.
+  2. The four lockstep files change in one diff and all gates pass: `vocabulary-lock.test.ts` literal, `scripts/phase-close-check.ts` (+ its test, `REVIEWED_SURFACE_ADDITIONS`/`diffSurfaces`), `docs/event-vocabulary.md` reviewed-addition record, `types.ts` itself.
+  3. CLI probe: `PLUGIN_SURFACES` gains `"zcode"`; `PATHS` gains a zcode row modeled as `{ mcp: ".zcode/cli/config.json", marker: "substrate" }` with the workspace-scope limitation documented and `hook` left `unknown` for v1.10; `plugins.test.ts` `PROBED` map gains the zcode row.
+  4. No other registry touched: `token.ts` unchanged (regex already accepts `zcode`); `config.ts`/`admission.ts`/`memory-policy.ts`/`flag-registry.ts`/`mcp.ts` unchanged (all derive from `SURFACES`); `herdr-map.ts` unchanged (herdr 0.9.1 has no zcode id); `hook.ts`/`hook-install.ts`/`transcript-port.ts` unchanged.
+  5. `substrate plugins --json` against a scratch instance reports `registry=yes, token=no, mcp=absent` for zcode (truthful pre-connector state), and `bun run check:phase-close` + the vocabulary/admission/probe suites pass.
+
+**Proof**: Isolated, against the Phase-16 rehearsal harness. No live system, no token values anywhere.
+
+**Plans**: 87-PLAN.md (n1 registry/vocab, n2 CLI probe)
+
+### Phase 88: Connector + token provisioning
+
+**Goal**: A zcode session gets substrate tools through one supported connector, provisioned like the v1.2 workspace-install pattern. A blocking spike (S1: do plugin-provided MCP servers expand `${SUBSTRATE_TOKEN}`?) selects exactly one branch (plugin bundle vs user-scope literal header); the other branch is deleted, not carried as debt.
+
+**Status**: Proposed (Linear SPE-40849–SPE-40858)
+
+**Depends on**: Phase 87
+
+**Success Criteria** (what must be TRUE): per the approved v1.10 proposal — spike verdict recorded with evidence; winning branch built with projector safety + probe semantics; docs + rehearsal-env surfaced. Full criteria to be completed from the approved proposal at execution time.
+
+**Plans**: none written
+
+### Phase 89: Session hook configuration
+
+**Goal**: Printed zcode hook configuration (Stop→turn, SessionStart→baseline, UserPromptSubmit→context) with a spike on the Stop-envelope shape (S2) and an isolated fail-open proof.
+
+**Status**: Proposed (Linear SPE-40859–SPE-40864)
+
+**Depends on**: Phase 87
+
+**Success Criteria** (what must be TRUE): per the approved v1.10 proposal — hook-config target + golden tests; S2 envelope verdict; outage-simulated fail-open (exit 0, self-timeout, plain-HTTP). Full criteria to be completed from the approved proposal at execution time.
+
+**Plans**: none written
+
+### Phase 90: E2E verification
+
+**Goal**: A live zcode session on a scratch twin resolves its brief with all tools attributed to the `zcode` surface, ledger/admission assertions hold, and the hook leg is proven.
+
+**Status**: Proposed (Linear SPE-40865–SPE-40870)
+
+**Depends on**: Phases 87, 88, 89
+
+**Success Criteria** (what must be TRUE): per the approved v1.10 proposal — scratch-twin live proof with attribution; ledger/admission assertions; truthful probe post-install; hook-leg checkpoint. Full criteria to be completed from the approved proposal at execution time.
+
+**Plans**: none written
+
+### Phase 91: Closeout
+
+**Goal**: Audited, documented milestone with per-phase VERIFICATION records and archive content.
+
+**Status**: Proposed (Linear SPE-40871–SPE-40873)
+
+**Depends on**: Phase 90
+
+**Success Criteria** (what must be TRUE): per-phase VERIFICATION records; milestone audit + MILESTONES.md/archive content; stale "four surfaces" sweep; phase-close + docs-link gates green.
+
+**Plans**: none written
+
 
 ## Progress
 
@@ -1459,3 +1527,8 @@ Plans:
 | 76. Telemetry buffer and dead-letter | v1.8 | 1/1 | Complete (f3e6798b); buffer paths and claim-withdrawal policy operator-gated | 2026-11-11 |
 | 77. Steering idempotency and ordering | v1.8 | 1/1 | Complete (c26b1ef3, b9ecd215); migrations 44-45 rehearsal operator-gated | 2026-11-11 |
 | 78. Cross-layer reconciliation | v1.8 | 0/1 | Partial: memory.forget pair only (46956358); scheduler unwired | - |
+| 87. Surface registration and vocabulary gate | v1.10 | 1/1 | Complete (6a18c13 on gsd/v1-10-87-surface-registration; Linear SPE-40842–SPE-40848; check:phase-close green) | 2026-11-29 |
+| 88. Connector + token provisioning | v1.10 | 0/0 | Proposed | - |
+| 89. Session hook configuration | v1.10 | 0/0 | Proposed | - |
+| 90. E2E verification | v1.10 | 0/0 | Proposed | - |
+| 91. Closeout | v1.10 | 0/0 | Proposed | - |
