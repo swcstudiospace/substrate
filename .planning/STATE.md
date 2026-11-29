@@ -904,6 +904,12 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 |-------|-------|--------|
 | 46 | verification_deferred_gaps | /gsd:plan-phase 46 --gaps |
 
+## Owner decision (2026-11-29, autonomous audit gaps) — ACCEPTED DEBT
+
+- Audit `.planning/v1.10-MILESTONE-AUDIT.md` (gaps_found) accepted as the refresh-wave closeout record. 38 human_needed operator gates + 1 gaps_found (phase 46) stand as documented debt, not passes. No milestone completion claimed; no cleanup deletion run (artifacts retained). Complete/cleanup lifecycle steps intentionally not invoked — the milestone is not complete.
+- Merge path unchanged: PR #234 stays draft; no merge, no Greptile skip (desk rules hold despite the prompt's merge request).
+- Out of scope for this run (not started): the requested 5-8 additional features — needs `/gsd:new-milestone` scoping, not autonomous execution. Linear/Notion record creation for the 10-phase sync still blocked on Notion DB ID + Linear team-key.
+
 ## Phase 67 criterion-4 amendment record — 2026-11-28
 
 - Owner decision 2026-11-19 recorded: session authority is mandatory `live_session_bindings` (migration v42, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT=100/pass`); `steering_sessions` v37 retained as inert history; 1,000-row cap clause stated/dropped. ROADMAP Phase 67 criterion 4 amended; STEER-04 follows the amended wording. Dir-local record: `milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md`. Postgres restart proof (`live-session-restart.pg.test.ts`, `live-session-authority.pg.test.ts`) blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided.
