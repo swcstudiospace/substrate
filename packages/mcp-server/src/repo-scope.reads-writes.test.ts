@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
-import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
+import { authorizeEnvelopeTarget, REPO_REGISTRY_ENV, REPO_SCOPES_ENV, type RepoRefusalReason } from "./repo-scope.ts";
 import { type LinkedMemoryEntry, Substrate } from "./service.ts";
 
 function scopedEnv(): Record<string, string | undefined> {
@@ -292,5 +292,85 @@ describe("review findings at the service boundary", () => {
 		expect(await substrate.queryEventsFor({}, SURFACE)).toMatchObject({ ok: false, body: { error: "all-repos-not-granted" } });
 		expect(query).not.toHaveBeenCalled();
 		query.mockRestore();
+	});
+});
+
+describe("scopedWriteRefusal / authorizeEnvelopeTarget parity (Wave 5b collapse: the service delegates its write table to the pure kernel)", () => {
+	/** Every branch of the write table, as index rows. `null` repo = the row exists but names no repository. */
+	const GRAPHS: Record<string, { repo: string | null }> = {
+		"ut-a": { repo: "owner/a" },
+		"ut-b": { repo: "owner/b" },
+		"ut-nameless": { repo: null },
+	};
+
+	/** The service outcome reduced to the kernel's vocabulary: allow, or the refusal reason. */
+	async function serviceOutcome(
+		substrate: Substrate,
+		target: { repo?: string | null | undefined; graph_id?: string | null | undefined },
+	): Promise<{ ok: boolean; reason: RepoRefusalReason | null }> {
+		const refusal = await substrate.scopedWriteRefusal("parity", SURFACE, target);
+		if (refusal === null) return { ok: true, reason: null };
+		return { ok: false, reason: refusal.body.error };
+	}
+
+	test("parity: every branch of the write table matches the kernel, including the flipped nameless-row allow", async () => {
+		// OWNER DECISION (Wave 5b scope collapse, reversing Wave 3.5 Change-3 SKIP): a named-repository write whose
+		// graph row exists but names no repository ALLOWS (first-write-creates). The `ut-nameless` row below pins
+		// the NEW approved outcome (allow), not the old `graph-repo-mismatch` refusal. Do not relitigate.
+		const cases: Array<{ target: { repo?: string | null; graph_id?: string | null }; kernelResolve: string | null; ok: boolean; reason: RepoRefusalReason | null }> = [
+			{ target: { repo: "owner/a" }, kernelResolve: null, ok: true, reason: null },
+			{ target: { repo: "owner/b" }, kernelResolve: null, ok: false, reason: "repo-not-granted" },
+			{ target: { repo: "owner/a", graph_id: "ut-a" }, kernelResolve: "owner/a", ok: true, reason: null },
+			{ target: { repo: "owner/a", graph_id: "ut-b" }, kernelResolve: "owner/b", ok: false, reason: "graph-repo-mismatch" },
+			{ target: { repo: "owner/a", graph_id: "ut-new" }, kernelResolve: null, ok: true, reason: null },
+			{ target: { repo: "owner/a", graph_id: "ut-nameless" }, kernelResolve: null, ok: true, reason: null },
+			{ target: { repo: "owner/b", graph_id: "ut-b" }, kernelResolve: "owner/b", ok: false, reason: "repo-not-granted" },
+			{ target: { repo: "owner/b", graph_id: "ut-new" }, kernelResolve: null, ok: false, reason: "repo-not-granted" },
+			{ target: { graph_id: "ut-a" }, kernelResolve: "owner/a", ok: true, reason: null },
+			{ target: { graph_id: "ut-b" }, kernelResolve: "owner/b", ok: false, reason: "repo-not-granted" },
+			{ target: { graph_id: "ut-new" }, kernelResolve: null, ok: false, reason: "graph-repo-unresolved" },
+			{ target: { graph_id: "ut-nameless" }, kernelResolve: null, ok: false, reason: "graph-repo-unresolved" },
+			{ target: {}, kernelResolve: null, ok: false, reason: "all-repos-not-granted" },
+		];
+		const { index } = countingIndex(GRAPHS);
+		const substrate = new Substrate(loadConfig(scopedEnv()), { index: index as never, greptime: null });
+		const scope = substrate.config.repoScope;
+		for (const { target, kernelResolve, ok, reason } of cases) {
+			const gate = authorizeEnvelopeTarget(scope, SURFACE, target, () => kernelResolve);
+			const gateReason = gate.ok ? null : gate.reason;
+			const service = await serviceOutcome(substrate, target);
+			expect(gate.ok, `kernel ${JSON.stringify(target)}`).toBe(ok);
+			expect(gateReason, `kernel ${JSON.stringify(target)}`).toBe(reason);
+			expect(service.ok, `service ${JSON.stringify(target)}`).toBe(gate.ok);
+			expect(service.reason, `service ${JSON.stringify(target)}`).toBe(gateReason);
+		}
+	});
+
+	test("parity: scoping off allows every write target in both the service and the kernel", async () => {
+		const { index } = countingIndex(GRAPHS);
+		const off = new Substrate(loadConfig({}), { index: index as never, greptime: null });
+		expect(off.config.repoScope.enforced).toBe(false);
+		for (const target of [{ repo: "owner/a", graph_id: "ut-b" }, { graph_id: "ut-new" }, {}]) {
+			expect(await off.scopedWriteRefusal("parity", SURFACE, target)).toBeNull();
+			expect(authorizeEnvelopeTarget(off.config.repoScope, SURFACE, target, () => "owner/b").ok).toBe(true);
+		}
+	});
+
+	test("boundary: an ungranted named repository never touches the index, matching the kernel's short-circuit", async () => {
+		const { index, calls } = countingIndex(GRAPHS);
+		const substrate = new Substrate(loadConfig(scopedEnv()), { index: index as never, greptime: null });
+		calls.length = 0;
+		expect(await substrate.scopedWriteRefusal("parity", SURFACE, { repo: "owner/b", graph_id: "ut-b" })).toMatchObject({
+			body: { error: "repo-not-granted" },
+		});
+		expect(calls).toEqual([]);
+	});
+
+	test("boundary: an index that cannot answer is refused fail-closed, at the service I/O boundary outside the pure kernel", async () => {
+		const failing = { getGraph: async () => { throw new Error("index down"); }, liveSessions: () => null };
+		const substrate = new Substrate(loadConfig(scopedEnv()), { index: failing as never, greptime: null });
+		expect(await substrate.scopedWriteRefusal("parity", SURFACE, { repo: "owner/a", graph_id: "ut-a" })).toMatchObject({
+			body: { error: "graph-repo-unresolved" },
+		});
 	});
 });

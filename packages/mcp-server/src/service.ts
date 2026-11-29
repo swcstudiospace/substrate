@@ -186,7 +186,7 @@ import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
-import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
+import { authorizeEnvelopeTarget, authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
 import type { CorpusStore } from "./corpus/store.ts";
@@ -7243,9 +7243,14 @@ export class Substrate {
 	}
 
 	/**
-	 * A write names the repository it lands in, and may name a graph too. Under scope a named repository must be granted; a named graph
-	 * must be granted and, when it is already recorded, must belong to that repository. With no repository, the graph's repository is
-	 * the target; with neither, the write is refused.
+	 * A write names the repository it lands in, and may name a graph too. The decision table is the pure
+	 * `authorizeEnvelopeTarget` kernel in repo-scope.ts; this method only reads the graph row (I/O the kernel
+	 * cannot do) and translates the gate into the refusal the doors answer with. The grant is checked before
+	 * the row is read, so an ungranted repository never touches the index. An index that cannot answer is
+	 * refused fail-closed (`graph-repo-unresolved`): an unreadable row is not known to belong to the repository.
+	 * A row that exists but names no repository ALLOWS under a granted named repository (first-write-creates):
+	 * the kernel treats a nameless recording as no positive evidence of another repository. OWNER DECISION
+	 * (Wave 5b scope collapse, reversing Wave 3.5 Change-3 SKIP): this allow is deliberate; do not relitigate.
 	 */
 	async scopedWriteRefusal(route: string, surface: Surface | null, target: { repo?: string | null | undefined; graph_id?: string | null | undefined }): Promise<RepoScopeRefusal | null> {
 		if (!this.config.repoScope.enforced) return null;
@@ -7254,7 +7259,16 @@ export class Substrate {
 		if (hasRepo) {
 			const named = await this.scopedRepoRefusal(route, surface, target.repo, true);
 			if (named !== null || !hasGraph) return named;
-			return this.scopedNamedGraphRefusal(route, surface, target.repo ?? "", target.graph_id ?? "");
+			const graphId = target.graph_id ?? "";
+			let recorded: string | null;
+			try {
+				recorded = this.index === null ? null : ((await this.index.getGraph(graphId))?.repo ?? null);
+			} catch {
+				return this.repoRefusal(route, surface, "graph-repo-unresolved", graphId);
+			}
+			const gate = authorizeEnvelopeTarget(this.config.repoScope, surface, target, () => recorded);
+			if (gate.ok) return null;
+			return this.repoRefusal(route, surface, gate.reason, gate.reason === "repo-not-granted" ? (target.repo ?? "") : graphId);
 		}
 		if (hasGraph) return this.scopedGraphRefusal(route, surface, target.graph_id ?? "");
 		return this.repoRefusal(route, surface, "all-repos-not-granted", "");
