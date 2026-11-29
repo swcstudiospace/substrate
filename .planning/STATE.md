@@ -929,3 +929,10 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 ## Phase 67 criterion-4 amendment record — 2026-11-28
 
 - Owner decision 2026-11-19 recorded: session authority is mandatory `live_session_bindings` (migration v42, SQL `expires_at` expiry, `EXPIRY_PASS_LIMIT=100/pass`); `steering_sessions` v37 retained as inert history; 1,000-row cap clause stated/dropped. ROADMAP Phase 67 criterion 4 amended; STEER-04 follows the amended wording. Dir-local record: `milestones/v1.8-phases/67-live-steering-ga/67-CRITERION-4-AMENDMENT.md`. Postgres restart proof (`live-session-restart.pg.test.ts`, `live-session-authority.pg.test.ts`) blocked-carry-over until `SUBSTRATE_TEST_PG_URL` is provided.
+
+## Autonomous re-entry (gsd-autonomous, no-arg) — 2026-11-29
+
+- Discovery re-ran: init.manager reports 54 incomplete (unchanged stale tool view: phase_dir None, cannot see milestone phase dirs). Ground truth unchanged since 2026-11-28 refresh: zero product-code commits (only docs(state) records), PR #234 untouched (draft+conflicting, no CI), union gates re-run green at HEAD f67bb7d (tsc 0, biome 2009 files clean, phase-close 4-lock pass).
+- Decision: no re-execution. Re-running 50 discuss→plan→execute waves would reproduce byte-identical VERIFICATIONs (reports dated 2026-11-28/29, evidence at cafc58e6 + planning-only diffs since). Queue remains operator-gated (38 human_needed + 1 gaps_found) or deferred (18 rows); 11 passed need no work. Next action on the queue requires operators (live proofs, merge approval), not another refresh.
+- New graph ut-327e9fd924 spec (8 TS-bounded features, gated-auto, open-internal) stands specified-for-later; implementation blocked on merge path + operator gates + live-service proofs.
+
