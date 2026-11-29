@@ -154,6 +154,12 @@ export const EVENT_COLUMNS = [
 	"payload",
 	"hash",
 	"prev",
+	// Envelope v1 (wave 2): appended after `prev` so every existing ordinal is
+	// stable. The hash has covered these since wave 2; the write dropped them
+	// before this fix, which is what broke verification of every stored row.
+	"dataset",
+	"seq",
+	"arrived_ts",
 ] as const satisfies ReadonlyArray<keyof SubstrateEvent>;
 
 /** `"ts", "id", …` — the column list as SQL, quoted because Greptime reserves `id`. */
@@ -1055,6 +1061,9 @@ export class GreptimeClient {
 				"payload"           STRING,
 				"hash"              STRING,
 				"prev"              STRING,
+				"dataset"           STRING,
+				"seq"               BIGINT,
+				"arrived_ts"        TIMESTAMP,
 				PRIMARY KEY ("surface", "repo", "graph_id", "kind")`;
 		try {
 			await this.sql(
@@ -1066,6 +1075,12 @@ export class GreptimeClient {
 			await this.sql(`CREATE TABLE IF NOT EXISTS "agent_events" (${columns})`);
 			warnings.push(`agent_events created without append_mode: ${String(cause)}`);
 		}
+
+		// `CREATE TABLE IF NOT EXISTS` is a no-op against the table the wave-2
+		// DDL built, which has no envelope columns: every write since drops
+		// them and every stored row fails verification. Add the missing ones
+		// in place — no rewrite, old rows read NULL and verify as legacy.
+		await this.ensureEnvelopeColumns(warnings);
 
 		try {
 			await this.sql(
@@ -1227,6 +1242,42 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * Add the envelope columns to a live wave-2 table, in place: no rewrite,
+	 * so old rows read NULL. The only columns `ADD COLUMN` may name are the
+	 * three below, with the types the fresh-table DDL uses — never a caller's
+	 * string. An empty or failed column read stays silent like the anchors
+	 * shape check, and the next boot retries; a failed `ADD COLUMN` warns.
+	 */
+	private async ensureEnvelopeColumns(warnings: string[]): Promise<void> {
+		const wanted: ReadonlyArray<readonly [string, string]> = [
+			["dataset", "STRING"],
+			["seq", "BIGINT"],
+			["arrived_ts", "TIMESTAMP"],
+		];
+		let live: Array<Record<string, unknown>>;
+		try {
+			live = await this.sql(
+				`SELECT "column_name" FROM "information_schema"."columns" ` +
+					`WHERE "table_schema" = ${this.q(this.config.db)} AND "table_name" = 'agent_events'`,
+			);
+		} catch {
+			// Like the anchors shape check: an empty or failed read stays
+			// silent, and the next boot retries — `migrate` runs every boot.
+			return;
+		}
+		if (live.length === 0) return;
+		const have = new Set(live.map((row) => String(row.column_name)));
+		for (const [column, type] of wanted) {
+			if (have.has(column)) continue;
+			try {
+				await this.send(`ALTER TABLE "agent_events" ADD COLUMN IF NOT EXISTS "${column}" ${type}`, this.timeoutMs, "alter");
+			} catch (cause) {
+				warnings.push(`agent_events is missing column "${column}", so new events cannot be stored: ${String(cause)}`);
+			}
+		}
+	}
+
+	/**
 	 * Whether the ledger is proven append-only, re-asking when the answer is stale.
 	 *
 	 * The answer cannot be cached for the life of the process. Fixing a
@@ -1330,7 +1381,9 @@ export class GreptimeClient {
 		const cell = (column: (typeof EVENT_COLUMNS)[number]): string => {
 			if (column === "payload") return this.q(JSON.stringify(event.payload));
 			const value = event[column];
-			return value === null ? "NULL" : this.q(value as string | number);
+			// The envelope fields are optional on the type; a hand-built event
+			// without them stores NULL, the same value old rows read back as.
+			return value === null || value === undefined ? "NULL" : this.q(value as string | number);
 		};
 		const values = EVENT_COLUMNS.map(cell).join(", ");
 		try {

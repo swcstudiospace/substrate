@@ -18,7 +18,7 @@
 import { CORPUS_PROTOCOL, type CorpusAnchorEvidence, type CorpusAnchorResponse, type CorpusAnchorStatus } from "@substrate/corpus";
 import { CheckpointVerifyError, type CheckpointEvidence } from "../checkpoint-verify.ts";
 import { LOOKUP_ROW_LIMIT, verifyEventRef, type AnchorVerifyPorts, type EventAnchorToolResult } from "../anchor-verify-deps.ts";
-import { eventHash } from "../event.ts";
+import { checkEventHash } from "../event.ts";
 import { redact } from "../redact.ts";
 import type { SubstrateEvent } from "../types.ts";
 import { CORPUS_ROOT_ACTION, CORPUS_ROOT_SESSION } from "./root.ts";
@@ -47,7 +47,7 @@ interface Candidate {
 	eventId: string;
 	count: number | null;
 	manifestVersion: number | null;
-	/** The hash of this row's own content, recomputed (never the stored one): what the hour proof has to be about. */
+	/** What the hour proof has to be about: the recomputed content hash, or the stored one for a lossy-window row that cannot recompute. */
 	contentHash: string;
 }
 
@@ -104,8 +104,13 @@ async function findRootEvents(ports: AnchorVerifyPorts, root: string): Promise<{
 			if (event.payload["action"] !== CORPUS_ROOT_ACTION || event.payload["root"] !== root) continue;
 			let contentHash: string;
 			try {
-				const { hash: _stored, ...content } = event;
-				contentHash = eventHash(content);
+				const verdict = checkEventHash(event);
+				// Intact rows recompute to the stored hash. A lossy-window row
+				// cannot recompute at all, so the candidate adopts the stored hash
+				// the hour proof vouches for (the verifier judges the same row); a
+				// genuinely tampered row keeps its recomputed hash, so a `mismatch`
+				// verdict still says the content changed.
+				contentHash = verdict.ok || verdict.legacy ? event.hash : verdict.recomputed;
 			} catch {
 				// A payload nested too deeply to hash decoded fine and cannot be judged: counted like a row that would not decode, so it
 				// neither fails the lookup nor hides the older, valid events for this root.

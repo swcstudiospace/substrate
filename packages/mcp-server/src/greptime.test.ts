@@ -824,6 +824,66 @@ describe("migrate", () => {
 		expect(sql[1]).not.toContain("append_mode");
 		expect(warnings.some((warning) => warning.includes("created without append_mode"))).toBe(true);
 	});
+
+	test("creates agent_events with the envelope columns on a fresh table", async () => {
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes("SHOW CREATE TABLE")) {
+				return records(["Table", "Create Table"], [["agent_events", "... WITH( append_mode = 'true' )"]]);
+			}
+			if (statement.includes("LENGTH")) return records(["n"], [[3]]);
+			return affected;
+		});
+
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(warnings).toEqual([]);
+		const create = sql.find((statement) => statement.startsWith('CREATE TABLE IF NOT EXISTS "agent_events"')) ?? "";
+		expect(create).toContain('"dataset"');
+		expect(create).toContain('"seq"');
+		expect(create).toContain('"arrived_ts"');
+	});
+
+	test("adds missing envelope columns to a wave-2 table, in place", async () => {
+		const wave2 = ["ts", "id", "surface", "session_id", "graph_id", "node_id", "linear_identifier", "step", "repo", "branch", "actor", "kind", "summary", "payload", "hash", "prev"];
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes("SHOW CREATE TABLE")) {
+				return records(["Table", "Create Table"], [["agent_events", "... WITH( append_mode = 'true' )"]]);
+			}
+			if (statement.includes("LENGTH")) return records(["n"], [[3]]);
+			// The anchors shape check asks information_schema too, for the
+			// `anchors` table: answer only the `agent_events` column read here
+			// and let the anchors read fall through to `affected` (no rows),
+			// which stays silent the way a fresh store does.
+			if (statement.includes("information_schema") && statement.includes("'agent_events'"))
+				return records(["column_name"], wave2.map((name) => [name]));
+			return affected;
+		});
+
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(warnings).toEqual([]);
+		const alters = sql.filter((statement) => statement.startsWith('ALTER TABLE "agent_events" ADD COLUMN'));
+		expect(alters).toEqual([
+			'ALTER TABLE "agent_events" ADD COLUMN IF NOT EXISTS "dataset" STRING',
+			'ALTER TABLE "agent_events" ADD COLUMN IF NOT EXISTS "seq" BIGINT',
+			'ALTER TABLE "agent_events" ADD COLUMN IF NOT EXISTS "arrived_ts" TIMESTAMP',
+		]);
+	});
+
+	test("sends no ALTER when the envelope columns are already there", async () => {
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes("SHOW CREATE TABLE")) {
+				return records(["Table", "Create Table"], [["agent_events", "... WITH( append_mode = 'true' )"]]);
+			}
+			if (statement.includes("LENGTH")) return records(["n"], [[3]]);
+			if (statement.includes("information_schema") && statement.includes("'agent_events'")) {
+				return records(["column_name"], [...EVENT_COLUMNS].map((name) => [name]));
+			}
+			return affected;
+		});
+
+		const { warnings } = await new GreptimeClient(config).migrate();
+		expect(warnings).toEqual([]);
+		expect(sql.some((statement) => statement.startsWith("ALTER TABLE"))).toBe(false);
+	});
 });
 
 describe("ensureAppendMode", () => {
@@ -1468,7 +1528,11 @@ describe("migrate event_ingest and anchors", () => {
 
 	test("warns on the old 5-column root-keyed anchors shape", async () => {
 		const { sql } = stubFetch((statement) => {
-			if (statement.includes("information_schema")) {
+			// The envelope-column check asks information_schema too, for the
+			// `agent_events` table: answer only the `anchors` shape read here
+			// and let the envelope read fall through to `affected` (no rows),
+			// which stays silent the way a fresh store does.
+			if (statement.includes("information_schema") && statement.includes("'anchors'")) {
 				return records(
 					["column_name", "data_type", "semantic_type"],
 					[
@@ -1493,7 +1557,9 @@ describe("migrate event_ingest and anchors", () => {
 
 	test("stays silent when anchors already matches the canonical shape", async () => {
 		stubFetch((statement) => {
-			if (statement.includes("information_schema")) {
+			// Same split as above: the anchors shape read answers here, the
+			// envelope read falls through to `affected` (no rows, no ALTER).
+			if (statement.includes("information_schema") && statement.includes("'anchors'")) {
 				return records(
 					["column_name", "data_type", "semantic_type"],
 					[

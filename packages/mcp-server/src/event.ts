@@ -605,21 +605,63 @@ export function compareToAnchoredHead(events: readonly ChainLink[], leaves: read
 }
 
 /**
+ * Why a row with no envelope columns can never verify: it was stored while
+ * the ledger dropped `dataset`/`seq`/`arrived_ts` at write (Wave 2 through
+ * the envelope-column fix), so its stored hash covers a server-stamped
+ * arrival time that was never stored and cannot be recomputed. Reserved for
+ * that window — never for a row whose full body is present but differs, which
+ * is genuine tampering.
+ */
+export const LEGACY_UNVERIFIABLE_REASON =
+	"legacy-unverifiable: the row carries no envelope columns (dataset, seq and arrived_ts are all null), so its stored hash covers an arrival time that was never stored and cannot be recomputed";
+
+/** Whether a stored event lost its envelope: every envelope column NULL or absent. Post-fix writes always stamp `arrived_ts`. */
+export function isEnvelopeAbsent(event: Pick<SubstrateEvent, "dataset" | "seq" | "arrived_ts">): boolean {
+	return (
+		(event.dataset === null || event.dataset === undefined) &&
+		(event.seq === null || event.seq === undefined) &&
+		(event.arrived_ts === null || event.arrived_ts === undefined)
+	);
+}
+
+/** What one event's hash says: intact, tampered, or from the lossy window and beyond recompute. */
+export type EventHashVerdict = { ok: true } | { ok: false; legacy: boolean; reason: string; recomputed: string };
+
+/**
+ * One event's stored hash against its stored content. A row that predates the
+ * envelope verifies against the body without it; a row from the lossy window
+ * verifies against neither body and is `legacy`, never tampering.
+ */
+export function checkEventHash(event: SubstrateEvent): EventHashVerdict {
+	const { hash: storedHash, ...rest } = event;
+	const recomputed = eventHash(rest);
+	if (recomputed === storedHash) return { ok: true };
+	if (isEnvelopeAbsent(event)) {
+		const stripped = { ...rest };
+		delete stripped.dataset;
+		delete stripped.seq;
+		delete stripped.arrived_ts;
+		if (eventHash(stripped) === storedHash) return { ok: true };
+		return { ok: false, legacy: true, reason: LEGACY_UNVERIFIABLE_REASON, recomputed };
+	}
+	return { ok: false, legacy: false, reason: "hash does not match contents", recomputed };
+}
+
+/**
  * Recompute a chain and report the first event that does not verify.
  * Used by `substrate verify <graph_id>`.
  */
 export function verifyChain(events: SubstrateEvent[]): { ok: true } | { ok: false; brokenAt: string; reason: string } {
 	let expectedPrev: string | null = null;
 	for (const event of events) {
-		const { hash, ...rest } = event;
-		const recomputed = eventHash(rest);
-		if (recomputed !== hash) {
-			return { ok: false, brokenAt: event.id, reason: "hash does not match contents" };
+		const verdict = checkEventHash(event);
+		if (!verdict.ok) {
+			return { ok: false, brokenAt: event.id, reason: verdict.reason };
 		}
 		if (expectedPrev !== null && event.prev !== expectedPrev) {
 			return { ok: false, brokenAt: event.id, reason: "prev does not match the preceding event" };
 		}
-		expectedPrev = hash;
+		expectedPrev = event.hash;
 	}
 	return { ok: true };
 }

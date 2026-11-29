@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { merkleRootHex } from "@substrate/ledger";
-import { normalizeEvent } from "./event.ts";
+import { eventHash, normalizeEvent } from "./event.ts";
 import type { AnchorRow, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import {
 	archivedDays,
@@ -215,6 +215,38 @@ describe("archiveWindow", () => {
 		expect(report.mismatches.map((m) => m.kind)).toEqual(["sha256", "hash"]);
 		expect(report.mismatches[1]).toMatchObject({ kind: "hash", event: fx.events[2]?.id });
 		expect(formatVerifyReport(report)).toContain(`hash     an event's hash does not match its contents (${fx.events[2]?.id}): hash `);
+	});
+
+	test("a lossy-window line is a legacy hash finding, never a tamper finding", async () => {
+		// The export carries the row as the fixed write stored it: NULL
+		// envelope columns under a hash that covers a lost arrival time.
+		// Re-hash with an envelope, then lose it the way the lossy write did.
+		const fx = fixture();
+		const target = fx.events[2] as SubstrateEvent;
+		const { hash: _dropped, ...body } = target;
+		const enveloped = { ...body, dataset: null, seq: null, arrived_ts: new Date(H10 + 2_500).toISOString() };
+		const storedHash = eventHash(enveloped);
+		const lossy: SubstrateEvent = { ...enveloped, hash: storedHash, dataset: null, seq: null, arrived_ts: null };
+		fx.events[2] = lossy;
+		// The hour's receipt vouches for stored hashes, so it covers the lossy
+		// hash the ledger actually holds — otherwise the hour's root mismatches
+		// too and the test names two findings instead of one.
+		for (const anchor of fx.anchors) {
+			const hour = Date.parse(anchor.period_start);
+			const leaves = fx.events
+				.filter((e) => Math.floor((fx.ingest.get(e.id) ?? 0) / 3_600_000) * 3_600_000 === hour)
+				.sort((x, y) => (fx.ingest.get(x.id) ?? 0) - (fx.ingest.get(y.id) ?? 0) || (x.id < y.id ? -1 : 1))
+				.map((e) => e.hash);
+			anchor.root = merkleRootHex(leaves);
+			anchor.event_count = leaves.length;
+		}
+		const dir = outDir("legacy");
+		await archiveWindow(ledgerOf(fx), { day: DAY, outDir: dir, now: () => NOW, df: okDf, cwd: ROOT });
+
+		const report = verifyArchive(dir, DAY);
+		expect(report.ok).toBe(false);
+		expect(report.mismatches).toEqual([{ kind: "hash", event: lossy.id, detail: expect.stringContaining("legacy-unverifiable") }]);
+		expect(formatVerifyReport(report)).not.toContain("does not match contents");
 	});
 
 	test("an edited hourly root in the manifest is a root mismatch naming the hour, and nothing else", async () => {

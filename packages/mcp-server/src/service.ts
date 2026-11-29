@@ -354,6 +354,16 @@ const CONTEXT_RECALL_MARGIN_MS = 500;
  */
 export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+	// A TIMESTAMP column the chain hashed as ISO: the server returns epoch
+	// millis, while in-memory fakes keep the ISO string. Either form gives
+	// the exact stored instant; anything else is kept verbatim so a corrupt
+	// cell fails verification instead of throwing the whole read.
+	const stamp = (value: unknown): string | null => {
+		if (value === null || value === undefined) return null;
+		if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
+		if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return new Date(Number(value)).toISOString();
+		return String(value);
+	};
 	let payload: Record<string, unknown> = {};
 	try {
 		payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
@@ -378,6 +388,12 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 		payload,
 		hash: String(row.hash),
 		prev: text(row.prev),
+		// Envelope v1 (wave 2): the write dropped these before the
+		// envelope-column fix, so rows from that window read NULL here and
+		// verify as legacy, never as tampered.
+		dataset: text(row.dataset),
+		seq: row.seq === null || row.seq === undefined ? null : Number(row.seq),
+		arrived_ts: stamp(row.arrived_ts),
 	};
 }
 

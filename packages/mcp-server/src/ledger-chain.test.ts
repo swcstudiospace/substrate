@@ -77,13 +77,21 @@ function fakeLedger(seed: Row[] = []): FakeLedger {
 	return ledger;
 }
 
+/** The values of an INSERT, in column order, unquoted — the same parse `event-idempotency.test.ts` uses, so the fake lands the 19 production columns at their ordinals. A greedy hash/prev match went ambiguous once the envelope columns followed `prev`: it recorded the previous hash as the row's own and NULL as its `prev`. */
+function insertedValues(statement: string): Array<string | number | null> {
+	const list = statement.slice(statement.indexOf(") VALUES (") + ") VALUES (".length, statement.lastIndexOf(")"));
+	return [...list.matchAll(/'((?:[^']|'')*)'|NULL|-?\d+(?:\.\d+)?/g)].map((match) =>
+		match[1] !== undefined ? match[1].replace(/''/g, "'") : match[0] === "NULL" ? null : Number(match[0]),
+	);
+}
+
 function answer(ledger: FakeLedger, statement: string): unknown {
 	if (statement.includes("LENGTH")) return records(["n"], [[3]]);
 	if (statement.includes("SHOW CREATE TABLE")) return records(["Create Table"], [["... WITH( append_mode = 'true' )"]]);
-	const insert = /^INSERT INTO "agent_events" .* VALUES \(.*, '([0-9a-f]{64})', (?:'([0-9a-f]{64})'|NULL)\)$/s.exec(statement);
-	if (insert) {
-		const session = /VALUES \('[^']*', '[^']*', '[^']*', '([^']*)'/.exec(statement)?.[1] ?? "";
-		ledger.rows.push({ hash: defined(insert[1], "event hash"), prev: insert[2] ?? null, session });
+	if (statement.startsWith('INSERT INTO "agent_events"')) {
+		// Ordinals of the 19-column production statement: session_id 4th, hash 15th, prev 16th.
+		const values = insertedValues(statement);
+		ledger.rows.push({ hash: defined(values[14], "event hash") as string, prev: (values[15] as string | null) ?? null, session: String(values[3] ?? "") });
 		return affected;
 	}
 	const read = /WHERE "session_id" = '([^']+)'/.exec(statement);

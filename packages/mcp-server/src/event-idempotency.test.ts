@@ -49,9 +49,12 @@ interface Row {
 	payload: string;
 	hash: string;
 	prev: string | null;
+	dataset: string | null;
+	seq: number | null;
+	arrived_ts: string | null;
 }
 
-const COLUMNS = ["ts", "id", "surface", "session_id", "graph_id", "node_id", "linear_identifier", "step", "repo", "branch", "actor", "kind", "summary", "payload", "hash", "prev"] as const;
+const COLUMNS = ["ts", "id", "surface", "session_id", "graph_id", "node_id", "linear_identifier", "step", "repo", "branch", "actor", "kind", "summary", "payload", "hash", "prev", "dataset", "seq", "arrived_ts"] as const;
 
 interface FakeLedger {
 	rows: Row[];

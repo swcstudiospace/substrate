@@ -3,6 +3,7 @@ import {
 	canonicalJson,
 	type ChainLink,
 	checkEnvelope,
+	checkEventHash,
 	compareToAnchoredHead,
 	detectForks,
 	headRecordsFromLeaves,
@@ -11,7 +12,9 @@ import {
 	eventHash,
 	inChainOrder,
 	InvalidEventError,
+	isEnvelopeAbsent,
 	isLateArrival,
+	LEGACY_UNVERIFIABLE_REASON,
 	normalizeEvent,
 	normalizeIdentifier,
 	parseStoredLine,
@@ -197,6 +200,66 @@ describe("hash chain", () => {
 		const result = verifyChain([a, c]); // b removed
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("prev");
+	});
+});
+
+describe("lossy-window grandfather", () => {
+	// A row written while the ledger dropped the envelope columns: its hash
+	// covers a server-stamped arrival time that was never stored. Re-hash
+	// with the envelope, then lose it the way the lossy write did.
+	const lossyOf = (event: SubstrateEvent): SubstrateEvent => {
+		const { hash: _dropped, ...body } = event;
+		const enveloped = { ...body, dataset: null, seq: null, arrived_ts: "2026-10-01T10:00:01.000Z" };
+		const storedHash = eventHash(enveloped);
+		return { ...enveloped, hash: storedHash, dataset: null, seq: null, arrived_ts: null };
+	};
+
+	test("verifies a pre-envelope row against the body without it", () => {
+		const full = normalizeEvent(base, null);
+		const { hash: _dropped, dataset: _dataset, seq: _seq, arrived_ts: _arrived, ...body } = full;
+		const pre: SubstrateEvent = { ...body, hash: eventHash(body) };
+		expect(isEnvelopeAbsent(pre)).toBe(true);
+		expect(checkEventHash(pre)).toEqual({ ok: true });
+		const next = normalizeEvent(base, pre.hash);
+		const { dataset: _d2, seq: _s2, arrived_ts: _a2, hash: _h2, ...nextBody } = next;
+		const nextPre: SubstrateEvent = { ...nextBody, hash: eventHash(nextBody) };
+		expect(verifyChain([pre, nextPre])).toEqual({ ok: true });
+	});
+
+	test("names a lossy-window row legacy-unverifiable, never tampering", () => {
+		const full = normalizeEvent(base, null);
+		const lossy = lossyOf(full);
+		expect(isEnvelopeAbsent(lossy)).toBe(true);
+		const verdict = checkEventHash(lossy);
+		expect(verdict).toMatchObject({ ok: false, legacy: true, reason: LEGACY_UNVERIFIABLE_REASON });
+		const result = verifyChain([lossy]);
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.brokenAt).toBe(full.id);
+			expect(result.reason).toBe(LEGACY_UNVERIFIABLE_REASON);
+			expect(result.reason).not.toContain("hash does not match contents");
+		}
+	});
+
+	test("a tampered row with no envelope is still legacy, not silent", () => {
+		// Indistinguishable from the lossy window by construction: an edit on
+		// a NULL-envelope row cannot recompute either way, so it fails with
+		// the legacy reason rather than passing or crying tamper.
+		const full = normalizeEvent(base, null);
+		const edited: SubstrateEvent = { ...lossyOf(full), summary: "rewritten after the fact" };
+		const result = verifyChain([edited]);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toBe(LEGACY_UNVERIFIABLE_REASON);
+	});
+
+	test("a tampered full row keeps the tampering reason", () => {
+		const full = normalizeEvent(base, null);
+		const tampered: SubstrateEvent = { ...full, summary: "rewritten after the fact" };
+		expect(isEnvelopeAbsent(tampered)).toBe(false);
+		expect(checkEventHash(tampered)).toMatchObject({ ok: false, legacy: false, reason: "hash does not match contents" });
+		const result = verifyChain([tampered]);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toBe("hash does not match contents");
 	});
 });
 

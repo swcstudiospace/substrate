@@ -40,7 +40,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { HOUR_MS, hourIso, hourStart, merkleRootHex } from "@substrate/ledger";
 import { z } from "zod";
-import { eventHash } from "./event.ts";
+import { checkEventHash } from "./event.ts";
 import { redact } from "./redact.ts";
 import type { AnchorCoverage, ExportCursor, ExportPage, ExportWindowQuery } from "./greptime.ts";
 import { ARCHIVE_NOTE_PREFIX, INGEST_LAG_MS } from "./greptime.ts";
@@ -656,7 +656,7 @@ export function verifyArchive(dir: string, day: string): VerifyReport {
 	countOf(files.ingest, manifest.counts.ingest, report.counts.ingest);
 	countOf(files.anchors, manifest.counts.anchors, report.counts.anchors);
 
-	// Hashes: each line is the hashed shape, so `eventHash` over everything but `hash` must give `hash`.
+	// Hashes: each line is the hashed shape, so `checkEventHash` over the line minus `hash` must pass. A lossy-window line cannot recompute and is a legacy finding, never tampering.
 	const events: Array<z.infer<typeof EventLineSchema>> = [];
 	const hashes = new Map<string, string>();
 	eventsRead.records.forEach((record, index) => {
@@ -667,9 +667,17 @@ export function verifyArchive(dir: string, day: string): VerifyReport {
 		}
 		const { hash, ...rest } = line.data;
 		// The line was written from a `SubstrateEvent` and `eventHash` canonicalises
-		// keys, so the parsed object minus `hash` is the shape that was hashed.
-		const recomputed = eventHash(rest as unknown as Omit<SubstrateEvent, "hash">);
-		if (recomputed !== hash) mismatches.push({ kind: "hash", event: line.data.id, detail: `hash ${hash} does not match contents (${recomputed})` });
+		// keys, so the parsed object minus `hash` is the shape that was hashed. A
+		// line from the lossy window carries no envelope to recompute from: still
+		// a finding, but named legacy, never tampering.
+		const verdict = checkEventHash({ ...rest, hash } as unknown as SubstrateEvent);
+		if (!verdict.ok) {
+			mismatches.push({
+				kind: "hash",
+				event: line.data.id,
+				detail: verdict.legacy ? verdict.reason : `hash ${hash} does not match contents (${verdict.recomputed})`,
+			});
+		}
 		if (hashes.has(line.data.id)) mismatches.push({ kind: "chain", event: line.data.id, detail: "event id appears twice" });
 		hashes.set(line.data.id, hash);
 		events.push(line.data);

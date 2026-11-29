@@ -76,6 +76,13 @@ function checkpointEvent(): SubstrateEvent {
 		summary: draft.summary,
 		payload: { ...draft.payload },
 		prev: null,
+		// A stored post-fix row: production `normalizeEvent` always stamps
+		// `arrived_ts`, so the envelope is present and tampering reads as
+		// `mismatch`. An all-NULL envelope is the lossy window, which reads
+		// as `unverified` with the legacy reason instead.
+		dataset: null,
+		seq: null,
+		arrived_ts: new Date(H + 30 * 60_000).toISOString(),
 	};
 	return { ...base, hash: eventHash(base) };
 }
@@ -371,6 +378,31 @@ describe("unverified: the chain could not settle it, which is never mismatch", (
 		const result = await verifyCheckpoint(deps, CKPT);
 		expect(result.status).toBe("unverified");
 		expect(result.reasons[0]).toContain("block time");
+	});
+
+	test("a lossy-window row is unverified with the legacy reason, never mismatch", async () => {
+		// The ledger dropped the envelope at write, so the stored hash covers
+		// an arrival time that was never stored. Re-hash with one, then lose
+		// it the way the lossy write did; the leaves and memo cover the hash
+		// the row actually holds.
+		const s = scenario(4, 1);
+		const { hash: _dropped, ...body } = s.event;
+		const enveloped = { ...body, dataset: null, seq: null, arrived_ts: new Date(H + 31 * 60_000).toISOString() };
+		const storedHash = eventHash(enveloped);
+		const lossy: SubstrateEvent = { ...enveloped, hash: storedHash, dataset: null, seq: null, arrived_ts: null };
+		const leaves = s.leaves.map((leaf) => (leaf.event_id === lossy.id ? { ...leaf, hash: storedHash } : leaf));
+		const root = merkleRootHex(leaves.map((leaf) => leaf.hash));
+		const memo = formatMemo({ periodStartMs: H, rootHex: root, count: leaves.length });
+		const { deps, calls } = depsFor(s, {
+			findEvent: async () => ({ event: lossy, ingested_at_ms: H + 30 * 60_000 }),
+			listHourLeaves: async () => leaves,
+			readAnchorRow: async () => ({ ...s.row, root, memo }),
+		});
+		const result = await verifyCheckpoint(deps, CKPT);
+		expect(result.status).toBe("unverified");
+		expect(result.reasons).toEqual([expect.stringContaining("legacy-unverifiable")]);
+		expect(result.reasons.join(" ")).not.toContain("no longer hashes");
+		expect(calls.transactions).toBe(0);
 	});
 });
 

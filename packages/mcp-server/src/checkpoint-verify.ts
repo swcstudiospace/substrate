@@ -38,7 +38,7 @@ import {
 	type SignatureStatus,
 	type SignerSet,
 } from "@substrate/ledger";
-import { eventHash } from "./event.ts";
+import { checkEventHash } from "./event.ts";
 import { INGEST_LAG_MS, type AnchorRow } from "./greptime.ts";
 import { redact } from "./redact.ts";
 import { parseSessionEventPayload, SESSION_CHECKPOINT_ACTION, SessionEventError, type CheckpointPayload } from "./session-events.ts";
@@ -280,10 +280,13 @@ async function verifyAnchoredEvent(deps: CheckpointVerifyDeps, event: SubstrateE
 	});
 
 	// The event itself: its stored hash must be the hash of its stored content, or every proof below
-	// would be a proof about something the event no longer says.
-	const { hash: storedHash, ...rest } = event;
+	// would be a proof about something the event no longer says. A row from the lossy window cannot
+	// recompute its hash at all: it is `unverified` with the legacy reason, never a tampering verdict.
+	const { hash: storedHash } = event;
 	if (!HASH_RE.test(storedHash)) return result("mismatch", ["the event's stored hash is not 64 lowercase hex"]);
-	if (eventHash(rest) !== storedHash) {
+	const verdict = checkEventHash(event);
+	if (!verdict.ok) {
+		if (verdict.legacy) return result("unverified", [verdict.reason]);
 		return result("mismatch", ["the event no longer hashes to its stored hash: its content changed after it was written"]);
 	}
 
