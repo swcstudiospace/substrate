@@ -1,18 +1,33 @@
 /**
- * `substrate session hook-config <claude-code|git-post-commit|steering|baseline|context>`: PRINTS the text an operator would
+ * `substrate session hook-config <claude-code|git-post-commit|steering|baseline|context|zcode>`: PRINTS the text an operator would
  * install so a host calls `substrate session hook` (v1.6, phase 61, success criterion 3). It writes no file, edits no
  * settings and installs nothing: installing a hook in a host is an operator step (ADR 0007).
  *
  * One target per trigger the hook accepts: `turn` (claude-code), `plan-step` (git-post-commit),
- * `steering`, `baseline` and `context`. ADR 0007 maps no host event to the last three, so their text prints the command and
- * names the event the operator must wire it to; it invents none.
+ * `steering`, `baseline` and `context`, plus `zcode`, which wires three triggers in one config-file block:
+ * `Stop` runs `turn`, `SessionStart` runs `baseline`, `UserPromptSubmit` runs `context`. ADR 0007 maps no host
+ * event to `steering`, `baseline` or `context` for other hosts, so those texts print the command and name the
+ * event the operator must wire it to; they invent none. The zcode event names are the workspace-hook events the
+ * 4.0.0 server reads from a config file's `hooks` key.
+ *
+ * The `zcode` text is the `hooks` object to merge under `hooks` in `<repo>/.zcode/config.json` (project scope,
+ * no secret) or `~/.zcode/cli/config.json` (user scope, the same file that holds `mcp.servers`): zcode runs
+ * workspace hooks only with `"enabled": true` at the root. A `command` entry without `shell: true` is split on
+ * whitespace with no variable expansion, so the entries that need `$CLAUDE_SESSION_ID` (the host-provided
+ * session id; `--session` wins over any envelope id, and unknown zcode-shaped envelopes are tolerated, exit 0)
+ * or operator-set `$SURFACE`, redirections or a pipe set `"shell": true`. Approve the hooks when zcode asks:
+ * workspace hooks run only once trusted.
+ *
+ * The context hook's stdout contract is strict: a single JSON object `{"additionalContext": "<digest>"}` and
+ * nothing else (an empty digest prints nothing, exit 0). Both the `context` script and the zcode
+ * `UserPromptSubmit` entry wrap the raw digest that way, so the host injects it as context instead of showing it.
  *
  * Every command in the printed text is a command that exists (`substrate session hook <trigger>`), and the
  * text is deterministic, so a test can pin it.
  */
 import { HOOK_TIMEOUT_MS } from "./hook.ts";
 
-export const HOOK_CONFIG_TARGETS = ["claude-code", "git-post-commit", "steering", "baseline", "context"] as const;
+export const HOOK_CONFIG_TARGETS = ["claude-code", "git-post-commit", "steering", "baseline", "context", "zcode"] as const;
 export type HookConfigTarget = (typeof HOOK_CONFIG_TARGETS)[number];
 
 /** The command line a host runs for a trigger. `substrate` must resolve on the host's PATH. */
@@ -21,6 +36,19 @@ export const GIT_POST_COMMIT_HOOK_COMMAND = "substrate session hook plan-step";
 export const STEERING_HOOK_COMMAND = "substrate session hook steering";
 export const BASELINE_HOOK_COMMAND = "substrate session hook baseline";
 export const CONTEXT_HOOK_COMMAND = "substrate session hook context";
+/**
+ * Escape `\`, `"` and newlines so a digest becomes a JSON string body. The digest holds no other JSON specials:
+ * the hook already neutralised control characters. One `awk` pass over any line count (a `sed` join would skip
+ * its script on a single-line digest), POSIX `awk` only, so the wrapper runs wherever `/bin/sh` does.
+ */
+const ADDITIONAL_CONTEXT_AWK = `awk '{ gsub(/\\\\/, "\\\\\\\\\\\\\\\\"); gsub(/"/, "\\\\\\""); s = s (NR > 1 ? "\\\\n" : "") $0 } END { printf "{\\"additionalContext\\": \\"%s\\"}\\n", s }'`;
+
+/** zcode `Stop` takes a checkpoint of the host's session: `--session` wins over any envelope id, so the host session is named explicitly. */
+export const ZCODE_STOP_COMMAND = `substrate session hook turn --session "\${CLAUDE_SESSION_ID}"`;
+/** zcode `SessionStart` names the host session through `--session` and the surface through operator-set `$SURFACE`. */
+export const ZCODE_SESSION_START_COMMAND = `${BASELINE_HOOK_COMMAND} --session "\${CLAUDE_SESSION_ID}" --surface "$SURFACE" </dev/null >/dev/null 2>&1 || true`;
+/** zcode `UserPromptSubmit` prints the strict `{"additionalContext"}` contract, so it wraps the digest through a shell. */
+export const ZCODE_USER_PROMPT_SUBMIT_COMMAND = `digest=$(${CONTEXT_HOOK_COMMAND} --session "\${CLAUDE_SESSION_ID}" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0; [ -n "$digest" ] || exit 0; printf '%s' "$digest" | ${ADDITIONAL_CONTEXT_AWK}`;
 
 /** Claude Code takes a hook timeout in whole seconds; leave room above the hook's own budget so the hook ends itself first. */
 export const CLAUDE_CODE_TIMEOUT_SECONDS = Math.ceil(HOOK_TIMEOUT_MS / 1000) + 5;
@@ -91,21 +119,39 @@ function baseline(): string {
 
 /**
  * The context hook PRINTS the live-context digest (other sessions of the repository, their claims, recent events, handoffs and
- * planning changes, each with its source and age; at most 4,000 characters), so unlike the others its stdout is kept: the host
- * injects it into the session. It prints nothing and exits 0 whenever the server cannot answer.
+ * planning changes, each with its source and age; at most 4,000 characters) as the strict `{"additionalContext"}`
+ * object the host injects into the session, so unlike the others its stdout is kept. It prints nothing and exits 0
+ * whenever the server cannot answer or the digest is empty.
  */
 function context(): string {
 	return [
 		"#!/bin/sh",
 		"# Run this from the session's worktree, when a session starts or a prompt is submitted. ADR 0007 maps no Claude Code or git event to it; wire it",
-		"# to an event of your host whose stdout the host adds to the session's context (Claude Code does this for a SessionStart or UserPromptSubmit hook).",
+		"# to an event of your host whose stdout the host injects into the session's context (Claude Code does this for a SessionStart or UserPromptSubmit hook).",
 		"# Set SESSION_ID (the string the surface uses for its memory writes) and SURFACE (the surface name the host's memory writes use, e.g. omp or claude-code).",
-		"# The command runs in the foreground, ends itself within its own timeout and is fail-open (`|| true`): when the server cannot answer it prints nothing.",
-		"# Its stdout is the digest; stderr is discarded.",
-		`${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null || true`,
+		"# The command runs in the foreground, ends itself within its own timeout and is fail-open: when the server cannot answer, or the digest is empty, it prints nothing.",
+		"# Its stdout is exactly one JSON object {\"additionalContext\": \"<digest>\"} and nothing else; stderr is discarded.",
+		`digest=$(${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0`,
+		`[ -n "$digest" ] || exit 0`,
+		`printf '%s' "$digest" | ${ADDITIONAL_CONTEXT_AWK}`,
 		"exit 0",
 		"",
 	].join("\n");
+}
+
+/** The zcode `hooks` object, and nothing else, so it can be merged under `hooks` in a zcode config file as is. */
+function zcode(): string {
+	const settings = {
+		hooks: {
+			enabled: true,
+			events: {
+				Stop: [{ hooks: [{ type: "command", command: ZCODE_STOP_COMMAND, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }] }],
+				SessionStart: [{ hooks: [{ type: "command", command: ZCODE_SESSION_START_COMMAND, shell: true, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }] }],
+				UserPromptSubmit: [{ hooks: [{ type: "command", command: ZCODE_USER_PROMPT_SUBMIT_COMMAND, shell: true, timeout: CLAUDE_CODE_TIMEOUT_SECONDS }] }],
+			},
+		},
+	};
+	return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
 /** The exact text to install for `target`. */
@@ -121,5 +167,7 @@ export function renderHookConfig(target: HookConfigTarget): string {
 			return baseline();
 		case "context":
 			return context();
+		case "zcode":
+			return zcode();
 	}
 }

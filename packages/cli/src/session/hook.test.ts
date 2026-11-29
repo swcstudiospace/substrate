@@ -971,3 +971,95 @@ describe("the context trigger", () => {
 		expect(r.out.join("") + r.err.join("")).not.toContain("CANARY");
 	});
 });
+
+/**
+ * Outage pins: the hook is fail-open on fixtures with no live server. Each run below uses only the
+ * co-located fakes (an unreachable `FakeServer`, a refusing/hanging steer stub, a plain-`http://`
+ * loopback URL): exit 0, nothing on stdout unless the `context` trigger has a digest to print, and a
+ * local checkpoint wherever the trigger takes one. The runtime already fails open; these tests pin it.
+ */
+describe("outage pins: exit 0 on outage, on the hook's own timeout, over plain HTTP only", () => {
+	test("baseline with the checkpoint server down: exit 0, nothing on stdout, the local checkpoint stands", async () => {
+		const r = rig();
+		r.server.down = true;
+		expect(await hook(r, envelope(r), "baseline", "--verbose")).toBe(EXIT_DONE);
+		expect(r.out).toEqual([]);
+		expect(verboseLine(r)).toContain("ledger pending");
+		expect((await mine(r)).map((c) => c.trigger)).toEqual(["baseline"]);
+		expect(r.server.deliveries.checkpoint).toBe(0);
+	});
+
+	test("plan-step with the checkpoint server down: exit 0, nothing on stdout, the local checkpoint stands", async () => {
+		const r = rig();
+		r.server.down = true;
+		expect(await hook(r, envelope(r), "plan-step", "--plan-step", "4")).toBe(EXIT_DONE);
+		expect(r.out).toEqual([]);
+		expect(r.err).toEqual([]);
+		const [checkpoint] = await mine(r);
+		expect(checkpoint?.trigger).toBe("plan-step");
+		expect(checkpoint?.plan_ref).toEqual({ step: "4" });
+		expect(r.server.deliveries.checkpoint).toBe(0);
+	});
+
+	test("steering with both servers down: exit 0, nothing on stdout, the plain steering checkpoint stands, nothing consumed", async () => {
+		const r = rig();
+		r.server.down = true;
+		r.steer.mode = "down";
+		r.steer.directives = [directive("dir-1")];
+		expect(await hook(r, envelope(r, { directive_id: "dir-7" }), "steering", "--verbose")).toBe(EXIT_DONE);
+		expect(r.out).toEqual([]);
+		expect(verboseLine(r)).toContain("ledger pending");
+		expect(await stepsOf(r)).toEqual(["directive:dir-7"]);
+		expect(await consumedOf(r)).toEqual([]);
+		expect(r.server.deliveries.checkpoint).toBe(0);
+	});
+
+	test("steering with a hint lookup that never answers: the hook ends at its own budget, exit 0, nothing on stdout", async () => {
+		const r = rig({ steerFetch: () => new Promise<Response>(() => {}) });
+		const started = performance.now();
+		const exit = await runSession(["hook", "steering", "--verbose"], { ...r.deps, stdin: async () => envelope(r), hookTimeoutMs: 500 });
+		expect(exit).toBe(EXIT_DONE);
+		expect(performance.now() - started).toBeLessThan(5_000);
+		expect(r.out).toEqual([]);
+		expect(r.err.join("")).toContain("did not finish within 500 ms");
+	});
+
+	test("context with a digest lookup that never answers: exit 0, nothing on stdout", async () => {
+		const withOriginRemote = rig();
+		git(withOriginRemote.dir, ["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
+		const started = performance.now();
+		const exit = await runSession(["hook", "context", "--verbose"], {
+			...withOriginRemote.deps,
+			stdin: async () => envelope(withOriginRemote),
+			steerFetch: () => new Promise<Response>(() => {}),
+			hookTimeoutMs: 500,
+		});
+		expect(exit).toBe(EXIT_DONE);
+		expect(performance.now() - started).toBeLessThan(5_000);
+		expect(withOriginRemote.out).toEqual([]);
+		expect(withOriginRemote.err.join("")).toContain("did not finish within 500 ms");
+	});
+
+	test("plain HTTP only: every request the hook makes uses the configured http:// URL, no TLS, and the checkpoint lands", async () => {
+		const r = rig();
+		expect(r.deps.url.startsWith("http://") && !r.deps.url.startsWith("https://")).toBe(true);
+		const requested: string[] = [];
+		const innerFetch = r.deps.fetch;
+		const innerSteerFetch = r.deps.steerFetch;
+		r.deps.fetch = (async (input, init) => {
+			requested.push(input);
+			return (innerFetch as NonNullable<typeof innerFetch>)(input, init);
+		}) as NonNullable<typeof r.deps.fetch>;
+		r.deps.steerFetch = (async (input, init) => {
+			requested.push(input);
+			return (innerSteerFetch as NonNullable<typeof innerSteerFetch>)(input, init);
+		}) as NonNullable<typeof r.deps.steerFetch>;
+		r.steer.directives = [directive("plain-http-hint")];
+		expect(await hook(r, envelope(r), "steering")).toBe(EXIT_DONE);
+		expect(r.out).toEqual([]);
+		expect(await stepsOf(r)).toEqual(["directive:plain-http-hint"]);
+		expect(requested.length).toBeGreaterThan(0);
+		for (const url of requested) expect(url.startsWith("http://")).toBe(true);
+		expect(requested.some((url) => url.startsWith("https://"))).toBe(false);
+	});
+});

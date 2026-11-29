@@ -180,6 +180,11 @@ describe("the grammar is refused before any work", () => {
 			expect(SESSION_USAGE).toContain(word);
 		}
 	});
+
+	test("the usage text pins the hook-config targets and the context JSON contract", () => {
+		expect(SESSION_USAGE).toContain("hook-config <claude-code|git-post-commit|steering|baseline|context|zcode>");
+		expect(SESSION_USAGE).toContain('`context` prints the historical-filtered live-context digest as strict `{"additionalContext"}` JSON');
+	});
 });
 
 describe("session checkpoint", () => {

@@ -71,7 +71,7 @@ export const SESSION_USAGE =
 	"       substrate session rollback <ckpt|seq|previous> [--session ID] [--surface S] [--dry-run] [--force] [--offline] [--json]\n" +
 	"       substrate session recover [--json]\n" +
 	"       substrate session sync [--json]\n" +
-	"       substrate session hook <turn|plan-step|steering|baseline|context> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest; steering hints require an explicit live handle and matching private record)\n" +
+	"       substrate session hook <turn|plan-step|steering|baseline|context> [--session HISTORICAL_ID] [--steering-session LIVE_ID] [--binding-file PATH] [--surface S] [--plan-phase P] [--plan-step S] [--verbose]   (reads a JSON envelope on stdin; fail-open: always exits 0; `context` prints the historical-filtered live-context digest as strict `{\"additionalContext\"}` JSON; steering hints require an explicit live handle and matching private record)\n" +
 	`       substrate session hook-config <${HOOK_CONFIG_TARGETS.join("|")}>   (prints the hook configuration to install; installs nothing)\n` +
 	"       substrate session hook-install claude-code --settings PATH [--write]   (merges the Stop hook into a Claude Code settings file; without --write it only reports; an operator runs it, never this repository)\n" +
 	`triggers: ${CHECKPOINT_TRIGGERS.join(", ")}\n` +
