@@ -1451,11 +1451,162 @@ Plans:
 
 **Goal**: Audited, documented milestone with per-phase VERIFICATION records and archive content.
 
-**Status**: Proposed (Linear SPE-40871–SPE-40873)
+**Status**: Complete (25b3401 on gsd/v1-10-91-closeout; Linear SPE-40871–SPE-40873)
 
 **Depends on**: Phase 90
 
 **Success Criteria** (what must be TRUE): per-phase VERIFICATION records; milestone audit + MILESTONES.md/archive content; stale "four surfaces" sweep; phase-close + docs-link gates green.
+
+**Plans**: none written
+
+### Phase 92: Projection contract, consumer side
+
+**Goal**: Substrate ingests .planning markdown as a projection of FSM truth, never as truth itself: headers verified, provenance stored and surfaced, drift found and graphed visibly, legacy files marked not rejected.
+
+**Status**: Proposed (v1.11 planning)
+
+**Depends on**: Nothing (first v1.11 phase)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Ingest reads the projection header (runtimeId, transition seq, content checksum, generated-at, correlation id); files without a header ingest as `legacy-unverified`, never rejected.
+  2. Every ingested file node stores provenance (checksum, seq, generated-at, ingested-at, class); recall results carry the class with no second lookup.
+  3. Checksum mismatch or seq regression records a drift finding (ids + field + expected/actual checksum prefixes only) and graphs the file as drifted; findings feed the brief surface (no second reconciler built here).
+  4. Backfill re-ingests live projects with provenance; SUMMARY publishes the census by project (verified / legacy / drifted, counts only).
+  5. Fixture files per class ingest with the right provenance and findings; recall surfaces the class; a hand-edited fixture is caught end-to-end (edit → ingest → finding → brief).
+
+**Proof**: Fixture suite + real-corpus census + one deliberately hand-edited fixture caught end-to-end. Redaction rules hold (ids/counts/checksums/enums only).
+
+**Plans**: none written
+
+### Phase 93: Freshness - ingest lag and brief staleness as products
+
+**Goal**: Freshness measured, budgeted, and visible: lag instrumented on existing observability surfaces, SLO alerted once per breach window, briefs carrying their freshness with graceful degradation above threshold.
+
+**Status**: Proposed
+
+**Depends on**: Phase 92 (provenance + generated-at readings)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Ingest lag defined and instrumented per project (now − generated-at of newest unreflected change + end-to-end file-change → graph latency) on the existing observability surfaces (extend docs/observability.md, dashboards; no parallel stack).
+  2. SLO set in discuss (suggestion: p95 ingest latency < 5 min for .planning changes; brief staleness < 15 min) with breach alerts through the existing alert path (Linear issue via dispatcher), once per breach window.
+  3. Every brief gains a freshness header (generated-at, graph-as-of, lag); steering reads lag programmatically and labels/withholds suggestions above the discuss-set threshold.
+  4. Fixture change timed through ingest matches stopwatch within tolerance; forced backlog alerts exactly once; brief during backlog shows staleness header; alert seen quiet when healthy.
+
+**Proof**: Lag on dashboard + in brief header + one controlled alert fired and one quiet period observed.
+
+**Plans**: none written
+
+### Phase 94: Storage consolidation, decided by eval
+
+**Goal**: Six stores justified or reduced BY EVIDENCE: blinded eval with pre-registered hypotheses, metrics, corpus and decision rule; ADR with the numbers table; topology changed only per the rule (demote-to-standby with proven rollback, or keep-with-evidence).
+
+**Status**: Proposed
+
+**Depends on**: Phase 92 (recall path stable under provenance work)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Hypotheses (H1 Hindsight-only recall within X%; H2 Timescale-only ledger within latency budget Y; Dragonfly/Solana out of removal scope with stated reasons), metrics (recall@k, precision, p95 latency, RSS, disk), corpus (docs/corpus-eval.md harness, extended only by addition), and decision rule (demote / keep / inconclusive-and-rerun) pre-registered in PLAN.md BEFORE measuring.
+  2. Both configurations run blinded where the harness supports it.
+  3. Decision follows the rule; ADR merged with full numbers; demote means standby (stopped, data retained, restart documented) for one full milestone before any decommission with rollback proven; keep means footprint accepted and budgeted.
+  4. docs/ussr-integration.md and architecture docs match the running topology whatever the outcome.
+
+**Proof**: Reproducible eval (same corpus+seed → same verdicts within tolerance); ADR merged; running topology matches it.
+
+**Plans**: none written
+
+### Phase 95: Ephemeral test stack and resource limits everywhere
+
+**Goal**: Test stack runs only when tests need it; every Substrate container carries measured, headroom-justified limits; reclaimed RAM/disk and new cold-start cost reported in numbers.
+
+**Status**: Proposed
+
+**Depends on**: Phase 94 (topology settled before limits are set)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Test stack (test-pg x2, test-greptime, test-dragonfly) behind compose profile / explicit up-down owned by test entrypoints (start, wait healthy, tear down incl. volumes; any test depending on persistent test data is fixed as a bug).
+  2. Memory + CPU limits on EVERY Substrate container incl. prod, sized from 7-day peak RSS with discuss-decided headroom (sizing evidence is a deliverable; a limit that OOM-kills weekly is failure).
+  3. SUMMARY reports reclaimed steady-state RAM/disk and the new cold-start cost per test run.
+  4. Duplicate test-pg pair resolved by evidence (compose history + referencing configs), leftover removed with the reason recorded or both justified.
+
+**Proof**: Full suite green from a cold host with the stack initially down; two consecutive runs green; prod restarts clean under limits with health checks passing; idle `docker ps` shows prod only.
+
+**Plans**: none written
+
+### Phase 96: Backup and a tested restore
+
+**Goal**: A verified off-box encrypted backup story plus a monthly automated restore drill with receipts and a runbook — the drill is the deliverable. BLOCKS on owner HITL (destination + key custody + retention).
+
+**Status**: Proposed (HITL-gated: destination, key custody, retention undecided)
+
+**Depends on**: Phase 95 (topology + limits settled)
+
+**Success Criteria** (what must be TRUE):
+
+  1. State inventory per store (Postgres/Timescale, Hindsight, LightRAG-or-successor, Greptime, Dragonfly deliberately in/out by ADR, non-container state by reference — backups never become a secret store; owner re-provisions documented).
+  2. Nightly off-box encrypted backup with owner-decided destination/key custody and retention (suggestion: 7 daily + 4 weekly).
+  3. Monthly automated restore drill into the Phase 95 ephemeral stack: restore, recall smoke tests (fixed known-answer set), ledger continuity, receipt (backup id, duration, smoke results); failures file Linear issues automatically; FIRST drill supervised in-phase; sabotage variant (truncated artifact copy) proves bad backups are detected, not greened.
+  4. Restore runbook matching the real drill (reconcile.md/rehearsal.md patterns) with measured timings; nightly job + monthly drill scheduled.
+
+**Proof**: One real restore receipt exists, runbook matches it, sabotage detected, jobs scheduled. Never closes on an unrestored backup.
+
+**Plans**: none written
+
+### Phase 97: Session retention and memory governance
+
+**Goal**: Retention policy encoded and running: abstraction-gated expiry at 7 days default, hold lists honored, state DBs governed or explicitly excluded, first full cycle reported in numbers.
+
+**Status**: Proposed
+
+**Depends on**: Phase 96 (backup exists before any expiry runs)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Policy amended into docs/memory-governance.md (no fork): raw transcripts expire at 7 days default, configurable per source, gated on verified abstraction (lessons extracted, skill updates written, recall-verified); unabstracted sessions queue with a reported backlog metric, never expire.
+  2. Expiry in small batches with per-source counts+bytes logged (never content); holds for open HITL items / open Linear issues / active loops (FSM/collector state decides, not age).
+  3. State DBs (~/.hermes/state.db, Omp history DBs, similar) assessed: under policy or explicitly excluded with reason.
+  4. Steady state reported: bytes retained per source before/after, backlog trend, first month of expiry logs; closes only after one full retention cycle has run.
+
+**Proof**: Fixture session abstracted→verified→expired on accelerated clock; abstraction-disabled fixture NOT expired + in backlog metric; held fixture survives birthday and expires after hold clears; first-cycle numbers published.
+
+**Plans**: none written
+
+### Phase 98: Trace ids and drift, surfaced in every brief
+
+**Goal**: Every lesson traceable to session, Graph node and Linear issue by id; recall marks legacy honestly; every brief opens with drift counts + reconcile time + lag.
+
+**Status**: Proposed
+
+**Depends on**: Phases 92 (provenance pattern), 93 (lag)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Correlation id (claude-ultrathink Phase 4 format) stored on events/lessons/moments/edges at write; legacy records id-less and marked so; backfill best-effort from Linear/Notion links, never fabricated.
+  2. Recall answers carry provenance to source session/node/issue via documented queries (new fields on existing tools, not new tools, unless MCP review justifies otherwise).
+  3. Brief drift section per active loop (drift count by view, last reconcile time, lag); no drift + fresh = one line saying so; the section is never silently absent.
+
+**Proof**: One real lesson traced end-to-end; id-less legacy lesson returned marked legacy; seeded drift appears in the next brief and clears after clean reconcile; a real VPS brief shows the section.
+
+**Plans**: none written
+
+### Phase 99: Coverage baseline for the fabric
+
+**Goal**: Known numbers, enforced floors, pinned MCP surface, receipted failure modes for the asymmetric posture.
+
+**Status**: Proposed
+
+**Depends on**: Phases 92–98 (measure the shipped system, not the pre-program one)
+
+**Success Criteria** (what must be TRUE):
+
+  1. Baseline coverage measured and published for packages/mcp-server + collectors/dispatcher (write paths + brief path first); floors set at baseline per the Realm template method, enforced on the CI gate leg.
+  2. MCP surface contract tests: every read tool's response schema pinned; schema change = versioned, announced event.
+  3. Failure-mode receipts: MCP-down → host session unaffected (fail-open, visible notice); kill-during-write → no partial state (fail-closed).
+
+**Proof**: Baseline report + floors file + the two failure-mode receipts; floors enforced in CI.
 
 **Plans**: none written
 
@@ -1532,3 +1683,11 @@ Plans:
 | 89. Session hook configuration | v1.10 | 1/1 | Complete (d7890d3 on gsd/v1-10-89-hook; spike S2 FALLBACK-LOCKED; Linear SPE-40859–SPE-40864) | 2026-11-29 |
 | 90. E2E verification | v1.10 | 1/1 | Partial: twin+protocol+hook-leg live-proven under owner image override v1.1.4 (twin up, brief/MCP attribution writer:surface:zcode, spoof refused, hook turn checkpoint landed, teardown clean; deviation recorded); live zcode agent session still operator-pending (provider asset); Linear SPE-40865–SPE-40868 | 2026-11-29 |
 | 91. Closeout | v1.10 | 1/1 | Complete (25b3401 on gsd/v1-10-91-closeout; sweep 0 edits; gates green; Linear SPE-40871–SPE-40873) | 2026-11-29 |
+| 92. Projection contract, consumer side | v1.11 | 0/0 | Proposed | - |
+| 93. Freshness: ingest lag and brief staleness | v1.11 | 0/0 | Proposed | - |
+| 94. Storage consolidation, decided by eval | v1.11 | 0/0 | Proposed | - |
+| 95. Ephemeral test stack and resource limits | v1.11 | 0/0 | Proposed | - |
+| 96. Backup and a tested restore | v1.11 | 0/0 | Proposed (HITL-gated) | - |
+| 97. Session retention and memory governance | v1.11 | 0/0 | Proposed | - |
+| 98. Trace ids and drift in every brief | v1.11 | 0/0 | Proposed | - |
+| 99. Coverage baseline for the fabric | v1.11 | 0/0 | Proposed | - |
