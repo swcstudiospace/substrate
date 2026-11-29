@@ -531,14 +531,14 @@ describe("a surface token variable holds a list", () => {
 describe("the zcode surface token", () => {
 	test("SUBSTRATE_TOKEN_ZCODE resolves to the zcode surface", () => {
 		expect(tokenEnvName("zcode")).toBe("SUBSTRATE_TOKEN_ZCODE");
-		const config = loadConfig({ SUBSTRATE_TOKEN_ZCODE: "test-token-zcode-rehearsal" });
-		expect(surfaceForToken(config, "Bearer test-token-zcode-rehearsal")).toBe("zcode");
+		const config = loadConfig({ SUBSTRATE_TOKEN_ZCODE: "zcode-probe-1" });
+		expect(surfaceForToken(config, "Bearer zcode-probe-1")).toBe("zcode");
 	});
 
 	test("a zcode value duplicated under another surface is refused, naming both variables", () => {
 		const env = {
-			SUBSTRATE_TOKEN_ZCODE: "test-token-zcode-rehearsal",
-			SUBSTRATE_TOKEN_CURSOR: "tok-c1, test-token-zcode-rehearsal",
+			SUBSTRATE_TOKEN_ZCODE: "zcode-probe-1",
+			SUBSTRATE_TOKEN_CURSOR: "tok-c1, zcode-probe-1",
 		};
 		let thrown: unknown;
 		try {
@@ -550,7 +550,7 @@ describe("the zcode surface token", () => {
 		const message = (thrown as ConfigError).message;
 		expect(message).toContain("SUBSTRATE_TOKEN_ZCODE");
 		expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
-		expect(message).not.toContain("test-token-zcode-rehearsal");
+		expect(message).not.toContain("zcode-probe-1");
 		expect(() => loadConfig(env)).toThrow(ConfigError);
 	});
 });

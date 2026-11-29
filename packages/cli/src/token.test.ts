@@ -112,18 +112,18 @@ describe("resolveBearer", () => {
 	test("zcode: env beats the per-surface file beats the tokens dir", () => {
 		const dir = mkdtempSync(join(tmpdir(), "tok-zcode-"));
 		const file = join(dir, "per-surface");
-		writeFileSync(file, "test-token-zcode-rehearsal-file\n");
-		writeFileSync(join(dir, "zcode"), "test-token-zcode-rehearsal-dir\n");
-		expect(resolveBearer("zcode", envOf({ SUBSTRATE_TOKENS_DIR: dir }))).toBe("test-token-zcode-rehearsal-dir");
+		writeFileSync(file, "zcode-via-file\n");
+		writeFileSync(join(dir, "zcode"), "zcode-via-dir\n");
+		expect(resolveBearer("zcode", envOf({ SUBSTRATE_TOKENS_DIR: dir }))).toBe("zcode-via-dir");
 		expect(resolveBearer("zcode", envOf({ SUBSTRATE_TOKEN_FILE: file, SUBSTRATE_TOKENS_DIR: dir }))).toBe(
-			"test-token-zcode-rehearsal-file",
+			"zcode-via-file",
 		);
 		const env = envOf({
-			SUBSTRATE_TOKEN: "test-token-zcode-rehearsal-env",
+			SUBSTRATE_TOKEN: "zcode-via-env",
 			SUBSTRATE_TOKEN_FILE: file,
 			SUBSTRATE_TOKENS_DIR: dir,
 		});
-		expect(resolveBearer("zcode", env)).toBe("test-token-zcode-rehearsal-env");
+		expect(resolveBearer("zcode", env)).toBe("zcode-via-env");
 	});
 
 	test("zcode: absent everywhere means no bearer", () => {
