@@ -33,6 +33,15 @@ export interface OutboxFileRead<T> {
 }
 
 /**
+ * The durable spool's retry schedule (wave 2 shared kernel): base 2 s, capped
+ * at 300 s, ±20 % jitter. The ledger event buffer and the retain outbox both
+ * pace their drains from this one schedule, so a fleet of parked entries does
+ * not retry in lockstep and Greptime-down spooling recovers on the same
+ * cadence everywhere. Pass to `outboxBackoffMs` as its `schedule`.
+ */
+export const DURABLE_SPOOL_SCHEDULE = { base: 2_000, cap: 300_000 } as const;
+
+/**
  * Exponential backoff: `base` × 2^attempt, the base capped at `cap`, then ±20 % jitter so a fleet of parked
  * entries does not retry in lockstep. `attempt` is zero-based.
  */

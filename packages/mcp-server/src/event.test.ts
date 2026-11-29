@@ -2,17 +2,24 @@ import { describe, expect, test } from "bun:test";
 import {
 	canonicalJson,
 	type ChainLink,
+	checkEnvelope,
 	compareToAnchoredHead,
+	detectForks,
 	headRecordsFromLeaves,
+	envelopeIdempotencyKey,
+	type EnvelopeCheck,
 	eventHash,
 	inChainOrder,
 	InvalidEventError,
+	isLateArrival,
 	normalizeEvent,
 	normalizeIdentifier,
+	parseStoredLine,
 	sha256Hex,
 	type SteeringSession,
 	steeringSessionPayload,
 	type StoredLeaf,
+	StoredEvent,
 	verifyChain,
 } from "./event.ts";
 import { REDACTED } from "./redact.ts";
@@ -481,5 +488,134 @@ describe("chain leaves and the anchored head (D73-02, D73-03)", () => {
 		expect(() => headRecordsFromLeaves(blank, H10)).not.toThrow();
 		expect(headRecordsFromLeaves(blank, H10)).toBeNull();
 		expect(compareToAnchoredHead(intact, blank, head)).toMatchObject({ ok: false, kind: "stored-leaves-mismatch" });
+	});
+});
+
+describe("envelope v1: validation", () => {
+	test("a well-formed envelope passes through untouched", () => {
+		const checked = checkEnvelope({ ...base, dataset: "main", seq: 3, doc_id: "doc_abc123" });
+		expect(checked.ok).toBe(true);
+		if (checked.ok) expect(checked.input).toEqual({ ...base, dataset: "main", seq: 3, doc_id: "doc_abc123" });
+	});
+
+	test("malformed envelopes are refused with the structured reason, never thrown", () => {
+		const cases: Array<[unknown, string]> = [
+			[null, "event must be an object"],
+			[[], "event must be an object"],
+			["nope", "event must be an object"],
+			[{ ...base, surface: "nope" }, "unknown surface: nope"],
+			[{ ...base, kind: "nope" }, "unknown kind: nope"],
+			[{ ...base, summary: "" }, "summary is required"],
+			[{ ...base, ts: "not-a-time" }, "invalid ts: not-a-time"],
+			[{ ...base, seq: Number.NaN }, "seq must be a finite number when given"],
+			[{ ...base, step: "3" }, "step must be a finite number when given"],
+			[{ ...base, dataset: 7 }, "dataset must be a string when given"],
+			[{ ...base, doc_id: "short" }, "doc_id must be 8-128 characters from A-Z a-z 0-9 . _ : - when given"],
+			[{ ...base, actor: "robot" }, "unknown actor: robot"],
+			[{ ...base, idempotency_key: 7 }, "idempotency_key must be a string"],
+			[{ ...base, payload: "flat" }, "payload must be an object when given"],
+		];
+		for (const [value, reason] of cases) {
+			let checked: EnvelopeCheck | undefined;
+			expect(() => (checked = checkEnvelope(value))).not.toThrow();
+			expect(checked).toEqual({ ok: false, reason });
+		}
+	});
+
+	test("the refusal reasons are the texts normalizeEvent throws", () => {
+		for (const value of [{ ...base, surface: "nope" }, { ...base, kind: "nope" }, { ...base, summary: "" }]) {
+			const checked = checkEnvelope(value);
+			expect(checked.ok).toBe(false);
+			if (!checked.ok) expect(() => normalizeEvent(value as EventInput, null)).toThrow(checked.reason);
+		}
+	});
+});
+
+describe("envelope v1: idempotency key", () => {
+	test("an explicit key wins; doc_id:seq fills in; otherwise null", () => {
+		expect(envelopeIdempotencyKey({ idempotency_key: "key_12345", doc_id: "doc_abc123", seq: 2 })).toBe("key_12345");
+		expect(envelopeIdempotencyKey({ doc_id: "doc_abc123", seq: 2 })).toBe("doc_abc123:2");
+		expect(envelopeIdempotencyKey({ doc_id: "doc_abc123", seq: 2.9 })).toBe("doc_abc123:2");
+		expect(envelopeIdempotencyKey({ doc_id: "doc_abc123" })).toBeNull();
+		expect(envelopeIdempotencyKey({ seq: 2 })).toBeNull();
+		expect(envelopeIdempotencyKey({})).toBeNull();
+	});
+
+	test("a replay of the same doc_id and seq shares the key, so the second write is a no-op", () => {
+		const first = envelopeIdempotencyKey({ doc_id: "doc_rep123", seq: 9 });
+		const replay = envelopeIdempotencyKey({ doc_id: "doc_rep123", seq: 9, idempotency_key: undefined });
+		expect(first).toBe(replay);
+		expect(envelopeIdempotencyKey({ doc_id: "doc_rep123", seq: 10 })).not.toBe(first);
+	});
+});
+
+describe("envelope v1: stored fields", () => {
+	test("dataset is redacted and capped like repo; seq truncates; arrived_ts is server-stamped", () => {
+		const before = Date.now();
+		const event = normalizeEvent({ ...base, dataset: "main", seq: 4.7, ts: "2020-01-01T00:00:00.000Z" }, null);
+		expect(event.dataset).toBe("main");
+		expect(event.seq).toBe(4);
+		const arrived = Date.parse(event.arrived_ts ?? "");
+		expect(Number.isNaN(arrived)).toBe(false);
+		expect(arrived).toBeGreaterThanOrEqual(before);
+		// The stamp is the server's clock, not the collector's `ts`.
+		expect(event.arrived_ts).not.toBe("2020-01-01T00:00:00.000Z");
+
+		const dirty = normalizeEvent({ ...base, dataset: "sk-ant-000000000000000000000000000000000000000000", seq: Number.NaN }, null);
+		expect(dirty.dataset).toBe(REDACTED);
+		expect(dirty.seq).toBeNull();
+	});
+
+	test("a stored line from before the envelope parses with the new fields absent-as-null", () => {
+		const event = normalizeEvent(base, null);
+		const { dataset: _droppedDataset, seq: _droppedSeq, arrived_ts: _droppedArrived, ...oldLine } = JSON.parse(JSON.stringify(event)) as Record<string, unknown>;
+		const parsed = parseStoredLine(JSON.stringify(oldLine), StoredEvent);
+		expect(parsed).not.toBeNull();
+		expect(parsed).toMatchObject({ dataset: null, seq: null, arrived_ts: null });
+	});
+
+	test("a stored line carrying the envelope round-trips its values", () => {
+		const event = normalizeEvent({ ...base, dataset: "main", seq: 12 }, null);
+		const parsed = parseStoredLine(JSON.stringify(event), StoredEvent);
+		expect(parsed?.dataset).toBe("main");
+		expect(parsed?.seq).toBe(12);
+		expect(parsed?.arrived_ts).toBe(event.arrived_ts);
+	});
+});
+
+describe("envelope v1: out-of-order and fork", () => {
+	test("an arrival older than the tip is accepted and flagged late; the write path never reorders", () => {
+		const tip = "2026-11-01T00:00:00.000Z";
+		expect(isLateArrival("2026-10-01T00:00:00.000Z", tip)).toBe(true);
+		expect(isLateArrival(tip, tip)).toBe(false);
+		expect(isLateArrival("2026-12-01T00:00:00.000Z", tip)).toBe(false);
+		expect(isLateArrival("2026-10-01T00:00:00.000Z", null)).toBe(false);
+		expect(isLateArrival("not-a-time", tip)).toBe(false);
+		// Acceptance: the event still normalises — lateness is a read-time flag.
+		expect(normalizeEvent({ ...base, ts: "2026-10-01T00:00:00.000Z" }, "prev-hash").ts).toBe("2026-10-01T00:00:00.000Z");
+	});
+
+	test("a fork keeps both branches and flags the second claimant", () => {
+		const a = normalizeEvent({ ...base, summary: "branch a" }, null);
+		const b = normalizeEvent({ ...base, summary: "branch b", seq: 1 }, a.hash);
+		const c = normalizeEvent({ ...base, summary: "branch c", seq: 2 }, a.hash);
+		const rows = [a, b, c];
+		expect(detectForks(rows)).toEqual([c]);
+		// Both branches are kept: nothing is removed or rewritten.
+		expect(rows).toHaveLength(3);
+		expect(inChainOrder(rows)).toHaveLength(3);
+		expect(detectForks([a, b])).toEqual([]);
+	});
+
+	test("fork resolution is a new event naming the fork, never a mutation", () => {
+		const a = normalizeEvent({ ...base, summary: "branch a" }, null);
+		const b = normalizeEvent({ ...base, summary: "branch b", seq: 1 }, a.hash);
+		const resolution = normalizeEvent(
+			{ ...base, kind: "note", summary: "fork resolved", payload: { fork_hashes: [b.hash], resolves: a.hash } },
+			b.hash,
+		);
+		expect(a.hash).not.toBe(resolution.hash);
+		expect(b.hash).not.toBe(resolution.hash);
+		expect(resolution.payload["fork_hashes"] as string[]).toEqual([b.hash]);
 	});
 });

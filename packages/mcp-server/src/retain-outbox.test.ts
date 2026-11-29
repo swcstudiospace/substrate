@@ -19,6 +19,7 @@ import { HindsightFake } from "./hindsight-fake.ts";
 import { forwardRetain, retainDocumentId, type RetainDeps } from "./memory-retain.ts";
 import { FakeStore } from "./memory-write.test.ts";
 import { clearEnsuredBanks, type FetchLike, type HindsightConfig } from "./planes/hindsight.ts";
+import { DURABLE_SPOOL_SCHEDULE, outboxBackoffMs } from "./outbox-file.ts";
 import {
 	DEFAULT_RETAIN_MAX_ATTEMPTS,
 	RetainOutbox,
@@ -151,6 +152,20 @@ describe("retainBackoffMs", () => {
 		expect(waits.reduce((sum, wait) => sum + wait, 0)).toBe(11_010_000);
 		for (let index = 1; index < waits.length; index++) expect(waits[index]).toBeGreaterThanOrEqual(waits[index - 1] ?? 0);
 		expect(waits.at(-1)).toBe(3_600_000);
+	});
+});
+
+describe("durable spool schedule", () => {
+	test("the shared schedule paces the ledger event buffer: base 2 s, cap 300 s, jitter within ±20 %", () => {
+		// The buffer's drain tick reuses this schedule, so Greptime-down
+		// spooling recovers on the same cadence everywhere (wave 2 kernel).
+		expect(DURABLE_SPOOL_SCHEDULE).toEqual({ base: 2_000, cap: 300_000 });
+		expect(outboxBackoffMs(0, DURABLE_SPOOL_SCHEDULE, () => 0.5)).toBe(2_000);
+		expect(outboxBackoffMs(1, DURABLE_SPOOL_SCHEDULE, () => 0.5)).toBe(4_000);
+		expect(outboxBackoffMs(30, DURABLE_SPOOL_SCHEDULE, () => 0.5)).toBe(300_000);
+		expect(outboxBackoffMs(0, DURABLE_SPOOL_SCHEDULE, () => 0)).toBe(1_600);
+		expect(outboxBackoffMs(0, DURABLE_SPOOL_SCHEDULE, () => 0.999_999)).toBeLessThanOrEqual(2_400);
+		expect(outboxBackoffMs(0, DURABLE_SPOOL_SCHEDULE, () => 0.999_999)).toBeGreaterThan(2_399);
 	});
 });
 

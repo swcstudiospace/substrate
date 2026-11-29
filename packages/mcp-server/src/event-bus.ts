@@ -27,6 +27,18 @@ export interface EventHint {
 	surface: string;
 	graph_id: string | null;
 	ts: string;
+	/**
+	 * Envelope v1 (wave 2), all optional so hints written before it read back
+	 * unchanged. `repo` scopes the hint the way the stored event is scoped;
+	 * `dataset` names the writer's dataset; `seq` is the writer-assigned
+	 * per-document sequence; `arrived_ts` is stamped by the server that sent
+	 * the hint — a receiver fills it from its own clock when an older sender
+	 * left it out, so no client clock ever sets arrival order.
+	 */
+	repo?: string | null | undefined;
+	dataset?: string | null | undefined;
+	seq?: number | null | undefined;
+	arrived_ts?: string | null | undefined;
 }
 
 /** The Bun `RedisClient` in production; a fake in tests. */
@@ -77,6 +89,12 @@ const WireHint = z.object({
 	surface: z.string(),
 	graph_id: z.string().nullable(),
 	ts: z.string(),
+	// Envelope v1: known keys ride along; anything else is still stripped.
+	// All optional so a sender from before the envelope reads back unchanged.
+	repo: z.string().nullable().optional(),
+	dataset: z.string().nullable().optional(),
+	seq: z.number().nullable().optional(),
+	arrived_ts: z.string().nullable().optional(),
 });
 
 const encoder = new TextEncoder();
@@ -86,17 +104,34 @@ function describe(error: unknown): string {
 	return redact(text.replace(/\b(?:redis|rediss):\/\/\S+/gi, `redis://${REDACTED}`));
 }
 
-/** A received message as an `EventHint`, or null when it is not one. */
-function parseHint(message: string): EventHint | null {
-	if (encoder.encode(message).byteLength > MAX_HINT_BYTES) return null;
+/**
+ * Why a received message is not a hint. The reasons reuse the bus's own
+ * counters — `oversize` feeds `oversizeDropped`, the other two feed
+ * `malformedIgnored` — so no new outcome vocabulary reaches any caller.
+ */
+export type HintParseReason = "oversize" | "not-json" | "not-hint";
+
+/** What the envelope schema check on ingest answers: the hint, or the structured reason it was refused. Never throws. */
+export type HintParseResult = { ok: true; hint: EventHint } | { ok: false; reason: HintParseReason };
+
+/** The wire schema check: size, then JSON, then shape. Unknown keys are stripped by `WireHint`. */
+export function checkHintMessage(message: string): HintParseResult {
+	if (encoder.encode(message).byteLength > MAX_HINT_BYTES) return { ok: false, reason: "oversize" };
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(message);
 	} catch {
-		return null;
+		return { ok: false, reason: "not-json" };
 	}
 	const hint = WireHint.safeParse(parsed);
-	return hint.success ? hint.data : null;
+	if (!hint.success) return { ok: false, reason: "not-hint" };
+	return { ok: true, hint: hint.data };
+}
+
+/** A received message as an `EventHint`, or null when it is not one. */
+function parseHint(message: string): EventHint | null {
+	const checked = checkHintMessage(message);
+	return checked.ok ? checked.hint : null;
 }
 
 interface ListenerEntry {
@@ -127,8 +162,22 @@ class Bus implements MeasuredEventBus {
 
 	async publish(hint: EventHint): Promise<boolean> {
 		if (this.stopped) return false;
-		// Built from the six named fields, so a caller's extra keys never reach the wire.
-		const message = JSON.stringify({ v: 1, id: hint.id, kind: hint.kind, surface: hint.surface, graph_id: hint.graph_id, ts: hint.ts });
+		// Built from the named envelope fields, so a caller's extra keys never
+		// reach the wire. `arrived_ts` is stamped from this server's clock when
+		// the caller left it out; `repo`/`dataset`/`seq` ride only when set, so
+		// a hint that predates the envelope still sends the original six keys.
+		const message = JSON.stringify({
+			v: 1,
+			id: hint.id,
+			kind: hint.kind,
+			surface: hint.surface,
+			graph_id: hint.graph_id,
+			ts: hint.ts,
+			arrived_ts: hint.arrived_ts ?? new Date(this.deps.now()).toISOString(),
+			...(hint.repo === undefined || hint.repo === null ? {} : { repo: hint.repo }),
+			...(hint.dataset === undefined || hint.dataset === null ? {} : { dataset: hint.dataset }),
+			...(hint.seq === undefined || hint.seq === null ? {} : { seq: hint.seq }),
+		});
 		const bytes = encoder.encode(message).byteLength;
 		if (bytes > MAX_HINT_BYTES) {
 			this.counts.oversizeDropped += 1;
@@ -232,6 +281,12 @@ class Bus implements MeasuredEventBus {
 			return;
 		}
 		this.malformedRunning = false;
+		// A sender from before the envelope carries no arrival stamp: fill it
+		// from this server's clock so listeners always see arrival order.
+		// A sender's own stamp stands — it is a server clock either way.
+		if (hint.arrived_ts === undefined || hint.arrived_ts === null) {
+			hint.arrived_ts = new Date(this.deps.now()).toISOString();
+		}
 		for (const entry of [...this.listeners]) {
 			try {
 				entry.listener(hint);

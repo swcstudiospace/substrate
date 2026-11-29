@@ -115,6 +115,23 @@ export interface EventInput {
 	 * key `_ik`; under `off` it is ignored unread. See `docs/greptime-ledger.md`.
 	 */
 	idempotency_key?: string | undefined;
+	/**
+	 * Envelope v1 (wave 2): the writer-assigned document id this event carries. Never stored;
+	 * it only feeds the idempotency key when `idempotency_key` is absent: `doc_id:seq`.
+	 * Must match the idempotency alphabet when given, so the derived key stays look-up-able.
+	 */
+	doc_id?: string | undefined;
+	/**
+	 * Envelope v1 (wave 2): the writer-assigned per-document sequence. Stored as `seq`;
+	 * a fractional value is truncated the way `step` is. Out-of-order arrivals are
+	 * accepted and flagged late at read time, never reordered on the write path.
+	 */
+	seq?: number | undefined;
+	/**
+	 * Envelope v1 (wave 2): the dataset (index/store name) this event belongs to.
+	 * Stored as `dataset`; redacted and capped like every other identifier.
+	 */
+	dataset?: string | undefined;
 }
 
 /** An event as stored. Every field below `hash` participates in the chain. */
@@ -137,6 +154,17 @@ export interface SubstrateEvent {
 	hash: string;
 	/** Hash of the previous event in this session; null for the first. */
 	prev: string | null;
+	/**
+	 * Envelope v1 (wave 2), all optional so rows and files written before it read
+	 * back unchanged: `undefined` (or a missing line field) reads as absent.
+	 * `dataset` is the writer's dataset, redacted and capped like `repo`; `seq`
+	 * is the writer-assigned per-document sequence; `arrived_ts` is stamped by
+	 * the server at ingest — a collector's clock is never trusted for arrival
+	 * order, so there is no matching `EventInput` field.
+	 */
+	dataset?: string | null | undefined;
+	seq?: number | null | undefined;
+	arrived_ts?: string | null | undefined;
 }
 
 export const MEMORY_KINDS = ["decision", "fact", "warning", "handoff", "todo"] as const;

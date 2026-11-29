@@ -509,7 +509,6 @@ describe("idempotency keys", () => {
 	test("keys are deterministic, distinct per seq, and match the ledger pattern at the extremes", () => {
 		expect(checkpointIdempotencyKey(SESSION, 1)).toBe(checkpointIdempotencyKey(SESSION, 1));
 		expect(checkpointIdempotencyKey(SESSION, 1)).not.toBe(checkpointIdempotencyKey(SESSION, 2));
-		expect(checkpointIdempotencyKey("a", 1)).toMatch(IDEMPOTENCY_KEY_PATTERN);
 		for (const session of ["a", "x".repeat(64), "y".repeat(4_000), "päth/ü"]) {
 			for (const seq of [1, Number.MAX_SAFE_INTEGER]) {
 				const key = checkpointIdempotencyKey(session, seq);
@@ -521,6 +520,15 @@ describe("idempotency keys", () => {
 			expect(rb).toMatch(IDEMPOTENCY_KEY_PATTERN);
 			expect(rb.length).toBeLessThanOrEqual(128);
 		}
+	});
+
+	test("a replayed checkpoint rebuild carries the same key, so the second write is a no-op", () => {
+		// Same session and seq: ON CONFLICT DO-NOTHING answers from the stored
+		// row instead of appending. A new seq is a new write, never a replay.
+		const key = checkpointIdempotencyKey(SESSION, 4);
+		expect(checkpointIdempotencyKey(SESSION, 4)).toBe(key);
+		expect(checkpointIdempotencyKey(SESSION, 5)).not.toBe(key);
+		expect(rollbackIdempotencyKey(SESSION, RB)).toBe(rollbackIdempotencyKey(SESSION, RB));
 	});
 
 	test("the inputs are validated", () => {

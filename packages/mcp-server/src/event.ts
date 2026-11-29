@@ -66,6 +66,12 @@ export const StoredEvent: z.ZodType<SubstrateEvent> = z.object({
 	payload: z.record(z.string(), z.unknown()),
 	hash: z.string(),
 	prev: z.string().nullable(),
+	// Envelope v1 (wave 2): optional so lines written before it parse unchanged.
+	// `.default(null)` keeps the input side optional while the output stays
+	// `string | number | null`, matching `SubstrateEvent`.
+	dataset: z.string().nullable().default(null),
+	seq: z.number().nullable().default(null),
+	arrived_ts: z.string().nullable().default(null),
 });
 
 /** One JSONL line parsed against `schema`, or null when it is not JSON or does not match. */
@@ -158,6 +164,135 @@ export function checkReplayTs(ts: unknown, now: number, keyed: boolean): void {
 /** What `normalizeEvent` needs when the idempotency mode is not `off`: the validated key, or `null` for none. */
 export interface EventIdempotency {
 	key: string | null;
+}
+
+/**
+ * Envelope v1 (wave 2): the write path's shared kernel.
+ *
+ * - Validation is an envelope schema check that never throws: `checkEnvelope`
+ *   answers a Result union whose refusal reasons reuse `normalizeEvent`'s own
+ *   texts, so no new error vocabulary reaches any caller.
+ * - The idempotency key is the request's `idempotency_key` when present, else
+ *   `doc_id:seq`. The first write wins and a replay is a no-op (ON CONFLICT
+ *   DO-NOTHING): the buffer keeps the parked original, the ledger lookup
+ *   answers from the stored row, and neither path appends a second copy.
+ * - Out-of-order arrivals are accepted and flagged late at read time
+ *   (`isLateArrival`); the write path never reorders.
+ * - A fork — two events claiming the same `prev` — keeps both rows and flags
+ *   the second claimant (`detectForks`); resolution is a new event that names
+ *   the fork, never a mutation of either branch.
+ * - A poison event (one that fails validation after bounded retries) goes to
+ *   the dead-letter store through the existing exhausted path; there is no
+ *   separate poison vocabulary.
+ */
+
+/** What `checkEnvelope` answers: the input to store, or the structured reason it was refused. */
+export type EnvelopeCheck = { ok: true; input: EventInput } | { ok: false; reason: string };
+
+/**
+ * The envelope schema check on ingest. Returns the input untouched when it is
+ * well formed, else the reason — the same texts `normalizeEvent` throws, so
+ * every existing 400 path handles them. Never throws, even for non-objects.
+ */
+export function checkEnvelope(value: unknown): EnvelopeCheck {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		return { ok: false, reason: "event must be an object" };
+	}
+	const input = value as Record<string, unknown>;
+	if (typeof input["surface"] !== "string" || !isSurface(input["surface"] as string)) {
+		return { ok: false, reason: `unknown surface: ${String(input["surface"])}` };
+	}
+	if (typeof input["kind"] !== "string" || !isKind(input["kind"] as string)) {
+		return { ok: false, reason: `unknown kind: ${String(input["kind"])}` };
+	}
+	if (typeof input["summary"] !== "string" || (input["summary"] as string).length === 0) {
+		return { ok: false, reason: "summary is required" };
+	}
+	if (input["ts"] !== undefined && input["ts"] !== null) {
+		if ((typeof input["ts"] !== "string" && typeof input["ts"] !== "number") || Number.isNaN(new Date(input["ts"] as string).getTime())) {
+			return { ok: false, reason: `invalid ts: ${String(input["ts"])}` };
+		}
+	}
+	for (const field of ["session_id", "graph_id", "node_id", "linear_identifier", "repo", "branch", "dataset"] as const) {
+		const fieldValue = input[field];
+		if (fieldValue !== undefined && fieldValue !== null && typeof fieldValue !== "string") {
+			return { ok: false, reason: `${field} must be a string when given` };
+		}
+	}
+	if (input["step"] !== undefined && input["step"] !== null && (typeof input["step"] !== "number" || !Number.isFinite(input["step"]))) {
+		return { ok: false, reason: "step must be a finite number when given" };
+	}
+	if (input["seq"] !== undefined && input["seq"] !== null && (typeof input["seq"] !== "number" || !Number.isFinite(input["seq"]))) {
+		return { ok: false, reason: "seq must be a finite number when given" };
+	}
+	if (input["doc_id"] !== undefined && input["doc_id"] !== null && (typeof input["doc_id"] !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(input["doc_id"]))) {
+		return { ok: false, reason: "doc_id must be 8-128 characters from A-Z a-z 0-9 . _ : - when given" };
+	}
+	if (input["actor"] !== undefined && input["actor"] !== null && input["actor"] !== "agent" && input["actor"] !== "human") {
+		return { ok: false, reason: `unknown actor: ${String(input["actor"])}` };
+	}
+	if (input["idempotency_key"] !== undefined && input["idempotency_key"] !== null && typeof input["idempotency_key"] !== "string") {
+		return { ok: false, reason: "idempotency_key must be a string" };
+	}
+	if (input["payload"] !== undefined && input["payload"] !== null && (typeof input["payload"] !== "object" || Array.isArray(input["payload"]))) {
+		return { ok: false, reason: "payload must be an object when given" };
+	}
+	return { ok: true, input: value as EventInput };
+}
+
+/**
+ * The idempotency key an envelope carries: the request's `idempotency_key`
+ * when it has one, else the writer's `doc_id:seq`. Either form feeds the same
+ * `_ik` lookup, so a retried write (same key) is a no-op and a new write (new
+ * key) appends. A present-but-malformed key is left for `checkIdempotencyKey`
+ * to refuse; here it still counts as "has a key".
+ */
+export function envelopeIdempotencyKey(input: Pick<EventInput, "idempotency_key" | "doc_id" | "seq">): string | null {
+	if (typeof input.idempotency_key === "string" && input.idempotency_key.length > 0) return input.idempotency_key;
+	if (
+		typeof input.doc_id === "string" &&
+		input.doc_id.length > 0 &&
+		typeof input.seq === "number" &&
+		Number.isFinite(input.seq)
+	) {
+		return `${input.doc_id}:${Math.trunc(input.seq)}`;
+	}
+	return null;
+}
+
+/**
+ * Whether an arrival is late: its `ts` predates the session tip's. Late events
+ * are still accepted — the flag is derived at read time, so the write path
+ * never reorders. Unparseable timestamps are not late (validation refuses
+ * them); a missing tip means there is nothing to be late against.
+ */
+export function isLateArrival(candidateTs: string, tipTs: string | null | undefined): boolean {
+	if (tipTs === null || tipTs === undefined) return false;
+	const candidate = new Date(candidateTs).getTime();
+	const tip = new Date(tipTs).getTime();
+	if (Number.isNaN(candidate) || Number.isNaN(tip)) return false;
+	return candidate < tip;
+}
+
+/**
+ * The forked branches among events sharing one session: every event whose
+ * `prev` was already claimed by an earlier event, in input order. Both
+ * branches are kept — the result only flags the second claimants so a reader
+ * can mark them. Resolution is a new event naming these hashes, never a
+ * mutation: nothing here removes or rewrites.
+ */
+export function detectForks<T extends { hash: string; prev: string | null }>(events: T[]): T[] {
+	const claimed = new Set<string>();
+	const forks: T[] = [];
+	for (const event of events) {
+		const prev = event.prev ?? "\0-first";
+		if (claimed.has(prev)) {
+			forks.push(event);
+		} else {
+			claimed.add(prev);
+		}
+	}
+	return forks;
 }
 
 /**
@@ -295,6 +430,13 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		summary: clean(input.summary, MAX_SUMMARY) ?? "",
 		payload: normalizedPayload(input, idempotency),
 		prev,
+		// Envelope v1: the writer's dataset rides the same redact-and-cap path as
+		// `repo`; `seq` truncates the way `step` does. `arrived_ts` is stamped
+		// here, on the server's clock — a collector-supplied arrival time would
+		// let a skewed clock rewrite arrival order, so there is no input for it.
+		dataset: normalizeIdentifier(input.dataset),
+		seq: typeof input.seq === "number" && Number.isFinite(input.seq) ? Math.trunc(input.seq) : null,
+		arrived_ts: new Date().toISOString(),
 	};
 
 	return { ...unhashed, hash: eventHash(unhashed) };

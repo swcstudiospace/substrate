@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeadLetterStore, EventBuffer, type DeadLetter, type EventDelivery } from "./event-buffer.ts";
-import { normalizeEvent } from "./event.ts";
+import { isLateArrival, normalizeEvent } from "./event.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 const dirs: string[] = [];
@@ -270,5 +270,106 @@ describe("EventBuffer and DeadLetterStore on disk", () => {
 		const reopened = new DeadLetterStore({ path });
 		expect(reopened.durable).toBe(true);
 		expect(reopened.list()).toEqual([expect.objectContaining({ id: event.id, hash: event.hash, cause: "overflow" })]);
+	});
+});
+
+describe("EventBuffer: envelope v1", () => {
+	test("a replayed write is a no-op: the parked original keeps its place, attempts and schedule", async () => {
+		const c = clock();
+		const deadLetters = new DeadLetterStore();
+		const buffer = new EventBuffer({ deadLetters, now: c.now, random: c.random });
+		const a = eventIn("s1", "a");
+		expect(buffer.enqueue(a, "ETIMEDOUT", true)).toBe("buffered");
+		// ON CONFLICT DO-NOTHING: same id, first write wins, nothing is spent.
+		expect(buffer.enqueue(a, "ETIMEDOUT", true)).toBe("buffered");
+		expect(buffer.size()).toBe(1);
+		expect(buffer.list().map((event) => event.id)).toEqual([a.id]);
+
+		c.set(2_000);
+		const calls: string[] = [];
+		await buffer.drain(async () => {
+			calls.push("delivered");
+			return "delivered" as const;
+		});
+		expect(calls).toEqual(["delivered"]);
+		expect(buffer.size()).toBe(0);
+	});
+
+	test("a replayed write of a decided id stays decided without rewriting the record", () => {
+		const deadLetters = new DeadLetterStore();
+		const buffer = new EventBuffer({ deadLetters, maxAttempts: 1 });
+		const a = eventIn("s1", "a");
+		expect(buffer.enqueue(a, "ETIMEDOUT", true)).toBe("dead-lettered");
+		expect(buffer.enqueue(a, "ETIMEDOUT", true)).toBe("dead-lettered");
+		expect(deadLetters.depth()).toBe(1);
+		expect(deadLetters.list()[0]).toMatchObject({ id: a.id, attempts: 1 });
+	});
+
+	test("a poison event spends its bounded budget, then dead-letters through the exhausted path", async () => {
+		const c = clock();
+		const deadLetters = new DeadLetterStore();
+		const maxAttempts = 2;
+		const buffer = new EventBuffer({ deadLetters, now: c.now, random: c.random, maxAttempts });
+		const poison = eventIn("s1", "poison");
+		buffer.enqueue(poison, "breaker open", false);
+
+		// Every delivery attempt fails: poison has no separate vocabulary, it exhausts.
+		for (let attempt = 0; attempt < maxAttempts; attempt++) {
+			c.set(2_000 * 2 ** attempt);
+			await buffer.drain(async () => ({ transient: "poison: unprocessable payload" }));
+		}
+		expect(buffer.size()).toBe(0);
+		expect(deadLetters.list()).toEqual([
+			expect.objectContaining({ id: poison.id, hash: poison.hash, cause: "exhausted", attempts: maxAttempts }),
+		]);
+	});
+
+	test("spool while the breaker is open, then replay on recovery — across a restart", async () => {
+		const dir = scratch();
+		const path = join(dir, "buffer.jsonl");
+		const c = clock();
+		const deadLetters = new DeadLetterStore();
+		const spool = new EventBuffer({ path, deadLetters, now: c.now, random: c.random });
+		const a = eventIn("s1", "a");
+		const b = eventIn("s1", "b", a.hash);
+		// Parked behind the open breaker, never tried: no attempt is spent.
+		expect(spool.enqueue(a, "breaker open", false)).toBe("buffered");
+		expect(spool.enqueue(b, "earlier event of this session has not reached the ledger", false)).toBe("buffered");
+
+		// While the breaker is open the drain holds: nothing is delivered, nothing is spent.
+		await spool.drain(async () => "held" as const);
+		expect(spool.size()).toBe(2);
+		expect(deadLetters.depth()).toBe(0);
+
+		// The process restarts mid-outage: the spool survives on disk, still unattempted.
+		const recovered = new EventBuffer({ path, deadLetters, now: c.now, random: c.random });
+		expect(recovered.size()).toBe(2);
+		expect(recovered.list().map((event) => event.id)).toEqual([a.id, b.id]);
+		expect(recovered.tipOf("s1")).toBe(b.hash);
+
+		// The breaker closes: the backlog replays in chain order, then the buffer is empty.
+		c.set(2_000);
+		const delivered: string[] = [];
+		await recovered.drain(async (event) => {
+			delivered.push(event.id);
+			return "delivered" as const;
+		});
+		expect(delivered).toEqual([a.id, b.id]);
+		expect(recovered.size()).toBe(0);
+		expect(recovered.tipOf("s1")).toBeNull();
+	});
+
+	test("the spool never reorders: an out-of-order arrival is kept and flagged late", () => {
+		const deadLetters = new DeadLetterStore();
+		const buffer = new EventBuffer({ deadLetters });
+		const first = normalizeEvent({ surface: "omp", kind: "shell", summary: "first", session_id: "s1", ts: "2026-11-02T00:00:00.000Z" }, null);
+		const late = normalizeEvent({ surface: "omp", kind: "shell", summary: "late", session_id: "s1", ts: "2026-11-01T00:00:00.000Z" }, first.hash);
+		buffer.enqueue(first, "breaker open", false);
+		buffer.enqueue(late, "breaker open", false);
+
+		// Arrival order stands; lateness is derived, not stored by reordering.
+		expect(buffer.list().map((event) => event.id)).toEqual([first.id, late.id]);
+		expect(isLateArrival(late.ts, first.ts)).toBe(true);
+		expect(isLateArrival(first.ts, late.ts)).toBe(false);
 	});
 });

@@ -24,14 +24,15 @@
  * recoverable by an operator. Both were normalised and redacted before they got here.
  */
 import type { SubstrateEvent } from "./types.ts";
-import { OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
+import { DURABLE_SPOOL_SCHEDULE, OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
 
 export const DEFAULT_EVENT_BUFFER_MAX = 1_000;
 export const DEFAULT_EVENT_BUFFER_MAX_ATTEMPTS = 10;
 export const DEFAULT_DEAD_LETTER_MAX = 10_000;
 /** How often the drain looks for due entries. The backoff, not this, sets each event's pace. */
 export const EVENT_DRAIN_TICK_MS = 1_000;
-const EVENT_BACKOFF = { base: 2_000, cap: 300_000 };
+/** The buffer paces retries from the durable spool's shared schedule: base 2 s, cap 300 s, ±20 % jitter. */
+const EVENT_BACKOFF: { base: number; cap: number } = DURABLE_SPOOL_SCHEDULE;
 /** The longest failure reason kept on a parked or dead-lettered event: enough to read, never a whole error dump. */
 const REASON_MAX = 300;
 
@@ -276,6 +277,11 @@ export class EventBuffer {
 		return null;
 	}
 
+	/** The parked events oldest-first, for replay observability. The entries are live; the order is age order. */
+	list(): SubstrateEvent[] {
+		return [...this.entries.values()].map((entry) => entry.event);
+	}
+
 	stats(): EventBufferStats {
 		let oldest: number | null = null;
 		for (const entry of this.entries.values()) if (oldest === null || entry.enqueued_at < oldest) oldest = entry.enqueued_at;
@@ -292,8 +298,16 @@ export class EventBuffer {
 	 * false event was parked behind an earlier one of its session and was never tried. Over the bound, or
 	 * when the attempt ceiling is already reached, the event goes to the dead-letter store instead, with no
 	 * effect on the events parked before it.
+	 *
+	 * Envelope v1 idempotency is ON CONFLICT DO-NOTHING: an event id that is
+	 * already parked keeps its original entry (first write wins — attempts,
+	 * schedule and position are untouched), and an id already in the
+	 * dead-letter store stays decided. A retried write therefore changes
+	 * nothing and spends nothing; only a new id parks.
 	 */
 	enqueue(event: SubstrateEvent, reason: string, attempted: boolean): EnqueueOutcome {
+		if (this.entries.has(event.id)) return "buffered";
+		if (this.deadLetters.get(event.id) !== undefined) return "dead-lettered";
 		const at = this.now();
 		const entry: BufferedEvent = {
 			event,
