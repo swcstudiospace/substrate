@@ -44,16 +44,17 @@ describe("collectPlugins", () => {
 			"cursor",
 			"claude-code",
 			"pi",
+			"zcode",
 		]);
 		for (const row of rows) {
 			expect(row.surface_in_registry).toBe(true);
 			expect(row.token_present).toBe(true);
 			// Probes with a known config path read "absent" (fake fs has no files);
 			// surfaces with no probed path read "unknown" rather than a guessed absence.
-			const PROBED: Record<string, true> = { "claude-code": true, cursor: true, hermes: true, muse: true, "grok-build": true, "grok-bot": true, omp: true, codex: true, opencode: true, pi: true };
+			const PROBED: Record<string, true> = { "claude-code": true, cursor: true, hermes: true, muse: true, "grok-build": true, "grok-bot": true, omp: true, codex: true, opencode: true, pi: true, zcode: true };
 			expect(row.mcp_entry).toBe(PROBED[row.surface] === true ? "absent" : "unknown");
 			expect(["present", "absent", "unknown"]).toContain(row.hook_present);
-			if (row.surface === "hermes") expect(row.hook_present).toBe("unknown");
+			if (row.surface === "hermes" || row.surface === "zcode") expect(row.hook_present).toBe("unknown");
 			else expect(row.hook_present).toBe("absent");
 		}
 		expect(JSON.stringify(rows)).not.toContain(SECRET);

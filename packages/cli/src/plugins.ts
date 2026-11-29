@@ -41,6 +41,7 @@ export const PLUGIN_SURFACES = [
 	"cursor",
 	"claude-code",
 	"pi",
+	"zcode",
 ] as const;
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
@@ -156,6 +157,12 @@ const PATHS: Readonly<Record<string, SurfacePaths>> = {
 	pi: {
 		mcp: ".pi/mcp.json",
 		hook: ".pi/hooks.json",
+		marker: "substrate",
+	},
+	// zcode probes the workspace-scoped CLI config only; the global/user
+	// config is out of scope, so `hook` stays unset and reads `unknown`.
+	zcode: {
+		mcp: ".zcode/cli/config.json",
 		marker: "substrate",
 	},
 };
