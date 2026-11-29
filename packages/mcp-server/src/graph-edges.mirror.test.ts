@@ -102,6 +102,22 @@ describe("graph edges at registration", () => {
 		expect(emitted[0]?.payload).toMatchObject({ action: "mirror", target: "linear", op: "relate", edge_kind: "requires", status: "ok" });
 	});
 
+	test("a created edge's note carries the outcome's envelope, and an envelopeless outcome carries none", async () => {
+		const view = viewOf(REFS, [
+			{ from_node: "n2", to_node: "n1", kind: "requires" },
+			{ from_node: "n3", to_node: "n1", kind: "gated_by" },
+		]);
+		const { substrate, emitted } = harness(
+			view,
+			mirrorAnswering((edges) => edges.map((edge, index) => ({ ...edge, status: "created", ...(index === 0 ? { docId: "mirror.ut-1.n2", seq: 7 } : {}) }))),
+		);
+		await substrate.registerGraph({ graph_id: GRAPH, edges: view.edges } as never);
+		expect(emitted).toHaveLength(2);
+		expect(emitted[0]).toMatchObject({ doc_id: "mirror.ut-1.n2", seq: 7 });
+		expect("doc_id" in (emitted[1] ?? {})).toBe(false);
+		expect("seq" in (emitted[1] ?? {})).toBe(false);
+	});
+
 	test("a blocks edge is recorded on the node it points at, which is the one waiting", async () => {
 		const view = viewOf(REFS, [{ from_node: "n1", to_node: "n3", kind: "blocks" }]);
 		const { substrate, emitted } = harness(

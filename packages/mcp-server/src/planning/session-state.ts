@@ -1,4 +1,5 @@
-import { steeringSessionPayload, type SteeringSession, type SteeringSessionState } from "../event.ts";
+import { InvalidEventError, steeringSessionPayload, type SteeringSession, type SteeringSessionState } from "../event.ts";
+import { checkSessionEventEnvelope } from "../session-events.ts";
 import type { EventInput, Surface } from "../types.ts";
 import type { SessionStateName, SessionStatePort, SessionTransitionContext, SessionTransitionResult } from "./steering-delivery.ts";
 import type { LiveSessionAccess, LiveSessionAuthority } from "./steering-sessions-store.ts";
@@ -22,6 +23,18 @@ export function steeringSessionEvent(surface: Surface, session: SteeringSession,
 	};
 }
 
+/**
+ * The one way an acknowledgement note below reaches the ledger. The input is checked with the Wave 2/3 envelope
+ * kernel before it is emitted, so a malformed emission is refused with the kernel's own reason text. A refusal
+ * throws `InvalidEventError`, which the caller's existing catch sites map the way they map a failed note: the
+ * committed state stands, exactly like `session-rollback.ts` maps it to `invalid-payload` without touching state.
+ */
+async function emitSessionEvent(deps: LiveSessionStatePortDeps, input: EventInput): Promise<unknown> {
+	const checked = checkSessionEventEnvelope(input);
+	if (!checked.ok) throw new InvalidEventError(checked.reason);
+	return deps.emit(checked.input);
+}
+
 export interface LiveSessionStatePortDeps {
 	authority: LiveSessionAuthority | null;
 	emit: (event: EventInput) => Promise<unknown>;
@@ -43,7 +56,7 @@ export class LiveSessionStatePort implements SessionStatePort {
 			if (!moved.ok) return { ok: false, reason: moved.error.code };
 			const changed = moved.previous !== undefined && moved.previous !== moved.snapshot.session.state;
 			if (changed) {
-				try { await this.deps.emit(steeringSessionEvent(moved.snapshot.ownerSurface, moved.snapshot.session, moved.previous, { directive_id: context.directiveId, via: STEERING_ACKNOWLEDGE_VIA })); }
+				try { await emitSessionEvent(this.deps, steeringSessionEvent(moved.snapshot.ownerSurface, moved.snapshot.session, moved.previous, { directive_id: context.directiveId, via: STEERING_ACKNOWLEDGE_VIA })); }
 				catch { /* A failed note cannot undo committed state or an effective acknowledgement. */ }
 			}
 			return { ok: true, changed };

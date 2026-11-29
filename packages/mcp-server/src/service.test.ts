@@ -3470,6 +3470,25 @@ describe("claim mirror hooks (D23-01, D23-08, D23-17)", () => {
 		expect(notes.every((e) => e.session_id !== "sess-1" && e.session_id?.includes("ut-1"))).toBe(true);
 	});
 
+	test("mirror notes carry the reported envelope sequence, and none when the report carries none", async () => {
+		const mirror = fakeMirror();
+		mirror.mirror.claim = async (ctx) => {
+			const reporting = ctx as MirrorCall["ctx"] & { report?: (success: { target: "linear" | "notion"; op: string; docId?: string; seq?: number }) => void };
+			reporting.report?.({ target: "linear", op: "claim", docId: "mirror.ut-1.n4", seq: 3 });
+			reporting.report?.({ target: "notion", op: "claim" });
+			return [];
+		};
+		const { stores, substrate } = claimedSubstrate({ action: "granted" }, mirror);
+
+		await substrate.claimNode("ut-1", "n4", "omp", "sess-1", null);
+
+		const notes = stores.emitted.filter((e) => e.kind === "note" && e.payload["action"] === "mirror");
+		expect(notes).toHaveLength(2);
+		// The stored event keeps the per-document sequence; the document id feeds the idempotency key and is not stored.
+		expect(notes[0]?.seq).toBe(3);
+		expect(notes[1]?.seq).toBeNull();
+	});
+
 	test("a stolen claim mirrors as steal with the evicted holder", async () => {
 		const mirror = fakeMirror();
 		const { substrate } = claimedSubstrate(

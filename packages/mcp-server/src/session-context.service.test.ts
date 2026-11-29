@@ -12,6 +12,10 @@ import type { EventQuery } from "./greptime.ts";
 import { HANDOFF_READ_LIMIT } from "./session-context.ts";
 import { Substrate } from "./service.ts";
 import { createTestLiveSessionAuthority, issueLiveSession } from "./planning/live-session.test-support.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
 
 const NOW = Date.parse("2026-10-29T12:00:00.000Z");
 
@@ -247,5 +251,54 @@ describe("public digest metadata does not require a private proof", () => {
 		expect(digest.sessions).toEqual([]);
 		expect(digest.notes).toContain("steering: unavailable");
 		expect(digest.repo_id).toBe("owner/name");
+	});
+});
+
+describe("the digest's repository grant", () => {
+	/** `owner/a` is granted to the omp surface; nothing is granted to hermes. */
+	const scopedEnv = (): Record<string, string> => {
+		const dirA = mkdtempSync(join(tmpdir(), "digest-grant-a-"));
+		return {
+			[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] } }),
+			[REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"] }),
+		};
+	};
+
+	const world = () => {
+		const { fake, greptime } = ledger();
+		const asked: string[] = [];
+		const substrate = new Substrate(loadConfig(scopedEnv()), { index: indexWith([], asked) as never, greptime: greptime as never, steering: { history: null, liveSessions: null } });
+		return { fake, asked, substrate };
+	};
+
+	test("an absent surface answers unfiltered, exactly as today", async () => {
+		const { fake, asked, substrate } = world();
+		const digest = await substrate.sessionContext({ repoId: "owner/a", sessionId: null });
+		expect(asked.length).toBeGreaterThan(0);
+		expect(fake.recentFor).toEqual(["owner/a"]);
+		expect(digest.notes.filter((note) => note.startsWith("repo:"))).toEqual([]);
+	});
+
+	test("a granted surface answers the same digest as the ungranted call", async () => {
+		const { substrate } = world();
+		const plain = await substrate.sessionContext({ repoId: "owner/a", sessionId: null });
+		const granted = await substrate.sessionContext({ repoId: "owner/a", sessionId: null }, undefined, "omp");
+		const { generated_at: _plainAt, ...plainRest } = plain;
+		const { generated_at: _grantedAt, ...grantedRest } = granted;
+		expect(grantedRest).toEqual(plainRest);
+	});
+
+	test("an ungranted surface answers empty lists with one repo note and reads no source", async () => {
+		const { fake, asked, substrate } = world();
+		const digest = await substrate.sessionContext({ repoId: "owner/a", sessionId: null }, undefined, "hermes");
+		expect(digest.sessions).toEqual([]);
+		expect(digest.claims).toEqual([]);
+		expect(digest.events).toEqual([]);
+		expect(digest.handoffs).toEqual([]);
+		expect(digest.planning).toEqual([]);
+		expect(digest.notes).toEqual(["repo: repo-not-granted"]);
+		expect(digest.truncated).toEqual({ sessions: false, claims: false, events: false, handoffs: false, planning: false });
+		expect(asked).toEqual([]);
+		expect(fake.recentFor).toEqual([]);
 	});
 });

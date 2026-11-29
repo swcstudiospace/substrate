@@ -4,7 +4,11 @@ import { loadConfig } from "./config.ts";
 import type { McpToolCall } from "./observe.ts";
 import { Substrate } from "./service.ts";
 import { issueLiveSession } from "./planning/live-session.test-support.ts";
-import { acknowledgeSteeringWithState, listSteering, LiveSessionBoundaryError, queueSteering } from "./planning/steering-tools.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
+import { acknowledgeSteering, acknowledgeSteeringWithState, listSteering, LiveSessionBoundaryError, queueSteering } from "./planning/steering-tools.ts";
 import { AUTH_OWNER, AUTH_FOREIGN, AUTH_OPERATOR, OWNER, OPERATOR, UNKNOWN, NOT_FOUND, issued, call, toolValue, settle, serveLive, cleanupLiveHarness } from "./live-session-consumer.test-support.ts";
 
 const serve = (extra: Record<string, string | undefined> = {}, missingAudit = false) => serveLive(extra, { missingAudit });
@@ -269,5 +273,83 @@ describe("real live consumers", () => {
 		expect(denied.status).toBe(404); expect(await denied.json()).toEqual(NOT_FOUND);
 		const renewed = await h.post("/steering/sessions/heartbeat", { session_id: entry.session_id }, proof);
 		expect(renewed.status).toBe(404); expect(await renewed.json()).toEqual(NOT_FOUND);
+	});
+});
+
+describe("steering targeting under repository scope (decision-table parity)", () => {
+	/** `owner/a` is granted to the omp surface; `owner/b` is registered and ungranted. */
+	const scopedExtra = (): Record<string, string> => {
+		const dirA = mkdtempSync(join(tmpdir(), "steer-target-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "steer-target-b-"));
+		return {
+			[REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] } }),
+			[REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"] }),
+		};
+	};
+
+	type RefusalLedger = { ledger: { events: Array<{ payload?: unknown }> } };
+	const refusalsOf = (h: RefusalLedger) =>
+		h.ledger.events.filter((event) => (event.payload as { action?: string } | undefined)?.action === "repo.scope-refused");
+
+	const queueInput = (target_session_id: string) => ({
+		target_session_id, action: "pause" as const, priority: "normal" as const, body: "Hold", conflicts_with_active_plan: false,
+	});
+
+	test("a queue for a session in a granted repository is admitted to the boundary", async () => {
+		const h = await serve(scopedExtra());
+		const row = await issueLiveSession(h.authority, { caller: OPERATOR, repoId: "owner/a" });
+		const queued = await queueSteering(h.substrate.steering, OPERATOR, queueInput(row.sessionId));
+		expect(queued.status).toBe("queued");
+		expect(refusalsOf(h)).toEqual([]);
+	});
+
+	test("a queue for a session in an ungranted repository is refused as not-found and records one refusal", async () => {
+		const h = await serve(scopedExtra());
+		const row = await issueLiveSession(h.authority, { caller: OPERATOR, repoId: "owner/b" });
+		const read = spyOn(h.authority, "read");
+		const refused = await queueSteering(h.substrate.steering, OPERATOR, queueInput(row.sessionId));
+		expect(refused).toEqual(NOT_FOUND);
+		const refusals = refusalsOf(h);
+		expect(refusals).toHaveLength(1);
+		expect(refusals[0]).toMatchObject({ payload: { action: "repo.scope-refused", route: "steering_queue", reason: "repo-not-granted" } });
+		// The targeting half resolves the session's repository first; the lease-liveness half never runs, so nothing is queued.
+		expect(read).toHaveBeenCalled();
+		expect(h.substrate.steering.inbox?.recordsFor(row.sessionId)).toEqual([]);
+	});
+
+	test("a queue for an unknown session is refused as not-found with the table's unresolved reason", async () => {
+		const h = await serve(scopedExtra());
+		const refused = await queueSteering(h.substrate.steering, OPERATOR, queueInput(UNKNOWN));
+		expect(refused).toEqual(NOT_FOUND);
+		const refusals = refusalsOf(h);
+		expect(refusals).toHaveLength(1);
+		expect(refusals[0]).toMatchObject({ payload: { action: "repo.scope-refused", route: "steering_queue", reason: "graph-repo-unresolved" } });
+	});
+
+	test("a non-operator queue keeps the operator-required answer and records no scope refusal", async () => {
+		const h = await serve(scopedExtra());
+		const row = await issueLiveSession(h.authority, { caller: OWNER, repoId: "owner/a" });
+		expect(await queueSteering(h.substrate.steering, OWNER, { ...queueInput(row.sessionId), session_binding: row.sessionBinding })).toEqual({ status: "forbidden", reason: "operator-required" });
+		expect(refusalsOf(h)).toEqual([]);
+	});
+
+	test("an acknowledgement for a session in a granted repository is admitted", async () => {
+		const h = await serve(scopedExtra());
+		const row = await issueLiveSession(h.authority, { caller: OPERATOR, repoId: "owner/a" });
+		const queued = await queueSteering(h.substrate.steering, OPERATOR, queueInput(row.sessionId));
+		if (queued.status !== "queued") throw new Error("expected queue");
+		const ack = await acknowledgeSteeringWithState(h.substrate.steering, OPERATOR, { directive_id: queued.directive_id, session_id: row.sessionId, outcome: "applied" }, h.substrate.sessionState);
+		expect(ack.status).toBe("acknowledged");
+		expect(refusalsOf(h)).toEqual([]);
+	});
+
+	test("an acknowledgement for a session in an ungranted repository is refused before the inbox runs", async () => {
+		const h = await serve(scopedExtra());
+		const row = await issueLiveSession(h.authority, { caller: OPERATOR, repoId: "owner/b" });
+		const refused = await acknowledgeSteering(h.substrate.steering, OPERATOR, { directive_id: "d-ungranted", session_id: row.sessionId, outcome: "applied" });
+		expect(refused).toEqual(NOT_FOUND);
+		const refusals = refusalsOf(h);
+		expect(refusals).toHaveLength(1);
+		expect(refusals[0]).toMatchObject({ payload: { action: "repo.scope-refused", route: "steering_acknowledge", reason: "repo-not-granted" } });
 	});
 });

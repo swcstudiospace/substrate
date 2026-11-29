@@ -11,7 +11,7 @@ import { loadConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { fanOutBriefRecall } from "./memory-recall.ts";
 import { clearEnsuredBanks, hindsightFromEnv } from "./planes/hindsight.ts";
-import { BRIEF_RECALL_CAP_MS, DEFAULT_RECALL_TTL_S, RECALL_TITLE_PREFIX, briefRecallBudgetMs, buildRecallQuery, fanoutSnapshot, type RecallSnapshot } from "./recall-snapshot.ts";
+import { BRIEF_RECALL_CAP_MS, DEFAULT_RECALL_TTL_S, RECALL_TITLE_PREFIX, briefRecallBudgetMs, buildRecallQuery, fanoutSnapshot, fanoutSnapshotArgs, withRecallEnvelope, type RecallSnapshot } from "./recall-snapshot.ts";
 import { Substrate } from "./service.ts";
 
 const REQUEST = { repo: "acme/app", surface: "grok-bot" } as const;
@@ -363,6 +363,54 @@ describe("brief recall fan-out (SUBSTRATE_BRIEF_RECALL=enforce)", () => {
 			const ttl = w.redis.ttls.get(key ?? "") ?? -1;
 			expect(ttl).toBeLessThanOrEqual(3600);
 			expect(ttl).toBeGreaterThanOrEqual(3598);
+		});
+	});
+
+	test("the stored fan-out answer carries the recall envelope for dedup and replay", async () => {
+		await withHindsight(async () => {
+			const fake = new HindsightFake();
+			seedBanks(fake);
+			const w = world(ENFORCE, fake);
+			await w.substrate.briefDetailed(REQUEST, undefined, REQUEST.surface);
+			const [key] = w.redis.keysOf("recall-snapshot");
+			const envelope: { v: RecallSnapshot } = JSON.parse(w.redis.values.get(key ?? "") ?? "{}");
+			expect(typeof envelope.v.doc_id).toBe("string");
+			expect(envelope.v.doc_id?.startsWith("recall.")).toBe(true);
+			expect(typeof envelope.v.seq).toBe("number");
+		});
+	});
+
+	test("a same-second re-recall replays the held entry: served, not stored again", async () => {
+		await withHindsight(async () => {
+			const fake = new HindsightFake();
+			seedBanks(fake);
+			const w = world(ENFORCE, fake);
+			const T0 = Date.now();
+			const realNow = Date.now;
+			Date.now = () => T0;
+			try {
+				const banks = [...CONFIGURED].sort();
+				const query = buildRecallQuery(REPO, []);
+				const args = fanoutSnapshotArgs(REPO, banks, query);
+				const held: RecallSnapshot = withRecallEnvelope(
+					{ bank: OWN_BANK, banks, at: new Date(T0).toISOString(), hits: [{ text: "a held lesson" }] },
+					REPO,
+					banks,
+					query,
+					T0,
+					null,
+				);
+				expect(await w.cache.put("recall-snapshot", REQUEST.surface, args, held, DEFAULT_RECALL_TTL_S)).toBe(true);
+				// A memory write moves the generation, so the fan-out misses its entry and loads again in the same second.
+				await w.cache.bump(MEMORY_GENERATION_KEY);
+				const text = (await w.substrate.briefDetailed(REQUEST, undefined, REQUEST.surface)).text;
+				expect(text).toContain("a held lesson");
+				expect(text).not.toContain("use pnpm, not npm");
+				// The replay was served, not stored: only the seeded generation-free entry exists.
+				expect(w.redis.keysOf("recall-snapshot")).toHaveLength(1);
+			} finally {
+				Date.now = realNow;
+			}
 		});
 	});
 });

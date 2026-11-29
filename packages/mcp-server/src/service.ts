@@ -229,6 +229,7 @@ import { SteeringIdempotency } from "./planning/steering-idempotency.ts";
 import type { LiveSessionAuthority, LiveSessionCaller, LiveSessionInput, LiveSessionMetadata } from "./planning/steering-sessions-store.ts";
 import { nextQueuedDirective, SteeringWaiters, type SteeringWaitResult } from "./planning/steering-waiters.ts";
 import { listRestDirectives, steeringUnavailable, SteeringReadUnavailableError, STEERING_ACKNOWLEDGED_HISTORY_LIMIT, type DirectivesQuery, type DurableAcknowledged, type RestDirective, type SessionsQuery, type WaitQuery } from "./planning/steering-rest.ts";
+import { authorizeSteeringTarget } from "./steering-wiring.ts";
 import type { AuditOutcome, McpToolCall } from "./observe.ts";
 import { z } from "zod";
 import { composeLiveSections, type BriefSteeringInput, type BriefWorktreesInput } from "./brief-sessions.ts";
@@ -250,6 +251,7 @@ import {
 	GRAPH_RECALL_MAX_HITS,
 	fanoutSnapshotArgs,
 	parseRecallSnapshot,
+	isRecallReplay,
 	recallBriefResult,
 	recallKey,
 	recallScopeKey,
@@ -258,6 +260,7 @@ import {
 	repoScope,
 	snapshotState,
 	withGraphScope,
+	withRecallEnvelope,
 	type RecallLook,
 	type RecallSnapshot,
 } from "./recall-snapshot.ts";
@@ -2088,7 +2091,13 @@ export class Substrate {
 				};
 			},
 			peek: async (surface, repo, bank) => parseRecallSnapshot(await this.cache.peekQuiet("recall-snapshot", surface, recallSnapshotArgs(repo, bank))),
-			put: (surface, repo, bank, snapshot, ttlS) => this.cache.put("recall-snapshot", surface, recallSnapshotArgs(repo, bank), snapshot, ttlS),
+			put: async (surface, repo, bank, snapshot, ttlS) => {
+				const args = recallSnapshotArgs(repo, bank);
+				// A re-prefetch that replays the held entry stores nothing: the held entry is the answer. Keyless entries never replay.
+				const held = parseRecallSnapshot(await this.cache.peekQuiet<unknown>("recall-snapshot", surface, args));
+				if (isRecallReplay(snapshot, held)) return true;
+				return this.cache.put("recall-snapshot", surface, args, snapshot, ttlS);
+			},
 			observe: (sample) => this.observer.recallPrefetch?.({ surface: boundedSurface(sample.surface), result: sample.result }),
 			warn: (line) => process.stderr.write(`[substrate] ${line}\n`),
 		});
@@ -2139,6 +2148,13 @@ export class Substrate {
 	}
 
 	async executeLiveCall<T>(invocation: LiveSessionInvocation, effect: (prepared: PreparedLiveCall) => Promise<T>, dispatch?: PreparedLiveDispatch): Promise<T> {
+		// The steering targeting half: a queue or acknowledgement names a target session, not a repository, so the
+		// repo-only admitRepo check never sees it. Join the target through the live-session registry and route the
+		// join through the decision table before the boundary runs. The boundary's binding and lease-liveness reads
+		// still decide the call; this gate only decides the repository targeting. Already-admitted dispatches skip it.
+		if (dispatch === undefined && (invocation.tool === "steering_queue" || invocation.tool === "steering_acknowledge") && !(await this.admitSteeringTarget(invocation))) {
+			throw new LiveSessionBoundaryError(liveSessionNotFound());
+		}
 		let prepared: PreparedLiveCall;
 		if (dispatch !== undefined) {
 			const entry = this.liveDispatches.get(dispatch)?.find((candidate) => !candidate.consumed && candidate.key === liveCallKey(invocation));
@@ -2752,9 +2768,11 @@ export class Substrate {
 				},
 			);
 			if (fanout.answered.length === 0) return null;
-			return withGraphScope(scope, fanoutSnapshot(fanout.answered, fanout.hits, repo, bankForSurface(hindsight, surface), now), fanout.hits, graphId, GRAPH_RECALL_MAX_HITS);
+			const built = withGraphScope(scope, fanoutSnapshot(fanout.answered, fanout.hits, repo, bankForSurface(hindsight, surface), now), fanout.hits, graphId, GRAPH_RECALL_MAX_HITS);
+			return withRecallEnvelope(built, repo, banks, query, now, graphId);
 		};
 		let fetched = false;
+		let replayHeld: RecallSnapshot | null = null;
 		// A hit returns the stored entry, which is validated below; a load runs the fan-out and stores its answer.
 		const stored = await this.cache.getOrLoad<RecallSnapshot | null>({
 			klass: "recall-snapshot",
@@ -2763,10 +2781,15 @@ export class Substrate {
 			generations: [MEMORY_GENERATION_KEY, RECALL_GENERATION_KEY],
 			refreshAt: (loaded) => (loaded === null ? null : Date.parse(loaded.at) + ttlS * 1000),
 			// An answer whose forgotten-entry check failed is withheld in part: served once, never held for the TTL.
-			store: (loaded) => loaded !== null && !unchecked,
+			// A same-second re-recall replays the held entry: serve it, do not store a duplicate. keyless entries never replay.
+			store: (loaded) => loaded !== null && !unchecked && !isRecallReplay(loaded, replayHeld),
 			load: async () => {
 				fetched = true;
-				return fanOut();
+				const fresh = await fanOut();
+				if (fresh === null) return null;
+				replayHeld = parseRecallSnapshot(await this.cache.peekQuiet<unknown>("recall-snapshot", surface, args));
+				if (replayHeld !== null && isRecallReplay(fresh, replayHeld)) return replayHeld;
+				return fresh;
 			},
 		});
 		if (fetched) return stored;
@@ -2792,13 +2815,17 @@ export class Substrate {
 		const scope = this.config.contextualRecall.recallScope;
 		const fanout = briefFanoutOf(completed);
 		if (fanout.answered.length === 0) return null;
-		return withGraphScope(
+		const now = Date.now();
+		const graphId = this.recallGraphId(request);
+		const built = withGraphScope(
 			scope,
-			fanoutSnapshot(fanout.answered, fanout.hits, repo, bankForSurface(target.hindsight, request.surface), Date.now()),
+			fanoutSnapshot(fanout.answered, fanout.hits, repo, bankForSurface(target.hindsight, request.surface), now),
 			fanout.hits,
-			this.recallGraphId(request),
+			graphId,
 			GRAPH_RECALL_MAX_HITS,
 		);
+		const subjects = this.recall.registry.forSurface(request.surface, now, WANTED_MAX).find((pair) => pair.repo === repo)?.subjects ?? [];
+		return withRecallEnvelope(built, repo, fanout.answered, buildRecallQuery(repo, subjects), now, graphId);
 	}
 
 	/** The compose options recall adds: the subject sink in `shadow` and `enforce`, and the fan-out read only in `enforce` (the shadow text is exactly today's). `onCut` runs when the read is cut at the cap. */
@@ -3846,7 +3873,7 @@ export class Substrate {
 	 * `budgetMs` bounds every source read together; omitted, the digest's own default applies. `request.repoId` is the
 	 * repository as stored (the caller's spelling); the session scope key is its lower-case form.
 	 */
-	async sessionContext(request: SessionContextRequest, budgetMs?: number): Promise<SessionContext> {
+	async sessionContext(request: SessionContextRequest, budgetMs?: number, surface: Surface | null = null): Promise<SessionContext> {
 		const stored = normalizeIdentifier(request.repoId) ?? request.repoId;
 		const scope = scopeRepoId(request.repoId);
 		const index = this.index;
@@ -3947,7 +3974,7 @@ export class Substrate {
 								};
 							},
 			},
-			{ nowMs: Date.now(), ...(budgetMs !== undefined && budgetMs > 0 ? { budgetMs } : {}) },
+			{ nowMs: Date.now(), ...(budgetMs !== undefined && budgetMs > 0 ? { budgetMs } : {}), ...(surface === null ? {} : { grant: { scope: this.config.repoScope, surface } }) },
 		);
 	}
 
@@ -3974,7 +4001,7 @@ export class Substrate {
 			const graphId = request.graph_id;
 			return await composeLiveSections(
 				{
-					context: !sessionsOn || repo === null ? null : () => this.sessionContext({ repoId: repo, sessionId: sessionId ?? null, limit: 10 }, budgetMs),
+					context: !sessionsOn || repo === null ? null : () => this.sessionContext({ repoId: repo, sessionId: sessionId ?? null, limit: 10 }, budgetMs, request.surface),
 					steering: !sessionsOn || prepared === undefined ? null : () => {
 						const checked = this.liveBoundary.checked(prepared);
 						if (checked === null) throw new LiveSessionBoundaryError(liveSessionNotFound());
@@ -5624,6 +5651,8 @@ export class Substrate {
 				node_id: outcome.waitingNode,
 				// Its own one-event session, as the bind and claim events are, so no chain spans two relations.
 				session_id: `relation:${view.graph_id}:${outcome.blockerNode}:${outcome.waitingNode}:${outcome.kind}`,
+				...(outcome.docId !== undefined ? { doc_id: outcome.docId } : {}),
+				...(outcome.seq !== undefined ? { seq: outcome.seq } : {}),
 				actor: "agent",
 				payload: {
 					action: "mirror",
@@ -5772,6 +5801,8 @@ export class Substrate {
 				graph_id: ctx.graphId,
 				node_id: ctx.nodeId,
 				session_id: `mirror:${ctx.graphId}:${ctx.nodeId}`,
+				...(success.docId !== undefined ? { doc_id: success.docId } : {}),
+				...(success.seq !== undefined ? { seq: success.seq } : {}),
 				payload: { action: "mirror", target: success.target, op: success.op, status: "ok" },
 			}).catch(() => undefined);
 		}
@@ -7099,6 +7130,49 @@ export class Substrate {
 		if (gate.ok) return true;
 		await this.repoRefusal(invocation.tool, invocation.caller.surface, gate.reason, invocation.repoId);
 		return false;
+	}
+
+	/**
+	 * Wave 4 (T5): the steering targeting gate for `steering_queue` and `steering_acknowledge`. Those calls name a
+	 * target session and no repository, so the repo-only `admitLiveRepo` check above never sees them. The target's
+	 * recorded repository is resolved through the live-session registry and the join is routed through
+	 * `authorizeSteeringTarget` — the pure form of the scope decision table — instead of a second branch of it.
+	 * Granted and denied outcomes match the table's: a granted repository proceeds to the boundary's binding and
+	 * lease-liveness reads, an ungranted or unresolvable target is recorded as a scope refusal and reported as
+	 * not-found, the same answer an unknown session gets. Scoping off admits everything without reading the
+	 * registry; a non-operator is admitted here and left to the boundary's operator-required refusal.
+	 */
+	private async admitSteeringTarget(invocation: LiveSessionInvocation): Promise<boolean> {
+		const scope = this.config.repoScope;
+		if (!scope.enforced || !invocation.caller.isOperator) return true;
+		let sessionId = invocation.sessionId;
+		if (sessionId === undefined && invocation.directiveId !== undefined) {
+			try {
+				sessionId = this.steering.inbox?.get(invocation.directiveId)?.directive.targetSessionId;
+			} catch {
+				sessionId = undefined;
+			}
+		}
+		// No target is determinable before the boundary runs: the boundary resolves it and applies lease-liveness.
+		if (sessionId === undefined) return true;
+		const recorded = await this.steeringTargetRepoOf(sessionId, invocation.caller);
+		const gate = authorizeSteeringTarget(scope, invocation.caller.surface, { repo: invocation.repoId, target_session_id: sessionId }, () => recorded);
+		if (gate.ok) return true;
+		await this.repoRefusal(invocation.tool, invocation.caller.surface, gate.reason, recorded ?? sessionId);
+		return false;
+	}
+
+	/** The recorded repository of one live session, or null when it is unknown, expired, closed or unreadable. */
+	private async steeringTargetRepoOf(sessionId: string, caller: LiveSessionCaller): Promise<string | null> {
+		const authority = this.liveSessions;
+		if (authority === null) return null;
+		try {
+			const read = await authority.read({ caller, sessionId }, "operator-queue");
+			if (!read.ok) return null;
+			return read.snapshot.session.repo_id;
+		} catch {
+			return null;
+		}
 	}
 
 	/**
