@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ForgetMarkRead } from "./cache.ts";
 import type { EventQuery } from "./greptime.ts";
-import type { LedgerReads, ReconcileCache, ReconcileIndex } from "./cross-layer-reconcile.ts";
+import { crossLayerEnvelope, type LedgerReads, type ReconcileCache, type ReconcileIndex } from "./cross-layer-reconcile.ts";
 import { reconcileOptionsFor, runTick, scheduledDeps } from "./cross-layer-reconcile-run.ts";
 import { FORGET_ACTION, forgetMarker } from "./memory-forget.ts";
 
@@ -197,6 +197,31 @@ describe("the scheduled cross-layer reconcile tick", () => {
 		expect(result.code).toBe(3);
 		expect(result.stdout).toContain("first: index mem_b (in-force)");
 		expect(result.stdout).toContain("coverage: incomplete, 1 malformed notes");
+		expect(index.marks).toEqual([]);
+		expect(cache.ttls).toEqual([]);
+	});
+});
+
+describe("mesh envelope on the tick", () => {
+	test("an enveloped tick echoes the envelope on the report and names late rows in the journal", async () => {
+		const reads = new FakeReads([
+			{ ...forgetRow("evt_tip", 30, ["mem_a"]), doc_id: "tick.doc", seq: 4 },
+			{ ...forgetRow("evt_late", 31, ["mem_b"]), doc_id: "tick.doc", seq: 1 },
+		]);
+		const index = consistentIndex();
+		index.rows.set("mem_b", MARKER);
+		const cache = new FakeCache(FRESH_MARK);
+		const envelope = crossLayerEnvelope(Date.parse("2026-11-11T12:00:00.000Z"), new Date(NOW).toISOString());
+		const deps = scheduledDeps({ reads, index, cache }, () => NOW, envelope);
+
+		const json = await runTick(deps, OPTIONS, true);
+		const report = JSON.parse(json.stdout) as { envelope?: unknown; late?: unknown; mismatches: { count: number } };
+		expect(report.envelope).toEqual(envelope);
+		expect(report.late).toEqual(["evt_late"]);
+		expect(report.mismatches.count).toBe(0);
+
+		const text = await runTick(deps, OPTIONS, false);
+		expect(text.stdout).toContain("late: 1 row(s) behind their document tip");
 		expect(index.marks).toEqual([]);
 		expect(cache.ttls).toEqual([]);
 	});

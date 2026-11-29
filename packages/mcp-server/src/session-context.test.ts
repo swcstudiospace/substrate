@@ -10,6 +10,7 @@ import {
 	SESSION_CONTEXT_MAX_BYTES,
 	SESSION_CONTEXT_TEXT_MAX,
 	assembleSessionContext,
+	authorizeContextTarget,
 	parseSessionContextArgs,
 	planningChangedCount,
 	type ClaimRow,
@@ -20,6 +21,8 @@ import {
 	type SessionContextSources,
 	type SteeringStateRow,
 } from "./session-context.ts";
+import { REPO_SCOPE_OFF, authorizeEnvelopeTarget, type RepoScope } from "./repo-scope.ts";
+import type { Surface } from "./types.ts";
 import { defined } from "./test-support.ts";
 
 const NOW = Date.parse("2026-10-29T12:00:00.000Z");
@@ -418,5 +421,65 @@ describe("parseSessionContextArgs", () => {
 				expect(parsed.error).not.toContain(SECRET);
 			}
 		}
+	});
+});
+
+describe("repository routing on the sole-fabric table (wave 4 T5)", () => {
+	// RepoScope carries grants as a Map, so the fixture is one too.
+	const enforced: RepoScope = { enforced: true, registry: new Map(), grants: new Map<Surface, ReadonlySet<string>>([["claude-code", new Set([REPO])]]) };
+	const resolveNever = (): string | null => {
+		throw new Error("the context read names no graph, so the table must never consult a graph row");
+	};
+
+	test("routes exactly like the envelope table's repo-only branch", () => {
+		const cases: Array<[RepoScope, Surface | null, string]> = [
+			[REPO_SCOPE_OFF, null, REPO],
+			[REPO_SCOPE_OFF, "claude-code", "Acme/Widgets"],
+			[REPO_SCOPE_OFF, "claude-code", ""],
+			[enforced, "claude-code", REPO],
+			[enforced, "claude-code", "Acme/Widgets"],
+			[enforced, "claude-code", "other/repo"],
+			[enforced, "hermes", REPO],
+			[enforced, null, REPO],
+			[enforced, "claude-code", ""],
+		];
+		for (const [scope, surface, repo] of cases) {
+			expect(authorizeContextTarget(scope, surface, repo)).toEqual(authorizeEnvelopeTarget(scope, surface, { repo }, resolveNever));
+		}
+	});
+
+	test("a refused repository answers empty lists with the table's reason and reads nothing", async () => {
+		let calls = 0;
+		const counting = sources({
+			presence: async () => {
+				calls += 1;
+				return { items: [presenceRow(0)] };
+			},
+		});
+
+		const digest = await assembleSessionContext({ repoId: REPO, sessionId: null }, counting, { nowMs: NOW, grant: { scope: enforced, surface: "hermes" } });
+
+		expect(calls).toBe(0);
+		expect(digest.sessions).toEqual([]);
+		expect(digest.claims).toEqual([]);
+		expect(digest.events).toEqual([]);
+		expect(digest.handoffs).toEqual([]);
+		expect(digest.planning).toEqual([]);
+		expect(digest.truncated).toEqual({ sessions: false, claims: false, events: false, handoffs: false, planning: false });
+		expect(digest.notes).toEqual(["repo: repo-not-granted"]);
+		expect(digest.for_session).toBeNull();
+	});
+
+	test("a granted repository answers the digest, and scoping off answers it to anyone", async () => {
+		const full = sources({ presence: answer([presenceRow(0)]) });
+
+		const granted = await assembleSessionContext({ repoId: REPO, sessionId: null }, full, { nowMs: NOW, grant: { scope: enforced, surface: "claude-code" } });
+		expect(granted.sessions).toHaveLength(1);
+		// Only presence answered; every other source is not configured, exactly as without a grant.
+		expect(granted.notes).toEqual(["claims: not configured", "graphs: not configured", "handoffs: not configured", "ledger: not configured", "steering: not configured"]);
+
+		const open = await assembleSessionContext({ repoId: REPO, sessionId: null }, full, { nowMs: NOW, grant: { scope: REPO_SCOPE_OFF, surface: null } });
+		expect(open.sessions).toHaveLength(1);
+		expect(open.notes).toEqual(granted.notes);
 	});
 });

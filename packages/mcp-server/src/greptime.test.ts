@@ -34,8 +34,17 @@ import {
 	MAX_QUERY_LIMIT,
 	MAX_RECENT_EVENTS,
 	queryLimit,
+	chainOrderTemporal,
+	createTemporalReadFlight,
+	lateTemporalIds,
+	orderTemporalForRead,
 	quote,
 	sqlOp,
+	TEMPORAL_READ_DOC_ID,
+	temporalEnvelopeOfRow,
+	temporalReadEnvelope,
+	temporalReadKey,
+	temporalReadOf,
 	ttlOf,
 } from "./greptime.ts";
 import { ConfigError, loadConfig, loadLedgerSettings, type GreptimeConfig } from "./config.ts";
@@ -3111,5 +3120,153 @@ describe("the client's transport is the one it was given", () => {
 
 		expect(injected.some((statement) => statement.startsWith("INSERT INTO"))).toBe(true);
 		expect(globalCalls).toEqual([]);
+	});
+});
+
+describe("temporal reads on the envelope sole-fabric (Wave 4 T3)", () => {
+	const NOW_MS = Date.parse("2026-11-29T00:00:00.000Z");
+
+	test("the envelope stamps the server clock and truncates seq, with no caller-ts parameter", () => {
+		expect(temporalReadEnvelope(7.9, NOW_MS)).toEqual({
+			doc_id: TEMPORAL_READ_DOC_ID,
+			seq: 7,
+			arrived_ts: "2026-11-29T00:00:00.000Z",
+		});
+		expect(temporalReadEnvelope(3, NOW_MS, "greptime.export")).toEqual({
+			doc_id: "greptime.export",
+			seq: 3,
+			arrived_ts: "2026-11-29T00:00:00.000Z",
+		});
+	});
+
+	test("stampTemporalEnvelope reads the client's clock, never a query bound", () => {
+		const client = new GreptimeClient(config, { clock: () => NOW_MS });
+		expect(client.stampTemporalEnvelope(2)).toEqual({
+			doc_id: TEMPORAL_READ_DOC_ID,
+			seq: 2,
+			arrived_ts: "2026-11-29T00:00:00.000Z",
+		});
+	});
+
+	test("the replay key is the write path's doc_id:seq key", () => {
+		expect(temporalReadKey({ doc_id: "greptime.read", seq: 4 })).toBe("greptime.read:4");
+		expect(temporalReadKey({ doc_id: "greptime.read", seq: 4.9 })).toBe("greptime.read:4");
+	});
+
+	test("temporalEnvelopeOfRow reads doc_id/seq columns, else the stored _ik key, else absent", () => {
+		expect(temporalEnvelopeOfRow({ id: "a", doc_id: "doc.a", seq: 4 })).toEqual({ id: "a", doc_id: "doc.a", seq: 4 });
+		expect(temporalEnvelopeOfRow({ id: "b", payload: JSON.stringify({ _ik: "doc.b:9" }) })).toEqual({
+			id: "b",
+			doc_id: "doc.b",
+			seq: 9,
+		});
+		expect(temporalEnvelopeOfRow({ id: "c", payload: JSON.stringify({ action: "x" }) })).toBeNull();
+		expect(temporalEnvelopeOfRow({ id: "d", payload: "not json" })).toBeNull();
+		expect(temporalEnvelopeOfRow({ doc_id: "doc.e", seq: 1 })).toBeNull();
+		expect(temporalEnvelopeOfRow({ id: "f", doc_id: "doc.f", seq: Number.NaN })).toBeNull();
+	});
+
+	test("lateTemporalIds flags what falls behind the tip and never reorders", () => {
+		const rows = [
+			{ id: "tip", payload: JSON.stringify({ _ik: "doc.a:5" }) },
+			{ id: "late", payload: JSON.stringify({ _ik: "doc.a:3" }) },
+			{ id: "plain", summary: "no envelope" },
+		];
+		expect(lateTemporalIds(rows)).toEqual(["late"]);
+		expect(rows.map((row) => row.id)).toEqual(["tip", "late", "plain"]);
+	});
+
+	test("returned query rows carry refs for downstream late-flagging", async () => {
+		stubFetch((statement) =>
+			statement.includes("LENGTH")
+				? records(["n"], [[3]])
+				: records(
+						["id", "payload"],
+						[
+							["tip", JSON.stringify({ _ik: "doc.a:5" })],
+							["late", JSON.stringify({ _ik: "doc.a:3" })],
+						],
+					),
+		);
+		const rows = await new GreptimeClient(config).queryEvents({ includePayload: true });
+		expect(lateTemporalIds(rows)).toEqual(["late"]);
+		expect(temporalReadOf(rows, temporalReadEnvelope(5, NOW_MS)).late).toEqual(["late"]);
+	});
+
+	test("orderTemporalForRead views per-document seq order without touching arrival order", () => {
+		const rows = [
+			{ id: "b", doc_id: "doc.a", seq: 5 },
+			{ id: "a", doc_id: "doc.a", seq: 3 },
+			{ id: "c", doc_id: "doc.b", seq: 1 },
+		];
+		const ordered = orderTemporalForRead(rows);
+		expect(ordered.map((row) => row.id)).toEqual(["a", "b", "c"]);
+		expect(rows.map((row) => row.id)).toEqual(["b", "a", "c"]);
+		expect(ordered).not.toBe(rows);
+	});
+
+	test("millisecond ties follow the prev chain, never the wall clock", () => {
+		// Same millisecond, store order misleading: row order alone would put second first.
+		const rows = [
+			{ hash: "second", prev: "first", ts: "2026-11-29T00:00:00.000Z" },
+			{ hash: "first", prev: null, ts: "2026-11-29T00:00:00.000Z" },
+		];
+		expect(chainOrderTemporal(rows).map((row) => row.hash)).toEqual(["first", "second"]);
+		expect(rows.map((row) => row.hash)).toEqual(["second", "first"]);
+	});
+
+	test("temporalReadOf echoes the envelope and flags late at read time", () => {
+		const envelope = temporalReadEnvelope(5, NOW_MS);
+		const read = temporalReadOf(
+			[
+				{ id: "tip", payload: JSON.stringify({ _ik: "doc.a:5" }) },
+				{ id: "late", payload: JSON.stringify({ _ik: "doc.a:3" }) },
+			],
+			envelope,
+		);
+		expect(read.envelope).toEqual(envelope);
+		expect(read.late).toEqual(["late"]);
+		expect(read.events).toBe(2);
+		expect(read.truncated).toBe(false);
+		expect(temporalReadOf([], null).envelope).toBeNull();
+	});
+
+	test("overlapping reads with the same envelope share one pass; a replay re-reads nothing", async () => {
+		const flight = createTemporalReadFlight();
+		const envelope = temporalReadEnvelope(9, NOW_MS);
+		let loads = 0;
+		const gate = Promise.withResolvers<void>();
+		const first = flight.run(envelope, async () => {
+			loads += 1;
+			await gate.promise;
+			return { rows: ["tip"] };
+		});
+		const second = flight.run(envelope, async () => {
+			loads += 1;
+			return { rows: ["other"] };
+		});
+		expect(flight.size()).toBe(1);
+		gate.resolve();
+		await expect(first).resolves.toEqual({ rows: ["tip"] });
+		await expect(second).resolves.toEqual({ rows: ["tip"] });
+		await expect(
+			flight.run(envelope, async () => {
+				loads += 1;
+				return { rows: ["replay"] };
+			}),
+		).resolves.toEqual({ rows: ["tip"] });
+		expect(loads).toBe(1);
+	});
+
+	test("a new seq is a new read, not a replay", async () => {
+		const flight = createTemporalReadFlight();
+		let loads = 0;
+		const load = async (): Promise<number> => {
+			loads += 1;
+			return loads;
+		};
+		await expect(flight.run(temporalReadEnvelope(1, NOW_MS), load)).resolves.toBe(1);
+		await expect(flight.run(temporalReadEnvelope(2, NOW_MS), load)).resolves.toBe(2);
+		expect(loads).toBe(2);
 	});
 });

@@ -10,6 +10,7 @@ import { type CacheRedis, cacheKey, GRAPHS_GENERATION_KEY, graphGenerationKey } 
 import {
 	type CacheIndexRepairPorts,
 	type CachedGraph,
+	clearEmittedPairPlanIds,
 	type PairCache,
 	type PairCacheBumper,
 	type PairDeps,
@@ -29,8 +30,10 @@ import {
 	reconcileCacheIndex,
 	reconcileIndexLedger,
 	runPairReconcile,
+	type CacheIndexLedger,
 } from "./cross-layer-reconcile-pairs.ts";
-import type { LedgerNote, ReconcileLedger } from "./cross-layer-reconcile.ts";
+import { crossLayerEnvelope, type LedgerNote, type ReconcileLedger } from "./cross-layer-reconcile.ts";
+import type { ReconcileEnvelope } from "./reconcile.ts";
 import type { IndexStore } from "./index-store.ts";
 
 const NOW = Date.parse("2026-11-11T12:00:00.000Z");
@@ -732,3 +735,71 @@ function fakeRedis(values: Map<string, string>): CacheRedis {
 		},
 	};
 }
+
+describe("mesh envelope: sole fabric", () => {
+	test("the index-ledger pair echoes the envelope and flags late rows from the adapter at read time", async () => {
+		const spy = new WriteSpy();
+		const envelope: ReconcileEnvelope = crossLayerEnvelope(5, new Date(NOW).toISOString());
+		const reads = {
+			queryEvents: async () => [
+				{ id: "e2", graph_id: GRAPH, doc_id: "g.doc", seq: 5 },
+				{ id: "e1", graph_id: GRAPH, doc_id: "g.doc", seq: 2 },
+			],
+			readEvent: async () => null,
+		};
+		const report = await reconcileIndexLedger(
+			GRAPH,
+			{
+				ledger: pairLedgerFrom(reads),
+				index: new FakeIndex([memoryRow("m1", "e2"), memoryRow("m2", "e1")], null, spy),
+				cache: new FakeCache({ state: "absent" }, spy),
+				now: () => NOW,
+				envelope,
+			},
+			OPTIONS,
+		);
+		expect(report.verdict).toBe("clean");
+		expect(report.envelope).toEqual(envelope);
+		// Both events are matched (the late one still counts); only the behind-tip row is flagged.
+		expect(report.counts.matched).toBe(2);
+		expect(report.late).toEqual(["e1"]);
+		expect(spy.writes).toEqual([]);
+	});
+
+	test("a cache-index plan under an envelope carries it, and a replay returns the same plan id", async () => {
+		clearEmittedPairPlanIds();
+		const spy = new WriteSpy();
+		const envelope: ReconcileEnvelope = crossLayerEnvelope(6, new Date(NOW).toISOString());
+		type PlanRow = { id: string; kind: string; payload: Record<string, unknown> };
+		const notes: PlanRow[] = [];
+		const ledger: CacheIndexLedger = {
+			emitNote: async (_summary, payload) => {
+				const id = `evt_plan_${notes.length}`;
+				notes.push({ id, kind: "note", payload });
+				return { id, stored: true };
+			},
+			readEvent: async (id) => {
+				const found = notes.find((note) => note.id === id) ?? null;
+				return found === null ? null : { id: found.id, ts: new Date(NOW).toISOString(), kind: "note", payload: found.payload };
+			},
+		};
+		const cache = new FakeCache({ state: "present", nodes: [node("n1", 1)] }, spy);
+		const index = new FakeIndex([], [node("n1", 2)], spy);
+		const report = await reconcileCacheIndex(GRAPH, { index, cache }, envelope);
+		expect(report.verdict).toBe("drift");
+
+		const first = await planCacheIndexRepair(ledger, report);
+		const second = await planCacheIndexRepair(ledger, report);
+		if (!first.ok || !second.ok || first.planId === null || second.planId === null) throw new Error("expected two plan ids");
+		expect(second.planId).toBe(first.planId);
+		expect(notes.length).toBe(1);
+		expect(notes[0]?.payload).toMatchObject({ action: CACHE_INDEX_PLAN_ACTION });
+		expect((notes[0]?.payload.plan as Record<string, unknown>).envelope).toEqual(envelope);
+
+		// The apply replays the plan's envelope on its fresh read and bumps only the planned keys.
+		const ports: CacheIndexRepairPorts = { ledger, index, cache };
+		const applied = await applyCacheIndexRepair(ports, { planId: first.planId, confirm: first.planId });
+		expect(applied).toEqual({ ok: true, planId: first.planId, bumped: [graphGenerationKey(GRAPH), GRAPHS_GENERATION_KEY] });
+		expect(spy.writes).toEqual([`cache.bump:${graphGenerationKey(GRAPH)}`, `cache.bump:${GRAPHS_GENERATION_KEY}`]);
+	});
+});

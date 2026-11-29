@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { validateAgentCard } from "./agent-card.ts";
 import { loadConfig, tokenEnvName } from "./config.ts";
 import { execFileSync } from "node:child_process";
@@ -18,6 +18,7 @@ import {
 	STREAM_BATCH,
 	createHttpServer,
 	healthStatus,
+	hostLeaseIdentity,
 	isLoopbackRemote,
 	publicEdgeNeedsBearer,
 	memoryWriteStatus,
@@ -29,6 +30,7 @@ import { Substrate } from "./service.ts";
 import { SWARM_SURFACES, type MemoryEntry, type SubstrateEvent, type Surface } from "./types.ts";
 import type { EventBus, EventHint } from "./event-bus.ts";
 import { defined } from "./test-support.ts";
+import type { RepoScope } from "./repo-scope.ts";
 
 /** Shorthand for a health report; every field defaults to the unhealthy value. */
 function health(over: Partial<Parameters<typeof healthStatus>[0]> = {}) {
@@ -2487,5 +2489,78 @@ describe("scanIngestPages", () => {
 	test("an absent base directory sweeps to nothing, which the ingest refuses as no-pages", async () => {
 		const pages = await scanIngestPages(join(tmpdir(), "substrate-nowhere-9182"), ["docs/", "README.md"]);
 		expect(pages).toEqual([]);
+	});
+});
+
+describe("hostLeaseIdentity", () => {
+	function scopeFor(grants: Record<string, readonly string[]>): RepoScope {
+		return {
+			enforced: true,
+			registry: new Map(),
+			grants: new Map(Object.entries(grants).map(([surface, repos]) => [surface as Surface, new Set(repos)] as const)),
+		};
+	}
+
+	test("scoping off keeps today's anonymous reap", () => {
+		expect(hostLeaseIdentity({ enforced: false, registry: new Map(), grants: new Map() })).toEqual({});
+	});
+
+	test("a single-repo scoped host reaps as itself with its repository pinned", () => {
+		expect(hostLeaseIdentity(scopeFor({ substrate: ["owner/a"] }))).toEqual({ surface: "substrate", repo: "owner/a" });
+	});
+
+	test("a multi-repo scoped host reaps as itself across every granted repository", () => {
+		expect(hostLeaseIdentity(scopeFor({ substrate: ["owner/a", "owner/b"] }))).toEqual({ surface: "substrate" });
+	});
+});
+
+describe("scoped host lease reap", () => {
+	test("a single-repo scoped host reaps through its own surface", async () => {
+		const dirA = mkdtempSync(join(tmpdir(), "sweeper-scope-a-"));
+		const config = loadConfig({
+			SUBSTRATE_REPO_REGISTRY: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] } }),
+			SUBSTRATE_REPO_SCOPES: JSON.stringify({ substrate: ["owner/a"] }),
+		});
+		const observability = createObservability(config, {});
+		await observability.start();
+		const reaped: Array<string | null> = [];
+		const index = {
+			getGraph: async () => null,
+			reapExpiredLeases: async (repo: string | null) => {
+				reaped.push(repo);
+				return [];
+			},
+			liveSessions: () => null,
+		};
+		const substrate = new Substrate(config, { index: index as never, greptime: null });
+		const seen: Array<{ repo: string | null; surface: Surface | null }> = [];
+		const original = substrate.reapExpiredLeases.bind(substrate);
+		const spy = spyOn(substrate, "reapExpiredLeases").mockImplementation(async (repo: string | null | undefined, surface: Surface | null | undefined) => {
+			seen.push({ repo: repo ?? null, surface: surface ?? null });
+			return original(repo, surface);
+		});
+		const server = createHttpServer(substrate, config, observability, { leaseReapIntervalMs: 5 });
+		const listening = Promise.withResolvers<void>();
+		server.listen(0, "127.0.0.1", listening.resolve);
+		await listening.promise;
+		try {
+			// The sweeper owns a real unref'd interval that fake timers cannot drive without
+			// freezing the server's own sockets, so poll for its first pass against the platform clock.
+			const deadline = Date.now() + 2000;
+			while (seen.length === 0 && Date.now() < deadline) {
+				const { promise, resolve } = Promise.withResolvers<void>();
+				setTimeout(resolve, 10);
+				await promise;
+			}
+			expect(seen.length).toBeGreaterThan(0);
+			expect(seen[0]).toEqual({ repo: "owner/a", surface: "substrate" });
+			expect(reaped).toContain("owner/a");
+		} finally {
+			spy.mockRestore();
+			observability.stop();
+			const closed = Promise.withResolvers<void>();
+			server.close(() => closed.resolve());
+			await closed.promise;
+		}
 	});
 });

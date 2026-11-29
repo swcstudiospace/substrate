@@ -11,21 +11,32 @@ import type { EventQuery } from "./greptime.ts";
 import { FORGET_ACTION } from "./memory-forget.ts";
 import {
 	applyRepair,
-	type ApplyRun,
-	type CrossLayerReport,
+	clearEmittedCrossLayerKeys,
+	CROSS_LAYER_REPAIR_DOC_ID,
+	CROSS_LAYER_RUN_DOC_ID,
+	crossLayerEnvelope,
+	crossLayerIdempotencyKey,
+	crossLayerRepairIdempotencyKey,
+	detectCrossLayerForks,
 	freshItemsWithinPlan,
+	lateNoteIds,
 	ledgerFromSubstrate,
-	type LedgerNote,
-	type LedgerReads,
-	type NoteWindow,
-	type NoteWriter,
+	noteRefOf,
+	orderCrossLayerForRead,
 	planRepair,
-	type PlanRun,
 	previewRepair,
 	RECONCILE_APPLIED_ACTION,
 	RECONCILE_LEDGER_LIMIT,
 	RECONCILE_MAX_KEYS,
 	RECONCILE_PLAN_ACTION,
+	storedPlanEnvelope,
+	type ApplyRun,
+	type CrossLayerReport,
+	type LedgerNote,
+	type LedgerReads,
+	type NoteWindow,
+	type NoteWriter,
+	type PlanRun,
 	type ReconcileCache,
 	type ReconcileDeps,
 	type ReconcileIndex,
@@ -35,6 +46,7 @@ import {
 	runScheduledReconcile,
 	storedPlanItems,
 } from "./cross-layer-reconcile.ts";
+import type { ReconcileEnvelope } from "./reconcile.ts";
 
 const NOW = Date.parse("2026-11-11T12:00:00.000Z");
 /** Window: 10:55 to 11:55, judged `settleMs` (5 minutes) behind now. */
@@ -748,5 +760,144 @@ describe("repair: a mark invalidates what memoryForget invalidates", () => {
 		expect(w.index.marks).toEqual([]);
 		expect(w.cache.bumps).toEqual([]);
 		expect(w.cache.ttls).toEqual([]);
+	});
+});
+
+describe("mesh envelope: the sole fabric", () => {
+	test("every read carries the run envelope", async () => {
+		const w = world();
+		const envelope = crossLayerEnvelope(7, new Date(NOW).toISOString());
+		const carried: Array<ReconcileEnvelope | null | undefined> = [];
+		const ledger: ReconcileLedger = {
+			notesBetween: async (since, until, env) => {
+				carried.push(env);
+				return w.ledger.notesBetween(since, until);
+			},
+			readEvent: async (id, env) => {
+				carried.push(env);
+				return w.ledger.readEvent(id);
+			},
+			emitNote: async (summary, payload, env) => {
+				carried.push(env);
+				return w.ledger.emitNote(summary, payload);
+			},
+		};
+		const deps: ReconcileDeps = { ledger, index: w.index, cache: w.cache, now: () => NOW, envelope };
+		reportOf(await runScheduledReconcile(deps, OPTIONS));
+		expect(carried.length).toBeGreaterThan(0);
+		expect(carried.every((env) => env?.doc_id === CROSS_LAYER_RUN_DOC_ID && env?.seq === 7)).toBe(true);
+	});
+
+	test("the report echoes the envelope and flags late rows at read time, dropping nothing", async () => {
+		const w = world();
+		const envelope = crossLayerEnvelope(7, new Date(NOW).toISOString());
+		w.deps.envelope = envelope;
+		w.ledger.notes.push({ ...forgetNote("evt_late", 10, ["mem_a"]), docId: CROSS_LAYER_RUN_DOC_ID, seq: 3 });
+		w.ledger.notes.push({ ...forgetNote("evt_tip", 9, ["mem_b"]), docId: CROSS_LAYER_RUN_DOC_ID, seq: 7 });
+		w.index.rows.set("mem_a", MARKER);
+		w.index.rows.set("mem_b", null);
+
+		const report = reportOf(await runScheduledReconcile(w.deps, OPTIONS));
+
+		expect(report.envelope).toEqual(envelope);
+		// Both notes are judged (the late one still counts), and only the behind-tip note is flagged.
+		expect(report.layers.ledger.forgetNotes).toBe(2);
+		expect(report.late).toEqual(["evt_late"]);
+		expect(report.mismatches.items.map((item) => item.key)).toEqual(["mem_b", FORGET_MARK_KEY]);
+	});
+
+	test("notes without an envelope read back the way rows written before the envelope read, and are never late", async () => {
+		const w = world();
+		w.deps.envelope = crossLayerEnvelope(7, new Date(NOW).toISOString());
+		w.ledger.notes.push(forgetNote("evt_old", 10, ["mem_a"]));
+		w.index.rows.set("mem_a", MARKER);
+		w.cache.mark = { state: "present", atMs: NOW - 5 * 60_000 };
+
+		const report = reportOf(await runScheduledReconcile(w.deps, OPTIONS));
+
+		expect(report.late).toBeUndefined();
+		expect(report.mismatches.count).toBe(0);
+	});
+
+	test("a replayed plan with the same envelope returns its first plan id and writes nothing new", async () => {
+		clearEmittedCrossLayerKeys();
+		const w = plantedDrift();
+		w.deps.envelope = crossLayerEnvelope(11, new Date(NOW).toISOString());
+
+		const first = planOf(await planRepair(w.deps, OPTIONS));
+		const second = planOf(await planRepair(w.deps, OPTIONS));
+
+		expect(first.planId).not.toBeNull();
+		expect(second.planId).toBe(first.planId);
+		expect(w.ledger.writes.length).toBe(1);
+		expect(w.ledger.writes[0]?.payload).toMatchObject({ action: RECONCILE_PLAN_ACTION });
+		const stored = await w.ledger.readEvent(first.planId ?? "");
+		expect(storedPlanEnvelope(stored)).toMatchObject({ doc_id: CROSS_LAYER_RUN_DOC_ID, seq: 11 });
+		expect(crossLayerIdempotencyKey(crossLayerEnvelope(11, new Date(NOW).toISOString()))).toBe(`${CROSS_LAYER_RUN_DOC_ID}:11`);
+	});
+
+	test("the applied note is a compensating event, emitted once per repair key", async () => {
+		clearEmittedCrossLayerKeys();
+		const w = plantedDrift();
+		w.deps.envelope = crossLayerEnvelope(12, new Date(NOW).toISOString());
+		const plan = planOf(await planRepair(w.deps, OPTIONS));
+		const planId = plan.planId ?? "";
+		const writesAfterPlan = w.ledger.writes.length;
+
+		const first = appliedOf(await applyRepair(w.deps, { planId, confirm: planId }));
+		expect(first.repair_event_key).toBe(crossLayerRepairIdempotencyKey(12));
+		expect(first.repair_event_key).toBe(`${CROSS_LAYER_REPAIR_DOC_ID}:12`);
+		expect(w.ledger.writes.length).toBe(writesAfterPlan + 1);
+
+		// A re-apply marks nothing new and emits no second compensating event.
+		const second = appliedOf(await applyRepair(w.deps, { planId, confirm: planId }));
+		expect(second.marked).toEqual([]);
+		expect(second.repair_event_key).toBe(first.repair_event_key);
+		expect(w.ledger.writes.length).toBe(writesAfterPlan + 1);
+	});
+
+	test("forks keep both branches; orderCrossLayerForRead never mutates arrival order", () => {
+		const events = [
+			{ hash: "h1", prev: null as string | null },
+			{ hash: "h2", prev: "h1" },
+			{ hash: "h3", prev: "h1" },
+		];
+		expect(detectCrossLayerForks(events)).toEqual([{ hash: "h3", prev: "h1" }]);
+		expect(events).toHaveLength(3);
+
+		const rows = [
+			{ id: "b", doc_id: "d", seq: 2 },
+			{ id: "a", doc_id: "d", seq: 1 },
+		];
+		expect(orderCrossLayerForRead(rows).map((row) => row.id)).toEqual(["a", "b"]);
+		expect(rows.map((row) => row.id)).toEqual(["b", "a"]);
+		expect(noteRefOf({ id: "x", ts: "t", kind: "note", payload: null })).toBeNull();
+		expect(lateNoteIds([{ id: "x", ts: "t", kind: "note", payload: null }])).toEqual([]);
+	});
+
+	test("the adapter reads doc_id/seq columns, else the stored _ik key, and writes carry the envelope", async () => {
+		const emitted: Array<Parameters<NoteWriter["emit"]>[0]> = [];
+		const reads: LedgerReads = {
+			queryEvents: async () => [
+				{ id: "evt_1", ts: new Date(NOW).toISOString(), kind: "note", payload: { action: "x" }, doc_id: "some.doc", seq: 2 },
+				{ id: "evt_0", ts: new Date(NOW).toISOString(), kind: "note", payload: JSON.stringify({ action: "x", _ik: "some.doc:1" }) },
+				{ id: "evt_old", ts: new Date(NOW).toISOString(), kind: "note", payload: { action: "x" } },
+			],
+			readEvent: async () => null,
+		};
+		const ledger = ledgerFromSubstrate("substrate", reads, { emit: async (input) => {
+			emitted.push(input);
+			return { stored: true, event: { id: "evt_plan" } };
+		} });
+
+		const window = await ledger.notesBetween("a", "b");
+		expect(window.notes[0]).toMatchObject({ docId: "some.doc", seq: 2 });
+		expect(window.notes[1]).toMatchObject({ docId: "some.doc", seq: 1 });
+		expect(window.notes[2]).not.toHaveProperty("docId");
+
+		await ledger.emitNote("reconcile plan", { action: RECONCILE_PLAN_ACTION }, crossLayerEnvelope(9, new Date(NOW).toISOString()));
+		expect(emitted).toEqual([
+			{ surface: "substrate", kind: "note", summary: "reconcile plan", payload: { action: RECONCILE_PLAN_ACTION }, doc_id: CROSS_LAYER_RUN_DOC_ID, seq: 9 },
+		]);
 	});
 });

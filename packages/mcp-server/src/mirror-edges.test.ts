@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { LinearClient } from "./linear.ts";
-import { type EdgeRelation, Mirror } from "./mirror.ts";
+import { flagLateMirrorRows, mirrorEnvelopeKey, type EdgeRelation, Mirror } from "./mirror.ts";
 import type { GraphEdge, GraphNode, GraphView } from "./types.ts";
 
 const KEY = "lin-test-key";
@@ -191,7 +191,7 @@ describe("dropped graph edges take their Linear relations down", () => {
 			[dropped("n2", "n1", "requires")],
 			graphAfter({ n1: "SWC-1", n2: "SWC-2", n3: "SWC-3" }),
 		);
-		expect(outcomes).toEqual([{ kind: "requires", waitingNode: "n2", blockerNode: "n1", status: "removed" }]);
+		expect(outcomes).toEqual([{ kind: "requires", waitingNode: "n2", blockerNode: "n1", status: "removed", docId: "mirror.graph-edges.relations", seq: 1 }]);
 		expect(deletesOf(requests)).toEqual(["rel-a"]);
 	});
 
@@ -222,7 +222,7 @@ describe("dropped graph edges take their Linear relations down", () => {
 		const { requests, mirror } = linearStandIn({ "SWC-1": { id: "uuid-1" }, "SWC-2": { id: "uuid-2" } });
 		const outcomes = await mirror.removeEdges([dropped("n2", "n1", "requires")], graphAfter({ n1: "SWC-1", n2: "SWC-2" }));
 		expect(outcomes).toEqual([
-			{ kind: "requires", waitingNode: "n2", blockerNode: "n1", status: "skipped", reason: "no Linear relation" },
+			{ kind: "requires", waitingNode: "n2", blockerNode: "n1", status: "skipped", reason: "no Linear relation", docId: "mirror.graph-edges.relations", seq: 1 },
 		]);
 		expect(deletesOf(requests)).toEqual([]);
 	});
@@ -273,5 +273,32 @@ describe("issueRelations reads every page", () => {
 		const relations = [1, 2, 3].map((n) => ({ id: `rel-${n}`, type: "blocks", relatedIssueId: `uuid-${n + 1}` }));
 		const { linear } = linearStandIn({ "SWC-1": { id: "uuid-1", pageSize: 2, omitCursor: true, relations } });
 		await expect(linear.issueRelations("SWC-1")).rejects.toThrow("pagination did not advance");
+	});
+});
+
+describe("edge writes ride the sole fabric (wave 4, T1)", () => {
+	test("relate outcomes carry the shared relations envelope in order", async () => {
+		const { mirror } = linearStandIn({ "SWC-1": { id: "uuid-1" }, "SWC-2": { id: "uuid-2" }, "SWC-3": { id: "uuid-3" } });
+		const outcomes = await mirror.relateEdges([edge(), edge({ waitingNode: "n3", waitingRef: "SWC-3", blockerNode: "n1", blockerRef: "SWC-1" })]);
+		expect(outcomes.map((o) => o.status)).toEqual(["created", "created"]);
+		expect(outcomes[0]?.docId).toBe("mirror.graph-edges.relations");
+		expect(outcomes.map((o) => o.seq)).toEqual([1, 2]);
+		expect(mirrorEnvelopeKey({ doc_id: outcomes[0]?.docId ?? "", seq: outcomes[0]?.seq ?? 0 })).toBe("mirror.graph-edges.relations:1");
+	});
+
+	test("remove outcomes carry the envelope and keep order while flagging late reads", async () => {
+		const { mirror } = linearStandIn({
+			"SWC-1": { id: "uuid-1", relations: [{ id: "rel-a", type: "blocks", relatedIssueId: "uuid-2" }] },
+			"SWC-2": { id: "uuid-2" },
+		});
+		const outcomes = await mirror.removeEdges([dropped("n2", "n1", "requires")], graphAfter({ n1: "SWC-1", n2: "SWC-2" }));
+		expect(outcomes.map((o) => o.status)).toEqual(["removed"]);
+		expect(outcomes[0]?.docId).toBe("mirror.graph-edges.relations");
+		const flagged = flagLateMirrorRows(
+			[{ id: "new", arrived_ts: "2026-01-01T00:00:02.000Z" }, { id: "old", arrived_ts: "2026-01-01T00:00:01.000Z" }],
+			"2026-01-01T00:00:01.500Z",
+		);
+		expect(flagged.map((f) => f.row.id)).toEqual(["new", "old"]);
+		expect(flagged.map((f) => f.late)).toEqual([false, true]);
 	});
 });

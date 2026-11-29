@@ -28,6 +28,7 @@
 import { BRIEF_RECALL_MODES, type BriefRecallMode, type BriefRecallResult, type RecallPrefetchResult } from "@substrate/observability";
 import { z } from "zod";
 import { foldLine, type BriefItem, type BriefSection } from "./brief-profile.ts";
+import { envelopeIdempotencyKey, IDEMPOTENCY_KEY_PATTERN, isLateArrival, sha256Hex } from "./event.ts";
 import { redact } from "./redact.ts";
 import { SURFACES } from "./types.ts";
 
@@ -165,6 +166,20 @@ export interface RecallSnapshot {
 	hits: RecallLine[];
 	/** Graph scope only: the lines of the claimed node's graph, kept apart from the own-bank `hits` and their budget. Absent under scope `off`. */
 	graph?: { graph_id: string; hits: RecallLine[] };
+	/**
+	 * Envelope v1 (waves 2/3 sole-fabric): the document id this snapshot's recall
+	 * was filed under. Optional so rows written before the envelope read back
+	 * unchanged; with `seq` it feeds `recallEnvelopeKey` (`doc_id:seq`), the
+	 * same key ingest dedups on.
+	 */
+	doc_id?: string;
+	/**
+	 * Envelope v1 (waves 2/3 sole-fabric): the per-document sequence of this
+	 * snapshot's recall. Optional (and nullable, like the stored event's) so old
+	 * rows read back unchanged; a re-recall with the same `doc_id:seq` is a
+	 * no-op (`isRecallReplay`).
+	 */
+	seq?: number | null;
 }
 
 const BANK_NAME = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -182,11 +197,33 @@ const SnapshotSchema = z.object({
 	at: z.string().refine((value) => Number.isFinite(Date.parse(value))),
 	hits: z.array(LineSchema).max(MAX_RECALL_HITS),
 	graph: z.object({ graph_id: z.string().min(1).max(MAX_GRAPH_ID_CHARS), hits: z.array(LineSchema).max(GRAPH_RECALL_MAX_HITS) }).optional(),
+	doc_id: z.string().regex(IDEMPOTENCY_KEY_PATTERN).optional(),
+	seq: z.number().refine((value) => Number.isFinite(value)).optional().nullable(),
 });
+
+/**
+ * A value with a corrupt envelope still reads as the snapshot it is: drop a
+ * `doc_id` outside the envelope alphabet and a `seq` that is not a finite
+ * number (or null), so the row parses without its envelope instead of reading
+ * as foreign. Never throws.
+ */
+function stripBadRecallEnvelope(value: unknown): unknown {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+	const record = value as Record<string, unknown>;
+	const docId = record["doc_id"];
+	const seq = record["seq"];
+	const docOk = docId === undefined || (typeof docId === "string" && IDEMPOTENCY_KEY_PATTERN.test(docId));
+	const seqOk = seq === undefined || seq === null || (typeof seq === "number" && Number.isFinite(seq));
+	if (docOk && seqOk) return value;
+	const cleaned: Record<string, unknown> = { ...record };
+	if (!docOk) delete cleaned["doc_id"];
+	if (!seqOk) delete cleaned["seq"];
+	return cleaned;
+}
 
 /** A snapshot from an untrusted value (a cache entry), or null when it is not what the prefetcher wrote. */
 export function parseRecallSnapshot(value: unknown): RecallSnapshot | null {
-	const parsed = SnapshotSchema.safeParse(value);
+	const parsed = SnapshotSchema.safeParse(stripBadRecallEnvelope(value));
 	return parsed.success ? (parsed.data as RecallSnapshot) : null;
 }
 
@@ -437,6 +474,150 @@ export function fanoutFresh(snapshot: RecallSnapshot | null, nowMs: number, ttlS
 	if (snapshot === null) return false;
 	const age = nowMs - Date.parse(snapshot.at);
 	return age >= -FUTURE_SKEW_MS && age <= ttlS * 1000;
+}
+
+// ── the envelope (waves 2/3 sole-fabric) ─────────────────────────────────────
+//
+// A recall snapshot carries the write path's envelope (`doc_id`/`seq`) so a
+// re-recall with the same key is a no-op: the key is `envelopeIdempotencyKey`,
+// the same function ingest uses, and ingest dedups on it (first write wins).
+// Late and superseded rows are flagged here, at read time, from the envelope
+// alone — the write path never reorders. There is no second ordering, dedup or
+// replay scheme here and no new refusal vocabulary: every helper below is
+// total (never throws) and an unknown envelope reads as absent, never as an
+// error.
+
+/** The prefix of a recall snapshot's envelope document id, inside the envelope alphabet. */
+const RECALL_DOC_PREFIX = "recall.";
+
+/**
+ * The envelope document id of one recall: the repo, the sorted bank set, the
+ * query (and the graph under `graph` scope), hashed with the shared kernel's
+ * hash. Another set, query or graph is another document; the same recall is
+ * the same id. Never throws.
+ */
+export function recallEnvelopeDocId(repo: string, banks: readonly string[], query: string, graphId?: string | null): string {
+	const canonical = JSON.stringify({ banks: [...banks].sort(), graph: graphId ?? null, query, repo });
+	return `${RECALL_DOC_PREFIX}${sha256Hex(canonical).slice(0, 32)}`;
+}
+
+/**
+ * The envelope of one recall filed at `nowMs`: its document id and its
+ * per-document sequence (whole seconds, truncated the way ingest truncates
+ * `seq`). Two recalls of the same document in the same second share a key, so
+ * the second is a no-op; a later second supersedes. Never throws: an
+ * unusable clock reads as `NaN`, which `recallEnvelopeKey` leaves keyless.
+ */
+export function recallEnvelope(
+	repo: string,
+	banks: readonly string[],
+	query: string,
+	nowMs: number,
+	graphId?: string | null,
+): { doc_id: string; seq: number } {
+	return { doc_id: recallEnvelopeDocId(repo, banks, query, graphId), seq: Math.trunc(nowMs / 1000) };
+}
+
+/**
+ * Stamp a snapshot with the envelope of the recall that produced it. The
+ * lines are untouched: stamping never rebuilds, filters or reorders them.
+ */
+export function withRecallEnvelope(
+	snapshot: RecallSnapshot,
+	repo: string,
+	banks: readonly string[],
+	query: string,
+	nowMs: number,
+	graphId?: string | null,
+): RecallSnapshot {
+	return { ...snapshot, ...recallEnvelope(repo, banks, query, nowMs, graphId) };
+}
+
+/**
+ * The idempotency key of a snapshot's envelope (`doc_id:seq`), or null when
+ * it carries none. This is `envelopeIdempotencyKey`, the same function ingest
+ * uses — not a second key scheme.
+ */
+export function recallEnvelopeKey(snapshot: RecallSnapshot | null): string | null {
+	if (snapshot === null) return null;
+	return envelopeIdempotencyKey({ doc_id: snapshot.doc_id, seq: snapshot.seq ?? undefined });
+}
+
+/**
+ * Whether a re-recall is a replay: the candidate carries the same envelope
+ * key as the stored snapshot, so storing it would append a second copy of the
+ * same recall. A caller that finds this true skips the store (a no-op). A
+ * snapshot without an envelope is never a replay. Never throws.
+ */
+export function isRecallReplay(candidate: RecallSnapshot, stored: RecallSnapshot | null): boolean {
+	if (stored === null) return false;
+	const key = recallEnvelopeKey(candidate);
+	return key !== null && key === recallEnvelopeKey(stored);
+}
+
+/**
+ * Ingest dedup for recall rows: keep the first row of each envelope key and
+ * drop later copies, the way the ledger's `ON CONFLICT DO-NOTHING` keeps the
+ * parked original. Input order is preserved — nothing is reordered — and rows
+ * without an envelope have no key, so they are always kept. Never throws.
+ */
+export function dedupeRecallSnapshots(snapshots: readonly RecallSnapshot[]): RecallSnapshot[] {
+	const seen = new Set<string>();
+	const kept: RecallSnapshot[] = [];
+	for (const snapshot of snapshots) {
+		const key = recallEnvelopeKey(snapshot);
+		if (key === null || !seen.has(key)) {
+			if (key !== null) seen.add(key);
+			kept.push(snapshot);
+		}
+	}
+	return kept;
+}
+
+/**
+ * Whether a snapshot's recall arrived late against the tip's: its `at`
+ * predates the tip's. This is `isLateArrival`, the shared kernel's read-time
+ * flag — the write path accepted both rows as they came. Never throws.
+ */
+export function isLateRecallSnapshot(candidate: RecallSnapshot, tip: RecallSnapshot): boolean {
+	return isLateArrival(candidate.at, tip.at);
+}
+
+/**
+ * Flag each row late or not against the tip, in input order. A read-time
+ * annotation only: the rows are the same objects in the same order. Never
+ * throws.
+ */
+export function flagLateRecallSnapshots(
+	snapshots: readonly RecallSnapshot[],
+	tip: RecallSnapshot,
+): Array<{ snapshot: RecallSnapshot; late: boolean }> {
+	return snapshots.map((snapshot) => ({ snapshot, late: isLateRecallSnapshot(snapshot, tip) }));
+}
+
+/**
+ * Flag each row superseded or not: within one envelope document, every row
+ * below the highest sequence is superseded. A read-time annotation only —
+ * the rows are the same objects in the same order, and nothing is removed
+ * (resolution, like on the write path, would be a new event naming these
+ * rows, never a mutation). Rows without an envelope have no document, so
+ * they are never superseded. Never throws.
+ */
+export function flagSupersededRecallSnapshots(snapshots: readonly RecallSnapshot[]): Array<{ snapshot: RecallSnapshot; superseded: boolean }> {
+	const best = new Map<string, number>();
+	for (const snapshot of snapshots) {
+		if (snapshot.doc_id === undefined) continue;
+		const seq = typeof snapshot.seq === "number" && Number.isFinite(snapshot.seq) ? Math.trunc(snapshot.seq) : null;
+		if (seq === null) continue;
+		const prior = best.get(snapshot.doc_id);
+		if (prior === undefined || seq > prior) best.set(snapshot.doc_id, seq);
+	}
+	return snapshots.map((snapshot) => {
+		if (snapshot.doc_id === undefined) return { snapshot, superseded: false };
+		const seq = typeof snapshot.seq === "number" && Number.isFinite(snapshot.seq) ? Math.trunc(snapshot.seq) : null;
+		const top = best.get(snapshot.doc_id);
+		return { snapshot, superseded: seq !== null && top !== undefined && seq < top };
+	});
 }
 
 // ── the wanted registry ──────────────────────────────────────────────────────

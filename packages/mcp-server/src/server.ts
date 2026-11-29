@@ -111,7 +111,7 @@ import {
 import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metrics-history.ts";
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
-import { refusalDigest } from "./repo-scope.ts";
+import { grantedRepos, refusalDigest, type RepoScope } from "./repo-scope.ts";
 import { LIVE_BRIEF_INPUT, type DeadLetterListResult, type Substrate } from "./service.ts";
 import {
 	isProposalBatch,
@@ -823,6 +823,21 @@ function sendLiveRefusal(res: ServerResponse, answer: unknown, headers: Record<s
 	send(res, 200, JSON.stringify(answer), "application/json", headers);
 }
 
+/**
+ * The identity the lease sweeper reaps as (wave 3.5). Under scope an identity-less
+ * reap targets no granted repository (`grantedRepos` of an anonymous caller is empty)
+ * and reaps nothing, so a scoped host reaps as its own `substrate` surface; a repo is
+ * pinned only when the host is single-repo scoped, otherwise the reap fans out over
+ * every granted repository. Scoping off keeps today's anonymous reap.
+ */
+export function hostLeaseIdentity(scope: RepoScope): { repo?: string; surface?: Surface } {
+	if (!scope.enforced) return {};
+	const granted = grantedRepos(scope, "substrate") ?? [];
+	const only = granted[0];
+	if (granted.length === 1 && only !== undefined) return { surface: "substrate", repo: only };
+	return { surface: "substrate" };
+}
+
 export function createHttpServer(
 	substrate: Substrate,
 	config: SubstrateConfig,
@@ -845,7 +860,7 @@ export function createHttpServer(
 	// Lease expiry is lazy everywhere, so without this a lapsed lease stays a row until somebody asks:
 	// reap lapsed leases on an unref'd timer so the warning lands within about one interval.
 	const leaseReapIntervalMs = options.leaseReapIntervalMs ?? loadLeaseReapSettings(process.env).intervalMs;
-	const leaseSweeper = leaseReapIntervalMs > 0 ? new LeaseExpirySweeper({ service: substrate, intervalMs: leaseReapIntervalMs }) : null;
+	const leaseSweeper = leaseReapIntervalMs > 0 ? new LeaseExpirySweeper({ service: substrate, intervalMs: leaseReapIntervalMs, ...hostLeaseIdentity(config.repoScope) }) : null;
 	leaseSweeper?.start();
 	// Dataset versions live in the service since uplift-2 R6, hydrated from and
 	// saved to the docs state file with the ingest records; the merge-trigger
@@ -2609,7 +2624,7 @@ export function createHttpServer(
 					return;
 				}
 				if (!(await auditedRest(res, observability, surface, "graph_get", { graph_id: query.value }))) return;
-				const outcome = await substrate.worktreeClaims(query.value);
+				const outcome = await substrate.worktreeClaims(query.value, surface);
 				if (!outcome.ok) {
 					sendJson(res, outcome.status, outcome.body);
 					return;

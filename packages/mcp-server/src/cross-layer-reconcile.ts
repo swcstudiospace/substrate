@@ -34,8 +34,17 @@
 import { createHash } from "node:crypto";
 import { FORGET_MARK_KEY, type ForgetMarkRead, MEMORY_GENERATION_KEY, RECALL_GENERATION_KEY } from "./cache.ts";
 import { isRecord } from "./corpus/validate.ts";
+import { detectForks } from "./event.ts";
 import { type EventQuery, epochMsAnyUnit, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { FORGET_ACTION, forgetIdOfMarker, forgetMarker, isForgetMarker } from "./memory-forget.ts";
+import {
+	lateReconcileIds,
+	orderEnvelopedForRead,
+	reconcileEnvelope,
+	reconcileIdempotencyKey,
+	type EnvelopedRowRef,
+	type ReconcileEnvelope,
+} from "./reconcile.ts";
 import { redact } from "./redact.ts";
 import type { Surface } from "./types.ts";
 
@@ -49,6 +58,60 @@ export const RECONCILE_MAX_KEYS = 200;
 export const RECONCILE_PLAN_MAX_ITEMS = 50;
 /** Mismatches a report names in full. Its count is always exact. */
 export const RECONCILE_REPORT_MAX = 20;
+/** The document id a mesh run reads and writes under. The sole fabric: the same envelope the write path enforces, never a second ordering, dedup or replay scheme. */
+export const CROSS_LAYER_RUN_DOC_ID = "cross-layer.reconcile.report";
+
+/** The document id a mesh repair's compensating event carries. */
+export const CROSS_LAYER_REPAIR_DOC_ID = "cross-layer.reconcile.repair";
+
+/**
+ * Build the envelope a mesh run stamps on its reads and writes. `seq`
+ * truncates the way `step` does. The arrival stamp is server-clock time:
+ * a caller clock is never trusted for arrival order.
+ */
+export function crossLayerEnvelope(seq: number, arrivedTs: string, docId: string = CROSS_LAYER_RUN_DOC_ID): ReconcileEnvelope {
+	return reconcileEnvelope(seq, arrivedTs, docId);
+}
+
+/**
+ * The idempotency key a mesh write carries: `doc_id:seq` through the
+ * envelope's own lookup — the same `_ik` semantics the write path enforces
+ * (first write wins, a replay is a no-op). A retried mesh run with the same
+ * envelope changes nothing and spends nothing.
+ */
+export function crossLayerIdempotencyKey(envelope: Pick<ReconcileEnvelope, "doc_id" | "seq">): string {
+	return reconcileIdempotencyKey(envelope);
+}
+
+/**
+ * The idempotency key a mesh repair's compensating event carries: the repair
+ * document's `doc_id:seq` through the envelope's own lookup. A re-repair
+ * with the same envelope reuses the key and emits nothing new.
+ */
+export function crossLayerRepairIdempotencyKey(seq: number): string {
+	return reconcileIdempotencyKey({ doc_id: CROSS_LAYER_REPAIR_DOC_ID, seq });
+}
+
+/**
+ * The forked branches among mesh events: every event whose `prev` was
+ * already claimed by an earlier event, in input order. Both branches are
+ * kept — the result only flags the second claimants so a reader can mark
+ * them. Resolution is a new event naming the fork (the repair's
+ * `reconcile.applied` note), never a mutation of either branch.
+ */
+export function detectCrossLayerForks<T extends { hash: string; prev: string | null }>(events: T[]): T[] {
+	return detectForks(events);
+}
+
+/**
+ * A read-time view of enveloped mesh rows in per-document `seq` order.
+ * Returns a new array; the input (arrival order, which is what the write
+ * path keeps) is never mutated.
+ */
+export function orderCrossLayerForRead<T extends EnvelopedRowRef>(rows: readonly T[]): T[] {
+	return orderEnvelopedForRead(rows);
+}
+
 
 /** The longest a repaired forget mark may be held: a week. */
 const MAX_MARK_TTL_S = 7 * 24 * 3600;
@@ -68,6 +131,27 @@ export interface LedgerNote {
 	ts: string;
 	kind: string;
 	payload: Record<string, unknown> | null;
+	/** Envelope reference the row arrived with: the `doc_id`/`seq` columns when the row carries them, else the stored `_ik` payload key (`doc_id:seq`). Absent for rows written before the envelope. */
+	docId?: string | undefined;
+	seq?: number | undefined;
+}
+
+/** One mesh row's envelope reference, or null when the note carries none. Rows without one read back the way rows written before the envelope read, and are never treated as late. */
+export function noteRefOf(note: LedgerNote): EnvelopedRowRef | null {
+	if (typeof note.docId === "string" && typeof note.seq === "number" && Number.isFinite(note.seq)) {
+		return { id: note.id, doc_id: note.docId, seq: Math.trunc(note.seq) };
+	}
+	return null;
+}
+
+/** Note ids flagged late among `notes` in arrival order: accepted, never dropped, never reordered. */
+export function lateNoteIds(notes: readonly LedgerNote[]): string[] {
+	const refs: EnvelopedRowRef[] = [];
+	for (const note of notes) {
+		const ref = noteRefOf(note);
+		if (ref !== null) refs.push(ref);
+	}
+	return lateReconcileIds(refs);
 }
 
 export interface NoteWindow {
@@ -78,34 +162,34 @@ export interface NoteWindow {
 
 export interface ReconcileLedger {
 	/** The `note` events with ts in [since, until], oldest first. */
-	notesBetween(since: string, until: string): Promise<NoteWindow>;
+	notesBetween(since: string, until: string, envelope?: ReconcileEnvelope | null): Promise<NoteWindow>;
 	/** One event by id, or null when no event has it. */
-	readEvent(id: string): Promise<LedgerNote | null>;
+	readEvent(id: string, envelope?: ReconcileEnvelope | null): Promise<LedgerNote | null>;
 	/** Writes one `note` on the reconcile's surface through the chained write path. `stored` is false when it was not written. */
-	emitNote(summary: string, payload: Record<string, unknown>): Promise<{ id: string; stored: boolean }>;
+	emitNote(summary: string, payload: Record<string, unknown>, envelope?: ReconcileEnvelope | null): Promise<{ id: string; stored: boolean }>;
 }
 
 /** The index reads and the one guarded write the reconcile uses. `IndexStore` satisfies it. */
 export interface ReconcileIndex {
 	/** `superseded_by` for each id that has a row; an id with no row is absent from the map. */
-	memoryMarkers(ids: readonly string[]): Promise<Map<string, string | null>>;
+	memoryMarkers(ids: readonly string[], envelope?: ReconcileEnvelope | null): Promise<Map<string, string | null>>;
 	/** Marks rows still in force with `marker` and returns the ids this call changed. Never overwrites another superseder. */
-	markMemoryForgotten(ids: readonly string[], marker: string): Promise<string[]>;
+	markMemoryForgotten(ids: readonly string[], marker: string, envelope?: ReconcileEnvelope | null): Promise<string[]>;
 	/**
 	 * The forget marks `markMemoryForgotten` set in [sinceIso, untilIso] (inclusive, to the millisecond), oldest first, at most
 	 * `limit`; `truncated` is true when more matched. Read for the index -> ledger direction.
 	 */
-	forgetMarksBetween(sinceIso: string, untilIso: string, limit: number): Promise<{ marks: Array<{ entryId: string; marker: string }>; truncated: boolean }>;
+	forgetMarksBetween(sinceIso: string, untilIso: string, limit: number, envelope?: ReconcileEnvelope | null): Promise<{ marks: Array<{ entryId: string; marker: string }>; truncated: boolean }>;
 }
 
 /** The cache's forget mark. `ReadThroughCache` satisfies it. */
 export interface ReconcileCache {
 	/** Throws when the mark cannot be read; never answers `absent` for a failed read. */
-	readForgetMark(): Promise<ForgetMarkRead>;
+	readForgetMark(envelope?: ReconcileEnvelope | null): Promise<ForgetMarkRead>;
 	/** Sets the mark to now for `ttlSeconds`. */
-	markForget(ttlSeconds: number): Promise<void>;
+	markForget(ttlSeconds: number, envelope?: ReconcileEnvelope | null): Promise<void>;
 	/** Moves a generation, so every cached answer keyed under it is no longer served. `ReadThroughCache` satisfies it. */
-	bump(key: string): Promise<void>;
+	bump(key: string, envelope?: ReconcileEnvelope | null): Promise<void>;
 }
 
 export interface ReconcileDeps {
@@ -113,6 +197,12 @@ export interface ReconcileDeps {
 	index: ReconcileIndex;
 	cache: ReconcileCache;
 	now: () => number;
+	/**
+	 * The run's envelope (`doc_id/seq/arrived_ts`). Every read carries it and
+	 * the report echoes it, so a replayed run keys on the same `doc_id:seq`.
+	 * Absent for runs made without one: the reads then carry none.
+	 */
+	envelope?: ReconcileEnvelope | undefined;
 }
 
 export interface ReconcileOptions {
@@ -164,6 +254,10 @@ export interface CrossLayerReport {
 	mismatches: { count: number; first: Mismatch | null; items: Mismatch[] };
 	/** Mismatches a confirmed plan could repair: all of them on a complete read, none otherwise. */
 	repairable: number;
+	/** The run's envelope, echoed on the write so a replay carries the same `doc_id:seq`. Absent for runs made without one. */
+	envelope?: ReconcileEnvelope | undefined;
+	/** Ledger note ids flagged late by per-document `seq` during the run's reads. Accepted, never dropped. */
+	late?: string[] | undefined;
 }
 
 export type ReconcileRun = { ok: true; report: CrossLayerReport } | Failure;
@@ -199,6 +293,24 @@ export interface ApplyReport {
 	/** Whether the `reconcile.applied` note was stored. Repairs already made stay made; a repeat apply marks nothing new. */
 	recorded: boolean;
 	recordError: string | null;
+	/**
+	 * The compensating event's idempotency key (`doc_id:seq`), set when the
+	 * repair emitted its `reconcile.applied` note under an envelope. A
+	 * re-apply with the same envelope reuses the key and emits nothing new.
+	 */
+	repair_event_key?: string | undefined;
+}
+
+/** Compensating-event keys already emitted by this process. A replay with the same key emits nothing new. */
+const emittedCrossLayerKeys = new Set<string>();
+
+/** Plan ids by the run envelope's idempotency key. A replayed plan with the same `doc_id:seq` returns its first plan id and writes nothing new. */
+const emittedPlanIds = new Map<string, string>();
+
+/** Forget emitted mesh keys. Tests use it to isolate cases; the server never calls it. */
+export function clearEmittedCrossLayerKeys(): void {
+	emittedCrossLayerKeys.clear();
+	emittedPlanIds.clear();
 }
 
 export type ApplyRun = ApplyReport | Failure;
@@ -314,7 +426,9 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 	const now = deps.now();
 	const until = now - options.settleMs;
 	const since = until - options.windowMs;
-	const window = await reach("ledger-unavailable", () => deps.ledger.notesBetween(iso(since), iso(until)));
+	// Every read carries the run's envelope, so a replayed run keys on the same `doc_id:seq`.
+	const envelope = deps.envelope ?? null;
+	const window = await reach("ledger-unavailable", () => deps.ledger.notesBetween(iso(since), iso(until), envelope));
 
 	let malformed = 0;
 	const facts: ForgetFact[] = [];
@@ -342,7 +456,7 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 		}
 	}
 
-	const markers = await reach("index-unavailable", () => deps.index.memoryMarkers([...firstFact.keys()]));
+	const markers = await reach("index-unavailable", () => deps.index.memoryMarkers([...firstFact.keys()], envelope));
 	let forgotten = 0;
 	let superseded = 0;
 	let absent = 0;
@@ -370,7 +484,7 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 	// is not judged, and neither is a partial note that may name the entry past its kept ids. Report only.
 	const reportOnly: Mismatch[] = [];
 	const marksUntil = Math.max(since, until - options.settleMs);
-	const marks = await reach("index-unavailable", () => deps.index.forgetMarksBetween(iso(since), iso(marksUntil), RECONCILE_MAX_KEYS));
+	const marks = await reach("index-unavailable", () => deps.index.forgetMarksBetween(iso(since), iso(marksUntil), RECONCILE_MAX_KEYS, envelope));
 	if (marks.truncated) keysTruncated = true;
 	if (!window.truncated && malformed === 0) {
 		// An entry is unnoted only when no note in the window names it under ANY forget id: a later superseder or another forget
@@ -389,7 +503,7 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 	}
 
 	// The cache must hold the forget mark for the latest forget that marked rows, while the mark is meant to live.
-	const mark = await reach("cache-unavailable", () => deps.cache.readForgetMark());
+	const mark = await reach("cache-unavailable", () => deps.cache.readForgetMark(envelope));
 	const withMarks = facts.filter((fact) => fact.marked > 0);
 	const latest = withMarks.length > 0 ? (withMarks[withMarks.length - 1] ?? null) : null;
 	let checked = false;
@@ -403,7 +517,7 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 	// Cache -> index: a mark present and not older than the latest forget reflects that forget, so the index must hold its effect.
 	// The forget's entries the index still holds must not all be in force. Report only; no repair item.
 	if (checked && !cacheStale && latest !== null) {
-		const latestMarkers = await reach("index-unavailable", () => deps.index.memoryMarkers(latest.entryIds));
+		const latestMarkers = await reach("index-unavailable", () => deps.index.memoryMarkers(latest.entryIds, envelope));
 		// The entries the index still holds, under the same rule: held by a later superseder or another forget counts as consistent.
 		// Flagged only when every held entry of the latest forget is in force, which is what the forget was meant to take out of force.
 		const held = [...latestMarkers.values()];
@@ -431,6 +545,12 @@ async function observe(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 		},
 		mismatches: { count: findings.length, first: findings[0] ?? null, items: findings.slice(0, RECONCILE_REPORT_MAX) },
 		repairable: coverage.complete ? items.length : 0,
+		// Late arrivals are accepted everywhere above and only flagged here; the write path never reorders.
+		...(envelope !== null ? { envelope: { ...envelope } } : {}),
+		...(() => {
+			const late = lateNoteIds(window.notes);
+			return late.length > 0 ? { late } : {};
+		})(),
 	};
 	return { report, inForce, cacheStale };
 }
@@ -481,16 +601,24 @@ export async function planRepair(deps: ReconcileDeps, options: ReconcileOptions)
 		if (items.length === 0) return { ok: true, report, planId: null, items, refused: null };
 		if (items.length > RECONCILE_PLAN_MAX_ITEMS) return { ok: true, report, planId: null, items: [], refused: "too-many-items" };
 
-		const plan = { items, itemsSha256: repairDigest(items), window: report.window };
+		const plan = { items, itemsSha256: repairDigest(items), window: report.window, ...(report.envelope !== undefined ? { envelope: { ...report.envelope } } : {}) };
+		// The plan write keys on the run's envelope, so a replayed plan with the same `doc_id:seq` returns its first plan id and writes nothing new.
+		const envelope = report.envelope ?? null;
+		const planKey = envelope === null ? null : crossLayerIdempotencyKey(envelope);
+		if (planKey !== null) {
+			const replayed = emittedPlanIds.get(planKey);
+			if (replayed !== undefined) return { ok: true, report, planId: replayed, items, refused: null };
+		}
 		const written = await reach("ledger-unavailable", () =>
 			deps.ledger.emitNote(`reconcile plan: ${items.length} repair(s) for ${report.window.since} to ${report.window.until}`, {
 				action: RECONCILE_PLAN_ACTION,
 				plan,
-			}),
+			}, envelope),
 		);
 		if (!written.stored) {
 			return { ok: false, reason: "plan-not-recorded", detail: "the plan record was not stored (it may be parked); nothing was repaired" };
 		}
+		if (planKey !== null) emittedPlanIds.set(planKey, written.id);
 		return { ok: true, report, planId: written.id, items, refused: null };
 	} catch (cause) {
 		return failureOf(cause);
@@ -571,6 +699,23 @@ export function storedPlanItems(note: LedgerNote | null): RepairItem[] | null {
 }
 
 /**
+ * The envelope a stored plan was made from, or null when the plan carries
+ * none (a plan recorded before the envelope) or its envelope does not read
+ * as one. Lenient: the envelope echoes the run for idempotency, so a bad
+ * echo is absence, never a new refusal.
+ */
+export function storedPlanEnvelope(note: LedgerNote | null): ReconcileEnvelope | null {
+	if (note === null || note.kind !== "note" || note.payload === null) return null;
+	const plan = note.payload.plan;
+	if (!isRecord(plan)) return null;
+	const envelope = plan.envelope;
+	if (!isRecord(envelope)) return null;
+	const { doc_id: docId, seq } = envelope as { doc_id?: unknown; seq?: unknown };
+	if (typeof docId !== "string" || typeof seq !== "number" || !Number.isFinite(seq)) return null;
+	return { doc_id: docId, seq: Math.trunc(seq), arrived_ts: typeof envelope.arrived_ts === "string" ? envelope.arrived_ts : new Date(0).toISOString() };
+}
+
+/**
  * Whether a fresh read's repairs are the stored plan's, or a part of them. A partly applied plan drops its applied items out of a
  * fresh read, so the rest still matches. An item the plan never held, or one whose content changed, is not the plan. An empty
  * fresh read is a plan already applied: `applyRepair` skips every planned key and records the `reconcile.applied` note that an
@@ -594,10 +739,10 @@ function sameItem(left: RepairItem, right: RepairItem): boolean {
  * What a forget invalidates, as `Substrate.memoryForget` does it: the memory and recall generations, which a cached search,
  * recall or brief is keyed under, and the forget mark, which a saved brief (it has no generation) is checked against.
  */
-async function invalidateForgets(deps: ReconcileDeps, ttlS: number): Promise<void> {
-	await reach("cache-unavailable", () => deps.cache.bump(MEMORY_GENERATION_KEY));
-	await reach("cache-unavailable", () => deps.cache.bump(RECALL_GENERATION_KEY));
-	await reach("cache-unavailable", () => deps.cache.markForget(ttlS));
+async function invalidateForgets(deps: ReconcileDeps, ttlS: number, envelope: ReconcileEnvelope | null = null): Promise<void> {
+	await reach("cache-unavailable", () => deps.cache.bump(MEMORY_GENERATION_KEY, envelope));
+	await reach("cache-unavailable", () => deps.cache.bump(RECALL_GENERATION_KEY, envelope));
+	await reach("cache-unavailable", () => deps.cache.markForget(ttlS, envelope));
 }
 
 /**
@@ -605,7 +750,7 @@ async function invalidateForgets(deps: ReconcileDeps, ttlS: number): Promise<voi
  * as the apply left it. Best effort: the cause that stopped the apply is what the caller sees, and a retry of the plan records the
  * apply again, since a key already marked is skipped.
  */
-async function recordPartialApply(deps: ReconcileDeps, planId: string, marked: readonly string[], skipped: ApplyReport["skipped"], cache: ApplyReport["cache"]): Promise<void> {
+async function recordPartialApply(deps: ReconcileDeps, planId: string, marked: readonly string[], skipped: ApplyReport["skipped"], cache: ApplyReport["cache"], envelope: ReconcileEnvelope | null = null): Promise<void> {
 	await deps.ledger
 		.emitNote(`reconcile applied (partial): ${marked.length} marked, ${skipped.length} skipped`, {
 			action: RECONCILE_APPLIED_ACTION,
@@ -613,7 +758,7 @@ async function recordPartialApply(deps: ReconcileDeps, planId: string, marked: r
 			marked,
 			skipped,
 			cache,
-		})
+		}, envelope)
 		.catch(() => undefined);
 }
 
@@ -632,13 +777,15 @@ export async function applyRepair(deps: ReconcileDeps, request: ApplyRequest): P
 	const planId = request.planId;
 	if (!EVENT_ID.test(planId)) return { ok: false, reason: "plan-invalid", detail: "the plan id is malformed" };
 	try {
-		const note = await reach("ledger-unavailable", () => deps.ledger.readEvent(planId));
+		const note = await reach("ledger-unavailable", () => deps.ledger.readEvent(planId, deps.envelope ?? null));
 		if (note === null || note.kind !== "note") return { ok: false, reason: "plan-not-found", detail: "no ledger note has this plan id" };
 		const items = parseStoredPlan(note.payload);
 		if (items === null) return { ok: false, reason: "plan-invalid", detail: "the event is not a reconcile plan, or its items do not match its digest" };
+		// The repair replays the plan's envelope, so the compensating event keys on the same `doc_id:seq` the plan was made from.
+		const envelope = storedPlanEnvelope(note) ?? deps.envelope ?? null;
 
 		const indexItems = items.filter(isIndexMark);
-		const markers = await reach("index-unavailable", () => deps.index.memoryMarkers(indexItems.map((item) => item.entryId)));
+		const markers = await reach("index-unavailable", () => deps.index.memoryMarkers(indexItems.map((item) => item.entryId), envelope));
 		const skipped: ApplyReport["skipped"] = [];
 		const toMark = new Map<string, string[]>();
 		for (const item of indexItems) {
@@ -661,7 +808,7 @@ export async function applyRepair(deps: ReconcileDeps, request: ApplyRequest): P
 			try {
 				for (const [marker, ids] of toMark) {
 					attempted = true;
-					const changed = new Set(await reach("index-unavailable", () => deps.index.markMemoryForgotten(ids, marker)));
+					const changed = new Set(await reach("index-unavailable", () => deps.index.markMemoryForgotten(ids, marker, envelope)));
 					for (const id of ids) {
 						if (changed.has(id)) marked.push(id);
 						else skipped.push({ entryId: id, reason: "raced" });
@@ -669,34 +816,43 @@ export async function applyRepair(deps: ReconcileDeps, request: ApplyRequest): P
 				}
 			} catch (cause) {
 				// Best effort: a failed invalidation must not replace the index cause, and a retry of the plan runs it again.
-				if (cacheItem !== undefined) await invalidateForgets(deps, cacheItem.ttlS).catch(() => undefined);
+				if (cacheItem !== undefined) await invalidateForgets(deps, cacheItem.ttlS, envelope).catch(() => undefined);
 				throw cause;
 			}
 			if (cacheItem !== undefined) {
-				if (attempted) await invalidateForgets(deps, cacheItem.ttlS);
-				else await reach("cache-unavailable", () => deps.cache.markForget(cacheItem.ttlS));
-				const after = await reach("cache-unavailable", () => deps.cache.readForgetMark());
+				if (attempted) await invalidateForgets(deps, cacheItem.ttlS, envelope);
+				else await reach("cache-unavailable", () => deps.cache.markForget(cacheItem.ttlS, envelope));
+				const after = await reach("cache-unavailable", () => deps.cache.readForgetMark(envelope));
 				cache = after.state === "present" ? "marked" : "unverified";
 			}
 		} catch (cause) {
 			// Writes made before this throw stay made: their record goes in before the cause is rethrown.
-			await recordPartialApply(deps, planId, marked, skipped, cache);
+			await recordPartialApply(deps, planId, marked, skipped, cache, envelope);
 			throw cause;
 		}
 
-		const recording = await deps.ledger
-			.emitNote(`reconcile applied: ${marked.length} marked, ${skipped.length} skipped`, {
-				action: RECONCILE_APPLIED_ACTION,
-				planId,
-				marked,
-				skipped,
-				cache,
-			})
-			.then(
-				(written) => ({ recorded: written.stored, recordError: null }),
-				(cause: unknown) => ({ recorded: false, recordError: detailOf(cause) }),
-			);
-		return { ok: true, planId, marked, skipped, cache, ...recording };
+		// The `reconcile.applied` note is the compensating event: a new event naming the resolution, never a mutation of
+		// either branch. It keys on the repair document's `doc_id:seq`, so a re-apply with the same envelope emits nothing new.
+		const repairEventKey = envelope === null ? null : crossLayerRepairIdempotencyKey(envelope.seq);
+		const recording =
+			repairEventKey !== null && emittedCrossLayerKeys.has(repairEventKey)
+				? { recorded: true, recordError: null }
+				: await deps.ledger
+					.emitNote(`reconcile applied: ${marked.length} marked, ${skipped.length} skipped`, {
+						action: RECONCILE_APPLIED_ACTION,
+						planId,
+						marked,
+						skipped,
+						cache,
+					}, envelope)
+					.then(
+						(written) => {
+							if (repairEventKey !== null && written.stored) emittedCrossLayerKeys.add(repairEventKey);
+							return { recorded: written.stored, recordError: null };
+						},
+						(cause: unknown) => ({ recorded: false, recordError: detailOf(cause) }),
+					);
+		return { ok: true, planId, marked, skipped, cache, ...recording, ...(repairEventKey === null ? {} : { repair_event_key: repairEventKey }) };
 	} catch (cause) {
 		return failureOf(cause);
 	}
@@ -714,7 +870,27 @@ export interface LedgerReads {
 
 /** The write the ledger adapter needs: one `note` through the ledger's chained, redacting write path (`Substrate.emit`, or the repair run's direct append). */
 export interface NoteWriter {
-	emit(input: { surface: Surface; kind: "note"; summary: string; payload: Record<string, unknown> }): Promise<{ stored: boolean; event: { id: string } }>;
+	emit(input: { surface: Surface; kind: "note"; summary: string; payload: Record<string, unknown>; doc_id?: string; seq?: number }): Promise<{ stored: boolean; event: { id: string } }>;
+}
+
+/**
+ * One ledger row's envelope reference: the `doc_id`/`seq` columns when the
+ * row carries them, else the stored `_ik` payload key (`doc_id:seq`) the
+ * write path stamps. A row with neither reads as absent — the same way rows
+ * written before the envelope read back — and is never treated as late.
+ */
+function rowEnvelopeOf(row: Record<string, unknown>): { docId: string; seq: number } | null {
+	if (typeof row.doc_id === "string" && typeof row.seq === "number" && Number.isFinite(row.seq)) {
+		return { docId: row.doc_id, seq: Math.trunc(row.seq) };
+	}
+	const payload = decodePayload(row.payload);
+	const key = payload === null ? undefined : payload._ik;
+	if (typeof key !== "string") return null;
+	const at = key.lastIndexOf(":");
+	if (at <= 0) return null;
+	const seq = Number(key.slice(at + 1));
+	if (!Number.isFinite(seq)) return null;
+	return { docId: key.slice(0, at), seq: Math.trunc(seq) };
 }
 
 function decodePayload(raw: unknown): Record<string, unknown> | null {
@@ -732,7 +908,13 @@ function decodePayload(raw: unknown): Record<string, unknown> | null {
 function toNote(row: Record<string, unknown>): LedgerNote {
 	const atMs = epochMsAnyUnit(row.ts);
 	if (!Number.isFinite(atMs)) throw new Error(`ledger row ${String(row.id)} has a ts that is not a time`);
-	return { id: String(row.id), ts: iso(atMs), kind: String(row.kind), payload: decodePayload(row.payload) };
+	const ref = rowEnvelopeOf(row);
+	const note: LedgerNote = { id: String(row.id), ts: iso(atMs), kind: String(row.kind), payload: decodePayload(row.payload) };
+	if (ref !== null) {
+		note.docId = ref.docId;
+		note.seq = ref.seq;
+	}
+	return note;
 }
 
 /**
@@ -756,8 +938,8 @@ export function ledgerFromSubstrate(surface: Surface, reads: LedgerReads, writer
 			const row = await reads.readEvent(id);
 			return row === null ? null : toNote(row);
 		},
-		async emitNote(summary, payload) {
-			const result = await writer.emit({ surface, kind: "note", summary, payload });
+		async emitNote(summary, payload, envelope = null) {
+			const result = await writer.emit({ surface, kind: "note", summary, payload, ...(envelope === null ? {} : { doc_id: envelope.doc_id, seq: envelope.seq }) });
 			return { id: result.event.id, stored: result.stored };
 		},
 	};

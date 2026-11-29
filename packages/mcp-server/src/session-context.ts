@@ -25,6 +25,8 @@ import { sharedDeadline } from "./deadline.ts";
 import { normalizeIdentifier, scopeRepoId } from "./event.ts";
 import { SESSION_ID_RE } from "./planning/presence.ts";
 import { redact } from "./redact.ts";
+import { authorizeEnvelopeTarget, type RepoGate, type RepoScope } from "./repo-scope.ts";
+import type { Surface } from "./types.ts";
 
 /** The most items each list carries. */
 export const SESSION_CONTEXT_LIMITS = { sessions: 20, claims: 20, events: 30, handoffs: 10, planning: 10 } as const;
@@ -191,6 +193,21 @@ export interface SessionContextOptions {
 	nowMs: number;
 	/** Test seam; defaults to {@link SESSION_CONTEXT_BUDGET_MS}. */
 	budgetMs?: number;
+	/**
+	 * Wave 4 (T5): the repository grant the digest is served under. When present the digest is routed through
+	 * {@link authorizeContextTarget} before any source is read; a refused repository answers empty lists with one
+	 * `repo: <reason>` note. Absent, the digest answers unfiltered, which is today's behaviour.
+	 */
+	grant?: { scope: RepoScope; surface: Surface | null } | undefined;
+}
+
+/**
+ * Wave 4 (T5): the digest's repository routing, on the sole-fabric decision table. The context read names a
+ * repository and no graph, so it takes the table's repo-only branch via {@link authorizeEnvelopeTarget} — the same
+ * gate an envelope write to this repository would meet — instead of a second routing rule.
+ */
+export function authorizeContextTarget(scope: RepoScope, surface: Surface | null, repoId: string): RepoGate {
+	return authorizeEnvelopeTarget(scope, surface, { repo: repoId }, () => null);
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -242,6 +259,25 @@ export async function assembleSessionContext(request: SessionContextRequest, sou
 	const { nowMs } = options;
 	const repoScope = scopeRepoId(request.repoId);
 	const own = request.sessionId;
+	// The grant is routed before any source is read: a refusal runs no read and names the table's own reason, so the
+	// digest degrades exactly like an unconfigured source instead of serving rows the caller is not granted.
+	if (options.grant !== undefined) {
+		const gate = authorizeContextTarget(options.grant.scope, options.grant.surface, request.repoId);
+		if (!gate.ok) {
+			return {
+				generated_at: isoOf(nowMs),
+				repo_id: clean(repoScope === "" ? request.repoId : repoScope),
+				for_session: cleanOrNull(own),
+				sessions: [],
+				claims: [],
+				events: [],
+				handoffs: [],
+				planning: [],
+				truncated: { sessions: false, claims: false, events: false, handoffs: false, planning: false },
+				notes: [`repo: ${gate.reason}`],
+			};
+		}
+	}
 	const cap = (list: SessionContextList): number => Math.min(SESSION_CONTEXT_LIMITS[list], request.limit === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.trunc(request.limit)));
 	const deadline = sharedDeadline(options.budgetMs ?? SESSION_CONTEXT_BUDGET_MS, "session context");
 	const notes: string[] = [];

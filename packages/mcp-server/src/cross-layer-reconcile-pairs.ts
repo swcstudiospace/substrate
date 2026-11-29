@@ -27,8 +27,10 @@ import { createHash } from "node:crypto";
 import { BreakerOpenError } from "@substrate/observability";
 import { type CacheRedis, cacheKey, GRAPHS_GENERATION_KEY, graphGenerationKey } from "./cache.ts";
 import { isRecord } from "./corpus/validate.ts";
+import { crossLayerIdempotencyKey } from "./cross-layer-reconcile.ts";
 import { type EventQuery, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { type LedgerNote, type LedgerReads, RECONCILE_REPORT_MAX, type ReconcileLedger } from "./cross-layer-reconcile.ts";
+import { lateReconcileIds, type EnvelopedRowRef, type ReconcileEnvelope } from "./reconcile.ts";
 import { redact } from "./redact.ts";
 import type { IndexStore } from "./index-store.ts";
 import { SURFACES } from "./types.ts";
@@ -50,7 +52,7 @@ const SESSION_REF_PREFIX = "session:";
 
 /** The ledger read the index -> ledger pair needs: one graph's event ids, oldest first. */
 export interface PairLedger {
-	graphEvents(graphId: string): Promise<{ ids: string[]; truncated: boolean }>;
+	graphEvents(graphId: string, envelope?: ReconcileEnvelope | null): Promise<{ ids: string[]; truncated: boolean; late?: string[] }>;
 }
 
 export interface PairMemoryRow {
@@ -72,8 +74,8 @@ export interface PairNode {
 
 /** The index reads both pairs need. `null` from `graphNodes` means the index holds no graph row for the id. */
 export interface PairIndex {
-	graphMemory(graphId: string, limit: number): Promise<{ rows: PairMemoryRow[]; truncated: boolean }>;
-	graphNodes(graphId: string): Promise<PairNode[] | null>;
+	graphMemory(graphId: string, limit: number, envelope?: ReconcileEnvelope | null): Promise<{ rows: PairMemoryRow[]; truncated: boolean }>;
+	graphNodes(graphId: string, envelope?: ReconcileEnvelope | null): Promise<PairNode[] | null>;
 }
 
 /** What the cache holds for a graph's view, read without writing. */
@@ -85,9 +87,9 @@ export type CachedGraph =
 
 export interface PairCache {
 	/** The graph's current generation: the key every graph view is cached under. Read-only. */
-	graphGeneration(graphId: string): Promise<string>;
+	graphGeneration(graphId: string, envelope?: ReconcileEnvelope | null): Promise<string>;
 	/** The graph view cached under one surface, at the graph's current generation. */
-	cachedGraph(graphId: string, surface: string): Promise<CachedGraph>;
+	cachedGraph(graphId: string, surface: string, envelope?: ReconcileEnvelope | null): Promise<CachedGraph>;
 }
 
 export interface PairDeps {
@@ -95,6 +97,12 @@ export interface PairDeps {
 	index: PairIndex;
 	cache: PairCache;
 	now: () => number;
+	/**
+	 * The run's envelope (`doc_id/seq/arrived_ts`). Every read carries it and
+	 * the report echoes it, so a replayed run keys on the same `doc_id:seq`.
+	 * Absent for runs made without one: the reads then carry none.
+	 */
+	envelope?: ReconcileEnvelope | undefined;
 }
 
 export interface PairOptions {
@@ -159,6 +167,10 @@ interface PairReportBase<M> {
 	/** The layer the reason is about, or null. */
 	layer: PairLayer | null;
 	mismatches: { count: number; first: M | null; items: M[] };
+	/** The run's envelope, echoed so a replay carries the same `doc_id:seq`. Absent for runs made without one. */
+	envelope?: ReconcileEnvelope | undefined;
+	/** Ledger row ids flagged late by per-document `seq` during the run's reads. Accepted, never dropped. */
+	late?: string[] | undefined;
 }
 
 export interface IndexLedgerReport extends PairReportBase<IndexLedgerMismatch> {
@@ -236,16 +248,17 @@ const EMPTY_INDEX_LEDGER: IndexLedgerCounts = {
  * reference is counted as `sessionRefs` and not judged: it names a session, not an event. Judged rows are matched by membership;
  * the reported first mismatch is the first such row in the index's own order (newest first).
  */
-export async function reconcileIndexLedger(graphId: string, deps: PairDeps, options: PairOptions): Promise<IndexLedgerReport> {
+export async function reconcileIndexLedger(graphId: string, deps: PairDeps, options: PairOptions, envelope: ReconcileEnvelope | null = deps.envelope ?? null): Promise<IndexLedgerReport> {
 	assertOptions(options);
 	try {
-		const events = await reachLayer("ledger", () => deps.ledger.graphEvents(graphId));
-		const memory = await reachLayer("index", () => deps.index.graphMemory(graphId, PAIR_INDEX_ROWS));
+		const events = await reachLayer("ledger", () => deps.ledger.graphEvents(graphId, envelope));
+		const memory = await reachLayer("index", () => deps.index.graphMemory(graphId, PAIR_INDEX_ROWS, envelope));
 		const counts: IndexLedgerCounts = { ...EMPTY_INDEX_LEDGER, ledgerEvents: events.ids.length, indexRows: memory.rows.length };
+		const echo = { ...(envelope !== null ? { envelope: { ...envelope } } : {}), ...((events.late !== undefined && events.late.length > 0) ? { late: [...events.late] } : {}) };
 		const base = { pair: "index-ledger" as const, graphId, layer: null };
 
-		if (events.truncated) return { ...base, verdict: "incomplete", reason: "ledger-truncated", layer: "ledger", counts, mismatches: { ...NO_MISMATCHES, items: [] } };
-		if (memory.truncated) return { ...base, verdict: "incomplete", reason: "index-rows-truncated", layer: "index", counts, mismatches: { ...NO_MISMATCHES, items: [] } };
+		if (events.truncated) return { ...base, ...echo, verdict: "incomplete", reason: "ledger-truncated", layer: "ledger", counts, mismatches: { ...NO_MISMATCHES, items: [] } };
+		if (memory.truncated) return { ...base, ...echo, verdict: "incomplete", reason: "index-rows-truncated", layer: "index", counts, mismatches: { ...NO_MISMATCHES, items: [] } };
 
 		const inLedger = new Set(events.ids);
 		const cutoff = deps.now() - options.settleMs;
@@ -265,10 +278,10 @@ export async function reconcileIndexLedger(graphId: string, deps: PairDeps, opti
 			}
 		}
 		const mismatches = capped(found);
-		return { ...base, verdict: mismatches.count > 0 ? "drift" : "clean", reason: null, counts, mismatches };
+		return { ...base, ...echo, verdict: mismatches.count > 0 ? "drift" : "clean", reason: null, counts, mismatches };
 	} catch (cause) {
 		if (cause instanceof PairUnavailable) {
-			return { pair: "index-ledger", ...unavailableReport<IndexLedgerMismatch>(graphId, cause), counts: { ...EMPTY_INDEX_LEDGER } };
+			return { pair: "index-ledger", ...unavailableReport<IndexLedgerMismatch>(graphId, cause), counts: { ...EMPTY_INDEX_LEDGER }, ...(envelope !== null ? { envelope: { ...envelope } } : {}) };
 		}
 		throw cause;
 	}
@@ -295,10 +308,12 @@ const EMPTY_CACHE_INDEX: CacheIndexCounts = {
  * compare, and it stands in for no other surface: a stale entry under a named surface is drift even when the anonymous surface
  * holds nothing. A disabled or unreadable cache, or a malformed entry under any surface, is `unavailable`.
  */
-export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, "index" | "cache">): Promise<CacheIndexReport> {
+export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, "index" | "cache">, envelope: ReconcileEnvelope | null = null): Promise<CacheIndexReport> {
+	const echo = envelope === null ? {} : { envelope: { ...envelope } };
 	const unavailable = (reason: "cache-disabled" | "cache-malformed"): CacheIndexReport => ({
 		pair: "cache-index",
 		graphId,
+		...echo,
 		verdict: "unavailable",
 		reason,
 		layer: "cache",
@@ -308,6 +323,7 @@ export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, 
 	const moved = (): CacheIndexReport => ({
 		pair: "cache-index",
 		graphId,
+		...echo,
 		verdict: "incomplete",
 		reason: "generation-moved",
 		layer: "cache",
@@ -315,18 +331,18 @@ export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, 
 		mismatches: { ...NO_MISMATCHES, items: [] },
 	});
 	try {
-		const generation = await reachLayer("cache", () => deps.cache.graphGeneration(graphId));
+		const generation = await reachLayer("cache", () => deps.cache.graphGeneration(graphId, envelope));
 		const held: Array<{ surface: string; nodes: PairNode[] }> = [];
 		for (const surface of PAIR_SURFACES) {
-			const cached = await reachLayer("cache", () => deps.cache.cachedGraph(graphId, surface));
+			const cached = await reachLayer("cache", () => deps.cache.cachedGraph(graphId, surface, envelope));
 			if (cached.state === "disabled") return unavailable("cache-disabled");
 			if (cached.state === "malformed") return unavailable("cache-malformed");
 			if (cached.state === "present") held.push({ surface, nodes: cached.nodes });
 		}
-		const indexNodes = (await reachLayer("index", () => deps.index.graphNodes(graphId))) ?? [];
+		const indexNodes = (await reachLayer("index", () => deps.index.graphNodes(graphId, envelope))) ?? [];
 		// A claim or release that advanced the generation during these reads left the views and the index on different generations:
 		// the old views are retired entries `graph_get` can no longer reach, so the pair cannot judge them and must not report drift.
-		if ((await reachLayer("cache", () => deps.cache.graphGeneration(graphId))) !== generation) return moved();
+		if ((await reachLayer("cache", () => deps.cache.graphGeneration(graphId, envelope))) !== generation) return moved();
 		const counts: CacheIndexCounts = {
 			...EMPTY_CACHE_INDEX,
 			cacheState: held.length > 0 ? "present" : "absent",
@@ -356,10 +372,10 @@ export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, 
 			}
 		}
 		const mismatches = capped(found);
-		return { pair: "cache-index", graphId, verdict: mismatches.count > 0 ? "drift" : "clean", reason: null, layer: null, counts, mismatches };
+		return { pair: "cache-index", graphId, ...echo, verdict: mismatches.count > 0 ? "drift" : "clean", reason: null, layer: null, counts, mismatches };
 	} catch (cause) {
 		if (cause instanceof PairUnavailable) {
-			return { pair: "cache-index", ...unavailableReport<CacheIndexMismatch>(graphId, cause), counts: { ...EMPTY_CACHE_INDEX } };
+			return { pair: "cache-index", ...unavailableReport<CacheIndexMismatch>(graphId, cause), counts: { ...EMPTY_CACHE_INDEX }, ...echo };
 		}
 		throw cause;
 	}
@@ -367,9 +383,11 @@ export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, 
 
 /** Both pairs for one graph. Read-only: it is the scheduled comparison, and it never repairs. */
 export async function runPairReconcile(graphId: string, deps: PairDeps, options: PairOptions): Promise<{ indexLedger: IndexLedgerReport; cacheIndex: CacheIndexReport }> {
+	// Every read carries the run's envelope, so a replayed run keys on the same `doc_id:seq`.
+	const envelope = deps.envelope ?? null;
 	return {
-		indexLedger: await reconcileIndexLedger(graphId, deps, options),
-		cacheIndex: await reconcileCacheIndex(graphId, deps),
+		indexLedger: await reconcileIndexLedger(graphId, deps, options, envelope),
+		cacheIndex: await reconcileCacheIndex(graphId, deps, envelope),
 	};
 }
 
@@ -396,11 +414,21 @@ export interface CacheIndexRepairPlan {
 	itemsSha256: string;
 	/** Digest of the cache and index state the plan was made from. Apply refuses when a fresh read digests differently. */
 	stateSha256: string;
+	/** The run's envelope the plan was made from. Absent for plans recorded before the envelope. */
+	envelope?: ReconcileEnvelope | undefined;
+}
+
+/** Plan ids by the run envelope's idempotency key and graph. A replayed plan with the same key returns its first plan id and writes nothing new. */
+const emittedPairPlanIds = new Map<string, string>();
+
+/** Forget emitted pair plan ids. Tests use it to isolate cases; the server never calls it. */
+export function clearEmittedPairPlanIds(): void {
+	emittedPairPlanIds.clear();
 }
 
 /** The one write the repair makes. `ReadThroughCache.bump` satisfies it. */
 export interface PairCacheBumper {
-	bump(key: string): Promise<void>;
+	bump(key: string, envelope?: ReconcileEnvelope | null): Promise<void>;
 }
 
 /** The ledger the plan is recorded in and read back from. `ReconcileLedger` satisfies it. */
@@ -456,14 +484,22 @@ function stateDigest(report: CacheIndexReport): string {
 export async function planCacheIndexRepair(ledger: Pick<ReconcileLedger, "emitNote">, report: CacheIndexReport): Promise<CacheIndexPlanRun> {
 	if (report.verdict !== "drift") return { ok: true, planId: null, refused: "not-drift" };
 	const items = cacheBumpItems(report.graphId);
-	const plan = { pair: "cache-index", graphId: report.graphId, items, itemsSha256: planDigest(report.graphId, items), stateSha256: stateDigest(report) };
+	// The plan write keys on the run's envelope, so a replayed plan with the same `doc_id:seq` returns its first plan id and writes nothing new.
+	const envelope = report.envelope ?? null;
+	const planKey = envelope === null ? null : `${crossLayerIdempotencyKey(envelope)}:${report.graphId}`;
+	if (planKey !== null) {
+		const replayed = emittedPairPlanIds.get(planKey);
+		if (replayed !== undefined) return { ok: true, planId: replayed, items };
+	}
+	const plan = { pair: "cache-index", graphId: report.graphId, items, itemsSha256: planDigest(report.graphId, items), stateSha256: stateDigest(report), ...(envelope === null ? {} : { envelope: { ...envelope } }) };
 	let written: { id: string; stored: boolean };
 	try {
-		written = await ledger.emitNote(`reconcile plan: cache-index drift for ${report.graphId}: ${items.length} bump(s)`, { action: CACHE_INDEX_PLAN_ACTION, plan });
+		written = await ledger.emitNote(`reconcile plan: cache-index drift for ${report.graphId}: ${items.length} bump(s)`, { action: CACHE_INDEX_PLAN_ACTION, plan }, envelope);
 	} catch (cause) {
 		return { ok: false, reason: "unavailable", detail: detailOf(cause) };
 	}
 	if (!written.stored) return { ok: false, reason: "plan-not-recorded", detail: "the plan record was not stored (it may be parked); nothing was repaired" };
+	if (planKey !== null) emittedPairPlanIds.set(planKey, written.id);
 	return { ok: true, planId: written.id, items };
 }
 
@@ -479,7 +515,11 @@ function parseStoredPlan(planId: string, payload: Record<string, unknown> | null
 	if (!Array.isArray(items) || items.length !== expected.length) return null;
 	if (!items.every((item, i) => isRecord(item) && item.action === "bump" && item.key === expected[i]?.key)) return null;
 	if (planDigest(graphId, expected) !== itemsSha256) return null;
-	return { planId, graphId, items: expected, itemsSha256, stateSha256 };
+	// The plan's envelope echoes the run for idempotency; a bad echo is absence, never a new refusal.
+	const envelope = isRecord(raw.envelope) && typeof raw.envelope.doc_id === "string" && typeof raw.envelope.seq === "number" && Number.isFinite(raw.envelope.seq)
+		? { doc_id: raw.envelope.doc_id, seq: Math.trunc(raw.envelope.seq), arrived_ts: typeof raw.envelope.arrived_ts === "string" ? raw.envelope.arrived_ts : new Date(0).toISOString() }
+		: undefined;
+	return { planId, graphId, items: expected, itemsSha256, stateSha256, ...(envelope === undefined ? {} : { envelope }) };
 }
 
 /**
@@ -502,7 +542,8 @@ export async function applyCacheIndexRepair(ports: CacheIndexRepairPorts, reques
 	if (note === null || note.kind !== "note") return { ok: false, reason: "plan-not-found", detail: "no ledger note has this plan id; nothing was changed" };
 	const plan = parseStoredPlan(planId, note.payload);
 	if (plan === null) return { ok: false, reason: "plan-invalid", detail: "the event is not a cache-index repair plan, or its items do not match its digest; nothing was changed" };
-	const fresh = await reconcileCacheIndex(plan.graphId, ports);
+	// The fresh read replays the plan's envelope, so the digest comparison replays the same `doc_id:seq` the plan was made from.
+	const fresh = await reconcileCacheIndex(plan.graphId, ports, plan.envelope ?? null);
 	if (fresh.verdict === "incomplete" || fresh.verdict === "unavailable") {
 		return { ok: false, reason: "unavailable", detail: `the fresh read is ${fresh.verdict}${fresh.reason === null ? "" : ` (${fresh.reason})`}; nothing was changed` };
 	}
@@ -512,7 +553,7 @@ export async function applyCacheIndexRepair(ports: CacheIndexRepairPorts, reques
 	const bumped: string[] = [];
 	for (const item of plan.items) {
 		try {
-			await ports.cache.bump(item.key);
+			await ports.cache.bump(item.key, plan.envelope ?? null);
 		} catch (cause) {
 			return { ok: false, reason: "unavailable", detail: `${detailOf(cause)}; bumped ${bumped.length} of ${plan.items.length}` };
 		}
@@ -525,15 +566,42 @@ export async function applyCacheIndexRepair(ports: CacheIndexRepairPorts, reques
 // Adapters over the stores' existing read paths
 // ---------------------------------------------------------------------------
 
-/** The ledger's graph read: `GreptimeClient.queryEvents`, matched on `graph_id`, oldest first. */
+/**
+ * The ledger's graph read: `GreptimeClient.queryEvents`, matched on `graph_id`, oldest first. Late rows are flagged from the
+ * rows' own envelope references (`doc_id`/`seq` columns, else the stored `_ik` payload key) at read time; the write path never
+ * reorders, and rows without an envelope read back the way rows written before the envelope read.
+ */
 export function pairLedgerFrom(reads: LedgerReads): PairLedger {
 	return {
 		async graphEvents(graphId) {
 			const query: EventQuery = { match: { graph_id: graphId }, order: "asc", limit: PAIR_LEDGER_LIMIT };
 			const rows = await reads.queryEvents(query);
-			return { ids: rows.map((row) => String(row.id)), truncated: rows.length >= PAIR_LEDGER_LIMIT };
+			const refs: EnvelopedRowRef[] = [];
+			for (const row of rows) {
+				const ref = pairRowRef(row);
+				if (ref !== null) refs.push(ref);
+			}
+			const late = lateReconcileIds(refs);
+			return { ids: rows.map((row) => String(row.id)), truncated: rows.length >= PAIR_LEDGER_LIMIT, ...(late.length === 0 ? {} : { late }) };
 		},
 	};
+}
+
+/** One graph row's envelope reference, or null when the row carries none. */
+function pairRowRef(row: Record<string, unknown>): EnvelopedRowRef | null {
+	if (typeof row.id !== "string") return null;
+	if (typeof row.doc_id === "string" && typeof row.seq === "number" && Number.isFinite(row.seq)) {
+		return { id: row.id, doc_id: row.doc_id, seq: Math.trunc(row.seq) };
+	}
+	const raw = row.payload;
+	const payload = typeof raw === "string" ? (() => { try { return JSON.parse(raw) as unknown; } catch { return null; } })() : raw;
+	const key = isRecord(payload) ? payload._ik : undefined;
+	if (typeof key !== "string") return null;
+	const at = key.lastIndexOf(":");
+	if (at <= 0) return null;
+	const seq = Number(key.slice(at + 1));
+	if (!Number.isFinite(seq)) return null;
+	return { id: row.id, doc_id: key.slice(0, at), seq: Math.trunc(seq) };
 }
 
 /**

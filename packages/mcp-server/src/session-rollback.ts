@@ -29,6 +29,11 @@
  * event hash, and the entries that would be forgotten) and NOTHING the rollback itself creates: the client takes a
  * pre-restore checkpoint between planning and committing, and a digest over the checkpoint list would make every
  * rollback answer `stale-plan`.
+ *
+ * Wave 4 (T5) sole fabric: every emission below rides the one envelope path — builder drafts are lifted with
+ * `toSessionEventInput` and checked with `checkSessionEventEnvelope`, so checkpoints, rollbacks, refusals and
+ * forget-batch notes share the Wave 2/3 kernel and no parallel emission path can drift from it. Replays carry the
+ * builder idempotency key (a retry is a no-op); refusals carry only the `ROLLBACK_REFUSAL_REASONS` reasons.
  */
 import { CHECKPOINT_VERIFY_STATUSES } from "./checkpoint-verify.ts";
 import { sharedDeadline } from "./deadline.ts";
@@ -55,8 +60,10 @@ import {
 	buildCheckpointEvent,
 	buildRollbackEvent,
 	buildRollbackRefusedEvent,
+	checkSessionEventEnvelope,
 	parseCheckpointPayload,
 	parseRollbackPayload,
+	toSessionEventInput,
 	type CheckpointPayload,
 	type RefusedPayload,
 	type RollbackPayload,
@@ -254,6 +261,18 @@ function refuse(code: RollbackErrorCode, message: string, extra: Partial<Rollbac
 }
 
 const RETRYABLE = { retryable: true } as const;
+
+/**
+ * The one way an emission below reaches the ledger. The input is checked with the Wave 2/3 envelope kernel before
+ * it is emitted, so a malformed emission is refused with the kernel's own reason text. A refusal throws
+ * `InvalidEventError`, which each caller below already maps to `invalid-payload` exactly like a ledger-side refusal —
+ * no new refusal vocabulary reaches any caller.
+ */
+async function emitSessionEvent(deps: SessionRollbackDeps, input: EventInput): Promise<EmitOutcome> {
+	const checked = checkSessionEventEnvelope(input);
+	if (!checked.ok) throw new InvalidEventError(checked.reason);
+	return deps.emit(checked.input);
+}
 
 type Rec = Record<string, unknown>;
 
@@ -521,17 +540,19 @@ async function recordCheckpoint(deps: SessionRollbackDeps, sessionId: string, pa
 			throw cause;
 		}
 
+		const input = toSessionEventInput(caller.surface, sessionId, draft);
+		if (!keepKey) {
+			// A different checkpoint already owns this (session, seq): the ckpt_id lookup above still makes a retry of
+			// THIS checkpoint a no-op, but the ledger must not mistake it for the other one's replay. The envelope key
+			// (`doc_id:seq`) names the same key as the builder key, so both go.
+			delete input.idempotency_key;
+			delete input.doc_id;
+			delete input.seq;
+		}
+
 		let emitted: EmitOutcome;
 		try {
-			emitted = await deps.emit({
-				surface: caller.surface,
-				kind: draft.kind,
-				summary: draft.summary,
-				actor: "agent",
-				session_id: sessionId,
-				payload: { ...draft.payload },
-				...(keepKey && draft.idempotency_key !== undefined ? { idempotency_key: draft.idempotency_key } : {}),
-			});
+			emitted = await emitSessionEvent(deps, { ...input, actor: "agent" });
 		} catch (cause) {
 			if (cause instanceof InvalidEventError || cause instanceof IdempotencyRefusal) return failure("invalid-payload", describe(cause));
 			throw cause;
@@ -845,7 +866,7 @@ async function commitRefused(deps: SessionRollbackDeps, request: RefusedRequest,
 	}
 	let emitted: EmitOutcome;
 	try {
-		emitted = await deps.emit({ surface: caller.surface, kind: draft.kind, summary: draft.summary, actor: "agent", session_id: request.session_id, payload: { ...draft.payload } });
+		emitted = await emitSessionEvent(deps, toSessionEventInput(caller.surface, request.session_id, draft));
 	} catch (cause) {
 		if (cause instanceof InvalidEventError || cause instanceof IdempotencyRefusal) return failure("invalid-payload", describe(cause));
 		throw cause;
@@ -950,7 +971,9 @@ async function recordBatch(deps: SessionRollbackDeps, ctx: PlanContext, caller: 
 	const forgetId = forgetIdFor(request);
 	let emitted: EmitOutcome;
 	try {
-		emitted = await deps.emit({
+		// No builder owns this note's shape, so it is lifted by hand — but it still passes the envelope kernel on the
+		// way out, so no parallel emission path bypasses the shared schema.
+		emitted = await emitSessionEvent(deps, {
 			surface: caller.surface,
 			kind: "note",
 			summary: `session rollback ${ctx.rollbackId}: forget batch ${forgetId} (${request.entry_ids.length} entries) started`,
@@ -1156,18 +1179,14 @@ async function commitCommitted(deps: SessionRollbackDeps, request: CommittedRequ
 		if (cause instanceof SessionEventError) return failure("invalid-payload", cause.message);
 		throw cause;
 	}
+	const input = toSessionEventInput(caller.surface, sessionId, draft);
+	if (request.local_only) {
+		// The payload is a fixed contract with no room for a flag, so a local-only commit says so in the summary.
+		input.summary = `${input.summary} (local-only: the checkpoint was not anchored)`;
+	}
 	let emitted: EmitOutcome;
 	try {
-		emitted = await deps.emit({
-			surface: caller.surface,
-			kind: draft.kind,
-			// The payload is a fixed contract with no room for a flag, so a local-only commit says so in the summary.
-			summary: request.local_only ? `${draft.summary} (local-only: the checkpoint was not anchored)` : draft.summary,
-			actor: "agent",
-			session_id: sessionId,
-			payload: { ...draft.payload },
-			...(draft.idempotency_key !== undefined ? { idempotency_key: draft.idempotency_key } : {}),
-		});
+		emitted = await emitSessionEvent(deps, { ...input, actor: "agent" });
 	} catch (cause) {
 		if (cause instanceof InvalidEventError || cause instanceof IdempotencyRefusal) return failure("invalid-payload", describe(cause));
 		throw cause;

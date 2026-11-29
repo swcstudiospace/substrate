@@ -8,20 +8,29 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { CircuitBreaker, gatedFetch, type PlaneSample } from "@substrate/observability";
 import { HindsightFake } from "../hindsight-fake.ts";
+import { checkEnvelope } from "../event.ts";
 import {
 	bankForSurface,
+	checkHindsightEnvelope,
 	clearEnsuredBanks,
+	dedupeRetainItems,
 	deleteBank,
 	deleteDocument,
 	ensureBank,
+	envelopeOfHit,
 	getDocument,
 	hindsightBanksFromEnv,
+	hindsightEnvelope,
 	hindsightFromEnv,
+	hindsightIdempotencyKey,
 	hindsightOp,
+	lateHindsightIds,
+	orderHindsightForRead,
 	patchDocumentTags,
 	probeHealth,
 	probeVersion,
 	recallBank,
+	retainIdempotencyKey,
 	retainMemories,
 	type HindsightConfig,
 } from "./hindsight.ts";
@@ -361,5 +370,102 @@ describe("the plane gate (uplift-2 R2)", () => {
 		const missing = await getDocument(CONFIG, "sub-cursor", "nope", fetchImpl);
 		expect(missing).toEqual({ ok: true, value: null });
 		expect(breaker.state()).toBe("closed");
+	});
+});
+
+describe("the envelope (wave 2/3 sole-fabric)", () => {
+	test("the builder truncates seq and the key is doc_id:seq through the shared kernel", () => {
+		const envelope = hindsightEnvelope("mwd_1", 7.9, "2026-11-29T00:00:00.000Z");
+		expect(envelope).toEqual({ doc_id: "mwd_1", seq: 7, arrived_ts: "2026-11-29T00:00:00.000Z" });
+		expect(hindsightIdempotencyKey(envelope)).toBe("mwd_1:7");
+		// A replayed write keys the same: first-write-wins, a replay is a no-op.
+		expect(hindsightIdempotencyKey(hindsightEnvelope("mwd_1", 7, "2026-11-29T00:00:01.000Z"))).toBe("mwd_1:7");
+	});
+
+	test("validation is the shared kernel: no new refusal vocabulary", () => {
+		const good = { surface: "cursor", kind: "note", summary: "x" };
+		expect(checkHindsightEnvelope(good)).toEqual(checkEnvelope(good));
+		for (const bad of [null, 42, "nope", {}, { surface: "nope", kind: "note", summary: "x" }]) {
+			expect(checkHindsightEnvelope(bad)).toEqual(checkEnvelope(bad));
+		}
+	});
+
+	test("a hit's envelope is its document_id and seq; less reads as none", () => {
+		expect(envelopeOfHit({ id: "m1", document_id: "mwd_1", seq: 3 })).toEqual({ id: "m1", doc_id: "mwd_1", seq: 3 });
+		expect(envelopeOfHit({ id: "m1", document_id: "mwd_1" })).toBeNull();
+		expect(envelopeOfHit({ id: "m1", seq: 3 })).toEqual({ id: "m1", doc_id: "m1", seq: 3 });
+		expect(envelopeOfHit({ id: "", seq: 3 })).toBeNull();
+		expect(envelopeOfHit({ id: "m1", document_id: "mwd_1", seq: Number.NaN })).toBeNull();
+	});
+
+	test("stale and superseded hits flag at read time, accepted never reordered or dropped", () => {
+		const hits = [
+			{ id: "new", document_id: "mwd_1", seq: 9 },
+			{ id: "old", document_id: "mwd_1", seq: 4 },
+			{ id: "other", document_id: "mwd_2", seq: 1 },
+			{ id: "no-envelope", document_id: "mwd_3" },
+		];
+		expect(lateHindsightIds(hits)).toEqual(["old"]);
+		// Order-independent: the same arrivals in arrival order flag the same hit.
+		expect(lateHindsightIds([...hits].reverse())).toEqual(["old"]);
+		// The input is arrival order and is never mutated.
+		const frozen = hits.map((hit) => ({ ...hit }));
+		lateHindsightIds(hits);
+		expect(hits).toEqual(frozen);
+	});
+
+	test("the read-time view sorts per-document seq without touching arrival order", () => {
+		const rows = [
+			{ id: "b", doc_id: "mwd_1", seq: 9 },
+			{ id: "a", doc_id: "mwd_1", seq: 4 },
+		];
+		expect(orderHindsightForRead(rows).map((row) => row.id)).toEqual(["a", "b"]);
+		expect(rows.map((row) => row.id)).toEqual(["b", "a"]);
+	});
+
+	test("ingest dedups by envelope key: first-write-wins, a replay is a no-op", () => {
+		const first = { content: "fence the lease", tags: [], document_id: "mwd_1", seq: 3 };
+		const replay = { content: "changed", tags: [], document_id: "mwd_1", seq: 3 };
+		const next = { content: "more", tags: [], document_id: "mwd_1", seq: 4 };
+		expect(retainIdempotencyKey(first)).toBe("mwd_1:3");
+		expect(retainIdempotencyKey({ content: "x", tags: [], document_id: "mwd_1" })).toBe("mwd_1");
+		expect(dedupeRetainItems([first, replay, next])).toEqual([first, next]);
+	});
+
+	test("a replayed batch retains once; seq mirrors into metadata so recall carries it", async () => {
+		const fake = setup();
+		const retained = await retainMemories(
+			CONFIG,
+			"sub-cursor",
+			[
+				{ content: "fence the lease", tags: ["cursor"], document_id: "mwd_9", seq: 7 },
+				{ content: "replay", tags: ["cursor"], document_id: "mwd_9", seq: 7 },
+			],
+			fake.fetch,
+		);
+		expect(retained).toEqual({ ok: true, value: { items_count: 1 } });
+		expect(fake.retains.length).toBe(1);
+		expect(fake.retains[0]?.item).toMatchObject({ document_id: "mwd_9", metadata: { seq: "7" } });
+
+		const recalled = await recallBank(CONFIG, "sub-cursor", { query: "lease" }, fake.fetch);
+		expect(recalled.ok).toBe(true);
+		if (!recalled.ok) return;
+		const carried = recalled.value.find((hit) => hit.document_id === "mwd_9");
+		expect(carried).toMatchObject({ seq: 7 });
+	});
+
+	test("recall carries the envelope: seq from metadata, arrival from the plane", async () => {
+		const fake = setup();
+		fake.seed("sub-cursor", [
+			{ id: "m1", text: "fence the lease", document_id: "mwd_1", tags: [], metadata: { seq: "9" }, arrived_ts: "2026-11-29T00:00:00.000Z" },
+		]);
+		const recalled = await recallBank(CONFIG, "sub-cursor", { query: "lease" }, fake.fetch);
+		expect(recalled.ok).toBe(true);
+		if (!recalled.ok) return;
+		expect(recalled.value.length).toBe(1);
+		expect(recalled.value).toMatchObject([{ seq: 9, arrived_ts: "2026-11-29T00:00:00.000Z" }]);
+		const first = recalled.value[0];
+		if (!first) throw new Error("expected one hit");
+		expect(envelopeOfHit(first)).toEqual({ id: "m1", doc_id: "mwd_1", seq: 9 });
 	});
 });

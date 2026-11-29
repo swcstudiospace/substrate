@@ -38,6 +38,7 @@ import {
 	runPairReconcile,
 } from "./cross-layer-reconcile-pairs.ts";
 import {
+	crossLayerEnvelope,
 	type CrossLayerReport,
 	type LedgerReads,
 	type NoteWriter,
@@ -49,6 +50,7 @@ import {
 	ledgerFromSubstrate,
 	runScheduledReconcile,
 } from "./cross-layer-reconcile.ts";
+import type { ReconcileEnvelope } from "./reconcile.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
 import { IndexStore } from "./index-store.ts";
 
@@ -78,8 +80,8 @@ const READ_ONLY_WRITER: NoteWriter = {
 };
 
 /** The reconcile's ports, wired to the real stores: the ledger's reads, the index, the cache. */
-export function scheduledDeps(stores: { reads: LedgerReads; index: ReconcileIndex; cache: ReconcileCache }, now: () => number): ReconcileDeps {
-	return { ledger: ledgerFromSubstrate("substrate", stores.reads, READ_ONLY_WRITER), index: stores.index, cache: stores.cache, now };
+export function scheduledDeps(stores: { reads: LedgerReads; index: ReconcileIndex; cache: ReconcileCache }, now: () => number, envelope?: ReconcileEnvelope): ReconcileDeps {
+	return { ledger: ledgerFromSubstrate("substrate", stores.reads, READ_ONLY_WRITER), index: stores.index, cache: stores.cache, now, ...(envelope === undefined ? {} : { envelope: { ...envelope } }) };
 }
 
 function cacheLine(cache: CrossLayerReport["layers"]["cache"]): string {
@@ -110,6 +112,8 @@ export function renderReport(report: CrossLayerReport): string {
 		`  mismatches: ${mismatches.count}`,
 	];
 	if (mismatches.first !== null) lines.push(`  first: ${mismatches.first.layer} ${mismatches.first.key} (${mismatches.first.reason})`);
+	// Late rows are accepted, never dropped: the journal names how many the read flagged.
+	if (report.late !== undefined && report.late.length > 0) lines.push(`  late: ${report.late.length} row(s) behind their document tip`);
 	return `${lines.join("\n")}\n`;
 }
 
@@ -209,8 +213,8 @@ export function parseCacheIndexArgs(argv: readonly string[]): CacheIndexArgs {
  * The cache-index repair's plan run: one read of the graph's cache and index, then ONE `reconcile.plan.cache-index` note when that read
  * is drift. Repairs nothing. An incomplete or unavailable read plans nothing and says why.
  */
-export async function runCacheIndexPlan(ports: CacheIndexRepairPorts, graphId: string): Promise<TickResult> {
-	const report = await reconcileCacheIndex(graphId, ports);
+export async function runCacheIndexPlan(ports: CacheIndexRepairPorts, graphId: string, envelope: ReconcileEnvelope | null = null): Promise<TickResult> {
+	const report = await reconcileCacheIndex(graphId, ports, envelope);
 	const line = renderPairLine(report);
 	if (report.verdict === "incomplete" || report.verdict === "unavailable") {
 		const reason = report.reason === null ? "" : ` (${report.reason})`;
@@ -260,9 +264,13 @@ async function main(argv: string[]): Promise<number> {
 	// With the cache off the mark reads `disabled` and the cache layer is reported as not checked, never as drift.
 	const cache = createReadThroughCache(config);
 	try {
-		const deps = scheduledDeps({ reads: greptime, index, cache }, () => Date.now());
+		// One envelope for the whole tick: every read of the run carries the same `doc_id/seq/arrived_ts` stamped from the
+		// server clock, so a replay keys on the same idempotency key and a re-run is a no-op.
+		const at = Date.now();
+		const envelope = crossLayerEnvelope(at, new Date(at).toISOString());
+		const deps = scheduledDeps({ reads: greptime, index, cache }, () => Date.now(), envelope);
 		const options = reconcileOptionsFor(config);
-		const pairDeps: PairDeps = { ledger: pairLedgerFrom(greptime), index: pairIndexFrom(index), cache: pairCacheFrom(cache.redisClient()), now: () => Date.now() };
+		const pairDeps: PairDeps = { ledger: pairLedgerFrom(greptime), index: pairIndexFrom(index), cache: pairCacheFrom(cache.redisClient()), now: () => Date.now(), envelope: { ...envelope } };
 		const json = argv.includes("--json");
 		const forget = await runTick(deps, options, json);
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });

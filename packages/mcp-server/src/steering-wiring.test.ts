@@ -34,7 +34,9 @@ import {
 } from "./planning/steering-store.ts";
 import { FakeTree, TREE_ROOT } from "./planning/tree.fixtures.ts";
 import { IndexStore } from "./index-store.ts";
-import type { EventInput } from "./types.ts";
+import { REPO_SCOPE_OFF, authorizeEnvelopeTarget, type RepoScope } from "./repo-scope.ts";
+import { authorizeSteeringTarget } from "./steering-wiring.ts";
+import type { EventInput, Surface } from "./types.ts";
 import { Substrate } from "./service.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createTestLiveSessionAuthority, issueLiveSession, type TestLiveSessionAuthority } from "./planning/live-session.test-support.ts";
@@ -819,5 +821,49 @@ describe("acknowledged directives after a restart", () => {
 		await acknowledgedByPreviousProcess(sql, session.sessionId);
 		sql.failReads = Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
 		expect(await substrate.readLiveDirectives(OPERATOR, { sessionId: session.sessionId, status: "acknowledged" }, session.sessionBinding)).toEqual({ directives: [], history: "unavailable", history_truncated: false });
+	});
+});
+
+describe("steering targeting on the sole-fabric table (wave 4 T5)", () => {
+	const STEER_REPO = "owner/name";
+	const ELSEWHERE = "other/repo";
+	// RepoScope carries grants as a Map, so the fixture is one too.
+	const enforced: RepoScope = { enforced: true, registry: new Map(), grants: new Map<Surface, ReadonlySet<string>>([["omp", new Set([STEER_REPO])]]) };
+	const sessionRepos = new Map([["sess-live-here", STEER_REPO], ["sess-live-there", ELSEWHERE]]);
+	const resolveSessionRepo = (sessionId: string): string | null => sessionRepos.get(sessionId) ?? null;
+
+	test("decides exactly like the envelope table for the same joined inputs", () => {
+		const cases: Array<[RepoScope, Surface | null, string | null | undefined, string | null | undefined]> = [
+			[REPO_SCOPE_OFF, null, null, null],
+			[REPO_SCOPE_OFF, "omp", STEER_REPO, "sess-live-here"],
+			[REPO_SCOPE_OFF, "omp", null, "sess-live-here"],
+			[enforced, "omp", STEER_REPO, "sess-live-here"],
+			[enforced, "omp", STEER_REPO, "sess-live-there"],
+			[enforced, "omp", STEER_REPO, "sess-unknown"],
+			[enforced, "omp", STEER_REPO, null],
+			[enforced, "omp", null, "sess-live-here"],
+			[enforced, "omp", null, "sess-unknown"],
+			[enforced, "omp", null, null],
+			[enforced, "omp", ELSEWHERE, "sess-live-here"],
+			[enforced, "hermes", STEER_REPO, "sess-live-here"],
+			[enforced, null, STEER_REPO, "sess-live-here"],
+			[enforced, null, null, "sess-live-here"],
+		];
+		for (const [scope, surface, repo, session] of cases) {
+			expect(authorizeSteeringTarget(scope, surface, { repo, target_session_id: session }, resolveSessionRepo)).toEqual(
+				authorizeEnvelopeTarget(scope, surface, { repo, graph_id: session }, resolveSessionRepo),
+			);
+		}
+	});
+
+	test("the scope+lease join names the table's own reasons, never new ones", () => {
+		expect(authorizeSteeringTarget(REPO_SCOPE_OFF, null, {}, resolveSessionRepo)).toEqual({ ok: true, repo: null, target: null });
+		expect(authorizeSteeringTarget(enforced, "omp", { repo: STEER_REPO, target_session_id: "sess-live-here" }, resolveSessionRepo)).toMatchObject({ ok: true, repo: STEER_REPO });
+		expect(authorizeSteeringTarget(enforced, "omp", { repo: STEER_REPO, target_session_id: "sess-live-there" }, resolveSessionRepo)).toEqual({ ok: false, reason: "graph-repo-mismatch" });
+		expect(authorizeSteeringTarget(enforced, "omp", { repo: STEER_REPO, target_session_id: "sess-unknown" }, resolveSessionRepo)).toMatchObject({ ok: true, repo: STEER_REPO });
+		expect(authorizeSteeringTarget(enforced, "omp", { target_session_id: "sess-live-here" }, resolveSessionRepo)).toMatchObject({ ok: true, repo: STEER_REPO });
+		expect(authorizeSteeringTarget(enforced, "omp", { target_session_id: "sess-unknown" }, resolveSessionRepo)).toEqual({ ok: false, reason: "graph-repo-unresolved" });
+		expect(authorizeSteeringTarget(enforced, "omp", { repo: ELSEWHERE, target_session_id: "sess-live-here" }, resolveSessionRepo)).toEqual({ ok: false, reason: "repo-not-granted" });
+		expect(authorizeSteeringTarget(enforced, null, { repo: STEER_REPO, target_session_id: "sess-live-here" }, resolveSessionRepo)).toEqual({ ok: false, reason: "repo-not-granted" });
 	});
 });

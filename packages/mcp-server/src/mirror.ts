@@ -1,7 +1,15 @@
 /**
  * The claim mirror (MIRROR-02/03/05): a told-not-deciding writer that turns
- *main's final lease decisions into Linear state/label/comment writes and
+ * main's final lease decisions into Linear state/label/comment writes and
  * Notion Agent/Linear-State writes.
+ *
+ * Wave 4 sole-fabric rule: the mirror defines no ordering, dedup or replay of
+ * its own. Every mirror write carries the envelope (`doc_id`/`seq`, derived
+ * per graph/node); ordering is server-clock arrival only, late rows are
+ * flagged at read time and never reordered, and dedup/replay is the shared
+ * `checkEnvelope`/`envelopeIdempotencyKey`/`isLateArrival`/`detectForks`
+ * kernel from `./event.ts` — injected through `MirrorEnvelopeChecks` so the
+ * pin cannot drift. I/O stays behind the existing Linear/Notion ports.
  *
  * The mirror never decides ownership and never throws: every tracker failure
  * comes back as a MirrorFailure for service.ts to record as one `mirror.failed`
@@ -15,9 +23,9 @@
  * The mirror never sees a lease id (D23-04): MirrorContext carries scalar refs
  * only, and comments carry surface, session, graph and node.
  *
- * A leaf module: imports only ./types.ts, ./config.ts (type-only), ./redact.ts
- * and the ./linear.ts + ./notion.ts clients — never service.ts, index-store.ts
- * or lease.ts.
+ * A leaf module: imports only ./types.ts, ./config.ts (type-only), ./redact.ts,
+ * ./event.ts (shared envelope kernel, pure) and the ./linear.ts + ./notion.ts
+ * clients — never service.ts, index-store.ts or lease.ts.
  */
 import type { SubstrateConfig } from "./config.ts";
 import {
@@ -30,13 +38,145 @@ import {
 import { NotionClient, notionPageId, type PropertyValue } from "./notion.ts";
 import { redact } from "./redact.ts";
 import { type EdgeKind, type GraphEdge, type GraphView, isSwarmSurface, type Surface } from "./types.ts";
+import {
+	checkEnvelope,
+	detectForks,
+	envelopeIdempotencyKey,
+	isLateArrival,
+} from "./event.ts";
+import type { EventInput } from "./types.ts";
+
+/** The shared envelope kernel, injected so the mirror cannot drift off the sole fabric. */
+export interface MirrorEnvelopeChecks {
+	checkEnvelope(value: unknown): { ok: true; input: unknown } | { ok: false; reason: string };
+	envelopeKey(input: Pick<EventInput, "idempotency_key" | "doc_id" | "seq">): string | null;
+	isLateArrival(candidateTs: string, tipTs: string | null | undefined): boolean;
+	detectForks<T extends { hash: string; prev: string | null }>(events: T[]): T[];
+}
+
+/** The write path's own kernel functions. Tests pass these explicitly; production uses them by default. */
+export const mirrorEnvelopeChecks: MirrorEnvelopeChecks = {
+	checkEnvelope: (value) => checkEnvelope(value),
+	envelopeKey: (input) => envelopeIdempotencyKey(input),
+	isLateArrival: (candidateTs, tipTs) => isLateArrival(candidateTs, tipTs),
+	detectForks: (events) => detectForks(events),
+};
+
+/**
+ * The writer-assigned document id for one node's mirror sequence. Sanitised
+ * into the idempotency alphabet (`checkEnvelope` refuses anything else), so
+ * the derived key (`doc_id:seq` via `envelopeIdempotencyKey`) replays as a
+ * no-op on the shared path. Pure.
+ */
+export function mirrorDocumentId(graphId: string, nodeId: string): string {
+	const raw = `mirror.${graphId}.${nodeId}`.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 100);
+	return raw.length >= 8 ? raw : raw.padEnd(8, "_");
+}
+
+/** The envelope one mirror write carries: the node's document and its per-document sequence. Pure. */
+export function mirrorEnvelopeFor(graphId: string, nodeId: string, seq: number): { doc_id: string; seq: number } {
+	return { doc_id: mirrorDocumentId(graphId, nodeId), seq: Math.trunc(seq) };
+}
+
+/** The envelope schema check on a mirror emission. Never throws, even for non-objects. Pure. */
+export function checkMirrorEnvelope(value: unknown, checks: MirrorEnvelopeChecks = mirrorEnvelopeChecks): { ok: true; input: unknown } | { ok: false; reason: string } {
+	return checks.checkEnvelope(value);
+}
+
+/** The idempotency key a mirror emission carries on the shared path. Pure. */
+export function mirrorEnvelopeKey(
+	input: Pick<EventInput, "idempotency_key" | "doc_id" | "seq">,
+	checks: MirrorEnvelopeChecks = mirrorEnvelopeChecks,
+): string | null {
+	return checks.envelopeKey(input);
+}
+
+/** Whether a mirror row arrived late against the tip's server-stamped arrival. Read-time flag only. Pure. */
+export function isMirrorLate(
+	candidateArrivedTs: string,
+	tipArrivedTs: string | null | undefined,
+	checks: MirrorEnvelopeChecks = mirrorEnvelopeChecks,
+): boolean {
+	return checks.isLateArrival(candidateArrivedTs, tipArrivedTs);
+}
+
+/** One mirror row a read flags: the row untouched, plus whether it is late. */
+export interface FlaggedMirrorRow<T> {
+	row: T;
+	late: boolean;
+}
+
+/**
+ * Flag mirror rows late at read time against the tip's server-stamped
+ * arrival. Order is preserved exactly — late rows stay where they arrived,
+ * never reordered. Pure.
+ */
+export function flagLateMirrorRows<T extends { arrived_ts?: string | null | undefined }>(
+	rows: readonly T[],
+	tipArrivedTs: string | null | undefined,
+	checks: MirrorEnvelopeChecks = mirrorEnvelopeChecks,
+): Array<FlaggedMirrorRow<T>> {
+	if (tipArrivedTs === null || tipArrivedTs === undefined) return rows.map((row) => ({ row, late: false }));
+	return rows.map((row) => ({
+		row,
+		late: typeof row.arrived_ts === "string" && checks.isLateArrival(row.arrived_ts, tipArrivedTs),
+	}));
+}
+
+/** The forked members among mirror rows sharing one document, in arrival order. Both branches kept. Pure. */
+export function mirrorForkIds<T extends { id: string; hash: string; prev: string | null }>(
+	rows: readonly T[],
+	checks: MirrorEnvelopeChecks = mirrorEnvelopeChecks,
+): string[] {
+	return checks.detectForks([...rows]).map((row) => row.id);
+}
+
+/**
+ * Stamp a mirror row's arrival from the server clock. Any caller-supplied
+ * value is overwritten, never trusted. Pure.
+ */
+export function stampMirrorArrivedTs<T extends { arrived_ts?: string | null | undefined }>(
+	row: T,
+	nowMs: number = Date.now(),
+): T {
+	return { ...row, arrived_ts: new Date(nowMs).toISOString() };
+}
+
+/**
+ * Lift a mirror success/failure note into a full `EventInput` on the shared
+ * path: the node's envelope (`doc_id`/`seq`) plus the holder's session.
+ * A caller-supplied `arrived_ts` is never carried — the server stamps it at
+ * write. Pure.
+ */
+export function toMirrorEventInput(
+	ctx: Pick<MirrorContext, "graphId" | "nodeId" | "holder">,
+	envelope: { doc_id: string; seq: number },
+	op: MirrorOp,
+	target: "linear" | "notion",
+	status: "ok" | "failed",
+	summary: string,
+): EventInput {
+	return {
+		surface: ctx.holder,
+		kind: status === "ok" ? "note" : "warning",
+		summary,
+		session_id: `mirror:${ctx.graphId}:${ctx.nodeId}`,
+		graph_id: ctx.graphId,
+		node_id: ctx.nodeId,
+		doc_id: envelope.doc_id,
+		seq: envelope.seq,
+		payload: { action: "mirror", target, op, status },
+	};
+}
 
 export type MirrorOp = "claim" | "steal" | "release" | "expire" | "force" | "review" | "done" | "close";
 
-/** A target that wrote cleanly for one op. Reported through `MirrorContext.report`, so the node's evidence shows each step that landed. */
+/** A target that wrote cleanly for one op. Reported through `MirrorContext.report`, so the node's evidence shows each step that landed. `docId`/`seq` is the envelope the write carries on the shared ordered/dedup/replay path. */
 export interface MirrorSuccess {
 	target: "linear" | "notion";
 	op: MirrorOp;
+	docId?: string;
+	seq?: number;
 }
 
 export interface MirrorContext {
@@ -114,10 +254,12 @@ export interface EdgeRelation {
 	blockerRef: string | null;
 }
 
-/** What one edge did. `skipped` means a side has no tracker issue, so nothing was asked of Linear. */
+/** What one edge did. `skipped` means a side has no tracker issue, so nothing was asked of Linear. `docId`/`seq` is the envelope the write carries; skipped/kept rows carry the next sequence without writing. */
 export interface EdgeOutcome extends EdgeRelation {
 	status: "created" | "existing" | "skipped" | "failed";
 	reason?: string;
+	docId?: string;
+	seq?: number;
 }
 
 /**
@@ -132,7 +274,7 @@ export function edgeSides(edge: Pick<GraphEdge, "from_node" | "to_node" | "kind"
 
 /**
  * What one dropped edge did to its Linear relation. `kept`: another edge still holds the same pair. `skipped`: a side
- * has no tracker issue, or no relation exists in Linear.
+ * has no tracker issue, or no relation exists in Linear. `docId`/`seq` is the envelope the write carries.
  */
 export interface RelationRemoval {
 	kind: EdgeKind;
@@ -140,6 +282,8 @@ export interface RelationRemoval {
 	blockerNode: string;
 	status: "removed" | "kept" | "skipped" | "failed";
 	reason?: string;
+	docId?: string;
+	seq?: number;
 }
 
 export class Mirror {
@@ -147,10 +291,43 @@ export class Mirror {
 	private readonly notion: NotionClient | null;
 	/** `graphId/nodeId` → tail of that node's execution chain. */
 	private readonly chains = new Map<string, Promise<void>>();
+	/** `docId` → next per-document sequence. The envelope's `seq`; a retry reuses its key, a new write takes the next. */
+	private readonly seqs = new Map<string, number>();
 
 	constructor(targets: { linear: LinearClient | null; notion?: NotionClient | null }) {
 		this.linear = targets.linear;
 		this.notion = targets.notion ?? null;
+	}
+
+	/**
+	 * The envelope the next write for one node carries. Allocates the next
+	 * per-document sequence; pure apart from the counter. Callers must not
+	 * reorder around it: late rows are flagged at read time.
+	 */
+	envelopeFor(graphId: string, nodeId: string): { docId: string; seq: number } {
+		const docId = mirrorDocumentId(graphId, nodeId);
+		const seq = (this.seqs.get(docId) ?? 0) + 1;
+		this.seqs.set(docId, seq);
+		return { docId, seq };
+	}
+
+	/** Report one clean target write with its envelope. */
+	private report(ctx: MirrorContext, target: "linear" | "notion", op: MirrorOp): void {
+		const { docId, seq } = this.envelopeFor(ctx.graphId, ctx.nodeId);
+		ctx.report?.({ target, op, docId, seq });
+	}
+
+	/**
+	 * The envelope one edge write carries. Edge writes share the relations
+	 * document: the per-document sequence is the dedup key, so a retried
+	 * `relateEdges`/`removeEdges` batch replays as a no-op on the shared
+	 * path while a new edge appends. Never reorders.
+	 */
+	edgeEnvelope(): { docId: string; seq: number } {
+		const docId = mirrorDocumentId("graph-edges", "relations");
+		const seq = (this.seqs.get(docId) ?? 0) + 1;
+		this.seqs.set(docId, seq);
+		return { docId, seq };
 	}
 
 	/** The startup log line's body, so a missing key shows once at boot rather than as a warning per claim. */
@@ -342,7 +519,7 @@ export class Mirror {
 			const issue = await this.linearIssue(this.linear, ctx);
 			const body = transitionComment(op, ctx);
 			if (!issue.comments.includes(body)) await this.linear.createComment(issue.id, body);
-			ctx.report?.({ target: "linear", op });
+			this.report(ctx, "linear", op);
 			return [];
 		} catch (cause) {
 			return [{ target: "linear", op, reason: reasonOf(cause) }];
@@ -362,7 +539,7 @@ export class Mirror {
 			try {
 				linearState = await linearStep(this.linear);
 				linearOk = true;
-				ctx.report?.({ target: "linear", op });
+				this.report(ctx, "linear", op);
 			} catch (cause) {
 				if (cause instanceof ClaimCommentFailed) {
 					// The state move landed and only the courtesy comment did
@@ -380,7 +557,7 @@ export class Mirror {
 			const wants = notionWants(linearOk, linearState);
 			const failure = await this.notionStep(this.notion, ctx, wants);
 			if (failure) failures.push({ target: "notion", op, reason: failure });
-			else if (ctx.notionPage && Object.keys(wants).length > 0) ctx.report?.({ target: "notion", op });
+			else if (ctx.notionPage && Object.keys(wants).length > 0) this.report(ctx, "notion", op);
 		}
 		return failures;
 	}
@@ -460,22 +637,23 @@ export class Mirror {
 		const outcomes: EdgeOutcome[] = [];
 		for (const edge of edges) {
 			const linear = this.linear;
+			const { docId, seq } = this.edgeEnvelope();
 			if (!linear || !edge.waitingRef || !edge.blockerRef) {
-				outcomes.push({ ...edge, status: "skipped" });
+				outcomes.push({ ...edge, status: "skipped", docId, seq });
 				continue;
 			}
 			try {
 				const blocker = await linear.issueRelations(edge.blockerRef);
 				const waiting = await linear.issueRelations(edge.waitingRef);
 				if (blocker.relations.some((relation) => relation.type === "blocks" && relation.relatedIssueId === waiting.id)) {
-					outcomes.push({ ...edge, status: "existing" });
+					outcomes.push({ ...edge, status: "existing", docId, seq });
 					continue;
 				}
 				await linear.createIssueRelation(blocker.id, waiting.id, "blocks");
-				outcomes.push({ ...edge, status: "created" });
+				outcomes.push({ ...edge, status: "created", docId, seq });
 			} catch (cause) {
 				const reason = redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300);
-				outcomes.push({ ...edge, status: "failed", reason });
+				outcomes.push({ ...edge, status: "failed", reason, docId, seq });
 			}
 		}
 		return outcomes;
@@ -503,15 +681,16 @@ export class Mirror {
 		for (const edge of removed) {
 			const { waiting, blocker } = edgeSides(edge);
 			const base = { kind: edge.kind, waitingNode: waiting, blockerNode: blocker };
+			const { docId, seq } = this.edgeEnvelope();
 			if (held.has(JSON.stringify([blocker, waiting]))) {
-				outcomes.push({ ...base, status: "kept" });
+				outcomes.push({ ...base, status: "kept", docId, seq });
 				continue;
 			}
 			const linear = this.linear;
 			const waitingRef = trackerRef(waiting);
 			const blockerRef = trackerRef(blocker);
 			if (!linear || !waitingRef || !blockerRef) {
-				outcomes.push({ ...base, status: "skipped" });
+				outcomes.push({ ...base, status: "skipped", docId, seq });
 				continue;
 			}
 			try {
@@ -521,14 +700,14 @@ export class Mirror {
 					(relation) => relation.type === "blocks" && relation.relatedIssueId === waitingIssue.id,
 				);
 				if (matching.length === 0) {
-					outcomes.push({ ...base, status: "skipped", reason: "no Linear relation" });
+					outcomes.push({ ...base, status: "skipped", reason: "no Linear relation", docId, seq });
 					continue;
 				}
 				for (const relation of matching) await linear.deleteIssueRelation(relation.id);
-				outcomes.push({ ...base, status: "removed" });
+				outcomes.push({ ...base, status: "removed", docId, seq });
 			} catch (cause) {
 				const reason = redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300);
-				outcomes.push({ ...base, status: "failed", reason });
+				outcomes.push({ ...base, status: "failed", reason, docId, seq });
 			}
 		}
 		return outcomes;

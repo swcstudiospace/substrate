@@ -50,6 +50,17 @@ import {
 	scopeRecall,
 	withGraphScope,
 } from "./recall-snapshot.ts";
+import {
+	dedupeRecallSnapshots,
+	flagLateRecallSnapshots,
+	flagSupersededRecallSnapshots,
+	isLateRecallSnapshot,
+	isRecallReplay,
+	recallEnvelope,
+	recallEnvelopeDocId,
+	recallEnvelopeKey,
+	withRecallEnvelope,
+} from "./recall-snapshot.ts";
 import { defined } from "./test-support.ts";
 
 const T0 = Date.parse("2026-10-14T09:00:00.000Z");
@@ -975,5 +986,94 @@ describe("graph recall scope", () => {
 		const graphOnly: RecallSnapshot = { ...ownSnapshot, hits: [], graph: { graph_id: "g-a", hits: [{ text: "graph a one" }] } };
 		expect(snapshotState(graphOnly, T0, TTL_S)).toBe("fresh");
 		expect(snapshotState({ ...ownSnapshot, hits: [] }, T0, TTL_S)).toBe("cold");
+	});
+});
+
+// ── the envelope (waves 2/3 sole-fabric) ─────────────────────────────────────
+
+describe("recall envelope", () => {
+	const repo = "acme/app";
+	const banks = ["sub-omp", "sub-grok-bot"];
+	const query = "Decisions and warnings for acme/app";
+	const base: RecallSnapshot = { bank: "sub-omp", at: new Date(T0).toISOString(), hits: [{ text: "a" }] };
+
+	test("the document id is stable, bank-order free, and inside the envelope alphabet", () => {
+		const id = recallEnvelopeDocId(repo, banks, query);
+		expect(id).toBe(recallEnvelopeDocId(repo, [...banks].reverse(), query));
+		expect(id).toMatch(/^[A-Za-z0-9._:-]{8,128}$/);
+		expect(recallEnvelopeDocId(repo, banks, `${query}?`)).not.toBe(id);
+		expect(recallEnvelopeDocId(repo, ["sub-omp"], query)).not.toBe(id);
+		expect(recallEnvelopeDocId(repo, banks, query, "g-a")).not.toBe(recallEnvelopeDocId(repo, banks, query, "g-b"));
+		expect(recallEnvelopeDocId(repo, banks, query, "g-a")).not.toBe(recallEnvelopeDocId(repo, banks, query));
+	});
+
+	test("stamping keeps the lines and names the same key the envelope kernel derives", () => {
+		const stamped = withRecallEnvelope(base, repo, banks, query, T0);
+		expect(stamped.hits).toEqual(base.hits);
+		expect(stamped.bank).toBe(base.bank);
+		expect(stamped.at).toBe(base.at);
+		expect(base.doc_id).toBeUndefined();
+		expect(stamped.doc_id).toBe(recallEnvelopeDocId(repo, banks, query));
+		expect(stamped.seq).toBe(Math.trunc(T0 / 1000));
+		expect(recallEnvelopeKey(stamped)).toBe(`${stamped.doc_id}:${stamped.seq}`);
+		expect(recallEnvelope(repo, banks, query, T0)).toEqual({ doc_id: stamped.doc_id as string, seq: stamped.seq as number });
+	});
+
+	test("a snapshot without an envelope has no key and is never a replay", () => {
+		expect(recallEnvelopeKey(base)).toBeNull();
+		expect(recallEnvelopeKey(null)).toBeNull();
+		expect(recallEnvelopeKey({ ...base, doc_id: recallEnvelopeDocId(repo, banks, query), seq: null })).toBeNull();
+		const stored = withRecallEnvelope(base, repo, banks, query, T0);
+		expect(isRecallReplay(base, stored)).toBe(false);
+		expect(isRecallReplay(stored, null)).toBe(false);
+	});
+
+	test("a re-recall with the same key is a replay; a new second or query is not", () => {
+		const stored = withRecallEnvelope(base, repo, banks, query, T0);
+		expect(isRecallReplay(withRecallEnvelope(base, repo, banks, query, T0 + 999), stored)).toBe(true);
+		expect(isRecallReplay(withRecallEnvelope(base, repo, banks, query, T0 + 1000), stored)).toBe(false);
+		expect(isRecallReplay(withRecallEnvelope(base, repo, banks, `${query}?`, T0), stored)).toBe(false);
+	});
+
+	test("ingest dedup keeps the first row of each key, keeps keyless rows, and never reorders", () => {
+		const first = withRecallEnvelope({ ...base, hits: [{ text: "first" }] }, repo, banks, query, T0);
+		const copy = withRecallEnvelope({ ...base, hits: [{ text: "copy" }] }, repo, banks, query, T0 + 999);
+		const next = withRecallEnvelope({ ...base, hits: [{ text: "next" }] }, repo, banks, query, T0 + 1000);
+		const rows = [next, base, copy, first];
+		const kept = dedupeRecallSnapshots(rows);
+		// `copy` precedes `first` with the same key, so the parked original wins.
+		expect(kept).toEqual([next, base, copy]);
+		expect(kept.map((row) => row.hits)).toEqual([[{ text: "next" }], [{ text: "a" }], [{ text: "copy" }]]);
+	});
+
+	test("late rows are flagged at read time, in input order", () => {
+		const tip = withRecallEnvelope(base, repo, banks, query, T0);
+		const early = withRecallEnvelope({ ...base, at: new Date(T0 - 1000).toISOString() }, repo, banks, query, T0 - 1000);
+		const late = withRecallEnvelope({ ...base, at: new Date(T0 + 1000).toISOString() }, repo, banks, query, T0 + 1000);
+		expect(isLateRecallSnapshot(early, tip)).toBe(true);
+		expect(isLateRecallSnapshot(tip, tip)).toBe(false);
+		expect(isLateRecallSnapshot(late, tip)).toBe(false);
+		expect(isLateRecallSnapshot({ ...early, at: "yesterday" }, tip)).toBe(false);
+		const flagged = flagLateRecallSnapshots([late, early, tip], tip);
+		expect(flagged.map((row) => row.late)).toEqual([false, true, false]);
+		expect(flagged.map((row) => row.snapshot)).toEqual([late, early, tip]);
+	});
+
+	test("superseded rows are flagged at read time, in input order, and keyless rows never are", () => {
+		const doc = recallEnvelopeDocId(repo, banks, query);
+		const other = recallEnvelopeDocId(repo, banks, `${query}?`);
+		const at = (seq: number): RecallSnapshot => ({ ...base, doc_id: doc, seq });
+		const rows = [{ ...at(7), hits: [{ text: "newest" }] }, { ...at(5), hits: [{ text: "oldest" }] }, { ...base }, { ...base, doc_id: other, seq: 1 }, { ...at(6), hits: [{ text: "middle" }] }];
+		const flagged = flagSupersededRecallSnapshots(rows);
+		expect(flagged.map((row) => row.superseded)).toEqual([false, true, false, false, true]);
+		expect(flagged.map((row) => row.snapshot)).toEqual(rows);
+	});
+
+	test("the envelope round-trips the cache; a corrupt envelope reads as no envelope, not a refusal", () => {
+		const stamped = withRecallEnvelope(base, repo, banks, query, T0);
+		expect(parseRecallSnapshot(JSON.parse(JSON.stringify(stamped)))).toEqual(stamped);
+		expect(parseRecallSnapshot(JSON.parse(JSON.stringify(base)))).toEqual(base);
+		expect(parseRecallSnapshot({ ...stamped, doc_id: "has a space", seq: Number.NaN })).toEqual(base);
+		expect(parseRecallSnapshot({ ...stamped, seq: null })).toEqual({ ...stamped, seq: null });
 	});
 });

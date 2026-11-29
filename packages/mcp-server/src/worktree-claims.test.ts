@@ -5,6 +5,9 @@
  * index that is missing or fails is 503 and never an empty list.
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { loadConfig } from "./config.ts";
 import { createObservability } from "./observe.ts";
@@ -185,5 +188,76 @@ describe("authorizeClaimsRead", () => {
 		expect(authorizeClaimsRead(scope, "cursor", "owner/a")).toMatchObject({ ok: true, repo: "owner/a" });
 		expect(authorizeClaimsRead(scope, "cursor", "owner/b")).toEqual({ ok: false, reason: "repo-not-granted" });
 		expect(authorizeClaimsRead(scope, null, "owner/a")).toEqual({ ok: false, reason: "repo-not-granted" });
+	});
+});
+
+describe("worktreeClaims under repository scope", () => {
+	const UNKNOWN = "ut-unknown-00000000";
+	/** A substrate scoped to `claude-code` on `owner/a`, with the graph rows given and every refusal audit captured. */
+	function scoped(graphs: Record<string, { repo: string | null; nodes?: GraphNode[] }>): { substrate: Substrate; written: SubstrateEvent[] } {
+		const dirA = mkdtempSync(join(tmpdir(), "claims-scope-a-"));
+		const dirB = mkdtempSync(join(tmpdir(), "claims-scope-b-"));
+		const config = loadConfig({
+			SUBSTRATE_REPO_REGISTRY: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] }, "owner/b": { checkouts: [dirB], worktrees: [] } }),
+			SUBSTRATE_REPO_SCOPES: JSON.stringify({ "claude-code": ["owner/a"] }),
+		});
+		const written: SubstrateEvent[] = [];
+		const index = {
+			getGraph: async (graphId: string) => {
+				const row = graphs[graphId];
+				return row === undefined ? null : { graph_id: graphId, repo: row.repo, nodes: row.nodes ?? [], steps: [], edges: [] };
+			},
+			liveSessions: () => null,
+		};
+		const greptime = {
+			ensureAppendMode: async () => true,
+			lastHash: async (): Promise<string | null> => null,
+			insertEvent: async (event: SubstrateEvent) => {
+				written.push(event);
+			},
+			queryEvents: async () => [],
+			readEvents: async () => [],
+			recentForRepo: async () => [],
+			commitEventsNaming: async () => [],
+			graphIngest: async () => [],
+			firstIngestMs: async () => null,
+		};
+		return { substrate: new Substrate(config, { index: index as never, greptime: greptime as never }), written };
+	}
+
+	function refusalRoutes(written: SubstrateEvent[]): Array<string | undefined> {
+		return written
+			.filter((event) => (event.payload as { action?: string } | undefined)?.action === "repo.scope-refused")
+			.map((event) => (event.payload as { route?: string } | undefined)?.route);
+	}
+
+	test("a granted repository's claims are served; an ungranted or unresolvable one is refused", async () => {
+		const held = node({ node_id: "held", lease_expires_at: new Date(Date.now() + 5 * 60_000).toISOString() });
+		const { substrate, written } = scoped({ [GRAPH]: { repo: "owner/a", nodes: [held] } });
+		const granted = await substrate.worktreeClaims(GRAPH, "claude-code");
+		expect(granted).toEqual({
+			ok: true,
+			graph_id: GRAPH,
+			claims: [{ node_id: "held", holder: { surface: "hermes", session_id: "s-1" }, expires_at: held.lease_expires_at as string }],
+		});
+		expect(JSON.stringify(granted)).not.toContain("lse_secret");
+		expect(await substrate.worktreeClaims(GRAPH, "cursor")).toMatchObject({ ok: false, status: 403, body: { error: "repo-not-granted" } });
+		expect(await substrate.worktreeClaims(UNKNOWN, "claude-code")).toMatchObject({ ok: false, status: 403, body: { error: "graph-repo-unresolved" } });
+		expect(refusalRoutes(written)).toEqual(["graph_get", "graph_get"]);
+	});
+
+	test("the prune guard gains no scope declaration: a scoped caller meets the default deny before the handler", async () => {
+		const dirA = mkdtempSync(join(tmpdir(), "claims-route-a-"));
+		const base = await start(
+			{
+				...TOKENS,
+				SUBSTRATE_REPO_REGISTRY: JSON.stringify({ "owner/a": { checkouts: [dirA], worktrees: [] } }),
+				SUBSTRATE_REPO_SCOPES: JSON.stringify({ "claude-code": ["owner/a"] }),
+			},
+			{ getGraph: async () => graphWith([]) },
+		);
+		const reply = await claims(base, `?graph_id=${GRAPH}`);
+		expect(reply.status).toBe(403);
+		expect(reply.json).toMatchObject({ error: "not-declared-for-scope" });
 	});
 });

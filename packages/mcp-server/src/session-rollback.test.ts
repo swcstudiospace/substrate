@@ -18,6 +18,8 @@ import {
 	checkpointCut,
 	deriveRollbackId,
 	rollbackPlanDigest,
+	sessionCheckpoint,
+	sessionRollbackCommit,
 	sessionRollbackPlan,
 	type CheckpointResult,
 	type CommitResult,
@@ -25,10 +27,17 @@ import {
 	type RollbackCaller,
 	type RollbackFailure,
 	type RollbackPlan,
+	type SessionRollbackDeps,
 } from "./session-rollback.ts";
-import { parseSessionEventPayload } from "./session-events.ts";
+import {
+	checkSessionEventEnvelope,
+	checkpointIdempotencyKey,
+	parseSessionEventPayload,
+	rollbackIdempotencyKey,
+	sessionEnvelopeIdempotencyKey,
+} from "./session-events.ts";
 import { GIT_TREE, SESSION, bankOf, checkpointRequest, ckptId, connect, connectAs, entry, rbId, rollbackDepsOf, seedDocuments, withPlaneEnv, world, type World } from "./session-rollback.testkit.ts";
-import type { MemoryEntry, SubstrateEvent, Surface } from "./types.ts";
+import type { EventInput, MemoryEntry, SubstrateEvent, Surface } from "./types.ts";
 
 const ME: RollbackCaller = { surface: "claude-code", isOperator: false };
 const OTHER: RollbackCaller = { surface: "hermes", isOperator: false };
@@ -1126,5 +1135,113 @@ describe("the MCP tools", () => {
 
 		expect(result).toMatchObject({ isError: false, json: { ok: false, error: { code: "not-authorized" } } });
 		expect(w.ledger.events).toHaveLength(0);
+	});
+});
+
+describe("sole-fabric emissions (wave 4 T5)", () => {
+	/** A world whose session emissions are captured before they reach the ledger. */
+	function capturing() {
+		const w = world();
+		const inputs: EventInput[] = [];
+		const ports = rollbackDepsOf(w.substrate);
+		const emit = ports.emit.bind(ports);
+		const deps: SessionRollbackDeps = {
+			...ports,
+			emit: async (input) => {
+				inputs.push(input);
+				return emit(input);
+			},
+		};
+		return { w, inputs, deps };
+	}
+
+	test("a checkpoint rides the envelope: the kernel accepts it and the envelope key is the builder key", async () => {
+		const { inputs, deps } = capturing();
+
+		const first = await sessionCheckpoint(deps, checkpointRequest(1), ME);
+
+		expect(first).toMatchObject({ ok: true, ckpt_id: ckptId(1), stored: true });
+		expect(inputs).toHaveLength(1);
+		const emission = inputs[0] as EventInput;
+		expect(checkSessionEventEnvelope(emission)).toEqual({ ok: true, input: emission });
+		expect(emission.seq).toBe(1);
+		expect(typeof emission.doc_id).toBe("string");
+		expect(emission.idempotency_key).toBe(checkpointIdempotencyKey(SESSION, 1));
+		expect(sessionEnvelopeIdempotencyKey(emission)).toBe(emission.idempotency_key ?? null);
+	});
+
+	test("a checkpoint retry emits nothing: the ckpt_id lookup answers it", async () => {
+		const { w, inputs, deps } = capturing();
+
+		await sessionCheckpoint(deps, checkpointRequest(1), ME);
+		const again = await sessionCheckpoint(deps, checkpointRequest(1), ME);
+
+		expect(again).toMatchObject({ ok: true, stored: false });
+		expect(inputs).toHaveLength(1);
+		expect(w.ledger.byAction("session.checkpoint")).toHaveLength(1);
+	});
+
+	test("a different checkpoint at a recorded seq keeps its own event but carries no key of either form", async () => {
+		const { inputs, deps } = capturing();
+		await sessionCheckpoint(deps, checkpointRequest(1), ME);
+
+		const second = await sessionCheckpoint(deps, checkpointRequest(1, { ckpt_id: ckptId(9) }), ME);
+
+		expect(second).toMatchObject({ ok: true, ckpt_id: ckptId(9), stored: true });
+		expect(inputs).toHaveLength(2);
+		const collision = inputs[1] as EventInput;
+		expect(checkSessionEventEnvelope(collision)).toEqual({ ok: true, input: collision });
+		expect(collision.idempotency_key).toBeUndefined();
+		expect(collision.doc_id).toBeUndefined();
+		expect(collision.seq).toBeUndefined();
+	});
+
+	test("a commit emits one checked forget-batch note and one checked rollback on the builder key; a replay emits nothing", async () => {
+		await withPlaneEnv(async () => {
+			const { w, inputs, deps } = capturing();
+			const target = await record(w, 1);
+			seedMemory(w, target.ts);
+			seedDocuments(w.plane, w.index.entries);
+			const p = await plan(w, 1);
+
+			const first = await sessionRollbackCommit(deps, commitInput(p), ME);
+
+			expect(first.ok).toBe(true);
+			const batch = inputs.find((input) => (input.payload as Record<string, unknown>)["action"] === FORGET_BATCH_ACTION) as EventInput;
+			const rollback = inputs.find((input) => (input.payload as Record<string, unknown>)["action"] === "session.rollback") as EventInput;
+			expect(batch).toBeDefined();
+			expect(rollback).toBeDefined();
+			for (const emission of inputs) expect(checkSessionEventEnvelope(emission)).toEqual({ ok: true, input: emission });
+			expect(rollback.idempotency_key).toBe(rollbackIdempotencyKey(SESSION, p.rollback_id));
+			expect(sessionEnvelopeIdempotencyKey(rollback)).toBe(rollback.idempotency_key ?? null);
+			expect(rollback.doc_id).toBeUndefined();
+			expect(rollback.seq).toBeUndefined();
+
+			const count = inputs.length;
+			const again = await sessionRollbackCommit(deps, commitInput(p), ME);
+
+			expect(again).toMatchObject({ ok: true, replayed: true, event_id: plain(first)["event_id"] });
+			expect(inputs).toHaveLength(count);
+			expect(w.ledger.byAction("session.rollback")).toHaveLength(1);
+		});
+	});
+
+	test("a refusal rides the same path with no key, and only the contract's reasons are carried", async () => {
+		const { w, inputs, deps } = capturing();
+
+		const refused = await sessionRollbackCommit(
+			deps,
+			{ session_id: SESSION, rollback_id: rbId(1), target_ckpt_id: ckptId(1), plan_digest: null, outcome: "refused", reason: "drift-detected" },
+			ME,
+		);
+
+		expect(refused.ok).toBe(true);
+		expect(inputs).toHaveLength(1);
+		const emission = inputs[0] as EventInput;
+		expect(checkSessionEventEnvelope(emission)).toEqual({ ok: true, input: emission });
+		expect(emission.idempotency_key).toBeUndefined();
+		expect(emission.doc_id).toBeUndefined();
+		expect(emission.seq).toBeUndefined();
+		expect(w.ledger.byAction("session.rollback.refused")).toHaveLength(1);
 	});
 });

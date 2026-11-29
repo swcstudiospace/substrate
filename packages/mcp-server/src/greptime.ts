@@ -25,7 +25,7 @@
 import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observability";
 import { DEFAULT_LEDGER_SETTINGS, isGreptimeDuration, type GreptimeConfig, type LedgerSettings } from "./config.ts";
 import { redact, redactKnown } from "./redact.ts";
-import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, type StoredLeaf } from "./event.ts";
+import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, envelopeIdempotencyKey, inChainOrder, type StoredLeaf } from "./event.ts";
 import type { SubstrateEvent } from "./types.ts";
 import { HOUR_MS, hourEnd, hourIso, hourStart, isClosed } from "@substrate/ledger";
 import { DEFAULT_METRICS_HISTORY_TTL, parseMetricsHistoryTtl } from "./config.ts";
@@ -848,6 +848,15 @@ export class GreptimeClient {
 	/** How many sessions' tips are remembered right now; a test seam, and cheap to report. */
 	get chainTipsCached(): number {
 		return this.chainTips?.size ?? 0;
+	}
+
+	/**
+	 * Stamp the envelope a temporal read carries: the server clock, never a
+	 * caller `ts`. The read path owns `clock`; a query's `since`/`until` bounds
+	 * narrow what the ledger returns, they never stamp arrival.
+	 */
+	stampTemporalEnvelope(seq: number, docId: string = TEMPORAL_READ_DOC_ID): TemporalReadEnvelope {
+		return temporalReadEnvelope(seq, this.clock(), docId);
 	}
 
 	/**
@@ -2683,4 +2692,206 @@ function metricDropReason(cause: unknown, stage: "ddl" | "insert"): MetricDropRe
 	if (cause instanceof GreptimeUnavailable) return "unavailable";
 	if (cause instanceof GreptimeError) return stage === "ddl" ? "ddl" : "rejected";
 	return "internal";
+}
+
+// ── temporal reads on the envelope sole-fabric (Wave 4 T3) ────────────────────
+
+/**
+ * Wave 4 T3 sole-fabric rule: every temporal read carries this envelope, and it
+ * is the envelope the write path already uses — never a second ordering, dedup
+ * or replay scheme. `doc_id` names the reading document, `seq` its
+ * per-document sequence, and `arrived_ts` is stamped at ingest by the server
+ * clock (a caller clock is never trusted for arrival order). Per-document
+ * ordering is by `seq`: the write path never reorders, and readers flag a row
+ * whose `seq` falls behind its document's watermark as late (accepted, never
+ * dropped). Millisecond ties follow the `prev` chain (`inChainOrder`), never a
+ * wall-clock tie-break.
+ */
+export interface TemporalReadEnvelope {
+	doc_id: string;
+	seq: number;
+	arrived_ts: string;
+}
+
+/** The document id a temporal read stamps when the caller names none. */
+export const TEMPORAL_READ_DOC_ID = "greptime.read";
+
+/**
+ * Build the envelope a temporal read stamps. `seq` truncates the way `step`
+ * does; `arrived_ts` is the server clock reading, never a caller `ts` — there
+ * is no `ts` parameter to pass one through.
+ */
+export function temporalReadEnvelope(seq: number, nowMs: number, docId: string = TEMPORAL_READ_DOC_ID): TemporalReadEnvelope {
+	return { doc_id: docId, seq: Math.trunc(seq), arrived_ts: new Date(nowMs).toISOString() };
+}
+
+/**
+ * The idempotency key a temporal read replays under: `doc_id:seq` through the
+ * envelope's own lookup — the same `_ik` semantics the write path already
+ * enforces (first write wins, a replay is a no-op). A retried read with the
+ * same envelope therefore re-reads nothing.
+ */
+export function temporalReadKey(envelope: Pick<TemporalReadEnvelope, "doc_id" | "seq">): string {
+	return (
+		envelopeIdempotencyKey({ idempotency_key: undefined, doc_id: envelope.doc_id, seq: envelope.seq }) ??
+		`${envelope.doc_id}:${Math.trunc(envelope.seq)}`
+	);
+}
+
+/** One ledger row's envelope reference: the row id and the document position it arrived with. */
+export interface TemporalRowRef {
+	id: string;
+	doc_id: string;
+	seq: number;
+}
+
+/** A ledger row's payload as an object, or null. The column is JSON text; a payload that does not parse carries no envelope. */
+function temporalPayloadOf(row: Record<string, unknown>): Record<string, unknown> | null {
+	const raw = row.payload;
+	if (typeof raw !== "string") return null;
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * One ledger row's envelope reference, or null when the row carries none.
+ * Rows written through the single ordering path carry `doc_id`/`seq`
+ * columns; older rows carry only the stored `_ik` payload key
+ * (`doc_id:seq`), which is parsed instead. A row with neither reads as
+ * absent — the same way rows written before the envelope read back — and is
+ * never treated as late.
+ */
+export function temporalEnvelopeOfRow(row: Record<string, unknown>): TemporalRowRef | null {
+	if (typeof row.id !== "string") return null;
+	if (typeof row.doc_id === "string" && typeof row.seq === "number" && Number.isFinite(row.seq)) {
+		return { id: row.id, doc_id: row.doc_id, seq: Math.trunc(row.seq) };
+	}
+	const payload = temporalPayloadOf(row);
+	const key = payload === null ? undefined : payload[IDEMPOTENCY_PAYLOAD_KEY];
+	if (typeof key !== "string") return null;
+	const at = key.lastIndexOf(":");
+	if (at <= 0) return null;
+	const seq = Number(key.slice(at + 1));
+	if (!Number.isFinite(seq)) return null;
+	return { id: row.id, doc_id: key.slice(0, at), seq: Math.trunc(seq) };
+}
+
+/**
+ * The late rows among `rows`: every row whose `seq` falls behind its own
+ * document's tip (the document's maximum `seq`). Late rows are accepted —
+ * the flag is derived at read time, so the write path never reorders. The
+ * check is order-independent, so newest-first ledger pages and oldest-first
+ * arrivals flag the same rows. Returns the row ids, in input order. The
+ * input is never mutated.
+ */
+export function lateTemporalIds(rows: readonly Record<string, unknown>[]): string[] {
+	const refs: TemporalRowRef[] = [];
+	for (const row of rows) {
+		const ref = temporalEnvelopeOfRow(row);
+		if (ref !== null) refs.push(ref);
+	}
+	const tip = new Map<string, number>();
+	for (const ref of refs) {
+		const seen = tip.get(ref.doc_id);
+		if (seen === undefined || ref.seq > seen) tip.set(ref.doc_id, ref.seq);
+	}
+	return refs.filter((ref) => ref.seq < (tip.get(ref.doc_id) ?? ref.seq)).map((ref) => ref.id);
+}
+
+/**
+ * A read-time view of enveloped rows in per-document `seq` order. Returns a
+ * new array; the input (arrival order, which is what the write path keeps)
+ * is never mutated.
+ */
+export function orderTemporalForRead<T extends TemporalRowRef>(rows: readonly T[]): T[] {
+	return [...rows].sort(
+		(a, b) => (a.doc_id < b.doc_id ? -1 : a.doc_id > b.doc_id ? 1 : a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+	);
+}
+
+/**
+ * Millisecond-tie order for chain rows: follow the `prev` chain through the
+ * shared kernel, never a wall-clock (`ts`, `id`) tie-break. Two events may
+ * share a millisecond and the store may return them in either order; `prev`
+ * carries the order the timestamp lost.
+ */
+export function chainOrderTemporal<T extends { hash: string; prev: string | null }>(rows: readonly T[]): T[] {
+	return inChainOrder([...rows]);
+}
+
+/** An enveloped temporal read: the value, whether it stopped at its cap, how many events it saw, the late row ids, and the echoed envelope. */
+export interface TemporalRead<T> {
+	value: T;
+	truncated: boolean;
+	events: number;
+	/** Row ids flagged late by per-document `seq`: accepted, never dropped, never reordered. */
+	late: string[];
+	/** The read's envelope, echoed so the read carries `doc_id/seq/arrived_ts`. Null for reads made without one. */
+	envelope: TemporalReadEnvelope | null;
+}
+
+/**
+ * Wrap ledger rows read under `envelope`: counted, late-flagged at read time,
+ * never reordered — the value keeps the arrival order the write path stored.
+ */
+export function temporalReadOf(
+	rows: readonly Record<string, unknown>[],
+	envelope: TemporalReadEnvelope | null,
+	options: { truncated?: boolean } = {},
+): TemporalRead<readonly Record<string, unknown>[]> {
+	return { value: [...rows], truncated: options.truncated ?? false, events: rows.length, late: lateTemporalIds(rows), envelope };
+}
+
+/**
+ * One read scope's single-flight and idempotency (Wave 4 T3 sole-fabric rule).
+ * Overlapping `run` calls with the same envelope share the one in-flight
+ * load, so a retry while a read is in flight starts nothing; a completed
+ * enveloped read is kept under its `doc_id:seq` idempotency key, so a replay
+ * with the same envelope is a no-op that re-reads nothing. The flight holds
+ * values only, never a second ordering of the rows.
+ */
+export interface TemporalReadFlight {
+	run<T>(envelope: TemporalReadEnvelope, load: () => Promise<T>): Promise<T>;
+	/** In-flight loads plus cached idempotent reads. */
+	size(): number;
+	clear(): void;
+}
+
+/** A fresh single-flight scope. One read scope shares one; tests make one per case. */
+export function createTemporalReadFlight(): TemporalReadFlight {
+	const inflight = new Map<string, Promise<unknown>>();
+	const done = new Map<string, unknown>();
+	return {
+		run<T>(envelope: TemporalReadEnvelope, load: () => Promise<T>): Promise<T> {
+			const key = temporalReadKey(envelope);
+			const cached = done.get(key);
+			if (cached !== undefined) return Promise.resolve(cached as T);
+			const running = inflight.get(key);
+			if (running !== undefined) return running as Promise<T>;
+			const pass = load().then(
+				(value) => {
+					inflight.delete(key);
+					done.set(key, value);
+					return value;
+				},
+				(cause) => {
+					inflight.delete(key);
+					throw cause;
+				},
+			);
+			inflight.set(key, pass);
+			return pass;
+		},
+		size(): number {
+			return inflight.size + done.size;
+		},
+		clear(): void {
+			inflight.clear();
+			done.clear();
+		},
+	};
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Mirror, transitionComment, type MirrorContext, type MirrorOp, type MirrorSuccess } from "./mirror.ts";
+import { Mirror, checkMirrorEnvelope, flagLateMirrorRows, isMirrorLate, mirrorEnvelopeFor, mirrorEnvelopeKey, mirrorForkIds, stampMirrorArrivedTs, toMirrorEventInput, transitionComment, type MirrorContext, type MirrorOp, type MirrorSuccess } from "./mirror.ts";
 import { LinearClient } from "./linear.ts";
 import { NotionClient } from "./notion.ts";
 import { defined } from "./test-support.ts";
@@ -527,8 +527,8 @@ describe("success reports (phase 38, B-D3)", () => {
 		const successes: MirrorSuccess[] = [];
 		expect(await mirror.claim(ctx({ report: (success) => successes.push(success) }))).toEqual([]);
 		expect(successes).toEqual([
-			{ target: "linear", op: "claim" },
-			{ target: "notion", op: "claim" },
+			{ target: "linear", op: "claim", docId: "mirror.g1.n1", seq: 1 },
+			{ target: "notion", op: "claim", docId: "mirror.g1.n1", seq: 2 },
 		]);
 	});
 
@@ -540,24 +540,24 @@ describe("success reports (phase 38, B-D3)", () => {
 		const successes: MirrorSuccess[] = [];
 		const failures = await mirror.claim(ctx({ report: (success) => successes.push(success) }));
 		expect(failures).toEqual([{ target: "linear", op: "claim", reason: expect.any(String) }]);
-		expect(successes).toEqual([{ target: "notion", op: "claim" }]);
+		expect(successes).toEqual([{ target: "notion", op: "claim", docId: "mirror.g1.n1", seq: 1 }]);
 	});
 
 	test("no Notion page reports Linear alone, and a claim without a Linear ref reports Notion alone", async () => {
 		const { mirror } = harness();
 		const linearOnly: MirrorSuccess[] = [];
 		expect(await mirror.claim(ctx({ notionPage: null, report: (success) => linearOnly.push(success) }))).toEqual([]);
-		expect(linearOnly).toEqual([{ target: "linear", op: "claim" }]);
+		expect(linearOnly).toEqual([{ target: "linear", op: "claim", docId: "mirror.g1.n1", seq: 1 }]);
 		const notionOnly: MirrorSuccess[] = [];
 		expect(await mirror.claim(ctx({ linearRef: null, report: (success) => notionOnly.push(success) }))).toEqual([]);
-		expect(notionOnly).toEqual([{ target: "notion", op: "claim" }]);
+		expect(notionOnly).toEqual([{ target: "notion", op: "claim", docId: "mirror.g1.n1", seq: 2 }]);
 	});
 
 	test("a swarm claim reports its one Linear comment and writes no Notion row", async () => {
 		const { linear, notion, mirror } = harness();
 		const successes: MirrorSuccess[] = [];
 		expect(await mirror.claim(ctx({ holder: "swarm-a01-orch", report: (success) => successes.push(success) }))).toEqual([]);
-		expect(successes).toEqual([{ target: "linear", op: "claim" }]);
+		expect(successes).toEqual([{ target: "linear", op: "claim", docId: "mirror.g1.n1", seq: 1 }]);
 		expect(commentsOf(linear.mutations)).toHaveLength(1);
 		expect(notion.mutations).toHaveLength(0);
 	});
@@ -566,7 +566,63 @@ describe("success reports (phase 38, B-D3)", () => {
 		const { linear, mirror } = harness();
 		const successes: MirrorSuccess[] = [];
 		expect(await mirror.done(ctx({ report: (success) => successes.push(success) }))).toEqual([]);
-		expect(successes).toEqual([{ target: "notion", op: "done" }]);
+		expect(successes).toEqual([{ target: "notion", op: "done", docId: "mirror.g1.n1", seq: 1 }]);
 		expect(linear.mutations).toHaveLength(0);
+	});
+});
+
+describe("sole-fabric envelope (wave 4, T1)", () => {
+	test("mirror writes carry a per-node doc_id/seq that increments", async () => {
+		const { mirror } = harness();
+		const successes: MirrorSuccess[] = [];
+		await mirror.claim(ctx({ report: (s) => successes.push(s) }));
+		expect(successes[0]?.docId).toBe("mirror.g1.n1");
+		expect(successes.map((s) => s.seq)).toEqual([1, 2]);
+		const envelope = { doc_id: successes[0]?.docId ?? "", seq: successes[0]?.seq ?? 0 };
+		expect(mirrorEnvelopeKey(envelope)).toBe(`${envelope.doc_id}:${envelope.seq}`);
+	});
+
+	test("a retried write replays as the same idempotency key", async () => {
+		const { mirror } = harness();
+		const first = mirror.envelopeFor("g1", "n1");
+		const key = mirrorEnvelopeKey({ doc_id: first.docId, seq: first.seq });
+		expect(key).toBe("mirror.g1.n1:1");
+		expect(mirrorEnvelopeKey({ doc_id: first.docId, seq: first.seq })).toBe(key);
+	});
+
+	test("mirror emissions check through the shared envelope kernel", () => {
+		const input = toMirrorEventInput({ graphId: "g1", nodeId: "n1", holder: "hermes" }, mirrorEnvelopeFor("g1", "n1", 3), "claim", "linear", "ok", "claim mirror ok: linear claim");
+		expect(input.doc_id).toBe("mirror.g1.n1");
+		expect(input.seq).toBe(3);
+		expect(checkMirrorEnvelope(input).ok).toBe(true);
+		expect(checkMirrorEnvelope(null)).toEqual({ ok: false, reason: "event must be an object" });
+		expect(checkMirrorEnvelope({ ...input, arrived_ts: "2026-01-01T00:00:00.000Z" }).ok).toBe(true);
+	});
+
+	test("mirror reads flag late rows at read time and never reorder", () => {
+		const rows = [
+			{ id: "a", arrived_ts: "2026-01-01T00:00:03.000Z" },
+			{ id: "b", arrived_ts: "2026-01-01T00:00:01.000Z" },
+			{ id: "c" },
+		];
+		const flagged = flagLateMirrorRows(rows, "2026-01-01T00:00:02.000Z");
+		expect(flagged.map((f) => f.row.id)).toEqual(["a", "b", "c"]);
+		expect(flagged.map((f) => f.late)).toEqual([false, true, false]);
+		expect(isMirrorLate("2026-01-01T00:00:01.000Z", "2026-01-01T00:00:02.000Z")).toBe(true);
+		expect(isMirrorLate("2026-01-01T00:00:03.000Z", "2026-01-01T00:00:02.000Z")).toBe(false);
+	});
+
+	test("mirror forks flag the second claimant and keep both branches", () => {
+		const rows = [
+			{ id: "a", hash: "h-a", prev: null },
+			{ id: "b", hash: "h-b", prev: "h-a" },
+			{ id: "c", hash: "h-c", prev: "h-a" },
+		];
+		expect(mirrorForkIds(rows)).toEqual(["c"]);
+	});
+
+	test("arrival is stamped from the server clock, never the caller", () => {
+		const stamped = stampMirrorArrivedTs({ id: "a", arrived_ts: "1999-01-01T00:00:00.000Z" }, Date.parse("2026-01-01T00:00:00.000Z"));
+		expect(stamped.arrived_ts).toBe("2026-01-01T00:00:00.000Z");
 	});
 });

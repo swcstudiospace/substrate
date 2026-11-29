@@ -31,6 +31,13 @@ import { loadConfig } from "./config.ts";
 import { type CacheIndexArgs, EXIT, parseCacheIndexArgs, reconcileOptionsFor, renderReport, runCacheIndexApply, runCacheIndexPlan } from "./cross-layer-reconcile-run.ts";
 import { type CacheIndexRepairPorts, pairCacheFrom, pairIndexFrom } from "./cross-layer-reconcile-pairs.ts";
 import {
+	applyRepair,
+	crossLayerEnvelope,
+	freshItemsWithinPlan,
+	ledgerFromSubstrate,
+	planRepair,
+	previewRepair,
+	storedPlanItems,
 	type ApplyRun,
 	type Mismatch,
 	type NoteWriter,
@@ -38,12 +45,6 @@ import {
 	type ReconcileDeps,
 	type ReconcileOptions,
 	type RepairItem,
-	applyRepair,
-	freshItemsWithinPlan,
-	ledgerFromSubstrate,
-	planRepair,
-	previewRepair,
-	storedPlanItems,
 } from "./cross-layer-reconcile.ts";
 import { normalizeEvent } from "./event.ts";
 import { GreptimeClient, IngestNotRecorded } from "./greptime.ts";
@@ -136,7 +137,7 @@ async function runPlan(deps: ReconcileDeps, options: ReconcileOptions): Promise<
 }
 
 async function runApply(deps: ReconcileDeps, options: ReconcileOptions, planId: string): Promise<number> {
-	const planned = storedPlanItems(await deps.ledger.readEvent(planId));
+	const planned = storedPlanItems(await deps.ledger.readEvent(planId, deps.envelope ?? null));
 	if (planned === null) {
 		process.stderr.write(`[cross-layer-reconcile] no valid reconcile plan has id ${planId}; nothing was applied\n`);
 		return EXIT.failed;
@@ -201,7 +202,11 @@ async function main(argv: string[]): Promise<number> {
 		// The cache the scheduled tick reads. Its generations and forget mark are what `applyRepair` invalidates.
 		const cache = createReadThroughCache(config);
 		// The note writes go straight to the ledger. A `Substrate` here would load and drain the live queue files (see `directNoteWriter`).
-		const deps: ReconcileDeps = { ledger: ledgerFromSubstrate("substrate", greptime, directNoteWriter(greptime, config.allowDeduplicatingLedger)), index, cache, now: () => Date.now() };
+		// One envelope for the whole run, stamped from the server clock: every read and write carries the same `doc_id/seq`,
+		// so a replayed run keys on the same idempotency key and emits nothing new.
+		const at = Date.now();
+		const envelope = crossLayerEnvelope(at, new Date(at).toISOString());
+		const deps: ReconcileDeps = { ledger: ledgerFromSubstrate("substrate", greptime, directNoteWriter(greptime, config.allowDeduplicatingLedger)), index, cache, now: () => Date.now(), envelope };
 		const options = reconcileOptionsFor(config);
 		if (parsed.mode === "plan") return await runPlan(deps, options);
 		if (parsed.mode === "apply") return await runApply(deps, options, parsed.planId);
@@ -211,7 +216,7 @@ async function main(argv: string[]): Promise<number> {
 			index: pairIndexFrom(index),
 			cache: { ...pairCacheFrom(cache.redisClient()), bump: (key: string) => cache.bump(key) },
 		};
-		const result = parsed.mode === "cache-index-plan" ? await runCacheIndexPlan(ports, parsed.graphId) : await runCacheIndexApply(ports, parsed.planId);
+		const result = parsed.mode === "cache-index-plan" ? await runCacheIndexPlan(ports, parsed.graphId, envelope) : await runCacheIndexApply(ports, parsed.planId);
 		process.stdout.write(result.stdout);
 		process.stderr.write(result.stderr);
 		return result.code;

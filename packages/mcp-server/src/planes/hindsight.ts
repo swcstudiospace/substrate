@@ -22,6 +22,7 @@
  * breaker surfaces here as a `network` error whose message says `circuit open`,
  * so every fail-open caller degrades exactly as it does for an unreachable plane.
  */
+import { checkEnvelope, envelopeIdempotencyKey, type EnvelopeCheck } from "../event.ts";
 export interface HindsightConfig {
 	url: string;
 	apiKey: string;
@@ -524,11 +525,22 @@ export interface RetainItem {
 	metadata?: Record<string, string>;
 	document_id: string;
 	timestamp?: string;
+	/**
+	 * The writer-assigned per-document sequence: the envelope's `seq` for
+	 * this document. It rides in `metadata.seq` (a string, the way the plane
+	 * stores metadata) so a recall read carries it back, and it feeds the
+	 * ingest idempotency key (`document_id:seq`). Absent reads as no
+	 * envelope, the way rows written before the envelope read back.
+	 */
+	seq?: number;
 }
 
 /**
  * Retain redacted items with an idempotent upsert (`update_mode: "replace"`
  * over `document_id`, `async: false`), so a safe retry stores exactly once.
+ * A batch that repeats an envelope key keeps the first copy and drops the
+ * rest: the ingest dedups by the envelope idempotency key (first-write-wins,
+ * a replay is a no-op), never a second dedup scheme.
  */
 export async function retainMemories(
 	config: HindsightConfig,
@@ -538,7 +550,8 @@ export async function retainMemories(
 	timeoutMs = 8000,
 ): Promise<HindsightResult<{ items_count: number }>> {
 	if (items.length === 0) throw new Error("retainMemories needs at least one item; retaining nothing is forbidden");
-	for (const item of items) {
+	const deduped = dedupeRetainItems(items);
+	for (const item of deduped) {
 		if (!item.document_id) throw new Error("retainMemories needs a document_id per item; unkeyed retain is forbidden");
 	}
 	const path = `${bankPath(bank)}/memories`;
@@ -547,11 +560,20 @@ export async function retainMemories(
 		"POST",
 		path,
 		{
-			items: items.map((item) => ({
+			items: deduped.map((item) => ({
 				content: item.content,
 				...(item.context !== undefined ? { context: item.context } : {}),
 				tags: item.tags,
-				...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+				...(item.metadata !== undefined || item.seq !== undefined
+					? {
+						metadata: {
+							...(item.metadata ?? {}),
+							...(item.seq !== undefined && Number.isFinite(item.seq) && (item.metadata === undefined || !("seq" in item.metadata))
+								? { seq: String(Math.trunc(item.seq)) }
+								: {}),
+						},
+					}
+					: {}),
 				document_id: item.document_id,
 				...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}),
 				update_mode: "replace",
@@ -587,6 +609,19 @@ export interface RecallHit {
 	tags: string[];
 	metadata: Record<string, unknown>;
 	score?: number;
+	/**
+	 * The envelope's `seq` for this hit's document, read back from
+	 * `metadata.seq` (where the ingest mirrors it). Absent when the row
+	 * carries no envelope — the way rows written before it read back — and
+	 * never synthesized: a hit without one is simply not late-flagged.
+	 */
+	seq?: number;
+	/**
+	 * The server-stamped arrival of this hit's document, when the plane
+	 * names one (`arrived_ts`, else `timestamp`). A caller clock is never
+	 * trusted for arrival order; absent reads as unstamped, never as late.
+	 */
+	arrived_ts?: string;
 }
 
 export interface RecallRequest {
@@ -659,6 +694,8 @@ export async function recallBank(
 		const tags = "tags" in entry && Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === "string") : [];
 		const metadata = "metadata" in entry ? recordOf(entry.metadata) : {};
 		const score = "score" in entry && typeof entry.score === "number" ? entry.score : undefined;
+		const seq = envelopeSeqOf(entry as Record<string, unknown>, metadata);
+		const arrivedTs = arrivedTsOf(entry as Record<string, unknown>);
 		const hit: RecallHit = {
 			id,
 			text: entry.text,
@@ -668,12 +705,176 @@ export async function recallBank(
 			tags,
 			metadata,
 			...(score !== undefined ? { score } : {}),
+			...(seq !== undefined ? { seq } : {}),
+			...(arrivedTs !== undefined ? { arrived_ts: arrivedTs } : {}),
 		};
 		if (request.keep !== undefined && !request.keep(hit)) continue;
 		hits.push(hit);
 		if (hits.length >= MAX_RECALL_PER_BANK) break;
 	}
 	return { ok: true, value: hits };
+}
+
+// ---------------------------------------------------------------------------
+// Envelope (wave 2/3 sole-fabric rule)
+// ---------------------------------------------------------------------------
+//
+// Recall reads carry the envelope (`doc_id`/`seq`) through the shared kernel
+// in `../event.ts` — never a second ordering, dedup or replay scheme, and no
+// new refusal vocabulary:
+//
+// - A recall hit's envelope is its `document_id` (the writer's `doc_id`) and
+//   the `seq` the ingest mirrored into `metadata.seq`. A hit with neither
+//   reads as no envelope, the way rows written before it read back.
+// - A stale or superseded hit — one whose `seq` falls behind its own
+//   document's tip — is flagged at read time (`lateHindsightIds`, the
+//   `isLateArrival` style). It is accepted, never reordered or dropped at
+//   write; the input order is the write path's arrival order and is kept.
+// - The ingest dedups by the envelope idempotency key
+//   (`envelopeIdempotencyKey`: `document_id:seq`): the first write wins and
+//   a replay is a no-op (`dedupeRetainItems`, wired into `retainMemories`).
+// - Validation is the envelope schema check (`checkHindsightEnvelope`
+//   delegates to `checkEnvelope`), so no new refusal text reaches a caller.
+
+/**
+ * Wave 3 sole-fabric rule: every Hindsight read and write carries this
+ * envelope, and it is the envelope the write path already uses. `doc_id`
+ * names the writer's document, `seq` is its per-document sequence, and
+ * `arrived_ts` is stamped by the server at ingest — a caller clock is never
+ * trusted for arrival order.
+ */
+export interface HindsightEnvelope {
+	doc_id: string;
+	seq: number;
+	arrived_ts: string;
+}
+
+/** Build the envelope a read or write stamps. `seq` truncates the way `step` does. */
+export function hindsightEnvelope(docId: string, seq: number, arrivedTs: string): HindsightEnvelope {
+	return { doc_id: docId, seq: Math.trunc(seq), arrived_ts: arrivedTs };
+}
+
+/**
+ * The idempotency key a Hindsight write carries: `doc_id:seq` through the
+ * envelope's own lookup — the same `_ik` semantics the write path already
+ * enforces (first write wins, a replay is a no-op). A retried write with the
+ * same envelope therefore changes nothing and spends nothing.
+ */
+export function hindsightIdempotencyKey(envelope: Pick<HindsightEnvelope, "doc_id" | "seq">): string {
+	return (
+		envelopeIdempotencyKey({ idempotency_key: undefined, doc_id: envelope.doc_id, seq: envelope.seq }) ??
+		`${envelope.doc_id}:${Math.trunc(envelope.seq)}`
+	);
+}
+
+/** The envelope schema check on a Hindsight emission: the shared kernel, so no second validation vocabulary can drift. Never throws, even for non-objects. */
+export function checkHindsightEnvelope(value: unknown): EnvelopeCheck {
+	return checkEnvelope(value);
+}
+
+/**
+ * A finite per-document sequence from recall metadata, or undefined. The
+ * ingest mirrors `RetainItem.seq` into `metadata.seq` as a string; a
+ * fractional value truncates the way `step` does. Anything else — absent,
+ * unparseable, non-finite — reads as no envelope, never as zero.
+ */
+function envelopeSeqOf(entry: Record<string, unknown>, metadata: Record<string, unknown>): number | undefined {
+	const raw = metadata["seq"] ?? (("seq" in entry && (typeof entry.seq === "string" || typeof entry.seq === "number")) ? entry.seq : undefined);
+	if (typeof raw !== "string" && typeof raw !== "number") return undefined;
+	const seq = typeof raw === "number" ? raw : Number(raw);
+	return Number.isFinite(seq) ? Math.trunc(seq) : undefined;
+}
+
+/** A hit's server-stamped arrival (`arrived_ts`, else the retain `timestamp`), or undefined when the plane names none. */
+function arrivedTsOf(entry: Record<string, unknown>): string | undefined {
+	for (const field of ["arrived_ts", "timestamp"] as const) {
+		const raw = entry[field];
+		if (typeof raw === "string" && raw.length > 0) return raw;
+	}
+	return undefined;
+}
+
+/** One recall hit's envelope reference: the hit id and the document position it arrived with. */
+export interface HindsightEnvelopedRef {
+	id: string;
+	doc_id: string;
+	seq: number;
+}
+
+/**
+ * One hit's envelope reference, or null when the hit carries none. A hit
+ * needs both a document (`document_id`, else its `id`) and a finite `seq`;
+ * anything less reads as absent — the same way rows written before the
+ * envelope read back — and is never treated as late.
+ */
+export function envelopeOfHit(hit: Pick<RecallHit, "id" | "document_id" | "seq">): HindsightEnvelopedRef | null {
+	const docId = typeof hit.document_id === "string" && hit.document_id.length > 0 ? hit.document_id : hit.id;
+	if (typeof docId !== "string" || docId.length === 0) return null;
+	if (typeof hit.seq !== "number" || !Number.isFinite(hit.seq)) return null;
+	return { id: hit.id, doc_id: docId, seq: Math.trunc(hit.seq) };
+}
+
+/**
+ * The stale or superseded hits among `hits`: every hit whose `seq` falls
+ * behind its own document's tip (the document's maximum `seq`). Flagged at
+ * read time, `isLateArrival`-style — accepted, never dropped or reordered.
+ * The check is order-independent, so arrival orders flag the same hits.
+ * Returns the hit ids, in input order. The input is never mutated.
+ */
+export function lateHindsightIds(hits: readonly Pick<RecallHit, "id" | "document_id" | "seq">[]): string[] {
+	const refs: HindsightEnvelopedRef[] = [];
+	for (const hit of hits) {
+		const ref = envelopeOfHit(hit);
+		if (ref !== null) refs.push(ref);
+	}
+	const tip = new Map<string, number>();
+	for (const ref of refs) {
+		const seen = tip.get(ref.doc_id);
+		if (seen === undefined || ref.seq > seen) tip.set(ref.doc_id, ref.seq);
+	}
+	return refs.filter((ref) => ref.seq < (tip.get(ref.doc_id) ?? ref.seq)).map((ref) => ref.id);
+}
+
+/**
+ * A read-time view of enveloped hits in per-document `seq` order. Returns a
+ * new array; the input (arrival order, which is what the write path keeps)
+ * is never mutated.
+ */
+export function orderHindsightForRead<T extends HindsightEnvelopedRef>(rows: readonly T[]): T[] {
+	return [...rows].sort(
+		(a, b) => (a.doc_id < b.doc_id ? -1 : a.doc_id > b.doc_id ? 1 : a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+	);
+}
+
+/**
+ * The idempotency key an ingest item carries: `document_id:seq` through the
+ * envelope's own lookup when the item names a finite `seq`, else the bare
+ * `document_id`. Either form feeds the same first-write-wins lookup, so a
+ * retried batch (same keys) is a no-op and a new write (new key) appends.
+ */
+export function retainIdempotencyKey(item: RetainItem): string {
+	return (
+		(item.seq !== undefined
+			? envelopeIdempotencyKey({ idempotency_key: undefined, doc_id: item.document_id, seq: item.seq })
+			: null) ?? item.document_id
+	);
+}
+
+/**
+ * Collapse a retain batch by envelope idempotency key, keeping the first
+ * copy: ingest dedup is first-write-wins and a replay is a no-op. Returns a
+ * new array; the input is never mutated.
+ */
+export function dedupeRetainItems(items: readonly RetainItem[]): RetainItem[] {
+	const seen = new Set<string>();
+	const out: RetainItem[] = [];
+	for (const item of items) {
+		const key = retainIdempotencyKey(item);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(item);
+	}
+	return out;
 }
 
 export interface HindsightDocument {
