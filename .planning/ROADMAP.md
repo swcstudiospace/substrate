@@ -1528,7 +1528,7 @@ Plans:
 | 77. Steering idempotency and ordering | v1.8 | 1/1 | Complete (c26b1ef3, b9ecd215); migrations 44-45 rehearsal operator-gated | 2026-11-11 |
 | 78. Cross-layer reconciliation | v1.8 | 0/1 | Partial: memory.forget pair only (46956358); scheduler unwired | - |
 | 87. Surface registration and vocabulary gate | v1.10 | 1/1 | Complete (6a18c13 on gsd/v1-10-87-surface-registration; Linear SPE-40842–SPE-40848; check:phase-close green) | 2026-11-29 |
-| 88. Connector + token provisioning | v1.10 | 0/0 | Proposed | - |
+| 88. Connector + token provisioning | v1.10 | 1/1 | Complete (d675edb on gsd/v1-10-88-connector; spike S1 FAIL -> Branch B; Linear SPE-40849–SPE-40858) | 2026-11-29 |
 | 89. Session hook configuration | v1.10 | 0/0 | Proposed | - |
 | 90. E2E verification | v1.10 | 0/0 | Proposed | - |
 | 91. Closeout | v1.10 | 0/0 | Proposed | - |
