@@ -183,12 +183,14 @@
 
 ---
 
-## v1.10 zcode Integration (Proposed: 2026-11-29, planning)
+## v1.10 zcode Integration (Audited: 2026-11-29 — 87/88/89 complete, 90 partial, 91 records)
 
 **Goal:** A zcode session authenticates as its own `zcode` surface and uses substrate tools — brief, memory, docs, planning, ledger — through the substrate MCP server, packaged and verified end-to-end like the other surfaces (claude-code, cursor, hermes, omp).
 
-**Phases proposed (87–91, ROADMAP.md):** 87 surface registration + vocabulary gate (in progress, branch `gsd/v1-10-87-surface-registration`) · 88 connector + token provisioning (spike-gated branch) · 89 session hook configuration · 90 E2E verification · 91 closeout.
+**Phases landed:** 87 surface registration + vocabulary gate (6a18c13) · 88 connector + token provisioning, Branch B (d675edbc) · 89 session hook configuration (d7890d39) · 90 E2E PARTIAL (344b7d78 + live twin leg under owner image override) · 91 closeout record (25b3401).
 
-**Tracking:** Linear SPE-40842–SPE-40879 (12 node issues + 20 sub-issues + 5 deferred verifications + 1 closeout record); Notion mirror rows in Agent Task Graph.
+**Tracking:** Linear SPE-40842–SPE-40879 (12 node issues + 20 sub-issues filed; verdict/evidence comments on spike + live-leg issues 40851/40861/40865/40869; per-phase evidence in 87–90-VERIFICATION.md; 5 deferred verifications + 1 wave closeout remain open as filed); Notion Task mirror in Agent Task Graph.
 
-**Key context:** v1.9 Unison in flight by other agents — v1.10 stays off their files, phases numbered from 87. Local-first proofs; production deploy operator-gated.
+**Carry-overs (operator-pending):** live zcode agent session (bundled provider asset absent); pinned-image twin rerun (remove the v1.1.4 override); merge green-light blocked on Greptile trial reactivation (PR #234).
+
+**Key context:** v1.9 Unison in flight by other agents — v1.10 stayed off their files, phases numbered from 87. Local-first proofs; production deploy operator-gated.

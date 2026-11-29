@@ -1531,4 +1531,4 @@ Plans:
 | 88. Connector + token provisioning | v1.10 | 1/1 | Complete (d675edb on gsd/v1-10-88-connector; spike S1 FAIL -> Branch B; Linear SPE-40849–SPE-40858) | 2026-11-29 |
 | 89. Session hook configuration | v1.10 | 1/1 | Complete (d7890d3 on gsd/v1-10-89-hook; spike S2 FALLBACK-LOCKED; Linear SPE-40859–SPE-40864) | 2026-11-29 |
 | 90. E2E verification | v1.10 | 1/1 | Partial: twin+protocol+hook-leg live-proven under owner image override v1.1.4 (twin up, brief/MCP attribution writer:surface:zcode, spoof refused, hook turn checkpoint landed, teardown clean; deviation recorded); live zcode agent session still operator-pending (provider asset); Linear SPE-40865–SPE-40868 | 2026-11-29 |
-| 91. Closeout | v1.10 | 0/0 | Proposed | - |
+| 91. Closeout | v1.10 | 1/1 | Complete (25b3401 on gsd/v1-10-91-closeout; sweep 0 edits; gates green; Linear SPE-40871–SPE-40873) | 2026-11-29 |
