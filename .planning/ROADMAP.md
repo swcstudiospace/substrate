@@ -1689,5 +1689,5 @@ Plans:
 | 95. Ephemeral test stack and resource limits | v1.11 | 1/1 | Complete (e87f6f0 on gsd/v1-11-95-ephemeral; test-stack lifecycle + measured limits + duplicate verdict; tsc clean, union green, 2 cold cycles proven) | 2026-11-29 |
 | 96. Backup and a tested restore | v1.11 | 1/1 | Complete (8c39668 on gsd/v1-11-96-backup; inventory + local drill 2x + off-box drill green + nightly job staged disabled; tsc clean, union green) | 2026-11-30 |
 | 97. Session retention and memory governance | v1.11 | 1/1 | Complete (2cae1bf on gsd/v1-11-97-retention; no-silent-loss x2 + record map + suspend flush + retention posture; 424/424 session tests; tsc clean) | 2026-11-30 |
-| 98. Trace ids and drift in every brief | v1.11 | 0/0 | Proposed | - |
+| 98. Trace ids and drift in every brief | v1.11 | 1/1 | Complete (95ddb70 on gsd/v1-11-98-traceids; per-brief trace + chain + drift section + LightRAG cap/fingerprint; 356/356 brief union; tsc clean) | 2026-11-30 |
 | 99. Coverage baseline for the fabric | v1.11 | 0/0 | Proposed | - |
