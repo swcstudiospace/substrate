@@ -1687,7 +1687,7 @@ Plans:
 | 93. Freshness: ingest lag and brief staleness | v1.11 | 1/1 | Complete (075b07f on gsd/v1-11-93-freshness; lag gauge + header + alert wired; tsc clean, 842/842, gates green; dogfood recall pending SPE-41320) | 2026-11-29 |
 | 94. Storage consolidation, decided by eval | v1.11 | 1/1 | Partial: H1 holds numerically w/ fixture-ceiling caveat; H2 holds decisively; standby proofs passed; ADR 0012 stages demote. STAGE 1 EXECUTED 2026-11-29 (substrate-prod-lightrag stopped, fail-open verified, rollback `docker start` documented). Stage 2 pending. | 2026-11-29 |
 | 95. Ephemeral test stack and resource limits | v1.11 | 1/1 | Complete (e87f6f0 on gsd/v1-11-95-ephemeral; test-stack lifecycle + measured limits + duplicate verdict; tsc clean, union green, 2 cold cycles proven) | 2026-11-29 |
-| 96. Backup and a tested restore | v1.11 | 0/0 | Proposed (HITL-gated) | - |
+| 96. Backup and a tested restore | v1.11 | 1/1 | Complete (8c39668 on gsd/v1-11-96-backup; inventory + local drill 2x + off-box drill green + nightly job staged disabled; tsc clean, union green) | 2026-11-30 |
 | 97. Session retention and memory governance | v1.11 | 0/0 | Proposed | - |
 | 98. Trace ids and drift in every brief | v1.11 | 0/0 | Proposed | - |
 | 99. Coverage baseline for the fabric | v1.11 | 0/0 | Proposed | - |
