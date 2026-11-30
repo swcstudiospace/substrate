@@ -12,7 +12,7 @@ import { BRIEF_PROFILES, BRIEF_STATES } from "@substrate/observability";
 import { CORPUS_PROTOCOL } from "@substrate/corpus";
 import { FEEDBACK_VERDICTS } from "./corpus/reflect-store.ts";
 import { z } from "zod";
-import { BRIEF_SOURCES } from "./brief.ts";
+import { BRIEF_SOURCES, chainBriefTrace } from "./brief.ts";
 import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import { parseBriefProfile } from "./brief-profile.ts";
 import { DesktopRunInput } from "./desktop/actions.ts";
@@ -634,9 +634,13 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		{
 			title: "Substrate brief",
 			description:
-				"The cross-agent session briefing for a repo: this graph's nodes and claims, other open graphs, recent agent actions, decisions in force and warnings. Call this before your first action in a repo. " +
+				"The cross-agent session briefing for a repo: the brief as text plus its metadata. " +
 				"`structuredContent` carries the brief's `etag` (weak validator of the text), `state` (complete | degraded | snapshot), " +
 				"`failed_sources` and `snapshot_at`, the same facts `POST /brief` puts in its ETag and X-Substrate-Brief headers. " +
+				"Every answer also mints a fresh `trace_id` (`tr_` + 26 `[0-9a-z]`, the `X-Substrate-Trace` header on REST): pass it back as " +
+				"`last_trace_id` (with the older ids you still hold as `past_trace_ids`) and the next answer links them in its own " +
+				"`past_trace_ids` (bounded to the last 5). No id sent starts a fresh chain, still valid; junk ids are ignored, never an error. " +
+				"The trace never enters the text or the etag, so caching is unchanged. " +
 				"Pass the `etag` you hold as `if_none_match` on the next call: an unchanged brief answers `not_modified: true` " +
 				"with no text, so keep the copy you have. A degraded or snapshot brief is still an answer, not an error. " +
 				"`profile` (full | compact; anything else is an error) names the rendering: `compact` is a capped brief whose first line states `[brief: complete]` or `[brief: degraded; failed: …]`, " +
@@ -658,6 +662,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				session_id: z.string().max(128).optional().describe("Historical self-exclusion and worktree label; never authorizes private steering."),
 				steering_session_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/).optional().describe("Explicit live handle for private steering."),
 				session_binding: SESSION_BINDING_INPUT,
+				last_trace_id: z.string().optional().describe("the `trace_id` from an earlier brief answer; the next answer links it in `past_trace_ids`"),
+				past_trace_ids: z.array(z.unknown()).optional().describe("older `trace_id`s you still hold; kept in order, bounded to the last 5"),
 			},
 			outputSchema: {
 				etag: z.string().describe('weak validator of the brief text, W/"<32 hex>"'),
@@ -668,10 +674,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				profile: z.enum(BRIEF_PROFILES).describe("the rendering this reply carries: full is the whole brief, compact the capped one (its first line states the brief's state)"),
 				snapshot_at: z.string().nullable().optional().describe("when the served snapshot was composed; null unless state is snapshot"),
 				age_s: z.number().int().nonnegative().optional().describe("seconds since the served brief was composed; present only when it was served stale"),
+				trace_id: z.string().describe("fresh per-answer trace id, `tr_` + 26 `[0-9a-z]`; the `X-Substrate-Trace` header on REST"),
+				past_trace_ids: z.array(z.string()).describe("the chain this answer links into: your `past_trace_ids` plus your `last_trace_id`, bounded to the last 5; empty on a fresh chain"),
 			},
 		},
 		async (args) => {
-			const { repo, branch, graph_id, session_id, steering_session_id, session_binding, surface, if_none_match, profile } = args;
+			const { repo, branch, graph_id, session_id, steering_session_id, session_binding, surface, if_none_match, profile, last_trace_id, past_trace_ids } = args;
 			try {
 			// The text is byte-for-byte what this tool has always returned; the
 			// metadata rides beside it so an older client sees no change. The
@@ -688,7 +696,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			// The profile follows the bearer's own surface, not an `surface` argument a caller may set for attribution.
 			const briefScope = await substrate.scopedBriefRefusal(callerSurface, { repo, graph_id });
 			if (briefScope !== null) return { ...json(briefScope.body), isError: true };
-			const { detail, notModified } = await substrate.briefConditional({ repo, branch, graph_id, session_id, steering_session_id, surface: briefSurface }, if_none_match, requested.profile, callerSurface, liveOptions(args, session_binding));
+			// Phase 98 U1: one fresh trace id per answer, linked to the chain the caller offered. The trace rides beside the
+			// text (never in it), so the etag still validates the same text at both doors. Trace fields are kept out of the
+			// live invocation args: the service parses those under its strict brief input, which knows no trace.
+			const { last_trace_id: _lastTrace, past_trace_ids: _pastTraces, ...liveArgs } = args;
+			const trace = chainBriefTrace({ last_trace_id, past_trace_ids });
+			const { detail, notModified } = await substrate.briefConditional({ repo, branch, graph_id, session_id, steering_session_id, surface: briefSurface }, if_none_match, requested.profile, callerSurface, liveOptions(liveArgs, session_binding));
 			if (notModified) {
 				return {
 					...text(`brief unchanged (etag ${detail.etag})`),
@@ -699,6 +712,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 						surface: briefSurface,
 						profile: detail.profile,
 						...(detail.ageS !== undefined ? { age_s: detail.ageS } : {}),
+						trace_id: trace.trace_id,
+						past_trace_ids: trace.past_trace_ids,
 					},
 				};
 			}
@@ -712,6 +727,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					snapshot_at: detail.snapshotAt,
 					profile: detail.profile,
 					...(detail.ageS !== undefined ? { age_s: detail.ageS } : {}),
+					trace_id: trace.trace_id,
+					past_trace_ids: trace.past_trace_ids,
 				},
 			};
 			} catch (cause) {

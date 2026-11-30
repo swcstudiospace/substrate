@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeBrief, freshnessHeaderLines, toDate } from "./brief.ts";
+import { chainBriefTrace, composeBrief, freshnessHeaderLines, isBriefTraceId, MAX_BRIEF_TRACE_PAST, mintBriefTraceId, toDate } from "./brief.ts";
 
 describe("toDate", () => {
 	test("reads a Greptime millisecond epoch, which arrives as an integer", () => {
@@ -257,5 +257,39 @@ describe("freshness header (phase 93)", () => {
 			"ingest-lag-ms: 3600000",
 			"Freshness: the graph is 1h behind, within budget (as of 2026-11-29T09:00:00.000Z).",
 		]);
+	});
+});
+
+describe("brief trace chain (phase 98 U1)", () => {
+	test("minted ids match tr_ + 26 [0-9a-z] and differ per response", () => {
+		const ids = new Set(Array.from({ length: 50 }, () => mintBriefTraceId()));
+		expect(ids.size).toBe(50);
+		for (const id of ids) expect(isBriefTraceId(id)).toBe(true);
+		expect(isBriefTraceId("tr_SHORT")).toBe(false);
+		expect(isBriefTraceId("xx_abcdefghijklmnopqrstuvwxyz")).toBe(false);
+		expect(isBriefTraceId("tr_ABCDEFGHIJKLMNOPQRSTUVWXYZ")).toBe(false);
+		expect(isBriefTraceId(42)).toBe(false);
+		expect(isBriefTraceId(null)).toBe(false);
+	});
+
+	test("no linkage offered starts a fresh chain: a new id and an empty past", () => {
+		const chain = chainBriefTrace();
+		expect(isBriefTraceId(chain.trace_id)).toBe(true);
+		expect(chain.past_trace_ids).toEqual([]);
+		expect(chainBriefTrace({ last_trace_id: "junk", past_trace_ids: ["nope"] }).past_trace_ids).toEqual([]);
+	});
+
+	test("a last-seen id links in, order kept and de-duplicated", () => {
+		const a = mintBriefTraceId();
+		const b = mintBriefTraceId();
+		expect(chainBriefTrace({ last_trace_id: a }).past_trace_ids).toEqual([a]);
+		expect(chainBriefTrace({ last_trace_id: a, past_trace_ids: [a] }).past_trace_ids).toEqual([a]);
+		expect(chainBriefTrace({ last_trace_id: b, past_trace_ids: [a, "junk", b] }).past_trace_ids).toEqual([a, b]);
+	});
+
+	test("the past is bounded to the last MAX_BRIEF_TRACE_PAST", () => {
+		expect(MAX_BRIEF_TRACE_PAST).toBe(5);
+		const ids = Array.from({ length: 7 }, () => mintBriefTraceId());
+		expect(chainBriefTrace({ last_trace_id: ids[6], past_trace_ids: ids.slice(0, 6) }).past_trace_ids).toEqual(ids.slice(2));
 	});
 });

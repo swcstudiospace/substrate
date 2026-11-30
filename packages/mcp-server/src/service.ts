@@ -2527,6 +2527,7 @@ export class Substrate {
 						granted: this.memoryGrant(request.surface),
 						...recallOptions,
 						...this.freshnessBriefOptions(request),
+						...this.driftBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -2869,6 +2870,17 @@ export class Substrate {
 		if (reading.lagMs === null && !reading.degraded) return {};
 		return { freshness: { project, read: (name, nowMs) => readIngestLag(tracker, name, nowMs) } };
 	}
+	/**
+	 * Phase 98: the drift seam is always present (zero new I/O — the
+	 * composition derives `ledgerBehind` from its own settled reads, and the
+	 * journal readers stay unwired until client-reported state exists). A
+	 * compose with no Greptime source yields an all-unknown snapshot, which
+	 * the composition omits, so those briefs stay byte-identical.
+	 */
+	private driftBriefOptions(): Partial<BriefOptions> {
+		return { drift: {} };
+	}
+
 
 	/** The compose options recall adds: the subject sink in `shadow` and `enforce`, and the fan-out read only in `enforce` (the shadow text is exactly today's). `onCut` runs when the read is cut at the cap. */
 	private recallBriefOptions(request: BriefRequest, repo: string | null, onCut: () => void): Partial<BriefOptions> {

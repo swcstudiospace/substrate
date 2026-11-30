@@ -112,6 +112,7 @@ import { MetricHistoryMemo, bucketedValues, metricHistoryAnswer } from "./metric
 import { redact } from "./redact.ts";
 import { restDeclaration, toolDeclaration } from "./route-policy.ts";
 import { refusalDigest } from "./repo-scope.ts";
+import { BRIEF_TRACE_HEADER, BRIEF_TRACE_PAST_HEADER, chainBriefTrace } from "./brief.ts";
 import { LIVE_BRIEF_INPUT, type DeadLetterListResult, type Substrate } from "./service.ts";
 import {
 	isProposalBatch,
@@ -1272,7 +1273,9 @@ export function createHttpServer(
 				const raw = await readBody(req);
 				// REST historically permits arbitrary attribution labels; MCP keeps its closed surface enum.
 				// This label never supplies the separately resolved live caller or binding credential.
-				const body = LIVE_BRIEF_INPUT.omit({ session_binding: true, if_none_match: true }).extend({ surface: z.string().optional() }).parse(raw ? JSON.parse(raw) : {});
+				// Phase 98 U1: explicit chain params (`last_trace_id` + `past_trace_ids`). An `If-None-Match`-style header was
+				// rejected — that header is the ETag cache validator, and a 304 still mints and links a fresh trace.
+				const body = LIVE_BRIEF_INPUT.omit({ session_binding: true, if_none_match: true }).extend({ surface: z.string().optional(), last_trace_id: z.string().optional(), past_trace_ids: z.array(z.string()).optional() }).parse(raw ? JSON.parse(raw) : {});
 				rememberClaim(claim, body);
 				// A tokened caller's brief is its own surface's: a body naming another is refused, not served as theirs.
 				const briefRefusal = surfaceClaimRefusal(surface, body.surface);
@@ -1307,12 +1310,15 @@ export function createHttpServer(
 					requested.profile,
 					// The profile follows the resolved bearer, never the body's `surface` (attribution only).
 					surface,
-					{ caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: body, transport: "rest" },
+					{ caller: { surface, isOperator: caller.isOperator }, sessionBinding: sessionBindingOf(req), invocationArgs: { repo: body.repo, branch: body.branch, graph_id: body.graph_id, session_id: body.session_id, steering_session_id: body.steering_session_id, surface: body.surface, profile: body.profile }, transport: "rest" },
 				);
 				// uplift-2 R1: the caller can tell a degraded or snapshot brief from a
 				// complete one and skip one it already holds. A degraded answer is still
 				// 200 — the fail-open contract is unchanged; only the headers say so.
 				// `no-cache` means revalidate, not "do not store": the ETag is the validator.
+				// Phase 98 U1: one fresh trace id per answer (304s included), linked to the chain the caller offered. It rides
+				// headers only — the markdown body (and so the ETag) is untouched, so caching semantics are unchanged.
+				const trace = chainBriefTrace({ last_trace_id: body.last_trace_id, past_trace_ids: body.past_trace_ids });
 				const headers: Record<string, string> = {
 					etag: brief.etag,
 					"cache-control": "no-cache",
@@ -1321,6 +1327,8 @@ export function createHttpServer(
 					...(brief.failed.length > 0 ? { "x-substrate-brief-failed": brief.failed.join(",") } : {}),
 					// uplift-4 S4: additive; present only when the text is a last-good served inside the stale window.
 					...(brief.ageS !== undefined ? { "x-substrate-brief-age": String(brief.ageS) } : {}),
+					[BRIEF_TRACE_HEADER]: trace.trace_id,
+					...(trace.past_trace_ids.length > 0 ? { [BRIEF_TRACE_PAST_HEADER]: trace.past_trace_ids.join(",") } : {}),
 				};
 				if (notModified) {
 					res.writeHead(304, headers);

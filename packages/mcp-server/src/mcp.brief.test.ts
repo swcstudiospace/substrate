@@ -17,6 +17,7 @@ import { MEMORY_GENERATION_KEY, ReadThroughCache, type CacheRedis } from "./cach
 import type { AddressInfo } from "node:net";
 import { loadConfig } from "./config.ts";
 import { createMcpServer } from "./mcp.ts";
+import { mintBriefTraceId } from "./brief.ts";
 import { auditToolCalls, createObservability, type Observability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
@@ -104,6 +105,8 @@ interface Structured {
 	snapshot_at?: string | null;
 	profile?: string;
 	age_s?: number;
+	trace_id?: string;
+	past_trace_ids?: string[];
 }
 
 async function brief(client: Client, args: Record<string, unknown>) {
@@ -145,6 +148,8 @@ describe("memory_brief structured metadata", () => {
 			failed_sources: [],
 			snapshot_at: null,
 			profile: "full",
+			trace_id: expect.stringMatching(/^tr_[0-9a-z]{26}$/),
+			past_trace_ids: [],
 		});
 
 		const rest = await restBrief(base);
@@ -158,7 +163,7 @@ describe("memory_brief structured metadata", () => {
 	test("advertises the output schema so a client can rely on the fields", async () => {
 		const { client } = await rig(COMPLETE_INDEX);
 		const tool = (await client.listTools()).tools.find((candidate) => candidate.name === "memory_brief");
-		expect(propertyNames(tool?.outputSchema)).toEqual(["age_s", "etag", "failed_sources", "not_modified", "profile", "snapshot_at", "state", "surface"]);
+		expect(propertyNames(tool?.outputSchema)).toEqual(["age_s", "etag", "failed_sources", "not_modified", "past_trace_ids", "profile", "snapshot_at", "state", "surface", "trace_id"]);
 		expect(propertyNames(tool?.inputSchema)).toContain("if_none_match");
 		expect(propertyNames(tool?.inputSchema)).toContain("profile");
 	});
@@ -233,7 +238,7 @@ describe("memory_brief if_none_match", () => {
 		const first = await brief(client, ARGS);
 		const unchanged = await brief(client, { ...ARGS, if_none_match: first.structured.etag });
 		expect(unchanged.isError).toBe(false);
-		expect(unchanged.structured).toEqual({ not_modified: true, etag: first.structured.etag, state: "complete", surface: "grok-bot", profile: "full" });
+		expect(unchanged.structured).toEqual({ not_modified: true, etag: first.structured.etag, state: "complete", surface: "grok-bot", profile: "full", trace_id: expect.stringMatching(/^tr_[0-9a-z]{26}$/), past_trace_ids: [] });
 		expect(unchanged.text).toBe(`brief unchanged (etag ${first.structured.etag})`);
 		expect(unchanged.text.length).toBeLessThanOrEqual(60);
 		expect(unchanged.text).not.toContain("active");
@@ -330,7 +335,7 @@ describe("memory_brief profiles (uplift-4 S1)", () => {
 
 		// A validator names one rendering: the compact tag matches the compact text only.
 		const same = await brief(client, { ...ARGS, if_none_match: compact.structured.etag });
-		expect(same.structured).toEqual({ not_modified: true, etag: compact.structured.etag, state: "complete", surface: "grok-bot", profile: "compact" });
+		expect(same.structured).toEqual({ not_modified: true, etag: compact.structured.etag, state: "complete", surface: "grok-bot", profile: "compact", trace_id: expect.stringMatching(/^tr_[0-9a-z]{26}$/), past_trace_ids: [] });
 		const other = await brief(client, { ...ARGS, profile: "full", if_none_match: compact.structured.etag });
 		expect(other.structured.not_modified).toBeUndefined();
 		expect(other.text).toBe(full.text);
@@ -462,5 +467,68 @@ describe("memory_brief live selectors are not historical labels", () => {
 		const closed = await brief(h.client, { ...args, if_none_match: "*" });
 		expect(closed.isError).toBe(true);
 		expect(JSON.parse(closed.text)).toEqual({ status: "refused", error: { code: "not-found" } });
+	});
+});
+
+describe("memory_brief trace chain (phase 98 U1)", () => {
+	test("MCP: each answer mints a fresh trace_id; the next answer links it, text and etag untouched", async () => {
+		const { client } = await rig(COMPLETE_INDEX);
+		const first = await brief(client, ARGS);
+		expect(first.isError).toBe(false);
+		expect(first.structured.trace_id).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(first.structured.past_trace_ids).toEqual([]);
+
+		const second = await brief(client, { ...ARGS, last_trace_id: first.structured.trace_id });
+		expect(second.structured.trace_id).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(second.structured.trace_id).not.toBe(first.structured.trace_id);
+		expect(second.structured.past_trace_ids).toEqual([defined(first.structured.trace_id, "first trace id")]);
+		// The trace never enters the text: the tag is unchanged and caching still applies.
+		expect(second.text).toBe(first.text);
+		expect(second.structured.etag).toBe(first.structured.etag);
+
+		const third = await brief(client, { ...ARGS, last_trace_id: second.structured.trace_id, past_trace_ids: second.structured.past_trace_ids });
+		expect(third.structured.past_trace_ids).toEqual([defined(first.structured.trace_id, "first trace id"), defined(second.structured.trace_id, "second trace id")]);
+		expect(third.text).toBe(first.text);
+	});
+
+	test("REST: X-Substrate-Trace on every answer, past linked, a 304 still mints and links", async () => {
+		const { base } = await rig(COMPLETE_INDEX);
+		const first = await restBrief(base);
+		expect(first.status).toBe(200);
+		const firstTrace = first.headers.get("x-substrate-trace");
+		expect(firstTrace).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(first.headers.get("x-substrate-trace-past")).toBeNull();
+		const firstText = await first.text();
+		const etag = first.headers.get("etag") as string;
+
+		const second = await restBriefBody(base, { last_trace_id: firstTrace });
+		expect(second.status).toBe(200);
+		const secondTrace = second.headers.get("x-substrate-trace");
+		expect(secondTrace).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(secondTrace).not.toBe(firstTrace);
+		expect(second.headers.get("x-substrate-trace-past")).toBe(firstTrace);
+		expect(await second.text()).toBe(firstText);
+
+		const unchanged = await restBriefBody(base, { last_trace_id: secondTrace }, etag);
+		expect(unchanged.status).toBe(304);
+		expect(await unchanged.text()).toBe("");
+		const unchangedTrace = unchanged.headers.get("x-substrate-trace");
+		expect(unchangedTrace).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(unchanged.headers.get("x-substrate-trace-past")).toBe(secondTrace);
+	});
+
+	test("past is bounded to the last 5; junk ids start a fresh chain, never an error", async () => {
+		const { client } = await rig(COMPLETE_INDEX);
+		const ids = Array.from({ length: 7 }, () => mintBriefTraceId());
+		const bounded = await brief(client, { ...ARGS, last_trace_id: ids[6], past_trace_ids: ids.slice(0, 6) });
+		expect(bounded.isError).toBe(false);
+		expect(bounded.structured.past_trace_ids).toEqual(ids.slice(2));
+		expect(bounded.structured.past_trace_ids).toHaveLength(5);
+
+		const junk = await brief(client, { ...ARGS, last_trace_id: "not-a-trace", past_trace_ids: ["tr_SHORT", 42, null] });
+		expect(junk.isError).toBe(false);
+		expect(junk.structured.trace_id).toMatch(/^tr_[0-9a-z]{26}$/);
+		expect(junk.structured.past_trace_ids).toEqual([]);
+		expect(junk.text).toBe(bounded.text);
 	});
 });
