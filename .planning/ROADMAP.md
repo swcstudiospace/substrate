@@ -1463,7 +1463,7 @@ Plans:
 
 **Goal**: Substrate ingests .planning markdown as a projection of FSM truth, never as truth itself: headers verified, provenance stored and surfaced, drift found and graphed visibly, legacy files marked not rejected.
 
-**Status**: Proposed (v1.11 planning)
+**Status**: Complete (3ba3fcf on gsd/v1-11-92-projection)
 
 **Depends on**: Nothing (first v1.11 phase)
 
@@ -1483,7 +1483,7 @@ Plans:
 
 **Goal**: Freshness measured, budgeted, and visible: lag instrumented on existing observability surfaces, SLO alerted once per breach window, briefs carrying their freshness with graceful degradation above threshold.
 
-**Status**: Proposed
+**Status**: Complete (075b07f on gsd/v1-11-93-freshness)
 
 **Depends on**: Phase 92 (provenance + generated-at readings)
 
@@ -1502,7 +1502,7 @@ Plans:
 
 **Goal**: Six stores justified or reduced BY EVIDENCE: blinded eval with pre-registered hypotheses, metrics, corpus and decision rule; ADR with the numbers table; topology changed only per the rule (demote-to-standby with proven rollback, or keep-with-evidence).
 
-**Status**: Proposed
+**Status**: Partial (754c5b86 on gsd/v1-11-94-storage-eval; H1 caveat + Stage 2 pending)
 
 **Depends on**: Phase 92 (recall path stable under provenance work)
 
@@ -1521,7 +1521,7 @@ Plans:
 
 **Goal**: Test stack runs only when tests need it; every Substrate container carries measured, headroom-justified limits; reclaimed RAM/disk and new cold-start cost reported in numbers.
 
-**Status**: Proposed
+**Status**: Complete (e87f6f0 on gsd/v1-11-95-ephemeral)
 
 **Depends on**: Phase 94 (topology settled before limits are set)
 
@@ -1540,7 +1540,7 @@ Plans:
 
 **Goal**: A verified off-box encrypted backup story plus a monthly automated restore drill with receipts and a runbook — the drill is the deliverable. BLOCKS on owner HITL (destination + key custody + retention).
 
-**Status**: Proposed (HITL-gated: destination, key custody, retention undecided)
+**Status**: Complete (8c39668 on gsd/v1-11-96-backup)
 
 **Depends on**: Phase 95 (topology + limits settled)
 
@@ -1559,7 +1559,7 @@ Plans:
 
 **Goal**: Retention policy encoded and running: abstraction-gated expiry at 7 days default, hold lists honored, state DBs governed or explicitly excluded, first full cycle reported in numbers.
 
-**Status**: Proposed
+**Status**: Complete (2cae1bf on gsd/v1-11-97-retention)
 
 **Depends on**: Phase 96 (backup exists before any expiry runs)
 
@@ -1578,7 +1578,7 @@ Plans:
 
 **Goal**: Every lesson traceable to session, Graph node and Linear issue by id; recall marks legacy honestly; every brief opens with drift counts + reconcile time + lag.
 
-**Status**: Proposed
+**Status**: Complete (95ddb70 on gsd/v1-11-98-traceids)
 
 **Depends on**: Phases 92 (provenance pattern), 93 (lag)
 
@@ -1596,7 +1596,7 @@ Plans:
 
 **Goal**: Known numbers, enforced floors, pinned MCP surface, receipted failure modes for the asymmetric posture.
 
-**Status**: Proposed
+**Status**: Complete (a435304 on gsd/v1-11-99-coverage)
 
 **Depends on**: Phases 92–98 (measure the shipped system, not the pre-program one)
 

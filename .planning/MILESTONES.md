@@ -197,12 +197,14 @@
 
 ---
 
-## v1.11 Memory fabric: faithful, right-sized, recoverable (Proposed: 2026-11-29, planning)
+## v1.11 Memory fabric: faithful, right-sized, recoverable (Audited: 2026-11-30 — 92/93/95/96/97/98/99 complete, 94 partial)
 
 **Goal:** The substrate this stack remembers with becomes provenance-aware, freshness-visible, evidence-sized, bounded on the host, restorable with a receipt, retention-governed, and traceable — per the 8-phase owner program (projection contract → freshness → storage eval → ephemeral test stack → backup/restore drill → retention governance → trace ids/drift → coverage baseline).
 
-**Phases proposed (92–99, ROADMAP.md):** 92 projection contract, consumer side · 93 freshness (lag + brief staleness) · 94 storage consolidation by eval (blinded, pre-registered) · 95 ephemeral test stack + resource limits · 96 backup + tested restore (HITL-gated: destination, key custody, retention) · 97 retention governance · 98 trace ids + drift in every brief · 99 coverage baseline.
+**Phases landed:** 92 projection contract, consumer side (3ba3fcf) · 93 freshness, lag + brief staleness (075b07f) · 94 storage eval PARTIAL (754c5b86; H1 holds numerically w/ fixture-ceiling caveat, H2 holds decisively, Stage 1 demote executed, Stage 2 pending) · 95 ephemeral test stack + limits (e87f6f0) · 96 backup + tested drill, nightly staged disabled (8c39668) · 97 retention, suspend flush + posture (2cae1bf) · 98 trace ids + drift in brief (95ddb70) · 99 coverage baseline (a435304).
 
-**Tracking:** Linear + Notion mirror filed at milestone creation (see phase kickoffs for IDs).
+**Tracking:** per-phase VERIFICATION/SUMMARY in milestones/v1.11-phases/ (92–99 + v1.11-MILESTONE-AUDIT.md). Phase 91 belongs to v1.10 (closeout record 25b3401; branch pushed, unmerged — merge decision open).
 
-**Key context:** Owner-approved program; uplift artifacts waived by owner decision (milestone-path selected 2026-11-29). Destructive bounds (Phase 4 teardown volumes, Phase 6 expiry, Phase 3 topology changes) require per-phase owner approval; Phase 5 blocks on HITL answers. No MCP loopback-posture or credential changes, ever. Related prior art: Phase 40 DOCS-MEMORY accepted debt (restore drill D-D3 never delivered — Phase 96 closes it).
+**Carry-overs (operator-pending):** Greptile trial gates all merges; 94 Stage 2 (Greptime demote story + observation); nightly-backup enable checklist (key file, fingerprint, first supervised nightly); Greptime restore GAP (verify-only); CLI registrations (`session retention`, `fabric coverage`); client-reported journal → drift readers; 91 merge decision; p94 `evidence/` cleanup.
+
+**Key context:** Owner-approved 8-phase program executed 2026-11-29/30; all branches pushed and stacked 92→99. D-D3 (restore drill never delivered, v1.3.x debt) closed by Phase 96 — the drill RAN. Audit verdict: PASS WITH NOTED DEBT (94 partial stands honestly).
