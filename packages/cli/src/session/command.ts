@@ -790,11 +790,16 @@ async function commandSync(deps: SessionDeps, out: Output, run: Runner, json: bo
 
 /**
  * `session hook <trigger>`: fail-open by contract. Whatever happens, the exit is 0. Stdout stays empty, except that the
- * `context` trigger prints its digest; `--verbose` adds one stderr line saying what happened.
+ * `context` trigger prints its digest; `--verbose` adds one stderr line saying what happened. Phase 97: a hook that
+ * recorded nothing durable is always heard, not only with `--verbose` — `failed` means no checkpoint was taken, and
+ * `unrecorded` means the local checkpoint stands but neither the ledger nor the pending journal holds it. A `pending`
+ * ledger is journaled for `sync`, and a skip means no checkpoint was due, so those stay verbose-only.
  */
 async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: Runner, surface: string, clientFor: ClientFor, steerClientFor: SteerClientFor): Promise<number> {
 	const trigger = parsed.positional[0] as HookTrigger;
 	let line: string;
+	// Phase 97: starts heard — only a durable outcome (below) may quiet it to verbose-only.
+	let alwaysHeard = true;
 	try {
 		const timeoutMs = deps.hookTimeoutMs ?? HOOK_TIMEOUT_MS;
 		const phase = flagValue(parsed, "plan-phase");
@@ -823,11 +828,15 @@ async function commandHook(parsed: Parsed, deps: SessionDeps, out: Output, run: 
 			policy: deps.policy,
 		});
 		line = describeOutcome(trigger, outcome);
+		// A hook that recorded nothing durable stays heard: `failed` took no checkpoint, and `unrecorded`
+		// left the local checkpoint in neither the ledger nor the pending journal. `pending` is journaled
+		// for `sync` and a skip means nothing was due, so those stay verbose-only. Stdout and exit are unchanged.
+		alwaysHeard = outcome.status === "failed" || (outcome.status === "checkpointed" && outcome.ledger === "unrecorded");
 		// The `context` trigger is the one hook that prints: the digest, already bounded, for the host to inject.
 		if (outcome.status === "context") deps.out(`${out.clean(outcome.text).slice(0, MAX_DIGEST_CHARS - 1)}\n`);
 	} catch (error) {
 		line = `substrate session hook ${trigger}: failed open (${error instanceof Error ? error.message : "unexpected"})`;
 	}
-	if (parsed.flags.has("verbose")) out.error(line);
+	if (parsed.flags.has("verbose") || alwaysHeard) out.error(line);
 	return EXIT_DONE;
 }

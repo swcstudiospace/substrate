@@ -24,6 +24,19 @@
  * behind a long restore). Today they are never nested: `rollback` finishes its pre-restore checkpoint
  * before `restore` takes the restore lock. A lock that
  * stays busy past its bounded wait fails the call with `WorktreeBusyError`; nothing was pinned.
+ *
+ * Phase 97 record map — every said/did path as POINTER vs DURABLE RECORD, and what each drop
+ * path leaves behind. No host installs; the journal cap (`MAX_PENDING_ITEMS` in `pending.ts`) is
+ * surfaced, never changed here.
+ *
+ * | said/did | kind | where it stands | drop → visible record |
+ * | worktree file state (this checkpoint) | DURABLE RECORD | pinned ref + metadata trailer; `session.checkpoint` ledger event; write-ahead journal entry until recorded; `sync` replays the same ckpt id and seq exactly once | journal full/io → `unrecorded` + a NOT RECORDED line naming `journal_error`; the local ref still stands and a re-offer journals it again |
+ * | transcript position (`transcript_ref`) | POINTER (opaque ids only, never a path or content) | rides inside the checkpoint record and metadata; validated by `parseTranscriptRef` | missing/invalid → the checkpoint stands without it; explicit `--omp-session` names `transcript_ref_skipped`, the hook carries `transcriptNote` |
+ * | omp session fork (rollback) | DURABLE RECORD | a new bounded file (`wx`, 0600); the strict parse rejects malformed lines, never silently drops one | a typed `OmpForkError` code; an `unsupported`/`stale` outcome with capped detail in the rollback ledger payload plus warnings |
+ * | rollback transcript outcome | DURABLE RECORD | part of the `session.rollback` commit, journalled BEFORE the restore (the `restoring` mark; `recover`/`sync` settle it) | an adapter throw or unknown outcome → `unsupported` + a warning; restored files are never undone for it |
+ * | session-end lesson (cursor-stop → governed memory fact) | DURABLE RECORD | a memory-bank write under an idempotency key; chatter is counted as dropped, never invented into filler | a copy/transcript failure → the reason in the `session.end` payload; a flush failure → a stderr line; the turn is never failed for it |
+ * | steering consumed decisions | CACHE, not a record | the worktree git dir beside the journal; losing it costs one re-hash, never a second checkpoint (directive keys dedupe) | a write failure → a `hintNote` on the hook outcome; a corrupt or oversized cache reads as empty by design |
+ * | corrupt journal file / corrupt checkpoint metadata | neither trusted nor deleted | — | `sync` reports `corrupt pending file <name>: <reason>` (and JSON `corrupt[]`); `checkpoints` lists `invalid checkpoint ref <id>: <reason>` |
  */
 import { realpathSync } from "node:fs";
 import {

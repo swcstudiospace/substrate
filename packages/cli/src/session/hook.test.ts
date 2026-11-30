@@ -5,7 +5,7 @@
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type Runner, spawnRunner } from "../../../worktree-snapshot/src/index.ts";
 import { cleanupTemp, git, makeRepo, tempDir, writeFiles } from "../../../worktree-snapshot/src/testkit.ts";
 import { type LocalCheckpoint, listLocalCheckpoints } from "./checkpoint.ts";
@@ -277,11 +277,13 @@ describe("fail-open: every error path exits 0 with nothing on stdout", () => {
 		["a cwd outside any git worktree", JSON.stringify({ session_id: SESSION, cwd: "/nonexistent-substrate-hook-test-dir" }), "not inside a git worktree"],
 	];
 	for (const [name, stdin, expected] of bad) {
-		test(`${name}: exit 0, no stdout, no checkpoint, one verbose line`, async () => {
+		test(`${name}: exit 0, no stdout, no checkpoint, the failure on stderr even without --verbose`, async () => {
 			const r = rig();
+			// Phase 97: a hook that recorded nothing durable is always heard, not only with `--verbose`.
 			expect(await hook(r, stdin, "turn")).toBe(EXIT_DONE);
 			expect(r.out).toEqual([]);
-			expect(r.err).toEqual([]);
+			expect(r.err.join("").split("\n").filter((line) => line.length > 0)).toHaveLength(1);
+			expect(r.err.join("")).toContain(expected);
 			expect(await hook(r, stdin, "turn", "--verbose")).toBe(EXIT_DONE);
 			expect(r.out).toEqual([]);
 			expect(verboseLine(r)).toContain(expected);
@@ -326,6 +328,33 @@ describe("fail-open: every error path exits 0 with nothing on stdout", () => {
 		expect(r.out).toEqual([]);
 		expect(r.err).toEqual([]);
 		expect(await mine(r)).toHaveLength(1);
+	});
+
+	test("a hook whose record reaches neither the ledger nor the journal is heard without --verbose", async () => {
+		const r = rig();
+		r.server.down = true;
+		const blocked = join(tempDir(), "a-file");
+		writeFileSync(blocked, "not a directory");
+		r.deps.pendingDir = join(blocked, "pending");
+		expect(await hook(r, envelope(r), "turn")).toBe(EXIT_DONE);
+		expect(r.out).toEqual([]);
+		// Phase 97: the local checkpoint stands, but nothing durable holds the record — one stderr line, no --verbose needed.
+		const lines = r.err.join("").split("\n").filter((line) => line.length > 0);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("ledger unrecorded");
+		expect(await mine(r)).toHaveLength(1);
+		expect(r.server.deliveries.checkpoint).toBe(0);
+	});
+
+	test("a consumed-decisions write failure is said on the outcome instead of silent re-hashing", async () => {
+		const r = rig();
+		r.steer.directives = [directive("hint-1")];
+		// A file where the consumed-cache directory belongs: every write below it fails, reads stay empty.
+		writeFileSync(join(dirname(await resolvePendingDir(r.dir)), "substrate-steering"), "blocking");
+		await hook(r, envelope(r), "steering", "--verbose");
+		expect(await stepsOf(r)).toEqual(["directive:hint-1"]);
+		expect(verboseLine(r)).toContain("created checkpoint");
+		expect(verboseLine(r)).toContain("consumed steering decisions not saved");
 	});
 
 	test("a worktree that is not a git repository: exit 0, nothing on stdout", async () => {
@@ -941,13 +970,14 @@ describe("the context trigger", () => {
 		["an answer that is not JSON", (r) => { r.steer.mode = "garbage"; }],
 		["an answer with the wrong shape", (r) => { r.steer.context = { repo_id: "acme/widgets", sessions: "none" }; }],
 	];
-	for (const [name, arrange] of silent) {
-		test(`${name}: prints nothing, exits 0, one verbose line`, async () => {
+for (const [name, arrange] of silent) {
+		test(`${name}: prints nothing on stdout, exits 0, one stderr line even without --verbose`, async () => {
 			const r = withOrigin(rig());
 			arrange(r);
 			expect(await hook(r, envelope(r), "context")).toBe(EXIT_DONE);
 			expect(r.out).toEqual([]);
-			expect(r.err).toEqual([]);
+			expect(r.err).toHaveLength(1);
+			expect(r.err[0]).toContain("substrate session hook context: failed open");
 			await hook(r, envelope(r), "context", "--verbose");
 			expect(r.out).toEqual([]);
 			expect(verboseLine(r)).toContain("failed open");

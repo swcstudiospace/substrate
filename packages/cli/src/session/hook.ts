@@ -375,6 +375,9 @@ async function execute(params: HookParams): Promise<HookOutcome> {
 	// Decisions are kept for as long as the server still lists the directive (a skipped hint has no checkpoint key to stop it
 	// later). Only a complete listing may prune: a partial one (history unavailable or cut) omits directives the server still
 	// holds, so a failed or partial read leaves the stored decisions as they are.
+	// A consumed-cache write that fails is said on the outcome (phase 97): only a cache of decisions, but a full or
+	// read-only disk must be visible instead of silent re-hashing. The checkpoints themselves still dedupe by directive key.
+	let consumedNote: string | undefined;
 	if (statePath !== undefined) {
 		const kept = listing.complete
 			? retainListed([...previous, ...acted], new Set(ownDirectives.map((directive) => directive.id)))
@@ -384,11 +387,14 @@ async function execute(params: HookParams): Promise<HookOutcome> {
 				writeConsumed(statePath, session, liveSession, kept);
 			} catch {
 				// Only a cache of decisions: the next run asks the policy again, which skips what already has a checkpoint.
+				consumedNote = "consumed steering decisions not saved (the consumed cache could not be written); the next run re-asks the policy";
 			}
 		}
 	}
 	// A checkpoint wins. Otherwise the first failure: a later attempt that is skipped must not hide it.
-	return outcomes.find((outcome) => outcome.status === "checkpointed") ?? outcomes.find((outcome) => outcome.status === "failed") ?? (outcomes[outcomes.length - 1] as HookOutcome);
+	const winner = outcomes.find((outcome) => outcome.status === "checkpointed") ?? outcomes.find((outcome) => outcome.status === "failed") ?? (outcomes[outcomes.length - 1] as HookOutcome);
+	if (consumedNote === undefined) return winner;
+	return { ...winner, hintNote: winner.hintNote === undefined ? consumedNote : `${winner.hintNote}; ${consumedNote}` };
 }
 
 /** Where this historical session/live incarnation's decisions are kept, or undefined when git cannot be resolved. */
