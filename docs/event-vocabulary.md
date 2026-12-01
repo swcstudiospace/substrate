@@ -415,3 +415,28 @@ it.
 `bun run check:phase-close` (plan 17-03) runs the lock tests and diffs
 `EVENT_KINDS` against the v1.2 baseline. Every later phase runs it: no later
 PR widens the vocabulary.
+
+## GSPL loop transition events (Phase 1, unit U1)
+
+A loop transition is not a new `EVENT_KIND`. It maps onto an existing kind with
+`payload.action: "loop.transition"`; the contract is encoded and validated in
+`packages/mcp-server/src/loop-event.ts` (`LoopTransitionSchema` and
+`parseLoopTransition`). A new concept is a new `payload.action` value, never a
+new kind.
+
+- Payload: `graph_id` (string), `node_id` (string), `phase` (`discuss`, `plan`,
+  `execute`, `verify` or `ship`), `from_state` (string), `to_state` (string),
+  `correlation_id` (string, the swarm correlation-id rule), `actor` (session or
+  agent string), `evidence_refs` (string array, empty by default),
+  `idempotency_key` (the 8-128 character rule), `wall_ts` (ISO 8601 datetime),
+  `seq` (integer >= 0, the per-graph logical sequence) and `schema_version`
+  (string, currently `"1"`).
+- **Versioning.** `schema_version` is the wire version. A major version the
+  parser does not know is refused with the typed code
+  `unknown-schema-version`; it is never guessed, upgraded or defaulted.
+  A minor under the current major still parses.
+- **Inferred vs emitted.** `source` is declared by the caller: `emitted` for an
+  FSM emission, `inferred` for a legacy projection diff. An event is only ever
+  returned as emitted when the caller explicitly declares it; an undeclared
+  source parses as inferred. Inferred events keep `inferred: true` on the
+  event, through the whole `parseLoopTransition` result.

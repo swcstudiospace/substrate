@@ -7,6 +7,9 @@ import {
 	eventHash,
 	inChainOrder,
 	InvalidEventError,
+	LOOP_TRANSITION_ACTION,
+	LoopTransitionRefusal,
+	loopTransitionOrdering,
 	normalizeEvent,
 	normalizeIdentifier,
 	sha256Hex,
@@ -15,6 +18,7 @@ import {
 	type StoredLeaf,
 	verifyChain,
 } from "./event.ts";
+import { DeadLetterStore, EventBuffer } from "./event-buffer.ts";
 import { REDACTED } from "./redact.ts";
 import { steeringSessionEvent } from "./planning/session-state.ts";
 import { steeringQueuedEvent } from "./planning/steering-delivery.ts";
@@ -122,6 +126,167 @@ describe("normalizeEvent", () => {
 	test("keeps step a whole number", () => {
 		expect(normalizeEvent({ ...base, step: 2.7 }, null).step).toBe(2);
 		expect(normalizeEvent({ ...base, step: Number.NaN }, null).step).toBeNull();
+	});
+});
+describe("loop.transition ingest (GSPL Phase 1, U2)", () => {
+	const transitionPayload = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+		action: LOOP_TRANSITION_ACTION,
+		graph_id: "ut-mz3k1q-8a1f2c3d",
+		node_id: "n2",
+		phase: "execute",
+		from_state: "started",
+		to_state: "started_review",
+		correlation_id: "corr-1",
+		actor: "agent",
+		evidence_refs: ["evt_abc"],
+		idempotency_key: "loop-key-01",
+		wall_ts: "2026-09-01T00:00:00.000Z",
+		seq: 3,
+		schema_version: 1,
+		...overrides,
+	});
+	const transitionInput = (overrides: Record<string, unknown> = {}): EventInput => ({
+		...base,
+		kind: "note",
+		summary: "loop transition n2 started -> started_review",
+		payload: transitionPayload(),
+		...overrides,
+	});
+
+	test("a valid emitted transition is accepted with the marker absent", () => {
+		const event = normalizeEvent(transitionInput(), null);
+		expect(event.kind).toBe("note");
+		expect(event.payload.action).toBe(LOOP_TRANSITION_ACTION);
+		expect(event.payload.inferred).toBeUndefined();
+		expect(event.payload.phase).toBe("execute");
+		expect(event.payload.seq).toBe(3);
+		expect(event.graph_id).toBe("ut-mz3k1q-8a1f2c3d");
+		expect(event.node_id).toBe("n2");
+		expect(event.hash).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("a valid inferred transition is accepted with the marker preserved", () => {
+		const event = normalizeEvent(transitionInput({ payload: transitionPayload({ inferred: true }) }), null);
+		expect(event.payload.inferred).toBe(true);
+	});
+
+	test("a ship-phase transition is accepted", () => {
+		const event = normalizeEvent(transitionInput({ payload: transitionPayload({ phase: "ship" }) }), null);
+		expect(event.payload.phase).toBe("ship");
+		expect(event.hash).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("a malformed transition is refused and nothing is written", () => {
+		const stored: SubstrateEvent[] = [];
+		const emit = (input: EventInput): void => {
+			stored.push(normalizeEvent(input, stored.at(-1)?.hash ?? null));
+		};
+		const { node_id: _dropped, ...withoutNode } = transitionPayload();
+		expect(() => emit(transitionInput({ payload: withoutNode }))).toThrow(InvalidEventError);
+		expect(() => emit(transitionInput({ payload: transitionPayload({ phase: "bogus" }) }))).toThrow(InvalidEventError);
+		expect(() => emit(transitionInput({ payload: transitionPayload({ seq: -1 }) }))).toThrow(InvalidEventError);
+		expect(stored).toHaveLength(0);
+	});
+
+	test("an unknown schema_version is refused typed", () => {
+		let error: unknown;
+		try {
+			normalizeEvent(transitionInput({ payload: transitionPayload({ schema_version: 999 }) }), null);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toBeInstanceOf(InvalidEventError);
+		expect(error).toBeInstanceOf(LoopTransitionRefusal);
+		expect((error as LoopTransitionRefusal).rule).toBe("bad_schema_version");
+		expect((error as LoopTransitionRefusal).path).toBe("schema_version");
+	});
+});
+
+describe("loop.transition ordering through EventBuffer.applyTransition (GSPL Phase 1, U3 wiring)", () => {
+	const transitionPayload = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+		action: LOOP_TRANSITION_ACTION,
+		graph_id: "ut-mz3k1q-8a1f2c3d",
+		node_id: "n2",
+		phase: "plan",
+		from_state: "discuss",
+		to_state: "planned",
+		correlation_id: "corr-1",
+		actor: "agent",
+		evidence_refs: ["evt_abc"],
+		idempotency_key: "loop-key-01",
+		wall_ts: "2026-09-01T00:00:00.000Z",
+		seq: 1,
+		schema_version: 1,
+		...overrides,
+	});
+	const transitionInput = (overrides: Record<string, unknown> = {}): EventInput => ({
+		...base,
+		kind: "note",
+		summary: "loop transition n2 discuss -> planned",
+		payload: transitionPayload(),
+		...overrides,
+	});
+
+	/**
+	 * The composed flow the emit path runs: parse the caller's JSON, normalize
+	 * (validate + chain) on the single ingest path, extract the ordering tuple,
+	 * and pass the storage effect through `applyTransition`. The effect is the
+	 * store; it runs only for applied deliveries.
+	 */
+	const deliver = (stored: SubstrateEvent[], buffer: EventBuffer, overrides: Record<string, unknown> = {}) => {
+		const parsed = JSON.parse(JSON.stringify(transitionInput({ payload: transitionPayload(overrides) }))) as EventInput;
+		const event = normalizeEvent(parsed, stored.at(-1)?.hash ?? null);
+		const ordering = loopTransitionOrdering(event);
+		if (ordering === null) throw new Error("transition event carried no ordering tuple");
+		return buffer.applyTransition(ordering.graphId, ordering.seq, ordering.idempotencyKey, () => {
+			stored.push(event);
+			return event;
+		});
+	};
+	const freshBuffer = () => new EventBuffer({ deadLetters: new DeadLetterStore() });
+
+	test("in-order transitions are applied and the frontier advances", () => {
+		const buffer = freshBuffer();
+		const stored: SubstrateEvent[] = [];
+		expect(deliver(stored, buffer, { seq: 1, idempotency_key: "loop-key-01" }).status).toBe("applied");
+		expect(deliver(stored, buffer, { seq: 2, idempotency_key: "loop-key-02" }).status).toBe("applied");
+		expect(deliver(stored, buffer, { seq: 3, idempotency_key: "loop-key-03" }).status).toBe("applied");
+		expect(stored).toHaveLength(3);
+		expect(buffer.lastSeqOf("ut-mz3k1q-8a1f2c3d")).toBe(3);
+		expect(buffer.getGaps("ut-mz3k1q-8a1f2c3d")).toEqual([]);
+	});
+
+	test("a duplicate idempotency key no-ops without re-running the effect", () => {
+		const buffer = freshBuffer();
+		const stored: SubstrateEvent[] = [];
+		expect(deliver(stored, buffer, { seq: 1, idempotency_key: "loop-key-01" }).status).toBe("applied");
+		const replayed = deliver(stored, buffer, { seq: 1, idempotency_key: "loop-key-01" });
+		expect(replayed.status).toBe("duplicate");
+		expect(stored).toHaveLength(1);
+		expect(buffer.lastSeqOf("ut-mz3k1q-8a1f2c3d")).toBe(1);
+	});
+
+	test("a gapped seq is flagged, not stored, and drains once the missing seq lands", () => {
+		const buffer = freshBuffer();
+		const stored: SubstrateEvent[] = [];
+		expect(deliver(stored, buffer, { seq: 1, idempotency_key: "loop-key-01" }).status).toBe("applied");
+		const gapped = deliver(stored, buffer, { seq: 3, idempotency_key: "loop-key-03" });
+		expect(gapped.status).toBe("gapped");
+		expect(stored).toHaveLength(1);
+		const gaps = buffer.getGaps("ut-mz3k1q-8a1f2c3d");
+		expect(gaps).toHaveLength(1);
+		expect(gaps[0]?.kind).toBe("gap");
+		expect(gaps[0]?.missing).toEqual([2]);
+		expect(deliver(stored, buffer, { seq: 2, idempotency_key: "loop-key-02" }).status).toBe("applied");
+		expect(stored).toHaveLength(3);
+		expect(buffer.lastSeqOf("ut-mz3k1q-8a1f2c3d")).toBe(3);
+	});
+
+	test("a ship-phase transition flows through the same ordering gate", () => {
+		const buffer = freshBuffer();
+		const stored: SubstrateEvent[] = [];
+		expect(deliver(stored, buffer, { phase: "ship", seq: 1, idempotency_key: "loop-key-01" }).status).toBe("applied");
+		expect(stored[0]?.payload.phase).toBe("ship");
 	});
 });
 

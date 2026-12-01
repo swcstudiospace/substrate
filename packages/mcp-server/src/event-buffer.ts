@@ -22,8 +22,16 @@
  *
  * Events are parked whole, payload included: a parked event has to be written, and a dead letter has to be
  * recoverable by an operator. Both were normalised and redacted before they got here.
+ *
+ * Transition ordering (GSPL Phase 1 U3). `applyTransition` gates transition events per graph: a
+ * delivery whose idempotency key was already applied is a no-op that returns the first result, an
+ * in-order seq (`last + 1`) applies and advances the graph, a seq past that is buffered (bounded by
+ * this buffer's `max`, and only flagged once that cap is reached), and a seq already behind the
+ * frontier is flagged as replayed. Neither gap nor replay is ever applied silently: `getGaps` is
+ * the flag log.
  */
 import type { SubstrateEvent } from "./types.ts";
+import { IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
 import { OutboxFile, outboxBackoffMs } from "./outbox-file.ts";
 
 export const DEFAULT_EVENT_BUFFER_MAX = 1_000;
@@ -34,6 +42,10 @@ export const EVENT_DRAIN_TICK_MS = 1_000;
 const EVENT_BACKOFF = { base: 2_000, cap: 300_000 };
 /** The longest failure reason kept on a parked or dead-lettered event: enough to read, never a whole error dump. */
 const REASON_MAX = 300;
+/** The longest `missing` list a gap record keeps: a gap of thousands of seqs is still one flag, not a wall of numbers. */
+const GAP_MISSING_MAX = 100;
+/** The longest flag log kept per graph. This is the audit trail of out-of-order and replayed deliveries, so it is bounded on its own: the pending-delivery cap (`max`) must never evict a flag, or a delivery would be dropped silently. */
+const GAP_LOG_MAX = 1_000;
 
 /** One parked event. The event is whole: `prev` and `hash` are the values it was written with. */
 export interface BufferedEvent {
@@ -203,6 +215,34 @@ export class DeadLetterStore {
 	}
 }
 
+/** Why a transition was not applied. `gap`: its seq jumped past the expected one, so seqs are missing. `replayed_seq`: its seq was already applied under another key. */
+export type GapKind = "gap" | "replayed_seq";
+
+/**
+ * One ordering flag. `afterSeq` is the graph's last-applied seq when the delivery arrived; `missing`
+ * is the seqs between it and `receivedSeq` (capped at `GAP_MISSING_MAX`, with `truncated` set when
+ * more were owed), empty for a replay, where nothing is missing — the seq is simply already applied.
+ */
+export interface GapRecord {
+	graphId: string;
+	kind: GapKind;
+	afterSeq: number;
+	receivedSeq: number;
+	missing: number[];
+	truncated: boolean;
+}
+
+/**
+ * What `applyTransition` answered. `applied`: the effect ran with this result. `duplicate`: the
+ * idempotency key was already applied for the graph, the effect did not run again, and this is the
+ * first result. `gapped` and `replayed`: the delivery was not applied and `gap` names why.
+ */
+export type TransitionApplyResult<T> =
+	| { status: "applied"; result: T }
+	| { status: "duplicate"; result: T }
+	| { status: "gapped"; gap: GapRecord }
+	| { status: "replayed"; gap: GapRecord };
+
 export interface EventBufferOptions {
 	/** JSONL file; null keeps the parked events in memory. */
 	path?: string | null;
@@ -238,6 +278,13 @@ export class EventBuffer {
 	 */
 	private readonly tails = new Map<string, { hash: string; count: number }>();
 	private draining: Promise<void> | null = null;
+	/** Transition ordering: per graph, the last-applied seq and the results of the keys that applied. */
+	private readonly lastSeq = new Map<string, number>();
+	private readonly appliedKeys = new Map<string, Map<string, unknown>>();
+	/** Deliveries past the frontier, kept until the seqs before them land. Bounded by `max` with the parked events. */
+	private readonly pendingTransitions = new Map<string, Map<number, { key: string; apply: () => unknown }>>();
+	private pendingTransitionCount = 0;
+	private readonly gapsByGraph = new Map<string, GapRecord[]>();
 
 	constructor(options: EventBufferOptions) {
 		const path = options.path ?? null;
@@ -285,6 +332,104 @@ export class EventBuffer {
 			oldestAt: oldest === null ? null : new Date(oldest).toISOString(),
 			durable: this.durable,
 		};
+	}
+	/** The graph's last-applied seq; 0 for a graph nothing has applied to yet, so seq 1 is its first in-order delivery. */
+	lastSeqOf(graphId: string): number {
+		return this.lastSeq.get(graphId) ?? 0;
+	}
+
+	/**
+	 * The ordering flags for one graph, oldest first. Copies: the caller can hold or mutate the result
+	 * without touching the log. Empty for a graph whose deliveries have all been in order.
+	 */
+	getGaps(graphId: string): GapRecord[] {
+		return (this.gapsByGraph.get(graphId) ?? []).map((gap) => ({ ...gap, missing: [...gap.missing] }));
+	}
+
+	/**
+	 * Deliver one transition to a graph, honouring its ordering. A key already applied for the graph
+	 * returns the first result without running `apply` again (duplicate delivery). `apply` runs only
+	 * for the next seq (`lastSeqOf(graphId) + 1`), which then advances the frontier and applies any
+	 * buffered successors in order. A seq past the frontier is buffered when the buffer has room and
+	 * flagged in `getGaps` either way; a seq at or below the frontier under a new key is flagged as
+	 * replayed. A key that does not match the ledger's idempotency pattern is refused, as ingest
+	 * refuses it. If `apply` throws, nothing is recorded and the delivery can be retried under its
+	 * same key.
+	 */
+	applyTransition<T>(graphId: string, seq: number, idempotencyKey: string, apply: () => T): TransitionApplyResult<T> {
+		if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) throw new TypeError("idempotency_key must be 8-128 characters from A-Z a-z 0-9 . _ : -");
+		const applied = this.appliedKeys.get(graphId);
+		if (applied?.has(idempotencyKey)) return { status: "duplicate", result: applied.get(idempotencyKey) as T };
+		const last = this.lastSeqOf(graphId);
+		if (seq === last + 1) {
+			const result = apply();
+			this.recordApplied(graphId, idempotencyKey, seq, result);
+			this.drainPendingTransitions(graphId);
+			return { status: "applied", result };
+		}
+		if (seq > last + 1) {
+			const missing: number[] = [];
+			for (let next = last + 1; next < seq && missing.length < GAP_MISSING_MAX; next += 1) missing.push(next);
+			const gap: GapRecord = { graphId, kind: "gap", afterSeq: last, receivedSeq: seq, missing, truncated: seq - last - 1 > GAP_MISSING_MAX };
+			this.flagGap(gap);
+			this.bufferPendingTransition(graphId, seq, idempotencyKey, apply);
+			return { status: "gapped", gap };
+		}
+		const gap: GapRecord = { graphId, kind: "replayed_seq", afterSeq: last, receivedSeq: seq, missing: [], truncated: false };
+		this.flagGap(gap);
+		return { status: "replayed", gap };
+	}
+
+	private recordApplied(graphId: string, key: string, seq: number, result: unknown): void {
+		let applied = this.appliedKeys.get(graphId);
+		if (applied === undefined) {
+			applied = new Map();
+			this.appliedKeys.set(graphId, applied);
+		}
+		applied.set(key, result);
+		this.lastSeq.set(graphId, seq);
+	}
+
+	private flagGap(gap: GapRecord): void {
+		let gaps = this.gapsByGraph.get(gap.graphId);
+		if (gaps === undefined) {
+			gaps = [];
+			this.gapsByGraph.set(gap.graphId, gaps);
+		}
+		gaps.push(gap);
+		// The flag log's own cap: the pending-delivery cap (`max`) bounds kept deliveries, never flags.
+		while (gaps.length > GAP_LOG_MAX) gaps.shift();
+	}
+
+	private bufferPendingTransition(graphId: string, seq: number, key: string, apply: () => unknown): void {
+		let bySeq = this.pendingTransitions.get(graphId);
+		if (bySeq === undefined) {
+			bySeq = new Map();
+			this.pendingTransitions.set(graphId, bySeq);
+		}
+		if (bySeq.has(seq)) return;
+		// On cap pressure the delivery stays flagged in `getGaps` and is not kept: prefer the flag
+		// over a second, unbounded buffer.
+		if (this.pendingTransitionCount >= this.max) return;
+		bySeq.set(seq, { key, apply });
+		this.pendingTransitionCount += 1;
+	}
+
+	/** Apply buffered successors whose seq is now the frontier, in order. A throw leaves that entry pending. */
+	private drainPendingTransitions(graphId: string): void {
+		const bySeq = this.pendingTransitions.get(graphId);
+		if (bySeq === undefined) return;
+		let last = this.lastSeqOf(graphId);
+		for (;;) {
+			const entry = bySeq.get(last + 1);
+			if (entry === undefined) break;
+			const result = entry.apply();
+			bySeq.delete(last + 1);
+			this.pendingTransitionCount -= 1;
+			this.recordApplied(graphId, entry.key, last + 1, result);
+			last += 1;
+		}
+		if (bySeq.size === 0) this.pendingTransitions.delete(graphId);
 	}
 
 	/**
