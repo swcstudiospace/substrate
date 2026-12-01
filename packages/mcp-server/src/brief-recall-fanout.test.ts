@@ -117,7 +117,7 @@ describe("brief recall fan-out (SUBSTRATE_BRIEF_RECALL=enforce)", () => {
 			const lines = text.split("\n");
 			const at = lines.findIndex((line) => line.startsWith(RECALL_TITLE_PREFIX));
 			expect(lines[at]).toBe(`${RECALL_TITLE_PREFIX}; Hindsight banks sub-cursor, sub-grok-bot, sub-hermes, sub-omp, <1m old):`);
-			expect(lines.slice(at + 1)).toEqual(["- use pnpm, not npm", "- omp lesson: fence the lease", "- hermes lesson: rotate keys"]);
+			expect(lines.slice(at + 1)).toEqual(["- use pnpm, not npm", "- omp lesson: fence the lease", "- hermes lesson: rotate keys", "drift-views: unknown", "drift-reconciled: unknown", "drift-lag: unknown", "drift-ledger: unknown", "Drift: unknown — live signals unavailable; nothing claims consistency."]);
 		});
 	});
 

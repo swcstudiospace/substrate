@@ -1,28 +1,42 @@
 /**
- * Phase 98 U2: immediate-drift snapshot provider (no brief edit).
+ * Phase 98 U2: immediate-drift snapshot provider (Wave B per-active-loop form).
  *
- * Wave 2 contract: `readDriftSnapshot` + `formatDriftSnapshot` names, the
- * `DriftSnapshot` shape, and the `drift-*` line format are fixed. The brief
- * hookup is one call inserting `formatDriftSnapshot(snap)` lines.
+ * The snapshot is what the last reconcile reported — drift counts grouped by
+ * graph view — plus how old that report is (last reconcile time and lag) and
+ * the live ledger-behind signal from this compose. The brief hookup is one
+ * call inserting `formatDriftSnapshot(snap)` lines.
  *
- * Synchronous-cheap signals only — every reader is a sync probe Wave 2 wires
+ * Per-active-loop: every loop reports its drift per view it watches, so the
+ * brief names which view drifted instead of a global yes/no. A clean, fresh
+ * reconcile renders exactly one human line; anything else renders the fixed
+ * machine lines plus one human line, never more than
+ * `MAX_DRIFT_SNAPSHOT_LINES`. The section is never silently absent: unknown
+ * signals render as `unknown` lines, never as a claim of consistency.
+ *
+ * Synchronous-cheap signals only — every reader is a sync probe Wave B wires
  * to the real stores. Any fault (missing reader, throw, bad shape) degrades
  * that signal to `unknown` (null), never to a claim of consistency.
  */
+import type { DriftFinding } from "./drift.ts";
 
-/** Journal pressure: pending depth against its cap. Nulls are unknown. */
-export interface DriftJournalState {
-	depth: number | null;
-	cap: number | null;
+/** Drift counts for one watched view. */
+export interface DriftViewCount {
+	/** Which view drifted: the finding's graph id, or `"global"` when it names none. */
+	view: string;
+	/** Findings counted for the view. */
+	count: number;
 }
 
 export interface DriftSnapshot {
-	/** Pending-journal depth vs cap. */
-	journal: DriftJournalState;
-	/** Items known unsynced. Null is unknown. */
-	unsynced: number | null;
-	/** Epoch ms of the last successful sync. Null is unknown. */
-	lastSyncMs: number | null;
+	/**
+	 * Per-view drift counts, one entry per active view. Null is unknown; an
+	 * empty array is clean (known, nothing drifted) — never the same as unknown.
+	 */
+	views: DriftViewCount[] | null;
+	/** Epoch ms of the last reconcile that produced the counts. Null is unknown. */
+	lastReconcileMs: number | null;
+	/** How stale the reconcile is, ms. Null is unknown. */
+	lagMs: number | null;
 	/** True is behind, false is current, null is unknown. */
 	ledgerBehind: boolean | null;
 }
@@ -30,28 +44,33 @@ export interface DriftSnapshot {
 /**
  * Injected probes. Each is synchronous and cheap; each may be absent (unknown).
  * Readers return untrusted values — shape-checked, never trusted.
+ *
+ * `readViews` takes any of the existing reconciler shapes, so no new
+ * reconciler is needed:
+ * - `DriftFinding[]` (what `analyzeDrift` returns in `findings`), grouped by
+ *   `graph_id` (`"global"` when a finding names none);
+ * - a `DriftReport` (what `analyzeDrift` returns), whose findings group the same way;
+ * - `Array<{ view, count }>` counts straight from a loop;
+ * - `Record<view, count>`.
  */
 export interface DriftSnapshotDeps {
-	readJournal?: () => unknown;
-	readUnsyncedCount?: () => unknown;
-	readLastSyncMs?: () => unknown;
+	readViews?: () => unknown;
+	readLastReconcileMs?: () => unknown;
+	readLagMs?: () => unknown;
 	readLedgerBehind?: () => unknown;
 }
 
-const UNKNOWN_SNAPSHOT: DriftSnapshot = {
-	journal: { depth: null, cap: null },
-	unsynced: null,
-	lastSyncMs: null,
-	ledgerBehind: null,
-};
+/** Lag at or under this is fresh; past it the reconcile reads stale. Mirrors `INGEST_STALE_MS`. */
+export const DRIFT_LAG_BUDGET_MS = 15 * 60_000;
+
+/** How many `view=count` pairs the `drift-views` line lists before folding the rest into `+N more`. */
+const MAX_VIEWS_PER_LINE = 8;
+
+/** The longest view name the `drift-views` line prints; longer names truncate. */
+const MAX_VIEW_CHARS = 128;
 
 function asCount(value: unknown): number | null {
 	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
-	return value;
-}
-
-function asCap(value: unknown): number | null {
-	if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return null;
 	return value;
 }
 
@@ -60,22 +79,85 @@ function asEpochMs(value: unknown): number | null {
 	return Math.floor(value);
 }
 
+function asLagMs(value: unknown): number | null {
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+	return Math.floor(value);
+}
+
 function asBoolean(value: unknown): boolean | null {
 	return typeof value === "boolean" ? value : null;
 }
 
-function readJournalState(readJournal: DriftSnapshotDeps["readJournal"]): DriftJournalState {
-	if (typeof readJournal !== "function") return { depth: null, cap: null };
+function asViewName(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (trimmed.length === 0) return null;
+	return trimmed.length > MAX_VIEW_CHARS ? trimmed.slice(0, MAX_VIEW_CHARS) : trimmed;
+}
+
+function isFindingLike(value: unknown): value is DriftFinding {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+	if (!("kind" in value) || !("detail" in value)) return false;
+	return typeof value.kind === "string" && typeof value.detail === "string";
+}
+
+/** A finding's view: its graph id, or `"global"` when it names none. */
+function findingView(finding: DriftFinding): string {
+	return typeof finding.graph_id === "string" && finding.graph_id.trim().length > 0 ? finding.graph_id : "global";
+}
+
+function sortCounts(counts: DriftViewCount[]): DriftViewCount[] {
+	return counts.sort((a, b) => (a.view < b.view ? -1 : a.view > b.view ? 1 : 0));
+}
+
+function groupFindings(findings: DriftFinding[]): DriftViewCount[] {
+	const counts = new Map<string, number>();
+	for (const finding of findings) {
+		const view = asViewName(findingView(finding)) ?? "global";
+		counts.set(view, (counts.get(view) ?? 0) + 1);
+	}
+	return sortCounts([...counts.entries()].map(([view, count]) => ({ view, count })));
+}
+
+/**
+ * Coerce `readViews` output to per-view counts. Empty is clean (known);
+ * anything unrecognised is unknown. Never throws.
+ */
+function asViewCounts(value: unknown): DriftViewCount[] | null {
+	if (value === null || value === undefined) return null;
 	try {
-		const raw = readJournal();
-		if (!raw || typeof raw !== "object") return { depth: null, cap: null };
-		const record = raw as Record<string, unknown>;
-		const depth = asCount(record.depth);
-		const cap = asCap(record.cap);
-		if (depth === null || cap === null) return { depth: null, cap: null };
-		return { depth, cap };
+		if (Array.isArray(value)) {
+			if (value.length === 0) return [];
+			if (value.every(isFindingLike)) return groupFindings(value);
+			const counts: DriftViewCount[] = [];
+			for (const entry of value) {
+				if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
+				if (!("view" in entry) || !("count" in entry)) return null;
+				const view = asViewName(entry.view);
+				const count = asCount(entry.count);
+				if (view === null || count === null) return null;
+				counts.push({ view, count });
+			}
+			return sortCounts(counts);
+		}
+		if (typeof value === "object" && value !== null) {
+			if ("findings" in value && Array.isArray(value.findings)) {
+				return asViewCounts(value.findings);
+			}
+			const entries = Object.entries(value);
+			if (entries.length === 0) return [];
+			const counts: DriftViewCount[] = [];
+			for (const [viewRaw, countRaw] of entries) {
+				const view = asViewName(viewRaw);
+				const count = asCount(countRaw);
+				if (view === null || count === null) return null;
+				counts.push({ view, count });
+			}
+			return sortCounts(counts);
+		}
+		return null;
 	} catch {
-		return { depth: null, cap: null };
+		return null;
 	}
 }
 
@@ -89,29 +171,28 @@ function readProbe<T>(reader: (() => unknown) | undefined, coerce: (value: unkno
 }
 
 /**
- * Read the four drift signals. Never throws — a fault in any probe degrades
+ * Read the drift signals. Never throws — a fault in any probe degrades
  * that signal to unknown while the rest still report.
  */
 export function readDriftSnapshot(deps: DriftSnapshotDeps = {}): DriftSnapshot {
 	try {
 		return {
-			journal: readJournalState(deps.readJournal),
-			unsynced: readProbe(deps.readUnsyncedCount, asCount),
-			lastSyncMs: readProbe(deps.readLastSyncMs, asEpochMs),
+			views: readProbe(deps.readViews, asViewCounts),
+			lastReconcileMs: readProbe(deps.readLastReconcileMs, asEpochMs),
+			lagMs: readProbe(deps.readLagMs, asLagMs),
 			ledgerBehind: readProbe(deps.readLedgerBehind, asBoolean),
 		};
 	} catch {
-		return { ...UNKNOWN_SNAPSHOT, journal: { ...UNKNOWN_SNAPSHOT.journal } };
+		return { views: null, lastReconcileMs: null, lagMs: null, ledgerBehind: null };
 	}
 }
 
-/** The most lines `formatDriftSnapshot` ever returns; Wave 2 inserts at most this many. */
+/** The most lines `formatDriftSnapshot` ever returns; the brief inserts at most this many. */
 export const MAX_DRIFT_SNAPSHOT_LINES = 5;
 
 /** Whole minutes, hours or days, coarse so two briefs a second apart print the same text. */
-function driftAge(syncMs: number, nowMs: number): string {
-	const ageMs = Math.max(0, nowMs - syncMs);
-	const minutes = Math.floor(ageMs / 60_000);
+function coarseAge(diffMs: number): string {
+	const minutes = Math.floor(Math.max(0, diffMs) / 60_000);
 	if (minutes < 1) return "under a minute";
 	if (minutes < 60) return `${minutes}m`;
 	const hours = Math.floor(minutes / 60);
@@ -119,19 +200,42 @@ function driftAge(syncMs: number, nowMs: number): string {
 	return `${Math.floor(hours / 24)}d`;
 }
 
-function journalLine(journal: DriftJournalState): string {
-	if (journal.depth === null || journal.cap === null) return "drift-journal: unknown";
-	return `drift-journal: ${journal.depth}/${journal.cap}`;
+function driftAge(syncMs: number, nowMs: number): string {
+	return coarseAge(nowMs - syncMs);
 }
 
-function unsyncedLine(unsynced: number | null): string {
-	if (unsynced === null) return "drift-unsynced: unknown";
-	return `drift-unsynced: ${unsynced}`;
+/** Total drifted views, or null when the counts are unknown. */
+function totalDrift(views: DriftViewCount[] | null): number | null {
+	if (views === null) return null;
+	return views.reduce((sum, entry) => sum + entry.count, 0);
 }
 
-function lastSyncLine(lastSyncMs: number | null, nowMs: number): string {
-	if (lastSyncMs === null) return "drift-last-sync: unknown";
-	return `drift-last-sync: ${driftAge(lastSyncMs, nowMs)} ago (as of ${new Date(lastSyncMs).toISOString()})`;
+/** The `view=count` pairs the machine and human lines share, folded past the cap. */
+function shownViews(views: DriftViewCount[]): string {
+	const drifted = views.filter((entry) => entry.count > 0);
+	const shown = drifted
+		.slice(0, MAX_VIEWS_PER_LINE)
+		.map((entry) => `${entry.view}=${entry.count}`)
+		.join(", ");
+	const hidden = drifted.length - Math.min(drifted.length, MAX_VIEWS_PER_LINE);
+	return hidden > 0 ? `${shown}, +${hidden} more` : shown;
+}
+
+function viewsLine(views: DriftViewCount[] | null): string {
+	if (views === null) return "drift-views: unknown";
+	const total = totalDrift(views) ?? 0;
+	if (total === 0) return "drift-views: none";
+	return `drift-views: ${shownViews(views)}`;
+}
+
+function reconciledLine(lastReconcileMs: number | null, nowMs: number): string {
+	if (lastReconcileMs === null) return "drift-reconciled: unknown";
+	return `drift-reconciled: ${driftAge(lastReconcileMs, nowMs)} ago (as of ${new Date(lastReconcileMs).toISOString()})`;
+}
+
+function lagLine(lagMs: number | null): string {
+	if (lagMs === null) return "drift-lag: unknown";
+	return `drift-lag: ${coarseAge(lagMs)}`;
 }
 
 function ledgerLine(ledgerBehind: boolean | null): string {
@@ -139,54 +243,75 @@ function ledgerLine(ledgerBehind: boolean | null): string {
 	return `drift-ledger: ${ledgerBehind ? "behind" : "current"}`;
 }
 
+/** No known drift: zero counted views and the ledger not behind. */
+function isClean(snap: DriftSnapshot): boolean {
+	return totalDrift(snap.views) === 0 && snap.ledgerBehind !== true;
+}
+
+/** The reconcile report is fresh: produced, and its lag within budget. */
+function isFresh(snap: DriftSnapshot): boolean {
+	return snap.lastReconcileMs !== null && snap.lagMs !== null && snap.lagMs <= DRIFT_LAG_BUDGET_MS;
+}
+
+function reconciledBit(lastReconcileMs: number | null, nowMs: number): string {
+	return lastReconcileMs === null ? "unknown" : `${driftAge(lastReconcileMs, nowMs)} ago`;
+}
+
+function lagBit(lagMs: number | null): string {
+	return lagMs === null ? "unknown" : coarseAge(lagMs);
+}
+
 function humanLine(snap: DriftSnapshot, nowMs: number): string {
-	const { journal, unsynced, lastSyncMs, ledgerBehind } = snap;
-	const allUnknown =
-		(journal.depth === null || journal.cap === null) &&
-		unsynced === null &&
-		lastSyncMs === null &&
-		ledgerBehind === null;
-	if (allUnknown) return "Drift: unknown — live signals unavailable; nothing claims consistency.";
-	const concerns: string[] = [];
-	if (journal.depth !== null && journal.cap !== null && journal.depth >= journal.cap) {
-		concerns.push(`journal at cap (${journal.depth}/${journal.cap})`);
+	const total = totalDrift(snap.views);
+	if (total === 0 && snap.ledgerBehind !== true) {
+		return `Drift: none detected — reconciled ${reconciledBit(snap.lastReconcileMs, nowMs)}, lag ${lagBit(snap.lagMs)}.`;
 	}
-	if (unsynced !== null && unsynced > 0) concerns.push(`${unsynced} unsynced`);
-	if (ledgerBehind === true) concerns.push("ledger behind");
-	if (lastSyncMs !== null) concerns.push(`last sync ${driftAge(lastSyncMs, nowMs)} ago`);
-	if (concerns.length === 0) return "Drift: none detected — journal within cap, nothing unsynced, ledger current.";
+	const concerns: string[] = [];
+	if (total !== null && total > 0) concerns.push(`${total} drifted (${shownViews(snap.views ?? [])})`);
+	if (snap.ledgerBehind === true) concerns.push("ledger behind");
+	if (snap.lastReconcileMs !== null) concerns.push(`reconciled ${driftAge(snap.lastReconcileMs, nowMs)} ago`);
+	if (snap.lagMs !== null) {
+		concerns.push(snap.lagMs > DRIFT_LAG_BUDGET_MS ? `lag ${coarseAge(snap.lagMs)} — reconcile stale` : `lag ${coarseAge(snap.lagMs)}`);
+	}
+	if (concerns.length === 0) return "Drift: unknown — live signals unavailable; nothing claims consistency.";
 	return `Drift: ${concerns.join("; ")}.`;
 }
 
+/** A hand-built snapshot through the same probes the readers use; unknown on any fault. */
+function sanitizeSnapshot(snap: DriftSnapshot): DriftSnapshot {
+	const candidate: unknown = snap !== null && typeof snap === "object" && "views" in snap ? snap.views : undefined;
+	const reconciled: unknown = snap !== null && typeof snap === "object" && "lastReconcileMs" in snap ? snap.lastReconcileMs : undefined;
+	const lag: unknown = snap !== null && typeof snap === "object" && "lagMs" in snap ? snap.lagMs : undefined;
+	const ledger: unknown = snap !== null && typeof snap === "object" && "ledgerBehind" in snap ? snap.ledgerBehind : undefined;
+	return {
+		views: asViewCounts(candidate),
+		lastReconcileMs: asEpochMs(reconciled),
+		lagMs: asLagMs(lag),
+		ledgerBehind: asBoolean(ledger),
+	};
+}
+
 /**
- * Brief-ready lines: four fixed `drift-*` machine lines plus one human line.
- * Always exactly `MAX_DRIFT_SNAPSHOT_LINES` lines, in this order. Never throws —
- * a bad snapshot degrades to the all-unknown lines.
+ * Brief-ready lines: at most `MAX_DRIFT_SNAPSHOT_LINES` lines, machine lines
+ * first, one human line last. A clean, fresh reconcile renders exactly one
+ * line; unknown signals render as `unknown` lines, never as consistency
+ * claims. Never throws — a bad snapshot degrades to the all-unknown lines.
  */
 export function formatDriftSnapshot(snap: DriftSnapshot, nowMs: number = Date.now()): string[] {
 	try {
-		const safe: DriftSnapshot = {
-			journal: {
-				depth: snap?.journal ? asCount(snap.journal.depth) : null,
-				cap: snap?.journal ? asCap(snap.journal.cap) : null,
-			},
-			unsynced: asCount(snap?.unsynced),
-			lastSyncMs: asEpochMs(snap?.lastSyncMs),
-			ledgerBehind: asBoolean(snap?.ledgerBehind),
-		};
+		const safe = sanitizeSnapshot(snap);
 		const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-		return [
-			journalLine(safe.journal),
-			unsyncedLine(safe.unsynced),
-			lastSyncLine(safe.lastSyncMs, now),
-			ledgerLine(safe.ledgerBehind),
-			humanLine(safe, now),
-		].slice(0, MAX_DRIFT_SNAPSHOT_LINES);
+		const human = humanLine(safe, now);
+		if (isClean(safe) && isFresh(safe)) return [human];
+		return [viewsLine(safe.views), reconciledLine(safe.lastReconcileMs, now), lagLine(safe.lagMs), ledgerLine(safe.ledgerBehind), human].slice(
+			0,
+			MAX_DRIFT_SNAPSHOT_LINES,
+		);
 	} catch {
 		return [
-			"drift-journal: unknown",
-			"drift-unsynced: unknown",
-			"drift-last-sync: unknown",
+			"drift-views: unknown",
+			"drift-reconciled: unknown",
+			"drift-lag: unknown",
 			"drift-ledger: unknown",
 			"Drift: unknown — live signals unavailable; nothing claims consistency.",
 		];
