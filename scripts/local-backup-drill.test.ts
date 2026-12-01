@@ -42,16 +42,30 @@ async function sh(cmd: string, args: string[]): Promise<void> {
 	if (code !== 0) throw new Error(`${cmd} ${args.join(" ")} exited ${code}: ${stdout}${stderr}`.slice(0, 1000));
 }
 
+/**
+ * Whether the throwaway cluster can run as the `postgres` OS user here.
+ * Root workstations use it (initdb refuses root); CI runners and containers
+ * without that user run the cluster as the current user instead. Probed, not
+ * assumed: a missing user or a denied runuser falls back to direct execution.
+ */
+async function canRunAsPostgres(): Promise<boolean> {
+	const proc = Bun.spawn(["runuser", "-u", "postgres", "--", "true"], { stdout: "ignore", stderr: "ignore" });
+	return (await proc.exited) === 0;
+}
+
+let asPostgresUser = false;
+function dbOwner(cmd: string, args: string[]): [string, string[]] {
+	return asPostgresUser ? ["runuser", ["-u", "postgres", "--", cmd, ...args]] : [cmd, args];
+}
+
 beforeAll(async () => {
 	rmSync(PG_ROOT, { recursive: true, force: true });
 	mkdirSync(PG_ROOT, { recursive: true });
-	await sh("chown", ["postgres:postgres", PG_ROOT]);
-	await sh("runuser", ["-u", "postgres", "--", `${PG_BIN}/initdb`, "-A", "trust", "-E", "UTF8", "-D", PG_DATA]);
-	await sh("runuser", [
-		"-u",
-		"postgres",
-		"--",
-		`${PG_BIN}/pg_ctl`,
+	asPostgresUser = await canRunAsPostgres();
+	if (asPostgresUser) await sh("chown", ["postgres:postgres", PG_ROOT]);
+	const [initCmd, initArgs] = dbOwner(`${PG_BIN}/initdb`, ["-A", "trust", "-E", "UTF8", "-D", PG_DATA]);
+	await sh(initCmd, initArgs);
+	const [ctlCmd, ctlArgs] = dbOwner(`${PG_BIN}/pg_ctl`, [
 		"-D",
 		PG_DATA,
 		"-o",
@@ -60,6 +74,7 @@ beforeAll(async () => {
 		join(PG_ROOT, "log"),
 		"start",
 	]);
+	await sh(ctlCmd, ctlArgs);
 	for (let i = 0; i < 50; i++) {
 		const ready = await Bun.spawn(["pg_isready", "-h", "127.0.0.1", "-p", String(PG_PORT)], { stdout: "ignore", stderr: "ignore" }).exited;
 		if (ready === 0) return;
@@ -70,7 +85,8 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-	await sh("runuser", ["-u", "postgres", "--", `${PG_BIN}/pg_ctl`, "-D", PG_DATA, "stop"]).catch(() => undefined);
+	const [stopCmd, stopArgs] = dbOwner(`${PG_BIN}/pg_ctl`, ["-D", PG_DATA, "stop"]);
+	await sh(stopCmd, stopArgs).catch(() => undefined);
 	rmSync(PG_ROOT, { recursive: true, force: true });
 });
 
