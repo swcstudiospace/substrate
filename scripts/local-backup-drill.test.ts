@@ -30,7 +30,26 @@ import {
 	type DrillResult,
 } from "./local-backup-drill.ts";
 
-const PG_BINDIR = dirname(Bun.which("initdb") ?? join("/usr/lib/postgresql/16/bin", "initdb"));
+/** Bindir discovery: the repo standard is Postgres 16, so an installed 16 wins
+ * over whatever `initdb` the PATH happens to resolve first; then the PATH
+ * hit, then other installed majors. Sockets also live in the scratch dir so
+ * the test never depends on a writable system socket directory. */
+function findPgBindir(): string | null {
+	const fromPath = Bun.which("initdb");
+	const candidates = [
+		"/usr/lib/postgresql/16/bin",
+		...(fromPath === null ? [] : [dirname(fromPath)]),
+		"/usr/lib/postgresql/18/bin",
+		"/usr/lib/postgresql/17/bin",
+		"/usr/lib/postgresql/15/bin",
+		"/usr/lib/postgresql/14/bin",
+	];
+	for (const dir of candidates) {
+		if (existsSync(join(dir, "initdb")) && existsSync(join(dir, "pg_ctl")) && existsSync(join(dir, "pg_isready"))) return dir;
+	}
+	return null;
+}
+const PG_BINDIR = findPgBindir() ?? join("/usr/lib/postgresql/16/bin");
 /** False where no PostgreSQL binaries exist: the live-cluster drill skips, pure tests still run. */
 const HAS_PG_BINARIES = existsSync(join(PG_BINDIR, "initdb")) && existsSync(join(PG_BINDIR, "pg_ctl"));
 const PG_PORT = 55434;
@@ -117,7 +136,7 @@ describe.skipIf(!HAS_PG_BINARIES)("full drill cycle", () => {
 			"-D",
 			PG_DATA,
 			"-o",
-			`-p ${PG_PORT}`,
+			`-p ${PG_PORT} -k ${PG_ROOT}`,
 			"-l",
 			join(PG_ROOT, "log"),
 			"start",
