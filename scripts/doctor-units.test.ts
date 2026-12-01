@@ -288,6 +288,8 @@ describe("repo units", () => {
 			"substrate-index-sweep.service",
 			"substrate-ledger-archive.service",
 			"substrate-mcp.service",
+			"substrate-offbox-backup.service",
+			"substrate-offline-restore-drill.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",
 		]);

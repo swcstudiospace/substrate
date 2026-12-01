@@ -45,6 +45,7 @@ import {
 import { ARCHIVE_TABLES } from "../packages/mcp-server/src/index-archive-spec.ts";
 import { IndexStore } from "../packages/mcp-server/src/index-store.ts";
 import { LinearClient } from "../packages/mcp-server/src/linear.ts";
+import { redact } from "../packages/mcp-server/src/redact.ts";
 import { INDEX_ARCHIVE_MOUNT, refuseIndexDrillOutDir, refuseIndexDrillSource } from "./rehearsal.ts";
 import { generateFixtureKey } from "./local-backup-drill.ts";
 import { sealFile, sha256File, unsealFile } from "./offbox-backup.ts";
@@ -135,12 +136,6 @@ function withDatabase(url: string, database: string): string {
 	return parsed.toString();
 }
 
-function redactError(cause: unknown): string {
-	const message = cause instanceof Error ? cause.message : String(cause);
-	// The drill URL carries a fake password in tests; never let one leak into a receipt.
-	return message.replace(/:[^:@/]*@/g, ":<redacted>@").slice(0, 300);
-}
-
 
 function firstNonEmptyTableFile(snapshotDir: string): string | null {
 	for (const spec of ARCHIVE_TABLES) {
@@ -185,7 +180,7 @@ export async function runMonthlyDrill(options: MonthlyDrillOptions): Promise<Mon
 	};
 
 	const refusedSource = refuseIndexDrillSource(options.adminUrl);
-	if (refusedSource !== null) return fail(redactError(refusedSource));
+	if (refusedSource !== null) return fail(redact(refusedSource).slice(0, 300));
 	const sourceTarget = normalizePgUrl(options.adminUrl);
 	if (sourceTarget === null || sourceTarget.host !== "loopback") {
 		return fail("drill source is not a loopback postgres URL");
@@ -313,7 +308,7 @@ export async function runMonthlyDrill(options: MonthlyDrillOptions): Promise<Mon
 		if (options.receiptPath) writeFileSync(options.receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
 		return receipt;
 	} catch (cause) {
-		return fail(redactError(cause));
+		return fail(redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300));
 	} finally {
 		await sourceStore?.close().catch(() => undefined);
 		await admin.end().catch(() => undefined);
