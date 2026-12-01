@@ -177,12 +177,13 @@ export async function runLocalDrill(options: DrillOptions): Promise<DrillResult>
 			await admin.unsafe(`create database "${srcDb}"`);
 		});
 		sourceStore = new IndexStore(sourceUrl);
-		await timed(timings, "seed/record-drill-fact", () => sourceStore!.migrate().then(() => sourceStore!.recordDrillFact(options.runTag, options.runTag)));
+		const store: IndexStore = sourceStore;
+		await timed(timings, "seed/record-drill-fact", () => store.migrate().then(() => store.recordDrillFact(options.runTag, options.runTag)));
 
 		const manifest = await timed(timings, "archive", () => {
 			const workDir = mkdtempSync(join(options.outParentDir, "local-drill-work-"));
 			try {
-				return archiveIndex(sourceStore!, { outDir, allowRootfs: true, minFreeGb: 0, cwd: workDir });
+				return archiveIndex(store, { outDir, allowRootfs: true, minFreeGb: 0, cwd: workDir });
 			} finally {
 				rmSync(workDir, { recursive: true, force: true });
 			}

@@ -21,7 +21,7 @@
  * read through `readIngestLag`, which is report-only and fail-open: unknown
  * projects read as `lagMs: null`, and nothing here ever throws.
  */
-import { MetricRegistry, cleanAttributes } from "./metrics.ts";
+import { type MetricRegistry, cleanAttributes } from "./metrics.ts";
 
 /** p95 of file-change-to-graph latency stays at or under 5 minutes. */
 export const INGEST_P95_SLO_MS = 5 * 60 * 1000;

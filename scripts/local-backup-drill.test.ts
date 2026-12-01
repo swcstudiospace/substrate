@@ -79,10 +79,12 @@ describe("local backup drill guards", () => {
 		const prod = "postgres://postgres:drill-fake-pw@127.0.0.1:5432/substrate";
 		const refusal = refusedScratchUrl(prod, prod);
 		expect(refusal).not.toBeNull();
-		expect(refusal!).not.toContain("drill-fake-pw");
+		if (refusal === null) throw new Error("expected a refusal message");
+		expect(refusal).not.toContain("drill-fake-pw");
 		const unset = refusedScratchUrl("postgres://postgres:drill-fake-pw@127.0.0.1:55434/scratch", undefined);
 		expect(unset).not.toBeNull();
-		expect(unset!).not.toContain("drill-fake-pw");
+		if (unset === null) throw new Error("expected an unset-prod message");
+		expect(unset).not.toContain("drill-fake-pw");
 	});
 
 	test("the fixture key is marked TEST-ONLY and the seal round-trips", () => {
@@ -119,7 +121,10 @@ describe("full drill cycle", () => {
 			// Genuine delay: snapshot dirs stamp at 1-second resolution, so back-to-back runs need the next second; fake timers cannot advance the archive clock.
 			await Bun.sleep(1100);
 			}
-			expect(runs[0]!.snapshot).not.toBe(runs[1]!.snapshot);
+			const first = runs[0];
+			const second = runs[1];
+			if (first === undefined || second === undefined) throw new Error("expected two completed drill runs");
+			expect(first.snapshot).not.toBe(second.snapshot);
 			const doc = renderTimingsMarkdown(runs, {
 				whenIso: new Date().toISOString(),
 				pg: `127.0.0.1:${PG_PORT} (throwaway cluster, trust auth)`,

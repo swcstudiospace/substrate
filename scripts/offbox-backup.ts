@@ -176,8 +176,8 @@ export function planRetention(names: string[], nowMs: number): RetentionPlan {
 	const keep = new Set<string>([...newestPerDay.values(), ...foreign]);
 
 	const weeksSeen = new Set<string>();
-	for (let i = dayWinners.length - 1; i >= 0 && weeksSeen.size < 4; i--) {
-		const name = dayWinners[i]!;
+	for (const name of dayWinners.slice().reverse()) {
+		if (weeksSeen.size >= 4) break;
 		if (keep.has(name)) continue;
 		const week = isoWeek(new Date(blobTime(name)));
 		if (weeksSeen.has(week)) continue;

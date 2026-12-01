@@ -252,7 +252,7 @@ async function main(): Promise<void> {
 				headers: { "content-type": "application/x-www-form-urlencoded", authorization: auth },
 				body: new URLSearchParams({ sql: `DROP DATABASE "${scratchDb}"` }),
 			}).catch(() => null);
-			return res !== null && res.ok;
+			return res?.ok ?? false;
 		};
 	} else {
 		if (!PG_ADMIN_URL) throw new Error("EVAL_PG_ADMIN_URL is required for --source timescale");
