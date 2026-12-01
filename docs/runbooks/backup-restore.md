@@ -100,19 +100,45 @@ not a restore. `SUBSTRATE_RETAIN_OUTBOX_PATH`, if set, rides with the
 state-dir copy (store 3); else nothing to back up.
 
 ## Owner setup checklist (explicit enable)
-
-- [ ] Generate the key: `head -c 32 /dev/urandom > /etc/substrate/backup.key`
-      (`chmod 600`); never commit or print it.
-- [ ] Confirm `/srv/backups/substrate` (created 2026-11-30, `0700`).
-- [ ] Confirm `187.77.130.10` fingerprints against the list above
-      before first connect.
-- [ ] Install the units from `print-units` to `/etc/systemd/system`
-      + drop-in with `SUBSTRATE_BACKUP_KEY_FILE` and `SUBSTRATE_PG_URL`;
-      `daemon-reload`.
-- [ ] Explicit enable: `systemctl enable --now substrate-offbox-backup.timer`
-      (nothing enables itself; until then nothing runs).
-- [ ] Watch the first 04:15 UTC run in the journal; confirm the blob
-      and the remote sha.
++
++Nothing here enables itself. The units in `infra/vps/` are inert files
++until the owner runs this checklist: installed but disabled, they never
++start and no timer fires until `systemctl enable` says so.
++
++1. Key file (PROPOSED DEFAULT, pending owner confirm): place exactly
++   32 raw random bytes at `/etc/substrate/backup.key`, root-only:
++   `head -c 32 /dev/urandom > /etc/substrate/backup.key &&
++   chmod 600 /etc/substrate/backup.key && chown root:root
++   /etc/substrate/backup.key`. The owner confirms the path at install;
++   until then `/etc/substrate/backup.key` is a proposal, not a fact.
++   Never commit, print, or log the key. The job reads it once at
++   runtime via `$SUBSTRATE_BACKUP_KEY_FILE`; failures name the env
++   var/path only, never key bytes.
++2. Confirm the remote dir `/srv/backups/substrate` exists (`0700`,
++   created 2026-11-30) and correct it if wrong.
++3. Confirm the `187.77.130.10` host-key fingerprints against the list
++   above (`ssh-keygen -F` / known_hosts) before the first connect.
++   Never bypass with `StrictHostKeyChecking=no`.
++4. Install the units to `/etc/systemd/system` (nightly
++   `substrate-offbox-backup.service` + `.timer` mirror
++   `OFFBOX_SERVICE_TEXT` / `OFFBOX_TIMER_TEXT` byte-for-byte; monthly
++   `substrate-offline-restore-drill.service` + `.timer` is separate):
++   add the owner drop-ins with `SUBSTRATE_BACKUP_KEY_FILE`
++   (proposed default `/etc/substrate/backup.key`) and
++   `SUBSTRATE_PG_URL`, then `systemctl daemon-reload`.
++5. Explicit enable (nothing else does this):
++   `systemctl enable --now substrate-offbox-backup.timer` and,
++   for the monthly drill,
++   `systemctl enable --now substrate-offline-restore-drill.timer`.
++6. Watch the first supervised run in the journal; confirm the blob
++   `index-<stamp>Z.tar.gz.enc` lands and the remote `sha256sum`
++   matches local. The nightly ships at 04:15 UTC; the drill runs
++   `OnCalendar=monthly` (`Persistent=true`) and its failure is
++   advisory only — it never blocks the nightly backup.
++7. Rollback: `systemctl disable --now substrate-offbox-backup.timer
++   substrate-offline-restore-drill.timer`. Disabling the timers
++   returns the units to inert files; remove the installed units and
++   `daemon-reload` to fully unwind.
 
 ## Real-drill evidence (2026-11-30, branch 2a, GREEN)
 
