@@ -221,3 +221,25 @@ counting from 1, fixed uids and `schemaVersion`.
 - It was not rendered by a live Grafana in this change: the JSON is checked for shape
   and references by the test, and the first import is the first rendering. If Infinity
   rejects a field, the generator is the one place to fix it.
+
+## Loop board (GSPL Phase 3 U3)
+
+The loop board is not a Grafana dashboard and adds no panels: it is the
+API/query-only board in `packages/mcp-server/src/loop-board.ts`, five pure
+query functions over the `loop-clock.ts` aggregates (`ClockAggregates`:
+`phases`, `loopCounts`, `gateWaits`, `htilBurn`, `ingestLag`) plus frontier
+health. No rendering, no new dashboard tooling; the dashboards above are
+unchanged.
+
+| Query | Question | Input | Default threshold |
+| --- | --- | --- | --- |
+| `boardStuckNodes(nodes, nowMs, thresholdMs)` | Which non-terminal nodes are idle too long? | Graph nodes (`BoardNode`; `boardNode()` adapts a `LoopGraphNode`) | 24 h since the last transition |
+| `boardHotNodes(loopCounts, min)` | Which nodes looped back the most? | `loopCounts` map or record | 3 loop-backs |
+| `boardSlowestGates(gateWaits, limit)` | Which gates wait longest? | `gateWaits` map or record | top 10 |
+| `boardAnchorBacklog(pendingBatches, limit)` | How many anchor batches are pending, and how old is the oldest? | Pending batches (enqueue times) | oldest 10, numbers only |
+| `boardIngestLag(stats, breachThresholdMs)` | Is ingest lag within budget? | `ingestLag` stats (`p50Ms`/`p95Ms`, or raw samples) | breached when p95 > 5 min |
+
+Every result item carries its `query` id and the `inputs` (thresholds) that
+produced it, so each number is traceable to its query. Lists are ordered by
+descending measure with id ascending on ties; terminal nodes are never
+stuck, and a node is stuck only when strictly older than the threshold.
