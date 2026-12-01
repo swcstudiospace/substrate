@@ -1,0 +1,35 @@
+[Unit]
+Description=Agent Substrate nightly encrypted off-box backup (index archive sealed with the owner key, scp to 187.77.130.10)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-index-archive.service
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/offbox-backup.ts
+
+[Service]
+Type=oneshot
+Slice=substrate.slice
+MemoryMax=512M
+UMask=0077
+TimeoutStartSec=1800
+# Owner-installed drop-in (substrate-offbox-backup.service.d/10-environment.conf)
+# provides SUBSTRATE_BACKUP_KEY_FILE (the 32-byte owner key file) and
+# SUBSTRATE_PG_URL. This unit is installed DISABLED; the owner enables it
+# explicitly per docs/runbooks/backup-restore.md after the key and the
+# remote dir exist. Nothing in this repo enables it.
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/offbox-backup.ts run
+StateDirectory=substrate
+StateDirectoryMode=0700
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-offbox-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

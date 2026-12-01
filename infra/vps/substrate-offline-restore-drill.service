@@ -1,0 +1,40 @@
+[Unit]
+Description=Agent Substrate monthly offline restore drill (fetch latest off-box blob to scratch, unseal, verify, smoke-test; advisory only)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+# The drill script does not exist yet (scripts/monthly-backup-drill.ts is the
+# planned entry point). A missing script skips the start silently instead of
+# failing into the timer's persistent backlog. Independent of the nightly
+# backup: this unit is never RequiredBy/WantedBy the backup path, and the
+# backup path never orders after it, so a drill failure blocks nothing.
+ConditionPathExists=/opt/agent-substrate/current/scripts/monthly-backup-drill.ts
+
+[Service]
+Type=oneshot
+Slice=substrate.slice
+MemoryMax=512M
+UMask=0077
+TimeoutStartSec=1800
+# Owner-installed drop-in (substrate-offline-restore-drill.service.d/10-environment.conf)
+# provides SUBSTRATE_BACKUP_KEY_FILE (the 32-byte owner key file) and
+# SUBSTRATE_PG_URL. This unit is installed DISABLED; the owner enables it
+# explicitly per docs/runbooks/backup-restore.md. Nothing in this repo enables it.
+# Advisory only: exit nonzero is a failed drill run, never a backup blocker.
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/monthly-backup-drill.ts run
+StateDirectory=substrate
+StateDirectoryMode=0700
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-offline-restore-drill
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

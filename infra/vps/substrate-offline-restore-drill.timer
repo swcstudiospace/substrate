@@ -1,0 +1,14 @@
+[Unit]
+Description=Monthly offline restore drill (substrate-offline-restore-drill.service)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Once a month, separate from the nightly backup timer. Persistent=true runs a
+# missed month at the next boot. Advisory only: a failed drill run blocks
+# nothing — the nightly backup timer is independent of this timer.
+OnCalendar=monthly
+Persistent=true
+Unit=substrate-offline-restore-drill.service
+
+[Install]
+WantedBy=timers.target
