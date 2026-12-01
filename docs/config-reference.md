@@ -49,6 +49,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_WORKTREE_REGISTRY_TTL_S` | number | 1209600 | 60..31536000 whole seconds | 1209600 s (14 days): an accepted report deletes its own host's rows last seen longer ago than this. See `docs/worktree-fleet-api.md` | mcp-server/config.ts | yes |
 | `LINEAR_API_KEY` | secret-ref | none | Linear API key | Linear sync is off | mcp-server/config.ts, host/sync.ts | yes |
 | `LINEAR_API_URL` | string | https://api.linear.app/graphql | URL | the real API; the rehearsal points it at a loopback fake. See `docs/rehearsal.md` | mcp-server/config.ts | yes |
+| `LINEAR_TEAM_ID` | string | none | Linear team id | the drill files no issue and records the would-be text in the receipt | scripts/monthly-backup-drill.ts | no |
 | `NOTION_API_KEY` | secret-ref | none | Notion integration key | Notion sync is off | mcp-server/config.ts, host/sync.ts | yes |
 | `NOTION_API_URL` | string | https://api.notion.com | URL | the real API; the rehearsal points it at a loopback fake. See `docs/rehearsal.md` | mcp-server/config.ts | yes |
 | `NOTION_TASK_GRAPH_DS` | string | the repo's task-graph data source id | data source id | the built-in id | mcp-server/config.ts, host/sync.ts | yes |
@@ -470,6 +471,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `EVAL_GT_USER` | string | none | user | the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS | scripts/ledger-read-eval/run.ts | no |
 | `EVAL_PG_ADMIN_URL` | secret-ref | none | postgres URL | the timescale branch of the storage eval refuses without it | scripts/ledger-read-eval/run.ts | no |
 | `SUBSTRATE_BACKUP_KEY_FILE` | path | none | file path to the 32-byte owner key | the off-box backup refuses without the owner-held key file | scripts/offbox-backup.ts | no |
+| `SUBSTRATE_DRILL_OUT_DIR` | path | the system temp directory | directory | the receipt and drill work dirs fall back to the system temp directory | scripts/monthly-backup-drill.ts | no |
 | `SUBSTRATE_REHEARSAL_<NAME>` | string | none | harness-owned | the rehearsal harness refuses to start the dependent smoke. See `docs/rehearsal.md` | scripts/rehearsal.ts | no |
 
 ## Promotion policies
