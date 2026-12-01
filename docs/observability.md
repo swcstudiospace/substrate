@@ -72,6 +72,11 @@ substrate is keyed by. `surface` says which of the eight agents on the host;
 | `substrate.index.archive.age_seconds` | gauge, s (a registry gauge: in `/metrics` `metrics[]` and OTLP, not checkpointed) | — (no attributes; absent until an archive exists, installed only with `SUBSTRATE_INDEX_ARCHIVE_DIR`) |
 | `substrate.docs.freshness_seconds` | gauge, s (**`/metrics` `gauges` only**, not in `metrics[]` and not OTLP) | `dataset` (a configured dataset name; absent until the dataset has a recorded version) |
 | `substrate.docs.trigger_lag_seconds` | gauge, s (**`/metrics` `gauges` only**, as above) | `dataset`; `0` once the newest accepted merge-trigger's commit has a recorded version |
+| `substrate.corpus.ingest.duration` | histogram, ms (own edges, incl. 300000) | — (unlabelled; the p95 edge is the 5 min SLO, decided exactly) |
+| `substrate.corpus.ingest.total` | counter | `outcome` = `success` \| `error` |
+| `substrate.corpus.ingest.retries` | counter | — |
+| `substrate.corpus.ingest_lag_seconds` | gauge, s | — (unlabelled worst per-project lag; no point until a change waits) |
+| `substrate.corpus.ingest.backlog` | gauge | — (unlabelled total of noted-but-unreflected changes) |
 
 `status` is a class (`2xx`, `5xx`), not a code, and `route` is one of the known
 paths or `other` — an unauthenticated caller walking random URLs must not be able
@@ -121,6 +126,10 @@ The cardinality cost is visible in exactly one place, and is
 reported there rather than papered over: a graph whose series collapsed has no
 separable token or cost total, so `substrate evidence` says so instead of printing
 another graph's numbers.
+
+### Projection ingest lag (SPE-41827)
+
+`packages/observability/src/ingest-lag.ts` tracks, per configured project, the lag from a projection change to its reflection in the graph. It reads the Phase 92 provenance instants (`generated-at` of the newest unreflected change, `ingested-at` of a reflected one) and never re-derives them. `readIngestLag` returns `{ lagMs, asOf, degraded }` and never throws: an unknown project reads `lagMs: null`, fail-open. Past `INGEST_STALE_MS` (15 min) the reading is labelled `degraded` (`stale`); the label is report-only — withholding a stale brief is implemented but default off (`withholdStale` in `packages/mcp-server/src/brief-sessions.ts`), so a stale reading never refuses an answer, and steering suggestions above the threshold carry a `STALE` label instead of being silently dropped. End-to-end latency (`ingested-at` minus `generated-at`) lands on `substrate.corpus.ingest.duration`, whose 300000 ms edge is the 5 min p95 objective, decided exactly. The fixture timing proof is a stopwatch: a file change timed through ingest matches the wall clock within ±10%. Breaches alert through the existing dispatcher path — the scheduled reconcile tick drives `FreshnessAlerter` (`packages/mcp-server/src/linear.ts`), which files exactly one Linear issue per 1-hour breach window (`FRESHNESS_ALERT_WINDOW_MS` in `packages/mcp-server/src/service.ts`; a new window supersedes the still-open issue, a healthy tick posts a recovery comment and moves the issue to unstarted). The production alerter exists only when `SUBSTRATE_FRESHNESS_LINEAR_TEAM` (`freshnessLinearTeam` in `packages/mcp-server/src/config.ts`) names a team; unset, the tick is a fail-open no-op.
 
 ### Tokens and cost
 
@@ -280,6 +289,8 @@ durable signal.
 | `emit.success` | stored / total ≥ **99.5 %** | Appends are fail-closed at the ledger, so a dropped event is a hole in the trail. |
 | `lease.steal_rate` | stolen / claims ≤ **0.5 %** | Two agents believing they hold one node is the failure claims exist to prevent. |
 | `quarantine.rate` | quarantines / claims ≤ **1 %** | A node the substrate withdraws is work no agent picks up. |
+| `ingest.p95` | p95 of `substrate.corpus.ingest.duration` ≤ **5 min** | A projection change older than 5 min is not yet in the graph its readers cite; 300000 ms is an inclusive bucket edge of the histogram, so `≤` is decided exactly like `brief.p95` (SPE-41827). |
+| `brief.stale` | no project's newest unreflected change older than **15 min** | Past 15 min the lag reading is labelled `stale` (`degraded: true`); the label is report-only, withholding a stale brief is default off (SPE-41827). |
 
 Read them at `GET /slo`, or in an evidence bundle. `GET /slo` answers **200
 either way** — a breached objective is information, not a broken service, and a
