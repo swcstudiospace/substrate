@@ -150,6 +150,11 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// v1.7: memory provenance and migration health are reads like `memory_verify` / `planning_status`.
 	"memory_provenance",
 	"migration_health",
+	// GSPL loop reads: ids, states and counters only, like graph_get.
+	"graph_frontier",
+	"graph_node_history",
+	"graph_blocked_by",
+	"graph_health",
 ]);
 
 /**

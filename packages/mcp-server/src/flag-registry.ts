@@ -1165,6 +1165,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "EVAL_PG_ADMIN_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "postgres URL", unset: "the timescale branch of the storage eval refuses without it", readBy: "scripts/ledger-read-eval/run.ts", documented: false },
 	{ name: "SUBSTRATE_BACKUP_KEY_FILE", kind: "path", plane: "harness", default: "none", allowed: "file path to the 32-byte owner key", unset: "the off-box backup refuses without the owner-held key file", readBy: "scripts/offbox-backup.ts", documented: false },
 	{ name: "SUBSTRATE_DRILL_OUT_DIR", kind: "path", plane: "harness", default: "the system temp directory", allowed: "directory", unset: "the receipt and drill work dirs fall back to the system temp directory", readBy: "scripts/monthly-backup-drill.ts", documented: false },
+	{ name: "SUBSTRATE_DEVNET", kind: "toggle", plane: "harness", default: "off", allowed: "1", unset: "off: the gspl canary proves batches in locally (Merkle root + anchor record) and skips the live devnet anchor", readBy: "scripts/gspl-canary.ts", documented: false },
 ];
 
 /** Every name in the registry, rows and family members. */

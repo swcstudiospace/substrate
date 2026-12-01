@@ -14,6 +14,7 @@
  * wrap the helpers.
  */
 import type { Frontier } from "../../graph/src/frontier.ts";
+import { isRecord } from "./corpus/validate.ts";
 
 /** The minimal cache surface hotstate needs. `set` takes `ttlSeconds`, as `cache.ts` does. */
 export interface CacheLike {
@@ -76,11 +77,41 @@ function ttlSecondsFor(ttlMs: number): number {
 	return Math.max(1, Math.ceil(ttlMs / 1000));
 }
 
-/** Parse a stored envelope; null and unparseable entries both read as a miss. */
-function parseEntry<T>(raw: string | null): T | null {
+/** True for a stored frontier value matching the `Frontier` shape. */
+function isFrontier(value: unknown): value is Frontier {
+	return (
+		isRecord(value) &&
+		Array.isArray(value.ready) &&
+		value.ready.every((node) => typeof node === "string") &&
+		Array.isArray(value.terminal) &&
+		value.terminal.every((node) => typeof node === "string") &&
+		Array.isArray(value.blocked) &&
+		value.blocked.every(
+			(entry) =>
+				isRecord(entry) &&
+				typeof entry.node === "string" &&
+				Array.isArray(entry.blockers) &&
+				entry.blockers.every(
+					(blocker) =>
+						isRecord(blocker) &&
+						typeof blocker.node === "string" &&
+						(blocker.state === null || typeof blocker.state === "string") &&
+						typeof blocker.ageMs === "number",
+				),
+		)
+	);
+}
+
+/** True for a stored hint envelope: a record whose `setAtMs` is a number. The `value` payload is the caller's `T`, unchecked. */
+function isHint<T>(value: unknown): value is Hint<T> {
+	return isRecord(value) && typeof value.setAtMs === "number";
+}
+
+/** Parse a stored envelope to `unknown`; null and unparseable entries both read as a miss (null). */
+function parseEntry(raw: string | null): unknown {
 	if (raw === null) return null;
 	try {
-		return JSON.parse(raw) as T;
+		return JSON.parse(raw);
 	} catch {
 		return null;
 	}
@@ -120,8 +151,8 @@ export async function readFrontierCache(cache: CacheLike, graphId: string, nowMs
 	if (!Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
 		throw new RangeError(`maxStaleMs must be a non-negative finite number, got ${maxStaleMs}`);
 	}
-	const entry = parseEntry<FrontierCacheEntry>(await cache.get(frontierCacheKey(graphId)));
-	if (entry === null || typeof entry.computedAtMs !== "number" || entry.frontier === null || typeof entry.frontier !== "object") {
+	const entry = parseEntry(await cache.get(frontierCacheKey(graphId)));
+	if (!isRecord(entry) || typeof entry.computedAtMs !== "number" || !isFrontier(entry.frontier)) {
 		return { frontier: null, ageMs: Number.POSITIVE_INFINITY, stale: true };
 	}
 	const ageMs = Math.max(0, nowMs - entry.computedAtMs);
@@ -136,8 +167,8 @@ export async function setGatePending<T>(cache: CacheLike, graphId: string, nodeI
 
 /** Read the gate/HTIL pending hint for one node at `nowMs`; null on a miss. */
 export async function readGatePending<T>(cache: CacheLike, graphId: string, nodeId: string, nowMs: number): Promise<HintRead<T> | null> {
-	const entry = parseEntry<Hint<T>>(await cache.get(gatePendingKey(graphId, nodeId)));
-	if (entry === null || typeof entry.setAtMs !== "number") return null;
+	const entry = parseEntry(await cache.get(gatePendingKey(graphId, nodeId)));
+	if (!isHint<T>(entry)) return null;
 	return { value: entry.value, setAtMs: entry.setAtMs, ageMs: Math.max(0, nowMs - entry.setAtMs) };
 }
 
@@ -149,8 +180,8 @@ export async function setPresence<T>(cache: CacheLike, sessionId: string, value:
 
 /** Read the presence hint for one session at `nowMs`; null on a miss. */
 export async function readPresence<T>(cache: CacheLike, sessionId: string, nowMs: number): Promise<HintRead<T> | null> {
-	const entry = parseEntry<Hint<T>>(await cache.get(presenceKey(sessionId)));
-	if (entry === null || typeof entry.setAtMs !== "number") return null;
+	const entry = parseEntry(await cache.get(presenceKey(sessionId)));
+	if (!isHint<T>(entry)) return null;
 	return { value: entry.value, setAtMs: entry.setAtMs, ageMs: Math.max(0, nowMs - entry.setAtMs) };
 }
 
