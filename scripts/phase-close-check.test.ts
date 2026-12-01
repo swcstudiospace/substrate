@@ -123,7 +123,21 @@ describe("diffSurfaces", () => {
 
 	test("an unreviewed surface beside the reviewed additions is a surfaces diff", () => {
 		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate"]);
-		expect(lines.join("\n")).toContain("surfaces[16]");
+		expect(lines.join("\n")).toContain("surfaces[17]");
+	});
+
+	test("the reviewed zcode surface slots in right after rivet-agentos", () => {
+		expect(
+			diffSurfaces(
+				["rivet-agentos", "swarm-a01-orch"],
+				["rivet-agentos", "zcode", "swarm-a01-orch", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate"],
+			),
+		).toEqual([]);
+	});
+
+	test("zcode anywhere but after rivet-agentos is a surfaces diff", () => {
+		const lines = diffSurfaces(["rivet-agentos"], ["rivet-agentos", ...REVIEWED_SURFACE_ADDITIONS.slice(1), "substrate", "zcode"]);
+		expect(lines.length).toBeGreaterThan(0);
 	});
 });
 

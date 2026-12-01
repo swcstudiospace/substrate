@@ -4,9 +4,9 @@
  *
  * Run as `bun run check:phase-close` (or `bun scripts/phase-close-check.ts`).
  * It proves `EVENT_KINDS` is unchanged against the v1.2 baseline and
- * `SURFACES` equals the baseline plus the reviewed swarm additions and the one reviewed host-job surface
+ * `SURFACES` equals the baseline plus the reviewed `zcode` surface, the
+ * reviewed swarm additions and the one reviewed host-job surface
  * `substrate`, so every later phase can re-run it to catch a vocabulary
- * change in plain verification.
  *
  * Steps: run the four lock tests, read the `EVENT_KINDS`/`SURFACES` blocks
  * from `git show <BASELINE>:packages/mcp-server/src/types.ts` and diff them
@@ -92,11 +92,15 @@ export function diffKinds(baseline: readonly string[], current: readonly string[
 }
 
 /**
- * The swarm surfaces the operator reviewed for the A16..A30 Agent Swarm
- * agents (the Substrate token setup). They sit after the v1.2 baseline and
- * before `substrate`, in this order. Any other vocabulary change still fails.
+ * The surfaces the operator reviewed since the v1.2 baseline, in order:
+ * the `zcode` agent surface first, then the swarm surfaces for the A16..A30
+ * Agent Swarm agents (the Substrate token setup). `zcode` sits right after
+ * `rivet-agentos`, ahead of the v1.2 swarm block; the swarm additions sit
+ * after the baseline, before `substrate`. Any other vocabulary change still
+ * fails.
  */
 export const REVIEWED_SURFACE_ADDITIONS = [
+	"zcode",
 	"swarm-a16-cloud",
 	"swarm-a17-plat",
 	"swarm-a18-supply",
@@ -116,12 +120,18 @@ export const REVIEWED_SURFACE_ADDITIONS = [
 
 /**
  * Diff of baseline surfaces against current surfaces. The only accepted
- * change is the reviewed swarm additions, in order, then the reviewed
- * host-job surface `substrate`: empty when current equals baseline plus
- * `reviewed` plus `substrate`, otherwise one line per difference.
+ * changes are the reviewed additions — `zcode` (the first reviewed entry)
+ * right after `rivet-agentos` (appended when the baseline lacks that anchor),
+ * the reviewed swarm additions in order after the baseline — and the reviewed
+ * host-job surface `substrate` last: empty when current equals baseline plus
+ * those, otherwise one line per difference.
  */
 export function diffSurfaces(baseline: readonly string[], current: readonly string[], reviewed: readonly string[] = REVIEWED_SURFACE_ADDITIONS): string[] {
-	const expected = [...baseline, ...reviewed, "substrate"];
+	const [anchored, ...appended] = reviewed;
+	const at = baseline.indexOf("rivet-agentos");
+	const head = [...baseline];
+	if (anchored !== undefined) head.splice(at < 0 ? head.length : at + 1, 0, anchored);
+	const expected = [...head, ...appended, "substrate"];
 	const lines: string[] = [];
 	const width = Math.max(expected.length, current.length);
 	for (let i = 0; i < width; i++) {
@@ -205,7 +215,7 @@ export function main(): number {
 	process.stdout.write(
 		`[phase-close] pass: ${LOCK_TESTS.length} lock files green (${LOCK_TESTS.join(", ")}); ` +
 			`EVENT_KINDS unchanged at ${EVENT_KINDS.length} against ${BASELINE}; ` +
-			`SURFACES equals baseline plus substrate at ${SURFACES.length}.\n`,
+			`SURFACES equals baseline plus reviewed additions plus substrate at ${SURFACES.length}.\n`,
 	);
 	return 0;
 }

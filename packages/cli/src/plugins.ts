@@ -25,6 +25,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isRecord } from "./guards.ts";
 import { resolveBearer } from "./token.ts";
 
 export const PLUGINS_USAGE = "usage: substrate plugins [--json]\n";
@@ -41,6 +42,7 @@ export const PLUGIN_SURFACES = [
 	"cursor",
 	"claude-code",
 	"pi",
+	"zcode",
 ] as const;
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
@@ -101,11 +103,22 @@ export function defaultPluginsDeps(
  * no entry here has no probed path, so its entry/hook read as `unknown`
  * rather than a guessed `absent`. `marker` is the substring that proves the
  * substrate entry/hook is in the file (never a secret).
+ *
+ * A surface with `mcpKey` set skips the substring hit and proves presence
+ * from parsed JSON instead: `mcpKey` is the dot path of the substrate server
+ * key (e.g. `mcp.servers.substrate-mcp`), so a "substrate" mention under any
+ * other key reads `absent`. `fallbackMcp`/`fallbackMcpKey` name a second
+ * config honored solely when the primary file holds no servers at all
+ * (mirroring zcode 4.0.0's preferred-sources read); once the primary holds
+ * any server the fallback is ignored.
  */
 interface SurfacePaths {
 	mcp?: string;
 	hook?: string;
 	marker: string;
+	mcpKey?: string;
+	fallbackMcp?: string;
+	fallbackMcpKey?: string;
 }
 
 const PATHS: Readonly<Record<string, SurfacePaths>> = {
@@ -158,6 +171,16 @@ const PATHS: Readonly<Record<string, SurfacePaths>> = {
 		hook: ".pi/hooks.json",
 		marker: "substrate",
 	},
+	// zcode: the user-scope CLI config is primary; ~/.agents/mcp.json is the
+	// compat fallback honored only while the primary holds no servers. `hook`
+	// stays unset and reads `unknown` (hook wiring is out of scope).
+	zcode: {
+		mcp: ".zcode/cli/config.json",
+		marker: "substrate",
+		mcpKey: "mcp.servers.substrate-mcp",
+		fallbackMcp: ".agents/mcp.json",
+		fallbackMcpKey: "mcpServers.substrate-mcp",
+	},
 };
 
 function probe(
@@ -172,6 +195,70 @@ function probe(
 	const body = fs.read(path);
 	if (body === null) return "unknown";
 	return body.includes(marker) ? "present" : "absent";
+}
+
+/**
+ * The server map at a dot path, lenient like zcode's own reader: a missing
+ * or non-object map is zero servers, never a refusal.
+ */
+function serverMap(doc: unknown, path: string[]): Record<string, unknown> {
+	let node: unknown = doc;
+	for (const key of path) {
+		if (!isRecord(node)) return {};
+		node = node[key];
+	}
+	return isRecord(node) ? node : {};
+}
+
+/** zcode normalizes server names with trim + lowercase before comparing. A key
+ * holding a non-object is not a working entry and reads absent, never present. */
+function hasNamedServer(map: Record<string, unknown>, name: string): boolean {
+	const want = name.trim().toLowerCase();
+	return Object.entries(map).some(([key, value]) => key.trim().toLowerCase() === want && isRecord(value));
+}
+
+type DocRead = { status: "missing" | "unreadable" | "invalid" } | { status: "ok"; doc: unknown };
+
+function readDoc(home: string, rel: string, fs: PluginsFs): DocRead {
+	const path = join(home, rel);
+	if (!fs.exists(path)) return { status: "missing" };
+	const body = fs.read(path);
+	if (body === null) return { status: "unreadable" };
+	try {
+		return { status: "ok", doc: JSON.parse(body) };
+	} catch {
+		return { status: "invalid" };
+	}
+}
+
+/**
+ * zcode shape-aware probe: presence needs the substrate server key in parsed
+ * JSON, not a substring hit. The fallback file decides only while the primary
+ * holds no servers; a corrupt or unreadable primary reads `unknown` without
+ * consulting the fallback (zcode itself errors there instead of falling back).
+ */
+function probeKeyed(home: string, fs: PluginsFs, paths: SurfacePaths): Presence {
+	const keyParts = (paths.mcpKey ?? "").split(".");
+	const name = keyParts[keyParts.length - 1] ?? "";
+	const mapPath = keyParts.slice(0, -1);
+	const primary = readDoc(home, paths.mcp ?? "", fs);
+	if (primary.status === "missing") return probeFallback(home, fs, paths);
+	if (primary.status !== "ok" || !isRecord(primary.doc)) return "unknown";
+	const servers = serverMap(primary.doc, mapPath);
+	if (hasNamedServer(servers, name)) return "present";
+	if (Object.keys(servers).length > 0) return "absent";
+	return probeFallback(home, fs, paths);
+}
+
+function probeFallback(home: string, fs: PluginsFs, paths: SurfacePaths): Presence {
+	if (paths.fallbackMcp === undefined || paths.fallbackMcpKey === undefined) return "absent";
+	const keyParts = paths.fallbackMcpKey.split(".");
+	const name = keyParts[keyParts.length - 1] ?? "";
+	const mapPath = keyParts.slice(0, -1);
+	const fallback = readDoc(home, paths.fallbackMcp, fs);
+	if (fallback.status === "missing") return "absent";
+	if (fallback.status !== "ok" || !isRecord(fallback.doc)) return "unknown";
+	return hasNamedServer(serverMap(fallback.doc, mapPath), name) ? "present" : "absent";
 }
 
 /** Token presence only: the resolver's value is discarded, never retained. */
@@ -192,11 +279,13 @@ function tokenPresent(surface: string, deps: PluginsDeps): boolean {
 export function collectPlugins(deps: PluginsDeps): PluginStatus[] {
 	return PLUGIN_SURFACES.map((surface) => {
 		const paths = PATHS[surface];
+		const mcpEntry =
+			paths === undefined ? "unknown" : paths.mcpKey !== undefined ? probeKeyed(deps.home, deps.fs, paths) : probe(paths.mcp, deps.home, deps.fs, paths.marker);
 		return {
 			surface,
 			surface_in_registry: REGISTRY.has(surface),
 			token_present: tokenPresent(surface, deps),
-			mcp_entry: paths === undefined ? "unknown" : probe(paths.mcp, deps.home, deps.fs, paths.marker),
+			mcp_entry: mcpEntry,
 			hook_present: paths === undefined ? "unknown" : probe(paths.hook, deps.home, deps.fs, paths.marker),
 		};
 	});

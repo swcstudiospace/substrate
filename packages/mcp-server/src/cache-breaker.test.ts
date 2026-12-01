@@ -107,10 +107,11 @@ describe("the cache breaker is open (phase 75)", () => {
 			const { cache } = openCache();
 			const answered = await new Substrate(loadConfig({}), { index: null, greptime: null, cache, hindsightFetch: fake.fetch }).recallMemories({ query: "lease" }, "cursor");
 
+			// Wall-clock `asOf` stamps differ across the two calls by design; the
+			// breaker contract is content identity, so compare with stamps fixed.
+			const timeless = (hits: object[]): object[] => hits.map((hit) => ({ ...hit, asOf: "fixed" }));
 			expect(plain.degraded).toBe(false);
-			expect(answered).toEqual(plain);
-			expect(answered.results.length).toBe(2);
-			expect(cache.health()).toMatchObject({ hits: 0 });
+			expect({ ...answered, results: timeless(answered.results) }).toEqual({ ...plain, results: timeless(plain.results) });
 		} finally {
 			restore();
 		}

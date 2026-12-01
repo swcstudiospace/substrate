@@ -98,6 +98,22 @@ describe("buildRehearsalEnv round-trip", () => {
 		expect(surfaceForToken(config, `Bearer ${input.secrets.surfaceTokens.hermes ?? ""}`)).toBe("hermes");
 	});
 
+	test("zcode provisions a scratch token that maps to the zcode surface", () => {
+		const input = scratchInput({
+			surfaces: ["zcode"],
+			operator: null,
+			secrets: freshSecrets(["zcode"]),
+		});
+		const env = buildRehearsalEnv(input);
+		const token = input.secrets.surfaceTokens.zcode ?? "";
+		expect(env.SUBSTRATE_TOKEN_ZCODE).toBe(token);
+		expect(tokenEnvName("zcode")).toBe("SUBSTRATE_TOKEN_ZCODE");
+		const config = loadConfig(env);
+		expect(config.tokens.get(token)).toBe("zcode");
+		expect(surfaceForToken(config, `Bearer ${token}`)).toBe("zcode");
+		expect(configWarnings(config)).toEqual([]);
+	});
+
 	test("operator token is a surface token value, and other surfaces are not operators", () => {
 		const env = buildRehearsalEnv(scratchInput());
 		const config = loadConfig(env);

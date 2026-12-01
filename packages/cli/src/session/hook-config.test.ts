@@ -7,7 +7,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTemp, makeRepo } from "../../../worktree-snapshot/src/testkit.ts";
 import { type SessionDeps, EXIT_DONE, EXIT_USAGE, parseSessionArgs, runSession } from "./command.ts";
-import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, STEERING_HOOK_COMMAND, renderHookConfig } from "./hook-config.ts";
+import { BASELINE_HOOK_COMMAND, CLAUDE_CODE_HOOK_COMMAND, CLAUDE_CODE_TIMEOUT_SECONDS, CONTEXT_HOOK_COMMAND, GIT_POST_COMMIT_HOOK_COMMAND, HOOK_CONFIG_TARGETS, STEERING_HOOK_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_STOP_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND, renderHookConfig } from "./hook-config.ts";
 import { HOOK_TIMEOUT_MS } from "./hook.ts";
 import { HOOK_TRIGGERS, type HookTrigger } from "./trigger-policy.ts";
 import { FakeTranscript, seededRandomBytes } from "./testkit.ts";
@@ -69,11 +69,13 @@ exit 0
 
 const CONTEXT_TEXT = `#!/bin/sh
 # Run this from the session's worktree, when a session starts or a prompt is submitted. ADR 0007 maps no Claude Code or git event to it; wire it
-# to an event of your host whose stdout the host adds to the session's context (Claude Code does this for a SessionStart or UserPromptSubmit hook).
+# to an event of your host whose stdout the host injects into the session's context (Claude Code does this for a SessionStart or UserPromptSubmit hook).
 # Set SESSION_ID (the string the surface uses for its memory writes) and SURFACE (the surface name the host's memory writes use, e.g. omp or claude-code).
-# The command runs in the foreground, ends itself within its own timeout and is fail-open (\`|| true\`): when the server cannot answer it prints nothing.
-# Its stdout is the digest; stderr is discarded.
-substrate session hook context --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null || true
+# The command runs in the foreground, ends itself within its own timeout and is fail-open: when the server cannot answer, or the digest is empty, it prints nothing.
+# Its stdout is exactly one JSON object {"additionalContext": "<digest>"} and nothing else; stderr is discarded.
+digest=$(substrate session hook context --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0
+[ -n "$digest" ] || exit 0
+printf '%s' "$digest" | awk '{ gsub(/\\\\/, "\\\\\\\\\\\\\\\\"); gsub(/"/, "\\\\\\""); s = s (NR > 1 ? "\\\\n" : "") $0 } END { printf "{\\"additionalContext\\": \\"%s\\"}\\n", s }'
 exit 0
 `;
 
@@ -98,11 +100,28 @@ describe("the printed text", () => {
 		expect(renderHookConfig("context")).toBe(CONTEXT_TEXT);
 	});
 
-	test("there are five targets, one per trigger the hook accepts, and the context script keeps stdout (it is the digest) while discarding stderr", () => {
-		expect(HOOK_CONFIG_TARGETS).toHaveLength(5);
+	test("zcode is exactly the pinned config-file block", () => {
+		// Single-quoted commands so `${...}` stays literal; the golden pins every byte through JSON.stringify.
+		const expected = {
+			hooks: {
+				enabled: true,
+				events: {
+					Stop: [{ hooks: [{ type: "command", command: 'substrate session hook turn --session "${CLAUDE_SESSION_ID}"', timeout: 15 }] }],
+					SessionStart: [{ hooks: [{ type: "command", command: 'substrate session hook baseline --session "${CLAUDE_SESSION_ID}" --surface "$SURFACE" </dev/null >/dev/null 2>&1 || true', shell: true, timeout: 15 }] }],
+					UserPromptSubmit: [{ hooks: [{ type: "command", command: 'digest=$(substrate session hook context --session "${CLAUDE_SESSION_ID}" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0; [ -n "$digest" ] || exit 0; printf \'%s\' "$digest" | awk \'{ gsub(/\\\\/, "\\\\\\\\\\\\\\\\"); gsub(/"/, "\\\\\\""); s = s (NR > 1 ? "\\\\n" : "") $0 } END { printf "{\\"additionalContext\\": \\"%s\\"}\\n", s }\'', shell: true, timeout: 15 }] }],
+				},
+			},
+		};
+		expect(renderHookConfig("zcode")).toBe(`${JSON.stringify(expected, null, 2)}\n`);
+	});
+
+	test("there are six targets, and the context script emits the strict additionalContext object while discarding stderr", () => {
+		expect(HOOK_CONFIG_TARGETS).toHaveLength(6);
 		expect(HOOK_TRIGGERS).toHaveLength(5);
 		const script = renderHookConfig("context");
-		expect(script).toContain(`${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null || true`);
+		expect(script).toContain(`digest=$(${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0`);
+		expect(script).toContain(`[ -n "$digest" ] || exit 0`);
+		expect(script).toContain(`printf "{\\"additionalContext\\": \\"%s\\"}\\n", s }'`);
 		expect(script).not.toContain(">/dev/null 2>&1");
 		expect(script).not.toContain("2>&1 &");
 		expect(script.endsWith("exit 0\n")).toBe(true);
@@ -150,6 +169,40 @@ describe("the printed text", () => {
 		expect(entry?.command).toBe("substrate session hook turn");
 		expect(entry?.command).toBe(CLAUDE_CODE_HOOK_COMMAND);
 		expect((entry?.timeout ?? 0) * 1000).toBeGreaterThan(HOOK_TIMEOUT_MS);
+	});
+
+	test("the zcode block is a config-file hooks object with enabled:true and the Stop/SessionStart/UserPromptSubmit event map", () => {
+		const settings = JSON.parse(renderHookConfig("zcode")) as {
+			hooks: { enabled: boolean; events: Record<string, Array<{ hooks: Array<{ type: string; command: string; shell?: boolean; timeout: number }> }>> };
+		};
+		expect(settings.hooks.enabled).toBe(true);
+		expect(Object.keys(settings.hooks.events).sort()).toEqual(["SessionStart", "Stop", "UserPromptSubmit"]);
+		const group = (event: string) => settings.hooks.events[event]?.[0]?.hooks[0];
+		expect(group("Stop")).toEqual({ type: "command", command: ZCODE_STOP_COMMAND, timeout: CLAUDE_CODE_TIMEOUT_SECONDS });
+		expect(group("SessionStart")).toEqual({ type: "command", command: ZCODE_SESSION_START_COMMAND, shell: true, timeout: CLAUDE_CODE_TIMEOUT_SECONDS });
+		expect(group("UserPromptSubmit")).toEqual({ type: "command", command: ZCODE_USER_PROMPT_SUBMIT_COMMAND, shell: true, timeout: CLAUDE_CODE_TIMEOUT_SECONDS });
+		// The Stop entry needs no shell feature (no pipe or redirection), so it stays a bare tokenizable command.
+		expect(ZCODE_STOP_COMMAND).not.toContain("|");
+		expect(ZCODE_STOP_COMMAND).not.toContain(">");
+		for (const command of [ZCODE_STOP_COMMAND, ZCODE_SESSION_START_COMMAND, ZCODE_USER_PROMPT_SUBMIT_COMMAND]) {
+			// Spike S2: --session wins over any envelope id, so every zcode trigger line names the host session explicitly.
+			expect(command).toContain('--session "${CLAUDE_SESSION_ID}"');
+		}
+		for (const event of ["Stop", "SessionStart", "UserPromptSubmit"]) {
+			expect((group(event)?.timeout ?? 0) * 1000).toBeGreaterThan(HOOK_TIMEOUT_MS);
+		}
+		// The context-returning entry prints the strict single-key contract the host injects.
+		expect(ZCODE_USER_PROMPT_SUBMIT_COMMAND).toContain(CONTEXT_HOOK_COMMAND);
+		expect(ZCODE_USER_PROMPT_SUBMIT_COMMAND).toContain('\\"additionalContext\\"');
+	});
+
+	test("the zcode event map covers the turn, baseline and context triggers", () => {
+		expect(ZCODE_STOP_COMMAND).toBe(`substrate session hook turn --session "\${CLAUDE_SESSION_ID}"`);
+		expect(ZCODE_SESSION_START_COMMAND).toContain(`substrate session hook baseline`);
+		expect(ZCODE_USER_PROMPT_SUBMIT_COMMAND).toContain(`substrate session hook context`);
+		expect(typeof parseSessionArgs(["hook", "turn", "--session", "ID"])).toBe("object");
+		expect(typeof parseSessionArgs(["hook", "baseline", "--session", "ID", "--surface", "omp"])).toBe("object");
+		expect(typeof parseSessionArgs(["hook", "context", "--session", "ID", "--surface", "omp"])).toBe("object");
 	});
 
 	test("the git script calls the plan-step hook, backgrounded, with stdin and output discarded, and exits 0", () => {
@@ -221,6 +274,6 @@ describe("through the command", () => {
 		const r = rig();
 		expect(await runSession(["hook-config", "vim"], r.deps)).toBe(EXIT_USAGE);
 		expect(r.out).toEqual([]);
-		expect(r.err.join("")).toContain("hook-config takes exactly one target: claude-code, git-post-commit, steering, baseline, context");
+		expect(r.err.join("")).toContain("hook-config takes exactly one target: claude-code, git-post-commit, steering, baseline, context, zcode");
 	});
 });

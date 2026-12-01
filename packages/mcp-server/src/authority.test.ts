@@ -230,8 +230,8 @@ describe("the signed sender is the authenticated caller", () => {
 });
 
 describe("the swarm surfaces", () => {
-	test("are the swarm agents, in A01..A30 order, after the original 11, with substrate last", () => {
-		expect(SURFACES.slice(11, 11 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
+	test("are the swarm agents, in A01..A30 order, after the original 12, with substrate last", () => {
+		expect(SURFACES.slice(12, 12 + SWARM_SURFACES.length)).toEqual([...SWARM_SURFACES]);
 		expect(SURFACES.at(-1)).toBe("substrate");
 		expect(SWARM_SURFACES[0]).toBe("swarm-a01-orch");
 		expect(SWARM_SURFACES[4]).toBe("swarm-a05-be");
@@ -525,5 +525,32 @@ describe("a surface token variable holds a list", () => {
 		expect(surfaceForToken(config, "Bearer tok-op")).toBe("cursor");
 		expect(isOperator(config, "Bearer tok-op")).toBe(true);
 		expect(isOperator(config, "Bearer tok-c1")).toBe(false);
+	});
+});
+
+describe("the zcode surface token", () => {
+	test("SUBSTRATE_TOKEN_ZCODE resolves to the zcode surface", () => {
+		expect(tokenEnvName("zcode")).toBe("SUBSTRATE_TOKEN_ZCODE");
+		const config = loadConfig({ SUBSTRATE_TOKEN_ZCODE: "zcode-probe-1" });
+		expect(surfaceForToken(config, "Bearer zcode-probe-1")).toBe("zcode");
+	});
+
+	test("a zcode value duplicated under another surface is refused, naming both variables", () => {
+		const env = {
+			SUBSTRATE_TOKEN_ZCODE: "zcode-probe-1",
+			SUBSTRATE_TOKEN_CURSOR: "tok-c1, zcode-probe-1",
+		};
+		let thrown: unknown;
+		try {
+			tokenConfig(env);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(ConfigError);
+		const message = (thrown as ConfigError).message;
+		expect(message).toContain("SUBSTRATE_TOKEN_ZCODE");
+		expect(message).toContain("SUBSTRATE_TOKEN_CURSOR");
+		expect(message).not.toContain("zcode-probe-1");
+		expect(() => loadConfig(env)).toThrow(ConfigError);
 	});
 });

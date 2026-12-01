@@ -104,3 +104,9 @@ server-side can tell the difference. What S1's identity work buys is real and bo
 surface over its own token, and accidental misattribution and shared-holder lease renewal stop. The 30 swarm identities
 are attributable, not unforgeable, among agents sharing an account. Making them a security boundary needs a separate OS
 principal per agent, or a broker that hands each process only its own short-lived credential; neither is part of S4.
+
+## The zcode surface
+
+The `zcode` surface's token split, user-scope connector (Branch B), spike
+record, rehearsal provisioning, and rotation live in
+[zcode-surface.md](zcode-surface.md).
