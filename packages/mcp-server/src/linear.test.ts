@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	firstStartedStateId,
 	firstUnstartedStateId,
+	FreshnessAlerter,
 	inReviewStateId,
 	type IssueContext,
 	LinearClient,
@@ -214,5 +215,87 @@ describe("endpoint default", () => {
 		});
 		await expect(client.issueState("SWC-1")).rejects.toThrow("issue SWC-1 not found");
 		expect(called).toBe(true);
+	});
+});
+
+describe("createIssue and the freshness alerter (phase 93)", () => {
+	/** A Linear stand-in answering the alert flow: create, comment, context, update. */
+	function alertBackend() {
+		let filed = 0;
+		const { requests, client } = fakeLinear((recorded) => {
+			const query = String(recorded.body.query);
+			if (query.includes("IssueCreate")) {
+				filed += 1;
+				return reply({ data: { issueCreate: { success: true, issue: { id: `issue-${filed}`, identifier: `SWC-${filed}` } } } });
+			}
+			if (query.includes("CommentCreate")) return reply({ data: { commentCreate: { success: true } } });
+			if (query.includes("IssueContext")) {
+				return reply({
+					data: {
+						issue: {
+							id: "issue-1",
+							identifier: "SWC-1",
+							team: { id: "team-1", key: "SWC", states: { nodes: TEAM_STATES } },
+							labels: { nodes: [] },
+							comments: { nodes: [] },
+						},
+					},
+				});
+			}
+			if (query.includes("IssueUpdate")) return reply({ data: { issueUpdate: { success: true } } });
+			throw new Error(`unexpected query: ${query.slice(0, 60)}`);
+		});
+		return { requests, client, filed: () => filed };
+	}
+
+	test("createIssue reports the new id and identifier", async () => {
+		const { requests, client } = alertBackend();
+		const issue = await client.createIssue({ teamId: "team-1", title: "t", description: "d" });
+		expect(issue).toEqual({ id: "issue-1", identifier: "SWC-1" });
+		expect(requests).toHaveLength(1);
+		expect(requests[0]?.body.variables).toEqual({ input: { teamId: "team-1", title: "t", description: "d" } });
+	});
+
+	test("forced backlog files exactly one alert: repeat ticks in the window file none", async () => {
+		const nowMs = 5 * 3_600_000 + 1_000;
+		const { requests, client, filed } = alertBackend();
+		const alerter = new FreshnessAlerter(client, "team-1", 3_600_000, () => nowMs);
+		expect(await alerter.tick({ lagMs: 20 * 60_000, degraded: true })).toEqual({ action: "filed", identifier: "SWC-1" });
+		// Same window, different lag (as if from another file): still one issue.
+		expect(await alerter.tick({ lagMs: 42 * 60_000, degraded: true })).toEqual({ action: "none" });
+		expect(await alerter.tick({ lagMs: 43 * 60_000, degraded: true })).toEqual({ action: "none" });
+		expect(filed()).toBe(1);
+		expect(requests.filter((r) => String(r.body.query).includes("IssueCreate"))).toHaveLength(1);
+	});
+
+	test("a new window breaches a new issue and supersedes the old one", async () => {
+		let nowMs = 5 * 3_600_000;
+		const { requests, client, filed } = alertBackend();
+		const alerter = new FreshnessAlerter(client, "team-1", 3_600_000, () => nowMs);
+		expect(await alerter.tick({ lagMs: 20 * 60_000, degraded: true })).toEqual({ action: "filed", identifier: "SWC-1" });
+		nowMs += 3_600_000;
+		expect(await alerter.tick({ lagMs: 21 * 60_000, degraded: true })).toEqual({ action: "filed", identifier: "SWC-2" });
+		expect(filed()).toBe(2);
+		expect(requests.filter((r) => String(r.body.query).includes("IssueCreate"))).toHaveLength(2);
+		expect(requests.some((r) => String(r.body.query).includes("CommentCreate"))).toBe(true);
+	});
+
+	test("quiet-healthy run fires nothing", async () => {
+		const { requests, client } = alertBackend();
+		const alerter = new FreshnessAlerter(client, "team-1", 3_600_000, () => 99);
+		expect(await alerter.tick({ lagMs: null, degraded: false })).toEqual({ action: "none" });
+		expect(requests).toHaveLength(0);
+	});
+
+	test("a healthy tick after a breach resolves the issue: comment plus back to unstarted", async () => {
+		const { requests, client } = alertBackend();
+		const alerter = new FreshnessAlerter(client, "team-1", 3_600_000, () => 7 * 3_600_000);
+		expect(await alerter.tick({ lagMs: 20 * 60_000, degraded: true })).toEqual({ action: "filed", identifier: "SWC-1" });
+		expect(await alerter.tick({ lagMs: 1_000, degraded: false })).toEqual({ action: "resolved", identifier: "SWC-1" });
+		expect(await alerter.tick({ lagMs: 1_000, degraded: false })).toEqual({ action: "none" });
+		const updates = requests.filter((r) => String(r.body.query).includes("IssueUpdate"));
+		expect(updates).toHaveLength(1);
+		expect(updates[0]?.body.variables).toEqual({ id: "issue-1", input: { stateId: "st-todo" } });
+		expect(requests.filter((r) => String(r.body.query).includes("CommentCreate"))).toHaveLength(1);
 	});
 });

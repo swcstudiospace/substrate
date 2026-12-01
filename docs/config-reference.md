@@ -103,6 +103,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SOLANA_CLI` | path | the solana CLI install path | binary | the built-in path | mcp-server/config.ts | yes |
 | `SUBSTRATE_VERIFY_TIMEOUT_MS` | number | 30000 | positive ms | 30000 ms | mcp-server/config.ts | yes |
 | `SUBSTRATE_EVENT_IDEMPOTENCY` | mode | off | off \| accept \| enforce (case- and space-insensitive; anything else is off with a boot warning) | off: POST /events ignores idempotency_key and the x-substrate-replay header; nothing is stored and responses are unchanged. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_LEDGER_SOURCE` | mode | dual | dual \| timescale (case-insensitive, trimmed; anything else is dual) | dual: ledger reads go to GreptimeDB and the TimescaleDB index serves only its own queries | mcp-server/ledger-source.ts | no |
 
 ## Index (Postgres) and memory lifetime
 
@@ -339,6 +340,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_METRICS_HISTORY_INTERVAL_S` | number | 60 | 15..3600 | 60 s. See `docs/observability.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_METRICS_HISTORY_TTL` | string | 14d | 1d..90d whole days | 14d; applied when the table is created. See `docs/observability.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_METRICS_HISTORY_SERIES` | mode | core | core \| extended (any case, trimmed; anything else is core and is named at boot) | core: the 11 core series, sampler and readback unchanged. See `docs/dashboards.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FRESHNESS_LINEAR_TEAM` | string | none | Linear team id | no freshness alerts; the alerter stays inert and production briefs carry no staleness signal. See `docs/observability.md` | mcp-server/config.ts | yes |
 
 ## VPS runtime, doctor and disk guardrails
 
@@ -463,6 +465,11 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `LLM_PROXY_HERMES_URL` | string | http://127.0.0.1:8645 | http(s) URL; cleartext http only to a loopback host | the loopback default. See `docs/runbooks/lightrag-storage-topology.md` | scripts/llm-proxy-smoke.ts | no |
 | `LLM_PROXY_DUMMY_KEY` | string | dummy-not-a-real-key | any placeholder; never a real key | the literal dummy key. See `docs/runbooks/lightrag-storage-topology.md` | scripts/llm-proxy-smoke.ts | no |
 | `LLM_PROXY_TIMEOUT_MS` | number | 20000 | 1..600000 ms | 20000 ms per provider probe. See `docs/runbooks/lightrag-storage-topology.md` | scripts/llm-proxy-smoke.ts | no |
+| `EVAL_GT_PASS` | secret-ref | none | password | the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS | scripts/ledger-read-eval/run.ts | no |
+| `EVAL_GT_URL` | string | none | HTTP SQL base URL | the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS | scripts/ledger-read-eval/run.ts | no |
+| `EVAL_GT_USER` | string | none | user | the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS | scripts/ledger-read-eval/run.ts | no |
+| `EVAL_PG_ADMIN_URL` | secret-ref | none | postgres URL | the timescale branch of the storage eval refuses without it | scripts/ledger-read-eval/run.ts | no |
+| `SUBSTRATE_BACKUP_KEY_FILE` | path | none | file path to the 32-byte owner key | the off-box backup refuses without the owner-held key file | scripts/offbox-backup.ts | no |
 | `SUBSTRATE_REHEARSAL_<NAME>` | string | none | harness-owned | the rehearsal harness refuses to start the dependent smoke. See `docs/rehearsal.md` | scripts/rehearsal.ts | no |
 
 ## Promotion policies

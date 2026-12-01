@@ -32,12 +32,16 @@ const LEDGER_PACKAGE = join("packages", "mcp-server", "src");
  * direct access has to be argued for here.
  */
 const SMOKE_HARNESS = join("scripts", "greptime-smoke.ts");
+/** Phase 94 measurement harness files allowed direct ledger access (same rationale as the smoke harness above: operator-run measurement tooling on scratch stores, never a production read path). Each additional file must be argued for here — no directory-wide exemption. */
+const EVAL_READ_HARNESS: readonly string[] = [join("scripts", "ledger-read-eval", "run.ts"), join("scripts", "ledger-read-eval", "canon.ts")];
+/** Ephemeral scratch-stack lifecycle harness: `scripts/test-stack.ts` (+ its test) only names the scratch Greptime container/ports/image constants so `bun run test-stack` can start the local test stack — never a production read path, and no ledger credentials (no GREPTIME_URL/USER/PASSWORD), constants only. */
+const TEST_STACK_HARNESS: readonly string[] = [join("scripts", "test-stack.ts"), join("scripts", "test-stack.test.ts")];
 
 const IGNORED = ["node_modules/", ".git/", "dist/"];
 
 /** Files that may talk to Greptime directly. */
 function mayReachLedger(path: string): boolean {
-	return path.startsWith(LEDGER_PACKAGE) || path === SMOKE_HARNESS;
+	return path.startsWith(LEDGER_PACKAGE) || path === SMOKE_HARNESS || (EVAL_READ_HARNESS as readonly string[]).includes(path) || (TEST_STACK_HARNESS as readonly string[]).includes(path);
 }
 
 const walks = new Map<string, Promise<string[]>>();

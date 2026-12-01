@@ -8,9 +8,11 @@
  * reads run together under one deadline (uplift-2 R1), so the brief costs its
  * slowest source rather than the sum, and a stalled store costs the budget.
  */
+import { randomBytes } from "node:crypto";
 import { MAX_ENCODED_CHARS, foldLine, renderFullBrief, type BriefItem, type BriefSection, type BriefSectionId } from "./brief-profile.ts";
 import { earliestRefreshAt } from "./cache.ts";
 import { sharedDeadline } from "./deadline.ts";
+import { formatDriftSnapshot, readDriftSnapshot, type DriftSnapshotDeps } from "./drift-snapshot.ts";
 import { normalizeIdentifier } from "./event.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import { quote } from "./greptime.ts";
@@ -66,6 +68,88 @@ export interface BriefOptions {
 	 * whatever its scope. Absent while scoping is off.
 	 */
 	granted?: ((repo: string) => boolean) | undefined;
+	/**
+	 * Phase 93: ingest-freshness header. When present the brief gains fixed
+	 * parseable header lines (`generated-at`, `graph-as-of`, `ingest-lag-ms`)
+	 * plus one human line, read through U1's lag-read contract (`read`). Absent:
+	 * the text is exactly today's. The read never throws the brief: a throwing
+	 * or misshapen reader fails open to `unknown`.
+	 */
+	freshness?: { project: string; read: FreshnessReader };
+	/**
+	 * Phase 98: immediate drift snapshot. When present the brief gains a
+	 * `drift` section (four parseable `drift-*` lines plus one human line)
+	 * after every read has settled, so `ledgerBehind` reflects this compose's
+	 * actual ledger read. Absent: the text is exactly today's. Journal,
+	 * unsynced and last-sync readers are a follow-up (client-reported journal
+	 * state); at this layer they read unknown and render as `unknown`, never
+	 * as a consistency claim. A snapshot with no known signal at all omits
+	 * the section, so an unwired layer stays byte-identical.
+	 */
+	drift?: DriftSnapshotDeps;
+}
+
+/**
+ * Phase 93: U1's lag-read contract (packages/observability ingest-lag),
+ * restated structurally so the brief never imports the implementation (the
+ * orchestrator proves the integration; unit tests mock the reader). `lagMs`
+ * is null when nothing is waiting (or the project is unknown); `asOf` is the
+ * newest unreflected `generated-at` as written, or null with no waiting
+ * change; `degraded` is the stale label. The reader never throws.
+ */
+export interface FreshnessReading {
+	lagMs: number | null;
+	asOf: string | null;
+	degraded: boolean;
+}
+
+/** Phase 93: `(project, nowMs) => FreshnessReading`. Mocked in unit tests. */
+export type FreshnessReader = (project: string, nowMs: number) => FreshnessReading;
+
+/** Phase 93: what a missing or faulty freshness read degrades to — unknown, never stale. */
+const FRESHNESS_UNKNOWN_READING: FreshnessReading = { lagMs: null, asOf: null, degraded: false };
+
+/** Phase 93: read through the injected lag reader, failing open to `unknown` on any fault. */
+function readFreshness(reader: FreshnessReader, project: string, nowMs: number): FreshnessReading {
+	try {
+		const reading = reader(project, nowMs);
+		if (!reading || typeof reading.degraded !== "boolean") return { ...FRESHNESS_UNKNOWN_READING };
+		return {
+			lagMs: typeof reading.lagMs === "number" && Number.isFinite(reading.lagMs) ? Math.max(0, reading.lagMs) : null,
+			asOf: typeof reading.asOf === "string" ? reading.asOf : null,
+			degraded: reading.degraded,
+		};
+	} catch {
+		return { ...FRESHNESS_UNKNOWN_READING };
+	}
+}
+
+/** Whole minutes, hours or days, coarse so two calls a second apart print the same text. */
+function freshnessAge(lagMs: number): string {
+	const minutes = Math.floor(lagMs / 60_000);
+	if (minutes < 1) return "under a minute";
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 48) return `${hours}h`;
+	return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * Phase 93: the brief's fixed parseable freshness header lines plus one human
+ * line. `generated-at` is when this brief was composed; `graph-as-of` is the
+ * newest unreflected change the lag reader reported (`unknown` with nothing
+ * waiting); `ingest-lag-ms` is the lag (`unknown` ditto).
+ */
+export function freshnessHeaderLines(generatedAtMs: number, reading: FreshnessReading): string[] {
+	const asOf = reading.asOf ?? "unknown";
+	const lag = reading.lagMs === null ? "unknown" : String(Math.floor(reading.lagMs));
+	const human =
+		reading.lagMs === null
+			? "Freshness: no unreflected changes; the graph is current."
+			: reading.degraded
+				? `Freshness: STALE — the graph is ${freshnessAge(reading.lagMs)} behind (as of ${asOf}).`
+				: `Freshness: the graph is ${freshnessAge(reading.lagMs)} behind, within budget (as of ${asOf}).`;
+	return [`generated-at: ${new Date(generatedAtMs).toISOString()}`, `graph-as-of: ${asOf}`, `ingest-lag-ms: ${lag}`, human];
 }
 
 /** The most nodes one brief lists; past it the line says how many were left out (the cached encoding caps a section at 2000 items). */
@@ -318,7 +402,14 @@ export async function composeBriefSections(
 		.filter(Boolean)
 		.join(" ");
 	const headingLine = `## Substrate brief: ${heading}`;
-	section("heading", [headingLine], [{ text: headingLine }]);
+	// Phase 93: the freshness header rides the heading section, so both profiles
+	// print it and no cached encoding has to learn a new section. Absent without
+	// `options.freshness`: the text is exactly today's.
+	const generatedAtMs = now();
+	const freshnessLines = options.freshness
+		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
+		: [];
+	section("heading", [headingLine, ...freshnessLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead ? await graphRead : null;
 
@@ -434,6 +525,29 @@ export async function composeBriefSections(
 		const first = `No substrate history for this repo yet. You are the first ${surface} session here.`;
 		section("empty", [first], [{ text: first }]);
 	}
+	// Phase 98: the immediate drift snapshot. The ledger-behind probe reads
+	// this compose's own outcome (the Greptime "recent actions" read failed or
+	// it did not; no Greptime source means unknown, never a claim). Explicit
+	// readers in options.drift win over these layer defaults. A snapshot with
+	// no known signal omits the section so an unwired layer stays
+	// byte-identical; otherwise the five lines join the sections after every
+	// read has settled.
+	if (options.drift !== undefined) {
+		const snap = readDriftSnapshot({
+			readLedgerBehind: () => (sources.greptime === null ? null : failed.has("recent actions")),
+			...options.drift,
+		});
+		const known =
+			(snap.journal.depth !== null && snap.journal.cap !== null) ||
+			snap.unsynced !== null ||
+			snap.lastSyncMs !== null ||
+			snap.ledgerBehind !== null;
+		if (known) {
+			const lines = formatDriftSnapshot(snap, generatedAtMs);
+			section("drift", lines, lines.map((text) => ({ text })));
+		}
+	}
+
 
 	deadline.clear();
 	for (const source of BRIEF_SOURCES) {
@@ -455,4 +569,79 @@ export function recentActionsSql(repo: string, sinceMs: number, backslashEscapes
 				 WHERE "repo" = ${quote(normalizeIdentifier(repo) ?? repo, backslashEscapes)} AND "kind" NOT IN ('session.start','session.end')
 				 AND "ts" >= ${quote(new Date(sinceMs).toISOString(), backslashEscapes)}
 				 ORDER BY "ts" DESC LIMIT ${RECENT_ACTION_LIMIT}`;
+}
+
+/**
+ * Per-brief trace chain (phase 98 U1). One id is minted per brief response
+ * (`tr_` + 26 `[0-9a-z]`, the repo's id style) and the caller links responses
+ * by echoing the last id it saw: the next answer carries that id in
+ * `past_trace_ids` (bounded to the last 5). The chain is stateless — the
+ * server stores nothing and the client carries the linkage, so a caller that
+ * sends no id starts a fresh chain that is still valid. No new storage.
+ *
+ * Transport contract (documented choice — explicit params, NOT an
+ * `If-None-Match`-style header): `If-None-Match` is already the ETag cache
+ * validator on both doors (`POST /brief` header, `memory_brief`
+ * `if_none_match` argument), and overloading it would conflate "skip this
+ * unchanged text" with "link this answer to that one" — a 304 carries no text
+ * yet still mints a fresh trace and links it. So the chain rides explicit
+ * params instead: request `last_trace_id` (+ `past_trace_ids`), answered as
+ * `X-Substrate-Trace` / `X-Substrate-Trace-Past` headers on REST and
+ * `trace_id` / `past_trace_ids` in MCP `structuredContent`.
+ *
+ * The trace never enters the brief text (and so never the ETag): every answer
+ * with the same text keeps the same tag and 304s keep working, which the
+ * untouched fast-path equality tests (`other.text() === text`,
+ * `rest.text() === tool.text`) pin down.
+ */
+/** Header carrying the fresh id on every `POST /brief` answer, 304s included. */
+export const BRIEF_TRACE_HEADER = "x-substrate-trace";
+/** Header carrying the linked chain on `POST /brief`, comma-joined; absent when the chain just started. */
+export const BRIEF_TRACE_PAST_HEADER = "x-substrate-trace-past";
+/** How many linked ids an answer carries at most. */
+export const MAX_BRIEF_TRACE_PAST = 5;
+/** `tr_` + 26 `[0-9a-z]`. */
+export const BRIEF_TRACE_ID_RE = /^tr_[0-9a-z]{26}$/;
+const BRIEF_TRACE_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+/** Mint one fresh trace id. Random per response; never derived from the text, so tags stay stable. */
+export function mintBriefTraceId(): string {
+	const bytes = randomBytes(26);
+	let id = "tr_";
+	for (const byte of bytes) id += BRIEF_TRACE_ALPHABET[byte % BRIEF_TRACE_ALPHABET.length];
+	return id;
+}
+
+/** Whether `value` is a well-formed trace id; anything else is ignored, never an error (fail-open, like the brief). */
+export function isBriefTraceId(value: unknown): value is string {
+	return typeof value === "string" && BRIEF_TRACE_ID_RE.test(value);
+}
+
+/** The chain a caller offers: the last id it saw, plus any older ones it still holds. */
+export interface BriefTraceInput {
+	last_trace_id?: unknown;
+	past_trace_ids?: unknown;
+}
+
+/** One answer's chain: its fresh id, and the bounded linkage the caller offered. */
+export interface BriefTraceChain {
+	trace_id: string;
+	past_trace_ids: string[];
+}
+
+/**
+ * Link one answer into the caller's chain. Sanitises (well-formed ids only,
+ * order kept, de-duplicated), appends a well-formed `last_trace_id`, trims to
+ * the last `MAX_BRIEF_TRACE_PAST`, and mints the answer's own id. No linkage
+ * offered (or none well-formed) is a fresh chain: a new id and an empty past.
+ */
+export function chainBriefTrace(input: BriefTraceInput = {}): BriefTraceChain {
+	const past: string[] = [];
+	if (Array.isArray(input.past_trace_ids)) {
+		for (const id of input.past_trace_ids) {
+			if (isBriefTraceId(id) && !past.includes(id)) past.push(id);
+		}
+	}
+	if (isBriefTraceId(input.last_trace_id) && !past.includes(input.last_trace_id)) past.push(input.last_trace_id);
+	return { trace_id: mintBriefTraceId(), past_trace_ids: past.slice(-MAX_BRIEF_TRACE_PAST) };
 }

@@ -6,8 +6,11 @@
  * body, multipart fields) is asserted, not just the parsed outcome.
  */
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import type { LightragConfig } from "../config.ts";
 import {
+	LIGHTRAG_QUERY_TRUNCATED_SUFFIX,
+	MAX_LIGHTRAG_QUERY_CHARS,
 	deleteDocuments,
 	documentName,
 	isClearAllRequest,
@@ -27,6 +30,7 @@ import {
 	storePlanningPage,
 	uploadDocument,
 	type FetchLike,
+	type LightragQueryMode,
 	type LightragUploadRequest,
 } from "./lightrag.ts";
 
@@ -78,6 +82,19 @@ function formOf(call: Call | undefined): FormData {
 	const body = call?.body;
 	if (!(body instanceof FormData)) throw new Error("expected a multipart body");
 	return body;
+}
+
+/** The fingerprint an in-bound question is expected to carry: hash of the sent text, uncut lengths, no truncation. */
+function fingerprintOf(sent: string, mode: LightragQueryMode = "hybrid", topK = 10) {
+	const points = Array.from(sent).length;
+	return {
+		hash: createHash("sha256").update(sent, "utf8").digest("hex"),
+		receivedChars: points,
+		sentChars: points,
+		truncated: false,
+		mode,
+		topK,
+	};
 }
 
 const UPLOAD_META = {
@@ -196,6 +213,7 @@ describe("retrieval (POST /query)", () => {
 		expect(outcome).toEqual({
 			ok: true,
 			detail: { mode: "hybrid", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } },
+			fingerprint: fingerprintOf("memory?"),
 			chunks: [
 				{
 					content: "Hindsight is the fallback memory.",
@@ -220,6 +238,7 @@ describe("retrieval (POST /query)", () => {
 		expect(outcome).toEqual({
 			ok: true,
 			detail: { mode: "hybrid", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } },
+			fingerprint: fingerprintOf("plane?"),
 			chunks: [
 				{
 					content: "Plane contract.",
@@ -235,7 +254,7 @@ describe("retrieval (POST /query)", () => {
 	test("parses the { response: string } form as one chunk of that text", async () => {
 		const fake = fakeLightrag({ "POST /query": [json({ response: "The answer is 42." })] });
 		const outcome = await retrieveChunks(PLAIN, { question: "answer?" }, fake.fetch);
-		expect(outcome).toEqual({ ok: true, chunks: [{ content: "The answer is 42.", document_name: "doc" }], detail: { mode: "hybrid", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } } });
+		expect(outcome).toEqual({ ok: true, chunks: [{ content: "The answer is 42.", document_name: "doc" }], detail: { mode: "hybrid", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } }, fingerprint: fingerprintOf("answer?") });
 	});
 
 	test("parses the { response: [...] } form as a list of context entries", async () => {
@@ -246,6 +265,7 @@ describe("retrieval (POST /query)", () => {
 		expect(outcome).toEqual({
 			ok: true,
 			detail: { mode: "hybrid", counts: { entities: 0, relations: 0 }, provenance: { entities: [], relations: 0 } },
+			fingerprint: fingerprintOf("list?"),
 			chunks: [
 				{ content: "first", document_name: "a.md", source_url: "a.md" },
 				{ content: "second", document_name: "doc" },
@@ -301,7 +321,7 @@ describe("retrieval (POST /query)", () => {
 	test("an envelope with no usable entries is a shape failure, not an empty answer", async () => {
 		const fake = fakeLightrag({ "POST /query": [json({ data: { chunks: [] } })] });
 		const outcome = await retrieveChunks(PLAIN, { question: "q" }, fake.fetch);
-		expect(outcome).toEqual({ ok: false, reason: "lightrag: unexpected response shape" });
+		expect(outcome).toEqual({ ok: false, reason: "lightrag: unexpected response shape", fingerprint: fingerprintOf("q") });
 	});
 
 	test("an empty or whitespace question is a reason and makes no request", async () => {
@@ -309,10 +329,12 @@ describe("retrieval (POST /query)", () => {
 		expect(await retrieveChunks(PLAIN, { question: "   " }, fake.fetch)).toEqual({
 			ok: false,
 			reason: "lightrag: empty query",
+			fingerprint: fingerprintOf("   "),
 		});
 		expect(await retrieveChunks(PLAIN, { question: "/mix   " }, fake.fetch)).toEqual({
 			ok: false,
 			reason: "lightrag: empty query",
+			fingerprint: { ...fingerprintOf("", "mix"), receivedChars: Array.from("/mix   ").length },
 		});
 		expect(fake.calls).toHaveLength(0);
 	});
@@ -320,13 +342,14 @@ describe("retrieval (POST /query)", () => {
 	test("a 401 or 403 is named by status, never by the key", async () => {
 		const denied = fakeLightrag({ "POST /query": [json({ detail: "bad key lr-test-key" }, 401)] });
 		const outcome = await retrieveChunks(KEYED, { question: "q" }, denied.fetch);
-		expect(outcome).toEqual({ ok: false, reason: "lightrag 401" });
+		expect(outcome).toEqual({ ok: false, reason: "lightrag 401", fingerprint: fingerprintOf("q") });
 		expect(JSON.stringify(outcome)).not.toContain("lr-test-key");
 
 		const forbidden = fakeLightrag({ "POST /query": [json({}, 403)] });
 		expect(await retrieveChunks(KEYED, { question: "q" }, forbidden.fetch)).toEqual({
 			ok: false,
 			reason: "lightrag 403",
+			fingerprint: fingerprintOf("q"),
 		});
 	});
 
@@ -336,6 +359,7 @@ describe("retrieval (POST /query)", () => {
 		});
 		if (down.ok) throw new Error("expected a reason");
 		expect(down.reason).toStartWith("lightrag unreachable: connect ECONNREFUSED");
+		expect(down.fingerprint).toEqual(fingerprintOf("q"));
 	});
 
 	test("a 200 carrying a failing business status is a failure whatever the HTTP status", async () => {
@@ -343,7 +367,61 @@ describe("retrieval (POST /query)", () => {
 		expect(await retrieveChunks(PLAIN, { question: "q" }, fake.fetch)).toEqual({
 			ok: false,
 			reason: "lightrag error: index missing",
+			fingerprint: fingerprintOf("q"),
 		});
+	});
+});
+describe("query bound and fingerprint", () => {
+	function sentQuery(fake: { calls: Call[] }): string {
+		const body: unknown = fake.calls[0]?.body;
+		if (typeof body !== "object" || body === null || !("query" in body) || typeof body.query !== "string") {
+			throw new Error("expected a query body");
+		}
+		return body.query;
+	}
+
+	test("an in-bound question sends verbatim with an untruncated fingerprint", async () => {
+		const fake = fakeLightrag({ "POST /query": [json({ data: { chunks: [{ content: "x" }] } })] });
+		const outcome = await queryWithGraph(PLAIN, "what reads Hindsight?", fake.fetch);
+		if (!outcome.ok || outcome.fingerprint === undefined) throw new Error("expected chunks with a fingerprint");
+		expect(sentQuery(fake)).toBe("what reads Hindsight?");
+		expect(outcome.fingerprint).toEqual(fingerprintOf("what reads Hindsight?"));
+	});
+
+	test("an over-bound question is capped with the visible suffix and a truncated fingerprint", async () => {
+		const fake = fakeLightrag({ "POST /query": [json({ data: { chunks: [{ content: "x" }] } })] });
+		const question = `q:${"a".repeat(MAX_LIGHTRAG_QUERY_CHARS)}`;
+		const outcome = await queryWithGraph(PLAIN, question, fake.fetch);
+		if (!outcome.ok || outcome.fingerprint === undefined) throw new Error("expected chunks with a fingerprint");
+		const sent = sentQuery(fake);
+		expect(Array.from(sent).length).toBe(MAX_LIGHTRAG_QUERY_CHARS);
+		expect(sent.endsWith(LIGHTRAG_QUERY_TRUNCATED_SUFFIX)).toBe(true);
+		expect(outcome.fingerprint.truncated).toBe(true);
+		expect(outcome.fingerprint.receivedChars).toBe(Array.from(question).length);
+		expect(outcome.fingerprint.sentChars).toBe(MAX_LIGHTRAG_QUERY_CHARS);
+		expect(outcome.fingerprint.hash).toBe(createHash("sha256").update(sent, "utf8").digest("hex"));
+	});
+
+	test("the bound counts code points, never splitting astral characters", async () => {
+		const fake = fakeLightrag({ "POST /query": [json({ data: { chunks: [{ content: "x" }] } })] });
+		const outcome = await queryWithGraph(PLAIN, "😀".repeat(MAX_LIGHTRAG_QUERY_CHARS + 1), fake.fetch);
+		if (!outcome.ok || outcome.fingerprint === undefined) throw new Error("expected chunks with a fingerprint");
+		const sent = sentQuery(fake);
+		expect(Array.from(sent).length).toBe(MAX_LIGHTRAG_QUERY_CHARS);
+		expect(Array.from(sent).join("")).toBe(sent);
+		expect(sent.endsWith(LIGHTRAG_QUERY_TRUNCATED_SUFFIX)).toBe(true);
+		expect(outcome.fingerprint.truncated).toBe(true);
+	});
+
+	test("queryForTool carries the fingerprint on success and on the empty-shape failure", async () => {
+		const served = fakeLightrag({ "POST /query": [json({ data: { chunks: [{ content: "served" }] } })] });
+		const ok = await queryForTool(PLAIN, { question: "tool q?" }, served.fetch);
+		if (!ok.ok || ok.fingerprint === undefined) throw new Error("expected tool chunks with a fingerprint");
+		expect(ok.fingerprint).toEqual(fingerprintOf("tool q?"));
+		expect(JSON.stringify(ok)).not.toContain("tool q?");
+		const empty = fakeLightrag({ "POST /query": [json({ data: { chunks: [] } })] });
+		const failed = await queryForTool(PLAIN, { question: "tool q?" }, empty.fetch);
+		expect(failed).toEqual({ ok: false, reason: "lightrag: unexpected response shape", fingerprint: fingerprintOf("tool q?") });
 	});
 });
 
@@ -909,9 +987,9 @@ describe("queryForTool (the docs_lightrag_query door)", () => {
 
 	test("a failure, an empty question and an answer with no usable text are reasons", async () => {
 		const fake = fakeLightrag({ "POST /query": [json({ detail: "x" }, 500), json({ data: { chunks: [{ content: "" }] } })] });
-		expect(await queryForTool(PLAIN, { question: "q" }, fake.fetch)).toEqual({ ok: false, reason: "lightrag 500", detail: "x" });
-		expect(await queryForTool(PLAIN, { question: "q" }, fake.fetch)).toEqual({ ok: false, reason: "lightrag: unexpected response shape" });
-		expect(await queryForTool(PLAIN, { question: "  " }, fake.fetch)).toEqual({ ok: false, reason: "lightrag: empty query" });
+		expect(await queryForTool(PLAIN, { question: "q" }, fake.fetch)).toEqual({ ok: false, reason: "lightrag 500", detail: "x", fingerprint: fingerprintOf("q") });
+		expect(await queryForTool(PLAIN, { question: "q" }, fake.fetch)).toEqual({ ok: false, reason: "lightrag: unexpected response shape", fingerprint: fingerprintOf("q") });
+		expect(await queryForTool(PLAIN, { question: "  " }, fake.fetch)).toEqual({ ok: false, reason: "lightrag: empty query", fingerprint: fingerprintOf("  ") });
 	});
 
 	test("isLightragQueryMode accepts exactly the five modes the client sends", () => {

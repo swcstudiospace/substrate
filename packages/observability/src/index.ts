@@ -295,3 +295,20 @@ export {
 	forecastRow,
 	holtForecast,
 } from "./forecast.ts";
+
+export {
+	type IngestLagCounts,
+	type IngestLagReading,
+	type IngestOutcome,
+	INGEST_BACKLOG_METRIC,
+	INGEST_LATENCY_BUCKETS_MS,
+	INGEST_LATENCY_METRIC,
+	INGEST_LAG_METRIC,
+	INGEST_OUTCOMES,
+	INGEST_P95_SLO_MS,
+	INGEST_RETRIES_METRIC,
+	INGEST_STALE_MS,
+	INGEST_TOTAL_METRIC,
+	IngestLagTracker,
+	readIngestLag,
+} from "./ingest-lag.ts";

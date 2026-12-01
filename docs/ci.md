@@ -30,7 +30,15 @@ A passing step prints one line (with the pass/skip/fail counts for the suite). A
 
 ### The database-backed tests
 
-About 56 tests (leases, memory, search, graph bindings) skip when `SUBSTRATE_TEST_PG_URL` is unset, and `bun run verify` says so. CI runs them against a scratch Postgres 16 that the `verify` job starts from the runner image's PostgreSQL 16 binaries (see below). To run them locally, use the rehearsal twin ([`rehearsal.md`](rehearsal.md)), which starts a scratch Postgres and GreptimeDB and writes an env file that exports the variable:
+About 56 tests (leases, memory, search, graph bindings) skip when `SUBSTRATE_TEST_PG_URL` is unset, and `bun run verify` says so. CI runs them against a scratch Postgres 16 that the `verify` job starts from the runner image's PostgreSQL 16 binaries (see below). To run them locally, use the test stack (`bun run test-stack --help`), which starts ephemeral `substrate-test-*` containers, waits until they are healthy, and prints the export line the entrypoints read; `stop` removes the containers and their volumes (test data is fixture data — every `.pg.test.ts` seeds and sweeps its own rows):
+
+```sh
+eval "$(bun run test-stack start)"
+bun test packages/mcp-server/src/index-store.lease.test.ts
+bun run test-stack stop
+```
+
+For an end-to-end proof against a booted twin instead (server plus scratch ledger), use the rehearsal twin ([`rehearsal.md`](rehearsal.md)), which writes an env file that exports the variable:
 
 ```sh
 bun run rehearsal up --name local --port 0

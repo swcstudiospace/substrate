@@ -10,6 +10,7 @@ import {
 	coarseAge,
 	composeLiveSections,
 	handoffsSection,
+	isFreshnessStale,
 	lateSection,
 	sessionsSection,
 	steeringSection,
@@ -575,5 +576,62 @@ describe("the combined compact brief with every live section (criterion 3)", () 
 		expect(utf8Bytes(brief)).toBeLessThanOrEqual(MIN_COMPACT_BYTES);
 		expect(brief).toContain("read the notes");
 		expect(brief).toContain("...omitted: sessions");
+	});
+});
+
+describe("steering freshness (phase 93)", () => {
+	const pending = [{ id: "d1", action: "annotate", priority: "normal", body: "do the thing", ageS: 60 }];
+	const base: BriefSteeringInput = { sessionId: "sess-a", state: "ACTIVE", steering: null, pending, pendingTotal: 1 };
+
+	test("a fresh reading changes nothing", () => {
+		const section = steeringSection({ ...base, freshness: { lagMs: 60_000, asOf: "2026-10-29T11:59:00.000Z", degraded: false } });
+		expect(printed(section)).not.toContain("STALE");
+		expect(printed(section)).toContain("1 queued directive");
+	});
+
+	test("a null reading never reads stale", () => {
+		expect(isFreshnessStale(null)).toBe(false);
+		expect(isFreshnessStale(undefined)).toBe(false);
+		expect(steeringSection(base)).not.toBeNull();
+		expect(printed(steeringSection(base))).not.toContain("STALE");
+	});
+
+	test("a stale reading labels the suggestions STALE with the as-of instant", () => {
+		const section = steeringSection({
+			...base,
+			freshness: { lagMs: 20 * 60_000, asOf: "2026-10-29T11:40:00.000Z", degraded: true },
+		});
+		expect(printed(section)).toContain("- STALE: these suggestions may be outdated (graph 20 min ago, as of 2026-10-29T11:40:00.000Z).");
+		expect(printed(section)).toContain("1 queued directive");
+	});
+
+	test("lag at the configured threshold labels stale even when degraded is false", () => {
+		const section = steeringSection({ ...base, freshness: { lagMs: 5_000, asOf: null, degraded: false }, staleAfterMs: 1_000 });
+		expect(printed(section)).toContain("- STALE:");
+		expect(printed(section)).toContain("as of unknown");
+	});
+
+	test("withholdStale drops the section instead of labelling it", () => {
+		expect(
+			steeringSection({ ...base, freshness: { lagMs: 20 * 60_000, asOf: null, degraded: true }, withholdStale: true }),
+		).toBeNull();
+	});
+
+	test("withholding is default off: a stale reading without the flag still labels", () => {
+		const section = steeringSection({ ...base, freshness: { lagMs: 20 * 60_000, asOf: null, degraded: true } });
+		expect(defined(section, "steering")).toBeTruthy();
+		expect(printed(section)).toContain("- STALE:");
+	});
+
+	test("a stale reading alone still surfaces one line", () => {
+		const section = steeringSection({
+			sessionId: "s",
+			state: null,
+			steering: null,
+			pending: [],
+			pendingTotal: 0,
+			freshness: { lagMs: 20 * 60_000, asOf: null, degraded: true },
+		});
+		expect(printed(section)).toContain("- STALE:");
 	});
 });

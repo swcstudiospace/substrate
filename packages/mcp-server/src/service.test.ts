@@ -9,7 +9,12 @@ import { leaseSnapshot } from "./index-store.ts";
 import { decideRelease, type ClaimAction } from "./lease.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import { createEventBus, MAX_HINT_BYTES, type EventBus, type EventBusClient, type EventHint } from "./event-bus.ts";
-import { HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, type EmitResult, type SkillProposalRequest } from "./service.ts";
+import { FRESHNESS_ALERT_WINDOW_MS, HEALTH_PROBE_MS, Substrate, SkillProposalDenied, VERIFY_RESPONSE_MARGIN_MS, freshnessAlerterFromConfig, type EmitResult, type SkillProposalRequest } from "./service.ts";
+import { CORPUS_PROTOCOL, corpusDocumentName } from "@substrate/corpus";
+import { ingestCorpus } from "./corpus/ingest.ts";
+import { FakePlane, FakeStore, makeDocument, sha256Hex } from "./corpus/testkit.ts";
+import { IngestLagTracker } from "@substrate/observability";
+import { FreshnessAlerter, LinearClient } from "./linear.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { DocsPlaneFake } from "./docs-plane-fake.ts";
 import { ProposeFailed, ProposeRefused, type ProposeOptions, type ProposeResult, type SkillProposer } from "./skills/propose.ts";
@@ -6242,5 +6247,253 @@ describe("cross-repo service (phase 74)", () => {
 		expect(reply.status).toBe(403);
 		expect(reply.body).toMatchObject({ ok: false, reason: "repo-not-granted" });
 		expect(touched).toEqual([]);
+	});
+});
+
+describe("freshness wiring (phase 93)", () => {
+	const TEAM_STATES = [
+		{ id: "st-todo", name: "Todo", type: "unstarted", position: 0 },
+		{ id: "st-progress", name: "In Progress", type: "started", position: 2 },
+		{ id: "st-done", name: "Done", type: "completed", position: 4 },
+	];
+
+	/** A Linear stand-in answering the alert flow: create, comment, context, update. */
+	function alertBackend() {
+		let filed = 0;
+		const requests: Array<{ query: string }> = [];
+		const fetchImpl = (async (_url: string, init: RequestInit) => {
+			const body = JSON.parse(String(init.body)) as { query: string };
+			requests.push({ query: body.query });
+			const json = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200, headers: { "Content-Type": "application/json" } });
+			if (body.query.includes("IssueCreate")) {
+				filed += 1;
+				return json({ issueCreate: { success: true, issue: { id: `issue-${filed}`, identifier: `SWC-${filed}` } } });
+			}
+			if (body.query.includes("CommentCreate")) return json({ commentCreate: { success: true } });
+			if (body.query.includes("IssueContext")) {
+				return json({
+					issue: {
+						id: "issue-1",
+						identifier: "SWC-1",
+						team: { id: "team-1", key: "SWC", states: { nodes: TEAM_STATES } },
+						labels: { nodes: [] },
+						comments: { nodes: [] },
+					},
+				});
+			}
+			if (body.query.includes("IssueUpdate")) return json({ issueUpdate: { success: true } });
+			throw new Error(`unexpected query: ${body.query.slice(0, 60)}`);
+		}) as unknown as typeof fetch;
+		const creates = () => requests.filter((r) => r.query.includes("IssueCreate")).length;
+		return { requests, creates, client: new LinearClient("lin-test-key", { fetchImpl, endpoint: "https://linear.test/graphql" }) };
+	}
+
+	const nullIndex = { getGraph: async () => null, openGraphs: async () => [], memoryForBrief: async () => [] };
+
+	function rig(backlogIso: string | null, nowMs: () => number) {
+		const tracker = new IngestLagTracker();
+		if (backlogIso !== null) tracker.noteChange("acme/app", backlogIso);
+		const backend = alertBackend();
+		const alerter = new FreshnessAlerter(backend.client, "team-1", FRESHNESS_ALERT_WINDOW_MS, nowMs);
+		const substrate = new Substrate(loadConfig({}), { index: nullIndex as never, greptime: null, steering: { history: null, liveSessions: null }, ingestLagTracker: tracker, freshnessAlerter: alerter });
+		// The scheduled pass, driven by hand: the same seam the single-flight test uses.
+		const seam: { reconcileTick(): Promise<void> } = substrate as unknown as { reconcileTick(): Promise<void> };
+		return { tracker, backend, substrate, seam };
+	}
+
+	test("a fixture change reads the same lag on the stopwatch and in the served header", async () => {
+		const backlogIso = new Date(Date.now() - 20 * 60_000).toISOString();
+		const { tracker, substrate } = rig(backlogIso, () => Date.now());
+		const brief = await substrate.brief({ surface: "omp", repo: "acme/app" });
+		const lagLine = brief.split("\n").find((line) => line.startsWith("ingest-lag-ms: "));
+		const headerLag = Number(defined(lagLine).split(": ")[1]);
+		const metered = defined(tracker.read("acme/app", Date.now()).lagMs);
+		// The stopwatch (wall clock since the fixture's generated-at) and the
+		// header agree: both are the same newest-unreflected instant read moments apart.
+		expect(Math.abs(headerLag - metered)).toBeLessThan(5_000);
+		expect(brief).toContain(`graph-as-of: ${backlogIso}`);
+		expect(brief).toContain("Freshness: STALE — the graph is 20m behind");
+	});
+
+	test("a forced backlog files exactly one alert per window through the scheduled tick", async () => {
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			let nowMs = 5 * FRESHNESS_ALERT_WINDOW_MS + 1_000;
+			const { backend, seam } = rig(new Date(Date.now() - 20 * 60_000).toISOString(), () => nowMs);
+			await seam.reconcileTick();
+			await seam.reconcileTick();
+			await seam.reconcileTick();
+			expect(backend.creates()).toBe(1);
+			// A new window breaches a new issue and supersedes the old one.
+			nowMs += FRESHNESS_ALERT_WINDOW_MS;
+			await seam.reconcileTick();
+			expect(backend.creates()).toBe(2);
+			expect(backend.requests.some((r) => r.query.includes("CommentCreate"))).toBe(true);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
+	test("a quiet run files nothing and leaves the brief exactly today's text", async () => {
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const { backend, substrate, seam } = rig(null, () => Date.now());
+			await seam.reconcileTick();
+			expect(backend.creates()).toBe(0);
+			// Nothing waiting: no reader is installed, so no wall-clock header
+			// stamps the brief and ETags, 304s and off/shadow equality hold.
+			const brief = await substrate.brief({ surface: "omp", repo: "acme/app" });
+			expect(brief).not.toContain("ingest-lag-ms:");
+			expect(brief).not.toContain("Freshness:");
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
+	test("a stale backlog labels the live steering section (withhold stays off)", async () => {
+		const caller = { surface: "cursor", isOperator: false } as const;
+		const authority = createTestLiveSessionAuthority();
+		const session = await issueLiveSession(authority, { caller });
+		const tracker = new IngestLagTracker();
+		tracker.noteChange("acme/app", new Date(Date.now() - 20 * 60_000).toISOString());
+		const substrate = new Substrate(loadConfig({ SUBSTRATE_BRIEF_SESSIONS: "1", SUBSTRATE_BRIEF_BUDGET_MS: "5000" }), {
+			index: nullIndex as never,
+			greptime: null,
+			steering: { history: null, liveSessions: authority },
+			ingestLagTracker: tracker,
+		});
+		const detail = await substrate.briefDetailed({ surface: "cursor", repo: "acme/app", graph_id: "ut-1", steering_session_id: session.sessionId }, undefined, caller.surface, {
+			caller,
+			sessionBinding: session.sessionBinding,
+		});
+		expect(detail.text).toContain("STALE: these suggestions may be outdated");
+	});
+});
+
+describe("freshness production wiring (phase 93)", () => {
+	const TEAM_STATES = [
+		{ id: "st-todo", name: "Todo", type: "unstarted", position: 0 },
+		{ id: "st-progress", name: "In Progress", type: "started", position: 2 },
+		{ id: "st-done", name: "Done", type: "completed", position: 4 },
+	];
+	const nullIndex = { getGraph: async () => null, openGraphs: async () => [], memoryForBrief: async () => [] };
+	const storesFor = (tracker: IngestLagTracker) => ({ index: nullIndex as never, greptime: null, steering: { history: null, liveSessions: null }, ingestLagTracker: tracker });
+
+	/** A Linear stand-in installed as the global fetch, so the config-built alerter files through it. */
+	function stubLinearFetch() {
+		let filed = 0;
+		const requests: Array<{ query: string }> = [];
+		const fetchImpl = (async (_url: string, init: RequestInit) => {
+			const body = JSON.parse(String(init.body)) as { query: string };
+			requests.push({ query: body.query });
+			const json = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200, headers: { "Content-Type": "application/json" } });
+			if (body.query.includes("IssueCreate")) {
+				filed += 1;
+				return json({ issueCreate: { success: true, issue: { id: `issue-${filed}`, identifier: `SWC-${filed}` } } });
+			}
+			if (body.query.includes("CommentCreate")) return json({ commentCreate: { success: true } });
+			if (body.query.includes("IssueContext")) {
+				return json({
+					issue: {
+						id: "issue-1",
+						identifier: "SWC-1",
+						team: { id: "team-1", key: "SWC", states: { nodes: TEAM_STATES } },
+						labels: { nodes: [] },
+						comments: { nodes: [] },
+					},
+				});
+			}
+			if (body.query.includes("IssueUpdate")) return json({ issueUpdate: { success: true } });
+			throw new Error(`unexpected query: ${body.query.slice(0, 60)}`);
+		}) as unknown as typeof fetch;
+		return { requests, creates: () => requests.filter((r) => r.query.includes("IssueCreate")).length, fetchImpl };
+	}
+
+	test("a fixture ingest feeds the service tracker, and the served brief agrees with its read", async () => {
+		const tracker = new IngestLagTracker();
+		const substrate = new Substrate(loadConfig({}), storesFor(tracker));
+		const store = new FakeStore();
+		const plane = new FakePlane();
+		const generatedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+		const text = "freshness production fixture";
+		const body = `<!-- substrate:projection runtimeId="r1" seq="1" checksum="${sha256Hex(text)}" generated-at="${generatedAt}" -->\n${text}`;
+		const document = makeDocument("acme/app", "docs/fixture.md", body);
+		// The plane refuses the write: the header was seen, nothing reflected, so the backlog waits.
+		plane.failNames.set(corpusDocumentName(document.repo, document.path, document.sha256, document), "timeout");
+		const response = await ingestCorpus(
+			{ store, plane, settings: { concurrency: 1, batchDocs: 20, batchBytes: 1_000_000 }, surface: "claude-code", sessionId: "sess-feed", emit: async () => undefined, ingestLag: tracker },
+			{ protocol: CORPUS_PROTOCOL, documents: [document], tombstones: [] },
+		);
+		expect(response.results[0]).toMatchObject({ status: "failed", reason: "timeout" });
+		expect(tracker.counts("acme/app").backlog).toBe(1);
+		const brief = await substrate.brief({ surface: "omp", repo: "acme/app" });
+		const lagLine = brief.split("\n").find((line) => line.startsWith("ingest-lag-ms: "));
+		const headerLag = Number(defined(lagLine).split(": ")[1]);
+		const metered = defined(tracker.read("acme/app", Date.now()).lagMs);
+		expect(Math.abs(headerLag - metered)).toBeLessThan(5_000);
+		expect(brief).toContain(`graph-as-of: ${generatedAt}`);
+		expect(brief).toContain("Freshness: STALE — the graph is 20m behind");
+	});
+
+	test("the team knob makes the production alerter live: config-built, one filing per window, silent when quiet", async () => {
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		const stub = stubLinearFetch();
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = stub.fetchImpl;
+		try {
+			// The factory is the production wiring: null without the knob (or without a key), live with both.
+			expect(freshnessAlerterFromConfig(loadConfig({}))).toBeNull();
+			expect(freshnessAlerterFromConfig(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1" }))).toBeNull();
+			expect(freshnessAlerterFromConfig(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1", LINEAR_API_KEY: "lin-test-key" }))).not.toBeNull();
+			// Forced backlog through the tracker: the config-built alerter files once per window.
+			const tracker = new IngestLagTracker();
+			tracker.noteChange("acme/app", new Date(Date.now() - 20 * 60_000).toISOString());
+			const substrate = new Substrate(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1", LINEAR_API_KEY: "lin-test-key" }), storesFor(tracker));
+			const seam = substrate as unknown as { reconcileTick(): Promise<void> };
+			await seam.reconcileTick();
+			await seam.reconcileTick();
+			expect(stub.creates()).toBe(1);
+			// Quiet: a healthy tick files nothing and resolves nothing.
+			const quiet = new Substrate(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1", LINEAR_API_KEY: "lin-test-key" }), storesFor(new IngestLagTracker()));
+			const quietSeam = quiet as unknown as { reconcileTick(): Promise<void> };
+			await quietSeam.reconcileTick();
+			expect(stub.creates()).toBe(1);
+		} finally {
+			globalThis.fetch = previousFetch;
+			stderr.mockRestore();
+		}
+	});
+
+	test("an unset team id keeps today's behavior byte-identical: no filing, same text", async () => {
+		const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+		const stub = stubLinearFetch();
+		const previousFetch = globalThis.fetch;
+		globalThis.fetch = stub.fetchImpl;
+		try {
+			// Inert null under backlog: a stale backlog files nothing without the knob.
+			const tracker = new IngestLagTracker();
+			tracker.noteChange("acme/app", new Date(Date.now() - 20 * 60_000).toISOString());
+			const substrate = new Substrate(loadConfig({ LINEAR_API_KEY: "lin-test-key" }), storesFor(tracker));
+			const seam = substrate as unknown as { reconcileTick(): Promise<void> };
+			await seam.reconcileTick();
+			await seam.reconcileTick();
+			expect(stub.creates()).toBe(0);
+			const knobbed = new Substrate(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1", LINEAR_API_KEY: "lin-test-key" }), storesFor(tracker));
+			// The knob changes filing only, never text: strip the two wall-clock
+			// lines each compose stamps by design, then the same backlog serves
+			// the same brief with or without the knob.
+			const knobbedBrief = await knobbed.brief({ surface: "omp", repo: "acme/app" });
+			const plainBrief = await substrate.brief({ surface: "omp", repo: "acme/app" });
+			expect(knobbedBrief.split("\n").filter((line) => !line.startsWith("generated-at: ") && !line.startsWith("ingest-lag-ms: ")).join("\n")).toBe(
+				plainBrief.split("\n").filter((line) => !line.startsWith("generated-at: ") && !line.startsWith("ingest-lag-ms: ")).join("\n"),
+			);
+			// And quiet renders byte-identical with or without the knob: exactly today's text.
+			const quietPlain = new Substrate(loadConfig({ LINEAR_API_KEY: "lin-test-key" }), storesFor(new IngestLagTracker()));
+			const quietKnobbed = new Substrate(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1", LINEAR_API_KEY: "lin-test-key" }), storesFor(new IngestLagTracker()));
+			expect(await quietKnobbed.brief({ surface: "omp", repo: "acme/app" })).toBe(await quietPlain.brief({ surface: "omp", repo: "acme/app" }));
+		} finally {
+			globalThis.fetch = previousFetch;
+			stderr.mockRestore();
+		}
 	});
 });

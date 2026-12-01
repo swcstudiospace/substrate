@@ -281,6 +281,24 @@ export class LinearClient {
 	}
 
 	/**
+	 * Phase 93: file one issue on a team. The only IssueCreate in this
+	 * client, added for the ingest-freshness alert; it follows the file's
+	 * mutation pattern (success check, LinearError, no secrets in messages).
+	 */
+	async createIssue(input: { teamId: string; title: string; description?: string }): Promise<{ id: string; identifier: string }> {
+		const data = await this.graphql<{ issueCreate: { success: boolean; issue: { id: string; identifier: string } | null } }>(
+			`mutation IssueCreate($input: IssueCreateInput!) {
+				issueCreate(input: $input) { success issue { id identifier } }
+			}`,
+			{ input: { teamId: input.teamId, title: input.title, ...(input.description !== undefined ? { description: input.description } : {}) } },
+		);
+		const issue = data.issueCreate.success ? data.issueCreate.issue : null;
+		if (!issue) throw new LinearError(`issueCreate "${input.title.slice(0, 80)}" did not succeed`);
+		return issue;
+	}
+
+
+	/**
 	 * An issue's UUID, identifier and every relation it is the source of, read page by page until Linear reports no
 	 * more. `ref` may be a UUID or an identifier like SWC-12. A `blocks` relation is stored on the blocking issue.
 	 */
@@ -342,5 +360,71 @@ export class LinearClient {
 			{ id },
 		);
 		if (!data.issueRelationDelete.success) throw new LinearError(`issueRelationDelete ${id} did not succeed`);
+	}
+}
+
+/** Phase 93: what the freshness alerter judges — the structural subset of U1's reading it needs. */
+export interface FreshnessAlertReading {
+	lagMs: number | null;
+	degraded: boolean;
+}
+
+/** Phase 93: what one alerter tick did. */
+export type FreshnessAlertAction = "none" | "filed" | "resolved";
+
+/**
+ * Phase 93: the ingest-freshness alert, filed as exactly one Linear issue per
+ * window and auto-resolved on healthy.
+ *
+ * Window keyed, never per-file: the window is `floor(nowMs / windowMs)`, so
+ * one breach spanning any number of projects still files once per window, and
+ * a repeat tick inside the window files nothing. A healthy tick with an open
+ * issue posts a recovery comment and moves the issue back to the team's first
+ * unstarted state (never a `completed` state: Done stays the DoD gate's, per
+ * the module header), then forgets it. A breach in a new window while the
+ * previous window's issue is still open supersedes the old one first, so at
+ * most one alert issue is open at a time. In-memory only: a restart
+ * re-announces after one breach, the same tradeoff `slo-notify.ts` documents.
+ */
+export class FreshnessAlerter {
+	private open: { windowKey: number; issueId: string; identifier: string } | null = null;
+
+	constructor(
+		private readonly linear: LinearClient,
+		private readonly teamId: string,
+		private readonly windowMs: number,
+		private readonly now: () => number = Date.now,
+	) {}
+
+	async tick(reading: FreshnessAlertReading): Promise<{ action: FreshnessAlertAction; identifier?: string }> {
+		const nowMs = this.now();
+		if (!reading.degraded) {
+			if (!this.open) return { action: "none" };
+			const done = this.open;
+			this.open = null;
+			await this.resolve(done.issueId, `Recovered: ingest lag is back within budget; closing ${done.identifier}.`);
+			return { action: "resolved", identifier: done.identifier };
+		}
+		const windowKey = Math.floor(nowMs / Math.max(1, this.windowMs));
+		if (this.open?.windowKey === windowKey) return { action: "none" };
+		const lag = reading.lagMs === null ? "unknown" : `${Math.floor(reading.lagMs)}ms`;
+		const issue = await this.linear.createIssue({
+			teamId: this.teamId,
+			title: `Ingest backlog stale (window ${windowKey})`,
+			description: `Ingest lag ${lag} reached the staleness threshold in window ${windowKey}. One issue per window; a healthy tick resolves it.`,
+		});
+		if (this.open) {
+			const superseded = this.open;
+			await this.resolve(superseded.issueId, `Superseded by ${issue.identifier}: still breaching in window ${windowKey}.`);
+		}
+		this.open = { windowKey, issueId: issue.id, identifier: issue.identifier };
+		return { action: "filed", identifier: issue.identifier };
+	}
+
+	/** A recovery comment plus a move back to the team's first unstarted state. Never a `completed` state. */
+	private async resolve(issueId: string, body: string): Promise<void> {
+		await this.linear.createComment(issueId, body);
+		const ctx = await this.linear.issueContext(issueId);
+		await this.linear.updateIssue(issueId, { stateId: firstUnstartedStateId(ctx) });
 	}
 }

@@ -37,6 +37,9 @@ export const BRIEF_SECTION_PRIORITY = {
 	empty: 1,
 	warnings: 2,
 	decisions: 3,
+	// Phase 98: immediate drift snapshot, five short lines. As urgent as a
+	// warning: it survives compacts and prints right after the heading block.
+	drift: 2,
 	nodes: 4,
 	actions: 5,
 	others: 6,
@@ -56,6 +59,7 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	graph: "status",
 	empty: "notes",
 	warnings: "warnings",
+	drift: "drift",
 	decisions: "decisions",
 	nodes: "nodes",
 	actions: "actions",
