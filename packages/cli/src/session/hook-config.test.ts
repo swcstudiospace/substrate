@@ -121,7 +121,7 @@ describe("the printed text", () => {
 		const script = renderHookConfig("context");
 		expect(script).toContain(`digest=$(${CONTEXT_HOOK_COMMAND} --session "$SESSION_ID" --surface "$SURFACE" </dev/null 2>/dev/null) || exit 0`);
 		expect(script).toContain(`[ -n "$digest" ] || exit 0`);
-		expect(script).toContain(`printf \"{\\\"additionalContext\\\": \\\"%s\\\"}\\n\", s }'`);
+		expect(script).toContain(`printf "{\\"additionalContext\\": \\"%s\\"}\\n", s }'`);
 		expect(script).not.toContain(">/dev/null 2>&1");
 		expect(script).not.toContain("2>&1 &");
 		expect(script.endsWith("exit 0\n")).toBe(true);
