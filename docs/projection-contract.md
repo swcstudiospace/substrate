@@ -1,0 +1,165 @@
+# Projection contract (frozen, Wave A)
+
+Linked issue: SPE-41827.
+
+Verified against `origin/main` code. This file freezes the read shapes only;
+it changes no emitter, writer, or reader.
+
+## 1. Provenance classes and per-node fields
+
+Header parse: `parseProjectionHeader` in
+`packages/mcp-server/src/corpus/ingest.ts`.
+
+- Verdicts on the wire: `PROVENANCE_VERDICTS = ["verified",
+  "legacy-unverified"]`. `verified` needs a well-formed, present-tense,
+  matching header; anything else (missing header, malformed field,
+  future-dated, checksum mismatch, unreadable header) is
+  `legacy-unverified` and still ingests (fail-open).
+- Closed reason codes: `PROVENANCE_REASONS = ["missing-header",
+  "malformed-field", "future-dated", "checksum-mismatch",
+  "unreadable-header"]`; `malformed-field` always carries `:<field>` naming
+  the field (`runtimeId`, `seq`, `checksum`, `generated-at`,
+  `correlation-id`), never its value.
+- Header wire format (first body line only):
+  `<!-- substrate:projection runtimeId="..." seq="..." checksum="..."
+  generated-at="..." correlation-id="..." -->`. All five fields optional on
+  read; unknown attributes ignored. `checksum` is the SHA-256 hex of the
+  canonical bytes (body minus header line and its break);
+  `canonicalProjectionBody` and the parse share one split so both hash the
+  same bytes.
+
+Recall-inline class (`FileProvenanceClass` in
+`packages/mcp-server/src/index-store.ts`): `"verified" | "legacy" |
+"drifted"`. `legacy-unverified` on the wire persists as `legacy` in the
+store. Writers: ingest stores `verified`/`legacy` at write; only a drift
+transition stores `drifted`.
+
+Sidecar (migration step 53 `corpus_documents_provenance_sidecar` in
+`packages/mcp-server/src/index-store.ts`): two nullable columns only,
+`prov_generated_at timestamptz` and `prov_class text` with
+`check (prov_class is null or prov_class in ('verified', 'legacy',
+'drifted'))`. `sha256`, `manifest_seq`, `ingested_at` already carry the
+checksum, sequence, and ingested-at, so they are reused, not duplicated. A
+row written before step 53 reads as `legacy`, never `verified`. Additive
+and idempotent.
+
+Per-node recall shape (`toFileProvenance`, same file; no second lookup):
+
+| Field | Source |
+| --- | --- |
+| `checksum` | row `sha256`, else null |
+| `seq` | row `manifest_seq` (non-negative safe integer, truncated), else null |
+| `generated-at` | `prov_generated_at` as ISO instant, else null |
+| `ingested-at` | `ingested_at`, falling back to `updated_at`, else null |
+| `class` | stored `prov_class` when in the closed list, else `legacy` (the reader never upgrades to `verified` on its own) |
+
+## 2. Drift finding schema
+
+Kernel: `packages/mcp-server/src/corpus/drift.ts`; wiring:
+`projectionDriftFindings` in `packages/mcp-server/src/corpus/ingest.ts`.
+
+```ts
+interface DriftFinding { ids: { repo: string; path: string }; field: DriftField; expectedPrefix: string; actualPrefix: string; }
+```
+
+- Closed dimension set: `DRIFT_FIELDS = ["checksum", "transition-seq"]`.
+  A new comparison dimension is a contract change. Kernel order is fixed:
+  `checksum` before `transition-seq`.
+- Prefixes: at most 12 characters (`CHECKSUM_PREFIX_LENGTH = 12`,
+  `checksumPrefix`); a full SHA-256 hex digest never leaves the kernel.
+  Sequence dimensions contribute the decimal counter form only.
+- Headerless files (no claim and no sequence) are never judged and carry no
+  findings. Fail-open: a drifted file still ingests; a clean re-ingest
+  clears the drifted mark. Only drifted files are graphed; clean files leave
+  no entry (`driftedFiles`, `driftStatusOf`, `driftedFilesFor`, cap
+  `DRIFT_GRAPH_MAX_FILES = 5000`).
+
+## 3. Ingest lag
+
+Source: `packages/observability/src/ingest-lag.ts` (`IngestLagTracker`,
+`readIngestLag`).
+
+- Per-project lag: `now` minus `generated-at` of the newest *unreflected*
+  projection change (a change noted with a `generated-at` newer than
+  anything ingest has reflected for that project). Read from Phase 92
+  provenance instants; never re-derived from checksums, sequences, or the
+  store.
+- End-to-end file-change-to-graph latency: `ingested-at` minus
+  `generated-at` of one reflected change, recorded on the latency histogram
+  whose edge is the SLO (`INGEST_LATENCY_BUCKETS_MS` includes
+  `INGEST_P95_SLO_MS = 5 min`; p95 objective decided at or below its own
+  edge). `project` is a configured repo name, never a caller-minted id.
+- Read shape:
+
+```ts
+interface IngestLagReading { lagMs: number | null; asOf: string | null; degraded: boolean; }
+```
+
+`lagMs` null means nothing waiting (or unknown project); `asOf` is the
+newest unreflected `generated-at` as written, else null; `degraded` is the
+stale label (true once lag reaches `INGEST_STALE_MS = 15 min`). Standalone
+reader: `readIngestLag(tracker, project, nowMs)`. Null = unknown,
+fail-open: unknown projects, bad clocks, and any internal fault read
+`{ lagMs: null, asOf: null, degraded: false }`; nothing here ever throws,
+and a stale reading never refuses an answer (withhold default off).
+
+## 4. Brief header, drift lines, trace chain
+
+Sources: `freshnessHeaderLines` and `chainBriefTrace` in
+`packages/mcp-server/src/brief.ts`; `formatDriftSnapshot` in
+`packages/mcp-server/src/drift-snapshot.ts`.
+
+- Freshness header (Phase 93, opt-in via `BriefOptions.freshness`; absent =
+  byte-identical text). Read through the lag-read contract
+  (`FreshnessReader`: `(project, nowMs) => FreshnessReading`); a throwing or
+  misshapen reader fails open to `unknown`. Fixed lines in order:
+  `generated-at: <ISO>` (brief compose time), `graph-as-of: <asOf |
+  unknown>`, `ingest-lag-ms: <ms | unknown>`, plus one human line
+  (`Freshness: no unreflected changes…` / `… STALE — …` / `… within
+  budget …`). Coarse age buckets so adjacent composes print the same text.
+- Drift snapshot (Phase 98, opt-in via `BriefOptions.drift`; all-unknown =
+  section omitted). Exactly `MAX_DRIFT_SNAPSHOT_LINES = 5` lines in order:
+  `drift-journal: <depth/cap | unknown>`,
+  `drift-unsynced: <n | unknown>`,
+  `drift-last-sync: <age ago (as of ISO) | unknown>`,
+  `drift-ledger: <behind | current | unknown>`, plus one human line
+  (`Drift: none detected …` / `Drift: <concerns>.` / `Drift: unknown …`).
+  Every probe is sync-cheap and shape-checked; any fault degrades that
+  signal to `unknown` (null), never to a consistency claim.
+- Trace chain: `trace_id` matches `BRIEF_TRACE_ID_RE =
+  /^tr_[0-9a-z]{26}$/` (`tr_` + 26 base-36 chars), minted fresh per answer
+  from randomness, never derived from the text. `past_trace_ids` carries
+  the caller's linkage sanitised (well-formed ids only, order kept,
+  de-duplicated, `last_trace_id` appended) and trimmed to the last
+  `MAX_BRIEF_TRACE_PAST = 5`. No linkage offered (or none well-formed) is a
+  fresh chain: new id, empty past.
+
+## 5. Correlation id
+
+Projection header `correlation-id` (`PROJECTION_ID_PATTERN =
+/^[A-Za-z0-9._:/-]{1,64}$/` in `packages/mcp-server/src/corpus/ingest.ts`):
+an opaque string, at most 64 characters, shape-validated only. No semantics,
+no issuer, no ordering, no uniqueness beyond the shape test; a bad shape
+degrades the header to `legacy-unverified` (`malformed-field:correlation-id`)
+and the document still ingests.
+
+TBD: any richer format or lifecycle is pending the claude-ultrathink Phase-4
+spec. This file invents no format.
+
+Distinct per-bind id: the swarm `graph_bind` binding
+(`CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/` in
+`packages/mcp-server/src/service.ts`; contract in
+`docs/swarm-correlation.md`) is a different field on a different path: 1..200
+characters of `[A-Za-z0-9._:-]`, one swarm `correlation_id` bound to exactly
+one Graph ID (atomic insert-or-get; `created`/`existing`/`unbound`). Do not
+conflate the two patterns.
+
+## Redaction note
+
+Projection surfaces carry ids, counts, checksums (prefixes only), enums,
+and ISO instants only: finding `ids`, `prior`/`observed` sha prefixes and
+seq counters, provenance `checksum`/`seq`/`class`/instants, lag
+`lagMs`/`asOf`/`degraded`, drift `depth/cap`/`unsynced`/sync instants. Never
+content, subjects, bodies, full hashes, full paths beyond the keyed
+`(repo, path)` ids, or credential-like values. Drift `malformed-field`
+reasons name the field, never its value.
