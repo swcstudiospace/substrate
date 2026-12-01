@@ -44,6 +44,15 @@
       "reason": "No patched version exists.",
       "owner": "SomeRandmGuyy",
       "review_by": "2027-01-19"
+    },
+    {
+      "id": "GHSA-ghv9-86vm-4v8m",
+      "package": "cross-spawn",
+      "version": "7.0.6",
+      "severity": "critical",
+      "reason": "Command injection on Windows when spawning batch files. Transitive dep only; the fleet is a single Linux VPS with no Windows batch-spawning surface. Revisit if a Windows host is added or a patched version ships.",
+      "owner": "SomeRandmGuyy",
+      "review_by": "2027-01-19"
     }
   ]
 }
