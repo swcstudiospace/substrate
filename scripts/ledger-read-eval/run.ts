@@ -28,6 +28,7 @@ import {
 	type LeaseNode,
 } from "../../packages/mcp-server/src/reconcile-read.ts";
 import { canonRows } from "./canon.ts";
+import { isRecord } from "../../packages/corpus/src/index.ts";
 import type { SubstrateEvent } from "../../packages/mcp-server/src/types.ts";
 import { SQL } from "bun";
 
@@ -201,6 +202,13 @@ function stable(value: unknown): string {
 		return `{${entries.join(",")}}`;
 	}
 	return JSON.stringify(value);
+}
+
+/** A stored payload, parsed and proven an object: a non-object payload is corrupt data, never an empty object. */
+function parseRowPayload(payload: unknown, session: string, id: string): Record<string, unknown> {
+	const parsed: unknown = JSON.parse(String(payload ?? "{}"));
+	if (!isRecord(parsed)) throw new Error(`event ${id} in session ${session} has a non-object payload`);
+	return parsed;
 }
 
 type Ledger = Pick<
@@ -474,7 +482,7 @@ async function main(): Promise<void> {
 					actor: String(row.actor),
 					kind: String(row.kind),
 					summary: String(row.summary),
-					payload: JSON.parse(String(row.payload ?? "{}")) as Record<string, unknown>,
+					payload: parseRowPayload(row.payload, session, String(row.id)),
 					hash: String(row.hash),
 					prev: row.prev === null ? null : String(row.prev),
 				})) as SubstrateEvent[];

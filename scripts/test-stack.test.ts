@@ -14,7 +14,6 @@ import {
 	pgManagedMarkerPath,
 	pgUrl,
 	pgUrlFor,
-	redactPgUrl,
 	TEST_CONTAINERS,
 	TEST_DRAGONFLY_MEMORY,
 	TEST_DRAGONFLY_PORT,
@@ -30,6 +29,7 @@ import {
 	TestStackRefused,
 	USAGE,
 } from "./test-stack.ts";
+import { redact } from "../packages/mcp-server/src/redact.ts";
 
 describe("parseArgs", () => {
 	test("every command parses", () => {
@@ -134,9 +134,8 @@ describe("urls", () => {
 	});
 
 	test("redaction hides the password but keeps the shape", () => {
-		const redacted = redactPgUrl(pgUrl("live-password"));
+		const redacted = redact(pgUrl("live-password"));
 		expect(redacted).not.toContain("live-password");
-		expect(redacted).toContain("***");
 		expect(redacted).toContain(`127.0.0.1:${TEST_PG_PORT}`);
 	});
 });

@@ -148,11 +148,6 @@ export function pgUrlFor(user: string, password: string, database: string): stri
 	return `postgres://${user}:${password}@127.0.0.1:${TEST_PG_PORT}/${database}`;
 }
 
-/** `postgres://postgres:***@127.0.0.1:5432/substrate_test`: safe for logs and status output. */
-export function redactPgUrl(url: string): string {
-	return url.replace(/^(postgres(?:ql)?:\/\/[^:]+:)[^@]+(@.*)$/, "$1***$2");
-}
-
 export interface StackArgs {
 	command: "start" | "wait" | "stop" | "status" | "url" | "help";
 	stopName: string | null;

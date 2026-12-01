@@ -10,7 +10,7 @@
  * next to the script invocation dir. No verdict — the orchestrator applies
  * the pre-registered rule.
  */
-import { diffRows } from "./canon.ts";
+import { isRecord } from "../../packages/corpus/src/index.ts";
 
 function arg(name: string, fallback: string): string {
 	const argv = process.argv.slice(2);
@@ -33,6 +33,25 @@ interface QueryRec {
 	ms: number[];
 	count: number;
 	snapshot: string;
+}
+
+/** A queries.jsonl line, validated field by field: every field is still unknown until this checks it. */
+function parseQueryRec(line: string): QueryRec {
+	const parsed: unknown = JSON.parse(line);
+	if (!isRecord(parsed)) throw new Error("a queries.jsonl line is not an object");
+	const { set, name, ms, count, snapshot } = parsed;
+	if (typeof set !== "string" || typeof name !== "string") throw new Error("a queries.jsonl line needs a string set and name");
+	if (!Array.isArray(ms) || ms.some((v) => typeof v !== "number")) throw new Error(`query ${set}/${name} has no numeric ms list`);
+	if (typeof count !== "number" || !Number.isInteger(count)) throw new Error(`query ${set}/${name} has no integer count`);
+	if (typeof snapshot !== "string") throw new Error(`query ${set}/${name} has no string snapshot`);
+	return { set, name, ms, count, snapshot };
+}
+
+/** A snapshot that must be a row array: anything else is an error, never a silent empty diff. */
+function parseRowArray(text: string): Array<Record<string, unknown>> {
+	const parsed: unknown = JSON.parse(text);
+	if (!Array.isArray(parsed) || parsed.some((row) => !isRecord(row))) throw new Error("a row snapshot is not an array of objects");
+	return parsed;
 }
 
 function quantile(sorted: number[], q: number): number {
@@ -66,7 +85,7 @@ const f1 = (v: number): string => (Number.isFinite(v) ? v.toFixed(1) : "n/a");
 async function load(dir: string): Promise<{ meta: Record<string, unknown>; queries: QueryRec[]; rss: { peakBytes: number }; capacity: unknown }> {
 	const meta = (await Bun.file(`${dir}/meta.json`).json()) as Record<string, unknown>;
 	const lines = (await Bun.file(`${dir}/queries.jsonl`).text()).trim().split("\n");
-	const queries = lines.map((l) => JSON.parse(l) as QueryRec);
+	const queries = lines.map((l) => parseQueryRec(l));
 	const rss = (await Bun.file(`${dir}/rss.json`).json()) as { peakBytes: number };
 	const capacity = (await Bun.file(`${dir}/capacity.json`).json()) as unknown;
 	return { meta, queries, rss, capacity };
@@ -92,13 +111,17 @@ for (const name of names) {
 	if (!equal) {
 		diffs.push(`${name}: snapshot differs (counts dual=${d.count} timescale=${t.count})`);
 		try {
-			const a = JSON.parse(d.snapshot) as Array<Record<string, unknown>>;
-			const b = JSON.parse(t.snapshot) as Array<Record<string, unknown>>;
-			if (Array.isArray(a) && Array.isArray(b)) {
-				for (const line of diffRows(a, b, 10)) diffs.push(`  ${name} ${line}`);
-			} else {
-				diffs.push(`  ${name} dual=${d.snapshot.slice(0, 400)}`);
-				diffs.push(`  ${name} timescale=${t.snapshot.slice(0, 400)}`);
+			const a = parseRowArray(d.snapshot);
+			const b = parseRowArray(t.snapshot);
+			const width = Math.max(a.length, b.length);
+			let shown = 0;
+			for (let i = 0; i < width && shown < 10; i++) {
+				const left = JSON.stringify(a[i]);
+				const right = JSON.stringify(b[i]);
+				if (left !== right) {
+					diffs.push(`  ${name} [${i}] dual=${(left ?? "").slice(0, 200)} timescale=${(right ?? "").slice(0, 200)}`);
+					shown++;
+				}
 			}
 		} catch {
 			diffs.push(`  ${name} (non-row snapshots, see snapshots.json)`);

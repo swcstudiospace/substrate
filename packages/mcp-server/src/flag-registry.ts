@@ -418,6 +418,7 @@ export const FLAGS: readonly FlagSpec[] = [
 			manual: "/healthz reports idempotency accept; substrate.events.replay{result=deduplicated} counts replays that found their row and {result=lookup_failed} stays at 0",
 		},
 	},
+	{ name: "SUBSTRATE_LEDGER_SOURCE", kind: "mode", plane: "ledger", default: "dual", allowed: "dual | timescale (case-insensitive, trimmed; anything else is dual)", unset: "dual: ledger reads go to GreptimeDB and the TimescaleDB index serves only its own queries", readBy: "mcp-server/ledger-source.ts", documented: false },
 
 	// ── index ─────────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_PG_URL", kind: "secret-ref", plane: "index", default: "none", allowed: "postgres URL", unset: "no index: graph, memory and brief sources are unavailable", readBy: "mcp-server/config.ts", documented: true, doc: "docs/data-planes.md" },
@@ -1157,6 +1158,11 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "LLM_PROXY_HERMES_URL", kind: "string", plane: "harness", default: "http://127.0.0.1:8645", allowed: "http(s) URL; cleartext http only to a loopback host", unset: "the loopback default", readBy: "scripts/llm-proxy-smoke.ts", documented: false, doc: "docs/runbooks/lightrag-storage-topology.md" },
 	{ name: "LLM_PROXY_DUMMY_KEY", kind: "string", plane: "harness", default: "dummy-not-a-real-key", allowed: "any placeholder; never a real key", unset: "the literal dummy key", readBy: "scripts/llm-proxy-smoke.ts", documented: false, doc: "docs/runbooks/lightrag-storage-topology.md" },
 	{ name: "LLM_PROXY_TIMEOUT_MS", kind: "number", plane: "harness", default: "20000", allowed: "1..600000 ms", unset: "20000 ms per provider probe", readBy: "scripts/llm-proxy-smoke.ts", documented: false, doc: "docs/runbooks/lightrag-storage-topology.md" },
+	{ name: "EVAL_GT_PASS", kind: "secret-ref", plane: "harness", default: "none", allowed: "password", unset: "the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS", readBy: "scripts/ledger-read-eval/run.ts", documented: false },
+	{ name: "EVAL_GT_URL", kind: "string", plane: "harness", default: "none", allowed: "HTTP SQL base URL", unset: "the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS", readBy: "scripts/ledger-read-eval/run.ts", documented: false },
+	{ name: "EVAL_GT_USER", kind: "string", plane: "harness", default: "none", allowed: "user", unset: "the dual-source branch of the storage eval refuses without EVAL_GT_URL, EVAL_GT_USER and EVAL_GT_PASS", readBy: "scripts/ledger-read-eval/run.ts", documented: false },
+	{ name: "EVAL_PG_ADMIN_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "postgres URL", unset: "the timescale branch of the storage eval refuses without it", readBy: "scripts/ledger-read-eval/run.ts", documented: false },
+	{ name: "SUBSTRATE_BACKUP_KEY_FILE", kind: "path", plane: "harness", default: "none", allowed: "file path to the 32-byte owner key", unset: "the off-box backup refuses without the owner-held key file", readBy: "scripts/offbox-backup.ts", documented: false },
 ];
 
 /** Every name in the registry, rows and family members. */

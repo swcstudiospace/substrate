@@ -259,9 +259,11 @@ export async function runLocalDrill(options: DrillOptions): Promise<DrillResult>
 			const scratchTarget = normalizePgUrl(scratchUrl);
 			if (scratchTarget === null || scratchTarget.host !== "loopback") throw new Error("scratch sabotage refused: not loopback");
 			if (refusedScratchUrl(scratchUrl, sourceUrl) !== null) throw new Error("scratch sabotage refused: looks like production");
+			const memoryEntriesTable = ARCHIVE_TABLES.find((spec) => spec.name === "memory_entries")?.name;
+			if (memoryEntriesTable === undefined) throw new Error("memory_entries is not an archived table");
 			const raw = new SQL(scratchUrl);
 			try {
-				await raw.unsafe("delete from memory_entries where id = $1", [options.runTag]);
+				await raw.unsafe(`delete from ${memoryEntriesTable} where id = $1`, [options.runTag]);
 			} finally {
 				await raw.end().catch(() => undefined);
 			}
