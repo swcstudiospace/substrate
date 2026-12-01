@@ -130,7 +130,7 @@ describe.skipIf(!HAS_PG_BINARIES)("full drill cycle", () => {
 			return;
 		}
 		if (asPostgresUser) await sh("chown", ["postgres:postgres", PG_ROOT]);
-		const [initCmd, initArgs] = dbOwner(`${PG_BINDIR}/initdb`, ["-A", "trust", "-E", "UTF8", "-D", PG_DATA]);
+		const [initCmd, initArgs] = dbOwner(`${PG_BINDIR}/initdb`, ["-A", "trust", "-E", "UTF8", "-U", "postgres", "-D", PG_DATA]);
 		await sh(initCmd, initArgs);
 		const [ctlCmd, ctlArgs] = dbOwner(`${PG_BINDIR}/pg_ctl`, [
 			"-D",
