@@ -1,7 +1,8 @@
 # Event vocabulary (Phase 17)
 
 Every event source v1.3 adds maps onto the existing 12 `EVENT_KINDS` and onto
-`SURFACES` — which gains exactly one reviewed system surface, `substrate`, for
+`SURFACES` — which gains the reviewed `zcode` agent surface (after
+`rivet-agentos`) and exactly one reviewed system surface, `substrate`, for
 host jobs — instead of inventing kinds. This document is the reviewed mapping;
 `packages/mcp-server/src/event-sources.ts` encodes the same mapping as the
 typed `EVENT_SOURCES` table, and `event-sources.test.ts` asserts the two name
@@ -13,7 +14,8 @@ implement against that table and add no kind and no surface (FOUND-02).
 These apply to every source:
 
 - **Closed vocabulary, both enums.** No kind is added; the only surfaces added since v1.2
-  are `substrate` (host jobs, operator decision 2026-10-08) and the 15 reviewed swarm
+  are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
+  `substrate` (host jobs, operator decision 2026-10-08) and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
   keeps refusing anything else. A source with no fitting surface is not

@@ -54,6 +54,7 @@ export const SURFACES = [
 	"opencode",
 	"pi",
 	"rivet-agentos",
+	"zcode",
 	...SWARM_SURFACES,
 	// Phase 17 (2026-10-08 operator decision): host jobs (anchor, skills sync,
 	// dispatcher) emit under this reviewed system surface with payload.runtime
