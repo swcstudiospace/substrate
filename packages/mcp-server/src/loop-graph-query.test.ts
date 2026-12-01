@@ -162,7 +162,9 @@ describe("drift", () => {
 		// Sabotage: the projector flips c back to backlog in the projection.
 		const sabotaged = fakeDeps((evs, prior) => {
 			const delta = foldProjector(evs, prior);
-			delta.graph.nodes.find((node) => node.node_id === "c")!.state = "backlog";
+			const nodeC = delta.graph.nodes.find((node) => node.node_id === "c");
+			if (!nodeC) throw new Error("fixture graph missing node c");
+			nodeC.state = "backlog";
 			return delta;
 		});
 		const bad = graphFrontier(sabotaged, graph, events, NOW_MS);

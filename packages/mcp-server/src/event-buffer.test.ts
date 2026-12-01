@@ -335,10 +335,21 @@ describe("EventBuffer: transition ordering (GSPL Phase 1 U3)", () => {
 	test("a buffered successor applies once the gap fills, in order", () => {
 		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
 		const applied: number[] = [];
-		buffer.applyTransition("g1", 1, "key-0001", () => (applied.push(1), 1));
-		buffer.applyTransition("g1", 3, "key-0003", () => (applied.push(3), 3));
+		buffer.applyTransition("g1", 1, "key-0001", () => {
+			applied.push(1);
+			return 1;
+		});
+		buffer.applyTransition("g1", 3, "key-0003", () => {
+			applied.push(3);
+			return 3;
+		});
 
-		expect(buffer.applyTransition("g1", 2, "key-0002", () => (applied.push(2), 2))).toEqual({ status: "applied", result: 2 });
+		expect(
+			buffer.applyTransition("g1", 2, "key-0002", () => {
+				applied.push(2);
+				return 2;
+			}),
+		).toEqual({ status: "applied", result: 2 });
 
 		expect(applied).toEqual([1, 2, 3]);
 		expect(buffer.lastSeqOf("g1")).toBe(3);
@@ -384,19 +395,36 @@ describe("EventBuffer: transition ordering (GSPL Phase 1 U3)", () => {
 	test("at the buffer cap a gapped delivery is flagged but not kept", () => {
 		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore(), max: 1 });
 		const applied: number[] = [];
-		buffer.applyTransition("g1", 1, "key-0001", () => (applied.push(1), 1));
-		buffer.applyTransition("g1", 3, "key-0003", () => (applied.push(3), 3));
+		buffer.applyTransition("g1", 1, "key-0001", () => {
+			applied.push(1);
+			return 1;
+		});
+		buffer.applyTransition("g1", 3, "key-0003", () => {
+			applied.push(3);
+			return 3;
+		});
 		// The one pending slot is taken by seq 3: seq 4 is flagged, never kept, so it cannot auto-apply.
-		const flagged = buffer.applyTransition("g1", 4, "key-0004", () => (applied.push(4), 4));
+		const flagged = buffer.applyTransition("g1", 4, "key-0004", () => {
+			applied.push(4);
+			return 4;
+		});
 		expect(flagged.status).toBe("gapped");
 
-		buffer.applyTransition("g1", 2, "key-0002", () => (applied.push(2), 2));
+		buffer.applyTransition("g1", 2, "key-0002", () => {
+			applied.push(2);
+			return 2;
+		});
 
 		expect(applied).toEqual([1, 2, 3]);
 		expect(buffer.lastSeqOf("g1")).toBe(3);
 		expect(buffer.getGaps("g1")).toHaveLength(2);
 		// Delivered again once in order, it applies normally: the flag was never a silent drop.
-		expect(buffer.applyTransition("g1", 4, "key-0004", () => (applied.push(4), 4))).toEqual({ status: "applied", result: 4 });
+		expect(
+			buffer.applyTransition("g1", 4, "key-0004", () => {
+				applied.push(4);
+				return 4;
+			}),
+		).toEqual({ status: "applied", result: 4 });
 		expect(applied).toEqual([1, 2, 3, 4]);
 	});
 });

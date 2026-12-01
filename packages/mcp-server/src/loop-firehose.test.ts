@@ -134,7 +134,9 @@ describe("ingestFirehose", () => {
 
 	test("records without a correlation id are refused and counted, and never reach the client", async () => {
 		const client = new FakeClient({ stored: 0, drops: {} });
-		const refused = { ...firehoseRecords(transition())[0]!, correlationId: "" };
+		const base = firehoseRecords(transition())[0];
+		if (base === undefined) throw new Error("expected a firehose record");
+		const refused = { ...base, correlationId: "" };
 		const result = await ingestFirehose(client, [refused]);
 		expect(result).toEqual({ ingested: 0, refused: 1, dropped: 0, unsupported: 0 });
 		expect(client.calls).toHaveLength(0);

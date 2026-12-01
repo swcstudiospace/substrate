@@ -46,7 +46,9 @@ describe("proveInBatch", () => {
 		expect(proveInBatch(tampered, batch()).inBatch).toBe(false);
 		const original = proveInBatch(LEAF_A, batch());
 		expect(original.proof).not.toBeNull();
-		expect(verifyMerkleProofHex(tampered, original.proof!, batch().rootHex)).toBe(false);
+		const proof = original.proof;
+		if (proof === null) return;
+		expect(verifyMerkleProofHex(tampered, proof, batch().rootHex)).toBe(false);
 	});
 });
 
@@ -56,7 +58,9 @@ describe("proveOutBatch", () => {
 		expect(result.inBatch).toBe(false);
 		expect(result.proof).toBeNull();
 		expect(typeof result.reason).toBe("string");
-		expect(result.reason!.length).toBeGreaterThan(0);
+		const reason = result.reason;
+		if (reason === null) return;
+		expect(reason.length).toBeGreaterThan(0);
 	});
 
 	test("a leaf in the batch is not proved out", () => {
