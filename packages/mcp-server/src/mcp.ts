@@ -25,6 +25,9 @@ import { buildFabricStatus } from "./fabric/status.ts";
 import { DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./greptime.ts";
 import { MAX_LEASE_TTL_SECONDS, MIN_LEASE_TTL_SECONDS } from "./lease.ts";
 import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundaryError, SESSION_BINDING_INPUT, queueSteering, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, listSteering, steeringFailed, type PreparedLiveDispatch, type SteeringCaller, type SteeringWriteResult } from "./planning/steering-tools.ts";
+import { projectLoopTransitions } from "./loop-graph.ts";
+import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
+import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1415,6 +1418,121 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (graphGate !== null) return { ...json(graphGate.body), isError: true };
 			const graph = await substrate.getGraph(graph_id, callerSurface ?? "unattributed");
 			return graph ? json(graph) : text(`No graph ${graph_id} in the index.`);
+		},
+	);
+
+	// GSPL Phase 2 U3: loop-graph query surface over the projected graph.
+	// Helpers bind the sibling modules (loop-graph.ts, packages/graph/src/frontier.ts)
+	// through the injected deps in loop-graph-query.ts; every answer carries the
+	// drift section and ids/states/counters only (redaction note, docs/projection-contract.md).
+	const loopDeps: LoopGraphDeps = {
+		projectLoopTransitions,
+		frontier: (graph, nowMs) => loopFrontier(toFrontierGraph(graph), nowMs),
+		graphHealth: (graph) => loopGraphHealth(toFrontierGraph(graph)),
+	};
+	const loopTransitionsFor = async (args: { graph_id?: string | undefined; node_id?: string | undefined }) => {
+		const outcome = await substrate.queryEventsFor(
+			{ graph_id: args.graph_id, node_id: args.node_id, order: "asc", limit: MAX_QUERY_LIMIT, include_payload: true },
+			callerSurface,
+		);
+		if (!outcome.ok) return { ok: false as const, body: outcome.body };
+		return { ok: true as const, ...transitionEventsFromLedger(outcome.result.events) };
+	};
+	const loopGraphFor = async (route: string, graphId: string) => {
+		const graphGate = await substrate.scopedGraphRefusal(route, callerSurface, graphId);
+		if (graphGate !== null) return { ok: false as const, reply: refusalReply(graphGate.body) };
+		const graph = await substrate.getGraph(graphId, callerSurface ?? "unattributed");
+		if (!graph) return { ok: false as const, reply: text(`No graph ${graphId} in the index.`) };
+		return { ok: true as const, graph: toLoopGraph(graph) };
+	};
+	const refusalReply = (body: unknown) => ({ ...json(body), isError: true });
+
+	server.registerTool(
+		"graph_frontier",
+		{
+			title: "Get a graph's ready frontier",
+			description:
+				"The loop graph's ready frontier: nodes that can proceed now, from the projected graph. " +
+				"Also carries `drift` — { stale, projectedThroughSeq, fsmSeq, lagMs } — the projection's " +
+				"watermark versus the FSM truth, so a stale projection is visible in the same answer. " +
+				"Ids, states and counters only.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id }) => {
+			const found = await loopGraphFor("graph_frontier", graph_id);
+			if (!found.ok) return found.reply;
+			const transitions = await loopTransitionsFor({ graph_id });
+			if (!transitions.ok) return refusalReply(transitions.body);
+			return json(graphFrontier(loopDeps, found.graph, transitions.events));
+		},
+	);
+
+	server.registerTool(
+		"graph_node_history",
+		{
+			title: "Get a node's state chain",
+			description:
+				"The state chain of one loop-graph node: every transition it went through, oldest first, " +
+				"plus the projected current state and the drift section. With `graph_id`, the read is " +
+				"scoped to that graph; without it, the graph comes from the node's own transitions and " +
+				"the read is scoped to it. Ids, states and counters only.",
+			inputSchema: { node_id: z.string(), graph_id: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ node_id, graph_id }) => {
+			const transitions = await loopTransitionsFor({ graph_id, node_id });
+			if (!transitions.ok) return refusalReply(transitions.body);
+			if (transitions.events.length === 0) return text(`No loop transitions for node ${node_id}.`);
+			const resolved = graph_id ?? transitions.events[0]?.graph_id;
+			if (resolved === undefined || resolved === "") return text(`No loop transitions for node ${node_id}.`);
+			const found = await loopGraphFor("graph_node_history", resolved);
+			if (!found.ok) return found.reply;
+			return json(graphNodeHistory(loopDeps, found.graph, transitions.events, node_id));
+		},
+	);
+
+	server.registerTool(
+		"graph_blocked_by",
+		{
+			title: "Get what blocks a node",
+			description:
+				"The transitive chain of nodes that block one loop-graph node: direct blockers first, " +
+				"then theirs, each with its projected state, plus the drift section. With `graph_id`, " +
+				"the read is scoped to that graph; without it, the graph comes from the node's own " +
+				"transitions and the read is scoped to it. Ids, states and counters only.",
+			inputSchema: { node_id: z.string(), graph_id: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ node_id, graph_id }) => {
+			const transitions = await loopTransitionsFor({ graph_id, node_id });
+			if (!transitions.ok) return refusalReply(transitions.body);
+			if (transitions.events.length === 0) return text(`No loop transitions for node ${node_id}.`);
+			const resolved = graph_id ?? transitions.events[0]?.graph_id;
+			if (resolved === undefined || resolved === "") return text(`No loop transitions for node ${node_id}.`);
+			const found = await loopGraphFor("graph_blocked_by", resolved);
+			if (!found.ok) return found.reply;
+			return json(graphBlockedBy(loopDeps, found.graph, transitions.events, node_id));
+		},
+	);
+
+	server.registerTool(
+		"graph_health",
+		{
+			title: "Get a graph's loop health",
+			description:
+				"The loop graph's health counts from the projected graph, plus the drift section " +
+				"({ stale, projectedThroughSeq, fsmSeq, lagMs }): a graph can look healthy while its " +
+				"projection is stale, and the drift section is how the caller knows. Ids and counters only.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id }) => {
+			const found = await loopGraphFor("graph_health", graph_id);
+			if (!found.ok) return found.reply;
+			const transitions = await loopTransitionsFor({ graph_id });
+			if (!transitions.ok) return refusalReply(transitions.body);
+			return json(loopGraphHealthQuery(loopDeps, found.graph, transitions.events));
 		},
 	);
 

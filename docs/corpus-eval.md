@@ -133,3 +133,11 @@ A canary run over a **partial scan** reports nothing: when the walk of `docs/` w
 | `SUBSTRATE_DOCS_EVAL_REPO` | script, canary | `swcstudiospace/agent-substrate` | The repository name this checkout's `docs/` is expected under in the corpus. |
 
 An invalid value is the default rather than an error, so a typo can never switch an objective off.
+
+## Loop-recall eval (pre-registered)
+
+`scoreLoopRecall` in `packages/corpus/src/eval-loop.ts` is a pure, blinded scorer over fixture corpus nodes: each case carries the pack items a retriever returned, in rank order, and the gold items a loop would have needed. The judge is injected by the caller and answers binary: **"would have changed the plan / prevented a loop"** for a (pack item, gold item) pair; a case is a hit when any pack item is judged a hit against any gold item, and the rank of the first such pack item sets its reciprocal rank.
+
+Pre-registration: the sample is the fixture corpus nodes, the rubric is the binary judgement above, and the number is published as-is — `{ n, hits, usefulness, mrr, seed }` with `usefulness` = `hits / n` and `mrr` the mean reciprocal rank of the first hit. No threshold is tuned to the run.
+
+Seed rule: callers pass shuffled cases, and the scorer additionally shuffles deterministically by `seed` before judging, so judges see no ordering; the same seed gives the same judging order on every runtime, and the seed is recorded in the result. Empty `cases` score `n: 0`, `usefulness: 0` and `mrr: 0` — never NaN.

@@ -253,6 +253,159 @@ function normalizedPayload(input: EventInput, idempotency: EventIdempotency | un
 	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return { _payload: payload, [IDEMPOTENCY_PAYLOAD_KEY]: idempotency.key };
 	return { ...payload, [IDEMPOTENCY_PAYLOAD_KEY]: idempotency.key };
 }
+/**
+ * Loop transition ingest (GSPL Phase 1, U2). A transition is an ordinary event
+ * with `payload.action: "loop.transition"` — the ONE ingest path
+ * (`normalizeEvent` / `events_emit` / `POST /events`) accepts it like any other
+ * event. No new `EVENT_KIND`, no new store, and `loop.transition` is
+ * caller-writable: it is deliberately NOT in `RESERVED_NOTE_ACTIONS`
+ * (`reserved-actions.ts`), so the reserved-action door never refuses it.
+ *
+ * The transition contract itself (the schema the sibling `loop-event.ts`
+ * unit owns) is validated here at the door because `normalizeEvent` is the
+ * only place every caller passes through: a malformed transition is refused
+ * with `LoopTransitionRefusal` (an `InvalidEventError`, so every existing 400
+ * path handles it) before anything is stored — nothing is written.
+ *
+ * `inferred` distinguishes a transition the loop emitted from one a legacy
+ * projection-diff producer inferred: `inferred: true` set on the payload
+ * survives normalization (payload redaction/capping preserve booleans) and
+ * stays queryable as `payload.inferred` on the stored event. Emitted
+ * transitions carry no marker; nothing injects `inferred: false`.
+ */
+export const LOOP_TRANSITION_ACTION = "loop.transition";
+
+/** The closed set of loop phases a transition may name. */
+export const LOOP_PHASES = ["discuss", "plan", "execute", "verify", "ship"] as const;
+export type LoopPhase = (typeof LOOP_PHASES)[number];
+
+/**
+ * The `schema_version` this ingest accepts. A transition naming any other
+ * version is refused with the typed `schema_version` rule rather than stored
+ * under a contract this code does not understand.
+ */
+export const LOOP_TRANSITION_SCHEMA_VERSION = 1;
+
+/** The closed set of rule names a loop transition refusal carries. */
+export const LOOP_TRANSITION_RULES = [
+	"missing_field",
+	"bad_type",
+	"bad_phase",
+	"bad_seq",
+	"bad_wall_ts",
+	"bad_schema_version",
+] as const;
+export type LoopTransitionRule = (typeof LOOP_TRANSITION_RULES)[number];
+
+/** A 400 on the loop transition contract. Still an `InvalidEventError`. */
+export class LoopTransitionRefusal extends InvalidEventError {
+	readonly rule: LoopTransitionRule;
+	readonly path: string;
+	constructor(rule: LoopTransitionRule, path: string, message: string) {
+		super(`${path}: ${message}`);
+		this.name = "LoopTransitionRefusal";
+		this.rule = rule;
+		this.path = path;
+	}
+}
+
+/** Whether this event names the loop transition action. */
+export function isLoopTransition(input: EventInput): boolean {
+	const payload = input?.payload;
+	return payload !== null && typeof payload === "object" && !Array.isArray(payload) && payload["action"] === LOOP_TRANSITION_ACTION;
+}
+
+/**
+ * Validate a `loop.transition` payload against the transition contract.
+ * Presence is required for every transition field; `phase` must be a known
+ * loop phase, `seq` a non-negative integer, `wall_ts` a parseable timestamp,
+ * and `schema_version` the version this ingest understands. Throws
+ * `LoopTransitionRefusal` on the first violation.
+ */
+export function validateLoopTransition(input: EventInput): void {
+	const payload = input.payload as Record<string, unknown>;
+	const needString = (field: string): void => {
+		const value = payload[field];
+		if (value === undefined || value === null) {
+			throw new LoopTransitionRefusal("missing_field", field, `loop.transition requires ${field}`);
+		}
+		if (typeof value !== "string" || value.trim().length === 0) {
+			throw new LoopTransitionRefusal("bad_type", field, `loop.transition ${field} must be a non-empty string`);
+		}
+	};
+	for (const field of ["graph_id", "node_id", "correlation_id", "actor", "from_state", "to_state", "idempotency_key"]) needString(field);
+	if (payload["evidence_refs"] === undefined || payload["evidence_refs"] === null) {
+		throw new LoopTransitionRefusal("missing_field", "evidence_refs", "loop.transition requires evidence_refs");
+	}
+	if (!Array.isArray(payload["evidence_refs"]) || !payload["evidence_refs"].every((ref) => typeof ref === "string")) {
+		throw new LoopTransitionRefusal("bad_type", "evidence_refs", "loop.transition evidence_refs must be an array of strings");
+	}
+	const phase = payload["phase"];
+	if (phase === undefined || phase === null) {
+		throw new LoopTransitionRefusal("missing_field", "phase", "loop.transition requires phase");
+	}
+	if (typeof phase !== "string" || !(LOOP_PHASES as readonly string[]).includes(phase)) {
+		throw new LoopTransitionRefusal("bad_phase", "phase", `loop.transition phase must be one of ${LOOP_PHASES.join(", ")}`);
+	}
+	const seq = payload["seq"];
+	if (seq === undefined || seq === null) {
+		throw new LoopTransitionRefusal("missing_field", "seq", "loop.transition requires seq");
+	}
+	if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) {
+		throw new LoopTransitionRefusal("bad_seq", "seq", "loop.transition seq must be a non-negative integer");
+	}
+	const wallTs = payload["wall_ts"];
+	if (wallTs === undefined || wallTs === null) {
+		throw new LoopTransitionRefusal("missing_field", "wall_ts", "loop.transition requires wall_ts");
+	}
+	const wallTsOk = typeof wallTs === "number" ? Number.isFinite(wallTs) : typeof wallTs === "string" && !Number.isNaN(Date.parse(wallTs));
+	if (!wallTsOk) {
+		throw new LoopTransitionRefusal("bad_wall_ts", "wall_ts", "loop.transition wall_ts must be a parseable timestamp");
+	}
+	const schemaVersion = payload["schema_version"];
+	if (schemaVersion === undefined || schemaVersion === null) {
+		throw new LoopTransitionRefusal("missing_field", "schema_version", "loop.transition requires schema_version");
+	}
+	if (schemaVersion !== LOOP_TRANSITION_SCHEMA_VERSION && schemaVersion !== String(LOOP_TRANSITION_SCHEMA_VERSION)) {
+		throw new LoopTransitionRefusal("bad_schema_version", "schema_version", `loop.transition schema_version must be ${LOOP_TRANSITION_SCHEMA_VERSION}`);
+	}
+}
+
+/**
+ * The ordering tuple for one normalised event, for the single ingest path's
+ * ordering gate. Returns `null` for anything that is not a loop transition
+ * (or carries no usable ordering fields), so non-transition events are
+ * never gated.
+ *
+ * One-line wiring, owned by the emit path that holds the `EventBuffer`
+ * (this module cannot import it: `event-buffer.ts` imports this module):
+ *
+ *   const ordering = loopTransitionOrdering(event);
+ *   if (ordering) buffer.applyTransition(ordering.graphId, ordering.seq, ordering.idempotencyKey, () => store(event));
+ *
+ * `normalizeEvent` stays the single entry: this is a pure extraction of the
+ * fields `validateLoopTransition` already guaranteed, so no second
+ * validation and no second ingest entry point is introduced. A duplicate
+ * `idempotencyKey` no-ops in `applyTransition`; a gapped `seq` is flagged
+ * there and surfaced via `EventBuffer.getGaps`.
+ */
+export interface LoopTransitionOrdering {
+	graphId: string;
+	seq: number;
+	idempotencyKey: string;
+}
+
+export function loopTransitionOrdering(event: SubstrateEvent): LoopTransitionOrdering | null {
+	const payload = event?.payload;
+	if (payload === null || typeof payload !== "object" || payload["action"] !== LOOP_TRANSITION_ACTION) return null;
+	const graphId = event.graph_id ?? payload["graph_id"];
+	const seq = payload["seq"];
+	const idempotencyKey = payload["idempotency_key"];
+	if (typeof graphId !== "string" || graphId.length === 0) return null;
+	if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return null;
+	if (typeof idempotencyKey !== "string" || idempotencyKey.length === 0) return null;
+	return { graphId, seq, idempotencyKey };
+}
 
 /**
  * Validate, redact and chain an incoming event.
@@ -274,6 +427,10 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	if (typeof input.summary !== "string" || input.summary.length === 0) {
 		throw new InvalidEventError("summary is required");
 	}
+	// A loop transition is validated against its contract here, on the one
+	// ingest path, before anything is redacted, chained or stored.
+	const transition = isLoopTransition(input);
+	if (transition) validateLoopTransition(input);
 
 	const ts = input.ts ? new Date(input.ts) : new Date();
 	if (Number.isNaN(ts.getTime())) throw new InvalidEventError(`invalid ts: ${String(input.ts)}`);
@@ -283,8 +440,11 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		ts: ts.toISOString(),
 		surface: input.surface,
 		session_id: normalizeIdentifier(input.session_id),
-		graph_id: normalizeIdentifier(input.graph_id),
-		node_id: normalizeIdentifier(input.node_id),
+		// A transition's graph/node ride in its payload; mirror them onto the
+		// columns when the caller did not set them top-level, so the stored
+		// event is queryable by the graph and node it transitions.
+		graph_id: normalizeIdentifier(input.graph_id ?? (transition ? (input.payload?.["graph_id"] as string | undefined) : undefined)),
+		node_id: normalizeIdentifier(input.node_id ?? (transition ? (input.payload?.["node_id"] as string | undefined) : undefined)),
 		linear_identifier: normalizeIdentifier(input.linear_identifier),
 		// A fractional or infinite step would reach a BIGINT column.
 		step: typeof input.step === "number" && Number.isFinite(input.step) ? Math.trunc(input.step) : null,

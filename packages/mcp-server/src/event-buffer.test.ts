@@ -272,3 +272,159 @@ describe("EventBuffer and DeadLetterStore on disk", () => {
 		expect(reopened.list()).toEqual([expect.objectContaining({ id: event.id, hash: event.hash, cause: "overflow" })]);
 	});
 });
+describe("EventBuffer: transition ordering (GSPL Phase 1 U3)", () => {
+	test("a duplicate idempotency key returns the first result and runs no second effect", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		const effects: string[] = [];
+
+		const first = buffer.applyTransition("g1", 1, "key-0001", () => {
+			effects.push("one");
+			return "first";
+		});
+		// Same key, delivered again (even claiming a different seq): the graph already applied it.
+		const second = buffer.applyTransition("g1", 2, "key-0001", () => {
+			effects.push("two");
+			return "second";
+		});
+
+		expect(first).toEqual({ status: "applied", result: "first" });
+		expect(second).toEqual({ status: "duplicate", result: "first" });
+		expect(effects).toEqual(["one"]);
+		expect(buffer.lastSeqOf("g1")).toBe(1);
+		expect(buffer.getGaps("g1")).toEqual([]);
+	});
+
+	test("the same key on another graph is that graph's first delivery, not a duplicate", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+
+		expect(buffer.applyTransition("g1", 1, "key-0001", () => "g1")).toEqual({ status: "applied", result: "g1" });
+		expect(buffer.applyTransition("g2", 1, "key-0001", () => "g2")).toEqual({ status: "applied", result: "g2" });
+		expect(buffer.lastSeqOf("g1")).toBe(1);
+		expect(buffer.lastSeqOf("g2")).toBe(1);
+	});
+
+	test("an in-order seq applies and advances the graph's frontier", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		const applied: number[] = [];
+
+		expect(buffer.applyTransition("g1", 1, "key-0001", () => applied.push(1))).toEqual({ status: "applied", result: 1 });
+		expect(buffer.lastSeqOf("g1")).toBe(1);
+		expect(buffer.applyTransition("g1", 2, "key-0002", () => applied.push(2))).toEqual({ status: "applied", result: 2 });
+
+		expect(buffer.lastSeqOf("g1")).toBe(2);
+		expect(applied).toEqual([1, 2]);
+		expect(buffer.getGaps("g1")).toEqual([]);
+	});
+
+	test("a gapped seq is not applied, and getGaps names the missing seqs", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		let effects = 0;
+		buffer.applyTransition("g1", 1, "key-0001", () => (effects += 1));
+
+		const gapped = buffer.applyTransition("g1", 4, "key-0004", () => (effects += 1));
+
+		expect(gapped).toEqual({
+			status: "gapped",
+			gap: { graphId: "g1", kind: "gap", afterSeq: 1, receivedSeq: 4, missing: [2, 3], truncated: false },
+		});
+		expect(effects).toBe(1);
+		expect(buffer.lastSeqOf("g1")).toBe(1);
+		expect(buffer.getGaps("g1")).toEqual([{ graphId: "g1", kind: "gap", afterSeq: 1, receivedSeq: 4, missing: [2, 3], truncated: false }]);
+	});
+
+	test("a buffered successor applies once the gap fills, in order", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		const applied: number[] = [];
+		buffer.applyTransition("g1", 1, "key-0001", () => {
+			applied.push(1);
+			return 1;
+		});
+		buffer.applyTransition("g1", 3, "key-0003", () => {
+			applied.push(3);
+			return 3;
+		});
+
+		expect(
+			buffer.applyTransition("g1", 2, "key-0002", () => {
+				applied.push(2);
+				return 2;
+			}),
+		).toEqual({ status: "applied", result: 2 });
+
+		expect(applied).toEqual([1, 2, 3]);
+		expect(buffer.lastSeqOf("g1")).toBe(3);
+	});
+
+	test("a replayed seq under a new key is flagged and never applied", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		let effects = 0;
+		buffer.applyTransition("g1", 1, "key-0001", () => (effects += 1));
+		buffer.applyTransition("g1", 2, "key-0002", () => (effects += 1));
+
+		// Seq 2 was already applied; this is a replay carrying a fresh key, not a duplicate delivery.
+		const replayed = buffer.applyTransition("g1", 2, "key-0099", () => (effects += 1));
+
+		expect(replayed).toEqual({
+			status: "replayed",
+			gap: { graphId: "g1", kind: "replayed_seq", afterSeq: 2, receivedSeq: 2, missing: [], truncated: false },
+		});
+		expect(effects).toBe(2);
+		expect(buffer.lastSeqOf("g1")).toBe(2);
+		expect(buffer.getGaps("g1")).toEqual([{ graphId: "g1", kind: "replayed_seq", afterSeq: 2, receivedSeq: 2, missing: [], truncated: false }]);
+	});
+
+	test("a gap wider than the missing cap is truncated at 100 entries", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore() });
+		buffer.applyTransition("g1", 1, "key-0001", () => 1);
+
+		const outcome = buffer.applyTransition("g1", 205, "key-0205", () => 205);
+		expect(outcome.status).toBe("gapped");
+		if (outcome.status !== "gapped") throw new Error("expected a gap");
+		const gap = outcome.gap;
+		const gaps = buffer.getGaps("g1");
+
+		expect(gap.afterSeq).toBe(1);
+		expect(gap.receivedSeq).toBe(205);
+		expect(gap.missing).toHaveLength(100);
+		expect(gap.missing[0]).toBe(2);
+		expect(gap.missing[99]).toBe(101);
+		expect(gap.truncated).toBe(true);
+		expect(gaps).toEqual([gap]);
+	});
+
+	test("at the buffer cap a gapped delivery is flagged but not kept", () => {
+		const buffer = new EventBuffer({ deadLetters: new DeadLetterStore(), max: 1 });
+		const applied: number[] = [];
+		buffer.applyTransition("g1", 1, "key-0001", () => {
+			applied.push(1);
+			return 1;
+		});
+		buffer.applyTransition("g1", 3, "key-0003", () => {
+			applied.push(3);
+			return 3;
+		});
+		// The one pending slot is taken by seq 3: seq 4 is flagged, never kept, so it cannot auto-apply.
+		const flagged = buffer.applyTransition("g1", 4, "key-0004", () => {
+			applied.push(4);
+			return 4;
+		});
+		expect(flagged.status).toBe("gapped");
+
+		buffer.applyTransition("g1", 2, "key-0002", () => {
+			applied.push(2);
+			return 2;
+		});
+
+		expect(applied).toEqual([1, 2, 3]);
+		expect(buffer.lastSeqOf("g1")).toBe(3);
+		expect(buffer.getGaps("g1")).toHaveLength(2);
+		// Delivered again once in order, it applies normally: the flag was never a silent drop.
+		expect(
+			buffer.applyTransition("g1", 4, "key-0004", () => {
+				applied.push(4);
+				return 4;
+			}),
+		).toEqual({ status: "applied", result: 4 });
+		expect(applied).toEqual([1, 2, 3, 4]);
+	});
+});
