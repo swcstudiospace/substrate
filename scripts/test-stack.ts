@@ -76,6 +76,23 @@ export const TEST_PG_MEMORY = "128m";
 export const TEST_DRAGONFLY_MEMORY = "320m";
 export const TEST_GREPTIME_MEMORY = "320m";
 
+/** Baked-in create-path CPU caps (`--cpus`, fractional): ~2x p95 CPU under load.
+ * Measurement basis (2026-12-01, 8-vCPU dev host, `docker stats` snapshot): prod
+ * members as the load proxy — pg ~3% (0.03 CPU), dragonfly ~5% (0.05 CPU),
+ * greptime ~25% (0.25 CPU, the hottest member) — plus an idle test PG at 0.00%.
+ * Test load is fixture-seeded `.pg.test.ts` traffic (lighter than prod), so p95
+ * under a test run is estimated at PG/dragonfly <=0.25 CPU and greptime <=0.50 CPU
+ * (single-threaded dragonfly cannot exceed 1 CPU by construction); each cap is 2x
+ * that p95. Unlike memory, CPU is compressible (throttle, never OOM-kill), so the
+ * grid rounds UP to leave burst room. Applied on `docker run` only — the adopted PG
+ * and any already-created container keep their existing limits until recreated
+ * (`stop` then `start`). To re-measure: put the stack under a real test run and use
+ * `scripts/p95-container-limits-measure.sh --cpu` (samples `docker stats` %CPU, takes
+ * the p95, suggests 2x caps). */
+export const TEST_PG_CPUS = "0.50";
+export const TEST_DRAGONFLY_CPUS = "0.50";
+export const TEST_GREPTIME_CPUS = "1.0";
+
 /** Label every container this script creates carries; `status` filters on it secondarily. */
 export const TEST_STACK_LABEL = "substrate.test-stack";
 
@@ -288,6 +305,8 @@ function ensurePgContainer(password: string, created: TestContainerName[]): void
 			TEST_PG_MEMORY,
 			"--memory-swap",
 			TEST_PG_MEMORY,
+			"--cpus",
+			TEST_PG_CPUS,
 			"-v",
 			`${TEST_PG_VOLUME}:/var/lib/postgresql/data`,
 			"-e",
@@ -336,6 +355,8 @@ function ensureDragonflyContainer(created: TestContainerName[]): void {
 		TEST_DRAGONFLY_MEMORY,
 		"--memory-swap",
 		TEST_DRAGONFLY_MEMORY,
+		"--cpus",
+		TEST_DRAGONFLY_CPUS,
 		"--health-cmd",
 		"redis-cli -p 6379 ping",
 		"--health-interval",
@@ -379,6 +400,8 @@ function ensureGreptimeContainer(created: TestContainerName[]): void {
 		TEST_GREPTIME_MEMORY,
 		"--memory-swap",
 		TEST_GREPTIME_MEMORY,
+		"--cpus",
+		TEST_GREPTIME_CPUS,
 		"-v",
 		"substrate-test-greptime-data:/greptimedb_data",
 		GREPTIME_IMAGE,

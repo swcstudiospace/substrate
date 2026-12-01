@@ -77,14 +77,16 @@ export interface BriefOptions {
 	 */
 	freshness?: { project: string; read: FreshnessReader };
 	/**
-	 * Phase 98: immediate drift snapshot. When present the brief gains a
-	 * `drift` section (four parseable `drift-*` lines plus one human line)
-	 * after every read has settled, so `ledgerBehind` reflects this compose's
-	 * actual ledger read. Absent: the text is exactly today's. Journal,
-	 * unsynced and last-sync readers are a follow-up (client-reported journal
-	 * state); at this layer they read unknown and render as `unknown`, never
-	 * as a consistency claim. A snapshot with no known signal at all omits
-	 * the section, so an unwired layer stays byte-identical.
+	 * Phase 98: immediate drift snapshot (Wave B per-active-loop form). When
+	 * present the brief gains a `drift` section of at most five lines after
+	 * every read has settled, so `ledgerBehind` reflects this compose's
+	 * actual ledger read: drift counts by watched view, the last reconcile
+	 * time, the reconcile lag, the live ledger signal, plus one human line.
+	 * A clean, fresh reconcile renders exactly one human line. Absent: the
+	 * text is exactly today's. The section is never silently absent while
+	 * the option is present: unknown signals render as `unknown` lines,
+	 * never as a consistency claim. The read never throws the brief: a
+	 * throwing or misshapen reader fails open to `unknown`.
 	 */
 	drift?: DriftSnapshotDeps;
 }
@@ -525,27 +527,21 @@ export async function composeBriefSections(
 		const first = `No substrate history for this repo yet. You are the first ${surface} session here.`;
 		section("empty", [first], [{ text: first }]);
 	}
-	// Phase 98: the immediate drift snapshot. The ledger-behind probe reads
-	// this compose's own outcome (the Greptime "recent actions" read failed or
-	// it did not; no Greptime source means unknown, never a claim). Explicit
-	// readers in options.drift win over these layer defaults. A snapshot with
-	// no known signal omits the section so an unwired layer stays
-	// byte-identical; otherwise the five lines join the sections after every
-	// read has settled.
+	// Phase 98: the immediate drift snapshot (Wave B per-active-loop form).
+	// The ledger-behind probe reads this compose's own outcome (the Greptime
+	// "recent actions" read failed or it did not; no Greptime source means
+	// unknown, never a claim). Explicit readers in options.drift win over
+	// these layer defaults. The section is never silently absent: with no
+	// known signal the lines render as `unknown`, and a clean, fresh
+	// reconcile renders exactly one human line. The lines join the sections
+	// after every read has settled.
 	if (options.drift !== undefined) {
 		const snap = readDriftSnapshot({
 			readLedgerBehind: () => (sources.greptime === null ? null : failed.has("recent actions")),
 			...options.drift,
 		});
-		const known =
-			(snap.journal.depth !== null && snap.journal.cap !== null) ||
-			snap.unsynced !== null ||
-			snap.lastSyncMs !== null ||
-			snap.ledgerBehind !== null;
-		if (known) {
-			const lines = formatDriftSnapshot(snap, generatedAtMs);
-			section("drift", lines, lines.map((text) => ({ text })));
-		}
+		const lines = formatDriftSnapshot(snap, generatedAtMs);
+		section("drift", lines, lines.map((text) => ({ text })));
 	}
 
 

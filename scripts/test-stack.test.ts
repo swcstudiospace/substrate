@@ -15,11 +15,14 @@ import {
 	pgUrl,
 	pgUrlFor,
 	TEST_CONTAINERS,
+	TEST_DRAGONFLY_CPUS,
 	TEST_DRAGONFLY_MEMORY,
 	TEST_DRAGONFLY_PORT,
+	TEST_GREPTIME_CPUS,
 	TEST_GREPTIME_HTTP_PORT,
 	TEST_GREPTIME_RPC_PORT,
 	TEST_PG_CONTAINER,
+	TEST_PG_CPUS,
 	TEST_PG_DB,
 	TEST_PG_PORT,
 	TEST_PG_USER,
@@ -157,6 +160,21 @@ describe("stack constants", () => {
 		// per io thread and exits below it (8 threads died under the U2 64m floor), so it
 		// runs single-threaded under a 320m ceiling. The adopted PG is never updated.
 		expect(TEST_DRAGONFLY_MEMORY).toBe("320m");
+	});
+
+	test("create-path CPU caps are fractional ~2x p95 caps, valid --cpus values", () => {
+		// 2026-12-01 docker stats snapshot (8-vCPU host, prod as load proxy):
+		// greptime ~0.25 CPU (hottest) -> 1.0; pg/dragonfly p95 <=0.25 -> 0.50.
+		// CPU throttles instead of OOM-killing, so the grid rounds up. Docker
+		// accepts these strings verbatim as --cpus (fractional <1 allowed).
+		expect(TEST_PG_CPUS).toBe("0.50");
+		expect(TEST_DRAGONFLY_CPUS).toBe("0.50");
+		expect(TEST_GREPTIME_CPUS).toBe("1.0");
+		for (const cpus of [TEST_PG_CPUS, TEST_DRAGONFLY_CPUS, TEST_GREPTIME_CPUS]) {
+			const n = Number(cpus);
+			expect(Number.isFinite(n)).toBe(true);
+			expect(n).toBeGreaterThan(0);
+		}
 	});
 
 	test("help names every command and the exact test set", () => {

@@ -300,12 +300,14 @@ function briefWorld(env: Record<string, string>, shared: { redis?: FakeRedis; fa
 	return { substrate, redis, fake };
 }
 
-/** The recall section's lines: the title names the banks and the age, then one line per hit, last in the brief. */
+/** The recall section's lines: the title names the banks and the age, then one line per hit, stopping at the drift section. */
 function recalledLines(text: string): string[] {
 	const lines = text.split("\n");
 	const at = lines.findIndex((line) => line.startsWith(RECALL_TITLE_PREFIX));
 	if (at === -1) throw new Error("the brief carries no recall section");
-	return lines.slice(at + 1);
+	const rest = lines.slice(at + 1);
+	const cut = rest.findIndex((line) => line.startsWith("drift-") || line.startsWith("Drift:"));
+	return cut === -1 ? rest : rest.slice(0, cut);
 }
 
 const brief = async (w: BriefWorld, request: { repo: string; surface: "grok-bot"; graph_id?: string }): Promise<string> => (await w.substrate.briefDetailed(request, undefined, request.surface)).text;

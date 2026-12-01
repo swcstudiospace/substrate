@@ -524,7 +524,7 @@ describe("Substrate.briefDetailed under each mode", () => {
 	test("off and shadow serve the pre-change text for every surface, with its ETag", async () => {
 		for (const surface of SURFACES) {
 			const { index } = countingIndex();
-			const expected = await composeBrief({ ...REQUEST, surface }, { index: index as never, greptime: null });
+			const expected = await composeBrief({ ...REQUEST, surface }, { index: index as never, greptime: null }, undefined, undefined, { drift: {} });
 			for (const mode of [undefined, "off", "shadow"]) {
 				const env: Record<string, string> = mode === undefined ? {} : { SUBSTRATE_BRIEF_PROFILE: mode };
 				const detail = await substrateOf(env, index, new FakeRedis()).briefDetailed({ ...REQUEST, surface }, undefined);
@@ -603,7 +603,7 @@ describe("Substrate.briefDetailed under each mode", () => {
 		redis.foreign = JSON.stringify({ v: "## Substrate brief: acme/app\nan old plain-text brief" });
 		const { index, calls } = countingIndex();
 		const { index: reference } = countingIndex();
-		const expected = await composeBrief({ ...REQUEST, surface: "cursor" }, { index: reference as never, greptime: null });
+		const expected = await composeBrief({ ...REQUEST, surface: "cursor" }, { index: reference as never, greptime: null }, undefined, undefined, { drift: {} });
 		const detail = await substrateOf({ SUBSTRATE_BRIEF_PROFILE: "enforce" }, index, redis).briefDetailed({ ...REQUEST, surface: "cursor" }, "full");
 		expect(calls.getGraph).toBe(1);
 		expect(detail.state).toBe("complete");
