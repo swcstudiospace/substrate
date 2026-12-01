@@ -93,6 +93,12 @@ Phase 58 (durable steering, delivery to the session, multi-day liveness, the GSD
 - the `steering` checkpoint trigger exists as a value and nothing calls it;
 - the adapter that joins that state machine to the durable steering inbox is not written yet (gap closure in progress). The rollback code contains no steering code beyond the trigger value.
 
+## Standby demote decision (Phase 94; not yet executed)
+
+- Phase 94 decided to demote `substrate-prod-greptime` and `substrate-prod-lightrag` to standby, executed staged (LightRAG first; Greptime gated on a production Timescale write path). Full numbers, proofs, consumer inventory and the one-milestone observation plan are in `docs/adr/0012-demote-greptime-and-lightrag-to-standby.md`.
+- **Topology is unchanged until demote executes: say so explicitly.** Both containers are still running; no sibling needs to change anything yet. When Stage 1 executes, the sibling-visible effect is only that `docs_search` may answer `degraded:true` with reason `lightrag circuit open`, and recall answers come from Hindsight alone. No MCP tool name, REST route, or event kind changes.
+- The first two bullets of "Honest limits" still hold: the standby proofs rehearsed stop/restart against the live server (11–12 s stops, ≤ ~30 s recovery, no fail-closed dependent), but no live anchor or ingest cutover was run for this decision.
+
 ## Honest limits
 
 - Nothing was rehearsed against the live server or ledger by the work that wrote these documents.
@@ -106,6 +112,7 @@ Phase 58 (durable steering, delivery to the session, multi-day liveness, the GSD
 | Fact | Owner document |
 | --- | --- |
 | What each store is, and is never allowed to hold | `docs/adr/0004-store-roles.md`; the operating detail in `docs/data-planes.md` |
+| Standby demote of GreptimeDB and LightRAG (verdicts, proofs, staged scope) | `docs/adr/0012-demote-greptime-and-lightrag-to-standby.md`; execution state in `docs/architecture/standby-demote.md` |
 | Rollback semantics and its alternatives | `docs/adr/0005-rollback-semantics.md` |
 | How to checkpoint, roll back, undo, recover, sync | `docs/runbooks/session-rollback.md` |
 | Memo format, proofs, resets, rotation, cost, the genesis finding, live-step gates | `docs/adr/0006-memo-only-anchoring.md` |

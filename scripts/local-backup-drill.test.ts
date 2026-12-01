@@ -1,0 +1,133 @@
+#!/usr/bin/env bun
+/**
+ * The local backup drill, run green twice (Phase 96 Wave 1 U2, D-D3 lesson:
+ * the drill RUNS, not just its runbook).
+ *
+ * A throwaway Postgres 16 cluster is started on a loopback port under /tmp
+ * (trust auth, scratch data dir, stopped and removed afterwards). Each cycle
+ * then runs `runLocalDrill`: seed -> archive -> seal/unseal under a TEST-ONLY
+ * fixture key -> verify -> sabotage a staging copy -> prod-refusal proof ->
+ * restore --scratch -> smoke test -> scratch row-loss + re-restore.
+ *
+ * Nothing here touches production: every URL is 127.0.0.1, the archive lands
+ * in a temp dir, and the refusal test uses a fake password to prove refusal
+ * messages never carry it. Measured timings go to
+ * `docs/backup-drill-timings.md` (U2's file).
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ARCHIVE_TABLES } from "../packages/mcp-server/src/index-archive-spec.ts";
+import { refusedScratchUrl } from "../packages/mcp-server/src/index-archive.ts";
+import {
+	TEST_ONLY_KEY_NOTE,
+	generateFixtureKey,
+	renderTimingsMarkdown,
+	runLocalDrill,
+	sealSnapshot,
+	unsealSnapshot,
+	type DrillResult,
+} from "./local-backup-drill.ts";
+
+const PG_BIN = "/usr/lib/postgresql/16/bin";
+const PG_PORT = 55434;
+const PG_ROOT = "/tmp/p96-local-drill";
+const PG_DATA = join(PG_ROOT, "pgdata");
+const ADMIN_URL = `postgres://postgres:drill-fake-pw@127.0.0.1:${PG_PORT}/postgres`;
+
+async function sh(cmd: string, args: string[]): Promise<void> {
+	const proc = Bun.spawn([cmd, ...args], { stdout: "pipe", stderr: "pipe" });
+	const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+	if (code !== 0) throw new Error(`${cmd} ${args.join(" ")} exited ${code}: ${stdout}${stderr}`.slice(0, 1000));
+}
+
+beforeAll(async () => {
+	rmSync(PG_ROOT, { recursive: true, force: true });
+	mkdirSync(PG_ROOT, { recursive: true });
+	await sh("chown", ["postgres:postgres", PG_ROOT]);
+	await sh("runuser", ["-u", "postgres", "--", `${PG_BIN}/initdb`, "-A", "trust", "-E", "UTF8", "-D", PG_DATA]);
+	await sh("runuser", [
+		"-u",
+		"postgres",
+		"--",
+		`${PG_BIN}/pg_ctl`,
+		"-D",
+		PG_DATA,
+		"-o",
+		`-p ${PG_PORT}`,
+		"-l",
+		join(PG_ROOT, "log"),
+		"start",
+	]);
+	for (let i = 0; i < 50; i++) {
+		const ready = await Bun.spawn(["pg_isready", "-h", "127.0.0.1", "-p", String(PG_PORT)], { stdout: "ignore", stderr: "ignore" }).exited;
+		if (ready === 0) return;
+		// Genuine delay: waits on an external postgres process boot, not on code under test; fake timers cannot advance it.
+		await Bun.sleep(200);
+	}
+	throw new Error("scratch postgres did not become ready");
+}, 60_000);
+
+afterAll(async () => {
+	await sh("runuser", ["-u", "postgres", "--", `${PG_BIN}/pg_ctl`, "-D", PG_DATA, "stop"]).catch(() => undefined);
+	rmSync(PG_ROOT, { recursive: true, force: true });
+});
+
+describe("local backup drill guards", () => {
+	test("restoring into the production database is refused, without leaking the password", () => {
+		const prod = "postgres://postgres:drill-fake-pw@127.0.0.1:5432/substrate";
+		const refusal = refusedScratchUrl(prod, prod);
+		expect(refusal).not.toBeNull();
+		expect(refusal!).not.toContain("drill-fake-pw");
+		const unset = refusedScratchUrl("postgres://postgres:drill-fake-pw@127.0.0.1:55434/scratch", undefined);
+		expect(unset).not.toBeNull();
+		expect(unset!).not.toContain("drill-fake-pw");
+	});
+
+	test("the fixture key is marked TEST-ONLY and the seal round-trips", () => {
+		const key = generateFixtureKey();
+		expect(key.note).toBe(TEST_ONLY_KEY_NOTE);
+		expect(key.material.length).toBe(32);
+		const dir = mkdtempSync(join(tmpdir(), "drill-seal-"));
+		try {
+			writeFileSync(join(dir, "manifest.json"), '{"snapshot":"x"}\n');
+			for (const spec of ARCHIVE_TABLES) writeFileSync(join(dir, `${spec.name}.ndjson`), `{"drill":1}\n`);
+			const sealedCount = ARCHIVE_TABLES.length + 1;
+			expect(sealSnapshot(dir, key).length).toBe(sealedCount);
+			expect(unsealSnapshot(dir, key).length).toBe(sealedCount);
+			expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe('{"snapshot":"x"}\n');
+			expect(() => unsealSnapshot(dir, generateFixtureKey())).toThrow();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("full drill cycle", () => {
+	test("archive -> sabotage -> restore --scratch -> smoke, green twice", async () => {
+		const outParentDir = mkdtempSync(join(tmpdir(), "drill-out-"));
+		const runs: DrillResult[] = [];
+		try {
+			for (let i = 0; i < 2; i++) {
+				const tag = `r${Date.now().toString(36)}${i}`.toLowerCase();
+				const run = await runLocalDrill({ adminUrl: ADMIN_URL, outParentDir, fixtureKey: generateFixtureKey(), runTag: tag });
+				expect(run.ok).toBe(true);
+				expect(run.timings.length).toBeGreaterThan(0);
+				expect(run.tables.length).toBe(ARCHIVE_TABLES.length);
+				runs.push(run);
+			// Genuine delay: snapshot dirs stamp at 1-second resolution, so back-to-back runs need the next second; fake timers cannot advance the archive clock.
+			await Bun.sleep(1100);
+			}
+			expect(runs[0]!.snapshot).not.toBe(runs[1]!.snapshot);
+			const doc = renderTimingsMarkdown(runs, {
+				whenIso: new Date().toISOString(),
+				pg: `127.0.0.1:${PG_PORT} (throwaway cluster, trust auth)`,
+				archivePath: "existing `substrate index archive` path via `archiveIndex` (read-only import)",
+			});
+			writeFileSync(join(import.meta.dir, "../docs/backup-drill-timings.md"), doc);
+		} finally {
+			rmSync(outParentDir, { recursive: true, force: true });
+		}
+	}, 300_000);
+});

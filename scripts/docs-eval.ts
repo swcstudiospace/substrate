@@ -55,7 +55,7 @@ import {
 	type Rerank,
 	type RunScore,
 } from "../packages/corpus/src/index.ts";
-import { createServerEvalSearch } from "../packages/mcp-server/src/docs-eval-server.ts";
+import { createServerEvalSearch, type EvalSource } from "../packages/mcp-server/src/docs-eval-server.ts";
 import { redact } from "../packages/mcp-server/src/redact.ts";
 import { firstLine } from "../packages/cli/src/token.ts";
 import { loadGoldenCorpus, searchGoldenOffline } from "../packages/mcp-server/src/docs-golden.ts";
@@ -78,7 +78,7 @@ export const LOCAL_DOCS_MAX_FILES = 5000;
 export const LOCAL_DOCS_MAX_DEPTH = 8;
 /** The canary asks fewer: it runs beside the fixture set, once a day. */
 export const CANARY_GOLDEN_MAX_QUERIES = 200;
-export const USAGE = "usage: bun scripts/docs-eval.ts [--json] [--write-baseline | --live URL | --live --emit [--fixtures DIR]]; --live needs SUBSTRATE_TOKEN; --emit needs SUBSTRATE_DOCS_CANARY=1 and SUBSTRATE_DOCS_CANARY_MANIFEST";
+export const USAGE = "usage: bun scripts/docs-eval.ts [--json] [--write-baseline | --live URL | --live --emit [--fixtures DIR] | --source <lightrag|hindsight|dual|all>]; --live needs SUBSTRATE_TOKEN; --emit needs SUBSTRATE_DOCS_CANARY=1 and SUBSTRATE_DOCS_CANARY_MANIFEST; --source runs the single-source comparison (offline only, no baseline, exit 0)";
 
 /** What a baseline records: scores of the deterministic offline run, so no latency. */
 export interface Baseline {
@@ -271,6 +271,78 @@ export async function runServer(docs: readonly EvalDocument[], now: () => number
 	return runSearch(docs, now, createServerEvalSearch(docs, { rerank }));
 }
 
+
+/**
+ * The same golden set answered through the production search code under one retrieval source (phase 94 H1):
+ * `lightrag` is `runServer`; `hindsight` serves the Hindsight leg alone through the production fallback;
+ * `dual` merges both through the production tandem merge. Frozen corpus, seeded generator, deterministic legs.
+ */
+export async function runSource(docs: readonly EvalDocument[], now: () => number, source: EvalSource): Promise<OfflineRun> {
+	return runSearch(docs, now, createServerEvalSearch(docs, { source }));
+}
+
+/**
+ * Mean precision at `k` over the judged set: the share of the first `k` slots holding the expected page or a copy of
+ * it, averaged over every scored question. One relevant page per question, so this is recall at `k` over `k`.
+ */
+export function precisionAtK(results: readonly QueryResult[], k: number): number {
+	if (results.length === 0) return 0;
+	const limit = Math.max(0, Math.floor(k));
+	if (limit === 0) return 0;
+	let total = 0;
+	for (const result of results) {
+		const accepted = new Set([result.expected, ...(result.alsoExpected ?? [])]);
+		const hits = result.ranked.slice(0, limit).filter((key) => key !== null && accepted.has(key)).length;
+		total += hits / limit;
+	}
+	return total / results.length;
+}
+
+/** One comparison row: the frozen score plus precision over the same judged set. No baseline, no verdict. */
+export interface SourceComparison {
+	source: EvalSource;
+	queries: number;
+	score: RunScore;
+	precision1: number;
+	precision5: number;
+	precision10: number;
+	duplicateFailures: number;
+}
+
+export function compareSource(run: OfflineRun, source: EvalSource): SourceComparison {
+	return {
+		source,
+		queries: run.score.queries,
+		score: run.score,
+		precision1: precisionAtK(run.results, 1),
+		precision5: precisionAtK(run.results, 5),
+		precision10: precisionAtK(run.results, 10),
+		duplicateFailures: run.duplicateFailures.length,
+	};
+}
+
+/** The comparison modes `--source all` runs, in table order. */
+export const COMPARISON_SOURCES: readonly EvalSource[] = ["lightrag", "hindsight", "dual"];
+
+/**
+ * The single-source comparison (phase 94 H1): every requested source answers the frozen golden set, each row printed
+ * and, with `--json`, carried as data. Nothing is gated and no verdict is printed: the orchestrator applies the
+ * pre-registered rule. Always exits 0 once every run answered.
+ */
+export async function runComparison(sources: readonly EvalSource[], argv: { docs: readonly EvalDocument[]; now: () => number; json: boolean }, io: Pick<EvalIo, "stdout">): Promise<number> {
+	const rows: SourceComparison[] = [];
+	for (const source of sources) rows.push(compareSource(await runSource(argv.docs, argv.now, source), source));
+	if (argv.json) {
+		io.stdout(JSON.stringify({ mode: "source-comparison", rows }));
+		return 0;
+	}
+	for (const row of rows) {
+		io.stdout(
+			`${row.source} ${formatScore(row.score)} precision@1=${row.precision1.toFixed(3)} precision@5=${row.precision5.toFixed(3)} precision@10=${row.precision10.toFixed(3)} duplicates=${row.duplicateFailures}`,
+		);
+	}
+	return 0;
+}
 async function runSearch(docs: readonly EvalDocument[], now: () => number, search: (query: string) => Promise<readonly (string | null)[]>): Promise<OfflineRun> {
 	const golden = generateGolden(docs);
 	const results: QueryResult[] = [];
@@ -299,25 +371,53 @@ export interface EvalIo extends Partial<Pick<GoldenIo, "readFile" | "readToken" 
 }
 
 type Mode =
-	| { mode: "offline"; json: boolean; writeBaseline: boolean }
+	| { mode: "offline"; json: boolean; writeBaseline: boolean; source?: EvalSourceArg | undefined }
 	| { mode: "live"; json: boolean; url: string }
 	| { mode: "canary"; fixtures: string | undefined }
 	| { error: string };
 
-/** `--fixtures DIR` names the canary's fixture set (its `corpus/` sits beside it); only `--emit` takes it. */
+/** The single-source comparison modes (phase 94 H1): one source, or every source. */
+export type EvalSourceArg = EvalSource | "all";
+
+const SOURCE_ARGS: readonly EvalSourceArg[] = ["lightrag", "hindsight", "dual", "all"];
+
+/** `--source NAME` names the comparison mode; null when absent, `false` when present but invalid. */
+export function parseSourceArg(argv: readonly string[]): EvalSourceArg | null | false {
+	const at = argv.indexOf("--source");
+	if (at === -1) return null;
+	const value = argv[at + 1];
+	if (value === undefined || !(SOURCE_ARGS as readonly string[]).includes(value)) return false;
+	return value as EvalSourceArg;
+}
+/** `--fixtures DIR` names the canary's fixture set (its `corpus/` sits beside it); only `--emit` takes it. `--source NAME` names the comparison mode; only offline takes it. */
 export function parseArgs(argv: readonly string[]): Mode {
 	const json = argv.includes("--json");
 	const emit = argv.includes("--emit");
 	const fixtureAt = argv.indexOf("--fixtures");
 	const fixtures = fixtureAt === -1 ? undefined : argv[fixtureAt + 1];
 	if (fixtureAt !== -1 && (!emit || fixtures === undefined || fixtures === "" || fixtures.startsWith("--"))) return { error: USAGE };
-	const rest = argv.filter((arg, index) => arg !== "--json" && arg !== "--emit" && (fixtureAt === -1 || (index !== fixtureAt && index !== fixtureAt + 1)));
+	const source = parseSourceArg(argv);
+	if (source === false) return { error: USAGE };
+	const sourceAt = argv.indexOf("--source");
+	const rest = argv.filter(
+		(arg, index) =>
+			arg !== "--json" &&
+			arg !== "--emit" &&
+			(fixtureAt === -1 || (index !== fixtureAt && index !== fixtureAt + 1)) &&
+			(sourceAt === -1 || (index !== sourceAt && index !== sourceAt + 1)),
+	);
 	if (emit) return rest.length === 1 && rest[0] === "--live" && !json ? { mode: "canary", fixtures } : { error: USAGE };
-	if (rest.length === 0) return { mode: "offline", json, writeBaseline: false };
-	if (rest.length === 1 && rest[0] === "--write-baseline" && !json) return { mode: "offline", json, writeBaseline: true };
-	if (rest.length === 2 && rest[0] === "--live" && rest[1] !== undefined && /^https?:\/\/\S+$/.test(rest[1])) return { mode: "live", json, url: rest[1] };
+	if (rest.length === 0) {
+		if (source !== null) return { mode: "offline", json, writeBaseline: false, source };
+		return { mode: "offline", json, writeBaseline: false };
+	}
+	if (rest.length === 1 && rest[0] === "--write-baseline" && !json && source === null)
+		return { mode: "offline", json, writeBaseline: true };
+	if (rest.length === 2 && rest[0] === "--live" && rest[1] !== undefined && /^https?:\/\/\S+$/.test(rest[1]) && source === null)
+		return { mode: "live", json, url: rest[1] };
 	return { error: USAGE };
 }
+
 
 function readTextOrNull(path: string): string | null {
 	try {
@@ -338,6 +438,10 @@ export async function main(argv: readonly string[], io: EvalIo): Promise<number>
 	if (parsed.mode === "canary") return runDocsCanary(canaryIo(io, parsed.fixtures));
 
 	const docs = loadFixtureDocuments(io.fixtureDir ?? FIXTURE_DIR);
+	if (parsed.source !== undefined) {
+		const sources = parsed.source === "all" ? [...COMPARISON_SOURCES] : [parsed.source];
+		return runComparison(sources, { docs, now: io.now, json: parsed.json }, io);
+	}
 	const lexical = await runOffline(docs, io.now);
 	const server = await runServer(docs, io.now);
 	const baselinePath = io.baselinePath ?? BASELINE_PATH;

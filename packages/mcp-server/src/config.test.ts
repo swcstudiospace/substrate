@@ -803,3 +803,16 @@ describe("SUBSTRATE_RECONCILE_* (phase 78, D78-7)", () => {
 		}
 	});
 });
+
+describe("SUBSTRATE_FRESHNESS_LINEAR_TEAM", () => {
+	test("unset or blank keeps the production alerter inert: null, as today", () => {
+		expect(loadConfig({}).freshnessLinearTeam).toBeNull();
+		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "" }).freshnessLinearTeam).toBeNull();
+		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "   " }).freshnessLinearTeam).toBeNull();
+	});
+
+	test("a configured team id is kept, trimmed, and never throws boot", () => {
+		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "team-1" }).freshnessLinearTeam).toBe("team-1");
+		expect(loadConfig({ SUBSTRATE_FRESHNESS_LINEAR_TEAM: "  team-1  " }).freshnessLinearTeam).toBe("team-1");
+	});
+});

@@ -6,6 +6,7 @@
  * Every gate is checked before anything is read from the manifest or sent to a plane, so a server with `SUBSTRATE_CORPUS`
  * off, no index, or no LightRAG backend does nothing.
  */
+import type { IngestLagTracker } from "@substrate/observability";
 import { randomUUID } from "node:crypto";
 import {
 	CORPUS_PROTOCOL,
@@ -77,6 +78,8 @@ export interface CorpusServiceDeps {
 	anchor: { ports: () => AnchorVerifyPorts; verify?: AnchorVerifier | undefined };
 	/** The repository scope the doors that name repositories consult. Absent means scoping is off, as before. */
 	repoScope?: RepoScope | undefined;
+	/** Phase 93: the service-owned ingest-lag tracker the ingest feeds; absent leaves the ingest unfed, as before. */
+	ingestLag?: IngestLagTracker | null | undefined;
 }
 
 const MESSAGES: Readonly<Record<CorpusRefusalReason, string>> = {
@@ -220,7 +223,7 @@ export async function corpusIngestReply(deps: CorpusServiceDeps, raw: unknown, s
 	let changed = true;
 	try {
 		const response = await ingestCorpus(
-			{ store, plane, settings: deps.settings, emit: deps.emit, surface, sessionId, signal: deps.signal },
+			{ store, plane, settings: deps.settings, emit: deps.emit, surface, sessionId, signal: deps.signal, ingestLag: deps.ingestLag },
 			parsed.value,
 		);
 		const { counts } = response;

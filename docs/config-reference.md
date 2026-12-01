@@ -339,6 +339,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_METRICS_HISTORY_INTERVAL_S` | number | 60 | 15..3600 | 60 s. See `docs/observability.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_METRICS_HISTORY_TTL` | string | 14d | 1d..90d whole days | 14d; applied when the table is created. See `docs/observability.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_METRICS_HISTORY_SERIES` | mode | core | core \| extended (any case, trimmed; anything else is core and is named at boot) | core: the 11 core series, sampler and readback unchanged. See `docs/dashboards.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_FRESHNESS_LINEAR_TEAM` | string | none | Linear team id | no freshness alerts; the alerter stays inert and production briefs carry no staleness signal. See `docs/observability.md` | mcp-server/config.ts | yes |
 
 ## VPS runtime, doctor and disk guardrails
 

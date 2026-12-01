@@ -22,6 +22,7 @@
   "scripts": {
     "test": "bun test",
     "test:py": "python3 -m pytest packages/miner/tests packages/dispatcher/tests",
+    "test-stack": "bun scripts/test-stack.ts",
     "mcp": "bun packages/mcp-server/src/index.ts",
     "substrate": "bun packages/cli/src/index.ts",
     "ledger:coverage": "bun packages/cli/src/index.ts ledger coverage",

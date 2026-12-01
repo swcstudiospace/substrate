@@ -267,6 +267,12 @@ export interface SubstrateConfig {
 	/** The endpoint policy, the allow list, and each configured plane's endpoint class (phase 48). */
 	dbEndpoints: DbEndpointSettings;
 	linearApiKey: string | undefined;
+	/**
+	 * Phase 93: the Linear team the ingest-freshness alert files in
+	 * (`SUBSTRATE_FRESHNESS_LINEAR_TEAM`). Null when unset: the production
+	 * alerter stays null and the scheduled tick is a no-op, as today.
+	 */
+	freshnessLinearTeam: string | null;
 	notionApiKey: string | undefined;
 	notionTaskGraphDataSource: string;
 	/**
@@ -1146,6 +1152,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		dbEndpoints,
 		...cache,
 		linearApiKey: env.LINEAR_API_KEY?.trim() || undefined,
+		freshnessLinearTeam: env.SUBSTRATE_FRESHNESS_LINEAR_TEAM?.trim() || null,
 		notionApiKey: env.NOTION_API_KEY?.trim() || undefined,
 		notionTaskGraphDataSource: env.NOTION_TASK_GRAPH_DS?.trim() || "be3418f0-d2d8-411b-8677-fa8a95ee63be",
 		hermesLinearUrl: (env.HERMES_LINEAR_URL?.trim() || DEFAULT_HERMES_LINEAR_URL).replace(/\/+$/, ""),

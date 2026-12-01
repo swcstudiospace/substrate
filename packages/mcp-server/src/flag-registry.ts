@@ -1021,6 +1021,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_METRICS_HISTORY_INTERVAL_S", kind: "number", plane: "observability", default: "60", allowed: "15..3600", unset: "60 s", readBy: "mcp-server/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_METRICS_HISTORY_TTL", kind: "string", plane: "observability", default: "14d", allowed: "1d..90d whole days", unset: "14d; applied when the table is created", readBy: "mcp-server/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_METRICS_HISTORY_SERIES", kind: "mode", plane: "observability", default: "core", allowed: "core | extended (any case, trimmed; anything else is core and is named at boot)", unset: "core: the 11 core series, sampler and readback unchanged", readBy: "mcp-server/config.ts", documented: true, doc: "docs/dashboards.md" },
+	{ name: "SUBSTRATE_FRESHNESS_LINEAR_TEAM", kind: "string", plane: "observability", default: "none", allowed: "Linear team id", unset: "no freshness alerts; the alerter stays inert and production briefs carry no staleness signal", readBy: "mcp-server/config.ts", documented: true, doc: "docs/observability.md" },
 
 	// ── vps ───────────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_DOCTOR_EMIT", kind: "toggle", plane: "vps", default: "off", allowed: "1", unset: "doctor --emit only prints a hint", readBy: "scripts/doctor-runtime.ts", documented: true, doc: "docs/runbooks/production-parity.md" },

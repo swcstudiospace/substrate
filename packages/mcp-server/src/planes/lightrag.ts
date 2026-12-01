@@ -37,6 +37,7 @@
  * `Authorization` bearer would be validated as a JWT first and fail every
  * call in API-key mode.
  */
+import { createHash } from "node:crypto";
 import type { LightragConfig } from "../config.ts";
 import { planningPageKey } from "../planning-hash-store.ts";
 import { redact } from "../redact.ts";
@@ -127,6 +128,56 @@ export interface LightragRetrievalRequest {
 
 /** The most results one retrieval may ask for (D25-03). */
 export const MAX_LIGHTRAG_TOP_K = 10;
+
+/**
+ * The most question characters one LightRAG retrieval sends (code points, not
+ * UTF-16 units, so astral-plane text is never split mid-character). 2000 to
+ * match `STEERING_CAP` in `../docs-search.ts`: the steering appendix riding
+ * with the same question is already capped at 2000, so the question itself
+ * gets the same budget. Enforced in `queryWithGraph`, the single choke point
+ * every retrieval (`retrieveChunks`, `retrieveForSearch`, `queryForTool`)
+ * funnels through, so upstream augmentation (steering, hint entities) is
+ * covered too.
+ *
+ * Choice: cap, not refusal. Retrieval is read-only: refusing an oversized
+ * question would push the turn into the degraded/Hindsight-fallback path,
+ * while capping still answers from the question's head. The cut is never
+ * silent (the `…[truncated]` suffix, after `ISSUE_TRUNCATED` in
+ * `../service.ts`), and the fingerprint below reports it. Refusal stays
+ * reserved for the empty query, which has nothing to answer from.
+ */
+export const MAX_LIGHTRAG_QUERY_CHARS = 2000;
+
+/** The visible suffix a capped query carries, so the cut is never silent. */
+export const LIGHTRAG_QUERY_TRUNCATED_SUFFIX = "…[truncated]";
+
+/** A question cut to the wire budget: the text sent, and whether it was cut. */
+function boundQuestion(query: string): { query: string; truncated: boolean } {
+	const points = Array.from(query);
+	if (points.length <= MAX_LIGHTRAG_QUERY_CHARS) return { query, truncated: false };
+	const suffixPoints = Array.from(LIGHTRAG_QUERY_TRUNCATED_SUFFIX).length;
+	const head = points.slice(0, MAX_LIGHTRAG_QUERY_CHARS - suffixPoints).join("");
+	return { query: `${head}${LIGHTRAG_QUERY_TRUNCATED_SUFFIX}`, truncated: true };
+}
+
+/**
+ * The per-query fingerprint every query-path response carries. `hash` is the
+ * SHA-256 (hex) of the exact query text sent on the wire — post-prefix-strip,
+ * post-cap — so identical turns hash alike and any difference (including a
+ * truncation cut) hashes differently. Lengths are code points. No raw text
+ * travels here, and the LightRAG key never appears in a query, so there is no
+ * secret to leak through it. Optional in the type so older fakes and
+ * cross-plane test doubles still compile; the plane functions below always
+ * set it.
+ */
+export interface LightragQueryFingerprint {
+	hash: string;
+	receivedChars: number;
+	sentChars: number;
+	truncated: boolean;
+	mode: LightragQueryMode;
+	topK: number;
+}
 
 const QUERY_MODE_PREFIXES: Readonly<Record<string, LightragQueryMode>> = {
 	"/mix": "mix",
@@ -454,8 +505,8 @@ export function readGraphDetail(data: unknown, mode: LightragQueryMode): Lightra
 }
 
 export type LightragQueryOutcome =
-	| { ok: true; chunks: DocsChunk[]; detail: LightragGraphDetail }
-	| { ok: false; reason: string };
+	| { ok: true; chunks: DocsChunk[]; detail: LightragGraphDetail; fingerprint?: LightragQueryFingerprint }
+	| { ok: false; reason: string; fingerprint?: LightragQueryFingerprint };
 
 /**
  * `retrieveChunks` with the graph detail kept: the docs-search dispatch
@@ -468,17 +519,26 @@ export async function queryWithGraph(
 	fetchImpl: FetchLike = fetch,
 	opts: { mode?: LightragQueryMode; topK?: number; timeoutMs?: number } = {},
 ): Promise<LightragQueryOutcome> {
-	if (question.trim().length === 0) return { ok: false, reason: "lightrag: empty query" };
+	const receivedChars = Array.from(question).length;
 	const resolved = resolveQueryMode(question, opts.mode, config.queryMode);
-	if (resolved.query.trim().length === 0) return { ok: false, reason: "lightrag: empty query" };
 	const topK = Math.max(1, Math.min(opts.topK ?? MAX_LIGHTRAG_TOP_K, MAX_LIGHTRAG_TOP_K));
+	const bounded = boundQuestion(resolved.query);
+	const fingerprint: LightragQueryFingerprint = {
+		hash: createHash("sha256").update(bounded.query, "utf8").digest("hex"),
+		receivedChars,
+		sentChars: Array.from(bounded.query).length,
+		truncated: bounded.truncated,
+		mode: resolved.mode,
+		topK,
+	};
+	if (bounded.query.trim().length === 0) return { ok: false, reason: "lightrag: empty query", fingerprint };
 	const answered = await call(config, fetchImpl, "/query", {
 		method: "POST",
 		json: true,
-		body: JSON.stringify({ query: resolved.query, mode: resolved.mode, top_k: topK, only_need_context: true }),
+		body: JSON.stringify({ query: bounded.query, mode: resolved.mode, top_k: topK, only_need_context: true }),
 		timeoutMs: opts.timeoutMs ?? 4000,
 	});
-	if (!answered.ok) return answered;
+	if (!answered.ok) return { ...answered, fingerprint };
 	const data = dataOf(answered.body);
 	const chunks: DocsChunk[] = [];
 	for (const entry of contextEntries(data, answered.body)) {
@@ -488,9 +548,9 @@ export async function queryWithGraph(
 	if (chunks.length === 0) {
 		// An actually empty payload is a shape failure, never a silent
 		// empty answer.
-		return { ok: false, reason: "lightrag: unexpected response shape" };
+		return { ok: false, reason: "lightrag: unexpected response shape", fingerprint };
 	}
-	return { ok: true, chunks, detail: readGraphDetail(data, resolved.mode) };
+	return { ok: true, chunks, detail: readGraphDetail(data, resolved.mode), fingerprint };
 }
 
 /**
@@ -996,8 +1056,8 @@ export async function probeLightrag(
 export const LIGHTRAG_SNIPPET_CAP = 1200;
 
 export type LightragToolOutcome =
-	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode }
-	| { ok: false; reason: string; detail?: string };
+	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
+	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint };
 
 /**
  * The query the `docs_lightrag_query` tool and `POST /docs/lightrag/query`
@@ -1030,6 +1090,6 @@ export async function queryForTool(
 			score: chunk.score ?? 0,
 		});
 	}
-	if (chunks.length === 0) return { ok: false, reason: "lightrag: unexpected response shape" };
-	return { ok: true, chunks, mode: answered.detail.mode };
+	if (chunks.length === 0) return { ok: false, reason: "lightrag: unexpected response shape", ...(answered.fingerprint !== undefined ? { fingerprint: answered.fingerprint } : {}) };
+	return { ok: true, chunks, mode: answered.detail.mode, ...(answered.fingerprint !== undefined ? { fingerprint: answered.fingerprint } : {}) };
 }
