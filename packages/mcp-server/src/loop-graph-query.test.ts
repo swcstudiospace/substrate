@@ -22,7 +22,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import type { Frontier } from "../../graph/src/frontier.ts";
 import { parseLoopTransition } from "./loop-event.ts";
+import { cacheFrontier, readFrontierCache, type CacheLike } from "./loop-hotstate.ts";
 import {
 	computeDrift,
 	graphBlockedBy,
@@ -135,9 +137,9 @@ function fixtureGraph(): LoopGraph {
 }
 
 describe("graph_frontier", () => {
-	test("frontier answers match the oracle fixture", () => {
+	test("frontier answers match the oracle fixture", async () => {
 		const deps = fakeDeps();
-		const result = graphFrontier(deps, fixtureGraph(), [], NOW_MS);
+		const result = await graphFrontier(deps, fixtureGraph(), [], NOW_MS);
 		expect(result.graph_id).toBe(GRAPH_ID);
 		// b is ready (a completed); c waits on b; d is running.
 		expect(result.frontier.map((node) => node.node_id)).toEqual(["b"]);
@@ -146,13 +148,13 @@ describe("graph_frontier", () => {
 });
 
 describe("drift", () => {
-	test("drift is zero on a healthy graph, non-zero when a projected state is sabotaged", () => {
+	test("drift is zero on a healthy graph, non-zero when a projected state is sabotaged", async () => {
 		const graph = fixtureGraph();
 		const events = [
 			transition({ node_id: "b", from_state: "ready", to_state: "running", seq: 5, wall_ts: new Date(NOW_MS - 1_000).toISOString() }),
 			transition({ node_id: "c", from_state: "backlog", to_state: "ready", seq: 6, wall_ts: new Date(NOW_MS - 500).toISOString() }),
 		];
-		const healthy = graphFrontier(fakeDeps(), graph, events, NOW_MS);
+		const healthy = await graphFrontier(fakeDeps(), graph, events, NOW_MS);
 		const healthyDrift: DriftSection = healthy.drift;
 		expect(healthyDrift.stale).toBe(false);
 		expect(healthyDrift.projectedThroughSeq).toBe(6);
@@ -167,7 +169,7 @@ describe("drift", () => {
 			nodeC.state = "backlog";
 			return delta;
 		});
-		const bad = graphFrontier(sabotaged, graph, events, NOW_MS);
+		const bad = await graphFrontier(sabotaged, graph, events, NOW_MS);
 		expect(bad.drift.stale).toBe(true);
 		expect(bad.drift.projectedThroughSeq).toBeLessThan(bad.drift.fsmSeq);
 		expect(bad.drift.fsmSeq).toBe(6);
@@ -262,7 +264,7 @@ describe("registration", () => {
 });
 
 describe("benchmark: 10,000-node graph", () => {
-	test("frontier answers a 10k-node chain within the op counter; timings printed", () => {
+	test("frontier answers a 10k-node chain within the op counter; timings printed", async () => {
 		const N = 10_000;
 		const nodes = Array.from({ length: N }, (_, i) => ({ node_id: `n-${i}`, state: i === 0 ? "completed" : "backlog" }));
 		const edges = Array.from({ length: N - 1 }, (_, i) => ({ from_node: `n-${i + 1}`, to_node: `n-${i}`, kind: "requires" }));
@@ -275,7 +277,7 @@ describe("benchmark: 10,000-node graph", () => {
 		const samples: number[] = [];
 		for (let run = 0; run < RUNS; run += 1) {
 			const started = performance.now();
-			const result = graphFrontier(deps, graph, events, NOW_MS);
+			const result = await graphFrontier(deps, graph, events, NOW_MS);
 			samples.push(performance.now() - started);
 			expect(result.frontier.map((node) => node.node_id)).toEqual(["n-1"]);
 		}
@@ -286,5 +288,124 @@ describe("benchmark: 10,000-node graph", () => {
 		const mean = samples.reduce((sum, ms) => sum + ms, 0) / samples.length;
 		const p95 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))] ?? 0;
 		console.info(`graph_frontier 10k-chain: runs=${RUNS} mean=${mean.toFixed(2)}ms p95=${p95.toFixed(2)}ms visits=${deps.visits}`);
+	});
+});
+
+const TRUTH_FRONTIER: Frontier = { ready: ["truth-ready"], blocked: [], terminal: [] };
+const CACHED_FRONTIER: Frontier = { ready: ["cached-ready"], blocked: [], terminal: [] };
+
+/** An in-memory `CacheLike` with access counters so flag-off can prove the cache was never touched. */
+class FakeHotCache implements CacheLike {
+	readonly values = new Map<string, string>();
+	gets = 0;
+	sets = 0;
+
+	async get(key: string): Promise<string | null> {
+		this.gets += 1;
+		return this.values.get(key) ?? null;
+	}
+
+	async set(key: string, value: string, _ttlSeconds: number): Promise<void> {
+		this.sets += 1;
+		this.values.set(key, value);
+	}
+
+	async del(key: string): Promise<unknown> {
+		this.values.delete(key);
+		return 1;
+	}
+}
+
+function cacheDeps(cache: CacheLike, calls?: { frontier: number }): LoopGraphDeps {
+	return {
+		projectLoopTransitions: foldProjector,
+		frontier: () => {
+			if (calls !== undefined) calls.frontier += 1;
+			return TRUTH_FRONTIER;
+		},
+		graphHealth: (graph: LoopGraph) => ({ node_count: graph.nodes.length }),
+		frontierCache: { cache, ttlMs: 60_000, maxStaleMs: 5_000 },
+	};
+}
+
+async function withLoopCacheEnv(value: string | undefined, run: () => Promise<void>): Promise<void> {
+	const previous = process.env.SUBSTRATE_LOOP_CACHE;
+	if (value === undefined) delete process.env.SUBSTRATE_LOOP_CACHE;
+	else process.env.SUBSTRATE_LOOP_CACHE = value;
+	try {
+		await run();
+	} finally {
+		if (previous === undefined) delete process.env.SUBSTRATE_LOOP_CACHE;
+		else process.env.SUBSTRATE_LOOP_CACHE = previous;
+	}
+}
+
+describe("graph_frontier cache (SUBSTRATE_LOOP_CACHE)", () => {
+	test("flag off: deps called as before, cache never read or written", async () => {
+		await withLoopCacheEnv(undefined, async () => {
+			const fake = new FakeHotCache();
+			const calls = { frontier: 0 };
+			const raw = graphFrontier(cacheDeps(fake, calls), fixtureGraph(), [], NOW_MS);
+			expect(raw instanceof Promise).toBe(false);
+			const result = await raw;
+			expect(result.frontier).toEqual([{ node_id: "truth-ready", state: null, phase: null }]);
+			expect(result.drift).toEqual({ stale: false, projectedThroughSeq: 0, fsmSeq: 0, lagMs: 0 });
+			expect(calls.frontier).toBe(1);
+			expect(fake.gets).toBe(0);
+			expect(fake.sets).toBe(0);
+		});
+	});
+
+	test("flag on with a fresh cache: the hint is served, no repopulate", async () => {
+		await withLoopCacheEnv("on", async () => {
+			const fake = new FakeHotCache();
+			await cacheFrontier(fake, GRAPH_ID, CACHED_FRONTIER, 60_000, NOW_MS - 1_000);
+			const setsBefore = fake.sets;
+			const result = await graphFrontier(cacheDeps(fake), fixtureGraph(), [], NOW_MS);
+			expect(result.frontier).toEqual([{ node_id: "cached-ready", state: null, phase: null }]);
+			expect(result.drift).toEqual({ stale: false, projectedThroughSeq: 0, fsmSeq: 0, lagMs: 0 });
+			expect(fake.sets).toBe(setsBefore);
+			expect((await readFrontierCache(fake, GRAPH_ID, NOW_MS, 5_000)).frontier).toEqual(CACHED_FRONTIER);
+		});
+	});
+
+	test("flag on with a stale cache: truth is served and the cache is repopulated", async () => {
+		await withLoopCacheEnv("on", async () => {
+			const fake = new FakeHotCache();
+			await cacheFrontier(fake, GRAPH_ID, CACHED_FRONTIER, 60_000, NOW_MS - 10_000);
+			const result = await graphFrontier(cacheDeps(fake), fixtureGraph(), [], NOW_MS);
+			expect(result.frontier).toEqual([{ node_id: "truth-ready", state: null, phase: null }]);
+			expect((await readFrontierCache(fake, GRAPH_ID, NOW_MS, 5_000)).frontier).toEqual(TRUTH_FRONTIER);
+		});
+	});
+
+	test("flag on with a cache miss: truth is served and the cache is repopulated", async () => {
+		await withLoopCacheEnv("on", async () => {
+			const fake = new FakeHotCache();
+			const result = await graphFrontier(cacheDeps(fake), fixtureGraph(), [], NOW_MS);
+			expect(result.frontier).toEqual([{ node_id: "truth-ready", state: null, phase: null }]);
+			expect((await readFrontierCache(fake, GRAPH_ID, NOW_MS, 5_000)).frontier).toEqual(TRUTH_FRONTIER);
+		});
+	});
+
+	test("cache errors fail open to truth", async () => {
+		await withLoopCacheEnv("on", async () => {
+			class ThrowingCache implements CacheLike {
+				async get(_key: string): Promise<string | null> {
+					throw new Error("cache down");
+				}
+
+				async set(_key: string, _value: string, _ttlSeconds: number): Promise<void> {
+					throw new Error("cache down");
+				}
+
+				async del(_key: string): Promise<unknown> {
+					throw new Error("cache down");
+				}
+			}
+			const result = await graphFrontier(cacheDeps(new ThrowingCache()), fixtureGraph(), [], NOW_MS);
+			expect(result.frontier).toEqual([{ node_id: "truth-ready", state: null, phase: null }]);
+			expect(result.drift).toEqual({ stale: false, projectedThroughSeq: 0, fsmSeq: 0, lagMs: 0 });
+		});
 	});
 });
