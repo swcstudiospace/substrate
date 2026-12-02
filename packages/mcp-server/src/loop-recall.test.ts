@@ -106,3 +106,61 @@ describe("buildRecallPack", () => {
 		expect(calls.failurePatterns).toEqual([QUERY]);
 	});
 });
+
+describe("buildRecallPack (additional coverage)", () => {
+	test("discuss phase filters lessons by discuss and keeps multi-item order and counts", () => {
+		const { sources } = countingSources({
+			priorNodes: () => [
+				{ nodeId: "node-a", outcome: "shipped", similarity: 0.5 },
+				{ nodeId: "node-b", outcome: "failed", similarity: 0.7 },
+			],
+			lessons: () => [
+				{ id: "lesson-1", phase: "discuss", text: "ask before deciding" },
+				{ id: "lesson-2", phase: "plan", text: "plan text ignored here" },
+				{ id: "lesson-3", phase: "discuss", text: "write the options down" },
+				{ id: "lesson-4", phase: "execute", text: "execute text ignored here" },
+			],
+			failurePatterns: () => [
+				{ kind: "code", pattern: "first code pattern" },
+				{ kind: "research", pattern: "ignored kind" },
+				{ kind: "code", pattern: "second code pattern" },
+			],
+		});
+
+		const pack = buildRecallPack({ ...QUERY, phase: "discuss", sources });
+
+		expect(pack.phase).toBe("discuss");
+		expect(pack.prior.map((node) => node.nodeId)).toEqual(["node-b", "node-a"]);
+		expect(pack.lessons.map((lesson) => lesson.id)).toEqual(["lesson-1", "lesson-3"]);
+		expect(pack.patterns.map((pattern) => pattern.pattern)).toEqual(["first code pattern", "second code pattern"]);
+		expect(pack.counts).toEqual({ prior: 2, lessons: 2, patterns: 2 });
+	});
+
+	test("equal similarities keep source order under descending sort", () => {
+		const { sources } = countingSources({
+			priorNodes: () => [
+				{ nodeId: "node-first", outcome: "shipped", similarity: 0.6 },
+				{ nodeId: "node-top", outcome: "shipped", similarity: 0.9 },
+				{ nodeId: "node-second", outcome: "failed", similarity: 0.6 },
+			],
+		});
+
+		const pack = buildRecallPack({ ...QUERY, sources });
+
+		expect(pack.prior.map((node) => node.nodeId)).toEqual(["node-top", "node-first", "node-second"]);
+	});
+
+	test("a throwing prior-node source propagates and no later source runs", () => {
+		const { sources, calls } = countingSources({
+			priorNodes: () => {
+				throw new Error("recall source down");
+			},
+			lessons: () => [{ id: "lesson-1", phase: "plan", text: "must not be reached" }],
+		});
+
+		expect(() => buildRecallPack({ ...QUERY, sources })).toThrow("recall source down");
+		expect(calls.priorNodes).toEqual([QUERY]);
+		expect(calls.lessons).toEqual([]);
+		expect(calls.failurePatterns).toEqual([]);
+	});
+});

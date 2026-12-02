@@ -182,3 +182,127 @@ describe("gate and presence TTL semantics (fake clock)", () => {
 		expect(await readPresence<string>(fake, "s1", T0 + 3_500)).toBeNull();
 	});
 });
+
+describe("frontier staleness boundary and envelope validation", () => {
+	test("nowMs behind computedAtMs clamps age to zero and reads fresh", async () => {
+		const fake = new FakeHotCache();
+		await cacheFrontier(fake, "g1", FRONTIER, 60_000, T0);
+
+		const behind = await readFrontierCache(fake, "g1", T0 - 5_000, 5_000);
+
+		expect(behind.frontier).toEqual(FRONTIER);
+		expect(behind.ageMs).toBe(0);
+		expect(behind.stale).toBe(false);
+	});
+
+	test("a non-JSON entry and a wrong-shape envelope both read as a miss", async () => {
+		const fake = new FakeHotCache();
+		await fake.set(frontierCacheKey("g1"), "not-json{{{", 60);
+		await fake.set(frontierCacheKey("g2"), JSON.stringify({ computedAtMs: "soon" }), 60);
+
+		for (const graphId of ["g1", "g2"]) {
+			const read = await readFrontierCache(fake, graphId, T0, 5_000);
+			expect(read.frontier).toBeNull();
+			expect(read.ageMs).toBe(Number.POSITIVE_INFINITY);
+			expect(read.stale).toBe(true);
+		}
+	});
+
+	test("readFrontierCache rejects a negative or non-finite maxStaleMs", async () => {
+		const fake = new FakeHotCache();
+		await cacheFrontier(fake, "g1", FRONTIER, 60_000, T0);
+
+		await expect(readFrontierCache(fake, "g1", T0, -1)).rejects.toThrow(RangeError);
+		await expect(readFrontierCache(fake, "g1", T0, Number.NaN)).rejects.toThrow(RangeError);
+	});
+
+	test("cacheFrontier rejects a non-positive or non-finite ttlMs", async () => {
+		const fake = new FakeHotCache();
+
+		await expect(cacheFrontier(fake, "g1", FRONTIER, 0, T0)).rejects.toThrow(RangeError);
+		await expect(cacheFrontier(fake, "g1", FRONTIER, Number.NaN, T0)).rejects.toThrow(RangeError);
+	});
+
+	test("a frontier hint expires at its TTL and re-caching replaces it with a fresh age", async () => {
+		const fake = new FakeHotCache();
+		await cacheFrontier(fake, "g1", FRONTIER, 1_000, T0);
+		fake.nowMs = T0 + 1_000;
+		const expired = await readFrontierCache(fake, "g1", T0 + 1_000, 5_000);
+		expect(expired.frontier).toBeNull();
+		expect(expired.stale).toBe(true);
+
+		const replacement: Frontier = { ready: ["x"], blocked: [], terminal: [] };
+		fake.nowMs = T0 + 60_000;
+		await cacheFrontier(fake, "g1", replacement, 60_000, T0 + 60_000);
+		const reRead = await readFrontierCache(fake, "g1", T0 + 61_000, 5_000);
+		expect(reRead.frontier).toEqual(replacement);
+		expect(reRead.ageMs).toBe(1_000);
+		expect(reRead.stale).toBe(false);
+	});
+
+	test("an empty-string graph id event invalidates nothing", async () => {
+		const fake = new FakeHotCache();
+		await cacheFrontier(fake, "g1", FRONTIER, 60_000, T0);
+
+		await onLoopTransition(fake, { graph_id: "" });
+
+		expect((await readFrontierCache(fake, "g1", T0, 5_000)).frontier).toEqual(FRONTIER);
+	});
+});
+
+describe("gate and presence hint enrichment", () => {
+	test("gate hint age clamps at zero when nowMs precedes setAtMs", async () => {
+		const fake = new FakeHotCache();
+		await setGatePending(fake, "g1", "n1", "pending", 60_000, T0);
+
+		expect(await readGatePending<string>(fake, "g1", "n1", T0 - 1_000)).toEqual({
+			value: "pending",
+			setAtMs: T0,
+			ageMs: 0,
+		});
+	});
+
+	test("a corrupt gate entry reads as null and a different node misses", async () => {
+		const fake = new FakeHotCache();
+		await fake.set(gatePendingKey("g1", "n1"), "{{{corrupt", 60);
+
+		expect(await readGatePending<string>(fake, "g1", "n1", T0)).toBeNull();
+
+		await setGatePending(fake, "g1", "n1", "pending", 60_000, T0);
+		expect(await readGatePending<string>(fake, "g1", "n2", T0)).toBeNull();
+	});
+
+	test("overwriting a gate hint serves the new value with the new setAtMs", async () => {
+		const fake = new FakeHotCache();
+		await setGatePending(fake, "g1", "n1", "first", 60_000, T0);
+		await setGatePending(fake, "g1", "n1", "second", 60_000, T0 + 3_000);
+
+		expect(await readGatePending<string>(fake, "g1", "n1", T0 + 4_000)).toEqual({
+			value: "second",
+			setAtMs: T0 + 3_000,
+			ageMs: 1_000,
+		});
+	});
+
+	test("presence TTL rounds up to whole seconds", async () => {
+		const fake = new FakeHotCache();
+		await setPresence(fake, "s1", "active", 1_500, T0);
+
+		expect((await readPresence<string>(fake, "s1", T0 + 1_999))?.value).toBe("active");
+
+		fake.nowMs = T0 + 2_000;
+		expect(await readPresence<string>(fake, "s1", T0 + 2_000)).toBeNull();
+	});
+
+	test("presence refresh stores the refreshed value, not just a new TTL", async () => {
+		const fake = new FakeHotCache();
+		await setPresence(fake, "s1", "before", 60_000, T0);
+		await refreshPresence(fake, "s1", "after", 60_000, T0 + 5_000);
+
+		expect(await readPresence<string>(fake, "s1", T0 + 6_000)).toEqual({
+			value: "after",
+			setAtMs: T0 + 5_000,
+			ageMs: 1_000,
+		});
+	});
+});
