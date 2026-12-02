@@ -9,7 +9,7 @@
  * delta, no duplicated history.
  */
 import { describe, expect, test } from "bun:test";
-import { applyLoopGraphDelta, type LoopGraphDelta, type LoopGraphRegisterPlan, type LoopTransition, projectLoopTransitions } from "./loop-graph.ts";
+import { __loopProjectionWork, __resetLoopProjectionWork, applyLoopGraphDelta, type LoopGraphDelta, type LoopGraphRegisterPlan, type LoopTransition, projectLoopTransitions } from "./loop-graph.ts";
 
 let keyCounter = 0;
 
@@ -121,6 +121,33 @@ describe("projectLoopTransitions idempotency", () => {
 			transition({ node_id: "B", seq: 1, phase: "verify", from_state: "execute", to_state: "verify" }),
 		];
 		expect(projectLoopTransitions([...events].reverse(), null)).toEqual(projectLoopTransitions(events, null));
+	});
+});
+
+describe("projectLoopTransitions incremental ingest", () => {
+	test("100 incremental chunks do not re-normalise the accumulated prior", () => {
+		const n = 1000;
+		const chunkSize = 10;
+		const events: LoopTransition[] = [];
+		for (let i = 0; i < n; i++) {
+			events.push(transition({ node_id: `wu-${String(i).padStart(4, "0")}`, seq: i + 1, phase: i % 2 === 0 ? "discuss" : "execute", from_state: "new", to_state: i % 2 === 0 ? "discuss" : "running", idempotency_key: `loop:inc:${i}` }));
+		}
+		// Seed a prior delta carrying accumulated history (one entry per node),
+		// the way the bench's fixture delta does.
+		const seed = projectLoopTransitions(events.slice(0, 100), null);
+		expect(seed.nodes).toHaveLength(100);
+		__resetLoopProjectionWork();
+		let delta: LoopGraphDelta = seed;
+		for (let offset = 100; offset < events.length; offset += chunkSize) {
+			delta = projectLoopTransitions(events.slice(offset, offset + chunkSize), delta);
+		}
+		expect(delta.nodes).toHaveLength(n);
+		// Without the incremental cache this re-normalises ~sum of accumulated
+		// history sizes per chunk (~80k entries); with it, prior history is
+		// normalised once (cached under the seed chain) and only the ~900 new
+		// nodes' histories are ever scanned for loop-backs.
+		expect(__loopProjectionWork.normalisedPriorHistoryEntries).toBeLessThan(5_000);
+		expect(__loopProjectionWork.loopbackHistoriesScanned).toBeLessThan(5_000);
 	});
 });
 
