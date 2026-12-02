@@ -333,28 +333,57 @@ function countLoopbacks(history: ReadonlyArray<LoopStateHistoryEntry>): number {
 	return count;
 }
 
-/**
- * Project parsed transition events into a graph delta, on top of `prior`.
- * Pure and deterministic: outputs are sorted (nodes by graph then id,
- * edges by graph/kind/from/to, history chronologically), and re-projecting
- * the same events over the returned delta is a no-op.
- */
-export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, prior?: LoopGraphPrior): LoopGraphDelta {
-	const drafts = new Map<string, DraftNode>();
-	const depends = new Map<string, PriorEdge>();
-	const priorLoopbacks = new Map<string, PriorEdge>();
+/** Work counters proving chunked projection never re-normalises accumulated prior material. */
+export const __loopProjectionWork = {
+	normalisedPriorHistoryEntries: 0,
+	normalisedPriorEdges: 0,
+	loopbackHistoriesScanned: 0,
+};
 
+export function __resetLoopProjectionWork(): void {
+	__loopProjectionWork.normalisedPriorHistoryEntries = 0;
+	__loopProjectionWork.normalisedPriorEdges = 0;
+	__loopProjectionWork.loopbackHistoriesScanned = 0;
+}
+
+/**
+ * Normalised prior state, cached per prior object so a chunked ingest only
+ * pays for the new events plus the output. The cache identity is the exact
+ * object handed in as `prior`: deltas returned by `projectLoopTransitions`
+ * are registered on return, so the bench's chain of chunks reuses the same
+ * normalised drafts instead of re-normalising the accumulated history.
+ */
+interface ProjectorCache {
+	drafts: Map<string, DraftNode>;
+	depends: Map<string, PriorEdge>;
+	priorLoopbacks: Map<string, PriorEdge>;
+	historyKeys: Map<string, Set<string>>;
+	loopbackCount: Map<string, number>;
+	hasUnknownPhase: Map<string, boolean>;
+	priorGraphId: string | null;
+}
+
+const projectorCaches = new WeakMap<object, ProjectorCache>();
+
+/** The idempotency identity of one history entry (mirrors the former scan). */
+function historyKey(entry: LoopStateHistoryEntry): string {
+	return `${entry.seq}\u0000${entry.wall_ts}\u0000${entry.from}\u0000${entry.to}\u0000${entry.correlation_id}\u0000${entry.inferred ? "1" : "0"}\u0000${entry.idempotency_key}`;
+}
+
+/** Build the normalised cache for a first-seen prior (the only full scan). */
+function buildPriorCache(prior: LoopGraphPrior, events: ReadonlyArray<LoopTransition>): ProjectorCache {
+	const cache: ProjectorCache = { drafts: new Map(), depends: new Map(), priorLoopbacks: new Map(), historyKeys: new Map(), loopbackCount: new Map(), hasUnknownPhase: new Map(), priorGraphId: null };
 	// A sibling-shaped prior (`{ graph }` with no top-level nodes/edges) reads
 	// through its graph view; all other priors read their top level.
 	const priorRecord = prior as { nodes?: ReadonlyArray<Record<string, unknown>>; edges?: ReadonlyArray<Record<string, unknown>>; graph?: LoopGraphView } | null | undefined;
 	const priorNodes = (priorRecord?.nodes ?? priorRecord?.graph?.nodes ?? []) as ReadonlyArray<Record<string, unknown>>;
-	const priorGraphId = prior && "graph_id" in prior && typeof prior.graph_id === "string" ? prior.graph_id : (priorRecord?.graph?.graph_id ?? null);
+	cache.priorGraphId = prior && "graph_id" in prior && typeof prior.graph_id === "string" ? prior.graph_id : (priorRecord?.graph?.graph_id ?? null);
 	for (const raw of priorNodes) {
 		const id = typeof raw["id"] === "string" ? raw["id"] : typeof raw["node_id"] === "string" ? raw["node_id"] : null;
 		if (id === null) continue;
-		const graphId = typeof raw["graphId"] === "string" ? raw["graphId"] : typeof raw["graph_id"] === "string" ? raw["graph_id"] : (priorGraphId ?? (events[0]?.graph_id ?? ""));
+		const graphId = typeof raw["graphId"] === "string" ? raw["graphId"] : typeof raw["graph_id"] === "string" ? raw["graph_id"] : (cache.priorGraphId ?? (events[0]?.graph_id ?? ""));
 		const key = nodeKey(graphId, id);
-		if (drafts.has(key)) continue;
+		if (cache.drafts.has(key)) continue;
 		const draft = newDraft(id, graphId);
 		const typeRaw = raw["type"];
 		draft.type = typeRaw === "phase" || typeRaw === "plan" || typeRaw === "workunit" ? typeRaw : null;
@@ -362,9 +391,11 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 		draft.phase = asPhase(raw["phase"]);
 		const historyRaw = Array.isArray(raw["stateHistory"]) ? raw["stateHistory"] : Array.isArray(raw["state_history"]) ? raw["state_history"] : [];
 		for (const entryRaw of historyRaw) {
+			__loopProjectionWork.normalisedPriorHistoryEntries += 1;
 			const entry = normaliseHistoryEntry(entryRaw as Record<string, unknown>);
 			if (entry) draft.history.push(entry);
 		}
+		cache.historyKeys.set(key, new Set(draft.history.map(historyKey)));
 		if (draft.history.length > 0) {
 			const provenanceRaw = raw["provenance"];
 			draft.provenance =
@@ -380,20 +411,54 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 			draft.schema_version = typeof raw["schema_version"] === "string" ? raw["schema_version"] : draft.provenance !== "legacy" ? draft.provenance.schema_version : null;
 			draft.correlation_id = typeof raw["correlation_id"] === "string" ? raw["correlation_id"] : draft.provenance !== "legacy" ? draft.provenance.correlation_id : null;
 		}
-		drafts.set(key, draft);
+		cache.drafts.set(key, draft);
 	}
-
 	const priorEdges = (priorRecord?.edges ?? priorRecord?.graph?.edges ?? []) as ReadonlyArray<Record<string, unknown>>;
 	for (const raw of priorEdges) {
-		const edge = normalisePriorEdge(raw, priorGraphId);
+		__loopProjectionWork.normalisedPriorEdges += 1;
+		const edge = normalisePriorEdge(raw, cache.priorGraphId);
 		if (!edge) continue;
 		const key = edgeKey(edge.graphId, edge.from, edge.to, edge.kind);
 		if (edge.kind === "loopback") {
-			if (!priorLoopbacks.has(key)) priorLoopbacks.set(key, edge);
-		} else if (!depends.has(key)) {
-			depends.set(key, edge);
+			if (!cache.priorLoopbacks.has(key)) cache.priorLoopbacks.set(key, edge);
+		} else if (!cache.depends.has(key)) {
+			cache.depends.set(key, edge);
 		}
 	}
+	return cache;
+}
+
+/**
+ * Project parsed transition events into a graph delta, on top of `prior`.
+ * Pure and deterministic: outputs are sorted (nodes by graph then id,
+ * edges by graph/kind/from/to, history chronologically), and re-projecting
+ * the same events over the returned delta is a no-op.
+ *
+ * Incremental: the normalised prior is cached under the exact `prior`
+ * object (and every returned delta is registered), so a chunked ingest
+ * costs O(new events + output) per chunk — prior history/edges are
+ * normalised once, and loop-back counts are recomputed only for nodes
+ * this chunk touches; untouched nodes reuse their cached counts.
+ */
+export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, prior?: LoopGraphPrior): LoopGraphDelta {
+	let base: ProjectorCache | null = prior && typeof prior === "object" ? (projectorCaches.get(prior) ?? null) : null;
+	let baseFresh = false;
+	if (base === null) {
+		base = buildPriorCache(prior, events);
+		baseFresh = true;
+		if (prior && typeof prior === "object") projectorCaches.set(prior, base);
+	}
+	// Working clones: maps are cloned and drafts copied before first
+	// mutation, so the cached prior — and any delta already handed out —
+	// is never mutated by this call.
+	const drafts = new Map(base.drafts);
+	const depends = new Map(base.depends);
+	const priorLoopbacks = new Map(base.priorLoopbacks);
+	const historyKeys = new Map(base.historyKeys);
+	const loopbackCount = new Map(base.loopbackCount);
+	const hasUnknownPhase = new Map(base.hasUnknownPhase);
+	const touched = new Set<string>();
+	const detached = new Set<string>();
 
 	const sortedEvents = [...events].sort((a, b) =>
 		compareTransitions(
@@ -404,9 +469,16 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 	for (const event of sortedEvents) {
 		const key = nodeKey(event.graph_id, event.node_id);
 		let draft = drafts.get(key);
-		if (!draft) {
+		if (draft === undefined) {
 			draft = newDraft(event.node_id, event.graph_id);
 			drafts.set(key, draft);
+			detached.add(key);
+		} else if (!detached.has(key)) {
+			const copy: DraftNode = { ...draft, history: [...draft.history] };
+			drafts.set(key, copy);
+			historyKeys.set(key, new Set(historyKeys.get(key)));
+			draft = copy;
+			detached.add(key);
 		}
 		const provenance = provenanceOf(event);
 		const entry: LoopStateHistoryEntry = {
@@ -421,13 +493,33 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 			idempotency_key: event.idempotency_key,
 			provenance,
 		};
+		let keys = historyKeys.get(key);
+		if (keys === undefined) {
+			keys = new Set<string>();
+			historyKeys.set(key, keys);
+		}
+		const entryKey = historyKey(entry);
 		// Idempotent re-projection: a transition already in history is not appended again.
-		const duplicate = draft.history.some((existing) => compareTransitions(existing, entry) === 0 && existing.from === entry.from && existing.to === entry.to && existing.inferred === entry.inferred && existing.idempotency_key === entry.idempotency_key);
-		if (!duplicate) draft.history.push(entry);
+		if (!keys.has(entryKey)) {
+			draft.history.push(entry);
+			keys.add(entryKey);
+			touched.add(key);
+		}
 	}
 
-	const nodes: LoopGraphNode[] = [...drafts.values()].map((draft) => {
-		draft.history.sort(compareTransitions);
+	// A fresh base has never been computed; a cached base only needs the
+	// nodes this chunk touched recomputed (the rest keep cached counts).
+	const recompute: Set<string> = baseFresh ? new Set(drafts.keys()) : touched;
+	const nodes: LoopGraphNode[] = [];
+	for (const [key, draft] of drafts) {
+		if (recompute.has(key)) {
+			draft.history.sort(compareTransitions);
+			if (draft.history.length > 0) {
+				loopbackCount.set(key, countLoopbacks(draft.history));
+				hasUnknownPhase.set(key, draft.history.some((entry) => entry.phase === null));
+				__loopProjectionWork.loopbackHistoriesScanned += 1;
+			}
+		}
 		const latest = draft.history[draft.history.length - 1];
 		if (latest) {
 			draft.state = latest.to;
@@ -437,7 +529,7 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 			draft.schema_version = latest.schema_version;
 			draft.correlation_id = latest.correlation_id;
 		}
-		return {
+		nodes.push({
 			id: draft.id,
 			graphId: draft.graphId,
 			type: draft.type ?? deriveLoopNodeType(draft.id, draft.phase),
@@ -448,63 +540,73 @@ export function projectLoopTransitions(events: ReadonlyArray<LoopTransition>, pr
 			inferred: draft.inferred,
 			schema_version: draft.schema_version,
 			correlation_id: draft.correlation_id,
-		};
-	});
+		});
+	}
 	nodes.sort((a, b) => compareText(a.graphId, b.graphId) || compareText(a.id, b.id));
 
-	const edges: LoopGraphEdge[] = [...depends.values()].map((edge) => ({
-		from: edge.from,
-		to: edge.to,
-		kind: "depends" as const,
-		count: edge.count,
-		graphId: edge.graphId,
-		provenance: edge.provenance,
-		inferred: edge.inferred,
-		schema_version: edge.schema_version,
-		correlation_id: edge.correlation_id,
-	}));
-
-	for (const node of nodes) {
-		const computed = countLoopbacks(node.stateHistory);
-		const priorEdge = priorLoopbacks.get(edgeKey(node.graphId, node.id, node.id, "loopback"));
-		const hasUnknownPhase = node.stateHistory.some((entry) => entry.phase === null);
+	const edges: LoopGraphEdge[] = [];
+	for (const edge of depends.values()) {
+		edges.push({
+			from: edge.from,
+			to: edge.to,
+			kind: "depends" as const,
+			count: edge.count,
+			graphId: edge.graphId,
+			provenance: edge.provenance,
+			inferred: edge.inferred,
+			schema_version: edge.schema_version,
+			correlation_id: edge.correlation_id,
+		});
+	}
+	for (const [key, draft] of drafts) {
+		const computed = loopbackCount.get(key) ?? 0;
+		const priorEdge = priorLoopbacks.get(edgeKey(draft.graphId, draft.id, draft.id, "loopback"));
+		const unknownPhase = hasUnknownPhase.get(key) ?? false;
 		// Recomputed counts are authoritative once history names phases; a prior
 		// count is the only evidence left when it does not (legacy history, or a
 		// preserved edge over an empty store-derived history).
-		const count = computed > 0 && !hasUnknownPhase ? computed : Math.max(computed, priorEdge?.count ?? 0);
+		const count = computed > 0 && !unknownPhase ? computed : Math.max(computed, priorEdge?.count ?? 0);
 		if (count <= 0) continue;
 		edges.push({
-			from: node.id,
-			to: node.id,
+			from: draft.id,
+			to: draft.id,
 			kind: "loopback",
 			count,
-			graphId: node.graphId,
-			provenance: node.provenance,
-			inferred: node.inferred,
-			schema_version: node.schema_version,
-			correlation_id: node.correlation_id,
+			graphId: draft.graphId,
+			provenance: draft.provenance,
+			inferred: draft.inferred,
+			schema_version: draft.schema_version,
+			correlation_id: draft.correlation_id,
 		});
 	}
 	// A preserved loop-back whose node is not in the projection (prior-only
-	// node dropped from `prior.nodes` handling above cannot occur for delta
+	// node dropped from `prior.nodes` handling cannot occur for delta
 	// priors, but a store prior may carry edges for unseen nodes) is kept.
 	for (const edge of priorLoopbacks.values()) {
-		if (!nodes.some((node) => node.graphId === edge.graphId && node.id === edge.from)) {
+		if (!drafts.has(nodeKey(edge.graphId, edge.from))) {
 			edges.push({ from: edge.from, to: edge.to, kind: "loopback", count: edge.count, graphId: edge.graphId, provenance: edge.provenance, inferred: edge.inferred, schema_version: edge.schema_version, correlation_id: edge.correlation_id });
 		}
 	}
 	edges.sort((a, b) => compareText(a.graphId, b.graphId) || compareText(a.kind, b.kind) || compareText(a.from, b.from) || compareText(a.to, b.to));
 
-	const graphIds = [...new Set(nodes.map((node) => node.graphId))].sort(compareText);
-	const graphId = graphIds[0] ?? priorGraphId ?? "";
-	const graph: LoopGraphView = {
-		graph_id: graphId,
-		nodes: nodes.filter((node) => node.graphId === graphId).map((node) => ({ node_id: node.id, state: node.state, phase: node.phase })),
-		edges: edges.filter((edge) => edge.graphId === graphId).map((edge) => ({ from_node: edge.from, to_node: edge.to, kind: edge.kind })),
-	};
-	const projectedThroughSeq = sortedEvents.length > 0 ? Math.max(...sortedEvents.map((event) => event.seq)) : null;
-	return { nodes, edges, graph, projectedThroughSeq };
+	const graphId = nodes[0]?.graphId ?? base.priorGraphId ?? "";
+	const graphNodes: LoopGraphView["nodes"] = [];
+	for (const node of nodes) {
+		if (node.graphId === graphId) graphNodes.push({ node_id: node.id, state: node.state, phase: node.phase });
+	}
+	const graphEdges: LoopGraphView["edges"] = [];
+	for (const edge of edges) {
+		if (edge.graphId === graphId) graphEdges.push({ from_node: edge.from, to_node: edge.to, kind: edge.kind });
+	}
+	let projectedThroughSeq: number | null = null;
+	for (const event of sortedEvents) {
+		if (projectedThroughSeq === null || event.seq > projectedThroughSeq) projectedThroughSeq = event.seq;
+	}
+	const delta: LoopGraphDelta = { nodes, edges, graph: { graph_id: graphId, nodes: graphNodes, edges: graphEdges }, projectedThroughSeq };
+	projectorCaches.set(delta, { drafts, depends, priorLoopbacks, historyKeys, loopbackCount, hasUnknownPhase, priorGraphId: base.priorGraphId });
+	return delta;
 }
+
 
 /**
  * Persist a delta through `store.registerGraph` only (no new tables).
