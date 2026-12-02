@@ -50,7 +50,7 @@ export interface LoopFanoutWireDeps<E, R> {
 	writers: readonly FanoutWriter<LoopTransitionEvent>[];
 	/** Env to read the flag from; `process.env` when omitted. */
 	env?: Record<string, string | undefined>;
-	/** Fanout failure log, names only; `console.warn` when omitted. */
+	/** Fanout failure log, names only; silent when omitted. */
 	log?: (message: string) => void;
 }
 
@@ -77,7 +77,7 @@ export async function emitWithLoopFanout<E extends { payload?: unknown }, R>(eve
 	if (!isLoopFanoutEnabled(env)) return result;
 	const transition = asTransition(event);
 	if (transition === null) return result;
-	const log = deps.log ?? ((message: string) => console.warn(message));
+	const log = deps.log ?? (() => {});
 	let report: FanoutReport;
 	try {
 		report = await fanoutTransition(transition, deps.writers);
