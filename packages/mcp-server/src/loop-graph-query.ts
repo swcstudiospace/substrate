@@ -22,7 +22,9 @@
  */
 
 import { LOOP_PHASES, parseLoopTransition, type LoopTransitionEvent, type ParseLoopTransitionResult } from "./loop-event.ts";
-import type { FrontierGraph } from "../../graph/src/frontier.ts";
+import type { Frontier, FrontierGraph } from "../../graph/src/frontier.ts";
+import { cacheFrontier, readFrontierCache, type CacheLike } from "./loop-hotstate.ts";
+import { resolveFrontier, type FrontierCacheHint } from "./loop-truth.ts";
 
 /**
  * A transition event as `parseLoopTransition` returns it: the `emitted`
@@ -44,11 +46,23 @@ export interface LoopGraphDelta {
 	projectedThroughSeq?: number | null;
 }
 
+/** Optional frontier-hint cache wiring for `graph_frontier` (GSPL live-wiring unit 2). */
+export interface FrontierCacheDeps {
+	/** The hotstate store the hint lives in (Dragonfly in production, a fake in tests). */
+	cache: CacheLike;
+	/** How long a repopulated hint lives (`cacheFrontier` `ttlMs`). */
+	ttlMs: number;
+	/** Maximum hint age that still counts as fresh (`readFrontierCache` / `resolveFrontier` `maxStaleMs`). */
+	maxStaleMs: number;
+}
+
 /** The injected sibling entry points. `mcp.ts` binds the real modules here. */
 export interface LoopGraphDeps {
 	projectLoopTransitions: (events: LoopTransitionEvent[], prior: LoopGraph | null) => LoopGraphDelta;
 	frontier: (graph: LoopGraph, nowMs: number) => unknown;
 	graphHealth: (graph: LoopGraph) => unknown;
+	/** Present only when `SUBSTRATE_LOOP_CACHE=on` is wired; absent means truth-only, as before. */
+	frontierCache?: FrontierCacheDeps;
 }
 
 /** Drift of the projected graph against the FSM truth (the transition events). */
@@ -296,15 +310,63 @@ function prefixWatermark(events: LoopTransitionEvent[], projected: Map<string, s
 	return watermark;
 }
 
-/** `graph_frontier`: the projected ready frontier plus the drift section. */
+/** `SUBSTRATE_LOOP_CACHE=on` (case- and space-insensitive) enables the frontier-hint cache; anything else is off. */
+function isLoopCacheEnabled(): boolean {
+	return (process.env.SUBSTRATE_LOOP_CACHE?.trim().toLowerCase() ?? "") === "on";
+}
+
+/** The truth frontier as `loop-truth` reads it: the sibling's `Frontier` itself, or its ready ids when it answered otherwise. */
+function toFrontierLike(raw: unknown, normalized: FrontierNode[]): Frontier {
+	const record = asRecord(raw);
+	if (record !== null && Array.isArray(record.ready) && Array.isArray(record.blocked) && Array.isArray(record.terminal)) {
+		return raw as Frontier;
+	}
+	return { ready: normalized.map((node) => node.node_id), blocked: [], terminal: [] };
+}
+
+/** `graph_frontier`: the projected ready frontier (or a fresh hint) plus the drift section. */
 export function graphFrontier(
 	deps: LoopGraphDeps,
 	graph: LoopGraph,
 	events: LoopTransitionEvent[],
 	nowMs: number = Date.now(),
-): { graph_id: string; frontier: FrontierNode[]; drift: DriftSection } {
+): { graph_id: string; frontier: FrontierNode[]; drift: DriftSection } | Promise<{ graph_id: string; frontier: FrontierNode[]; drift: DriftSection }> {
+	if (!isLoopCacheEnabled() || deps.frontierCache === undefined) {
+		const { delta, drift } = projectWithDrift(deps, graph, events, nowMs);
+		return { graph_id: graph.graph_id, frontier: normalizeFrontier(deps.frontier(delta.graph, nowMs)), drift };
+	}
+	return graphFrontierCached(deps, deps.frontierCache, graph, events, nowMs);
+}
+
+/** The flag-on path: fresh hint first, truth behind it, repopulated after truth; cache errors fall back to truth. */
+async function graphFrontierCached(
+	deps: LoopGraphDeps,
+	cacheDeps: FrontierCacheDeps,
+	graph: LoopGraph,
+	events: LoopTransitionEvent[],
+	nowMs: number,
+): Promise<{ graph_id: string; frontier: FrontierNode[]; drift: DriftSection }> {
 	const { delta, drift } = projectWithDrift(deps, graph, events, nowMs);
-	return { graph_id: graph.graph_id, frontier: normalizeFrontier(deps.frontier(delta.graph, nowMs)), drift };
+	const truthRaw = deps.frontier(delta.graph, nowMs);
+	const truthNodes = normalizeFrontier(truthRaw);
+	const truth = toFrontierLike(truthRaw, truthNodes);
+	let cached: FrontierCacheHint | null = null;
+	try {
+		const read = await readFrontierCache(cacheDeps.cache, graph.graph_id, nowMs, cacheDeps.maxStaleMs);
+		if (read.frontier !== null) cached = { frontier: read.frontier, ageMs: read.ageMs, stale: read.stale };
+	} catch {
+		cached = null;
+	}
+	const resolved = resolveFrontier({ cached, truth, nowMs, maxStaleMs: cacheDeps.maxStaleMs });
+	if (resolved.source === "truth") {
+		try {
+			await cacheFrontier(cacheDeps.cache, graph.graph_id, truth, cacheDeps.ttlMs, nowMs);
+		} catch {
+			// Repopulating is best-effort: the truth answer stands.
+		}
+		return { graph_id: graph.graph_id, frontier: truthNodes, drift };
+	}
+	return { graph_id: graph.graph_id, frontier: normalizeFrontier(resolved.frontier), drift };
 }
 
 /** `graph_health`: the projected health counts plus the drift section. */

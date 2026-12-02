@@ -82,6 +82,7 @@ import { scanIngestPages, readSkillsCheckoutPages, skillsCheckoutRoots, type Ing
 import { formatDrift } from "./drift.ts";
 import { IdempotencyRefusal, InvalidEventError } from "./event.ts";
 import { checkoutHead } from "./git.ts";
+import { emitWithLoopFanout, loopFanoutStubWriters } from "./loop-fanout-wire.ts";
 import type { CursorPosition, GreptimeClient } from "./greptime.ts";
 import { InvalidHandoffError } from "./handoff.ts";
 import {
@@ -1412,12 +1413,15 @@ export function createHttpServer(
 					sendJson(res, writeGate.status, writeGate.body);
 					return;
 				}
-				const result = await substrate.emit(
+				const result = await emitWithLoopFanout(
 					{
 						...(body as object),
 						surface: attribution.surface,
 					} as Parameters<Substrate["emit"]>[0],
-					{ replay: req.headers["x-substrate-replay"] === "1" },
+					{
+						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1" }),
+						writers: loopFanoutStubWriters,
+					},
 				);
 				// The sync lag the CLI reports, as a gauge: bounded and sanitised, read only from a stored `docs.sync` note.
 				if (result.stored) {
