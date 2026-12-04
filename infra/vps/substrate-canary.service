@@ -17,6 +17,7 @@ Type=oneshot
 # and needs no credential. Last-success state, if any, is passed as a CLI
 # argument by the operator; the missed-run finding is reported back on the
 # verdict line (lastSuccessAgeMs), not acted on here.
+EnvironmentFile=/etc/substrate/substrate-canary.env
 WorkingDirectory=/opt/agent-substrate/current
 # Machine-specific: `command -v bun`. The binary on this host is under
 # /root/.local, which is why the unit still runs as root (no User=) and why

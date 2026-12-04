@@ -152,7 +152,7 @@ export function replayFindings(graphId: string, replayed: ReplayState, fsmTruth:
 			cause: replayFindingCause(diff),
 		}));
 	} catch (error) {
-		console.warn(`replay findings for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		process.stderr.write(`replay findings for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
 		return [];
 	}
 }
@@ -171,7 +171,7 @@ export function scheduledReplayFindings(
 	try {
 		return replayFindings(graphId, replayGraph(events), fsmTruth);
 	} catch (error) {
-		console.warn(`scheduled replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		process.stderr.write(`scheduled replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
 		return [];
 	}
 }

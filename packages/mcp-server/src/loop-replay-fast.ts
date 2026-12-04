@@ -109,7 +109,7 @@ export function briefReplayFindings(
 	try {
 		return replayFindings(graphId, replayFromSnapshot(snapshot, tailEvents), fsmTruth);
 	} catch (error) {
-		console.warn(`brief replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		process.stderr.write(`brief replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
 		return [];
 	}
 }
