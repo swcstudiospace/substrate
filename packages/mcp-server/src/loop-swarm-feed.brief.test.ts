@@ -108,7 +108,9 @@ describe("laneRunStartBrief frontier", () => {
 describe("laneRunStartBrief fail-open", () => {
 	test("fails open with labelled unavailable digest when lookup unavailable", () => {
 		for (const workbookDigestLookup of [undefined, null] as const) {
-			const brief = laneRunStartBrief(briefInput({ workbookDigestLookup }));
+			const brief = laneRunStartBrief(
+				workbookDigestLookup === undefined ? briefInput() : briefInput({ workbookDigestLookup }),
+			);
 			expect(brief.workbookDigest).toBe(WORKBOOK_DIGEST_UNAVAILABLE);
 			expect(brief.workbookDigest).toBe("unavailable");
 			expect(brief.workbookDigestStatus).toBe("unavailable");
