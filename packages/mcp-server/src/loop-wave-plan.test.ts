@@ -196,7 +196,7 @@ describe("wave cost estimation on recorded durations (S6 6.2)", () => {
 		expect(missing.costMs).toBeNull();
 		expect(missing.reason).toContain("unknown-phase");
 
-		const result = predictedMakespan(phased, graphEdges, { plan: history.plan!, verify: history.verify! });
+		const result = predictedMakespan(phased, graphEdges, { plan: { count: 4, p50Ms: 100, p95Ms: 160 }, verify: { count: 2, p50Ms: 50, p95Ms: 80 } });
 		expect(result.provisional).toBe(true);
 		expect(result.predictedMakespanMs).toBeNull();
 		expect(result.waves[0]?.provisional).toBe(false);
