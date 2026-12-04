@@ -33,9 +33,11 @@
  * Pure: no I/O, no clock, no RNG. The same envelope always produces the
  * same node and edges.
  */
-import { LOOP_TRANSITION_SCHEMA_VERSION } from "./loop-event.ts";
+import { LOOP_TRANSITION_SCHEMA_VERSION, type LoopPhase, type LoopTransitionEvent } from "./loop-event.ts";
 import { frontierPosition, type FrontierPosition, type WaveEdge, type WaveNode } from "./loop-wave-plan.ts";
 import type { LoopGraphEdge, LoopGraphNode, LoopProvenance } from "./loop-graph.ts";
+import { hostedActor, parseHostedActor, type HostedRecordResult } from "./loop-pstack.ts";
+import type { DriftSection } from "./loop-graph-query.ts";
 
 /** The closed set of refusal codes `swarmAssignmentToNodes` can carry. */
 export const SWARM_FEED_REFUSAL_CODES = ["missing-graph-id"] as const;
@@ -288,4 +290,153 @@ export function laneRunStartBrief(input: LaneRunStartBriefInput): LaneRunStartBr
 	};
 	brief.text = renderLaneRunStartBrief(brief);
 	return brief;
+}
+/**
+ * Hosted transition logs — Swarm stage mapper and side-by-side health
+ * view (S7 7.1). The Swarm workflow FSM stays authoritative; this section
+ * records its stage transitions as loop transition events with the
+ * origin preserved (`swarm:<stage>` in both the actor and `to_state`),
+ * reusing the hosted-origin surface from `loop-pstack.ts`, and answers
+ * one query surface that shows a node's Ultrathink phase, its Swarm
+ * stage and its pstack run state side by side. It never drives either
+ * sibling FSM.
+ *
+ * Stage vocabulary (the Swarm WorkflowStage set, in lifecycle order):
+ * - `queued`: work created, not yet assigned -> `discuss` (pre-execution triage).
+ * - `dispatched`: assigned to an agent, plan about to run -> `plan`.
+ * - `running`: actively executing -> `execute`.
+ * - `blocked` / `failed`: non-terminal, needing attention -> `verify`
+ *   (never shipped: a failed unit is not a successful outcome).
+ * - `completed` / `cancelled`: terminal, no work remaining -> `ship`.
+ *   `cancelled` groups with `completed` because a cancelled unit will
+ *   not be resumed.
+ */
+
+/** The Swarm WorkflowStage values, in lifecycle order. Closed: anything else is refused typed. */
+export const SWARM_WORKFLOW_STAGES = ["queued", "dispatched", "running", "blocked", "completed", "failed", "cancelled"] as const;
+
+/** A Swarm workflow stage. */
+export type SwarmWorkflowStage = (typeof SWARM_WORKFLOW_STAGES)[number];
+
+/** Stage -> loop phase. Exhaustive over `SwarmWorkflowStage` by construction. */
+const SWARM_STAGE_PHASE_MAP: Record<SwarmWorkflowStage, LoopPhase> = {
+	queued: "discuss",
+	dispatched: "plan",
+	running: "execute",
+	blocked: "verify",
+	failed: "verify",
+	completed: "ship",
+	cancelled: "ship",
+};
+
+/** Input to `recordSwarmLoopEvent`. `fromState` is the sibling FSM's reported predecessor; never fabricated here. */
+export interface SwarmLoopEventInput {
+	graphId: string;
+	nodeId: string;
+	stage: SwarmWorkflowStage;
+	fromState: string;
+	correlationId: string;
+	seq: number;
+	wallTs: string;
+	idempotencyKey: string;
+}
+
+/**
+ * Record one Swarm workflow-stage transition as a loop transition event:
+ * the phase comes from {@link SWARM_STAGE_PHASE_MAP}, the actor is
+ * `swarm:<stage>` and `to_state` is `swarm:<stage>`, so the origin is
+ * preserved. A stage outside `SwarmWorkflowStage` is refused typed with
+ * code `unknown-origin-value`, naming the received stage — never coerced
+ * to a phase. Records only; writes no FSM state.
+ */
+export function recordSwarmLoopEvent(input: SwarmLoopEventInput): HostedRecordResult {
+	const phase = SWARM_STAGE_PHASE_MAP[input.stage];
+	if (phase === undefined) {
+		return { type: "refused", reason: { code: "unknown-origin-value", origin: "swarm", message: `unknown swarm origin value: ${String(input.stage)}` } };
+	}
+	const event: LoopTransitionEvent = {
+		graph_id: input.graphId,
+		node_id: input.nodeId,
+		phase,
+		from_state: input.fromState,
+		to_state: `swarm:${input.stage}`,
+		correlation_id: input.correlationId,
+		actor: hostedActor("swarm", input.stage),
+		evidence_refs: [],
+		idempotency_key: input.idempotencyKey,
+		wall_ts: input.wallTs,
+		seq: input.seq,
+		schema_version: LOOP_TRANSITION_SCHEMA_VERSION,
+	};
+	return { type: "recorded", event };
+}
+
+/** One node's three lanes in the hosted health answer: Ultrathink phase, Swarm stage, pstack run state. */
+export interface HostedNodeHealth {
+	node_id: string;
+	/** The node's Ultrathink loop phase (latest non-hosted event), or null when none has been recorded. */
+	ultrathink_phase: LoopPhase | null;
+	/** The latest Swarm stage value (without the `swarm:` prefix), or null when no Swarm transition has been recorded. */
+	swarm_stage: string | null;
+	/** The latest pstack host-state value (without the `pstack:` prefix), or null when no pstack transition has been recorded. */
+	pstack_state: string | null;
+}
+
+/** What `graphHealthWithHostedTransitions` answers: the health value and the hosted lanes, plus drift on every answer. */
+export interface HostedGraphHealth {
+	graph_id: string;
+	health: unknown;
+	nodes: HostedNodeHealth[];
+	drift: DriftSection | null;
+}
+
+/** The hosted lanes for one node, folded from its events in (seq, wall_ts) order. */
+function hostedLanesFor(nodeEvents: LoopTransitionEvent[]): HostedNodeHealth {
+	let ultrathinkPhase: LoopPhase | null = null;
+	let swarmStage: string | null = null;
+	let pstackState: string | null = null;
+	const ordered = [...nodeEvents].sort((a, b) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts));
+	for (const event of ordered) {
+		const parsed = parseHostedActor(event.actor) ?? parseHostedActor(event.to_state);
+		if (parsed === null) {
+			const colon = event.actor.indexOf(":");
+			if (colon > 0) continue;
+			ultrathinkPhase = event.phase;
+			continue;
+		}
+		if (parsed.origin === "swarm") swarmStage = parsed.value;
+		else pstackState = parsed.value;
+	}
+	return { node_id: nodeEvents[0]?.node_id ?? "", ultrathink_phase: ultrathinkPhase, swarm_stage: swarmStage, pstack_state: pstackState };
+}
+
+/**
+ * `graph_health` sibling view: the injected `health` value (as
+ * `graphHealth` computes it from the projected graph) plus, side by side
+ * per node, the Ultrathink phase, the Swarm stage and the pstack run
+ * state, with origins intact (values are the origin-prefixed values
+ * without their prefix; the recorded events keep `swarm:<stage>` /
+ * `pstack:<state>` in actor and `to_state`). The `drift` section is kept
+ * on every answer, echoed verbatim from the caller. Pure lens: it reads
+ * events and writes no FSM state. Nodes are sorted by id; events whose
+ * actor carries an unknown origin prefix are not attributed to any lane.
+ */
+export function graphHealthWithHostedTransitions(input: {
+	graphId: string;
+	events: LoopTransitionEvent[];
+	health?: unknown;
+	drift?: DriftSection | null;
+}): HostedGraphHealth {
+	const byNode = new Map<string, LoopTransitionEvent[]>();
+	for (const event of input.events) {
+		const list = byNode.get(event.node_id) ?? [];
+		list.push(event);
+		byNode.set(event.node_id, list);
+	}
+	const nodes = [...byNode.keys()].sort().map((nodeId) => {
+		const lanes = hostedLanesFor(byNode.get(nodeId) ?? []);
+		lanes.node_id = nodeId;
+		return lanes;
+	});
+	return { graph_id: input.graphId, health: input.health ?? null, nodes, drift: input.drift ?? null };
 }

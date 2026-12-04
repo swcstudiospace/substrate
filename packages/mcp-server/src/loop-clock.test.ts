@@ -18,6 +18,8 @@ import {
 	LOOP_TRANSITIONS_INDEX_SQL,
 	LOOP_TRANSITIONS_TABLE_SQL,
 	aggregateClock,
+	computeSlaBurn,
+	HTIL_THRESHOLDS_MS,
 	ingestLagAlarm,
 	type GateWait,
 	type LoopTransition,
@@ -162,5 +164,67 @@ describe("loop clock DDL", () => {
 		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_TABLE_SQL);
 		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_HYPERTABLE_SQL);
 		expect(LOOP_CLOCK_DDL_STATEMENTS).toContain(LOOP_TRANSITIONS_INDEX_SQL);
+	});
+});
+
+describe("computeSlaBurn", () => {
+	const HOUR_MS = 60 * 60 * 1000;
+	const START_MS = Date.parse("2026-12-01T00:00:00Z");
+
+	function onlyItem<T>(items: readonly T[]): T {
+		const item = items[0];
+		if (item === undefined) throw new Error("unreachable: expected one burn item");
+		return item;
+	}
+
+	test("pins every tier threshold: critical 4h, high 24h, normal 72h", () => {
+		expect(HTIL_THRESHOLDS_MS).toEqual({ critical: 4 * HOUR_MS, high: 24 * HOUR_MS, normal: 72 * HOUR_MS });
+	});
+
+	test("crosses every tier threshold on schedule: approaching before breach, breached after", () => {
+		for (const severity of ["critical", "high", "normal"] as const) {
+			const thresholdMs = HTIL_THRESHOLDS_MS[severity];
+			const input = { node_id: "node-a", gate: "verify", severity, dueState: "PHASE_IN_REVIEW", gateEnteredAtMs: START_MS };
+			expect(onlyItem(computeSlaBurn([input], START_MS + thresholdMs / 2).items).status).toBe("healthy");
+			expect(onlyItem(computeSlaBurn([input], START_MS + thresholdMs).items).status).toBe("approaching");
+			const justOver = computeSlaBurn([input], START_MS + thresholdMs + 1);
+			expect(onlyItem(justOver.items).status).toBe("breached");
+			expect(onlyItem(justOver.items).burnRatio).toBe((thresholdMs + 1) / thresholdMs);
+			expect(justOver.counts.breached).toBe(1);
+		}
+	});
+
+	test("an item without a due state never shows burn, even far over threshold", () => {
+		const input = { node_id: "node-a", gate: "verify", severity: "critical" as const, dueState: null, gateEnteredAtMs: START_MS };
+		const result = computeSlaBurn([input], START_MS + 10 * 24 * HOUR_MS);
+		const item = onlyItem(result.items);
+		expect(item.status).toBe("not-due");
+		expect(item.waitMs).toBeNull();
+		expect(item.burnRatio).toBeNull();
+		expect(result.counts["not-due"]).toBe(1);
+		expect(result.counts.breached).toBe(0);
+	});
+
+	test("an item without timing shows unknown, not healthy", () => {
+		const input = { node_id: "node-b", gate: "verify", severity: "high" as const, dueState: "PHASE_IN_REVIEW", gateEnteredAtMs: null };
+		const result = computeSlaBurn([input], START_MS);
+		const item = onlyItem(result.items);
+		expect(item.status).toBe("unknown");
+		expect(item.waitMs).toBeNull();
+		expect(item.burnRatio).toBeNull();
+	});
+
+	test("counts every status and stays deterministic", () => {
+		const result = computeSlaBurn(
+			[
+				{ node_id: "node-b", gate: "verify", severity: "high", dueState: "PHASE_IN_REVIEW", gateEnteredAtMs: null },
+				{ node_id: "node-a", gate: "ship", severity: "critical", dueState: null, gateEnteredAtMs: START_MS },
+				{ node_id: "node-a", gate: "verify", severity: "critical", dueState: "PHASE_IN_REVIEW", gateEnteredAtMs: START_MS },
+			],
+			START_MS + 5 * HOUR_MS,
+		);
+		expect(result.items.map((item) => item.node_id)).toEqual(["node-a", "node-a", "node-b"]);
+		expect(result.counts).toEqual({ "not-due": 1, unknown: 1, healthy: 0, approaching: 0, breached: 1 });
+		expect(computeSlaBurn([], START_MS).counts).toEqual({ "not-due": 0, unknown: 0, healthy: 0, approaching: 0, breached: 0 });
 	});
 });

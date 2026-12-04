@@ -10,10 +10,16 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+	HOSTED_ORIGINS,
 	PSTACK_HOST_STATES,
 	classifyPstack,
 	gatePendingFor,
+	hostedActor,
+	isHostedOrigin,
+	parseHostedActor,
 	pstackToLoopTransition,
+	recordPstackLoopEvent,
+	validateHostedOrigin,
 	type PstackClassification,
 	type PstackHostState,
 	type PstackSignals,
@@ -131,9 +137,92 @@ describe("gatePendingFor", () => {
 	test("advisory is records-only and never gates", () => {
 		expect(gatePendingFor("advisory")).toBe(false);
 	});
-
 	test("classify then gate agrees on both outcomes", () => {
 		expect(gatePendingFor(classifyPstack({ strictArmed: true, unitsDispatched: false, playbookSoleExecutor: false }))).toBe(true);
 		expect(gatePendingFor(classifyPstack({ strictArmed: false, unitsDispatched: false, playbookSoleExecutor: false }))).toBe(false);
 	});
 });
+
+describe("hosted origin surface", () => {
+	test("the hosted origins are swarm and pstack, closed", () => {
+		expect(HOSTED_ORIGINS).toEqual(["swarm", "pstack"]);
+		expect(isHostedOrigin("swarm")).toBe(true);
+		expect(isHostedOrigin("pstack")).toBe(true);
+	});
+
+	test("hostedActor prefixes the origin", () => {
+		expect(hostedActor("pstack", "running")).toBe("pstack:running");
+		expect(hostedActor("swarm", "dispatched")).toBe("swarm:dispatched");
+	});
+
+	test("validateHostedOrigin passes known origins", () => {
+		expect(validateHostedOrigin("pstack")).toEqual({ type: "ok", origin: "pstack" });
+		expect(validateHostedOrigin("swarm")).toEqual({ type: "ok", origin: "swarm" });
+	});
+
+	test("an unknown origin is refused typed, naming the received origin", () => {
+		const result = validateHostedOrigin("quantum");
+		expect(result.type).toBe("refused");
+		if (result.type !== "refused") return;
+		expect(result.reason.code).toBe("unknown-origin");
+		expect(result.reason.origin).toBe("quantum");
+		expect(result.reason.message).toContain("quantum");
+	});
+
+	test("parseHostedActor parses hosted actors and rejects unknown origins", () => {
+		expect(parseHostedActor("pstack:running")).toEqual({ origin: "pstack", value: "running" });
+		expect(parseHostedActor("swarm:dispatched")).toEqual({ origin: "swarm", value: "dispatched" });
+		expect(parseHostedActor("quantum:hovering")).toBeNull();
+		expect(parseHostedActor("ultrathink")).toBeNull();
+		expect(parseHostedActor("swarm:")).toBeNull();
+	});
+});
+
+describe("recordPstackLoopEvent", () => {
+	function pstackInput(overrides: Partial<Parameters<typeof recordPstackLoopEvent>[0]> = {}): Parameters<typeof recordPstackLoopEvent>[0] {
+		return {
+			graphId: "graph-1",
+			nodeId: "node-a",
+			hostState: "running" as PstackHostState,
+			fromState: "pstack:validating",
+			correlationId: "corr-1",
+			seq: 1,
+			wallTs: "2026-08-26T00:00:01.000Z",
+			idempotencyKey: "idem-pstack-1",
+			...overrides,
+		};
+	}
+
+	test("records the transition as a loop event with origin-preserved actor and to_state", () => {
+		const result = recordPstackLoopEvent(pstackInput());
+		expect(result.type).toBe("recorded");
+		if (result.type !== "recorded") return;
+		expect(result.event.actor).toBe("pstack:running");
+		expect(result.event.to_state).toBe("pstack:running");
+		expect(result.event.phase).toBe("execute");
+		expect(result.event.from_state).toBe("pstack:validating");
+		expect(result.event.graph_id).toBe("graph-1");
+		expect(result.event.node_id).toBe("node-a");
+		expect(result.event.schema_version).toBe("1");
+	});
+
+	test("maps every host state to its phase in the recorded event", () => {
+		for (const hostState of PSTACK_HOST_STATES) {
+			const result = recordPstackLoopEvent(pstackInput({ hostState, seq: 2 }));
+			expect(result.type).toBe("recorded");
+			if (result.type !== "recorded") continue;
+			expect(result.event.phase).toBe(EXPECTED_PHASE[hostState]);
+			expect(result.event.actor).toBe(`pstack:${hostState}`);
+		}
+	});
+
+	test("an unknown host state is refused typed, naming the received state", () => {
+		const result = recordPstackLoopEvent(pstackInput({ hostState: "paused" as PstackHostState }));
+		expect(result.type).toBe("refused");
+		if (result.type !== "refused") return;
+		expect(result.reason.code).toBe("unknown-origin-value");
+		expect(result.reason.origin).toBe("pstack");
+		expect(result.reason.message).toContain("paused");
+	});
+});
+
