@@ -115,3 +115,63 @@ export function replayAnchorCheck(batches: ReadonlyArray<AnchorCheckBatch>): Anc
 	}
 	return { unverified };
 }
+
+/**
+ * One replay discrepancy filed as a severity-one finding (S8 8.3 nightly
+ * replay): graph/node identity, severity one, and the cause. Filed for every
+ * `ReplayDiff` — diffs are never silently dropped (never silent success).
+ * Pure data; filing happens elsewhere.
+ */
+export interface ReplayFinding {
+	graphId: string;
+	nodeId: string;
+	severity: 1;
+	cause: string;
+}
+
+function replayFindingCause(diff: ReplayDiff): string {
+	if (diff.replayed === undefined) return `replay has no state for node; truth is "${diff.truth}"`;
+	if (diff.truth === undefined) return `replay state "${diff.replayed}" has no matching truth`;
+	return `replayed state "${diff.replayed}" does not match truth "${diff.truth}"`;
+}
+
+/**
+ * Every diff between `replayed` and FSM `fsmTruth` as severity-one findings,
+ * one per diff, sorted by nodeId (as `diffReplay` orders them).
+ *
+ * Fail-open: malformed inputs (which `diffReplay` rejects) log one line and
+ * file no findings rather than throwing across a replay run. A genuine diff
+ * on well-formed input is always filed — never silent success.
+ */
+export function replayFindings(graphId: string, replayed: ReplayState, fsmTruth: Record<string, string>): ReplayFinding[] {
+	try {
+		return diffReplay(replayed, fsmTruth).map((diff) => ({
+			graphId,
+			nodeId: diff.nodeId,
+			severity: 1 as const,
+			cause: replayFindingCause(diff),
+		}));
+	} catch (error) {
+		process.stderr.write(`replay findings for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		return [];
+	}
+}
+
+/**
+ * Scheduled (nightly) full replay over one active graph: re-fold the whole
+ * transition stream and file every discrepancy as a severity-one finding.
+ * Same diff/finding shape as the brief (replay-fast) path. Fail-open with
+ * one log line on malformed input, as {@link replayFindings}.
+ */
+export function scheduledReplayFindings(
+	graphId: string,
+	events: ReadonlyArray<ReplayEvent>,
+	fsmTruth: Record<string, string>,
+): ReplayFinding[] {
+	try {
+		return replayFindings(graphId, replayGraph(events), fsmTruth);
+	} catch (error) {
+		process.stderr.write(`scheduled replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		return [];
+	}
+}

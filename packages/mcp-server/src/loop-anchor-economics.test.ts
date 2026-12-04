@@ -8,7 +8,16 @@
  * count 0 and not alarmed; and the cost is the input echoed back.
  */
 import { describe, expect, test } from "bun:test";
-import { ANCHOR_BACKLOG_LIMIT, ANCHOR_LAG_SLO_MS, anchorBacklogAlarm, anchorCost, anchorLag } from "./loop-anchor-economics.ts";
+import {
+	ANCHOR_BACKLOG_LIMIT,
+	ANCHOR_LAG_SLO_MS,
+	anchorAutomation,
+	anchorBacklogAlarm,
+	anchorCost,
+	anchorEconomicsSection,
+	anchorLag,
+	type AnchorEconomicsState,
+} from "./loop-anchor-economics.ts";
 
 const NOW_MS = 1_700_000_000_000;
 
@@ -62,5 +71,72 @@ describe("anchorCost", () => {
 	test("echoes latency and the rate-limited flag", () => {
 		expect(anchorCost({ latencyMs: 250, rateLimited: true })).toEqual({ latencyMs: 250, rateLimited: true });
 		expect(anchorCost({ latencyMs: 0, rateLimited: false })).toEqual({ latencyMs: 0, rateLimited: false });
+	});
+});
+
+describe("anchorAutomation", () => {
+	const HOUR = "2026-10-26T00:00:00.000Z";
+
+	function state(overrides: Partial<AnchorEconomicsState> = {}): AnchorEconomicsState {
+		return {
+			hour: HOUR,
+			hourClosed: true,
+			alreadyLanded: false,
+			enabled: true,
+			lagMs: 60_000,
+			pendingCount: 1,
+			backlogAlarmed: false,
+			rateLimited: false,
+			lastFailure: null,
+			...overrides,
+		};
+	}
+
+	test("a missed hour surfaces exactly one board finding with hour + cause", () => {
+		const decision = anchorAutomation(state({ rateLimited: true, lagMs: ANCHOR_LAG_SLO_MS + 1 }));
+		expect(decision.action).toBe("skip");
+		expect(decision.findings).toEqual([{ severity: "warn", hour: HOUR, cause: "rate limited" }]);
+	});
+
+	test("a failed last attempt surfaces exactly one error finding with the cause", () => {
+		const decision = anchorAutomation(state({ lastFailure: "send-failed: rpc down" }));
+		expect(decision.action).toBe("skip");
+		expect(decision.findings).toEqual([{ severity: "error", hour: HOUR, cause: "send-failed: rpc down" }]);
+	});
+
+	test("a due hour with clear economics submits with no finding", () => {
+		const decision = anchorAutomation(state());
+		expect(decision.action).toBe("submit");
+		expect(decision.findings).toEqual([]);
+		expect(decision.reason).toContain(HOUR);
+	});
+
+	test("disabled, open and already-landed hours skip with no finding", () => {
+		for (const overrides of [{ enabled: false }, { hourClosed: false }, { alreadyLanded: true }] as const) {
+			const decision = anchorAutomation(state(overrides));
+			expect(decision.action).toBe("skip");
+			expect(decision.findings).toEqual([]);
+		}
+	});
+});
+
+describe("anchorEconomicsSection", () => {
+	test("renders the live lag and the last failure", () => {
+		const section = anchorEconomicsSection({ lagMs: 3_600_000, lastFailure: "send-failed: rpc down", pendingCount: 3, backlogAlarmed: false });
+		expect(section).toContain("## Anchor economics");
+		expect(section).toContain("- lag: 3600000ms");
+		expect(section).toContain("- last failure: send-failed: rpc down");
+		expect(section).toContain("- pending: 3");
+	});
+
+	test("renders no failure and flags an alarmed backlog", () => {
+		const section = anchorEconomicsSection({ lagMs: 0, lastFailure: null, pendingCount: 11, backlogAlarmed: true });
+		expect(section).toContain("- lag: 0ms");
+		expect(section).toContain("- last failure: none");
+		expect(section).toContain("- pending: 11 (backlog alarmed)");
+	});
+
+	test("a null view renders empty (fail-open)", () => {
+		expect(anchorEconomicsSection(null)).toBe("");
 	});
 });

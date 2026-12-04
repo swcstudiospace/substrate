@@ -9,7 +9,7 @@
  * unverified batches.
  */
 import { describe, expect, test } from "bun:test";
-import { diffReplay, replayAnchorCheck, replayGraph, type ReplayEvent } from "./loop-replay.ts";
+import { diffReplay, replayAnchorCheck, replayGraph, replayFindings, scheduledReplayFindings, type ReplayEvent } from "./loop-replay.ts";
 
 function event(seq: number, nodeId: string, toState: string, inferred = false): ReplayEvent {
 	return { seq, nodeId, toState, inferred };
@@ -81,5 +81,27 @@ describe("replayAnchorCheck", () => {
 		expect(replayAnchorCheck([{ rootHex: "aa", verified: true }, { rootHex: "bb", verified: false }, { rootHex: "cc", verified: false }])).toEqual({ unverified: 2 });
 		expect(replayAnchorCheck([{ rootHex: "aa", verified: true }])).toEqual({ unverified: 0 });
 		expect(replayAnchorCheck([])).toEqual({ unverified: 0 });
+	});
+});
+
+describe("replay findings (S8 8.3 nightly replay)", () => {
+	const graphId = "graph-fixture-1";
+	const fixtureEvents = [event(0, "a", "discuss"), event(1, "a", "plan"), event(2, "b", "execute")];
+
+	test("a planted discrepancy files exactly one severity-one finding with graph/node identity", () => {
+		const findings = scheduledReplayFindings(graphId, fixtureEvents, { a: "plan", b: "verify" });
+		expect(findings).toHaveLength(1);
+		expect(findings).toEqual([{ graphId, nodeId: "b", severity: 1, cause: 'replayed state "execute" does not match truth "verify"' }]);
+	});
+
+	test("a clean fixture files no finding", () => {
+		expect(scheduledReplayFindings(graphId, fixtureEvents, { a: "plan", b: "execute" })).toEqual([]);
+	});
+
+	test("replayFindings files one finding per diff, sorted by nodeId", () => {
+		expect(replayFindings(graphId, replayGraph(fixtureEvents), { a: "discuss", b: "verify" })).toEqual([
+			{ graphId, nodeId: "a", severity: 1, cause: 'replayed state "plan" does not match truth "discuss"' },
+			{ graphId, nodeId: "b", severity: 1, cause: 'replayed state "execute" does not match truth "verify"' },
+		]);
 	});
 });
