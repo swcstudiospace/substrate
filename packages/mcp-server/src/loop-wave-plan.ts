@@ -20,9 +20,13 @@
  *   the first repeated at the end (`["a", "b", "a"]` for `a -> b -> a`).
  */
 
-/** A node in the graph to be layered. Only `id` is read; extra fields are ignored. */
+/** A node in the graph to be layered. Only `id` (and the optional `phase`
+ * hint) is read; extra fields are ignored. `phase` names the recorded
+ * phase whose duration history `estimateNodeCost` / `predictedMakespan`
+ * consume; when absent the history is keyed by node id. */
 export interface WaveNode {
 	id: string;
+	phase?: string;
 }
 
 /** A directed edge `from -> to`: `from` must land in an earlier wave than `to`. */
@@ -214,4 +218,217 @@ export function frontierPosition(
 		done: done.size,
 		pending: ids.size - done.size,
 	};
+}
+
+/**
+ * Wave cost estimation on recorded phase durations (S6 6.2).
+ *
+ * `planWaves` above stays the single source of layering; nothing here
+ * changes it. `estimateNodeCost` and `predictedMakespan` are pure
+ * services over an injected duration history (the per-phase percentile
+ * summaries `loop-clock.ts` computes as `phaseDurations`): they do no
+ * store I/O, never read the wall clock (an optional `nowMs` is injected
+ * by the caller), never mutate their inputs, and never throw on a
+ * malformed history or graph (fail-open).
+ *
+ * A node's cost is its recorded `p50Ms` for its phase (or, when the node
+ * carries no phase or the phase has no entry, for its node id). A wave
+ * runs its nodes in parallel, so a wave's predicted duration is the
+ * slowest node in it, and the makespan is the sum over waves, which run
+ * sequentially. With no usable history an estimate is `null` and
+ * labelled `provisional` with an explicit `reason` — never `0` and never
+ * a precise-looking number — so cold history renders as provisional on
+ * the board rather than as a fake measurement. `estimateErrorMs` is
+ * `predicted - actual` (or `null` when either side is unknown), and
+ * `predictedMakespan` carries the per-wave error for the board when the
+ * caller supplies the actual duration of each wave.
+ */
+
+/** One recorded phase duration, as `loop-clock.ts` summarises it. */
+export interface RecordedPhaseDuration {
+	count: number;
+	p50Ms: number | null;
+	p95Ms: number | null;
+}
+
+/**
+ * Injected recorded phase durations: phase (or node id) to its percentile
+ * summary. Structurally compatible with `ClockAggregates["phaseDurations"]`.
+ */
+export type DurationHistory = Record<string, RecordedPhaseDuration>;
+
+/** The estimated cost of one node, or why it could not be estimated. */
+export interface NodeCostEstimate {
+	nodeId: string;
+	phase: string | null;
+	/** The recorded `p50Ms`, or `null` when provisional (never `0` for cold history). */
+	costMs: number | null;
+	provisional: boolean;
+	/** Board label: `provisional: …` or `recorded (n=…)`. Never precise when provisional. */
+	label: string;
+	/** Why the estimate is provisional, or `null` when recorded. */
+	reason: string | null;
+	sampleCount: number;
+}
+
+/** The predicted duration of one planned wave, plus its board error when the actual is known. */
+export interface WaveEstimate {
+	waveIndex: number;
+	nodeIds: string[];
+	predictedMs: number | null;
+	provisional: boolean;
+	label: string;
+	reason: string | null;
+	/** `predicted - actual` for this wave, or `null` when the actual was not supplied. */
+	errorMs: number | null;
+}
+
+/** The predicted makespan of a whole plan, with per-wave estimates for the board. */
+export interface WaveMakespanEstimate {
+	waves: WaveEstimate[];
+	predictedMakespanMs: number | null;
+	actualMakespanMs: number | null;
+	/** `predicted - actual` over the whole plan, or `null` when any side is unknown. */
+	errorMs: number | null;
+	predictedCompletionMs: number | null;
+	provisional: boolean;
+	label: string;
+	reason: string | null;
+}
+
+/** Options for the estimators. `nowMs` is injected; the wall clock is never read here. */
+export interface WaveEstimateOptions {
+	nowMs?: number;
+	/** Actual duration of each wave, in wave order; entries the board already knows. */
+	actualByWave?: readonly (number | null | undefined)[];
+}
+
+function recordedCost(entry: RecordedPhaseDuration | null | undefined): number | null {
+	if (entry === null || entry === undefined || typeof entry !== "object") return null;
+	const p50 = entry.p50Ms;
+	const count = entry.count;
+	if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return null;
+	if (typeof p50 !== "number" || !Number.isFinite(p50) || p50 < 0) return null;
+	return p50;
+}
+
+function sampleCountOf(entry: RecordedPhaseDuration | null | undefined): number {
+	if (entry === null || entry === undefined || typeof entry !== "object") return 0;
+	const count = entry.count;
+	return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+/**
+ * The estimated cost of one node from recorded durations.
+ * Cost is the recorded `p50Ms` for the node's phase (falling back to the
+ * node id when the node has no phase or the phase has no entry). When
+ * the history is absent, is not an object, or holds no usable sample for
+ * the node, the estimate is provisional: `costMs` is `null` (never `0`)
+ * and `label` carries the reason as text for the board.
+ */
+export function estimateNodeCost(
+	node: { id?: string; phase?: string } | null | undefined,
+	history?: DurationHistory | null,
+	_options?: WaveEstimateOptions,
+): NodeCostEstimate {
+	const nodeId = typeof node?.id === "string" ? node.id : "";
+	const phase = typeof node?.phase === "string" && node.phase !== "" ? node.phase : null;
+	const table = history !== null && history !== undefined && typeof history === "object" ? history : null;
+	if (table === null) {
+		const reason = "no recorded phase durations (cold history)";
+		return { nodeId, phase, costMs: null, provisional: true, label: `provisional: ${reason}`, reason, sampleCount: 0 };
+	}
+	const keys = phase !== null ? [phase, nodeId] : [nodeId];
+	for (const key of keys) {
+		if (key === "") continue;
+		let entry: RecordedPhaseDuration | null | undefined;
+		try {
+			entry = table[key];
+		} catch {
+			entry = undefined;
+		}
+		const costMs = recordedCost(entry);
+		if (costMs !== null) {
+			const sampleCount = sampleCountOf(entry);
+			return { nodeId, phase, costMs, provisional: false, label: `recorded (n=${sampleCount})`, reason: null, sampleCount };
+		}
+	}
+	const reason = phase !== null ? `no recorded duration for phase '${phase}'` : `no recorded duration for node '${nodeId}'`;
+	return { nodeId, phase, costMs: null, provisional: true, label: `provisional: ${reason}`, reason, sampleCount: 0 };
+}
+
+/**
+ * `predicted - actual` for a wave or a whole plan, or `null` when either
+ * side is unknown. Never synthesises `0` for a missing side, so a
+ * provisional prediction can never report a zero error.
+ */
+export function estimateErrorMs(predictedMs: number | null | undefined, actualMs: number | null | undefined): number | null {
+	if (typeof predictedMs !== "number" || typeof actualMs !== "number") return null;
+	if (!Number.isFinite(predictedMs) || !Number.isFinite(actualMs)) return null;
+	return predictedMs - actualMs;
+}
+
+/**
+ * Predicted makespan of the waves `planWaves` lays out for the graph:
+ * each wave's predicted duration is the slowest (max) node cost in it
+ * and the makespan is the sum over waves. Any provisional node makes its
+ * wave — and therefore the whole makespan — provisional (`null`, labelled
+ * with the offending reasons), never a partial precise sum. A cyclic or
+ * empty graph is likewise provisional. When the caller supplies
+ * `actualByWave`, each wave's `errorMs` (and the plan's `errorMs`) is
+ * `predicted - actual` for the board; pass an injected `nowMs` to get
+ * `predictedCompletionMs` as `nowMs + predictedMakespanMs`.
+ */
+export function predictedMakespan(
+	nodes: readonly WaveNode[],
+	edges: readonly WaveEdge[],
+	history?: DurationHistory | null,
+	options?: WaveEstimateOptions,
+): WaveMakespanEstimate {
+	const plan = planWaves(nodes, edges);
+	if (!plan.ok) {
+		const reason = `cyclic graph cannot be layered (${plan.cycle.join(" -> ")})`;
+		return { waves: [], predictedMakespanMs: null, actualMakespanMs: null, errorMs: null, predictedCompletionMs: null, provisional: true, label: `provisional: ${reason}`, reason };
+	}
+	if (plan.waves.length === 0) {
+		const reason = "empty plan has no waves to estimate";
+		return { waves: [], predictedMakespanMs: null, actualMakespanMs: null, errorMs: null, predictedCompletionMs: null, provisional: true, label: `provisional: ${reason}`, reason };
+	}
+	const byId = new Map<string, WaveNode>();
+	for (const node of nodes) {
+		if (typeof node?.id === "string" && node.id !== "" && !byId.has(node.id)) byId.set(node.id, node);
+	}
+	const actualByWave = options?.actualByWave;
+	const nowMs = options?.nowMs;
+	const waves: WaveEstimate[] = [];
+	for (let index = 0; index < plan.waves.length; index += 1) {
+		const nodeIds = [...(plan.waves[index] ?? [])].sort(compareText);
+		const estimates = nodeIds.map((id) => estimateNodeCost(byId.get(id) ?? { id }, history));
+		const provisionalNodes = estimates.filter((estimate) => estimate.provisional);
+		if (provisionalNodes.length > 0) {
+			const reason = provisionalNodes.map((estimate) => estimate.reason ?? "unknown").join("; ");
+			waves.push({ waveIndex: index, nodeIds, predictedMs: null, provisional: true, label: `provisional: ${reason}`, reason, errorMs: null });
+			continue;
+		}
+		let predictedMs: number | null = 0;
+		for (const estimate of estimates) {
+			if (estimate.costMs !== null && estimate.costMs > (predictedMs ?? 0)) predictedMs = estimate.costMs;
+		}
+		const sampleCount = estimates.reduce((total, estimate) => total + estimate.sampleCount, 0);
+		const actual = actualByWave?.[index];
+		const actualMs = typeof actual === "number" && Number.isFinite(actual) ? actual : null;
+		waves.push({ waveIndex: index, nodeIds, predictedMs, provisional: false, label: `recorded (n=${sampleCount})`, reason: null, errorMs: estimateErrorMs(predictedMs, actualMs) });
+	}
+	const provisional = waves.some((wave) => wave.provisional);
+	if (provisional) {
+		const reason = waves.filter((wave) => wave.provisional).map((wave) => `wave ${wave.waveIndex}: ${wave.reason ?? "unknown"}`).join("; ");
+		return { waves, predictedMakespanMs: null, actualMakespanMs: null, errorMs: null, predictedCompletionMs: null, provisional: true, label: `provisional: ${reason}`, reason };
+	}
+	let predictedMakespanMs = 0;
+	for (const wave of waves) predictedMakespanMs += wave.predictedMs ?? 0;
+	const actuals = actualByWave ?? [];
+	const allActual = actuals.length >= waves.length && waves.every((_, index) => typeof actuals[index] === "number" && Number.isFinite(actuals[index]));
+	const actualMakespanMs = allActual ? waves.reduce((total, _, index) => total + (actuals[index] as number), 0) : null;
+	const completion = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs + predictedMakespanMs : null;
+	return { waves, predictedMakespanMs, actualMakespanMs, errorMs: estimateErrorMs(predictedMakespanMs, actualMakespanMs), predictedCompletionMs: completion, provisional: false, label: "recorded", reason: null };
 }
