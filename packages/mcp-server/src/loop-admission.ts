@@ -17,6 +17,7 @@
  * below 10% or 1-minute load average above 8 means high pressure.
  */
 import type { AdmissionMode } from "./admission.ts";
+import { leaseState, sameHolder, type LeaseHolder, type LeaseSnapshot } from "./lease.ts";
 
 /** Host pressure level driving the record-only degradation. */
 export type HostPressure = "normal" | "high";
@@ -108,4 +109,123 @@ export function recordOnlyReason(pressure: HostPressure, operation: LoopOperatio
 		return "high host pressure: record continues; transitions are still recorded";
 	}
 	return `high host pressure: ${operation} is paused (record-only); transitions are still recorded`;
+}
+// ---------------------------------------------------------------------------
+// S4 lane checkpoint grant (lane lease fencing, fenced)
+// ---------------------------------------------------------------------------
+
+/** A lane write that may be fenced by the node's lease. Checkpoint and verify act on the lane's leased node worktree. */
+export type LaneCheckpointAction = "session_checkpoint" | "checkpoint_verify";
+
+/** Every lane write this fence judges: checkpoints and verify, plus the rollback a lane is never granted. */
+export type LaneWriteAction = LaneCheckpointAction | "session_rollback";
+
+/**
+ * The two new refusal kinds this fence adds. `stale-lease` covers an expired,
+ * unheld or holder-mismatched lease; `rollback-controller-only` is the server-side
+ * refusal for a lane rollback attempt (the guard alone does not settle it).
+ */
+export type LaneFenceRefusalKind = "stale-lease" | "rollback-controller-only";
+
+/** A typed lane-fence refusal: the action named, the lease at issue, and the policy. */
+export interface LaneFenceRefusal {
+	kind: LaneFenceRefusalKind;
+	/** The write that was refused, named (e.g. `session_rollback`). */
+	action: string;
+	/** The lease id the refusal carries: the stored lease id when there is one, else the presented id. */
+	lease_id: string | null;
+	/** One of `unheld`, `expired`, `holder-mismatch`, `lease-mismatch`, or the controller-only reason for rollback. */
+	reason: string;
+	/** The policy the refusal enforces, in one sentence. */
+	policy: string;
+}
+
+/** One lane request to the lease fence. */
+export interface LaneLeaseFenceInput {
+	action: LaneWriteAction;
+	/** The lane acting, as the lease holder identity (surface + session). */
+	holder: LeaseHolder;
+	/** The lease id the lane presents; must name the stored lease id to pass. */
+	presentedLeaseId: string | null | undefined;
+	/** The node's lease as the index holds it. */
+	lease: LeaseSnapshot;
+	/** Epoch millis the lease state is judged against (injected so tests pin it). */
+	now: number;
+}
+
+/** The fence verdict: an admitted checkpoint carries its ledger note; a refusal is typed. */
+export type LaneLeaseFenceDecision =
+	| { ok: true; lease_id: string; ledgerNote: LaneLeaseLedgerNote }
+	| { ok: false; refusal: LaneFenceRefusal };
+
+/** What the checkpoint ledger note of an admitted lane checkpoint carries: the lease id. */
+export interface LaneLeaseLedgerNote {
+	lease_id: string;
+}
+
+/** The ledger note fragment an admitted lane checkpoint records: the lease id it was granted under. */
+export function laneLeaseLedgerNote(leaseId: string): LaneLeaseLedgerNote {
+	return { lease_id: leaseId };
+}
+
+/** The typed refusal a lane rollback attempt receives at the server: rollback is controller-only. */
+export function laneRollbackRefusal(action: string): LaneFenceRefusal {
+	return {
+		kind: "rollback-controller-only",
+		action,
+		lease_id: null,
+		reason: `${action} refused: rollback is controller-only`,
+		policy: "lanes may checkpoint their leased node's worktree; only the controller may roll back",
+	};
+}
+
+function staleLeaseRefusal(action: string, lease: LeaseSnapshot, presentedLeaseId: string | null | undefined, reason: string): LaneFenceRefusal {
+	return {
+		kind: "stale-lease",
+		action,
+		lease_id: lease.lease_id ?? presentedLeaseId ?? null,
+		reason,
+		policy: "a lane may checkpoint only while its lease on the node is held by it and unexpired",
+	};
+}
+
+/**
+ * Fence one lane write by the node's lease (S4 4.1).
+ *
+ * - Rollback is refused first and always: a lane never rolls back, whatever its
+ *   lease. The refusal names the action and the controller-only policy.
+ * - `session_checkpoint` / `checkpoint_verify` are admitted only when the lane
+ *   holds a live lease on the node's worktree: the stored lease is held (not
+ *   free or expired), held by exactly this lane, and the presented id names it.
+ *   The admitted verdict carries the lease id for the checkpoint ledger note.
+ * - Anything else is a typed `stale-lease` refusal carrying the lease id and the
+ *   reason (`unheld`, `expired`, `holder-mismatch` or `lease-mismatch`).
+ *
+ * Pure: it reads no store and reaches no worktree; the caller supplies the lease
+ * snapshot as the index holds it. Non-lane callers never come through here, so
+ * every existing refusal shape is unchanged for them.
+ */
+export function laneLeaseFence(input: LaneLeaseFenceInput): LaneLeaseFenceDecision {
+	const { action, holder, presentedLeaseId, lease, now } = input;
+
+	if (action === "session_rollback") {
+		return { ok: false, refusal: laneRollbackRefusal(action) };
+	}
+
+	const state = leaseState(lease, now);
+	if (state === "free") {
+		return { ok: false, refusal: staleLeaseRefusal(action, lease, presentedLeaseId, "unheld") };
+	}
+	if (state === "expired") {
+		return { ok: false, refusal: staleLeaseRefusal(action, lease, presentedLeaseId, "expired") };
+	}
+	if (!sameHolder(lease, holder)) {
+		return { ok: false, refusal: staleLeaseRefusal(action, lease, presentedLeaseId, "holder-mismatch") };
+	}
+	if (!presentedLeaseId || presentedLeaseId !== lease.lease_id) {
+		return { ok: false, refusal: staleLeaseRefusal(action, lease, presentedLeaseId, "lease-mismatch") };
+	}
+
+	const leaseId = lease.lease_id as string;
+	return { ok: true, lease_id: leaseId, ledgerNote: laneLeaseLedgerNote(leaseId) };
 }

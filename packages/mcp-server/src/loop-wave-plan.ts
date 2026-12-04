@@ -137,3 +137,81 @@ export function planWaves(nodes: readonly WaveNode[], edges: readonly WaveEdge[]
 	}
 	return { ok: true, waves };
 }
+
+/**
+ * Frontier position of one node in a planned DAG (S4 4.3 lane recall at
+ * dispatch). Pure and total like `planWaves`: never throws, never mutates
+ * its inputs, and derives the wave from `planWaves` output so the position
+ * always agrees with the planner's layering.
+ *
+ * - `wave` is the node's 0-based index into the `planWaves` waves and
+ *   `waveCount` the number of waves; both degrade to `-1` / `0` when the
+ *   node is absent from the graph or the graph is cyclic (fail-open: a
+ *   caller can still render the counts below).
+ * - `depsDone` / `depsPending` count the node's direct predecessors
+ *   (unique edges `-> nodeId`) that are / are not in `doneNodeIds`;
+ *   dangling and duplicate edges collapse exactly as in `planWaves`.
+ * - `done` / `pending` count every graph node (not just the node's deps)
+ *   in / not in `doneNodeIds`, so a brief can state the node's place in
+ *   the whole frontier, not only its own dependencies.
+ */
+export interface FrontierPosition {
+	nodeId: string;
+	wave: number;
+	waveCount: number;
+	depsDone: number;
+	depsPending: number;
+	done: number;
+	pending: number;
+}
+
+/** The frontier position of `nodeId` given the ids already done. */
+export function frontierPosition(
+	nodes: readonly WaveNode[],
+	edges: readonly WaveEdge[],
+	nodeId: string,
+	doneNodeIds: readonly string[] = [],
+): FrontierPosition {
+	const ids = new Set<string>();
+	for (const node of nodes) {
+		if (typeof node?.id === "string" && node.id !== "") ids.add(node.id);
+	}
+	const done = new Set<string>();
+	for (const id of doneNodeIds) {
+		if (typeof id === "string" && ids.has(id)) done.add(id);
+	}
+	const predecessors = new Set<string>();
+	for (const edge of edges) {
+		const from = edge?.from;
+		const to = edge?.to;
+		if (typeof from !== "string" || typeof to !== "string") continue;
+		if (to !== nodeId || from === nodeId) continue;
+		if (!ids.has(from)) continue;
+		predecessors.add(from);
+	}
+	let depsDone = 0;
+	for (const predecessor of predecessors) {
+		if (done.has(predecessor)) depsDone += 1;
+	}
+	const plan = planWaves(nodes, edges);
+	let wave = -1;
+	let waveCount = 0;
+	if (plan.ok) {
+		waveCount = plan.waves.length;
+		for (let index = 0; index < plan.waves.length; index += 1) {
+			if (plan.waves[index]?.includes(nodeId)) {
+				wave = index;
+				break;
+			}
+		}
+	}
+	return {
+		nodeId,
+		wave,
+		waveCount,
+		depsDone,
+		depsPending: predecessors.size - depsDone,
+		done: done.size,
+		pending: ids.size - done.size,
+	};
+}

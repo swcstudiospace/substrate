@@ -20,6 +20,8 @@
  * module-level state, and no shared state between executors.
  */
 
+import type { LaneFenceRefusal, LaneLeaseFenceDecision } from "./loop-admission.ts";
+
 /** Options for `createTransitionExecutor`. */
 export interface TransitionExecutorOptions {
 	/** Maximum stored results before FIFO eviction; defaults to 1024. */
@@ -61,6 +63,47 @@ export function createTransitionExecutor(options?: TransitionExecutorOptions): T
 				results.delete(oldest);
 			}
 			return result;
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------
+// S4 lane lease fencing around the idempotency breaker (fenced)
+// ---------------------------------------------------------------------------
+
+/** The outcome of a fenced transition attempt: the stored value, or the typed fence refusal. */
+export type FencedTransitionResult<T> = { ok: true; value: T } | { ok: false; refusal: LaneFenceRefusal };
+
+/** A transition executor whose attempts are fenced by the lane lease before they run. */
+export interface FencedTransitionExecutor {
+	/**
+	 * Run `fn` under the lane fence for `key`, deduplicating by `key` through the
+	 * idempotency breaker.
+	 *
+	 * The fence is judged before dedup on every call: a refusal runs nothing,
+	 * caches nothing and answers the typed refusal, so a retry under the same
+	 * key with a fresh, live lease re-runs; a replay under a still-live lease
+	 * answers the stored value without re-running `fn`. A failure of `fn`
+	 * still throws unchanged and caches nothing.
+	 */
+	executeFenced<T>(key: string, fence: () => LaneLeaseFenceDecision, fn: () => T): FencedTransitionResult<T>;
+}
+
+/**
+ * Create a fenced transition executor: the same idempotency breaker as
+ * `createTransitionExecutor`, gated by the lane lease fence
+ * (`laneLeaseFence` in `loop-admission.ts`) before any `fn` runs.
+ */
+export function createFencedTransitionExecutor(options?: TransitionExecutorOptions): FencedTransitionExecutor {
+	const executor = createTransitionExecutor(options);
+
+	return {
+		executeFenced<T>(key: string, fence: () => LaneLeaseFenceDecision, fn: () => T): FencedTransitionResult<T> {
+			const decision = fence();
+			if (!decision.ok) {
+				return { ok: false, refusal: decision.refusal };
+			}
+			return { ok: true, value: executor.execute(key, fn) };
 		},
 	};
 }
