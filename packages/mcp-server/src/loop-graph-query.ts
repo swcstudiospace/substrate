@@ -1,6 +1,7 @@
 /**
  * GSPL Phase 2 unit U3: the MCP query surface over the projected loop graph —
- * `graph_frontier`, `graph_node_history`, `graph_blocked_by`, `graph_health`.
+ * `graph_frontier`, `graph_node_history`, `graph_blocked_by`, `graph_health`,
+ * `graph_search`.
  *
  * Pure-ish handlers: every input is data (a stored graph view plus parsed loop
  * transition events) and every output is data (ids, states, counters, the drift
@@ -25,6 +26,15 @@ import { LOOP_PHASES, parseLoopTransition, type LoopTransitionEvent, type ParseL
 import type { Frontier, FrontierGraph } from "../../graph/src/frontier.ts";
 import { cacheFrontier, readFrontierCache, type CacheLike } from "./loop-hotstate.ts";
 import { resolveFrontier, type FrontierCacheHint } from "./loop-truth.ts";
+import {
+	blastRadius,
+	extractSubgraph,
+	searchNodes,
+	type BlastRadiusDirection,
+	type GraphSearchAppliedFilters,
+	type GraphSearchEdge,
+	type GraphSearchNode,
+} from "./loop-graph-search.ts";
 
 /**
  * A transition event as `parseLoopTransition` returns it: the `emitted`
@@ -482,4 +492,125 @@ function normalizeFrontier(raw: unknown): FrontierNode[] {
 		});
 	}
 	return out;
+}
+
+/** One node row in the `graph_search` reply: the search match with its measured age and loop count. */
+export interface GraphSearchMatch {
+	node_id: string;
+	state: string | null;
+	phase: string | null;
+	/** Milliseconds since the node's latest transition at `nowMs`, or null when unknown. */
+	ageMs: number | null;
+	/** Transition count for the node (its loop count for this query). */
+	loopCount: number;
+}
+
+/** The induced subgraph section of the `graph_search` reply. */
+export interface GraphSearchSubgraph {
+	nodes: GraphSearchMatch[];
+	edges: Array<{ from_node: string; to_node: string; kind: string }>;
+	empty: boolean;
+}
+
+/** What `graphSearch` accepts: conjunctive filters plus an optional subgraph request. */
+export interface GraphSearchQuery {
+	state?: string;
+	phase?: string;
+	minAgeMs?: number;
+	maxAgeMs?: number;
+	minLoopCount?: number;
+	maxLoopCount?: number;
+	/**
+	 * Subgraph request: explicit `nodeIds`, or a `root` + `direction` whose
+	 * blast radius seeds the subgraph. Omitted means `subgraph: null` in the
+	 * reply. An unknown root seeds an empty (labelled) subgraph, never an error.
+	 */
+	subgraph?: { nodeIds?: string[]; root?: string; direction?: BlastRadiusDirection };
+}
+
+/** What `graphSearch` answers: matches, the applied filters echoed, and drift. */
+export interface GraphSearchResult {
+	graph_id: string;
+	nodes: GraphSearchMatch[];
+	match_count: number;
+	/** True when no node matched: a labelled empty set, never an error or a fabricated row. */
+	empty: boolean;
+	applied_filters: GraphSearchAppliedFilters;
+	subgraph: GraphSearchSubgraph | null;
+	drift: DriftSection;
+}
+
+/**
+ * `graph_search`: the first-class query over the projected graph — filter
+ * nodes by state / phase / age / loop count and optionally extract the
+ * induced subgraph, answering stuck (age over a threshold) and hot (loop
+ * count at or above a threshold) questions across plugins. Age is
+ * `nowMs - latest transition`; loop count is the node's transition count
+ * in `events` (0 with none). Fail open: an empty result is the labelled
+ * empty set above; a bad subgraph root is an empty subgraph.
+ */
+export function graphSearch(
+	deps: LoopGraphDeps,
+	graph: LoopGraph,
+	events: ParsedLoopTransitionEvent[],
+	query: GraphSearchQuery,
+	nowMs: number = Date.now(),
+): GraphSearchResult {
+	const { delta, drift } = projectWithDrift(deps, graph, events, nowMs);
+	const latestMs = new Map<string, number>();
+	const loopCounts = new Map<string, number>();
+	for (const event of events) {
+		loopCounts.set(event.node_id, (loopCounts.get(event.node_id) ?? 0) + 1);
+		const parsed = Date.parse(event.wall_ts);
+		if (!Number.isFinite(parsed)) continue;
+		const current = latestMs.get(event.node_id);
+		if (current === undefined || parsed > current) latestMs.set(event.node_id, parsed);
+	}
+	const searchNodesInput: GraphSearchNode[] = delta.graph.nodes.map((node) => ({
+		id: node.node_id,
+		state: node.state ?? null,
+		phase: typeof node.phase === "string" ? node.phase : null,
+		lastTransitionMs: latestMs.get(node.node_id) ?? null,
+		loopCount: loopCounts.get(node.node_id) ?? 0,
+	}));
+	const searchEdges: GraphSearchEdge[] = delta.graph.edges.map((edge) => ({
+		from: edge.from_node,
+		to: edge.to_node,
+		kind: edge.kind,
+	}));
+	const found = searchNodes(searchNodesInput, query, nowMs);
+	const toMatch = (node: GraphSearchNode): GraphSearchMatch => {
+		const last = typeof node.lastTransitionMs === "number" ? node.lastTransitionMs : null;
+		return {
+			node_id: node.id,
+			state: node.state ?? null,
+			phase: node.phase ?? null,
+			ageMs: last !== null && Number.isFinite(nowMs) ? Math.max(0, nowMs - last) : null,
+			loopCount: typeof node.loopCount === "number" ? node.loopCount : 0,
+		};
+	};
+	const nodes = found.matches.map(toMatch);
+	let subgraph: GraphSearchSubgraph | null = null;
+	if (query.subgraph !== undefined) {
+		const seeds =
+			query.subgraph.nodeIds ??
+			(typeof query.subgraph.root === "string"
+				? blastRadius(searchNodesInput, searchEdges, query.subgraph.root, query.subgraph.direction ?? "both")
+				: found.matches.map((node) => node.id));
+		const extracted = extractSubgraph(searchNodesInput, searchEdges, seeds);
+		subgraph = {
+			nodes: extracted.nodes.map(toMatch),
+			edges: extracted.edges.map((edge) => ({ from_node: edge.from, to_node: edge.to, kind: edge.kind ?? "" })),
+			empty: extracted.empty,
+		};
+	}
+	return {
+		graph_id: graph.graph_id,
+		nodes,
+		match_count: nodes.length,
+		empty: found.empty,
+		applied_filters: found.appliedFilters,
+		subgraph,
+		drift,
+	};
 }

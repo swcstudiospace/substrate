@@ -10,6 +10,8 @@
 import { describe, expect, test } from "bun:test";
 import {
 	blastRadius,
+	extractSubgraph,
+	searchNodes,
 	shortestPath,
 	type GraphSearchEdge,
 	type GraphSearchNode,
@@ -115,3 +117,78 @@ describe("purity", () => {
 		expect(JSON.stringify({ nodes, edges })).toBe(before);
 	});
 });
+const HOUR = 3_600_000;
+const NOW = Date.parse("2026-12-01T00:00:00.000Z");
+
+// Hand-computed fixture: ages at NOW are a=48h b=25h c=1h d=30h e=2h f=49h.
+const richNodes: GraphSearchNode[] = [
+	{ id: "a", state: "completed", phase: "ship", lastTransitionMs: NOW - 48 * HOUR, loopCount: 0 },
+	{ id: "b", state: "ready", phase: "execute", lastTransitionMs: NOW - 25 * HOUR, loopCount: 1 },
+	{ id: "c", state: "ready", phase: "execute", lastTransitionMs: NOW - 1 * HOUR, loopCount: 0 },
+	{ id: "d", state: "running", phase: "verify", lastTransitionMs: NOW - 30 * HOUR, loopCount: 3 },
+	{ id: "e", state: "running", phase: "plan", lastTransitionMs: NOW - 2 * HOUR, loopCount: 4 },
+	{ id: "f", state: "backlog", phase: "discuss", lastTransitionMs: NOW - 49 * HOUR, loopCount: 2 },
+];
+
+describe("searchNodes", () => {
+	test("filtered search matches the hand-computed oracle", () => {
+		expect(searchNodes(richNodes, { state: "ready" }, NOW).matches.map((node) => node.id)).toEqual(["b", "c"]);
+		expect(searchNodes(richNodes, { phase: "execute" }, NOW).matches.map((node) => node.id)).toEqual(["b", "c"]);
+		expect(searchNodes(richNodes, { minAgeMs: 24 * HOUR }, NOW).matches.map((node) => node.id)).toEqual(["a", "b", "d", "f"]);
+		expect(searchNodes(richNodes, { minLoopCount: 3 }, NOW).matches.map((node) => node.id)).toEqual(["d", "e"]);
+		expect(searchNodes(richNodes, { state: "running", minLoopCount: 3 }, NOW).matches.map((node) => node.id)).toEqual(["d", "e"]);
+		expect(searchNodes(richNodes, { state: "running", phase: "verify" }, NOW).matches.map((node) => node.id)).toEqual(["d"]);
+		expect(searchNodes(richNodes, { state: "ready", phase: "execute", minAgeMs: 24 * HOUR }, NOW).matches.map((node) => node.id)).toEqual(["b"]);
+		expect(searchNodes(richNodes, { maxAgeMs: 2 * HOUR }, NOW).matches.map((node) => node.id)).toEqual(["c", "e"]);
+		expect(searchNodes(richNodes, { maxLoopCount: 1 }, NOW).matches.map((node) => node.id)).toEqual(["a", "b", "c"]);
+	});
+
+	test("empty result is a labelled empty set with the applied filters echoed", () => {
+		const result = searchNodes(richNodes, { state: "completed", phase: "execute" }, NOW);
+		expect(result.matches).toEqual([]);
+		expect(result.matchCount).toBe(0);
+		expect(result.empty).toBe(true);
+		expect(result.appliedFilters).toEqual({
+			state: "completed",
+			phase: "execute",
+			minAgeMs: null,
+			maxAgeMs: null,
+			minLoopCount: null,
+			maxLoopCount: null,
+		});
+	});
+
+	test("a node with unknown age or loop count never satisfies those filters", () => {
+		const sparse: GraphSearchNode[] = [{ id: "g", state: "ready", phase: "execute" }];
+		expect(searchNodes(sparse, { minAgeMs: 0 }, NOW).empty).toBe(true);
+		expect(searchNodes(sparse, { minLoopCount: 0 }, NOW).empty).toBe(true);
+		expect(searchNodes(richNodes, { minAgeMs: 0 }, undefined).empty).toBe(true);
+	});
+});
+
+describe("extractSubgraph", () => {
+	test("subgraph extraction returns the induced subgraph only", () => {
+		const sub = extractSubgraph(richNodes, edges, ["b", "c", "d"]);
+		expect(sub.nodes.map((node) => node.id)).toEqual(["b", "c", "d"]);
+		// c -> e drops: e is not in the selection. a -> b drops: a is not in it.
+		expect(sub.edges).toEqual([
+			{ from: "b", to: "c" },
+			{ from: "b", to: "d" },
+		]);
+		expect(sub.empty).toBe(false);
+	});
+
+	test("an unknown id is ignored, never thrown", () => {
+		const sub = extractSubgraph(richNodes, edges, ["missing", "a"]);
+		expect(sub.nodes.map((node) => node.id)).toEqual(["a"]);
+		expect(sub.edges).toEqual([]);
+	});
+
+	test("an empty selection is a labelled empty subgraph", () => {
+		const sub = extractSubgraph(richNodes, edges, []);
+		expect(sub.nodes).toEqual([]);
+		expect(sub.edges).toEqual([]);
+		expect(sub.empty).toBe(true);
+	});
+});
+

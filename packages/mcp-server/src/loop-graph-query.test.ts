@@ -31,6 +31,7 @@ import {
 	graphFrontier,
 	graphHealth,
 	graphNodeHistory,
+	graphSearch,
 	transitionEventsFromLedger,
 	toLoopGraph,
 	type DriftSection,
@@ -407,5 +408,94 @@ describe("graph_frontier cache (SUBSTRATE_LOOP_CACHE)", () => {
 			expect(result.frontier).toEqual([{ node_id: "truth-ready", state: null, phase: null }]);
 			expect(result.drift).toEqual({ stale: false, projectedThroughSeq: 0, fsmSeq: 0, lagMs: 0 });
 		});
+	});
+});
+
+const SEARCH_HOUR = 3_600_000;
+
+function searchFixtureGraph(): LoopGraph {
+	return toLoopGraph({
+		graph_id: GRAPH_ID,
+		nodes: [
+			{ node_id: "a", state: "completed", phase: "ship" },
+			{ node_id: "b", state: "ready", phase: "execute" },
+			{ node_id: "c", state: "ready", phase: "execute" },
+			{ node_id: "d", state: "running", phase: "verify" },
+		],
+		edges: [
+			{ from_node: "b", to_node: "a", kind: "requires" },
+			{ from_node: "c", to_node: "b", kind: "requires" },
+			{ from_node: "d", to_node: "c", kind: "gated_by" },
+		],
+	});
+}
+
+function searchFixtureEvents(): ParsedLoopTransitionEvent[] {
+	const at = (hoursAgo: number) => new Date(NOW_MS - hoursAgo * SEARCH_HOUR).toISOString();
+	return [
+		transition({ node_id: "a", to_state: "completed", seq: 1, wall_ts: at(48) }),
+		transition({ node_id: "b", to_state: "ready", seq: 2, wall_ts: at(25) }),
+		transition({ node_id: "c", to_state: "ready", seq: 3, wall_ts: at(1) }),
+		transition({ node_id: "d", to_state: "running", seq: 4, wall_ts: at(30) }),
+		transition({ node_id: "d", from_state: "running", to_state: "running", seq: 5, wall_ts: at(29) }),
+		transition({ node_id: "d", from_state: "running", to_state: "running", seq: 6, wall_ts: at(28) }),
+	];
+}
+
+describe("graph_search", () => {
+	test("filtered search matches the hand-computed oracle (stuck and hot)", () => {
+		const deps = fakeDeps();
+		const graph = searchFixtureGraph();
+		const events = searchFixtureEvents();
+		// Hand-computed: ages are a=48h b=25h c=1h d=28h (latest); loop counts a=1 b=1 c=1 d=3.
+		const stuck = graphSearch(deps, graph, events, { minAgeMs: 24 * SEARCH_HOUR }, NOW_MS);
+		expect(stuck.nodes.map((node) => node.node_id)).toEqual(["a", "b", "d"]);
+		expect(stuck.nodes.map((node) => node.ageMs)).toEqual([48 * SEARCH_HOUR, 25 * SEARCH_HOUR, 28 * SEARCH_HOUR]);
+		expect(stuck.empty).toBe(false);
+		const hot = graphSearch(deps, graph, events, { minLoopCount: 3 }, NOW_MS);
+		expect(hot.nodes.map((node) => node.node_id)).toEqual(["d"]);
+		const readyStuck = graphSearch(deps, graph, events, { state: "ready", minAgeMs: 24 * SEARCH_HOUR }, NOW_MS);
+		expect(readyStuck.nodes.map((node) => node.node_id)).toEqual(["b"]);
+		const byPhase = graphSearch(deps, graph, events, { phase: "execute" }, NOW_MS);
+		expect(byPhase.nodes.map((node) => node.node_id)).toEqual(["b", "c"]);
+		expect(byPhase.subgraph).toBeNull();
+	});
+
+	test("subgraph extraction returns the induced subgraph only", () => {
+		const result = graphSearch(fakeDeps(), searchFixtureGraph(), searchFixtureEvents(), { subgraph: { nodeIds: ["b", "c", "d"] } }, NOW_MS);
+		expect(result.subgraph?.nodes.map((node) => node.node_id)).toEqual(["b", "c", "d"]);
+		// b -> a drops: a is not in the selection.
+		expect(result.subgraph?.edges).toEqual([
+			{ from_node: "c", to_node: "b", kind: "requires" },
+			{ from_node: "d", to_node: "c", kind: "gated_by" },
+		]);
+		expect(result.subgraph?.empty).toBe(false);
+	});
+
+	test("subgraph seeded by a blast-radius root matches the induced subgraph", () => {
+		const result = graphSearch(fakeDeps(), searchFixtureGraph(), searchFixtureEvents(), { subgraph: { root: "d", direction: "downstream" } }, NOW_MS);
+		expect(result.subgraph?.nodes.map((node) => node.node_id)).toEqual(["a", "b", "c", "d"]);
+		expect(result.subgraph?.edges).toEqual([
+			{ from_node: "b", to_node: "a", kind: "requires" },
+			{ from_node: "c", to_node: "b", kind: "requires" },
+			{ from_node: "d", to_node: "c", kind: "gated_by" },
+		]);
+	});
+
+	test("empty result is labelled with the applied filters echoed", () => {
+		const result = graphSearch(fakeDeps(), searchFixtureGraph(), searchFixtureEvents(), { state: "completed", phase: "execute" }, NOW_MS);
+		expect(result.nodes).toEqual([]);
+		expect(result.match_count).toBe(0);
+		expect(result.empty).toBe(true);
+		expect(result.applied_filters).toEqual({
+			state: "completed",
+			phase: "execute",
+			minAgeMs: null,
+			maxAgeMs: null,
+			minLoopCount: null,
+			maxLoopCount: null,
+		});
+		expect(result.graph_id).toBe(GRAPH_ID);
+		expect(result.drift).toEqual({ stale: false, projectedThroughSeq: 6, fsmSeq: 6, lagMs: SEARCH_HOUR });
 	});
 });

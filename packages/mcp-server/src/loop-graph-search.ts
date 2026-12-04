@@ -24,12 +24,21 @@
 /** The smallest structural view of a graph node this module needs. */
 export interface GraphSearchNode {
 	id: string;
+	/** Projected state label (e.g. `ready`), when the caller carries one. */
+	state?: string | null;
+	/** Projected phase label (e.g. `execute`), when the caller carries one. */
+	phase?: string | null;
+	/** Epoch ms of the node's latest transition, or null when unknown (age filters skip unknown). */
+	lastTransitionMs?: number | null;
+	/** Loop-back / transition count for the node, when the caller carries one (loop filters skip unknown). */
+	loopCount?: number;
 }
 
-/** One directed edge: `from -> to`. */
+/** One directed edge: `from -> to`. `kind` is carried through extraction, never read by search. */
 export interface GraphSearchEdge {
 	from: string;
 	to: string;
+	kind?: string;
 }
 
 /** Traversal direction for {@link blastRadius}. */
@@ -178,4 +187,125 @@ export function shortestPath(
 		}
 	}
 	return null;
+}
+
+/**
+ * Conjunctive filters for {@link searchNodes}: every present filter must
+ * hold. Age is `nowMs - lastTransitionMs` (strictly `>` for `minAgeMs`,
+ * `<=` for `maxAgeMs`, matching the board's stuck rule); a node with an
+ * unknown age or loop count never satisfies an age / loop filter.
+ * Non-finite numeric filters are not applied (fail open).
+ */
+export interface GraphSearchFilters {
+	state?: string;
+	phase?: string;
+	minAgeMs?: number;
+	maxAgeMs?: number;
+	minLoopCount?: number;
+	maxLoopCount?: number;
+}
+
+/** The filters {@link searchNodes} actually applied, echoed back (null = not applied). */
+export interface GraphSearchAppliedFilters {
+	state: string | null;
+	phase: string | null;
+	minAgeMs: number | null;
+	maxAgeMs: number | null;
+	minLoopCount: number | null;
+	maxLoopCount: number | null;
+}
+
+/** What {@link searchNodes} answers: matches sorted by id, plus the empty label. */
+export interface SearchNodesResult {
+	matches: GraphSearchNode[];
+	matchCount: number;
+	/** True when no node matched: a labelled empty set, never an error. */
+	empty: boolean;
+	appliedFilters: GraphSearchAppliedFilters;
+}
+
+/** One finite numeric filter, or null when absent / non-finite (not applied). */
+function finiteOrNull(value: number | undefined): number | null {
+	return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function textOrNull(value: string | undefined): string | null {
+	return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * Query nodes by state / phase / age / loop count (all conjunctive).
+ * `nowMs` is the caller-supplied clock (this module never reads one);
+ * age filters need it, and without a finite `nowMs` no node can satisfy
+ * an age filter. Matches are sorted by id. An empty result is
+ * `{ matches: [], empty: true, appliedFilters }` — never a throw, never
+ * a fabricated row.
+ */
+export function searchNodes(
+	nodes: readonly GraphSearchNode[],
+	filters?: GraphSearchFilters,
+	nowMs?: number,
+): SearchNodesResult {
+	const appliedFilters: GraphSearchAppliedFilters = {
+		state: textOrNull(filters?.state),
+		phase: textOrNull(filters?.phase),
+		minAgeMs: finiteOrNull(filters?.minAgeMs),
+		maxAgeMs: finiteOrNull(filters?.maxAgeMs),
+		minLoopCount: finiteOrNull(filters?.minLoopCount),
+		maxLoopCount: finiteOrNull(filters?.maxLoopCount),
+	};
+	const hasAgeFilter = appliedFilters.minAgeMs !== null || appliedFilters.maxAgeMs !== null;
+	const matches: GraphSearchNode[] = [];
+	for (const node of nodes) {
+		if (appliedFilters.state !== null && node.state !== appliedFilters.state) continue;
+		if (appliedFilters.phase !== null && node.phase !== appliedFilters.phase) continue;
+		if (hasAgeFilter) {
+			if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) continue;
+			if (typeof node.lastTransitionMs !== "number" || !Number.isFinite(node.lastTransitionMs)) continue;
+			const ageMs = nowMs - node.lastTransitionMs;
+			if (appliedFilters.minAgeMs !== null && !(ageMs > appliedFilters.minAgeMs)) continue;
+			if (appliedFilters.maxAgeMs !== null && !(ageMs <= appliedFilters.maxAgeMs)) continue;
+		}
+		if (appliedFilters.minLoopCount !== null) {
+			if (typeof node.loopCount !== "number" || !Number.isFinite(node.loopCount)) continue;
+			if (!(node.loopCount >= appliedFilters.minLoopCount)) continue;
+		}
+		if (appliedFilters.maxLoopCount !== null) {
+			if (typeof node.loopCount !== "number" || !Number.isFinite(node.loopCount)) continue;
+			if (!(node.loopCount <= appliedFilters.maxLoopCount)) continue;
+		}
+		matches.push(node);
+	}
+	matches.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	return { matches, matchCount: matches.length, empty: matches.length === 0, appliedFilters };
+}
+
+/** The induced subgraph {@link extractSubgraph} answers. */
+export interface SubgraphResult {
+	nodes: GraphSearchNode[];
+	edges: GraphSearchEdge[];
+	empty: boolean;
+}
+
+/**
+ * The induced subgraph on `nodeIds`: exactly the listed nodes (unknown
+ * ids ignored) and exactly the edges whose both ends are listed — no
+ * edge to or from an unlisted node survives. Nodes sort by id, edges by
+ * `(from, to)`. Never throws; an empty selection is an empty subgraph.
+ */
+export function extractSubgraph(
+	nodes: readonly GraphSearchNode[],
+	edges: readonly GraphSearchEdge[],
+	nodeIds: readonly string[],
+): SubgraphResult {
+	const wanted = new Set(nodeIds);
+	const keptNodes = nodes.filter((node) => wanted.has(node.id));
+	keptNodes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	const keptIds = new Set(keptNodes.map((node) => node.id));
+	const keptEdges = edges.filter((edge) => keptIds.has(edge.from) && keptIds.has(edge.to));
+	keptEdges.sort((a, b) => {
+		if (a.from !== b.from) return a.from < b.from ? -1 : 1;
+		return a.to < b.to ? -1 : a.to > b.to ? 1 : 0;
+	});
+	return { nodes: keptNodes, edges: keptEdges, empty: keptNodes.length === 0 };
 }
