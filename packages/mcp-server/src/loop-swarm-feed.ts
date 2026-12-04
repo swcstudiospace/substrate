@@ -34,6 +34,7 @@
  * same node and edges.
  */
 import { LOOP_TRANSITION_SCHEMA_VERSION } from "./loop-event.ts";
+import { frontierPosition, type FrontierPosition, type WaveEdge, type WaveNode } from "./loop-wave-plan.ts";
 import type { LoopGraphEdge, LoopGraphNode, LoopProvenance } from "./loop-graph.ts";
 
 /** The closed set of refusal codes `swarmAssignmentToNodes` can carry. */
@@ -143,4 +144,148 @@ export function swarmAssignmentToNodes(assignment: SwarmAssignment): SwarmAssign
  */
 export function delegationFromFrontier(frontier: FrontierView): Delegation[] {
 	return frontier.ready.map((unitId) => ({ unitId }));
+}
+
+/**
+ * Lane run-start brief (S4 4.3 lane recall at dispatch). Additive and
+ * fail-open: every field here is new, existing brief/feed shapes and their
+ * field order are untouched, and the A01 run-start brief's `graphId`
+ * contract is carried through unchanged — only the workbook digest and
+ * the frontier position are added.
+ *
+ * The workbook digest comes from an injected lookup (the workbook
+ * registry lives in another lane and is deliberately not implemented
+ * here): a returned digest is rendered verbatim, an explicit no-workbook
+ * answer renders `none-assigned` (never a fabricated digest), and an
+ * absent or throwing lookup renders the labelled `unavailable` marker so
+ * the brief still carries the frontier position. The frontier position
+ * reuses `planWaves` output via `frontierPosition`.
+ */
+
+/** Marker rendered when the lookup ran and no workbook is registered for the node. */
+export const WORKBOOK_DIGEST_NONE_ASSIGNED = "none-assigned" as const;
+
+/** Marker rendered when no digest lookup is available (absent or throwing). */
+export const WORKBOOK_DIGEST_UNAVAILABLE = "unavailable" as const;
+
+/** How the rendered workbook digest was resolved. */
+export type WorkbookDigestStatus = "assigned" | "none-assigned" | "unavailable";
+
+/**
+ * Injected workbook-digest lookup, defined here as an interface only —
+ * the registry that answers it is owned by another lane. Returns the
+ * node's workbook digest, or null/undefined when none is registered.
+ * May throw; the brief treats a throw as `unavailable`, never as fatal.
+ */
+export interface WorkbookDigestLookup {
+	digestForNode(nodeId: string): string | null | undefined;
+}
+
+/** A lookup supplied as a bare function instead of an object. */
+export type WorkbookDigestLookupFn = (nodeId: string) => string | null | undefined;
+
+/** Either lookup shape an injected caller may supply. */
+export type WorkbookDigestLookupInput = WorkbookDigestLookup | WorkbookDigestLookupFn;
+
+/** A resolved workbook digest: the value to render plus how it was resolved. */
+export interface WorkbookDigestResolution {
+	digest: string;
+	status: WorkbookDigestStatus;
+}
+
+/**
+ * Resolve the workbook digest for `nodeId` from an injected lookup.
+ * Fail-open and total: no lookup (or a throwing one) yields
+ * `unavailable`; a lookup that answers with no digest yields
+ * `none-assigned`; any non-empty answer is carried verbatim.
+ */
+export function resolveWorkbookDigest(
+	lookup: WorkbookDigestLookupInput | null | undefined,
+	nodeId: string,
+): WorkbookDigestResolution {
+	if (lookup === null || lookup === undefined) {
+		return { digest: WORKBOOK_DIGEST_UNAVAILABLE, status: "unavailable" };
+	}
+	let answer: string | null | undefined;
+	try {
+		answer = typeof lookup === "function" ? lookup(nodeId) : lookup.digestForNode(nodeId);
+	} catch {
+		return { digest: WORKBOOK_DIGEST_UNAVAILABLE, status: "unavailable" };
+	}
+	if (typeof answer === "string" && answer.length > 0) return { digest: answer, status: "assigned" };
+	return { digest: WORKBOOK_DIGEST_NONE_ASSIGNED, status: "none-assigned" };
+}
+
+/** Input to `laneRunStartBrief`. All fields beyond the node are optional. */
+export interface LaneRunStartBriefInput {
+	/** The graph id, carried unchanged from the A01 run-start brief. */
+	graphId: string;
+	/** The lane's node (work unit) id. */
+	nodeId: string;
+	/** DAG nodes for the frontier position; defaults to just this node. */
+	nodes?: readonly WaveNode[];
+	/** DAG edges for the frontier position; defaults to none. */
+	edges?: readonly WaveEdge[];
+	/** Ids already done, for the deps done/pending counts. */
+	doneNodeIds?: readonly string[];
+	/** Injected workbook-digest lookup; absent means `unavailable`. */
+	workbookDigestLookup?: WorkbookDigestLookupInput | null;
+}
+
+/** A lane's run-start brief: graph id plus the two additive S4 4.3 fields. */
+export interface LaneRunStartBrief {
+	graphId: string;
+	nodeId: string;
+	workbookDigest: string;
+	workbookDigestStatus: WorkbookDigestStatus;
+	frontier: FrontierPosition;
+	depsDone: number;
+	depsPending: number;
+	/** The rendered brief text; `renderLaneRunStartBrief` reproduces it. */
+	text: string;
+}
+
+/** Render a lane run-start brief as labelled plain text. */
+export function renderLaneRunStartBrief(brief: LaneRunStartBrief): string {
+	const lines = [
+		"[run-start brief]",
+		`graph: ${brief.graphId}`,
+		`node: ${brief.nodeId}`,
+		`workbook_digest: ${brief.workbookDigest}`,
+		`workbook_digest_status: ${brief.workbookDigestStatus}`,
+		`frontier_wave: ${brief.frontier.wave}`,
+		`frontier_waves: ${brief.frontier.waveCount}`,
+		`frontier_deps_done: ${brief.depsDone}`,
+		`frontier_deps_pending: ${brief.depsPending}`,
+		`frontier_done: ${brief.frontier.done}`,
+		`frontier_pending: ${brief.frontier.pending}`,
+	];
+	return lines.join("\n");
+}
+
+/**
+ * Build a lane's run-start brief: the A01 `graphId` unchanged, the node's
+ * workbook digest (or an explicit marker) from the injected lookup, and
+ * the frontier position from `planWaves` output. Never throws on a
+ * missing/throwing lookup or a malformed graph — it degrades to the
+ * labelled markers and counts instead.
+ */
+export function laneRunStartBrief(input: LaneRunStartBriefInput): LaneRunStartBrief {
+	const nodeId = input.nodeId;
+	const nodes = input.nodes ?? [{ id: nodeId }];
+	const edges = input.edges ?? [];
+	const frontier = frontierPosition(nodes, edges, nodeId, input.doneNodeIds ?? []);
+	const resolution = resolveWorkbookDigest(input.workbookDigestLookup, nodeId);
+	const brief: LaneRunStartBrief = {
+		graphId: input.graphId,
+		nodeId,
+		workbookDigest: resolution.digest,
+		workbookDigestStatus: resolution.status,
+		frontier,
+		depsDone: frontier.depsDone,
+		depsPending: frontier.depsPending,
+		text: "",
+	};
+	brief.text = renderLaneRunStartBrief(brief);
+	return brief;
 }

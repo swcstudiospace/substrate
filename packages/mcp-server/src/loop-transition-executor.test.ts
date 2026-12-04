@@ -8,7 +8,9 @@
  * (default 1024) with oldest-first FIFO eviction.
  */
 import { describe, expect, test } from "bun:test";
-import { createTransitionExecutor } from "./loop-transition-executor.ts";
+import { createFencedTransitionExecutor, createTransitionExecutor } from "./loop-transition-executor.ts";
+import { laneLeaseFence, laneRollbackRefusal, type LaneLeaseFenceDecision } from "./loop-admission.ts";
+import type { LeaseSnapshot } from "./lease.ts";
 
 describe("createTransitionExecutor", () => {
 	test("double-invoke same key runs fn once and returns the same result", () => {
@@ -143,5 +145,90 @@ describe("createTransitionExecutor", () => {
 
 		expect(one.execute("graph/node/attempt-1", run)).toBe(1);
 		expect(two.execute("graph/node/attempt-1", run)).toBe(2);
+	});
+});
+
+describe("createFencedTransitionExecutor (S4 lane lease fencing)", () => {
+	const now = Date.parse("2026-12-04T00:00:00Z");
+	const holder = { surface: "omp" as const, session_id: "sess-lane-1" };
+	const leaseId = "lse_0123456789abcdef0123456789abcdef";
+
+	function heldLease(overrides: Partial<LeaseSnapshot> = {}): LeaseSnapshot {
+		return {
+			lease_id: leaseId,
+			surface: "omp",
+			session_id: "sess-lane-1",
+			claimed_at: new Date(now - 60_000).toISOString(),
+			heartbeat_at: new Date(now - 60_000).toISOString(),
+			expires_at: new Date(now + 900_000).toISOString(),
+			epoch: 1,
+			...overrides,
+		};
+	}
+
+	const fence = (lease: LeaseSnapshot): (() => LaneLeaseFenceDecision) => () =>
+		laneLeaseFence({ action: "session_checkpoint", holder, presentedLeaseId: leaseId, lease, now });
+
+	test("in-lease checkpoint lands with the lease id in the ledger note (fenced)", () => {
+		const executor = createFencedTransitionExecutor();
+		const decision = fence(heldLease())();
+		expect(decision.ok).toBe(true);
+		if (decision.ok) expect(decision.ledgerNote).toEqual({ lease_id: leaseId });
+
+		let calls = 0;
+		const first = executor.executeFenced("graph/node/attempt-1", fence(heldLease()), () => {
+			calls += 1;
+			return "stored";
+		});
+		const second = executor.executeFenced("graph/node/attempt-1", fence(heldLease()), () => {
+			calls += 1;
+			return "stored-again";
+		});
+		expect(calls).toBe(1);
+		expect(first).toEqual({ ok: true, value: "stored" });
+		expect(second).toEqual({ ok: true, value: "stored" });
+	});
+
+	test("stale-lease checkpoint is refused typed with lease id and reason, and nothing is cached", () => {
+		const executor = createFencedTransitionExecutor();
+		let calls = 0;
+		const refused = executor.executeFenced("graph/node/attempt-1", fence(heldLease({ expires_at: new Date(now - 1_000).toISOString() })), () => {
+			calls += 1;
+			return "stored";
+		});
+		expect(calls).toBe(0);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) {
+			expect(refused.refusal.kind).toBe("stale-lease");
+			expect(refused.refusal.lease_id).toBe(leaseId);
+			expect(refused.refusal.reason).toBe("expired");
+		}
+
+		const retry = executor.executeFenced("graph/node/attempt-1", fence(heldLease()), () => {
+			calls += 1;
+			return "stored";
+		});
+		expect(calls).toBe(1);
+		expect(retry).toEqual({ ok: true, value: "stored" });
+	});
+
+	test("lane rollback attempt is refused at the executor typed, without running fn", () => {
+		const executor = createFencedTransitionExecutor();
+		let calls = 0;
+		const refused = executor.executeFenced(
+			"graph/node/attempt-1",
+			() => ({ ok: false as const, refusal: laneRollbackRefusal("session_rollback") }),
+			() => {
+				calls += 1;
+				return "stored";
+			},
+		);
+		expect(calls).toBe(0);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) {
+			expect(refused.refusal.kind).toBe("rollback-controller-only");
+			expect(refused.refusal.action).toBe("session_rollback");
+			expect(refused.refusal.policy).toContain("controller");
+		}
 	});
 });
