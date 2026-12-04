@@ -1,6 +1,7 @@
 /**
  * GSPL loop anchor economics (Phase 5, unit U3): anchor lag and the backlog
- * alarm, plus the devnet cost echo.
+ * alarm, plus the devnet cost echo; and the hourly automation decision with
+ * its economics surface (S8 8.3).
  *
  * Pure: no network, no clock of its own (`nowMs` is a parameter), no
  * environment. The verdict names this module reasons about come from
@@ -12,6 +13,13 @@
  *
  * The defaults are the q3 ones: a lag SLO of 1 hour and an alarm over 10
  * unanchored batches.
+ *
+ * `anchorAutomation` decides submit/skip from an injected economics state.
+ * It sees no key and sends nothing: the submission itself still runs through
+ * the existing memo path under the operator-held key (memo-only, roots
+ * only), so this function only ever answers the question "should this tick
+ * send?" A due hour that economics hold back is a missed hour and yields
+ * exactly one board finding — never silent success.
  */
 
 /** Default lag SLO: one hour, in milliseconds. */
@@ -90,4 +98,127 @@ export interface AnchorCost {
  */
 export function anchorCost(input: AnchorCostInput): AnchorCost {
 	return { latencyMs: input.latencyMs, rateLimited: input.rateLimited };
+}
+
+/** The severity of one board finding. */
+export type AnchorFindingSeverity = "info" | "warn" | "error";
+
+/** One board finding: a missed anchor hour, never a silent success. */
+export interface AnchorBoardFinding {
+	severity: AnchorFindingSeverity;
+	/** The missed hour, as an ISO string (`period_start`). */
+	hour: string;
+	/** Why the hour was missed, in one line. */
+	cause: string;
+}
+
+/** The economics state the hourly automation decides from; all injected, no reads. */
+export interface AnchorEconomicsState {
+	/** The hour under decision, as an ISO string (`period_start`). */
+	hour: string;
+	/** Whether the hour's window has closed. */
+	hourClosed: boolean;
+	/** Whether an anchor for the hour already landed. */
+	alreadyLanded: boolean;
+	/** Whether hourly automation is enabled (operator choice). */
+	enabled: boolean;
+	/** Live anchor lag in milliseconds (now minus the last landed hour). */
+	lagMs: number;
+	/** Pending batches awaiting an anchor. */
+	pendingCount: number;
+	/** Whether the backlog breached the SLO or the batch limit. */
+	backlogAlarmed: boolean;
+	/** Whether the last attempt was rate limited. */
+	rateLimited: boolean;
+	/** The last failure cause, or null when the last attempt succeeded or never ran. */
+	lastFailure: string | null;
+}
+
+/** What the hourly automation decided for one tick. */
+export interface AnchorAutomationDecision {
+	/** `submit` sends the hour's root memo; `skip` holds the batch in the backlog. */
+	action: "submit" | "skip";
+	/** Why, in one line. */
+	reason: string;
+	/** Board findings: exactly one for a missed hour, none otherwise. */
+	findings: AnchorBoardFinding[];
+}
+
+/**
+ * Decide submit/skip for one hourly tick from the injected economics state.
+ * Disabled, not-closed and already-landed hours skip quietly (no finding):
+ * nothing is due. A closed, due, unanchored hour with economics blocking
+ * (rate limit, alarmed backlog, or a failed last attempt) skips with exactly
+ * one board finding carrying the hour and the cause; a due hour with clear
+ * economics submits. Fail-open: a malformed state skips with no finding.
+ */
+export function anchorAutomation(state: AnchorEconomicsState | null | undefined): AnchorAutomationDecision {
+	try {
+		if (state === null || state === undefined) return { action: "skip", reason: "no economics state; holding the memo", findings: [] };
+		const hour = state.hour ?? "";
+		if (!state.enabled) return { action: "skip", reason: "hourly automation is disabled", findings: [] };
+		if (!state.hourClosed) return { action: "skip", reason: `${hour}: hour is not closed yet`, findings: [] };
+		if (state.alreadyLanded) return { action: "skip", reason: `${hour}: already anchored`, findings: [] };
+		if (state.rateLimited) {
+			return {
+				action: "skip",
+				reason: `${hour}: rate limited; holding the memo`,
+				findings: [{ severity: "warn", hour, cause: "rate limited" }],
+			};
+		}
+		if (state.backlogAlarmed) {
+			return {
+				action: "skip",
+				reason: `${hour}: backlog alarmed; holding the memo`,
+				findings: [{ severity: "warn", hour, cause: "anchor backlog alarmed" }],
+			};
+		}
+		if (state.lastFailure !== null) {
+			return {
+				action: "skip",
+				reason: `${hour}: last attempt failed; holding the memo`,
+				findings: [{ severity: "error", hour, cause: state.lastFailure }],
+			};
+		}
+		return { action: "submit", reason: `${hour}: due and economics clear`, findings: [] };
+	} catch {
+		return { action: "skip", reason: "automation check failed; holding the memo", findings: [] };
+	}
+}
+
+/** The heading of the economics surface, fixed so a served brief can be asked whether it carries anchor economics. */
+export const ANCHOR_ECONOMICS_TITLE = "## Anchor economics";
+
+/** The smallest economics view the surface renders. */
+export interface AnchorEconomicsView {
+	/** Live anchor lag in milliseconds (now minus the last landed hour). */
+	lagMs: number;
+	/** The last failure cause, or null when there was none. */
+	lastFailure: string | null;
+	/** Pending batches awaiting an anchor. */
+	pendingCount: number;
+	/** Whether the backlog is alarmed. */
+	backlogAlarmed: boolean;
+}
+
+/**
+ * The `## Anchor economics` surface for one economics view, as brief text:
+ * the heading, one line for the live lag, one for the last failure, and one
+ * for the pending count (flagging an alarmed backlog). A null view renders
+ * an empty string, so appending the result leaves the brief byte-identical;
+ * any throw while reading the input fails open to an empty string too.
+ */
+export function anchorEconomicsSection(view: AnchorEconomicsView | null | undefined): string {
+	try {
+		if (view === null || view === undefined) return "";
+		const lines = [
+			ANCHOR_ECONOMICS_TITLE,
+			`- lag: ${view.lagMs}ms`,
+			`- last failure: ${view.lastFailure ?? "none"}`,
+			`- pending: ${view.pendingCount}${view.backlogAlarmed ? " (backlog alarmed)" : ""}`,
+		];
+		return lines.join("\n");
+	} catch {
+		return "";
+	}
 }

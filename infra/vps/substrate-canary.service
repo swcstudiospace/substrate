@@ -1,0 +1,49 @@
+[Unit]
+Description=Agent Substrate nightly loop canary (fixture graph verdict; staged: installed by the operator, runs bun packages/mcp-server/src/loop-canary.ts over the built-in fixture)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+# A missing entry point skips the start silently instead of failing into the
+# timer's persistent backlog. The path is the pinned release, not the checkout:
+# ConditionPathExists follows the current symlink.
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/loop-canary.ts
+
+[Service]
+Type=oneshot
+# No Restart=: a oneshot that exits 1 (a red verdict naming the failing
+# store or link) already shows failed, and the timer retries on the next
+# night. Exit 2 is a usage or fixture error, never a verdict.
+# Read-only and hermetic: the canary touches no live store, writes no file,
+# and needs no credential. Last-success state, if any, is passed as a CLI
+# argument by the operator; the missed-run finding is reported back on the
+# verdict line (lastSuccessAgeMs), not acted on here.
+WorkingDirectory=/opt/agent-substrate/current
+# Machine-specific: `command -v bun`. The binary on this host is under
+# /root/.local, which is why the unit still runs as root (no User=) and why
+# ProtectHome=false stays. The code itself is the release at WorkingDirectory.
+ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/loop-canary.ts
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-canary
+
+# Resource ceilings (uplift-2 R7 shape): a oneshot that evaluates one
+# fixture graph in memory. Lives in substrate.slice so it is accounted
+# with the rest.
+Slice=substrate.slice
+MemoryMax=256M
+TasksMax=64
+
+# No network at all: the fixture verdict is computed in memory.
+# ProtectHome=false is the remaining exception: ExecStart's bun lives under
+# /root/.local, so ProtectHome=true would hide the interpreter.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -17,7 +17,7 @@
  * the snapshot either; `replayFromSnapshot` works on fresh copies.
  */
 
-import type { ReplayEvent, ReplayState } from "./loop-replay.ts";
+import { replayFindings, type ReplayEvent, type ReplayFinding, type ReplayState } from "./loop-replay.ts";
 
 /** An immutable, deep-copied checkpoint of a replay state. */
 export interface ReplaySnapshot {
@@ -91,4 +91,25 @@ export function replayFromSnapshot(snapshot: ReplaySnapshot, tailEvents: Readonl
 		eventsApplied++;
 	}
 	return { nodeState, lastSeq, gaps, eventsApplied };
+}
+
+/**
+ * Brief (replay-fast) path findings: fold only the tail after `snapshot` and
+ * file every discrepancy as a severity-one finding — the same diff/finding
+ * shape the scheduled full replay (`scheduledReplayFindings`) produces for
+ * the same discrepancy. Fail-open with one log line on malformed input, as
+ * {@link replayFindings}.
+ */
+export function briefReplayFindings(
+	graphId: string,
+	snapshot: ReplaySnapshot,
+	tailEvents: ReadonlyArray<ReplayEvent>,
+	fsmTruth: Record<string, string>,
+): ReplayFinding[] {
+	try {
+		return replayFindings(graphId, replayFromSnapshot(snapshot, tailEvents), fsmTruth);
+	} catch (error) {
+		console.warn(`brief replay for graph ${graphId}: ${error instanceof Error ? error.message : String(error)}`);
+		return [];
+	}
 }

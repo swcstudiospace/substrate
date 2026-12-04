@@ -8,8 +8,8 @@
  * tail returns an independent copy of the snapshot.
  */
 import { describe, expect, test } from "bun:test";
-import { replayFromSnapshot, takeSnapshot } from "./loop-replay-fast.ts";
-import { replayGraph, type ReplayEvent } from "./loop-replay.ts";
+import { briefReplayFindings, replayFromSnapshot, takeSnapshot } from "./loop-replay-fast.ts";
+import { replayGraph, scheduledReplayFindings, type ReplayEvent } from "./loop-replay.ts";
 
 function event(seq: number, nodeId: string, toState: string, inferred = false): ReplayEvent {
 	return { seq, nodeId, toState, inferred };
@@ -135,5 +135,24 @@ describe("empty tail", () => {
 	test("an empty snapshot with an empty tail replays to nothing", () => {
 		const snapshot = takeSnapshot(replayGraph([]));
 		expect(replayFromSnapshot(snapshot, [])).toEqual({ nodeState: {}, lastSeq: -1, gaps: [], eventsApplied: 0 });
+	});
+});
+
+describe("brief replay findings (S8 8.3)", () => {
+	const graphId = "graph-fixture-1";
+	const fixtureEvents = [event(0, "a", "discuss"), event(1, "a", "plan"), event(2, "b", "execute")];
+
+	test("the fast (brief) and scheduled replay produce the same finding shape for the same discrepancy", () => {
+		const truth = { a: "plan", b: "verify" };
+		const { snapshot, tail } = snapshotAt(fixtureEvents, 1);
+		const fast = briefReplayFindings(graphId, snapshot, tail, truth);
+		const scheduled = scheduledReplayFindings(graphId, fixtureEvents, truth);
+		expect(fast).toEqual(scheduled);
+		expect(fast).toEqual([{ graphId, nodeId: "b", severity: 1, cause: 'replayed state "execute" does not match truth "verify"' }]);
+	});
+
+	test("a clean fixture files no finding on the fast path", () => {
+		const { snapshot, tail } = snapshotAt(fixtureEvents, 1);
+		expect(briefReplayFindings(graphId, snapshot, tail, { a: "plan", b: "execute" })).toEqual([]);
 	});
 });

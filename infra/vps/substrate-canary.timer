@@ -1,0 +1,21 @@
+[Unit]
+Description=Run the loop canary nightly over the fixture graph (substrate-canary.service; staged)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Once a night, off the hour, so this never shares a tick with
+# substrate-anchor (hourly), substrate-docs-canary (04:41 UTC), the
+# index sweep (03:17 UTC) or the 03:30/03:45 archives. The canary runs
+# over the built-in fixture graph and prints one JSON verdict line; a
+# missed night is a board finding on the report (lastSuccessAgeMs),
+# never a timer side effect: this timer only schedules the run.
+# Persistent=true runs a missed night at the next boot.
+#
+# Staged, not installed: copying this file and
+# `systemctl enable --now substrate-canary.timer` are operator steps.
+OnCalendar=*-*-* 05:23:00 UTC
+Persistent=true
+Unit=substrate-canary.service
+
+[Install]
+WantedBy=timers.target

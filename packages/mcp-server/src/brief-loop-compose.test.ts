@@ -9,7 +9,7 @@
  * exact two-section brief block.
  */
 import { describe, expect, test } from "bun:test";
-import { composeBriefSections } from "./brief-loop-compose.ts";
+import { composeBriefSections, composeGraphLoopBrief, DEFAULT_GRAPH_BRIEF_BUDGET_MS } from "./brief-loop-compose.ts";
 import { frontierSection } from "./brief-loop-frontier.ts";
 import { loopRecallSection } from "./brief-loop-recall.ts";
 import type { RecallPack } from "./loop-recall.ts";
@@ -61,5 +61,74 @@ describe("composeBriefSections", () => {
 		const composed = composeBriefSections({ frontier: FRONTIER, recall });
 		expect(composed).toBe(FRONTIER);
 		expect(`## Substrate brief: acme/app\n- already there${composed}`).toBe(`## Substrate brief: acme/app\n- already there${FRONTIER}`);
+	});
+});
+
+describe("composeGraphLoopBrief (S8 8.4)", () => {
+	const NOW = 1_700_000_000_000;
+
+	function fixture() {
+		return {
+			graphId: "graph-1",
+			nodes: [
+				{ id: "a", state: "done", stateHistory: [{ from: "planning", to: "done", seq: 1 }] },
+				{ id: "b", state: "running", stateHistory: [{ from: "planning", to: "running", seq: 1 }] },
+			],
+			history: [
+				{ id: "a", stateHistory: [{ from: "planning", to: "done", seq: 1 }] },
+				{ id: "b", stateHistory: [{ from: "planning", to: "running", seq: 1 }] },
+			],
+			directives: [{ id: "d-1", graphId: "graph-1", nodeId: "b", instruction: "finish the build", issuedAtMs: NOW - 1000, expiresAtMs: NOW + 60_000 }],
+			slaItems: [{ node_id: "b", gate: "review", severity: "high" as const, dueState: "open", gateEnteredAtMs: NOW - 5000 }],
+			drift: { stale: false, projectedThroughSeq: 7, fsmSeq: 7, lagMs: 12 },
+		};
+	}
+
+	test("graph-scoped brief composes all five sections in wave-6 order", () => {
+		const result = composeGraphLoopBrief(fixture(), { nowMs: NOW });
+		const headings = ["## Frontier", "## History", "## Steering", "## Burn", "## Drift"];
+		const positions = headings.map((heading) => result.text.indexOf(heading));
+		for (const position of positions) expect(position).toBeGreaterThanOrEqual(0);
+		for (let i = 1; i < positions.length; i += 1) expect(positions[i] ?? -1).toBeGreaterThan(positions[i - 1] ?? -1);
+		expect(result.text).toContain("Ready: 1, total: 2, blocked: 0");
+		expect(result.failedSources).toEqual([]);
+		expect(result.degraded).toBe(false);
+		expect(result.overBudget).toBe(false);
+	});
+
+	test("measured composition latency is reported on the result", () => {
+		const ticks = [1000, 1007];
+		const result = composeGraphLoopBrief(fixture(), { nowMs: NOW, clock: () => ticks.shift() ?? 1007 });
+		expect(result.latencyMs).toBe(7);
+		expect(result.budgetMs).toBe(DEFAULT_GRAPH_BRIEF_BUDGET_MS);
+	});
+
+	test("a budget breach is a labelled degraded line, not a failure", () => {
+		const ticks = [0, 500];
+		const result = composeGraphLoopBrief(fixture(), { nowMs: NOW, budgetMs: 100, clock: () => ticks.shift() ?? 500 });
+		expect(result.overBudget).toBe(true);
+		expect(result.degraded).toBe(true);
+		expect(result.failedSources).toEqual([]);
+		expect(result.text).toContain("Degraded: composition 500ms over brief budget 100ms");
+	});
+
+	test("a loop-source failure yields a degraded brief naming the source", () => {
+		const failures: Array<[string, unknown]> = [];
+		const result = composeGraphLoopBrief(
+			{
+				...fixture(),
+				history: () => {
+					throw new Error("history store down");
+				},
+			},
+			{ nowMs: NOW, onError: (source, cause) => failures.push([source, cause]) },
+		);
+		expect(result.degraded).toBe(true);
+		expect(result.failedSources).toEqual(["history"]);
+		expect(result.text).toContain("## History");
+		expect(result.text).toContain("degraded");
+		expect(result.text).toContain("## Frontier");
+		expect(failures).toHaveLength(1);
+		expect(failures[0]?.[0]).toBe("history");
 	});
 });

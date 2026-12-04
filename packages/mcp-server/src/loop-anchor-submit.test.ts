@@ -9,7 +9,7 @@
  * in the backlog rather than crashing the loop.
  */
 import { describe, expect, test } from "bun:test";
-import { LOOP_ANCHOR_FLAG, submitAnchorBatch, type AnchorSubmitter, type SubmitAnchorBatchInput } from "./loop-anchor-submit.ts";
+import { LOOP_ANCHOR_FLAG, submitAnchorBatch, verifyAnchorHistory, type AnchorSubmitter, type SubmitAnchorBatchInput } from "./loop-anchor-submit.ts";
 import type { LoopAnchorRecord } from "./loop-notary.ts";
 
 const RECORD: LoopAnchorRecord = {
@@ -93,5 +93,57 @@ describe("submitAnchorBatch failures", () => {
 		const fake = fakeSubmitter(() => Promise.reject("not an error"));
 		const result = await submitAnchorBatch(input({ submitter: fake.submitter, env: ON }));
 		expect(result).toEqual({ error: "not an error", dryRun: false });
+	});
+});
+
+describe("verifyAnchorHistory", () => {
+	const HOUR = "2026-10-26T00:00:00.000Z";
+	const NEXT_HOUR = "2026-10-26T01:00:00.000Z";
+
+	test("a table-vs-chain mismatch corrects the record and names the hour", () => {
+		const history = verifyAnchorHistory([{ hour: HOUR, landed: true }], [{ hour: HOUR, landed: false }]);
+		expect(history.hours).toEqual([
+			{ hour: HOUR, landed: false, corrected: true, correctionCause: `${HOUR}: table claims landed but the chain has no memo` },
+		]);
+		expect(history.gaps).toEqual([]);
+		expect(history.everLanded).toBe(false);
+	});
+
+	test("a chain memo the table missed corrects the record to landed", () => {
+		const history = verifyAnchorHistory([{ hour: HOUR, landed: false }], [{ hour: HOUR, landed: true }]);
+		expect(history.hours).toEqual([
+			{ hour: HOUR, landed: true, corrected: true, correctionCause: `${HOUR}: table claims not landed but the chain has the memo` },
+		]);
+		expect(history.everLanded).toBe(true);
+	});
+
+	test("agreement leaves the record uncorrected", () => {
+		const history = verifyAnchorHistory(
+			[
+				{ hour: HOUR, landed: true },
+				{ hour: NEXT_HOUR, landed: false },
+			],
+			[
+				{ hour: HOUR, landed: true },
+				{ hour: NEXT_HOUR, landed: false },
+			],
+		);
+		expect(history.hours).toEqual([
+			{ hour: HOUR, landed: true, corrected: false, correctionCause: null },
+			{ hour: NEXT_HOUR, landed: false, corrected: false, correctionCause: null },
+		]);
+		expect(history.gaps).toEqual([]);
+		expect(history.everLanded).toBe(true);
+	});
+
+	test("an hour with no chain answer is a gap and keeps the table claim", () => {
+		const history = verifyAnchorHistory([{ hour: HOUR, landed: true }], []);
+		expect(history.hours).toEqual([{ hour: HOUR, landed: true, corrected: false, correctionCause: null }]);
+		expect(history.gaps).toEqual([HOUR]);
+		expect(history.everLanded).toBe(true);
+	});
+
+	test("empty views give an empty history that never landed", () => {
+		expect(verifyAnchorHistory([], [])).toEqual({ hours: [], gaps: [], everLanded: false });
 	});
 });
