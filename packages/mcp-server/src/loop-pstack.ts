@@ -29,7 +29,8 @@
  * host state, so {@link LoopTransitionLike} carries no origin field. A
  * caller that needs a full wire event supplies its own `from_state`.
  */
-import type { LoopPhase } from "./loop-event.ts";
+import type { LoopPhase, LoopTransitionEvent } from "./loop-event.ts";
+import { LOOP_TRANSITION_SCHEMA_VERSION } from "./loop-event.ts";
 
 /** The eight pstack host states, in lifecycle order. */
 export const PSTACK_HOST_STATES = [
@@ -132,4 +133,120 @@ export function pstackToLoopTransition(input: PstackTransitionInput): LoopTransi
 		correlation_id: input.correlationId,
 		seq: input.seq,
 	};
+}
+/**
+ * Hosted transition logs (S7 7.1): sibling FSMs stay authoritative;
+ * Substrate is log and lens, never driver. This section generalises the
+ * pstack host-state -> loop-phase mapper above into the hosted-origin
+ * surface the Swarm stage mapper (in `loop-swarm-feed.ts`) reuses: every
+ * hosted transition is recorded as a loop transition event whose origin
+ * is preserved in an origin-prefixed actor (`pstack:<state>`,
+ * `swarm:<stage>`) and in the origin-prefixed `to_state`, so the origin
+ * is never lost downstream. Unknown origin values are refused typed
+ * (never coerced to a phase or a neighbouring origin); the refusal names
+ * the origin that was received.
+ */
+
+/** The hosted origins whose sibling FSMs record loop transitions. Closed: anything else is refused. */
+export const HOSTED_ORIGINS = ["swarm", "pstack"] as const;
+
+/** A hosted origin. `swarm` is the A01 workflow FSM; `pstack` the pstack host FSM. */
+export type HostedOrigin = (typeof HOSTED_ORIGINS)[number];
+
+/** The closed set of refusal codes the hosted recording functions carry. */
+export const HOSTED_REFUSAL_CODES = ["unknown-origin", "unknown-origin-value"] as const;
+
+/** A refusal code of the hosted transition-recording surface. */
+export type HostedRefusalCode = (typeof HOSTED_REFUSAL_CODES)[number];
+
+/** A hosted refusal: `code` from the closed set; `origin` names the received origin, verbatim. */
+export interface HostedTransitionRefusal {
+	code: HostedRefusalCode;
+	origin: string;
+	message: string;
+}
+
+/** What the hosted recording functions return: the recorded event, or a typed refusal. */
+export type HostedRecordResult = { type: "recorded"; event: LoopTransitionEvent } | { type: "refused"; reason: HostedTransitionRefusal };
+
+/** Whether `raw` is a hosted origin. Anything else is refused, never coerced. */
+export function isHostedOrigin(raw: unknown): raw is HostedOrigin {
+	return typeof raw === "string" && (HOSTED_ORIGINS as readonly string[]).includes(raw);
+}
+
+/** The origin-prefixed actor for one hosted value: `origin:value`. */
+export function hostedActor(origin: HostedOrigin, value: string): string {
+	return `${origin}:${value}`;
+}
+
+/**
+ * Validate a received origin. Known origins pass as `ok`; anything else
+ * is refused with code `unknown-origin`, naming the received value in
+ * `origin` and in the message, verbatim — never coerced to a neighbour.
+ */
+export function validateHostedOrigin(raw: unknown): { type: "ok"; origin: HostedOrigin } | { type: "refused"; reason: HostedTransitionRefusal } {
+	if (isHostedOrigin(raw)) return { type: "ok", origin: raw };
+	const received = String(raw);
+	return { type: "refused", reason: { code: "unknown-origin", origin: received, message: `unknown hosted origin: ${received}` } };
+}
+
+/**
+ * Parse an origin-prefixed actor of the form `origin:value`. Returns the
+ * origin and value when the origin is a hosted origin and the value is
+ * non-empty; null otherwise (an unknown origin is not attributed to any
+ * sibling FSM).
+ */
+export function parseHostedActor(actor: string): { origin: HostedOrigin; value: string } | null {
+	const colon = actor.indexOf(":");
+	if (colon <= 0) return null;
+	const origin = actor.slice(0, colon);
+	const value = actor.slice(colon + 1);
+	if (!isHostedOrigin(origin) || value.length === 0) return null;
+	return { origin, value };
+}
+
+/** Input to `recordPstackLoopEvent`. `fromState` is the sibling FSM's reported predecessor; never fabricated here. */
+export interface PstackLoopEventInput {
+	graphId: string;
+	nodeId: string;
+	hostState: PstackHostState;
+	fromState: string;
+	correlationId: string;
+	seq: number;
+	wallTs: string;
+	idempotencyKey: string;
+}
+
+function hostedValueRefused(origin: HostedOrigin, value: string): HostedRecordResult {
+	return { type: "refused", reason: { code: "unknown-origin-value", origin, message: `unknown ${origin} origin value: ${value}` } };
+}
+
+/**
+ * Record one pstack host-state transition as a loop transition event:
+ * the phase comes from {@link PSTACK_PHASE_MAP}, the actor is
+ * `pstack:<state>` and `to_state` is `pstack:<state>`, so the origin is
+ * preserved. A host state outside `PstackHostState` is refused typed
+ * with code `unknown-origin-value`, naming the received state — never
+ * coerced to a phase. `fromState` is threaded verbatim from the sibling
+ * FSM (the log never invents a predecessor). This records only; it
+ * writes no FSM state and gates nothing.
+ */
+export function recordPstackLoopEvent(input: PstackLoopEventInput): HostedRecordResult {
+	const phase = PSTACK_PHASE_MAP[input.hostState];
+	if (phase === undefined) return hostedValueRefused("pstack", String(input.hostState));
+	const event: LoopTransitionEvent = {
+		graph_id: input.graphId,
+		node_id: input.nodeId,
+		phase,
+		from_state: input.fromState,
+		to_state: `pstack:${input.hostState}`,
+		correlation_id: input.correlationId,
+		actor: hostedActor("pstack", input.hostState),
+		evidence_refs: [],
+		idempotency_key: input.idempotencyKey,
+		wall_ts: input.wallTs,
+		seq: input.seq,
+		schema_version: LOOP_TRANSITION_SCHEMA_VERSION,
+	};
+	return { type: "recorded", event };
 }

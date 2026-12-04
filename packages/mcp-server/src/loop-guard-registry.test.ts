@@ -4,7 +4,7 @@
  * an illegal edge, and `forbiddenEdges` is the complement of the allow-list.
  */
 import { describe, expect, test } from "bun:test";
-import { assertTransition, forbiddenEdges, GUARD_REGISTRY, InvalidTransitionError } from "./loop-guard-registry.ts";
+import { assertTransition, evaluateGuard, forbiddenEdges, GUARD_REGISTRY, GUARD_REGISTRY_VERSION, InvalidTransitionError } from "./loop-guard-registry.ts";
 import { isValidTransition, LOOP_PHASE_STATES, PHASE_TRANSITIONS, type LoopPhaseState } from "./loop-phase-states.ts";
 
 describe("GUARD_REGISTRY", () => {
@@ -90,5 +90,53 @@ describe("forbiddenEdges", () => {
 		expect(forbidden).toContain("PHASE_EXECUTING");
 		expect(forbidden).not.toContain("PHASE_DISCUSSED");
 		expect(forbidden).not.toContain("PHASE_BLOCKED");
+	});
+});
+
+describe("evaluateGuard", () => {
+	test("evaluates a guard identically for two consumers citing it by name", () => {
+		const inputs = { evidenceRefs: ["ev-1"], leaseExpiresAtMs: 200, nowMs: 100, anchorVerified: true };
+		const briefConsumer = { consumer: "brief", guard: "evidence-present" as const, inputs };
+		const boardConsumer = { consumer: "board", guard: "evidence-present" as const, inputs };
+		expect(evaluateGuard(boardConsumer.guard, boardConsumer.inputs)).toEqual(
+			evaluateGuard(briefConsumer.guard, briefConsumer.inputs),
+		);
+	});
+
+	test("records the registry version and the evaluation inputs with the verdict", () => {
+		const inputs = { evidenceRefs: ["ev-1"], leaseExpiresAtMs: 200, nowMs: 100, anchorVerified: true };
+		const verdict = evaluateGuard("anchor-verified", inputs);
+		expect(verdict.guard).toBe("anchor-verified");
+		expect(verdict.version).toBe(GUARD_REGISTRY_VERSION);
+		expect(verdict.satisfied).toBe(true);
+		expect(verdict.inputs).toEqual(inputs);
+	});
+
+	test("evidence-present is satisfied only when at least one ref is non-empty", () => {
+		expect(evaluateGuard("evidence-present", { evidenceRefs: ["", "ev-2"] }).satisfied).toBe(true);
+		expect(evaluateGuard("evidence-present", { evidenceRefs: [""] }).satisfied).toBe(false);
+		expect(evaluateGuard("evidence-present", { evidenceRefs: [] }).satisfied).toBe(false);
+	});
+
+	test("lease-valid is satisfied only when the lease expires strictly after now", () => {
+		expect(evaluateGuard("lease-valid", { leaseExpiresAtMs: 101, nowMs: 100 }).satisfied).toBe(true);
+		expect(evaluateGuard("lease-valid", { leaseExpiresAtMs: 100, nowMs: 100 }).satisfied).toBe(false);
+		expect(evaluateGuard("lease-valid", { leaseExpiresAtMs: 99, nowMs: 100 }).satisfied).toBe(false);
+	});
+
+	test("a missing input is unsatisfied for every guard", () => {
+		expect(evaluateGuard("evidence-present").satisfied).toBe(false);
+		expect(evaluateGuard("lease-valid", { nowMs: 100 }).satisfied).toBe(false);
+		expect(evaluateGuard("anchor-verified", {}).satisfied).toBe(false);
+		expect(evaluateGuard("anchor-verified", { anchorVerified: false }).satisfied).toBe(false);
+	});
+
+	test("does not mutate its inputs and snapshots them on the verdict", () => {
+		const inputs = { evidenceRefs: ["ev-1"], nowMs: 100 };
+		const before = JSON.stringify(inputs);
+		const verdict = evaluateGuard("evidence-present", inputs);
+		expect(JSON.stringify(inputs)).toBe(before);
+		inputs.evidenceRefs.push("ev-2");
+		expect(verdict.inputs.evidenceRefs).toEqual(["ev-1"]);
 	});
 });
