@@ -10,15 +10,19 @@ import {
 	frontierCacheKey,
 	frontierInvalidator,
 	gatePendingKey,
+	invalidateSteeringDirectives,
 	onLoopTransition,
 	presenceKey,
 	readFrontierCache,
 	readGatePending,
 	readPresence,
+	readSteeringDirectives,
 	refreshPresence,
 	setGatePending,
 	setPresence,
+	steeringCacheKey,
 	type CacheLike,
+	type SteeringDirectiveSource,
 } from "./loop-hotstate.ts";
 
 const T0 = 1_000_000;
@@ -304,5 +308,188 @@ describe("gate and presence hint enrichment", () => {
 			setAtMs: T0 + 5_000,
 			ageMs: 1_000,
 		});
+	});
+});
+
+interface FakeDirective {
+	id: string;
+	action: string;
+	body: string;
+}
+
+const DIRECTIVES_A: readonly FakeDirective[] = [
+	{ id: "d1", action: "pause", body: "hold for review" },
+	{ id: "d2", action: "annotate", body: "note the risk" },
+];
+
+const DIRECTIVES_B: readonly FakeDirective[] = [{ id: "d3", action: "redirect", body: "take the other path" }];
+
+/**
+ * The durable record as an injected read-only source: a generation the
+ * owner bumps on every directive change, plus the directives themselves.
+ * `loads` counts durable loads so a test can prove the fast path served from
+ * cache; `writes` proves the cache never wrote the record back.
+ */
+class FakeDirectiveSource implements SteeringDirectiveSource<FakeDirective> {
+	generationValue = 1;
+	directives: readonly FakeDirective[] = DIRECTIVES_A;
+	loads = 0;
+	writes = 0;
+
+	async generation(_sessionId: string): Promise<number> {
+		return this.generationValue;
+	}
+
+	async loadDirectives(_sessionId: string): Promise<readonly FakeDirective[]> {
+		this.loads++;
+		return this.directives;
+	}
+}
+
+describe("steering directive fast path (S5 5.2)", () => {
+	test("steering cache key follows the loop key shape", () => {
+		expect(steeringCacheKey("s1")).toBe("loop:steering:s1");
+	});
+
+	test("fast-path read returns the same directives as the durable record (parity)", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		const viaFastPath = await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		const fromDurable = await source.loadDirectives("s1");
+
+		expect(viaFastPath).toEqual(fromDurable);
+		expect(viaFastPath).toEqual(DIRECTIVES_A);
+	});
+
+	test("a second fast-path read at the same generation is served from cache, not the durable record", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		const loadsAfterFirst = source.loads;
+		const again = await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 1_000);
+
+		expect(again).toEqual(DIRECTIVES_A);
+		expect(source.loads).toBe(loadsAfterFirst);
+	});
+
+	test("a generation bump invalidates the cached directive view", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		const loadsAfterFirst = source.loads;
+
+		source.generationValue = 2;
+		source.directives = DIRECTIVES_B;
+		const afterBump = await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 1_000);
+
+		expect(afterBump).toEqual(DIRECTIVES_B);
+		expect(source.loads).toBe(loadsAfterFirst + 1);
+	});
+
+	test("invalidateSteeringDirectives drops the cached view so the next read reloads", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		const loadsAfterFirst = source.loads;
+
+		await invalidateSteeringDirectives(fake, "s1");
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 1_000);
+
+		expect(source.loads).toBe(loadsAfterFirst + 1);
+	});
+
+	test("cache-off configuration produces identical output to cache-on", async () => {
+		const source = new FakeDirectiveSource();
+
+		const cacheOn = new FakeHotCache();
+		const onFirst = await readSteeringDirectives(cacheOn, source, "s1", 60_000, T0);
+		const onSecond = await readSteeringDirectives(cacheOn, source, "s1", 60_000, T0 + 1_000);
+
+		const cacheOffCache = new FakeHotCache();
+		const off = await readSteeringDirectives(cacheOffCache, source, "s1", 60_000, T0 + 1_000, { enabled: false });
+		const offNullCache = await readSteeringDirectives(null, source, "s1", 60_000, T0 + 1_000, { enabled: false });
+
+		expect(off).toEqual(onSecond);
+		expect(off).toEqual(onFirst);
+		expect(offNullCache).toEqual(onSecond);
+		// Cache-off never touched its cache: the key was never written.
+		expect(cacheOffCache.values.has(steeringCacheKey("s1"))).toBe(false);
+	});
+
+	test("cache-off reads the durable record on every call, even when a cache entry exists", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		const loadsAfterPrime = source.loads;
+
+		source.directives = DIRECTIVES_B;
+		const off = await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 1_000, { enabled: false });
+
+		// The generation did not move, but cache-off ignores the view entirely.
+		expect(off).toEqual(DIRECTIVES_B);
+		expect(source.loads).toBe(loadsAfterPrime + 1);
+	});
+
+	test("the fast path never writes the durable record", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 1_000);
+		await invalidateSteeringDirectives(fake, "s1");
+		await readSteeringDirectives(fake, source, "s1", 60_000, T0 + 2_000, { enabled: false });
+
+		expect(source.writes).toBe(0);
+		expect(source.directives).toEqual(DIRECTIVES_A);
+		expect(source.generationValue).toBe(1);
+	});
+
+	test("a corrupt steering entry reads as a miss and reloads from the durable record", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+		await fake.set(steeringCacheKey("s1"), "{{{corrupt", 60);
+
+		const got = await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+
+		expect(got).toEqual(DIRECTIVES_A);
+		expect(source.loads).toBe(1);
+	});
+
+	test("a cache that throws on get/set still answers from the durable record (fail-open)", async () => {
+		const source = new FakeDirectiveSource();
+		const broken: CacheLike = {
+			async get() {
+				throw new Error("cache down");
+			},
+			async set() {
+				throw new Error("cache down");
+			},
+			async del() {
+				throw new Error("cache down");
+			},
+		};
+
+		const got = await readSteeringDirectives(broken, source, "s1", 60_000, T0);
+
+		expect(got).toEqual(DIRECTIVES_A);
+		await invalidateSteeringDirectives(broken, "s1");
+	});
+
+	test("a generation-probe failure falls back to the durable record (fail-open)", async () => {
+		const fake = new FakeHotCache();
+		const source = new FakeDirectiveSource();
+		source.generation = async () => {
+			throw new Error("generation down");
+		};
+
+		const got = await readSteeringDirectives(fake, source, "s1", 60_000, T0);
+
+		expect(got).toEqual(DIRECTIVES_A);
+		expect(source.loads).toBe(1);
 	});
 });
