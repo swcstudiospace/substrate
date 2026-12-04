@@ -156,7 +156,7 @@ export class PostgresWorkbookDriver implements WorkbookDriver {
 			const rows = (await this.#sql.unsafe(`SELECT bytes FROM workbooks WHERE digest = $1`, [digest])) as Array<{ bytes: Uint8Array }>;
 			if (rows.length === 0) return null;
 			const stored = rows[0] as { bytes: Uint8Array };
-			return stored.bytes instanceof Uint8Array ? new Uint8Array(stored.bytes) : new Uint8Array(stored.bytes as unknown as ArrayBuffer);
+			return new Uint8Array(stored.bytes);
 		} catch (error) {
 			throw new WorkbookError("io", `could not read workbook ${digest}`, { cause: error });
 		}
