@@ -9,16 +9,23 @@
  * 5-minute threshold. Every item carries its query id and inputs.
  */
 import { describe, expect, test } from "bun:test";
+
 import {
 	BOARD_ANCHOR_BACKLOG_LIMIT,
 	BOARD_INGEST_LAG_BREACH_MS,
+	BRIEF_SECTION_ORDER,
 	boardAnchorBacklog,
+	boardExpiredDirectives,
 	boardHotNodes,
 	boardIngestLag,
 	boardNode,
+	boardPendingSteering,
 	boardSlowestGates,
 	boardStuckNodes,
+	composeBriefSectionsInOrder,
+	steeringSection,
 	type BoardNode,
+	type SteeringDirectiveInput,
 } from "./loop-board.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
 
@@ -184,5 +191,116 @@ describe("boardIngestLag", () => {
 		const result = boardIngestLag({ samplesMs: samples });
 		expect(result).toMatchObject({ p50Ms: 50 * MINUTE_MS, p95Ms: 95 * MINUTE_MS, breached: true });
 		expect(boardIngestLag({ samplesMs: [] })).toMatchObject({ p50Ms: 0, p95Ms: 0, breached: false });
+	});
+});
+
+const DIRECTIVES: SteeringDirectiveInput[] = [
+	{ id: "dir-old", graphId: "graph-1", nodeId: "node-a", instruction: "prioritise node-a", issuedAtMs: NOW_MS - 3 * HOUR_MS, expiresAtMs: NOW_MS + HOUR_MS },
+	{ id: "dir-new", graphId: "graph-1", nodeId: "node-b", instruction: "skip node-b", issuedAtMs: NOW_MS - HOUR_MS, expiresAtMs: NOW_MS + HOUR_MS },
+	{ id: "dir-other-graph", graphId: "graph-2", nodeId: "node-c", instruction: "other graph", issuedAtMs: NOW_MS - 2 * HOUR_MS, expiresAtMs: NOW_MS + HOUR_MS },
+	{ id: "dir-delivered", graphId: "graph-1", nodeId: "node-d", instruction: "already delivered", issuedAtMs: NOW_MS - 4 * HOUR_MS, expiresAtMs: NOW_MS + HOUR_MS, deliveredAtMs: NOW_MS - 2 * HOUR_MS },
+	{
+		id: "dir-expired",
+		graphId: "graph-1",
+		nodeId: "node-e",
+		instruction: "never delivered",
+		issuedAtMs: NOW_MS - 5 * HOUR_MS,
+		expiresAtMs: NOW_MS - HOUR_MS,
+		cause: "graph-node-missing",
+	},
+];
+
+describe("boardPendingSteering", () => {
+	test("lists pending directives with ages for one graph, delivered and expired excluded", () => {
+		const items = boardPendingSteering(DIRECTIVES, NOW_MS, "graph-1");
+		expect(items).toEqual([
+			{
+				query: "pending-steering",
+				inputs: { nowMs: NOW_MS, graphId: "graph-1" },
+				directiveId: "dir-old",
+				graphId: "graph-1",
+				nodeId: "node-a",
+				instruction: "prioritise node-a",
+				issuedAtMs: NOW_MS - 3 * HOUR_MS,
+				ageMs: 3 * HOUR_MS,
+				expiresAtMs: NOW_MS + HOUR_MS,
+			},
+			{
+				query: "pending-steering",
+				inputs: { nowMs: NOW_MS, graphId: "graph-1" },
+				directiveId: "dir-new",
+				graphId: "graph-1",
+				nodeId: "node-b",
+				instruction: "skip node-b",
+				issuedAtMs: NOW_MS - HOUR_MS,
+				ageMs: HOUR_MS,
+				expiresAtMs: NOW_MS + HOUR_MS,
+			},
+		]);
+	});
+
+	test("without a graph id every graph's pending directives list; an unavailable list is empty", () => {
+		expect(boardPendingSteering(DIRECTIVES, NOW_MS).map((item) => item.directiveId)).toEqual(["dir-old", "dir-other-graph", "dir-new"]);
+		expect(boardPendingSteering(null, NOW_MS)).toEqual([]);
+		expect(boardPendingSteering(undefined, NOW_MS)).toEqual([]);
+	});
+});
+
+describe("boardExpiredDirectives", () => {
+	test("an expired-undelivered directive appears as a finding with identity and cause", () => {
+		const findings = boardExpiredDirectives(DIRECTIVES, NOW_MS, "graph-1");
+		expect(findings).toEqual([
+			{
+				query: "expired-directives",
+				inputs: { nowMs: NOW_MS, graphId: "graph-1" },
+				severity: "warning",
+				directiveId: "dir-expired",
+				graphId: "graph-1",
+				nodeId: "node-e",
+				cause: "graph-node-missing",
+				issuedAtMs: NOW_MS - 5 * HOUR_MS,
+				ageMs: 5 * HOUR_MS,
+				expiresAtMs: NOW_MS - HOUR_MS,
+				expiredAgeMs: HOUR_MS,
+			},
+		]);
+	});
+
+	test("findings are read-only projections: the input list is unchanged", () => {
+		const before = DIRECTIVES.map((directive) => ({ ...directive }));
+		boardExpiredDirectives(DIRECTIVES, NOW_MS);
+		boardPendingSteering(DIRECTIVES, NOW_MS);
+		expect(DIRECTIVES).toEqual(before);
+	});
+});
+
+describe("steeringSection", () => {
+	test("renders the pending-steering section in brief order between history and burn", () => {
+		const steering = steeringSection(DIRECTIVES, NOW_MS, { graphId: "graph-1" });
+		expect(steering).toBe(
+			[
+				"## Steering",
+				"Pending: 2, expired-undelivered: 1",
+				`- dir-old (graph-1/node-a): prioritise node-a (age ${3 * HOUR_MS}ms)`,
+				`- dir-new (graph-1/node-b): skip node-b (age ${HOUR_MS}ms)`,
+				`- expired: dir-expired (graph-1/node-e): cause=graph-node-missing, age ${5 * HOUR_MS}ms`,
+			].join("\n"),
+		);
+		const composed = composeBriefSectionsInOrder({ frontier: "## Frontier", history: "## History", steering, burn: "## Burn", drift: "## Drift" });
+		const headings = composed.split("\n").filter((line) => line.startsWith("## "));
+		expect(headings).toEqual(["## Frontier", "## History", "## Steering", "## Burn", "## Drift"]);
+		expect(BRIEF_SECTION_ORDER).toEqual(["frontier", "history", "steering", "burn", "drift"]);
+		expect(composed.startsWith("## Frontier\n\n## History\n\n## Steering")).toBe(true);
+	});
+
+	test("an unavailable directive list renders the section labelled degraded, never fails", () => {
+		const degraded = "## Steering\nPending: unavailable (degraded)";
+		expect(steeringSection(null, NOW_MS)).toBe(degraded);
+		expect(steeringSection(undefined, NOW_MS)).toBe(degraded);
+		expect(
+			steeringSection(() => {
+				throw new Error("directive store down");
+			}, NOW_MS),
+		).toBe(degraded);
 	});
 });

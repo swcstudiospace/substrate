@@ -34,7 +34,7 @@ import { TERMINAL_STATES } from "../../graph/src/frontier.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
 
 /** The query id stamped on every result item this module produces. */
-export type BoardQueryId = "stuck-nodes" | "hot-nodes" | "slowest-gates" | "anchor-backlog" | "ingest-lag";
+export type BoardQueryId = "stuck-nodes" | "hot-nodes" | "slowest-gates" | "anchor-backlog" | "ingest-lag" | "pending-steering" | "expired-directives";
 
 /** Stuck threshold: idle for more than 24 hours since the last transition. */
 export const BOARD_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -50,6 +50,9 @@ export const BOARD_ANCHOR_BACKLOG_LIMIT = 10;
 
 /** Ingest-lag breach: p95 above 5 minutes. */
 export const BOARD_INGEST_LAG_BREACH_MS = 5 * 60 * 1000;
+
+/** Pending-steering list size in the brief section. */
+export const BOARD_STEERING_LIST_LIMIT = 10;
 
 /**
  * One graph node as the stuck query reads it. `lastTransitionMs` is the
@@ -140,6 +143,71 @@ export interface IngestLagResult {
 	p50Ms: number;
 	p95Ms: number;
 	breached: boolean;
+}
+
+/**
+ * One steering directive as the board and the brief read it.
+ *
+ * This is the injected directive-list interface this module consumes: the
+ * directive store itself lives in the steering lane (`loop-steering.ts`,
+ * lane S5Directives) and is described here but not implemented here. This
+ * module only projects the injected list — it never writes directive
+ * state, advances delivery, or drops a directive silently.
+ *
+ * A directive is pending when it has not been delivered
+ * (`deliveredAtMs` is null) and has not expired by `nowMs`. It is an
+ * expired-undelivered finding when it has not been delivered and its
+ * `expiresAtMs` is at or before `nowMs` (or its `status` says expired);
+ * its `cause` then names why it was never delivered (default
+ * `"ttl-expired"`). `instruction` is the directive text (`text` is
+ * accepted as an alias for lanes that name it that way).
+ */
+export interface SteeringDirectiveInput {
+	id: string;
+	graphId: string;
+	nodeId?: string | null;
+	instruction?: string | null;
+	text?: string | null;
+	issuedAtMs: number;
+	expiresAtMs?: number | null;
+	deliveredAtMs?: number | null;
+	status?: string | null;
+	cause?: string | null;
+}
+
+/** An injected directive list, or null/undefined when it is unavailable. */
+export type SteeringDirectiveList = readonly SteeringDirectiveInput[] | null | undefined;
+
+/** A pending directive as the board lists it, with its age at `nowMs`. */
+export interface PendingSteeringItem {
+	query: Extract<BoardQueryId, "pending-steering">;
+	inputs: { nowMs: number; graphId: string | null };
+	directiveId: string;
+	graphId: string;
+	nodeId: string | null;
+	instruction: string;
+	issuedAtMs: number;
+	ageMs: number;
+	expiresAtMs: number | null;
+}
+
+/**
+ * An expired-undelivered directive as a board finding: severity, age,
+ * graph/node identity and the cause of non-delivery. Read-only — the
+ * finding never mutates or drops the directive.
+ */
+export interface ExpiredDirectiveFinding {
+	query: Extract<BoardQueryId, "expired-directives">;
+	inputs: { nowMs: number; graphId: string | null };
+	severity: "warning";
+	directiveId: string;
+	graphId: string;
+	nodeId: string | null;
+	cause: string;
+	issuedAtMs: number;
+	ageMs: number;
+	expiresAtMs: number | null;
+	expiredAgeMs: number | null;
 }
 
 /** Deterministic text order: id ascending breaks measure ties. */
@@ -269,4 +337,187 @@ export function boardIngestLag(stats: BoardIngestLagStats, breachThresholdMs: nu
 		p95Ms = stats.p95Ms;
 	}
 	return { query: "ingest-lag", inputs: { breachThresholdMs }, p50Ms, p95Ms, breached: p95Ms > breachThresholdMs };
+}
+
+/** The heading of the pending-steering brief section. */
+export const STEERING_TITLE = "## Steering";
+
+/** The established brief section order: frontier, history, steering, burn, drift. */
+export const BRIEF_SECTION_ORDER = ["frontier", "history", "steering", "burn", "drift"] as const;
+
+/** The five rendered brief sections, in {@link BRIEF_SECTION_ORDER} order. Null or missing counts as empty. */
+export interface BriefSectionTexts {
+	frontier?: string | null;
+	history?: string | null;
+	steering?: string | null;
+	burn?: string | null;
+	drift?: string | null;
+}
+
+function directiveStatus(directive: SteeringDirectiveInput): string {
+	return (directive.status ?? "").trim().toLowerCase();
+}
+
+function isDelivered(directive: SteeringDirectiveInput): boolean {
+	if (directive.deliveredAtMs !== null && directive.deliveredAtMs !== undefined) return true;
+	const status = directiveStatus(directive);
+	return status === "delivered" || status === "done" || status === "acknowledged";
+}
+
+function isExpiredUndelivered(directive: SteeringDirectiveInput, nowMs: number): boolean {
+	if (isDelivered(directive)) return false;
+	if (directiveStatus(directive) === "expired") return true;
+	return directive.expiresAtMs !== null && directive.expiresAtMs !== undefined && directive.expiresAtMs <= nowMs;
+}
+
+function isPendingSteering(directive: SteeringDirectiveInput, nowMs: number): boolean {
+	if (isDelivered(directive) || isExpiredUndelivered(directive, nowMs)) return false;
+	const status = directiveStatus(directive);
+	return status !== "cancelled" && status !== "dropped";
+}
+
+function isReadableDirective(directive: SteeringDirectiveInput): boolean {
+	return (
+		typeof directive.id === "string" &&
+		directive.id !== "" &&
+		typeof directive.graphId === "string" &&
+		directive.graphId !== "" &&
+		typeof directive.issuedAtMs === "number" &&
+		Number.isFinite(directive.issuedAtMs)
+	);
+}
+
+/** Directives of one graph (or every graph), oldest first, id ascending on ties. */
+function orderedDirectives(
+	directives: SteeringDirectiveList,
+	graphId: string | null | undefined,
+	predicate: (directive: SteeringDirectiveInput) => boolean,
+): SteeringDirectiveInput[] {
+	if (directives === null || directives === undefined) return [];
+	return directives
+		.filter(
+			(directive) =>
+				isReadableDirective(directive) &&
+				(graphId === null || graphId === undefined || directive.graphId === graphId) &&
+				predicate(directive),
+		)
+		.slice()
+		.sort((a, b) => a.issuedAtMs - b.issuedAtMs || compareText(a.id, b.id));
+}
+
+function ageMsAt(issuedAtMs: number, nowMs: number): number {
+	return Number.isFinite(nowMs) ? Math.max(0, nowMs - issuedAtMs) : 0;
+}
+
+/**
+ * Pending steering directives with their ages at `nowMs`: undelivered and
+ * unexpired directives, oldest first (directive id ascending on ties).
+ * Pass `graphId` for one graph's directives, or omit it for every graph.
+ * A null or unavailable list projects to an empty list — never a throw.
+ */
+export function boardPendingSteering(
+	directives: SteeringDirectiveList,
+	nowMs: number,
+	graphId: string | null = null,
+): PendingSteeringItem[] {
+	const inputs = { nowMs, graphId };
+	return orderedDirectives(directives, graphId, (directive) => isPendingSteering(directive, nowMs)).map((directive) => ({
+		query: "pending-steering" as const,
+		inputs,
+		directiveId: directive.id,
+		graphId: directive.graphId,
+		nodeId: directive.nodeId ?? null,
+		instruction: directive.instruction ?? directive.text ?? "",
+		issuedAtMs: directive.issuedAtMs,
+		ageMs: ageMsAt(directive.issuedAtMs, nowMs),
+		expiresAtMs: directive.expiresAtMs ?? null,
+	}));
+}
+
+/**
+ * Expired-undelivered directives as board findings — severity, age,
+ * graph/node identity and the cause of non-delivery — oldest first.
+ * Read-only projections: the directive store is never written.
+ */
+export function boardExpiredDirectives(
+	directives: SteeringDirectiveList,
+	nowMs: number,
+	graphId: string | null = null,
+): ExpiredDirectiveFinding[] {
+	const inputs = { nowMs, graphId };
+	return orderedDirectives(directives, graphId, (directive) => isExpiredUndelivered(directive, nowMs)).map((directive) => ({
+		query: "expired-directives" as const,
+		inputs,
+		severity: "warning" as const,
+		directiveId: directive.id,
+		graphId: directive.graphId,
+		nodeId: directive.nodeId ?? null,
+		cause: directive.cause ?? "ttl-expired",
+		issuedAtMs: directive.issuedAtMs,
+		ageMs: ageMsAt(directive.issuedAtMs, nowMs),
+		expiresAtMs: directive.expiresAtMs ?? null,
+		expiredAgeMs:
+			directive.expiresAtMs === null || directive.expiresAtMs === undefined || !Number.isFinite(nowMs)
+				? null
+				: Math.max(0, nowMs - directive.expiresAtMs),
+	}));
+}
+
+/** Options for {@link steeringSection}. */
+export interface SteeringSectionOptions {
+	/** Maximum pending and expired lines; defaults to `BOARD_STEERING_LIST_LIMIT` (10). */
+	maxPending?: number;
+	/** Restrict the section to one graph's directives. */
+	graphId?: string | null;
+}
+
+/**
+ * The `## Steering` brief section: one counts line, one line per pending
+ * directive (identity, instruction and age) and one line per
+ * expired-undelivered directive (identity and cause). The injected list
+ * may be the list itself or a thunk producing it, called once. When the
+ * list is unavailable (null, undefined, not a list, or a thunk that
+ * throws) the section renders labelled degraded — it never fails.
+ */
+export function steeringSection(
+	directives: SteeringDirectiveList | (() => SteeringDirectiveList),
+	nowMs: number,
+	opts?: SteeringSectionOptions,
+): string {
+	let resolved: SteeringDirectiveList;
+	try {
+		resolved = typeof directives === "function" ? (directives as () => SteeringDirectiveList)() : directives;
+	} catch {
+		return `${STEERING_TITLE}\nPending: unavailable (degraded)`;
+	}
+	if (resolved === null || resolved === undefined || !Array.isArray(resolved)) {
+		return `${STEERING_TITLE}\nPending: unavailable (degraded)`;
+	}
+	try {
+		const graphId = opts?.graphId ?? null;
+		const pending = boardPendingSteering(resolved, nowMs, graphId);
+		const expired = boardExpiredDirectives(resolved, nowMs, graphId);
+		const limit = clampLimit(opts?.maxPending ?? BOARD_STEERING_LIST_LIMIT);
+		const target = (directiveId: string, graph: string, nodeId: string | null): string =>
+			nodeId === null ? `${directiveId} (${graph})` : `${directiveId} (${graph}/${nodeId})`;
+		const lines = [
+			STEERING_TITLE,
+			`Pending: ${pending.length}, expired-undelivered: ${expired.length}`,
+			...pending.slice(0, limit).map((item) => `- ${target(item.directiveId, item.graphId, item.nodeId)}: ${item.instruction} (age ${item.ageMs}ms)`),
+			...expired.slice(0, limit).map((item) => `- expired: ${target(item.directiveId, item.graphId, item.nodeId)}: cause=${item.cause}, age ${item.ageMs}ms`),
+		];
+		return lines.join("\n");
+	} catch {
+		return `${STEERING_TITLE}\nPending: unavailable (degraded)`;
+	}
+}
+
+/**
+ * Join the rendered brief sections in {@link BRIEF_SECTION_ORDER}
+ * (frontier, history, steering, burn, drift) with `"\n\n"`, skipping empty
+ * sections; all empty composes to the empty string.
+ */
+export function composeBriefSectionsInOrder(sections: BriefSectionTexts): string {
+	const rendered = BRIEF_SECTION_ORDER.map((name) => sections[name] ?? "").filter((text) => text !== "");
+	return rendered.join("\n\n");
 }
