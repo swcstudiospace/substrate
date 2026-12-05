@@ -15,6 +15,10 @@ export type EmbedTarget =
   | { kind: "default" };
 
 const REMOTE_GATE_VAR = "SUBSTRATE_TEI_REMOTE";
+/** The raw gate: on only when the flag names exactly `on` (case/space-insensitive). */
+export function isRemoteTeiGateOn(env: Record<string, string | undefined>): boolean {
+	return env[REMOTE_GATE_VAR]?.trim().toLowerCase() === "on";
+}
 
 /** Route to the remote plane only when the gate is on and the config parsed. */
 export function resolveEmbedTarget(

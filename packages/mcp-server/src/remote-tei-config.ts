@@ -1,3 +1,5 @@
+import { DEFAULT_TEI_BATCH, DEFAULT_TEI_TIMEOUT_MS, type TeiConfig } from "./config.ts";
+
 /**
  * Remote embedding-plane reach (SPE-44274, SPE-44310).
  *
@@ -101,5 +103,21 @@ export function parseRemoteTeiConfig(env: Record<string, string | undefined> = p
 			...(model ? { model } : {}),
 			...(dim !== undefined ? { dim } : {}),
 		},
+	};
+}
+
+/**
+ * Convert a parsed remote config to the client config the TEI factory takes,
+ * with the standard timeout/batch defaults. Bearer, model and dim pins carry
+ * over unchanged; unset pins stay unset so the client learns and holds them.
+ */
+export function remoteToTeiConfig(remote: RemoteTeiConfig): TeiConfig {
+	return {
+		url: remote.url,
+		...(remote.apiKey === "" ? {} : { apiKey: remote.apiKey }),
+		...(remote.model === undefined ? {} : { model: remote.model }),
+		...(remote.dim === undefined ? {} : { dim: remote.dim }),
+		timeoutMs: DEFAULT_TEI_TIMEOUT_MS,
+		batch: DEFAULT_TEI_BATCH,
 	};
 }

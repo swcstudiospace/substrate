@@ -25,8 +25,8 @@
 
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
-import { DEFAULT_TEI_BATCH, DEFAULT_TEI_TIMEOUT_MS, teiFromEnv, type TeiConfig } from "./config.ts";
-import { parseRemoteTeiConfig, type RemoteTeiConfig } from "./remote-tei-config.ts";
+import { teiFromEnv, type TeiConfig } from "./config.ts";
+import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { resolveEmbedTarget } from "./remote-tei-route.ts";
 import { createRemotePool } from "./remote-tei-pool.ts";
 import {
@@ -58,17 +58,7 @@ function envOf(entries: Readonly<Record<string, string>>): Record<string, string
 	return { ...entries };
 }
 
-/** Map a parsed remote config onto a client config with the default budgets. */
-function remoteToTeiConfig(remote: RemoteTeiConfig): TeiConfig {
-	return {
-		url: remote.url,
-		timeoutMs: DEFAULT_TEI_TIMEOUT_MS,
-		batch: DEFAULT_TEI_BATCH,
-		...(remote.apiKey === "" ? {} : { apiKey: remote.apiKey }),
-		...(remote.model === undefined ? {} : { model: remote.model }),
-		...(remote.dim === undefined ? {} : { dim: remote.dim }),
-	};
-}
+/** Shared converter under test (S2/S3/S5 exercise it through the module). */
 
 describe("S1 config vectors", () => {
 	const KEY = "test-key";
