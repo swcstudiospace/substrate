@@ -291,6 +291,7 @@ describe("repo units", () => {
 			"substrate-mcp.service",
 			"substrate-offbox-backup.service",
 			"substrate-offline-restore-drill.service",
+			"substrate-prod-tei.service",
 			"substrate-replay.service",
 			"substrate-skills-bridge.service",
 			"substrate-skills-sync.service",

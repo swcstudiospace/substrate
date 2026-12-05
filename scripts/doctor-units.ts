@@ -207,9 +207,12 @@ export function diagnose(
 			});
 		}
 		const entry = unit.execStart === null ? null : locatedEntry(unit.workingDirectory, entryFromExecStart(unit.execStart));
-		if (unit.execStart === null || entry === null) {
+		// A container launch runs no release program, so the entry check cannot judge it: its
+		// ExecStart names the docker binary, not an entry file. The WorkingDirectory and
+		// EnvironmentFile checks above still apply to it — those it must declare.
+		if (unit.execStart === null || (!isDockerLaunch(unit.execStart) && entry === null)) {
 			findings.push({ code: "missing-entry", unit: unit.name, detail: "ExecStart has no entry file" });
-		} else {
+		} else if (!isDockerLaunch(unit.execStart) && entry !== null) {
 			const present = entryExists(entry, tree);
 			if (!present) {
 				findings.push({
@@ -392,6 +395,13 @@ function entryExists(entry: Entry, tree: ReadonlySet<string>): boolean {
 		return false;
 	}
 	return tree.has(entry.path);
+}
+
+/** Whether ExecStart launches a container (the docker CLI), which runs no release program. */
+function isDockerLaunch(execStart: string): boolean {
+	const tokens = splitCommand(execStart);
+	const first = tokens[0] ?? "";
+	return (first.split("/").pop() ?? first) === "docker";
 }
 
 function restartLoopDetail(unit: Unit, enabled: ReadonlyMap<string, string>): string | null {

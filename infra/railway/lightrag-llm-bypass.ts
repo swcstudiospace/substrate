@@ -10,9 +10,9 @@
  * extraction finds no entities: ingest stores chunks and their embeddings and builds no knowledge graph. Query
  * the server in `naive` mode (vector chunks only; it makes no LLM call). Graph modes need a real LLM.
  *
- * How it stays honest. The reply carries `x-lightrag-llm: bypass`, `/health` says `mode: "bypass"`, and the
+ * How it stays honest. The reply carries `x-lightrag-llm: bypass` and
+ * `x-extraction-provenance: bypass`, `/health` says `mode: "bypass"`, and the
  * model name is `bypass`, so nothing can mistake it for a model. It refuses to serve without `BYPASS_API_KEY`
- * and compares the bearer in constant time. It logs no request content.
  *
  * Deployed as a Railway Function (one file, Bun, Hono-free): the default export is the fetch handler.
  */
@@ -23,7 +23,7 @@ export const BYPASS_MODEL = "bypass";
 /** A completion request is a prompt plus a chunk; far more than this is not LightRAG talking. */
 export const MAX_BODY_BYTES = 2_000_000;
 
-const JSON_HEADERS = { "content-type": "application/json", "x-lightrag-llm": "bypass" } as const;
+const JSON_HEADERS = { "content-type": "application/json", "x-lightrag-llm": "bypass", "x-extraction-provenance": "bypass" } as const;
 
 function json(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
@@ -60,7 +60,7 @@ function stream(model: string): Response {
 	const chunk = (delta: Record<string, unknown>, finish: string | null): string =>
 		`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 	const body = `${chunk({ role: "assistant", content: BYPASS_CONTENT }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
-	return new Response(body, { headers: { "content-type": "text/event-stream", "x-lightrag-llm": "bypass" } });
+	return new Response(body, { headers: { "content-type": "text/event-stream", "x-lightrag-llm": "bypass", "x-extraction-provenance": "bypass" } });
 }
 
 /** The whole service, with the key injected so tests need no environment. */

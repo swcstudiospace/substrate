@@ -1,14 +1,14 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.11
+milestone: v1.11 + D-program (focused PoC)
 milestone_name: Live Fabric Interop (Wave 9)
-current_phase: 106
+current_phase: D1-D7 (focused program)
 current_phase_name: F7 15-repo ingest verification + steering test
 status: complete
-stopped_at: Phase 106 complete; milestone v1.11 shipped as PR #232 (squash 00cba654) 2026-11-28
-last_updated: "2026-11-28T20:00:00.000Z"
+stopped_at: Program II T1-T10 shipped to feat/t7-t10-harden (PR #262, CI green, Greptile review infra-blocked) + D-program (D1-D7: TEI right-sized, Muse model choice, bridge hardening, standby parity, backlog)
+last_updated: "2026-12-05T07:00:00.000Z"
 last_activity: 2026-11-28
-last_activity_desc: Milestone v1.11 completed and archived; 7/7 phases verified passed (106 via gap closure)
+last_activity_desc: D1 done (TEI 640MiB, 24h soak since 2026-12-05 06:35), D2/D6 suites green, D3/D4 code done, D5/D7 in flight
 state_head: 00cba654f18a3ce46d9dfd2584177236b3cf5ae
 progress:
   total_phases: 7

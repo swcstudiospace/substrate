@@ -482,6 +482,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_BACKUP_KEY_FILE` | path | none | file path to the 32-byte owner key | the off-box backup refuses without the owner-held key file | scripts/offbox-backup.ts | no |
 | `SUBSTRATE_DRILL_OUT_DIR` | path | the system temp directory | directory | the receipt and drill work dirs fall back to the system temp directory | scripts/monthly-backup-drill.ts | no |
 | `SUBSTRATE_DEVNET` | toggle | off | 1 | off: the gspl canary proves batches in locally (Merkle root + anchor record) and skips the live devnet anchor | scripts/gspl-canary.ts | no |
+| `SUBSTRATE_MUSE_DAILY_CEILING` | number | the calls this harness needs | integer >= 1 | the lightrag model eval caps itself at the calls its fixtures need and warns | scripts/lightrag-model-eval.ts | no |
 | `SUBSTRATE_REHEARSAL_<NAME>` | string | none | harness-owned | the rehearsal harness refuses to start the dependent smoke. See `docs/rehearsal.md` | scripts/rehearsal.ts | no |
 
 ## Promotion policies

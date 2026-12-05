@@ -218,6 +218,8 @@ put_secret() { # name value
     "    command: ['--model-id','${TEI_MODEL}','--port','8080']" \
     "    ports: ['8080:8080']" \
     "    volumes: [tei-data:/data]" \
+    "    mem_limit: 640M" \
+    "    memswap_limit: 1280M" \
     "    healthcheck: {test: ['CMD-SHELL','curl -sf http://localhost:8080/health || exit 1'], interval: 15s, retries: 10}"
   fi
   echo "volumes:"

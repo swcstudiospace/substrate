@@ -18,6 +18,7 @@
  */
 import { sloBreaches } from "@substrate/corpus";
 import type { EndpointClass } from "../db-endpoints.ts";
+import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
 import {
 	DB_PLANES,
 	type CorpusDetail,
@@ -121,4 +122,28 @@ function serviceRow(
 	checkedAt: string,
 ): FabricResourceStatus {
 	return { resource, endpointClass, state: serviceState(reading), source: reading.source, checkedAt };
+}
+
+/** The bridge budget row (D6): cache hits, ceiling pause and window state as one status entry. Pure; it reads the snapshot the budget built. */
+export interface BridgeBudgetRow {
+	name: "bridge-budget";
+	extractionsToday: number;
+	hitRate: number | null;
+	breakerState: string;
+	queueDepth: number;
+	paused: boolean;
+	withinWindow: boolean;
+}
+
+/** The bridge budget row for `snapshot`, in the status payload's shape. `paused` pauses indexing only; live queries read separately. */
+export function budgetRow(snapshot: BridgeBudgetSnapshot): BridgeBudgetRow {
+	return {
+		name: "bridge-budget",
+		extractionsToday: snapshot.extractionsToday,
+		hitRate: snapshot.hitRate,
+		breakerState: snapshot.breakerState,
+		queueDepth: snapshot.queueDepth,
+		paused: snapshot.indexingPaused,
+		withinWindow: snapshot.withinWindow,
+	};
 }

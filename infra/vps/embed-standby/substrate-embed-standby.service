@@ -1,0 +1,30 @@
+[Unit]
+Description=Embedding standby (fastembed ONNX, staging; cold in production)
+Documentation=https://github.com/swcstudiospace/agent-substrate (docs/runbooks/embedding-standby.md)
+After=network-online.target
+Wants=network-online.target
+# Cold in production: start only for a drill or a real failover, then stop.
+# Staging may stay up. See the runbook for the warm-cost option.
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/opt/agent-substrate/current/.venv/bin/python infra/vps/embed-standby/standby.py --host 127.0.0.1 --port 18080
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=embed-standby
+
+# STAGING-ONLY resource allowance (not applied in production cold mode):
+# MemoryHigh=900M
+# MemoryMax=1.2G
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
