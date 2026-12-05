@@ -1,0 +1,75 @@
+[Unit]
+Description=LightRAG LLM bridge (OpenAI-compatible chat endpoint backed by the Muse CLI; bounded concurrency, circuit breaker, provenance queue)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+# Restart budget: at most 5 starts in 5 minutes. The bridge must not
+# crash-loop into a retry storm against the Muse CLI; if it cannot stay
+# up, it stays down until the operator intervenes. This key only takes
+# effect in [Unit] — systemd ignores it under [Service].
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# The bridge is installed by the operator at the pinned path, not from a
+# checkout: skip the start silently instead of crash-looping when the
+# release is absent.
+ConditionPathExists=/opt/substrate-llm-bridge/server.py
+
+[Service]
+Type=simple
+# Stdlib-only Python >= 3.12, single file. The code lives at the pinned
+# install path; WorkingDirectory is the prompt-file workspace fallback
+# (/tmp in the code is the Muse CLI's --workspace).
+WorkingDirectory=/opt/substrate-llm-bridge
+ExecStart=/usr/bin/python3 /opt/substrate-llm-bridge/server.py
+Restart=on-failure
+RestartSec=5
+
+# Loopback only: LightRAG on this host is the only client. The bridge
+# holds subscription-backed model access and must never be reachable
+# externally.
+Environment=BRIDGE_HOST=127.0.0.1
+Environment=BRIDGE_PORT=3012
+# Model selection (D2 pin wiring): the bridge keeps following the ambient
+# OMP default model unless BRIDGE_MODEL_EXPLICIT=1 and BRIDGE_MODEL is
+# set, in which case the pinned model is passed with --model. Set the
+# pin in the environment file, not in the code.
+Environment=BRIDGE_MODEL_EXPLICIT=0
+Environment=BRIDGE_MODEL=
+# Bounded concurrency and timeouts (production values; see server.py).
+Environment=BRIDGE_WORKERS=2
+Environment=BRIDGE_MAX_CONCURRENT_CLI=2
+Environment=BRIDGE_QUEUE_MAXSIZE=64
+Environment=BRIDGE_QUEUE_TIMEOUT_S=30
+Environment=BRIDGE_REQUEST_TIMEOUT_S=120
+Environment=BRIDGE_CLI_TIMEOUT_S=110
+# Circuit breaker and provenance registry under the state directory.
+Environment=BRIDGE_BREAKER_COOLDOWN_S=300
+Environment=STATE_PATH=/var/lib/substrate/lightrag-llm-bridge/breaker.json
+Environment=REGISTRY_PATH=/var/lib/substrate/lightrag-llm-bridge/queue.jsonl
+Environment=BRIDGE_DRAIN_INTERVAL_S=5
+
+# /var/lib/substrate/lightrag-llm-bridge, created by systemd and writable
+# under ProtectSystem=full: the breaker state file and the provenance
+# registry must survive a restart, so they live under StateDirectory,
+# never the cache.
+StateDirectory=substrate/lightrag-llm-bridge
+StateDirectoryMode=0700
+
+# Logging is configured by the 10-logs.conf drop-in (journald).
+
+# Resource ceilings: two worker threads plus two Muse CLI children.
+Slice=substrate.slice
+MemoryHigh=512M
+MemoryMax=1G
+TasksMax=64
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

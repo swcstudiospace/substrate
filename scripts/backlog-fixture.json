@@ -1,0 +1,17 @@
+{
+  "nowTsMs": 1700000000000,
+  "records": [
+    { "corpus": "corpus-docs", "docId": "ok-1", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": "real-model", "accepted": true },
+    { "corpus": "corpus-docs", "docId": "ok-2", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": "real-model", "accepted": true },
+    { "corpus": "corpus-docs", "docId": "miss-1", "dueAtTsMs": 1699996400000, "arrivedTsMs": null, "fileMtimeTsMs": 1699996400000, "provenance": null, "accepted": false },
+    { "corpus": "corpus-docs", "docId": "bypass-1", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": "bypass", "accepted": true },
+    { "corpus": "corpus-docs", "docId": "null-prov-1", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": null, "accepted": true },
+    { "corpus": "corpus-docs", "docId": "future-1", "dueAtTsMs": 1700003600000, "arrivedTsMs": null, "fileMtimeTsMs": 1700003600000, "provenance": null, "accepted": false },
+    { "corpus": "corpus-planning", "docId": "unaccepted-1", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": "real-model", "accepted": false },
+    { "corpus": "corpus-planning", "docId": "ok-3", "dueAtTsMs": 1699996400000, "arrivedTsMs": 1699998200000, "fileMtimeTsMs": 1699996400000, "provenance": "real-model", "accepted": true }
+  ],
+  "expected": [
+    { "corpus": "corpus-docs", "due": 5, "degraded": 2, "neverArrived": 1, "healthy": 2, "counts": { "total": 6, "notDue": 1, "due": 5, "degraded": 2, "neverArrived": 1, "healthy": 2 } },
+    { "corpus": "corpus-planning", "due": 2, "degraded": 1, "neverArrived": 0, "healthy": 1, "counts": { "total": 2, "notDue": 0, "due": 2, "degraded": 1, "neverArrived": 0, "healthy": 1 } }
+  ]
+}

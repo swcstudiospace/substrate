@@ -17,6 +17,7 @@ code.
 | [0008](0008-closeout-blueprint-layered-planes-with-contract-first-cross-.md) | Closeout blueprint: layered planes with contract-first cross-repo and reconcile surfaces | Accepted | v1.8 closeout, v1.7 gaps 66-68 |
 | [0009](0009-idempotency-breaker-and-lease-fencing-for-closeout-operation.md) | Idempotency, breaker and lease fencing for closeout operations | Accepted | v1.8 closeout, phases 71, 74, 78 |
 | [0012](0012-demote-greptime-and-lightrag-to-standby.md) | Demote GreptimeDB and LightRAG to standby: H1/H2 verdicts, standby proofs, staged scope, observation plan | Accepted (decision recorded; topology unchanged until demote executes) | Phase 94 |
+| [0014](0014-lightrag-evidence.md) | LightRAG working-state evidence for ADR 0013's keep/demote arm | Proposed | D1-D7 |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.

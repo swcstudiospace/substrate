@@ -1,0 +1,59 @@
+{
+  "tolerance": {
+    "normalization": "lowercase, trim, collapse internal whitespace",
+    "aliases": {
+      "lightrag": ["lightrag v1.5.7", "lightrag standby"],
+      "tei": ["substrate-prod-tei", "tei bge-small-en-v1.5", "tei-bge-small"],
+      "dragonfly": ["dragonfly cache"],
+      "hindsight": ["hindsight items"],
+      "greptime": ["greptime db", "greptimeDB"]
+    },
+    "extra_entities_allowed": 2,
+    "pass_f1_min": 0.8,
+    "note": "Operator-checked gold. Aliases resolve to the canonical name before scoring. Up to 2 extra (spurious) entities per fixture are tolerated without penalty beyond precision; see scripts/lightrag-model-fixtures.md."
+  },
+  "fixtures": {
+    "fixture-1-spec-card.txt": {
+      "entities": [
+        { "name": "LightRAG", "kind": "component" },
+        { "name": "Postgres", "kind": "component" },
+        { "name": "TEI", "kind": "component" },
+        { "name": "ADR-0012", "kind": "document" }
+      ],
+      "relations": [
+        { "from": "LightRAG", "to": "Postgres", "kind": "uses" },
+        { "from": "TEI", "to": "LightRAG", "kind": "embeds_for" }
+      ]
+    },
+    "fixture-2-table.md": {
+      "entities": [
+        { "name": "LightRAG", "kind": "component" },
+        { "name": "Railway", "kind": "host" },
+        { "name": "TEI", "kind": "component" },
+        { "name": "Hindsight", "kind": "component" },
+        { "name": "GreptimeDB", "kind": "component" }
+      ],
+      "relations": [
+        { "from": "LightRAG", "to": "Railway", "kind": "hosted_on" },
+        { "from": "TEI", "to": "LightRAG", "kind": "embeds_for" },
+        { "from": "GreptimeDB", "to": "ADR-0012", "kind": "demoted_by" }
+      ]
+    },
+    "fixture-3-adr0012-paragraph.txt": {
+      "entities": [
+        { "name": "ADR-0012", "kind": "document" },
+        { "name": "GreptimeDB", "kind": "component" },
+        { "name": "LightRAG", "kind": "component" },
+        { "name": "Hindsight", "kind": "component" },
+        { "name": "TEI", "kind": "component" },
+        { "name": "Dragonfly", "kind": "component" }
+      ],
+      "relations": [
+        { "from": "LightRAG", "to": "Hindsight", "kind": "merges_with" },
+        { "from": "TEI", "to": "LightRAG", "kind": "not_dependent_on" },
+        { "from": "Dragonfly", "to": "LightRAG", "kind": "independent_of" },
+        { "from": "GreptimeDB", "to": "ADR-0012", "kind": "demoted_by" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,53 @@
+# substrate-prod-tei.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: the executor stops at the staged file and
+# never runs `systemctl enable --now substrate-prod-tei`. Staging means this
+# file exists in the repo; installing means the operator copies it to
+# /etc/systemd/system and restarts. No live docker commands were run for this
+# unit — it pins, in the repo, the limits already applied live to the running
+# container so a daemon restart that recreates the container cannot fall back
+# to the old 256MiB cap.
+#
+# Image/env parity: scripts/substrate-install.sh (TEI_IMAGE, TEI_MODEL and the
+# compose `tei:` block) — ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu,
+# --model-id BAAI/bge-small-en-v1.5, --port 8080, restart unless-stopped,
+# tei-data:/data (here substrate-prod-tei-data:/data for the prod estate).
+#
+# Memory rule (measured, see docs/runbooks/embedding-plane.md): 24h soak peak
+# 494784512 bytes (472MiB, 8-parallel) x 1.3, ceiling 640MiB. The old
+# 256MiB MemorySwap-equal cap OOM-killed the container (RestartCount 1557,
+# Restarting (137)); the raised cap is 640MiB memory / 1280MiB memory-swap.
+#
+# Health: the docker healthcheck is `curl -sf http://localhost:8080/health`
+# (same /health check as the install-script compose block). The deeper embed
+# probe — POST /v1/embeddings, batch 32, first vector 384-dim, else degraded —
+# is packages/host/src/telemetry/tei-probe.ts and runs host-side after the
+# container is up; it is not a docker health-cmd because it needs a POST body
+# and a dimension check, not a bare 200.
+[Unit]
+Description=Agent Substrate — prod TEI embedding service (substrate-prod-tei)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-tei
+ExecStart=/usr/bin/docker run --name substrate-prod-tei --restart unless-stopped --memory 671088640 --memory-swap 1342177280 --health-cmd "curl -sf http://localhost:8080/health || exit 1" --health-interval 15s --health-retries 10 -p 127.0.0.1:8080:8080 -v substrate-prod-tei-data:/data ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu --model-id BAAI/bge-small-en-v1.5 --port 8080
+ExecStop=/usr/bin/docker stop substrate-prod-tei
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-tei
+
+[Install]
+WantedBy=multi-user.target

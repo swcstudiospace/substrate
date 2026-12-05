@@ -1,0 +1,5 @@
+SPEC CARD — docs plane (LightRAG standby)
+Backend: LightRAG v1.5.7, Postgres pgvector.
+Embeddings: TEI bge-small-en-v1.5 on substrate-prod-tei.
+Recall baseline (ADR-0012): 93 queries, recall@5 = 1.000.
+Flag: SUBSTRATE_DOCS_BACKEND=lightrag.
