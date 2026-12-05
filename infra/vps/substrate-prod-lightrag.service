@@ -1,0 +1,66 @@
+# substrate-prod-lightrag.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: the executor stops at the staged file and
+# never runs `systemctl enable --now substrate-prod-lightrag`. Staging means
+# this file exists in the repo; installing means the operator copies it to
+# /etc/systemd/system and restarts. No live docker or systemd command was run
+# for this unit.
+#
+# Why this unit is start-attach, not rm + run (unlike substrate-prod-tei and
+# substrate-prod-dragonfly): the container's full environment exists only in
+# its own container config. Read-only `docker inspect` (names only, no
+# values) shows 40 env entries, including the LLM and embedding binding sets
+# and credential names (LLM_BINDING, LLM_BINDING_HOST, LLM_BINDING_API_KEY,
+# LLM_MODEL, EMBEDDING_BINDING, EMBEDDING_BINDING_HOST,
+# EMBEDDING_BINDING_API_KEY, EMBEDDING_MODEL, EMBEDDING_DIM,
+# LIGHTRAG_API_KEY, the LIGHTRAG_*_STORAGE set, and POSTGRES_HOST,
+# POSTGRES_PORT, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DATABASE). No
+# host file reproduces that set: /etc/substrate/lightrag-pg.env carries only
+# the five LIGHTRAG_PG_* names (HOST, PORT, USER, PASSWORD, DATABASE) — a
+# different prefix from the POSTGRES_* names the container actually reads.
+# An ExecStartPre `docker rm -f` + `docker run` unit would therefore destroy
+# the only copy of the working configuration. This unit instead starts the
+# existing container and attaches to it, preserving its config, host
+# networking (port 9621), image (ghcr.io/hkuds/lightrag:v1.5.7) and
+# unless-stopped restart policy exactly as created. A recreate-style unit is
+# future work and requires an operator-built full env file first; it is not
+# invented here.
+#
+# Standby history: the container was deliberately stopped on 2026-11-29
+# (Exited (137)) when Phase 94 / ADR 0012 demoted LightRAG to standby. On
+# 2026-12-05 the owner directed its restoration (8/10 planes observed up,
+# cache and lightrag down), which re-promotes it; this staged unit is the
+# repo pin for that restored state so the start survives in version control
+# rather than only as a one-off live `docker start`. Rollback to standby is
+# `docker stop substrate-prod-lightrag` (and not installing this unit).
+#
+# Health: there is no docker healthcheck to pin — the existing container has
+# none and a start-attach unit cannot add one. The host-side probe is
+# GET http://127.0.0.1:9621/health after the container is up.
+[Unit]
+Description=Agent Substrate — prod LightRAG service (substrate-prod-lightrag)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo. Deliberately NO
+# ExecStartPre `docker rm -f` here: see the header — the container config is the only copy of its env.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStart=/usr/bin/docker start --attach substrate-prod-lightrag
+ExecStop=/usr/bin/docker stop substrate-prod-lightrag
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-lightrag
+
+[Install]
+WantedBy=multi-user.target
