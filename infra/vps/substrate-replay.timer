@@ -1,0 +1,22 @@
+[Unit]
+Description=Run the loop replay nightly over the active graph (substrate-replay.service; staged)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Once a night, off the hour, so this never shares a tick with
+# substrate-anchor (hourly), substrate-docs-canary (04:41 UTC), the
+# index sweep (03:17 UTC), the 03:30/03:45 archives or the loop canary
+# (05:23 UTC). The replay re-folds the whole transition stream and files
+# every discrepancy as a severity-one finding; a missed night surfaces in
+# the weekly ops digest, never as a timer side effect: this timer only
+# schedules the run.
+# Persistent=true runs a missed night at the next boot.
+#
+# Staged, not installed: copying this file and
+# `systemctl enable --now substrate-replay.timer` are operator steps.
+OnCalendar=*-*-* 06:11:00 UTC
+Persistent=true
+Unit=substrate-replay.service
+
+[Install]
+WantedBy=timers.target

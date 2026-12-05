@@ -1,0 +1,55 @@
+[Unit]
+Description=Agent Substrate nightly loop replay (scheduled full replay over the active graph; staged: installed by the operator, runs bun packages/mcp-server/src/loop-replay.ts)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+# A missing entry point skips the start silently instead of failing into the
+# timer's persistent backlog. The path is the pinned release, not the checkout:
+# ConditionPathExists follows the current symlink.
+ConditionPathExists=/opt/agent-substrate/current/packages/mcp-server/src/loop-replay.ts
+# Staged, not installed: copying this file and
+# `systemctl enable --now substrate-replay.timer` are operator steps, and the
+# live install plus the first week are an operator window (HITL).
+
+[Service]
+Type=oneshot
+# No Restart=: a oneshot that exits 1 (replay findings filed) already shows
+# failed, and the timer retries on the next night. Exit 2 is a usage or
+# fixture error, never a verdict.
+# Read-only and hermetic: replay folds the recorded transition stream in
+# memory against FSM truth and touches no live store, writes no file, and
+# needs no credential. Staged entry point: loop-replay.ts exposes
+# scheduledReplayFindings as a library; the operator's first-week step wires
+# the scheduled-replay CLI (full replay over the active graph, severity-one
+# findings to the journal) and repoints ExecStart before enabling the timer.
+EnvironmentFile=/etc/substrate/substrate-replay.env
+WorkingDirectory=/opt/agent-substrate/current
+# Machine-specific: `command -v bun`. The binary on this host is under
+# /root/.local, which is why the unit still runs as root (no User=) and why
+# ProtectHome=false stays. The code itself is the release at WorkingDirectory.
+ExecStart=/root/.local/share/reflex/bun/bin/bun packages/mcp-server/src/loop-replay.ts
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-replay
+
+# Resource ceilings (uplift-2 R7 shape): a oneshot that folds one graph's
+# transition stream in memory. Lives in substrate.slice so it is accounted
+# with the rest.
+Slice=substrate.slice
+MemoryMax=256M
+TasksMax=64
+
+# No network at all: the replay is computed in memory.
+# ProtectHome=false is the remaining exception: ExecStart's bun lives under
+# /root/.local, so ProtectHome=true would hide the interpreter.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
