@@ -504,9 +504,11 @@ describe("S5 live parity", () => {
 		if (fallback === null) return;
 
 		const timeoutMs = 20_000;
-		const infoOf = async (url: string): Promise<{ ok: true; model: string } | { ok: false; note: string }> => {
+		const auth = (apiKey: string | undefined): Record<string, string> =>
+			apiKey === undefined || apiKey === "" ? {} : { authorization: `Bearer ${apiKey}` };
+		const infoOf = async (url: string, apiKey: string | undefined): Promise<{ ok: true; model: string } | { ok: false; note: string }> => {
 			try {
-				const res = await fetch(`${url}/info`, { signal: AbortSignal.timeout(timeoutMs) });
+				const res = await fetch(`${url}/info`, { headers: { ...auth(apiKey) }, signal: AbortSignal.timeout(timeoutMs) });
 				if (!res.ok) return { ok: false, note: "status" };
 				const body: unknown = await res.json();
 				const model: unknown = body !== null && typeof body === "object" ? Reflect.get(body, "model_id") : null;
@@ -515,11 +517,11 @@ describe("S5 live parity", () => {
 				return { ok: false, note: "unreachable" };
 			}
 		};
-		const embedOf = async (url: string, texts: readonly string[]): Promise<number[][] | null> => {
+		const embedOf = async (url: string, apiKey: string | undefined, texts: readonly string[]): Promise<number[][] | null> => {
 			try {
 				const res = await fetch(`${url}/embed`, {
 					method: "POST",
-					headers: { "content-type": "application/json" },
+					headers: { "content-type": "application/json", ...auth(apiKey) },
 					body: JSON.stringify({ inputs: [...texts], normalize: true, truncate: true }),
 				});
 				if (!res.ok) return null;
@@ -536,16 +538,16 @@ describe("S5 live parity", () => {
 			}
 		};
 
-		const defaultInfo = await infoOf(fallback.url);
-		const remoteInfo = await infoOf(remote.url);
+		const defaultInfo = await infoOf(fallback.url, fallback.apiKey);
+		const remoteInfo = await infoOf(remote.url, remote.apiKey);
 		expect(defaultInfo.ok).toBe(true);
 		expect(remoteInfo.ok).toBe(true);
 		if (!defaultInfo.ok || !remoteInfo.ok) return;
 		expect(defaultInfo.model).toBe(LIVE_MODEL);
 		expect(remoteInfo.model).toBe(LIVE_MODEL);
 
-		const defaultVecs = await embedOf(fallback.url, LIVE_CORPUS);
-		const remoteVecs = await embedOf(remote.url, LIVE_CORPUS);
+		const defaultVecs = await embedOf(fallback.url, fallback.apiKey, LIVE_CORPUS);
+		const remoteVecs = await embedOf(remote.url, remote.apiKey, LIVE_CORPUS);
 		expect(defaultVecs).not.toBeNull();
 		expect(remoteVecs).not.toBeNull();
 		if (defaultVecs === null || remoteVecs === null) return;
