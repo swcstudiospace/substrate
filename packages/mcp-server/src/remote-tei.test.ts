@@ -36,6 +36,7 @@ import {
 	isRemoteTeiTerminal,
 	remoteTeiBackoffMs,
 	remoteTeiRetryDelayMs,
+	type RemoteFaultClass,
 } from "./remote-tei-faults.ts";
 import { createTeiClient } from "./planes/tei.ts";
 
@@ -381,7 +382,7 @@ describe("S3 pool equivalence", () => {
 });
 
 describe("S4 fault matrix", () => {
-	const transient: Array<{ input: unknown; want: string }> = [
+	const transient: Array<{ input: unknown; want: RemoteFaultClass }> = [
 		{ input: { reason: "timeout" }, want: "timeout" },
 		{ input: { reason: "unavailable" }, want: "transport" },
 		{ input: { reason: "breaker-open" }, want: "breaker-open" },
@@ -411,7 +412,7 @@ describe("S4 fault matrix", () => {
 		});
 	}
 
-	const terminal: Array<{ input: unknown; want: string }> = [
+	const terminal: Array<{ input: unknown; want: RemoteFaultClass }> = [
 		{ input: { reason: "model-mismatch" }, want: "model-mismatch" },
 		{ input: { reason: "dim-mismatch" }, want: "dim-mismatch" },
 		{ input: { reason: "input-refused" }, want: "input-refused" },
