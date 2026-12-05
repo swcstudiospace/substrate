@@ -1,9 +1,9 @@
-# Embedding remote verify harness (TEI-Mac W2)
+# Embedding remote verify (TEI-Mac W2)
 
 Refs SPE-44278, SPE-44314. Depends on verified W1 (`remote-tei-config`,
 `remote-tei-pool`, `remote-tei-faults` on `fix/restore-down-planes`).
 
-Harness: `packages/mcp-server/test/embed-remote.verify.ts` (new file only;
+Harness: `packages/mcp-server/src/remote-tei.test.ts` (new file only;
 product code, the store lock, and `infra/vps/embed-standby/parity.py` are
 untouched). All fixture hostnames/keys are synthetic; nothing in the harness
 names a real endpoint or secret.
@@ -13,7 +13,7 @@ names a real endpoint or secret.
 From the repo root:
 
 ```sh
-bun packages/mcp-server/test/embed-remote.verify.ts
+bun test packages/mcp-server/src/remote-tei.test.ts
 ```
 
 Strict typecheck (covers the harness via the root config):
@@ -22,19 +22,17 @@ Strict typecheck (covers the harness via the root config):
 bunx tsc --noEmit -p tsconfig.json
 ```
 
-Live parity (S5) only:
+Live parity (S5) only runs when the live gate is set and the default
+endpoint, the remote endpoint, and the remote key are all configured. The
+prose names are the bare variable names (the live gate,
+TEI_URL, SUBSTRATE_TEI_REMOTE_URL, SUBSTRATE_TEI_REMOTE_API_KEY);
+substitute the operator's own values at the shell. No real endpoint or
+secret is recorded here.
 
-```sh
-SUBSTRATE_TEI_REMOTE_LIVE=on \
-  TEI_URL=http://127.0.0.1:8080 \
-  SUBSTRATE_TEI_REMOTE_URL=https://tei-remote.example.com \
-  SUBSTRATE_TEI_REMOTE_API_KEY=<token> \
-  bun packages/mcp-server/test/embed-remote.verify.ts
-```
-
-Without `SUBSTRATE_TEI_REMOTE_LIVE=on` (or without `TEI_URL`), S5 prints
-`SKIP` and the run still exits 0. Requesting live but unreachable servers
-fails the section with status-only evidence (never URLs or tokens).
+Without the live gate (or without the default endpoint), S5 prints
+`SKIP S5 live parity` and the run still exits 0. Requesting live but
+unreachable servers fails the section with status-only evidence (never
+URLs or tokens).
 
 ## Pass criteria per section
 
@@ -51,10 +49,11 @@ fails the section with status-only evidence (never URLs or tokens).
   Fail: any cell misroutes.
 - **S3 pool equivalence**: pool-of-1 and a single `createTeiClient` over the
   same config on scripted fixtures return identical vectors/model/dim,
-  identical `/info`, and identical snapshots; pool `size` is 1. Fail-fast:
-  missing gate, `size` 0/65, and API key over http throw before any send;
-  post-`close` embed is refused without sending; a null config answers
-  `not-configured` and sends nothing. Fail: any divergence or missing throw.
+  identical `/info`, and identical snapshots; pool `size` is 1; repeated
+  embeds are deterministic. Fail-fast: missing gate, `size` 0/65, and API
+  key over http throw before any send; post-`close` embed is refused without
+  sending; a null config answers `not-configured` and sends nothing. Fail:
+  any divergence or missing throw.
 - **S4 fault matrix** (`classifyRemoteFault`): transient classes
   (`transport`, `timeout`, `dns`, `connection-refused`, `rate-limited`,
   `server`, `breaker-open`) carry `disposition: transient`, `retryable`,
@@ -74,7 +73,7 @@ fails the section with status-only evidence (never URLs or tokens).
 
 ## Exit contract
 
-`pass=<n> fail=0 skip=<0|1>` on stdout and exit 0 means green (skip is 1
-exactly when S5 skips). Any `FAIL` line plus exit 1 names the section and
-check; attach the output when filing a defect against the owning lane
+`bun test` green with `0 fail` means green (S5 prints `SKIP S5 live parity`
+exactly when it skips). Any failing test names the section and check;
+attach the output when filing a defect against the owning lane
 (config/route -> W2_Route, pool/faults -> W1).
