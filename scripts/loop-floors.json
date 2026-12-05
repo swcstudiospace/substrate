@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "ratchet": "raise-only",
+  "note": "Ratchet-only: a floor may rise by PR; lowering one is an owner-visible act and requires the PR body to name it (enforced by `bun scripts/loop-mutation.ts --ratchet-check <old> <new> --pr-body-file <pr-body>`). Per-module coverage floors already live in docs/loop-coverage-baseline.json and are enforced by scripts/loop-coverage-check.ts / scripts/loop-realm-check.ts (Realm template, docs/realm-loop-template.md); this file holds the mutation floors and does not duplicate them.",
+  "mutation": {
+    "namedRegressionFloorPct": 100,
+    "modules": {
+      "packages/graph/src/frontier.ts": { "mutationFloorPct": 0, "namedMutants": ["M1", "M2"] },
+      "packages/mcp-server/src/loop-event.ts": { "mutationFloorPct": 0, "namedMutants": ["M3", "M4"] },
+      "packages/mcp-server/src/loop-transition-executor.ts": { "mutationFloorPct": 0, "namedMutants": [] },
+      "packages/mcp-server/src/loop-projection.ts": { "mutationFloorPct": 0, "namedMutants": [] }
+    }
+  },
+  "equivalentMutants": []
+}
