@@ -186,8 +186,10 @@ put_secret() { # name value
     "    image: ${DRAGONFLY_IMAGE}" \
     "    container_name: substrate-dragonfly" \
     "    restart: unless-stopped" \
+    "    command: ['dragonfly','--logtostderr','--proactor_threads=2']" \
     "    ports: ['6379:6379']" \
     "    volumes: [dragonfly-data:/data]" \
+    "    mem_limit: 1073741824" \
     "    healthcheck: {test: ['CMD-SHELL','redis-cli ping | grep -q PONG'], interval: 10s, retries: 5}"
   fi
   if want hindsight; then printf '%s\n' \

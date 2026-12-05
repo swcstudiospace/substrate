@@ -320,3 +320,85 @@ stores without approval.
 The operator, in an approved window: retires a stray holder of `7410`;
 optionally installs the repo unit; approves the read-only production probes
 (`/healthz` and the `rh-` tag counts).
+
+## Down-plane restore 2026-12-05
+
+Owner report: only 8/10 observed planes running. Discovery on
+`GET http://127.0.0.1:7410/healthz`: the `cache` and `lightrag` planes down
+(breakers open), every other plane up. Two unrelated root causes.
+
+### Dragonfly (cache plane) — memory cap below the binary's floor
+
+Container `substrate-prod-dragonfly` was `Restarting (1)`, RestartCount
+1897 at discovery (1901 on a later read — still climbing). It had been
+created with `Memory=67108864` / `MemorySwap=67108864` (64MiB, no swap) and
+the default thread count. The df-v2.1 binary sizes its proactor pool from
+the host and exits at startup: "8 threads, so 2.00GiB are required.
+Exiting...". Every start under the 64MiB cap failed the same way, so
+`127.0.0.1:26379` never answered and the cache breaker stayed open.
+
+Live fix shape: recreate pinning both halves — the binary's floor down and
+the cap up. `--memory 1073741824 --memory-swap 1073741824` (1GiB, swap
+equal to memory = no swap) and `dragonfly --logtostderr
+--proactor_threads=2`, keeping `--restart unless-stopped`, host port
+`127.0.0.1:26379:6379`, the existing `/data` volume (name
+`e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc`), and the
+redis PING healthcheck on 6379 in-container. This shape is pinned in the
+repo twice: the staged unit `infra/vps/substrate-prod-dragonfly.service`
+(operator-gated install, image
+`docker.dragonflydb.io/dragonflydb/dragonfly:v2.1`) and the installer
+compose block in `scripts/substrate-install.sh` (`mem_limit: 1073741824`,
+same command), so a fresh install or a unit-driven recreate cannot fall
+back to 64MiB. Parity note: the live container's image reference is
+untagged (resolves to `:latest` locally) while its binary reports df-v2.1
+and the repo pins `:v2.1`; the operator confirms the pinned tag resolves
+before any unit install. No image was pulled for this restore.
+
+Rollback: there is no earlier good shape to roll back to — the previous
+64MiB shape is the broken one. Rollback is stop + remove the container; the
+cache plane is fail-open and its contents are rebuildable, so the host
+keeps serving with the cache breaker open, exactly as it did while the
+plane was down.
+
+### LightRAG (lightrag plane) — deliberate standby, owner-directed restore
+
+Container `substrate-prod-lightrag` was `Exited (137)` since 2026-11-29:
+the deliberate Phase 94 / ADR 0012 standby stop, not a crash. Its
+dependencies were up (Postgres on 25432, TEI `/health` 200 on 8080, LLM
+bridge on 3012). On 2026-12-05 the owner directed restoration, re-promoting
+it from standby.
+
+Live fix shape: start the existing container as-is. It was NOT recreated,
+because its full environment — the `LLM_BINDING*`, `EMBEDDING_BINDING*`,
+`LIGHTRAG_API_KEY`, `LIGHTRAG_*_STORAGE` and `POSTGRES_*` variable sets
+(40 env entries; names only were read) — exists only in its container
+config. The one host file, `/etc/substrate/lightrag-pg.env`, carries only
+the five `LIGHTRAG_PG_*` names, a different prefix from the `POSTGRES_*`
+names the container reads, so no host file can rebuild it. The repo pin is
+therefore the staged start-attach unit
+`infra/vps/substrate-prod-lightrag.service`
+(`ExecStart=/usr/bin/docker start --attach substrate-prod-lightrag`, no
+`docker rm -f`), operator-gated like the TEI and Dragonfly units. A
+recreate-style unit waits on an operator-built full env file; that is
+future work, not part of this restore.
+
+Rollback: `docker stop substrate-prod-lightrag` returns it to the ADR 0012
+standby state. Nothing else changes.
+
+### Verification probes
+
+Read-only; run after either fix and again after any unit install:
+
+```sh
+# Cache plane answers on its host port (expect PONG):
+redis-cli -p 26379 ping
+
+# LightRAG answers on its host-network port (expect 200):
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9621/health
+
+# Both planes back in the aggregate (read the cache and lightrag rows):
+curl -sf http://127.0.0.1:7410/healthz | jq .
+
+# Neither container is restart-looping:
+docker ps -a --filter name=substrate-prod-dragonfly --filter name=substrate-prod-lightrag
+```

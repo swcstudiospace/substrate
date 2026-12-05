@@ -1,0 +1,65 @@
+# substrate-prod-dragonfly.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: the executor stops at the staged file and
+# never runs `systemctl enable --now substrate-prod-dragonfly`. Staging means
+# this file exists in the repo; installing means the operator copies it to
+# /etc/systemd/system and restarts. No live docker or systemd command was run
+# for this unit — it pins, in the repo, the corrected shape for the prod cache
+# container so a daemon restart that recreates the container cannot fall back
+# to the broken 64MiB cap below.
+#
+# Why the numbers (forensic, 2026-12-05): the live container was created with
+# Memory=67108864 / MemorySwap=67108864 (64MiB, no swap) and the default
+# thread count. The df-v2.1 binary sizes its proactor pool from the host —
+# "8 threads, so 2.00GiB are required. Exiting..." — so it exited on every
+# start under the 64MiB cap: RestartCount 1897 and still climbing
+# (Restarting (1)) when found, with the healthz cache plane down behind an
+# open breaker. The fix pinned here is the pair, not either half alone:
+# --proactor_threads=2 lowers the binary's own floor, and the cap rises to
+# 1073741824 bytes (1GiB) memory / 1073741824 memory-swap (swap equal to
+# memory = no swap, same no-swap stance as the old cap).
+#
+# Image/shape parity: scripts/substrate-install.sh (DRAGONFLY_IMAGE and the
+# compose `dragonfly:` block) — docker.dragonflydb.io/dragonflydb/dragonfly:v2.1,
+# restart unless-stopped, /data volume, redis PING healthcheck. Prod-estate
+# differences from a fresh install, all read off the live container:
+# host port 127.0.0.1:26379 -> 6379 (install default 6379), and the /data
+# volume keeps its existing name
+# e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc (install
+# default dragonfly-data) so the staged unit reattaches the same data instead
+# of minting an empty volume. Note the live container's image reference is
+# untagged (resolves to :latest locally) while its binary reports df-v2.1;
+# this unit pins the installer's :v2.1 tag — the operator confirms that tag
+# resolves locally before installing (no pull was run for this staging).
+#
+# Health: the docker healthcheck is the installer compose check,
+# `redis-cli -p 6379 ping | grep -q PONG` in-container. The host-side cache
+# plane probe on 127.0.0.1:26379 is separate and runs after the container is
+# up; it is not a docker health-cmd.
+[Unit]
+Description=Agent Substrate — prod Dragonfly cache service (substrate-prod-dragonfly)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-dragonfly
+ExecStart=/usr/bin/docker run --name substrate-prod-dragonfly --restart unless-stopped --memory 1073741824 --memory-swap 1073741824 --health-cmd "redis-cli -p 6379 ping | grep -q PONG" --health-interval 10s --health-retries 5 -p 127.0.0.1:26379:6379 -v e4d11a5451393b3e63378b092c1da77d8a3c472e0cdb36f2b3a9f5a1e93f77cc:/data docker.dragonflydb.io/dragonflydb/dragonfly:v2.1 dragonfly --logtostderr --proactor_threads=2
+ExecStop=/usr/bin/docker stop substrate-prod-dragonfly
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-dragonfly
+
+[Install]
+WantedBy=multi-user.target
