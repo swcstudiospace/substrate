@@ -33,8 +33,9 @@ measured flip-time SLO argues otherwise.
 2. Probe it:
    `curl -s -X POST http://127.0.0.1:18080/v1/embeddings -H 'Content-Type: application/json' -d '{"input":["failover probe"],"model":"BAAI/bge-small-en-v1.5"}'` — expect 384 floats.
    `curl -s http://127.0.0.1:18080/info` — expect `model_id: BAAI/bge-small-en-v1.5`.
-3. Flip: set `TEI_URL=http://127.0.0.1:18080` in the MCP env file; also set
-   `EMBEDDING_BINDING_HOST=http://127.0.0.1:18080/v1` for LightRAG.
+3. Flip: set the MCP-env var `TEI_URL` to the standby URL in the MCP env file;
+   also set the LightRAG binding host var to the standby's `/v1` URL (values not
+   committed here — the operator supplies them).
 4. Restart: `systemctl restart substrate-mcp` (and LightRAG's env change,
    if it reads the binding host live, its restart too).
 5. Recall spot-check: run `infra/vps/embed-standby/swap-drill.sh --apply`
@@ -45,8 +46,8 @@ measured flip-time SLO argues otherwise.
 
 1. Confirm the primary: `curl -s http://127.0.0.1:8080/info` and a sample
    embed returns 384 dims.
-2. Flip `TEI_URL=http://127.0.0.1:8080` (and LightRAG's binding host back
-   to `http://127.0.0.1:8080/v1`).
+2. Flip the MCP-env var `TEI_URL` back to the primary's URL (and the
+   LightRAG binding host var back to the primary's `/v1` URL).
 3. `systemctl restart substrate-mcp`; run the drill probe suite.
 4. Stop the standby once traffic is back on the primary:
    `systemctl stop substrate-embed-standby` (production cold rule).

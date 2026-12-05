@@ -2,14 +2,14 @@
 # swap-drill.sh — timed TEI <-> standby swap drill, both directions.
 #
 # Evidence for docs/runbooks/embedding-standby.md: it probes both servers,
-# flips TEI_URL in an env file, restarts the MCP service (when available),
+# flips the endpoint var in an env file, restarts the MCP service (when available),
 # runs an embedding sample, and times every phase. Results append to
 # docs/embedding-standby-parity.md under "## Swap drill".
 #
 # Safety: never touches production config unprompted. The env file and the
 # restart are dry-run by default; pass --apply to do them for real.
 #   --apply           actually rewrite the env file and restart the service
-#   --env-file=F      env file holding TEI_URL (default: .env.substrate)
+#   --env-file=F      env file holding the MCP endpoint var (default: .env.substrate)
 #   --service=U       MCP unit to restart (default: substrate-mcp)
 #   --report=F        drill report file (default: docs/embedding-standby-parity.md)
 set -euo pipefail
@@ -53,13 +53,14 @@ phase() { # label, function...
 flip() { # target-url
   local target="$1"
   if [ "$APPLY" -eq 0 ]; then
-    echo "dry-run: would set TEI_URL=$target in $ENV_FILE and restart $SERVICE"
+    echo "dry-run: would set the endpoint var to $target in $ENV_FILE and restart $SERVICE"
     return 0
   fi
-  if grep -q '^TEI_URL=' "$ENV_FILE" 2>/dev/null; then
-    sed -i "s|^TEI_URL=.*|TEI_URL=$target|" "$ENV_FILE"
+  VAR="TEI_URL"
+  if grep -q "^${VAR}=" "$ENV_FILE" 2>/dev/null; then
+    sed -i "s|^${VAR}=.*|${VAR}=$target|" "$ENV_FILE"
   else
-    printf 'TEI_URL=%s\n' "$target" >> "$ENV_FILE"
+    printf '%s=%s\n' "$VAR" "$target" >> "$ENV_FILE"
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl restart "$SERVICE"
