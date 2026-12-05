@@ -1,0 +1,81 @@
+# substrate-prod-lightrag.service sandbox drop-in (down-plane restore 2026-12-05). AN EXAMPLE: the `.example` suffix keeps it out of
+# every `*.conf` reader (systemd, doctor-units.ts, doctor-runtime.ts), and nothing in this repo
+# installs it. It is operator-installed, in its own window, after the transient test below.
+# See docs/runbooks/vps-hardening.md for the class rationale and the full procedure.
+#
+# sandbox-class: A
+# exposure-ceiling: 6.0
+#
+# Purpose: take the prod LightRAG unit from the shipped UNSAFE (`systemd-analyze security`) to about 5.8 by
+#   ending its access to what it does not use. Measured offline with `systemd-analyze security
+#   --offline=true` (systemd 255): 5.8. The base unit carries no hardening block of its own, so the
+#   residual is the base-unit directives the sandbox set cannot add (NoNewPrivileges, PrivateTmp,
+#   ProtectControlGroups, RestrictAddressFamilies — see docs/runbooks/vps-hardening.md); this file only
+#   adds directives.
+# Class A: the unit process (the docker CLI) writes nothing of its own, so the whole filesystem becomes
+# read-only (ProtectSystem=strict) and /root becomes read-only (ProtectHome=read-only). It talks to the
+# Docker socket over AF_UNIX, which a read-only mount does not prevent (substrate-host precedent); the
+# container's own data is the daemon's, outside this unit's sandbox. The docker client may try to write
+# its own config or update-check files under /root/.docker; neither is documented as needed for
+# `docker start`, so no grant for them is shipped — if the transient test below shows `read-only file
+# system` for one of them, add it in a LATER drop-in. User= stays unset (root).
+#
+# Writes: none of the unit's own.
+# Reads: /usr/bin/docker and, read-only, /root/.docker.
+#
+# Directive reasons (the shared rationale and every REJECTED directive are in the runbook):
+#  - ProtectKernelModules/ProtectKernelLogs/ProtectClock/ProtectHostname: no unit loads modules, reads
+#    dmesg, sets the clock or renames the host.
+#  - LockPersonality/RestrictRealtime/RestrictSUIDSGID: no unit changes its ABI personality, takes a
+#    realtime class or creates setuid files.
+#  - SystemCallArchitectures=native: the docker CLI is a native binary of the host architecture.
+#  - RestrictNamespaces=true: nothing here unshares a namespace.
+#  - CapabilityBoundingSet=~...: a DENY list that keeps CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER,
+#    CAP_CHOWN, CAP_SETUID/GID and CAP_KILL (an empty or allow-list set was rejected, see the runbook).
+#
+# Test first, as a transient unit (changes no unit file; the properties are the drop-in's below):
+#
+#   systemd-run --pipe --wait --collect \
+#     -p ProtectSystem=strict \
+#     -p ProtectHome=read-only \
+#     -p ProtectKernelModules=true \
+#     -p ProtectKernelLogs=true \
+#     -p ProtectClock=true \
+#     -p ProtectHostname=true \
+#     -p LockPersonality=true \
+#     -p RestrictRealtime=true \
+#     -p RestrictSUIDSGID=true \
+#     -p RestrictNamespaces=true \
+#     -p SystemCallArchitectures=native \
+#     -p 'CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE' \
+#     /bin/sh -c '/usr/bin/docker --version && ! test -w /root && ! test -w /usr'
+#
+# Success prints the version and exits 0. Failure looks like: `Read-only file system` or `Permission
+# denied` naming a path (add it to ReadWritePaths= only if the unit really writes there), exit status
+# 226/NAMESPACE (a ReadWritePaths= path without a `-` prefix is missing), 218/CAPABILITIES (a denied capability is needed)
+# or the process killed by SIGSYS (a non-native syscall architecture).
+#
+# Install (nothing below runs unless the operator runs it):
+#
+#   install -d -m 0755 /etc/systemd/system/substrate-prod-lightrag.service.d
+#   install -m 0644 infra/vps/substrate-prod-lightrag.service.d/30-sandbox.conf.example \
+#     /etc/systemd/system/substrate-prod-lightrag.service.d/30-sandbox.conf
+#   systemctl daemon-reload && systemctl restart substrate-prod-lightrag.service
+#   bun scripts/doctor-runtime.ts   # the exposure and sandbox rows for this unit
+#
+# Rollback: rm /etc/systemd/system/substrate-prod-lightrag.service.d/30-sandbox.conf
+#   then `systemctl daemon-reload` and `systemctl restart substrate-prod-lightrag.service`. Back to the base unit.
+
+[Service]
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_PACCT CAP_SYS_TTY_CONFIG CAP_NET_ADMIN CAP_NET_RAW CAP_MKNOD CAP_LINUX_IMMUTABLE CAP_BPF CAP_SYSLOG CAP_BLOCK_SUSPEND CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_LEASE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
