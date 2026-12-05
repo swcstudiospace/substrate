@@ -123,6 +123,66 @@ describe("buildEvidence", () => {
 	});
 });
 
+describe("buildEvidence — Realm section (S2)", () => {
+	const REALM_ROOT = "c".repeat(64);
+	const HOUR_ROOT_A = "a".repeat(64);
+	const HOUR_ROOT_B = "b".repeat(64);
+
+	test("a bundle with Realm evidence carries sandbox ids, both roots and the verdict", () => {
+		const bundle = buildEvidence(
+			input({
+				anchors: [
+					{
+						period_start: "2026-09-30T00:00:00.000Z",
+						period_end: "2026-09-30T01:00:00.000Z",
+						status: "anchored",
+						event_count: 3,
+						root: HOUR_ROOT_A,
+					},
+					{
+						period_start: "2026-09-30T01:00:00.000Z",
+						period_end: "2026-09-30T02:00:00.000Z",
+						status: "anchored",
+						event_count: 2,
+						root: HOUR_ROOT_B,
+					},
+				],
+				realm: {
+					sessions: [
+						{
+							session_id: "sandbox-1",
+							root: REALM_ROOT,
+							window_start: "2026-09-30T00:30:00.000Z",
+							window_end: "2026-09-30T01:30:00.000Z",
+						},
+					],
+					sandboxSessionIds: ["sandbox-1"],
+				},
+			}),
+		);
+
+		expect(bundle.realm?.graph_id).toBe("ut-abc123-deadbeef");
+		expect(bundle.realm?.status).toBe("consistent");
+		expect(bundle.realm?.sandbox_session_ids).toEqual(["sandbox-1"]);
+		expect(bundle.realm?.realm_roots).toEqual([REALM_ROOT]);
+		expect(bundle.realm?.substrate_roots).toEqual([HOUR_ROOT_A, HOUR_ROOT_B]);
+		expect(bundle.realm?.sessions[0]).toMatchObject({ session_id: "sandbox-1", root: REALM_ROOT, covered: true });
+		// The render is the machine-readable bundle: both roots and the
+		// verdict survive serialisation, so any reader of the JSON sees them.
+		expect(JSON.stringify(bundle.realm)).toContain(REALM_ROOT);
+		expect(JSON.stringify(bundle.realm)).toContain("consistent");
+	});
+
+	test("a bundle without sandboxes renders not-applicable, never a fabricated join", () => {
+		const bundle = buildEvidence(input());
+
+		expect(bundle.realm?.status).toBe("not-applicable");
+		expect(bundle.realm?.reason).toContain("no sandbox execution");
+		expect(bundle.realm?.sandbox_session_ids).toEqual([]);
+		expect(bundle.realm?.realm_roots).toEqual([]);
+	});
+});
+
 describe("usageForGraph", () => {
 	test("reads this graph's tokens and cost back out of the snapshot", () => {
 		const instruments = new SubstrateInstruments();

@@ -15,6 +15,7 @@ import type { AuditRecord, AuditStats, ChainVerdict } from "@substrate/audit";
 import { auditStats } from "@substrate/audit";
 import type { MetricSnapshot, SloResult } from "@substrate/observability";
 import { METRIC, findCounter, sumCounter } from "@substrate/observability";
+import { verifyRealmJoin, type RealmJoinResult, type RealmSessionAnchor } from "./realm-join.ts";
 
 /**
  * What a chain's verdict says, in the three states a reader has to tell apart.
@@ -159,6 +160,13 @@ export interface EvidenceInput {
 	anchors?: AnchorEvidence[];
 	/** The graph's teachable moments, each with its hour and that hour's anchor (D41-4). */
 	teachables?: TeachableEvidence[];
+	/**
+	 * Published Realm roots for this graph's sandbox sessions (S2 join). Read
+	 * from the published records, never from Realm itself. Absent is no
+	 * sandbox execution, and the bundle says `not-applicable` rather than
+	 * fabricating a join.
+	 */
+	realm?: { sessions: RealmSessionAnchor[]; sandboxSessionIds?: string[] | null };
 	notes?: string[];
 }
 
@@ -184,6 +192,8 @@ export interface EvidenceBundle {
 	usage: EvidenceUsage | null;
 	anchors: AnchorEvidence[];
 	teachables: TeachableEvidence[];
+	/** Realm join (S2): sandbox sessions, both roots and the verdict — or `not-applicable`, never fabricated. Optional for bundles written before S2; `buildEvidence` always sets it. */
+	realm?: RealmJoinResult;
 	pending: string[];
 	notes: string[];
 }
@@ -260,6 +270,12 @@ export function buildEvidence(input: EvidenceInput): EvidenceBundle {
 		usage: usageForGraph(input.metrics, input.graph_id),
 		anchors: input.anchors ?? [],
 		teachables: input.teachables ?? [],
+		realm: verifyRealmJoin({
+			graph_id: input.graph_id,
+			substrate: input.anchors ?? [],
+			realm: input.realm?.sessions ?? [],
+			sandboxSessionIds: input.realm?.sandboxSessionIds ?? null,
+		}),
 		pending: PENDING,
 		notes: [
 			...(input.audit.durable
