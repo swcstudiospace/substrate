@@ -124,7 +124,7 @@ describeLive("the corpus registration against a live index (SB-3)", () => {
 		const read = await registry.corpus("loop-contract", 1);
 		expect(read?.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
 		expect(read === null ? -1 : (read.body["walks"] as unknown[]).length).toBe(130);
-		expect(read?.source["marker"]).toBe(MARKER);
+		expect(read?.source["repo"]).toBe("swcstudiospace/ultrathink");
 		const again = await registry.registerCorpus({
 			contract_id: "loop-contract",
 			corpus_version: 1,
