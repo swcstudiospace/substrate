@@ -147,14 +147,43 @@ def classify_failure(returncode: int, stdout: str, stderr: str) -> str:
 def extract_text(stdout: str) -> str:
     """Pull the completion text out of a Muse CLI ``--json`` payload.
 
-    Tolerant of the shapes the CLI has emitted (a ``text``/``output``/
-    ``result``/``content`` field, an OpenAI-style choices array, or plain
-    streamed text). Falls back to the raw stdout so a non-JSON reply is
-    still an extraction, not an error.
+    Tolerant of the shapes the CLI has emitted: a line-delimited session
+    protocol (``run.output.delta`` chunks with ``run.terminal.completed``
+    carrying the full text), a ``text``/``output``/``result``/``content``
+    field, an OpenAI-style choices array, or plain streamed text. A
+    multi-line blob no line of which parses still falls back to the raw
+    stdout. Never returns stderr: callers treat empty text as a CLI
+    failure (502), so CLI chatter can never be cached as a completion.
     """
     stripped = stdout.strip()
     if not stripped:
         return ""
+    lines = stripped.splitlines()
+    if len(lines) > 1:
+        terminal: str | None = None
+        deltas: list[str] = []
+        for line in lines:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            payload = obj.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            kind = payload.get("kind")
+            text = payload.get("text")
+            if obj.get("payload_type") == "run.terminal.completed" or kind == "run_terminal":
+                if isinstance(text, str) and text:
+                    terminal = text
+            elif obj.get("payload_type") == "run.output.delta" or kind == "run_output_delta":
+                if isinstance(text, str) and text:
+                    deltas.append(text)
+        if terminal is not None:
+            return terminal
+        if deltas:
+            return "".join(deltas)
     try:
         payload = json.loads(stripped)
     except json.JSONDecodeError:
@@ -175,7 +204,7 @@ def extract_text(stdout: str) -> str:
                     return message["content"]
                 if isinstance(first.get("text"), str):
                     return first["text"]
-    return stripped
+    return ""
 
 
 # --------------------------------------------------------------------------
