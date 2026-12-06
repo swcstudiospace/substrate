@@ -239,6 +239,55 @@ the rollup query (`corpus-rollups`) in
 - Redaction follows the note below: ids, states, counters and
   instants only.
 
+## 8. Uniform replay (FSM Program SB-8)
+
+Sources: `packages/mcp-server/src/loop-replay-uniform.ts` (the
+classifier, the folds, the comparisons), wired as the `graph_replay`
+read tool in `packages/mcp-server/src/mcp.ts`; the fold itself is
+`packages/mcp-server/src/loop-replay.ts`, unchanged — SB-8 adds
+uniformity and a surface, not a second fold.
+
+- A graph's ledger rows carry more than the substrate envelope.
+  Replay classifies them into streams and folds every stream through
+  the one `replayGraph`: the **envelope stream** (substrate
+  `loop.transition` events, extracted by the recorded side's own
+  extractor over the envelope-shaped rows), one **F1 stream per
+  contract table** (sibling projects' transition events, keyed by
+  table), **tee markers**, and everything else, counted as
+  `other_rows`. Seq spaces are never merged: the envelope and each
+  `f1:<table>` stream number independently.
+- The fold starts from the **stored frame**: the index's stored
+  graph is the registration frame and the stream is the history
+  folded over it, exactly as the projection takes the stored graph
+  as its prior. A node the stream never transitions keeps its stored
+  state on both sides, so the diff isolates the stream's fidelity.
+- The **two truths** are named, never blended. The envelope fold is
+  compared against the recorded projection — the production
+  computation (`projectWithDrift` + frontier over the same events),
+  drift section included. An F1 stream has no independent projection:
+  its truth is the ledger's own latest state per entity, served as
+  `truth: "ledger-latest"`. When the ledger's row order and a
+  stream's seq order disagree, the diff names it; neither order is
+  silently preferred.
+- The **verdict vocabulary** is `matches` / `differs` / `partial`,
+  per stream and overall. A state or frontier diff is `differs`. Seq
+  gaps and refused rows bound a fold to `partial` even when the
+  applied prefix happens to agree — agreement over a prefix is not
+  agreement end-to-end. A graph with nothing replayable is `partial`,
+  never an empty success.
+- **Marker honesty:** a tee marker evidences a transition whose F1
+  fields were dropped. It is counted and named, never folded —
+  folding it would manufacture agreement the evidence does not
+  carry — and its presence bounds the overall verdict to `partial`.
+- The extractor's refusal counter is read over envelope-shaped rows
+  only: an F1 row or a marker is action-less without being a refused
+  envelope row, and counting it as one would charge the envelope
+  stream for another stream's rows. (A parseable envelope event
+  always satisfies the envelope fingerprint, so the restriction
+  loses no events.)
+- Redaction follows the note below: ids, states, counters and
+  instants only.
+
 ## Redaction note
 
 Projection surfaces carry ids, counts, checksums (prefixes only), enums,

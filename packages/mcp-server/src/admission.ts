@@ -302,6 +302,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	graph_health: "read",
 	graph_trace: "read",
 	graph_node_trace: "read",
+	graph_replay: "read",
 	corpus_graphs: "read",
 	corpus_similar: "read",
 	corpus_history: "read",
