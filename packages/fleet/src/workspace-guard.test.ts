@@ -200,6 +200,7 @@ describe("workspaceGuard squash-merge over-refusal", () => {
 			pr_head_sha: head,
 			pr_merged_heads: [head],
 			ignored_work: [],
+			notes: [],
 		};
 		const pruned = classifyForPrune(info, { cwd: tempDir(), idleDays: 14, now: new Date() }, NOT_CHECKED);
 		expect(pruned.class).toBe("safe");
