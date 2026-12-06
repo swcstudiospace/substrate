@@ -22,6 +22,10 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// recorded before they run, like `graph_register`.
 	"htil_ask",
 	"htil_answer",
+	// FSM Program SB-3: conformance writes change the shared verdict record other programs read, so they are
+	// recorded before they run, like `htil_ask`.
+	"conformance_submit",
+	"conformance_evaluate",
 	"graph_heartbeat",
 	"graph_bind",
 	"memory_write",
@@ -163,6 +167,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"contract_registry",
 	// FSM Program SB-4: the HTIL bus queue read — open questions, burn and expiry findings, like graph_health.
 	"htil_queue",
+	// FSM Program SB-3: the conformance verdict + corpus reads — verdicts, failing walks and the corpus registration, like htil_queue.
+	"conformance_verdicts",
+	"conformance_corpus",
 ]);
 
 /**

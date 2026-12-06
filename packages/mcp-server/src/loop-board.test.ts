@@ -30,6 +30,8 @@ import {
 	type HtilBoardInput,
 	type HtilExpiredBoardInput,
 	type SteeringDirectiveInput,
+	boardConformanceFailures,
+	type ConformanceFailureBoardInput,
 } from "./loop-board.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
 
@@ -364,5 +366,55 @@ describe("boardHtilQueue + boardHtilExpired (SB-4)", () => {
 		expect(findings[0]?.query).toBe("htil-expired");
 		expect(findings[0]?.severity).toBe("warning");
 		expect(findings[0]?.questionSeverity).toBe("critical");
+	});
+});
+
+
+describe("boardConformanceFailures (SB-3)", () => {
+	const NOW = Date.parse("2026-12-07T00:00:00.000Z");
+	const input = (over: Partial<ConformanceFailureBoardInput>): ConformanceFailureBoardInput => ({
+		verdictId: "verd-1",
+		submissionId: "sub-1",
+		project: "agent-substrate",
+		tableName: "loop-phase-states",
+		corpusDigest: "d".repeat(64),
+		walksTotal: 130,
+		walksPassed: 87,
+		evaluatedAtMs: NOW,
+		firstFailure: {
+			walkId: "scenario-htil-round-trip",
+			kind: "legal",
+			reason: "step 0: no recorded transition from verifying on open(HTIL)",
+			steps: [{ event: "open(HTIL)", to: "awaiting-decision" }],
+		},
+		...over,
+	});
+
+	test("a failing verdict prints with its first failing walk", () => {
+		const findings = boardConformanceFailures([input({})], NOW);
+		expect(findings.length).toBe(1);
+		expect(findings[0]?.query).toBe("conformance-failures");
+		expect(findings[0]?.severity).toBe("warning");
+		expect(findings[0]?.walksFailed).toBe(43);
+		expect(findings[0]?.firstFailingWalk?.walkId).toBe("scenario-htil-round-trip");
+		expect(findings[0]?.firstFailingWalk?.steps[0]?.event).toBe("open(HTIL)");
+	});
+
+	test("findings order by walks failed descending, then project, then verdict id", () => {
+		const findings = boardConformanceFailures(
+			[
+				input({ verdictId: "verd-b", project: "agent-swarm", walksPassed: 100 }),
+				input({ verdictId: "verd-a", project: "agent-realm", walksPassed: 100 }),
+				input({ verdictId: "verd-c", project: "agent-swarm", walksPassed: 20 }),
+			],
+			NOW,
+		);
+		expect(findings.map((finding) => finding.verdictId)).toEqual(["verd-c", "verd-a", "verd-b"]);
+	});
+
+	test("the list is bounded by the limit", () => {
+		const many = Array.from({ length: 15 }, (_, i) => input({ verdictId: `verd-${i}`, walksPassed: i }));
+		expect(boardConformanceFailures(many, NOW).length).toBe(10);
+		expect(boardConformanceFailures(many, NOW, 3).length).toBe(3);
 	});
 });

@@ -494,3 +494,31 @@ only the bus's own server-side emits write them (through the `htil_ask`
 `htil_questions` table in the index (migration step 58) is the queue's
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.
+
+## Conformance submissions and verdicts (FSM Program SB-3, SPE-45219)
+
+A conformance submission or verdict is not a new `EVENT_KIND` either.
+The hosted runner's lifecycle maps onto the existing kinds with
+`payload.action` values; the contract is encoded in
+`packages/mcp-server/src/loop-conformance.ts` (`LoopConformance`).
+
+- `loop.conformance.submit` (kind `note`): a project submitted an FSM
+  table for evaluation. Payload: `action`, `submission_id`, `project`,
+  `table_name`, `contract_id`, `table_version`, `table_digest` (the
+  publisher digest intake verified).
+- `loop.conformance.verdict` (kind `note`): the hosted runner
+  evaluated a submission against a registered corpus. Payload:
+  `action`, `submission_id`, `verdict_id`, `project`, `table_name`,
+  `corpus_contract_id`, `corpus_version`, `corpus_digest`, `outcome`
+  (`pass` | `fail`), `walks_total`, `walks_passed`,
+  `failing_walk_ids` (every failing walk's id; the full walks with
+  their reasons are in the verdict row and on the board).
+
+Both actions are reserved (`RESERVED_NOTE_ACTIONS`): only the
+conformance facade's own server-side emits write them (through the
+`conformance_submit` / `conformance_evaluate` MCP tools and the
+operator-run seed). The `conformance_submissions` /
+`conformance_verdicts` tables in the index (migration step 60) are
+the record; the corpus itself is versioned in the Loop Contract
+registry (`contract_corpora`, migration step 59) under the
+publisher's digest rule.

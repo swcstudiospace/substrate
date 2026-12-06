@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { IndexStore } from "./index-store.ts";
 import { defined } from "./test-support.ts";
 import { ContractRegistryError, contractArtefactDigest, type ContractRegistry } from "./loop-contract-registry.ts";
+import { UT_CONFORMANCE_CORPUS, UT_CONFORMANCE_CORPUS_DIGEST } from "./loop-conformance.fixtures.ts";
 
 const PG_URL = process.env.SUBSTRATE_TEST_PG_URL?.trim();
 const MARKER = `ut-lc-${Date.now().toString(36)}`;
@@ -88,5 +89,50 @@ describeLive("the contract registry against a live index", () => {
 		expect(snapshot.drift.stale_pins).toHaveLength(1);
 		expect(snapshot.drift.stale_pins[0]?.project).toBe(PROJECT);
 		expect(snapshot.drift.stale_pins[0]?.pinned_contract_major).toBe(1);
+	});
+});
+
+describeLive("the corpus registration against a live index (SB-3)", () => {
+	let index: IndexStore;
+	let registry: ContractRegistry;
+
+	beforeAll(async () => {
+		index = new IndexStore(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
+		await index.migrate();
+		registry = index.contractRegistry();
+	});
+
+	afterAll(async () => {
+		await index.close().catch(() => undefined);
+	});
+
+	test("the verified UT corpus round-trips through migration 59", async () => {
+		await registry.registerContractVersion({
+			contract_id: "loop-contract",
+			major: 1,
+			minor: 0,
+			admission: { admitted_by: "gate:pg-test" },
+		});
+		const row = await registry.registerCorpus({
+			contract_id: "loop-contract",
+			corpus_version: 1,
+			fsm_schema_version: 3,
+			body: UT_CONFORMANCE_CORPUS,
+			source: { repo: "swcstudiospace/ultrathink", ref: "origin/main", marker: MARKER },
+		});
+		expect(row.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		const read = await registry.corpus("loop-contract", 1);
+		expect(read?.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect(read === null ? -1 : (read.body["walks"] as unknown[]).length).toBe(130);
+		expect(read?.source["repo"]).toBe("swcstudiospace/ultrathink");
+		const again = await registry.registerCorpus({
+			contract_id: "loop-contract",
+			corpus_version: 1,
+			fsm_schema_version: 3,
+			body: UT_CONFORMANCE_CORPUS,
+			source: { repo: "swcstudiospace/ultrathink", ref: "origin/main", marker: MARKER },
+		});
+		expect(again.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect((await registry.corpora("loop-contract")).length).toBe(1);
 	});
 });

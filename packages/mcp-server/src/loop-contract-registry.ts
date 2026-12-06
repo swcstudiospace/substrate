@@ -48,7 +48,7 @@ export const LOOP_CONTRACT_ID = "gspl-loop-contract";
 export const LOOP_CONTRACT_REGISTER_ACTION = "loop.contract.register";
 
 /** The closed vocabulary of contract artefact kinds. A new kind is a code change here, never data. */
-export const CONTRACT_ARTEFACT_KINDS = ["version", "table-pin", "guard", "mapping"] as const;
+export const CONTRACT_ARTEFACT_KINDS = ["version", "table-pin", "guard", "mapping", "corpus"] as const;
 export type ContractArtefactKind = (typeof CONTRACT_ARTEFACT_KINDS)[number];
 
 /** The typed refusals a contract registry operation can produce. Callers branch on `rule`, not prose. */
@@ -116,6 +116,26 @@ export interface ContractMappingRow {
 }
 
 /**
+ * One versioned conformance corpus under a contract (FSM Program SB-3,
+ * SPE-45219): the shared fixture walks every project's FSM table is
+ * evaluated against. `body` is the publisher's artefact verbatim
+ * (including its `digest` field); `digest` is that digest, verified at
+ * registration under the publisher's rule ({@link publisherDigest}) —
+ * NOT the canonical-JSON digest, which the publisher does not use.
+ * `source` records where the artefact came from (repo, ref, the
+ * companion artefacts' digests).
+ */
+export interface ContractCorpusRow {
+	contract_id: string;
+	corpus_version: number;
+	fsm_schema_version: number;
+	digest: string;
+	body: Record<string, unknown>;
+	source: Record<string, unknown>;
+	created_at: string;
+}
+
+/**
  * What a registry persists through. Inserts report whether they inserted
  * (`false` = the artefact already exists, byte-identical by key); the pin
  * upsert reports `"inserted"` or `"replaced"`. Drivers copy rows on the
@@ -140,12 +160,16 @@ export interface ContractRegistryDriver {
 		toProject: string,
 	): Promise<ContractMappingRow | null>;
 	listMappings(contractId: string, major: number): Promise<ContractMappingRow[]>;
+	insertCorpus(row: ContractCorpusRow): Promise<boolean>;
+	getCorpus(contractId: string, corpusVersion: number): Promise<ContractCorpusRow | null>;
+	listCorpora(contractId: string): Promise<ContractCorpusRow[]>;
 }
 
 const cloneVersion = (row: ContractVersionRow): ContractVersionRow => ({ ...row });
 const clonePin = (row: ContractTablePinRow): ContractTablePinRow => ({ ...row });
 const cloneGuard = (row: ContractGuardRow): ContractGuardRow => ({ ...row, spec: structuredClone(row.spec) });
 const cloneMapping = (row: ContractMappingRow): ContractMappingRow => ({ ...row });
+const cloneCorpus = (row: ContractCorpusRow): ContractCorpusRow => ({ ...row, body: structuredClone(row.body), source: structuredClone(row.source) });
 
 /** The always-available in-memory driver: same contract, no database. */
 export class InMemoryContractRegistryDriver implements ContractRegistryDriver {
@@ -153,6 +177,7 @@ export class InMemoryContractRegistryDriver implements ContractRegistryDriver {
 	readonly #pins = new Map<string, ContractTablePinRow>();
 	readonly #guards = new Map<string, ContractGuardRow>();
 	readonly #mappings = new Map<string, ContractMappingRow>();
+	readonly #corpora = new Map<string, ContractCorpusRow>();
 
 	async insertVersion(row: ContractVersionRow): Promise<boolean> {
 		const key = `${row.contract_id}@${row.major}.${row.minor}`;
@@ -238,6 +263,25 @@ export class InMemoryContractRegistryDriver implements ContractRegistryDriver {
 			)
 			.map(cloneMapping);
 	}
+
+	async insertCorpus(row: ContractCorpusRow): Promise<boolean> {
+		const key = `${row.contract_id}@corpus-${row.corpus_version}`;
+		if (this.#corpora.has(key)) return false;
+		this.#corpora.set(key, cloneCorpus(row));
+		return true;
+	}
+
+	async getCorpus(contractId: string, corpusVersion: number): Promise<ContractCorpusRow | null> {
+		const row = this.#corpora.get(`${contractId}@corpus-${corpusVersion}`);
+		return row === undefined ? null : cloneCorpus(row);
+	}
+
+	async listCorpora(contractId: string): Promise<ContractCorpusRow[]> {
+		return [...this.#corpora.values()]
+			.filter((row) => row.contract_id === contractId)
+			.sort((a, b) => a.corpus_version - b.corpus_version)
+			.map(cloneCorpus);
+	}
 }
 
 type SqlRow = Record<string, unknown>;
@@ -279,6 +323,29 @@ const mappingFromSql = (row: SqlRow): ContractMappingRow => ({
 	to_project: row["to_project"] as string,
 	to_state: row["to_state"] as string,
 	notes: (row["notes"] as string | null) ?? null,
+	created_at: row["created_at"] as string,
+});
+
+/** Bun's SQL returns jsonb as strings over unsafe queries; parse defensively (the SB-4 lesson). */
+function jsonbRecord(value: unknown): Record<string, unknown> {
+	if (typeof value === "string") {
+		try {
+			const parsed: unknown = JSON.parse(value);
+			return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+		} catch {
+			return {};
+		}
+	}
+	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+const corpusFromSql = (row: SqlRow): ContractCorpusRow => ({
+	contract_id: row["contract_id"] as string,
+	corpus_version: row["corpus_version"] as number,
+	fsm_schema_version: row["fsm_schema_version"] as number,
+	digest: row["digest"] as string,
+	body: jsonbRecord(row["body"]),
+	source: jsonbRecord(row["source"]),
 	created_at: row["created_at"] as string,
 });
 
@@ -455,6 +522,39 @@ export class PostgresContractRegistryDriver implements ContractRegistryDriver {
 		);
 		return rows.map(mappingFromSql);
 	}
+
+	async insertCorpus(row: ContractCorpusRow): Promise<boolean> {
+		const rows = await this.#query<{ contract_id: string }>("insert a contract corpus", () =>
+			this.#sql.unsafe(
+				`INSERT INTO contract_corpora (contract_id, corpus_version, fsm_schema_version, digest, body, source, created_at)
+				 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7) ON CONFLICT (contract_id, corpus_version) DO NOTHING RETURNING contract_id`,
+				[row.contract_id, row.corpus_version, row.fsm_schema_version, row.digest, JSON.stringify(row.body), JSON.stringify(row.source), row.created_at],
+			),
+		);
+		return rows.length > 0;
+	}
+
+	async getCorpus(contractId: string, corpusVersion: number): Promise<ContractCorpusRow | null> {
+		const rows = await this.#query<SqlRow>("read a contract corpus", () =>
+			this.#sql.unsafe(
+				`SELECT contract_id, corpus_version, fsm_schema_version, digest, body, source, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+				 FROM contract_corpora WHERE contract_id = $1 AND corpus_version = $2`,
+				[contractId, corpusVersion],
+			),
+		);
+		return rows.length === 0 ? null : corpusFromSql(rows[0] as SqlRow);
+	}
+
+	async listCorpora(contractId: string): Promise<ContractCorpusRow[]> {
+		const rows = await this.#query<SqlRow>("list contract corpora", () =>
+			this.#sql.unsafe(
+				`SELECT contract_id, corpus_version, fsm_schema_version, digest, body, source, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+				 FROM contract_corpora WHERE contract_id = $1 ORDER BY corpus_version`,
+				[contractId],
+			),
+		);
+		return rows.map(corpusFromSql);
+	}
 }
 
 const TEXT_ENCODER = new TextEncoder();
@@ -462,6 +562,23 @@ const TEXT_ENCODER = new TextEncoder();
 /** The SHA-256 hex digest of a text artefact — the digest a pin or guard is registered under. */
 export function contractArtefactDigest(text: string): string {
 	return sha256Digest(TEXT_ENCODER.encode(text));
+}
+
+/**
+ * The publisher's digest rule for the UT-3 artefacts (claude-ultrathink
+ * `contracts/loop-contract/`): SHA-256 of the compact `JSON.stringify` of
+ * the artefact minus its `digest` field, keys in published order. This is
+ * deliberately NOT {@link canonicalContractJson}: the publisher does not
+ * sort keys, and a corpus or table is verified under the rule its
+ * publisher used — substituting the canonical rule computes a different
+ * digest and would refuse genuine artefacts (verified in SB-3's recon).
+ */
+export function publisherDigest(body: Record<string, unknown>): string {
+	const rest: Record<string, unknown> = {};
+	for (const key of Object.keys(body)) {
+		if (key !== "digest") rest[key] = body[key];
+	}
+	return contractArtefactDigest(JSON.stringify(rest));
 }
 
 /**
@@ -537,6 +654,15 @@ export interface PutGuardInput {
 	contract_major: number;
 	guard_name: string;
 	spec: Record<string, unknown>;
+}
+
+/** Input for {@link ContractRegistry.registerCorpus}. `body` is the publisher's corpus artefact verbatim, including its `digest` field; `source` records where it came from. */
+export interface RegisterCorpusInput {
+	contract_id: string;
+	corpus_version: number;
+	fsm_schema_version: number;
+	body: Record<string, unknown>;
+	source: Record<string, unknown>;
 }
 
 /** Input for {@link ContractRegistry.putMapping}. */
@@ -756,6 +882,95 @@ export class ContractRegistry {
 			actor,
 		});
 		return row;
+	}
+
+	/**
+	 * Register one versioned conformance corpus under a contract (SB-3).
+	 * The contract must already have a registered version
+	 * (`unknown_contract`). The body's declared digest is recomputed
+	 * under the publisher's rule ({@link publisherDigest}) and refused
+	 * on mismatch (`digest_mismatch`) — a corpus is only ever stored
+	 * as the artefact its digest names. Re-registering the same
+	 * corpus version with the same digest is idempotent and reports
+	 * no second registration; the same version with a different
+	 * digest is refused — a registered corpus never changes in place.
+	 */
+	async registerCorpus(input: RegisterCorpusInput, actor?: string): Promise<ContractCorpusRow> {
+		const contractId = requireName(input?.contract_id, "contract_id");
+		const corpusVersion = requireVersionPart(input?.corpus_version, "corpus_version");
+		const fsmSchemaVersion = requireVersionPart(input?.fsm_schema_version, "fsm_schema_version");
+		if (input?.body === null || typeof input?.body !== "object" || Array.isArray(input.body)) {
+			throw badRequest("contract registry: a corpus body must be the publisher's artefact object");
+		}
+		if (input?.source === null || typeof input?.source !== "object" || Array.isArray(input.source)) {
+			throw badRequest("contract registry: a corpus source must be a JSON object");
+		}
+		if (input.body["contract"] !== contractId) {
+			throw badRequest(`contract registry: the corpus artefact names contract ${String(input.body["contract"])}; it cannot register under ${contractId}`);
+		}
+		if (input.body["version"] !== corpusVersion) {
+			throw badRequest(`contract registry: the corpus artefact is version ${String(input.body["version"])}; it cannot register as corpus version ${corpusVersion}`);
+		}
+		if (input.body["fsmSchemaVersion"] !== fsmSchemaVersion) {
+			throw badRequest(`contract registry: the corpus artefact declares FSM schema version ${String(input.body["fsmSchemaVersion"])}; it cannot register under ${fsmSchemaVersion}`);
+		}
+		const declared = input.body["digest"];
+		if (typeof declared !== "string" || !DIGEST_RE.test(declared)) {
+			throw badRequest("contract registry: a corpus body carries its publisher digest (64 lowercase hex characters) in its digest field");
+		}
+		const versions = await this.#driver.listVersions(contractId);
+		if (versions.length === 0) {
+			throw new ContractRegistryError(
+				"unknown_contract",
+				`contract registry: no version of ${contractId} is registered; register the contract version before registering its corpus`,
+			);
+		}
+		if (publisherDigest(input.body) !== declared) {
+			throw new ContractRegistryError(
+				"digest_mismatch",
+				`contract registry: corpus digest ${declared} is not the publisher digest of the body offered for ${contractId} corpus ${corpusVersion}; refused and nothing stored`,
+			);
+		}
+		assertCleanText(JSON.stringify(input.body), `the corpus body for ${contractId}`);
+		assertCleanText(JSON.stringify(input.source), `the corpus source for ${contractId}`);
+		const existing = await this.#driver.getCorpus(contractId, corpusVersion);
+		if (existing !== null) {
+			if (existing.digest !== declared) {
+				throw new ContractRegistryError(
+					"digest_mismatch",
+					`contract registry: ${contractId} corpus ${corpusVersion} is already registered under digest ${existing.digest}; a registered corpus never changes in place`,
+				);
+			}
+			return existing;
+		}
+		const row: ContractCorpusRow = {
+			contract_id: contractId,
+			corpus_version: corpusVersion,
+			fsm_schema_version: fsmSchemaVersion,
+			digest: declared,
+			body: structuredClone(input.body),
+			source: structuredClone(input.source),
+			created_at: this.#now().toISOString(),
+		};
+		await this.#driver.insertCorpus(row);
+		await this.#report({
+			artefact_kind: "corpus",
+			contract_id: contractId,
+			ref: `${contractId}/corpus@${corpusVersion}`,
+			digest: declared,
+			actor,
+		});
+		return row;
+	}
+
+	/** One registered corpus, or null. */
+	async corpus(contractId: string, corpusVersion: number): Promise<ContractCorpusRow | null> {
+		return this.#driver.getCorpus(contractId, corpusVersion);
+	}
+
+	/** Every corpus registered under a contract, oldest first. */
+	async corpora(contractId: string): Promise<ContractCorpusRow[]> {
+		return this.#driver.listCorpora(contractId);
 	}
 
 	/**
