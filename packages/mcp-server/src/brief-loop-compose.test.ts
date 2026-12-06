@@ -9,7 +9,7 @@
  * exact two-section brief block.
  */
 import { describe, expect, test } from "bun:test";
-import { composeBriefSections, composeGraphLoopBrief, DEFAULT_GRAPH_BRIEF_BUDGET_MS } from "./brief-loop-compose.ts";
+import { composeBriefSections, composeGraphLoopBrief, DEFAULT_GRAPH_BRIEF_BUDGET_MS, htilSection } from "./brief-loop-compose.ts";
 import { frontierSection } from "./brief-loop-frontier.ts";
 import { loopRecallSection } from "./brief-loop-recall.ts";
 import type { RecallPack } from "./loop-recall.ts";
@@ -130,5 +130,50 @@ describe("composeGraphLoopBrief (S8 8.4)", () => {
 		expect(result.text).toContain("## Frontier");
 		expect(failures).toHaveLength(1);
 		expect(failures[0]?.[0]).toBe("history");
+	});
+});
+
+describe("htilSection + the appended HTIL source (SB-4)", () => {
+	const NOW = 1_700_000_000_000;
+	const item = { questionId: "htil-1", header: "Token?", project: "agent-substrate", severity: "high", burnStatus: "healthy", expiry: null as "overdue" | null };
+
+	test("empty or null renders the empty string", () => {
+		expect(htilSection(null)).toBe("");
+		expect(htilSection([])).toBe("");
+	});
+
+	test("counts line plus one line per attention item only", () => {
+		const text = htilSection([
+			item,
+			{ ...item, questionId: "htil-2", burnStatus: "breached", expiry: "overdue" },
+			{ ...item, questionId: "htil-3", burnStatus: "approaching" },
+		]);
+		expect(text).toContain("## HTIL");
+		expect(text).toContain("Open: 3, breached: 1, approaching: 1, overdue: 1");
+		expect(text).not.toContain("htil-1");
+		expect(text).toContain("htil-2");
+		expect(text).toContain("overdue");
+		expect(text).toContain("htil-3");
+	});
+
+	test("composeGraphLoopBrief appends the HTIL section after the ordered sections, and omits it when no source is given", () => {
+		const withHtil = composeGraphLoopBrief({ htil: [{ ...item, burnStatus: "breached", expiry: "overdue" }] }, { nowMs: NOW });
+		expect(withHtil.text).toContain("## HTIL");
+		const without = composeGraphLoopBrief({}, { nowMs: NOW });
+		expect(without.text).not.toContain("## HTIL");
+	});
+
+	test("a throwing HTIL source degrades the section and names the source", () => {
+		const result = composeGraphLoopBrief(
+			{
+				htil: () => {
+					throw new Error("bus down");
+				},
+			},
+			{ nowMs: NOW },
+		);
+		expect(result.degraded).toBe(true);
+		expect(result.failedSources).toContain("htil");
+		expect(result.text).toContain("Queue: unavailable (degraded)");
 	});
 });

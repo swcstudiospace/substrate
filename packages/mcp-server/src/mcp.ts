@@ -29,6 +29,7 @@ import { projectLoopTransitions } from "./loop-graph.ts";
 import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
+import { HtilBusError } from "./loop-htil-bus.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1556,6 +1557,151 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ contract_id }) => {
 			if (!substrate.index) return text("The Loop Contract registry lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			return json(await substrate.index.contractRegistry().snapshot(contract_id ?? LOOP_CONTRACT_ID));
+		},
+	);
+
+
+	// FSM Program SB-4 (SPE-45222): the HTIL bus — the shared question
+	// queue. Asks and answers are write tools behind the scoped-write
+	// gate; the queue is the operator's read surface. The bus's
+	// lifecycle records are emitted server-side (surface = the
+	// caller's), so the reserved `loop.htil.*` actions are only ever
+	// written by the bus itself.
+	const htilBusFor = (surface: Surface) =>
+		substrate.index?.htilBus({
+			emit: async (record) => {
+				await substrate.emit({
+					surface,
+					kind: record.kind,
+					summary: `htil ${record.action.replace("loop.htil.", "")}: ${record.question_id}`,
+					graph_id: record.graph_id,
+					...(record.node_id !== null ? { node_id: record.node_id } : {}),
+					payload: { runtime: "htil-bus", ...record.payload },
+				});
+			},
+		});
+
+	server.registerTool(
+		"htil_ask",
+		{
+			title: "Ask a blocking question on the HTIL bus",
+			description:
+				"File a blocking question for the operator on the shared HTIL bus. The question shape is the " +
+				"Clarification shape (header, question, why, options, default, blocking) plus the asking project " +
+				"and graph. A repeat ask of the same shape (any project) attaches to the open item instead of " +
+				"duplicating it — the answer returns `deduped: true` and the existing item. Severity defaults " +
+				"to normal; the SLA due is asked-at plus the severity threshold (critical 4h, high 24h, normal 72h).",
+			inputSchema: {
+				project: z.string(),
+				graph_id: z.string(),
+				node_id: z.string().optional(),
+				correlation_id: z.string().optional(),
+				question_id: z.string().optional(),
+				header: z.string(),
+				question: z.string(),
+				why: z.string().optional(),
+				options: z.array(z.object({ label: z.string(), description: z.string().optional() })).optional(),
+				default: z.string().optional(),
+				blocking: z.boolean().optional(),
+				severity: z.enum(["critical", "high", "normal"]).optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("htil_ask", callerSurface, { graph_id: args.graph_id });
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const bus = htilBusFor(callerSurface ?? "claude-code");
+			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const { item, deduped } = await bus.ask(args);
+				return json({
+					question_id: item.question_id,
+					deduped,
+					status: item.status,
+					severity: item.severity,
+					due_at: item.due_at,
+					fingerprint: item.fingerprint,
+					askers: item.askers.length,
+				});
+			} catch (error) {
+				if (error instanceof HtilBusError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"htil_answer",
+		{
+			title: "Answer a question on the HTIL bus",
+			description:
+				"Answer an open HTIL bus question. The answer is stored on the item and emitted as a " +
+				"`loop.htil.answer` event carrying the asking graph's ids, so the asking graph resumes from " +
+				"it. `answered_by` defaults to the caller's surface.",
+			inputSchema: {
+				question_id: z.string(),
+				answer: z.string(),
+				answered_by: z.string().optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("htil_answer", callerSurface, {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const bus = htilBusFor(callerSurface ?? "claude-code");
+			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const item = await bus.answer({ ...args, answered_by: args.answered_by ?? memoryToolWriter(callerSurface, undefined) });
+				return json({ question_id: item.question_id, status: item.status, answered_at: item.answered_at });
+			} catch (error) {
+				if (error instanceof HtilBusError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"htil_queue",
+		{
+			title: "Get the HTIL bus queue",
+			description:
+				"The operator queue of the shared HTIL bus: open questions with their SLA burn (breached first), " +
+				"expired questions as findings, and the counts. With `project`, only items that project asked " +
+				"(as first or attached asker) are listed.",
+			inputSchema: { project: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ project }) => {
+			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const bus = htilBusFor(callerSurface ?? "claude-code");
+			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const queue = await bus.queue(Date.now(), project === undefined ? undefined : { project });
+			return json({
+				counts: queue.counts,
+				items: queue.items.map((item) => ({
+					question_id: item.question.question_id,
+					header: item.question.header,
+					question: item.question.question,
+					project: item.question.project,
+					graph_id: item.question.graph_id,
+					node_id: item.question.node_id,
+					severity: item.question.severity,
+					burn: item.burn?.status ?? "unknown",
+					wait_ms: item.burn?.waitMs ?? null,
+					due_at: item.question.due_at,
+					expiry: item.expiry,
+					askers: item.question.askers.length,
+				})),
+				expired: queue.expired.map((item) => ({
+					question_id: item.question.question_id,
+					header: item.question.header,
+					project: item.question.project,
+					graph_id: item.question.graph_id,
+					due_at: item.question.due_at,
+					expired_at: item.question.expired_at,
+					expired_age_ms: item.expiredAgeMs,
+				})),
+			});
 		},
 	);
 

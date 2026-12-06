@@ -34,7 +34,16 @@ import { TERMINAL_STATES } from "../../graph/src/frontier.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
 
 /** The query id stamped on every result item this module produces. */
-export type BoardQueryId = "stuck-nodes" | "hot-nodes" | "slowest-gates" | "anchor-backlog" | "ingest-lag" | "pending-steering" | "expired-directives";
+export type BoardQueryId =
+	| "stuck-nodes"
+	| "hot-nodes"
+	| "slowest-gates"
+	| "anchor-backlog"
+	| "ingest-lag"
+	| "pending-steering"
+	| "expired-directives"
+	| "htil-queue"
+	| "htil-expired";
 
 /** Stuck threshold: idle for more than 24 hours since the last transition. */
 export const BOARD_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -53,6 +62,9 @@ export const BOARD_INGEST_LAG_BREACH_MS = 5 * 60 * 1000;
 
 /** Pending-steering list size in the brief section. */
 export const BOARD_STEERING_LIST_LIMIT = 10;
+
+/** HTIL queue list size on the board (FSM Program SB-4). */
+export const BOARD_HTIL_LIST_LIMIT = 10;
 
 /**
  * One graph node as the stuck query reads it. `lastTransitionMs` is the
@@ -337,6 +349,139 @@ export function boardIngestLag(stats: BoardIngestLagStats, breachThresholdMs: nu
 		p95Ms = stats.p95Ms;
 	}
 	return { query: "ingest-lag", inputs: { breachThresholdMs }, p50Ms, p95Ms, breached: p95Ms > breachThresholdMs };
+}
+
+/**
+ * One open HTIL bus question as the board reads it (FSM Program SB-4,
+ * SPE-45222): the narrow projection of a bus queue item — identity, the
+ * S7 burn verdict the bus computed for it, and its timing. The bus store
+ * itself lives in `loop-htil-bus.ts`; this module only projects, it
+ * never asks, answers or expires a question.
+ */
+export interface HtilBoardInput {
+	questionId: string;
+	project: string;
+	graphId: string;
+	nodeId: string | null;
+	header: string;
+	severity: string;
+	/** The S7 burn status the bus computed (`healthy | approaching | breached | unknown`). */
+	burnStatus: string;
+	waitMs: number | null;
+	burnRatio: number | null;
+	askedAtMs: number;
+	dueAtMs: number;
+	/** `"overdue"` when the item is open and past its due — the computed expiry finding. */
+	expiry: "overdue" | null;
+	askerCount: number;
+}
+
+/** One open HTIL question on the board: burn-first order, stamped with its query id and inputs. */
+export interface HtilQueueItem {
+	query: Extract<BoardQueryId, "htil-queue">;
+	inputs: { nowMs: number; limit: number };
+	questionId: string;
+	project: string;
+	graphId: string;
+	nodeId: string | null;
+	header: string;
+	severity: string;
+	burnStatus: string;
+	waitMs: number | null;
+	burnRatio: number | null;
+	askedAtMs: number;
+	dueAtMs: number;
+	expiry: "overdue" | null;
+	askerCount: number;
+}
+
+/** One expired HTIL question as the board reads it: the bus's expired row, projected. */
+export interface HtilExpiredBoardInput {
+	questionId: string;
+	project: string;
+	graphId: string;
+	nodeId: string | null;
+	header: string;
+	severity: string;
+	dueAtMs: number;
+	expiredAgeMs: number | null;
+}
+
+/**
+ * An expired HTIL question as a board finding: severity, age and the
+ * asking identity. Read-only — the finding never mutates the bus.
+ */
+export interface HtilExpiredFinding {
+	query: Extract<BoardQueryId, "htil-expired">;
+	inputs: { nowMs: number };
+	severity: "warning";
+	questionId: string;
+	project: string;
+	graphId: string;
+	nodeId: string | null;
+	header: string;
+	questionSeverity: string;
+	dueAtMs: number;
+	expiredAgeMs: number | null;
+}
+
+const HTIL_BURN_ORDER: Record<string, number> = { breached: 0, approaching: 1, unknown: 2, healthy: 3, "not-due": 4 };
+
+/**
+ * The HTIL queue: open bus questions ordered burn-first (breached,
+ * approaching, unknown, healthy), then by due ascending, question id
+ * ascending on ties — the order the bus's own queue model uses, so the
+ * board and the queue tool never disagree. At most `limit` items.
+ */
+export function boardHtilQueue(items: readonly HtilBoardInput[], nowMs: number, limit: number = BOARD_HTIL_LIST_LIMIT): HtilQueueItem[] {
+	const bounded = clampLimit(limit);
+	const projected: HtilQueueItem[] = items.map((item) => ({
+		query: "htil-queue",
+		inputs: { nowMs, limit: bounded },
+		questionId: item.questionId,
+		project: item.project,
+		graphId: item.graphId,
+		nodeId: item.nodeId,
+		header: item.header,
+		severity: item.severity,
+		burnStatus: item.burnStatus,
+		waitMs: item.waitMs,
+		burnRatio: item.burnRatio,
+		askedAtMs: item.askedAtMs,
+		dueAtMs: item.dueAtMs,
+		expiry: item.expiry,
+		askerCount: item.askerCount,
+	}));
+	projected.sort(
+		(a, b) =>
+			(HTIL_BURN_ORDER[a.burnStatus] ?? 2) - (HTIL_BURN_ORDER[b.burnStatus] ?? 2) ||
+			a.dueAtMs - b.dueAtMs ||
+			compareText(a.questionId, b.questionId),
+	);
+	return projected.slice(0, bounded);
+}
+
+/**
+ * Expired HTIL questions as findings: oldest expiry first (largest
+ * expired age), question id ascending on ties. An item whose age is
+ * unknown sorts last — it is still listed, never dropped.
+ */
+export function boardHtilExpired(items: readonly HtilExpiredBoardInput[], nowMs: number): HtilExpiredFinding[] {
+	const findings: HtilExpiredFinding[] = items.map((item) => ({
+		query: "htil-expired",
+		inputs: { nowMs },
+		severity: "warning",
+		questionId: item.questionId,
+		project: item.project,
+		graphId: item.graphId,
+		nodeId: item.nodeId,
+		header: item.header,
+		questionSeverity: item.severity,
+		dueAtMs: item.dueAtMs,
+		expiredAgeMs: item.expiredAgeMs,
+	}));
+	findings.sort((a, b) => (b.expiredAgeMs ?? -1) - (a.expiredAgeMs ?? -1) || compareText(a.questionId, b.questionId));
+	return findings;
 }
 
 /** The heading of the pending-steering brief section. */

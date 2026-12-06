@@ -31,6 +31,7 @@ import {
 	type RecallPrefetchResult,
 	type ServedTokenTool,
 } from "@substrate/observability";
+import { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { composeBriefSections, type BriefOptions, type BriefRequest, type BriefSource } from "./brief.ts";
 import {
@@ -1107,8 +1108,8 @@ export interface ClaimResult {
 	prerequisite: { kind: "requires" | "gated_by"; node_id: string; linear_identifier: string | null; state: NodeState | null } | null;
 }
 
-/** A swarm run's correlation id: 1..200 characters of `[A-Za-z0-9._:-]`. */
-export const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
+/** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
+export { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 /** A Graph ID as minted by the ultrathink uplift: `ut-<ts36>-<8hex>`. */
 export const GRAPH_ID_PATTERN = /^ut-[a-z0-9]+-[0-9a-f]{8}$/;
 

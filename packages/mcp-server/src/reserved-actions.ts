@@ -18,6 +18,7 @@ import { RECONCILE_APPLIED_ACTION, RECONCILE_PLAN_ACTION } from "./cross-layer-r
 import { DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE } from "./corpus/slo.ts";
 import { CORPUS_ROOT_ACTION } from "./corpus/root.ts";
 import { FORGET_ACTION } from "./memory-forget.ts";
+import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
 import { FORGET_BATCH_ACTION } from "./session-rollback.ts";
@@ -34,6 +35,12 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	CORPUS_ROOT_ACTION,
 	RECONCILE_PLAN_ACTION,
 	RECONCILE_APPLIED_ACTION,
+	// FSM Program SB-4: the HTIL bus's lifecycle records. The asking graph resumes from an answer note and the
+	// operator trusts the queue's asks and expiry findings, so all three are written only by the bus itself
+	// (server-side emits through the `htil_ask` / `htil_answer` tools and the bus sweep).
+	HTIL_ASK_ACTION,
+	HTIL_ANSWER_ACTION,
+	HTIL_EXPIRED_ACTION,
 ]);
 
 /**

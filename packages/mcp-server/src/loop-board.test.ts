@@ -17,6 +17,8 @@ import {
 	boardAnchorBacklog,
 	boardExpiredDirectives,
 	boardHotNodes,
+	boardHtilExpired,
+	boardHtilQueue,
 	boardIngestLag,
 	boardNode,
 	boardPendingSteering,
@@ -25,6 +27,8 @@ import {
 	composeBriefSectionsInOrder,
 	steeringSection,
 	type BoardNode,
+	type HtilBoardInput,
+	type HtilExpiredBoardInput,
 	type SteeringDirectiveInput,
 } from "./loop-board.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
@@ -302,5 +306,63 @@ describe("steeringSection", () => {
 				throw new Error("directive store down");
 			}, NOW_MS),
 		).toBe(degraded);
+	});
+});
+
+describe("boardHtilQueue + boardHtilExpired (SB-4)", () => {
+	const NOW = 1_700_000_000_000;
+	const item = (over: Partial<HtilBoardInput>): HtilBoardInput => ({
+		questionId: "htil-a",
+		project: "agent-substrate",
+		graphId: "g1",
+		nodeId: null,
+		header: "H",
+		severity: "high",
+		burnStatus: "healthy",
+		waitMs: 1000,
+		burnRatio: 0.1,
+		askedAtMs: NOW - 1000,
+		dueAtMs: NOW + 1000,
+		expiry: null,
+		askerCount: 1,
+		...over,
+	});
+
+	test("orders burn-first, then by due, stamps query id and inputs, respects the limit", () => {
+		const items = boardHtilQueue(
+			[
+				item({ questionId: "htil-healthy", burnStatus: "healthy", dueAtMs: NOW + 500 }),
+				item({ questionId: "htil-breached", burnStatus: "breached", dueAtMs: NOW - 500, expiry: "overdue" }),
+				item({ questionId: "htil-approaching", burnStatus: "approaching", dueAtMs: NOW + 100 }),
+			],
+			NOW,
+			2,
+		);
+		expect(items.map((i) => i.questionId)).toEqual(["htil-breached", "htil-approaching"]);
+		expect(items[0]?.query).toBe("htil-queue");
+		expect(items[0]?.inputs).toEqual({ nowMs: NOW, limit: 2 });
+		expect(items[0]?.expiry).toBe("overdue");
+	});
+
+	test("expired findings carry warning severity, oldest expiry first, unknown ages last but listed", () => {
+		const expired = (over: Partial<HtilExpiredBoardInput>): HtilExpiredBoardInput => ({
+			questionId: "htil-x",
+			project: "agent-swarm",
+			graphId: "g2",
+			nodeId: null,
+			header: "H",
+			severity: "critical",
+			dueAtMs: NOW - 1000,
+			expiredAgeMs: 1000,
+			...over,
+		});
+		const findings = boardHtilExpired(
+			[expired({ questionId: "htil-young", expiredAgeMs: 10 }), expired({ questionId: "htil-old", expiredAgeMs: 9999 }), expired({ questionId: "htil-unknown", expiredAgeMs: null })],
+			NOW,
+		);
+		expect(findings.map((f) => f.questionId)).toEqual(["htil-old", "htil-young", "htil-unknown"]);
+		expect(findings[0]?.query).toBe("htil-expired");
+		expect(findings[0]?.severity).toBe("warning");
+		expect(findings[0]?.questionSeverity).toBe("critical");
 	});
 });

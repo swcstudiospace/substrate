@@ -18,6 +18,10 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"graph_release",
 	"graph_complete",
 	"graph_register",
+	// FSM Program SB-4: HTIL bus writes change the shared operator queue other programs block on, so they are
+	// recorded before they run, like `graph_register`.
+	"htil_ask",
+	"htil_answer",
 	"graph_heartbeat",
 	"graph_bind",
 	"memory_write",
@@ -157,6 +161,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"graph_health",
 	// FSM Program SB-1: the Loop Contract registry read — versions, pins, guards, mappings and drift, like graph_health.
 	"contract_registry",
+	// FSM Program SB-4: the HTIL bus queue read — open questions, burn and expiry findings, like graph_health.
+	"htil_queue",
 ]);
 
 /**
