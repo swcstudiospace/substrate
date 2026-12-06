@@ -55,6 +55,7 @@ import { EDGE_KINDS } from "./types.ts";
 import { SteeringAuditSink, bunSteeringAuditReadSql, bunSteeringAuditSql } from "./planning/steering-store.ts";
 import { bunLiveSessionAuthority, type LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
 import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
+import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
 import {
@@ -1213,6 +1214,84 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			alter table corpus_documents add column if not exists prov_generated_at timestamptz;
 			alter table corpus_documents add column if not exists prov_class text constraint corpus_documents_prov_class_check check (prov_class is null or prov_class in ('verified', 'legacy', 'drifted'))`,
 	},
+	// FSM Program SB-1 (SPE-45202): the Loop Contract registry (F1). Four
+	// plain-Postgres tables in the index (ADR 0004: no hypertables, no
+	// Timescale policies) holding the contract artefacts every project pins
+	// against: versions, per-project FSM table pins, the guard catalogue and
+	// the state-mapping registry. The registry module is
+	// `loop-contract-registry.ts`; artefacts are immutable once written (a
+	// pin is replaced only by a re-pin of the same table, which is itself a
+	// registration). Additive and idempotent, like every expand step.
+	{
+		version: 54,
+		name: "contract_versions",
+		phase: "expand",
+		down: `drop table if exists contract_versions`,
+		sql: `
+			create table if not exists contract_versions (
+				contract_id text not null,
+				major       integer not null,
+				minor       integer not null,
+				status      text not null constraint contract_versions_status_check check (status in ('admitted', 'superseded')),
+				admitted_by text,
+				created_at  timestamptz not null default now(),
+				primary key (contract_id, major, minor)
+			);
+			create index if not exists contract_versions_contract_idx on contract_versions (contract_id, major desc, minor desc)`,
+	},
+	{
+		version: 55,
+		name: "contract_table_pins",
+		phase: "expand",
+		down: `drop table if exists contract_table_pins`,
+		sql: `
+			create table if not exists contract_table_pins (
+				project        text not null,
+				table_name     text not null,
+				contract_id    text not null,
+				table_version  text not null,
+				contract_major integer not null,
+				contract_minor integer not null,
+				digest         text not null,
+				pinned_at      timestamptz not null default now(),
+				primary key (project, table_name)
+			);
+			create index if not exists contract_table_pins_contract_idx on contract_table_pins (contract_id, contract_major)`,
+	},
+	{
+		version: 56,
+		name: "contract_guards",
+		phase: "expand",
+		down: `drop table if exists contract_guards`,
+		sql: `
+			create table if not exists contract_guards (
+				contract_id    text not null,
+				contract_major integer not null,
+				guard_name     text not null,
+				spec           jsonb not null,
+				digest         text not null,
+				created_at     timestamptz not null default now(),
+				primary key (contract_id, contract_major, guard_name)
+			)`,
+	},
+	{
+		version: 57,
+		name: "contract_mappings",
+		phase: "expand",
+		down: `drop table if exists contract_mappings`,
+		sql: `
+			create table if not exists contract_mappings (
+				contract_id    text not null,
+				contract_major integer not null,
+				from_project   text not null,
+				from_state     text not null,
+				to_project     text not null,
+				to_state       text not null,
+				notes          text,
+				created_at     timestamptz not null default now(),
+				primary key (contract_id, contract_major, from_project, from_state, to_project)
+			)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1324,6 +1403,16 @@ export class IndexStore implements MemoryStore {
 	 */
 	crossRepoStore(): CrossRepoStore {
 		return new PgCrossRepoStore(this.sql, (op, fn) => this.plane(op, fn));
+	}
+
+	/**
+	 * The Loop Contract registry over this store's pool (FSM Program SB-1, SPE-45202): contract versions, per-project
+	 * FSM table pins, the guard catalogue and the mapping registry. It only builds the registry; no statement runs
+	 * until a registration or a snapshot uses it, and the tables are created by migration steps 54–57. `options`
+	 * carries the registration emitter the caller wires to the event ingest.
+	 */
+	contractRegistry(options: ContractRegistryOptions = {}): ContractRegistry {
+		return new ContractRegistry(new PostgresContractRegistryDriver(this.sql), options);
 	}
 
 	/**

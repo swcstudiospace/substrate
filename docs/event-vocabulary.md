@@ -440,3 +440,27 @@ new kind.
   returned as emitted when the caller explicitly declares it; an undeclared
   source parses as inferred. Inferred events keep `inferred: true` on the
   event, through the whole `parseLoopTransition` result.
+
+## Loop Contract registrations (FSM Program SB-1, SPE-45202)
+
+A Loop Contract registration is not a new `EVENT_KIND` either. It maps onto
+the existing `note` kind with `payload.action: "loop.contract.register"`;
+the registry contract is encoded in
+`packages/mcp-server/src/loop-contract-registry.ts` (`ContractRegistry`).
+A new artefact kind is a new `artefact_kind` value in that module's closed
+vocabulary, never a new kind here.
+
+- Payload: `action` (`"loop.contract.register"`), `artefact_kind`
+  (`version`, `table-pin`, `guard` or `mapping`), `contract_id` (string),
+  `ref` (string, the artefact's human reference, for example
+  `gspl-loop-contract@1.0` or `agent-substrate/loop-phase-states@1`),
+  `digest` (the artefact's SHA-256, present on `table-pin` and `guard`
+  registrations) and `actor` (string, when the caller names one).
+- Host-job registrations (the seed, the operator-run
+  `packages/mcp-server/src/contract-seed-run.ts`) emit as surface
+  `substrate` with `payload.runtime` `contract-seed`, under the host-job
+  surface rule above.
+- The registry tables in the index (`contract_versions`,
+  `contract_table_pins`, `contract_guards`, `contract_mappings`, migration
+  steps 54–57) are the registry's truth; these events are their audit
+  mirror. The read surface is the `contract_registry` MCP tool.
