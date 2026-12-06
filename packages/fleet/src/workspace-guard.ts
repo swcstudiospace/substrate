@@ -8,6 +8,8 @@
  * Read-only by construction: it runs `git status`, `git rev-list`, `git ls-files` (directly and through
  * `findIgnoredWork`), `git worktree list` and the discovery reads of `discoverRepos`. It never removes a worktree,
  * deletes a branch or writes to a repository. Every probe that fails is a refusal: an unknown fact is never a pass.
+ * Refusals are deterministic: entries are walked in name order and members are probed in path order, so two runs
+ * over an unchanged workspace report the same lines in the same order.
  */
 import { type Dirent, existsSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -20,11 +22,27 @@ export const PLANNING_REFUSAL = "workspace .planning has changes git reports: co
 export const PRIMARY_REFUSAL = "primary checkout inside the workspace: never removed by a workspace removal";
 export const LOOSE_REFUSAL = "outside every git worktree, so removing the workspace would delete it unchecked: copy it out first";
 
-const GUARD_CONCURRENCY = 4;
-/** Ignored paths named in one refusal before the rest are counted. */
-const SHOWN_IGNORED = 10;
-/** `git ls-files --stage` prints a submodule (a gitlink) with this mode. */
-const GITLINK_MODE = "160000 ";
+/** A root longer than this cannot be a real workspace path; it is refused, never probed. */
+export const MAX_ROOT_LENGTH = 4096;
+
+/**
+ * The one entry check for a workspace root: why `root` cannot be a workspace, one line per reason,
+ * empty when it can be checked. Never throws: a root that cannot even be named is an unknown, and
+ * an unknown fact is never a pass. Overlong input is named by length only, so unbounded caller
+ * input never reaches a log or a refusal line.
+ */
+export function validateWorkspaceRoot(root: unknown): string[] {
+	if (typeof root !== "string") return ["workspace root is not a string, so the workspace cannot be checked"];
+	if (root.length === 0 || root.trim().length === 0) return ["workspace root is empty, so the workspace cannot be checked"];
+	if (root.includes(String.fromCharCode(0))) return ["workspace root contains a NUL byte, so the workspace cannot be checked"];
+	if (root.length > MAX_ROOT_LENGTH) return [`workspace root is ${root.length} characters, past the ${MAX_ROOT_LENGTH} limit, so the workspace cannot be checked`];
+	return [];
+}
+ const GUARD_CONCURRENCY = 4;
+ /** Ignored paths named in one refusal before the rest are counted. */
+ const SHOWN_IGNORED = 10;
+ /** `git ls-files --stage` prints a submodule (a gitlink) with this mode. */
+ const GITLINK_MODE = "160000 ";
 
 export interface WorkspaceGuardOptions {
 	/** Budgets for the ignored-work scan. */
@@ -65,12 +83,13 @@ function isInside(path: string, root: string): boolean {
 	return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-/** The child directories of `root`; a root that cannot be read is a note and has none. Links are not directories here. */
+/** The child directories of `root`, in name order; a root that cannot be read is a note and has none. Links are not directories here. */
 function childDirectories(root: string, notes: string[]): string[] {
 	try {
 		return readdirSync(root, { withFileTypes: true })
 			.filter((entry) => entry.isDirectory())
-			.map((entry) => join(root, entry.name));
+			.map((entry) => join(root, entry.name))
+			.sort();
 	} catch {
 		notes.push(`could not read ${root}`);
 		return [];
@@ -103,7 +122,7 @@ async function discoverMembers(root: string, git: GitRunner): Promise<Discovered
 			members.set(key, { path: entry.path, primaryDir: primary.path, primary: entry.primary });
 		}
 	}
-	return { members: [...members.values()], notes };
+	return { members: [...members.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), notes };
 }
 
 /**
@@ -120,6 +139,7 @@ function looseRefusals(dir: string, members: readonly string[], root: string): s
 		return [`${dir}: could not be listed, so its files cannot be ruled out`];
 	}
 	const out: string[] = [];
+	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const entry of entries) {
 		const path = join(dir, entry.name);
 		// Links are refused before the `.planning/` skip, so a dangling `.planning` link is not let through unchecked.
@@ -187,10 +207,13 @@ async function planningReasons(rootReal: string, git: GitRunner): Promise<string
 
 /**
  * Whether the workspace at `root` can be removed without losing work. Reads only: see the module comment. The
- * refusals are ordered: discovery problems, each primary checkout, loose entries, then each member's reasons (every
- * member is still probed, so its state is reported), then the workspace's own `.planning/`.
+ * root is checked by `validateWorkspaceRoot` first: a root that cannot be named is refused before git runs.
+ * The refusals are ordered: discovery problems, each primary checkout, loose entries, then each member's
+ * reasons (every member is still probed, so its state is reported), then the workspace's own `.planning/`.
  */
 export async function workspaceGuard(root: string, git: GitRunner, options: WorkspaceGuardOptions = {}): Promise<WorkspaceGuardResult> {
+	const invalid = validateWorkspaceRoot(root);
+	if (invalid.length > 0) return { ok: false, refusals: invalid };
 	const rootReal = canonical(resolve(root));
 	const discovered = await discoverMembers(rootReal, git);
 	const memberPaths = discovered.members.map((member) => canonical(member.path));
