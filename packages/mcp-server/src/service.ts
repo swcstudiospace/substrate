@@ -8203,8 +8203,9 @@ export class Substrate {
 				for (const page of await scanIngestPages(checkout.root, roots)) pages.push({ ...page, checkout: checkout.key });
 			}
 			await this.loadPlanningHashes();
-			const trigger = planningIngestTrigger(pages, this.planningHashes, roots);
-			if (!trigger.triggered) return;
+		const trigger = planningIngestTrigger(pages, this.planningHashes, roots);
+		process.stderr.write(`[substrate] planning refresh (${reason}): scanned ${pages.length} page(s), triggered=${trigger.triggered ? "yes" : "no"}, reason=${trigger.reason}, changed=${trigger.keys.length}\n`);
+		if (!trigger.triggered) return;
 			const pending = new Set(trigger.keys);
 			const hashes = this.planningHashes ?? new Map<string, string>();
 			this.planningHashes = hashes;
@@ -8218,13 +8219,18 @@ export class Substrate {
 				byDataset.set(dataset, group);
 			}
 			const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
-			let ingestOk = true;
-			for (const { dataset, batch } of batches) {
-				const outcome = await this.ingestDocs({ dataset, pages: batch }, "substrate");
-				if (!outcome.ok) {
-					ingestOk = false;
-					break;
-				}
+		let ingestOk = true;
+		let ingested = 0;
+		let ingestFailed = 0;
+		for (const { dataset, batch } of batches) {
+			const outcome = await this.ingestDocs({ dataset, pages: batch }, "substrate");
+			if (!outcome.ok) {
+				ingestOk = false;
+				ingestFailed += batch.length;
+				break;
+			}
+			ingested += outcome.results.filter((result) => result.status !== "failed").length;
+			ingestFailed += outcome.results.filter((result) => result.status === "failed").length;
 				// A result names its page by source URL: a checkout's absolute file URL, which no other checkout shares. The repo path
 				// alone would not do, since two checkouts can hold the same relative path.
 				const keyBySource = new Map<string | undefined, string>(batch.map((page) => [page.source_url, planningPageKey(page.checkout, page.path)] as const));
@@ -8237,8 +8243,9 @@ export class Substrate {
 					hashes.set(key, sha);
 					stored.set(key, sha);
 				}
-				await this.savePlanningHashes(stored);
-			}
+			await this.savePlanningHashes(stored);
+		}
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
 			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
