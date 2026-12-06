@@ -8,8 +8,9 @@ import { createHash } from "node:crypto";
 import type { PlaneFetch } from "@substrate/observability";
 import { ReadThroughCache, type CacheRedis } from "./cache.ts";
 import type { TeiConfig } from "./config.ts";
-import { createEmbeddingService, decodeVector, embeddingDigest, encodeVector, type EmbeddingCacheStore } from "./embed.ts";
-import { MAX_TEXTS_PER_CALL, MAX_TEXT_CHARS, createTeiClient, type TeiEmbedResult } from "./planes/tei.ts";
+import { createEmbeddingService, decodeVector, embeddingDigest, encodeVector, type EmbeddingCacheStore, type EmbeddingResult } from "./embed.ts";
+import { MAX_TEXTS_PER_CALL, MAX_TEXT_CHARS, createTeiClient, type TeiClient } from "./planes/tei.ts";
+import { createEmbedRouter } from "./embed-router.ts";
 import { defined } from "./test-support.ts";
 
 const TTL = 1234;
@@ -89,7 +90,7 @@ function serviceOf(
 	return createEmbeddingService({ client, cache, cacheEnabled: options.cacheEnabled ?? true, ttlS: TTL });
 }
 
-function vectorsOf(result: TeiEmbedResult): Float32Array[] {
+function vectorsOf(result: EmbeddingResult): Float32Array[] {
 	if (!result.ok) throw new Error(`embed failed: ${result.reason}`);
 	return result.vectors;
 }
@@ -349,5 +350,60 @@ describe("vectors that are not finite are never served or stored", () => {
 		const service = createEmbeddingService({ client, cache, cacheEnabled: true, ttlS: TTL });
 		expect(await service.embed(["a"])).toEqual({ ok: false, reason: "bad-response" });
 		expect(redis.sets).toEqual([]);
+	});
+});
+
+describe("provenance: every answer names where its vectors came from (SB-2)", () => {
+	test("a miss through a bare client is stamped with the client's plane (local by default)", async () => {
+		const tei = fakeTei();
+		const service = serviceOf(PINNED, tei, new FakeRedis(), { cacheEnabled: false });
+		const answer = await service.embed(["a"]);
+		expect(answer.ok && answer.plane).toBe("local");
+	});
+
+	test("a bare client can stand for the tailnet plane when the wiring says so", async () => {
+		const tei = fakeTei();
+		const client = createTeiClient(PINNED, { fetch: tei.fetch, sleep: async () => {}, random: () => 0.5 });
+		const service = createEmbeddingService({ client, cache: null, cacheEnabled: false, ttlS: TTL, clientPlane: "tailnet" });
+		const answer = await service.embed(["a"]);
+		expect(answer.ok && answer.plane).toBe("tailnet");
+	});
+
+	test("an all-hit answer is stamped cache; a partial hit is mixed; a fresh miss keeps the serving plane", async () => {
+		const tei = fakeTei();
+		const redis = new FakeRedis();
+		const service = serviceOf(PINNED, tei, redis);
+		const first = await service.embed(["a", "b"]);
+		expect(first.ok && first.plane).toBe("local");
+		const second = await service.embed(["a", "b"]);
+		expect(second.ok && second.plane).toBe("cache");
+		const third = await service.embed(["a", "ccc"]);
+		expect(third.ok && third.plane).toBe("mixed");
+	});
+
+	test("a stamp the client itself set wins over the wiring default", async () => {
+		const stamping: TeiClient = {
+			configured: true,
+			embed: async (texts) => ({ ok: true, vectors: texts.map(() => new Float32Array(4)), model: "test-model", dim: 4, plane: "tailnet" }),
+			info: async () => ({ ok: false, reason: "not-configured" }),
+			health: async () => ({ ok: false, reason: "not-configured" }),
+			probe: async () => ({ ok: false, reason: "not-configured" }),
+			snapshot: () => ({ model: "test-model", observedModel: null, modelSource: "pinned", dim: 4, lastLatencyMs: null }),
+		};
+		const service = createEmbeddingService({ client: stamping, cache: null, cacheEnabled: false, ttlS: TTL });
+		const answer = await service.embed(["a"]);
+		expect(answer.ok && answer.plane).toBe("tailnet");
+	});
+
+	test("planes() is empty for a bare client and passes a router's snapshot through", async () => {
+		const bare = serviceOf(PINNED, fakeTei(), new FakeRedis(), { cacheEnabled: false });
+		expect(bare.planes()).toEqual([]);
+		const router = createEmbedRouter({ members: [{ plane: "local", client: createTeiClient(PINNED, { fetch: fakeTei().fetch }) }] });
+		const service = createEmbeddingService({ client: router, cache: null, cacheEnabled: false, ttlS: TTL });
+		const planes = service.planes();
+		expect(planes).toHaveLength(1);
+		expect(planes[0]).toMatchObject({ plane: "local", configured: true, state: "unknown" });
+		const answer = await service.embed(["a"]);
+		expect(answer.ok && answer.plane).toBe("local");
 	});
 });
