@@ -464,3 +464,33 @@ vocabulary, never a new kind here.
   `contract_table_pins`, `contract_guards`, `contract_mappings`, migration
   steps 54–57) are the registry's truth; these events are their audit
   mirror. The read surface is the `contract_registry` MCP tool.
+
+## HTIL bus questions (FSM Program SB-4, SPE-45222)
+
+A blocking question on the shared HTIL bus is not a new `EVENT_KIND`
+either. The bus's lifecycle maps onto the existing kinds with
+`payload.action` values, following the loop convention; the bus contract
+is encoded in `packages/mcp-server/src/loop-htil-bus.ts` (`HtilBus`).
+
+- `loop.htil.ask` (kind `note`): a project asked a question, or a repeat
+  ask of the same shape attached to the open item. Payload: `action`,
+  `question_id`, `fingerprint` (the shape fingerprint), `project`,
+  `graph_id`, `node_id` (when named), `deduped` (boolean, on ask
+  records), `severity`, `blocking`.
+- `loop.htil.answer` (kind `note`): the item was answered. Payload:
+  `action`, `question_id`, `fingerprint`, `project`, `graph_id`,
+  `node_id` (when named), `answer` (the answer text — the asking graph
+  resumes from this event, so the answer travels in it), `answered_by`.
+- `loop.htil.expired` (kind `warning`): an open question passed its SLA
+  due and the sweep expired it — a finding, never a silent drop.
+  Payload: `action`, `question_id`, `fingerprint`, `project`,
+  `graph_id`, `node_id` (when named), `severity`, `due_at`.
+
+All three actions are reserved (`RESERVED_NOTE_ACTIONS` in
+`packages/mcp-server/src/reserved-actions.ts`): a reader trusts them by
+their action alone, so `events_emit` and `POST /events` refuse them;
+only the bus's own server-side emits write them (through the `htil_ask`
+/ `htil_answer` MCP tools and the operator-run bus sweep). The
+`htil_questions` table in the index (migration step 58) is the queue's
+truth; these events are its routing mirror. The read surface is the
+`htil_queue` MCP tool.

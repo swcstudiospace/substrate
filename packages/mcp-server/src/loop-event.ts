@@ -13,7 +13,12 @@
  */
 import { z } from "zod";
 import { IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
-import { CORRELATION_ID_PATTERN } from "./service.ts";
+
+/** A swarm run's correlation id: 1..200 characters of `[A-Za-z0-9._:-]`. Defined here, not in
+ * `service.ts`: this module builds zod schemas from it at module-init time, and importing it from
+ * the service module made initialisation order load-bearing (a TDZ failure whenever a new edge
+ * reached this module before the service body ran). `service.ts` re-exports it for its importers. */
+export const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 
 /** The `payload.action` a loop transition maps onto. No new event kind is added. */
 export const LOOP_TRANSITION_ACTION = "loop.transition";

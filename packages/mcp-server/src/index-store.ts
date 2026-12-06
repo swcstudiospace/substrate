@@ -56,6 +56,7 @@ import { SteeringAuditSink, bunSteeringAuditReadSql, bunSteeringAuditSql } from 
 import { bunLiveSessionAuthority, type LiveSessionAuthority } from "./planning/steering-sessions-store.ts";
 import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
 import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
+import { HtilBus, PostgresHtilBusDriver, type HtilBusOptions } from "./loop-htil-bus.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
 import {
@@ -1292,6 +1293,49 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (contract_id, contract_major, from_project, from_state, to_project)
 			)`,
 	},
+	// FSM Program SB-4 (SPE-45222): the HTIL bus (F6). One plain-Postgres
+	// table in the index (ADR 0004: no hypertables, no Timescale policies)
+	// holding the shared question queue: one row per operator item, its
+	// askers as a jsonb array on the row, its lifecycle
+	// (open/answered/expired) and its SLA due instant. The bus module is
+	// `loop-htil-bus.ts`; the table is the queue's truth and the
+	// ask/answer/expire events are its routing mirror. Additive and
+	// idempotent, like every expand step.
+	{
+		version: 58,
+		name: "htil_questions",
+		phase: "expand",
+		down: `drop table if exists htil_questions`,
+		sql: `
+			create table if not exists htil_questions (
+				question_id    text not null,
+				fingerprint    text not null,
+				project        text not null,
+				graph_id       text not null,
+				node_id        text,
+				correlation_id text,
+				header         text not null,
+				question       text not null,
+				why            text,
+				options        jsonb not null default '[]',
+				default_answer text,
+				blocking       boolean not null default true,
+				severity       text not null constraint htil_questions_severity_check check (severity in ('critical', 'high', 'normal')),
+				status         text not null constraint htil_questions_status_check check (status in ('open', 'answered', 'expired')),
+				asked_at       timestamptz not null,
+				due_at         timestamptz not null,
+				askers         jsonb not null default '[]',
+				answer         text,
+				answered_by    text,
+				answered_at    timestamptz,
+				expired_at     timestamptz,
+				created_at     timestamptz not null default now(),
+				updated_at     timestamptz not null default now(),
+				primary key (question_id)
+			);
+			create index if not exists htil_questions_open_fingerprint_idx on htil_questions (fingerprint) where status = 'open';
+			create index if not exists htil_questions_status_due_idx on htil_questions (status, due_at)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1413,6 +1457,16 @@ export class IndexStore implements MemoryStore {
 	 */
 	contractRegistry(options: ContractRegistryOptions = {}): ContractRegistry {
 		return new ContractRegistry(new PostgresContractRegistryDriver(this.sql), options);
+	}
+
+	/**
+	 * The HTIL bus over this store's pool (FSM Program SB-4, SPE-45222): the shared question queue — intake with
+	 * shape-fingerprint dedup, answers, the SLA-burning queue model and the expiry sweep. It only builds the bus;
+	 * no statement runs until a question is asked or the queue is read, and the table is created by migration
+	 * step 58. `options` carries the lifecycle emitter the caller wires to the event ingest.
+	 */
+	htilBus(options: HtilBusOptions = {}): HtilBus {
+		return new HtilBus(new PostgresHtilBusDriver(this.sql), options);
 	}
 
 	/**

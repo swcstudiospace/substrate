@@ -60,6 +60,9 @@ export const BURN_TITLE = "## Burn";
 /** The heading of the projection drift section. */
 export const DRIFT_TITLE = "## Drift";
 
+/** The heading of the HTIL queue section (FSM Program SB-4). */
+export const HTIL_TITLE = "## HTIL";
+
 /**
  * The existing brief budget the graph-loop composition is measured
  * against: 1200 ms, the `SUBSTRATE_BRIEF_BUDGET_MS` default (config.ts).
@@ -103,6 +106,12 @@ export interface GraphLoopBriefInput {
 	directives?: GraphLoopSource<SteeringDirectiveList>;
 	slaItems?: GraphLoopSource<readonly SlaBurnInput[] | null | undefined>;
 	drift?: GraphLoopSource<LoopDriftInput | null | undefined>;
+	/**
+	 * The HTIL queue source (FSM Program SB-4): open bus questions for
+	 * the appended `## HTIL` section. Absent renders no section; the
+	 * five ordered sections are unaffected.
+	 */
+	htil?: GraphLoopSource<readonly LoopHtilItemInput[] | null | undefined>;
 }
 
 /** Options for {@link composeGraphLoopBrief}. */
@@ -192,6 +201,44 @@ export function burnSection(items: readonly SlaBurnInput[] | null | undefined, n
 }
 
 /**
+ * The smallest HTIL queue item shape the HTIL section reads: one open
+ * bus question with the burn status the bus computed for it (FSM
+ * Program SB-4, SPE-45222). Structural, so the bus's queue model feeds
+ * it without this module importing the bus.
+ */
+export interface LoopHtilItemInput {
+	questionId: string;
+	header: string;
+	project: string;
+	severity: string;
+	burnStatus: string | null;
+	expiry: "overdue" | null;
+}
+
+/**
+ * The `## HTIL` section: one counts line over the open bus questions
+ * and one line per attention item (breached, approaching or overdue).
+ * A null or empty item list renders `""`.
+ */
+export function htilSection(items: readonly LoopHtilItemInput[] | null | undefined): string {
+	try {
+		if (items === null || items === undefined || items.length === 0) return "";
+		const breached = items.filter((item) => item.burnStatus === "breached").length;
+		const approaching = items.filter((item) => item.burnStatus === "approaching").length;
+		const overdue = items.filter((item) => item.expiry === "overdue").length;
+		const lines = [HTIL_TITLE, `Open: ${items.length}, breached: ${breached}, approaching: ${approaching}, overdue: ${overdue}`];
+		for (const item of items) {
+			if (item.burnStatus !== "breached" && item.burnStatus !== "approaching" && item.expiry !== "overdue") continue;
+			const status = item.expiry === "overdue" ? "overdue" : (item.burnStatus ?? "unknown");
+			lines.push(`- ${item.questionId} [${item.project}/${item.severity}] ${item.header} — ${status}`);
+		}
+		return lines.join("\n");
+	} catch {
+		return "";
+	}
+}
+
+/**
  * The `## Drift` section: projection staleness, projected vs FSM seq and
  * lag. A null/undefined drift renders `""`.
  */
@@ -252,6 +299,7 @@ export function composeGraphLoopBrief(input: GraphLoopBriefInput, options: Graph
 	);
 	const burn = render("burn", `${BURN_TITLE}\nItems: unavailable (degraded)`, () => burnSection(resolveSource(input.slaItems), nowMs));
 	const drift = render("drift", `${DRIFT_TITLE}\nDrift: unavailable (degraded)`, () => driftSection(resolveSource(input.drift)));
+	const htil = render("htil", `${HTIL_TITLE}\nQueue: unavailable (degraded)`, () => htilSection(resolveSource(input.htil)));
 
 	const ended = clock();
 	const latencyMs = Math.max(0, ended - started);
@@ -259,6 +307,7 @@ export function composeGraphLoopBrief(input: GraphLoopBriefInput, options: Graph
 	const degraded = failedSources.length > 0 || overBudget;
 
 	let text = composeBriefSectionsInOrder({ frontier, history, steering, burn, drift });
+	if (htil !== "") text = text === "" ? htil : `${text}\n\n${htil}`;
 	if (overBudget) {
 		const line = `Degraded: composition ${latencyMs}ms over brief budget ${budgetMs}ms`;
 		text = text === "" ? line : `${text}\n\n${line}`;
