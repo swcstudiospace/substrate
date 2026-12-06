@@ -46,8 +46,8 @@ interface Run {
 	refresh(): Promise<void>;
 }
 
-/** A server whose docs plane is a spy: every page it is asked to ingest succeeds unless `failing` names it. */
-function server(env: Record<string, string>, store: PlanningHashStore, failing: readonly string[] = []): Run {
+/** A server whose docs plane is a spy: pages succeed unless `failing` names them; calls in `failBatches` fail the whole call, the way a bulk timeout does. */
+function server(env: Record<string, string>, store: PlanningHashStore, failing: readonly string[] = [], failBatches: readonly number[] = []): Run {
 	const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.invalid", SUBSTRATE_DOCS_BACKEND: "lightrag", SUBSTRATE_PLANNING_ROOTS: dir, ...env }), {
 		index: null,
 		greptime: null,
@@ -56,15 +56,18 @@ function server(env: Record<string, string>, store: PlanningHashStore, failing: 
 	const batches: string[][] = [];
 	const datasets: string[] = [];
 	const events: EventInput[] = [];
+	let calls = 0;
 	spyOn(substrate, "emit").mockImplementation(async (event) => {
 		events.push(event);
 		return { event: normalizeEvent(event, null), stored: true };
 	});
 	spyOn(substrate, "ingestDocs").mockImplementation(async (input): Promise<IngestOutcome> => {
+		const call = calls++;
 		const pages = (Array.isArray(input.pages) ? input.pages : []) as Array<{ path: string; source_url: string }>;
 		const paths = pages.map((page) => page.path);
 		batches.push(paths);
 		datasets.push(input.dataset as string);
+		if (failBatches.includes(call)) return { ok: false, refused: true, reason: "timeout", changed: false };
 		return {
 			ok: true,
 			stripped_images: 0,
@@ -202,6 +205,39 @@ describe("the planning refresh with the hash store on", () => {
 		await write.refresh();
 		expect(write.batches.flat().sort()).toEqual([ROADMAP, STATE]);
 		expect(defined(write.events[0], "the planning note").payload?.action).toBe("docs.planning");
+	});
+});
+
+describe("the planning refresh pacing", () => {
+	test("a large change set goes out in small batches, the pass is capped, and the next pass resumes the rest", async () => {
+		for (let i = 0; i < 60; i++) writeFileSync(join(dir, ".planning", `page-${String(i).padStart(2, "0")}.md`), `# Page ${i}\n\nBody ${i}.\n`);
+		const all = [ROADMAP, STATE, ...Array.from({ length: 60 }, (_, i) => `.planning/page-${String(i).padStart(2, "0")}.md`)];
+		const store = memoryPlanningHashStore();
+		const first = server(ON, store);
+		await first.refresh();
+		expect(first.batches.length).toBe(8);
+		for (const batch of first.batches) expect(batch.length).toBeLessThanOrEqual(6);
+		const sent = first.batches.flat();
+		expect(sent).toHaveLength(48);
+		const second = server(ON, store);
+		await second.refresh();
+		expect(second.batches.flat().sort()).toEqual(all.filter((page) => !sent.includes(page)).sort());
+		const third = server(ON, store);
+		await third.refresh();
+		expect(third.batches).toEqual([]);
+	});
+
+	test("a failed batch does not stop the later batches, and the next pass retries only its pages", async () => {
+		for (let i = 0; i < 8; i++) writeFileSync(join(dir, ".planning", `page-${String(i).padStart(2, "0")}.md`), `# Page ${i}\n\nBody ${i}.\n`);
+		const store = memoryPlanningHashStore();
+		const run = server(ON, store, [], [0]);
+		await run.refresh();
+		expect(run.batches.length).toBe(2);
+		expect(run.batches[0]).toHaveLength(6);
+		expect(run.batches[1]).toHaveLength(4);
+		const next = server(ON, store);
+		await next.refresh();
+		expect(next.batches.flat().sort()).toEqual(defined(run.batches[0], "the failed first batch").slice().sort());
 	});
 });
 
