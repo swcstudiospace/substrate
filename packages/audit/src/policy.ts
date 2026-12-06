@@ -155,6 +155,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"graph_node_history",
 	"graph_blocked_by",
 	"graph_health",
+	// FSM Program SB-1: the Loop Contract registry read — versions, pins, guards, mappings and drift, like graph_health.
+	"contract_registry",
 ]);
 
 /**

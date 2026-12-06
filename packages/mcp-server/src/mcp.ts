@@ -28,6 +28,7 @@ import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_IN
 import { projectLoopTransitions } from "./loop-graph.ts";
 import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
+import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1533,6 +1534,28 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const transitions = await loopTransitionsFor({ graph_id });
 			if (!transitions.ok) return refusalReply(transitions.body);
 			return json(loopGraphHealthQuery(loopDeps, found.graph, transitions.events));
+		},
+	);
+
+	// FSM Program SB-1 (SPE-45202): the Loop Contract registry read surface,
+	// beside the loop graph queries. Every answer carries the registry's
+	// `drift` section — pins still on an older contract major, with their
+	// age — so a stale consumer is visible in the same answer.
+	server.registerTool(
+		"contract_registry",
+		{
+			title: "Get the Loop Contract registry",
+			description:
+				"The Loop Contract registry for one contract (default: the GSPL Loop Contract): the current version, " +
+				"every registered version, every project's FSM table pins, the current major's guard catalogue and " +
+				"state mappings, plus `drift` — the pins still on an older contract major, with their age. " +
+				"Ids, names, digests and counters only.",
+			inputSchema: { contract_id: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ contract_id }) => {
+			if (!substrate.index) return text("The Loop Contract registry lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			return json(await substrate.index.contractRegistry().snapshot(contract_id ?? LOOP_CONTRACT_ID));
 		},
 	);
 
