@@ -1220,6 +1220,16 @@ async function ingestDocsLightrag(
 	const commit = input.commit ?? "unpinned";
 	const results: IngestPageResult[] = [];
 	const changed = (): boolean => results.some((result) => result.status === "ingested" || result.status === "replaced");
+/** `Original doc_id: <id>, Status: <status>` in a duplicate failure message, or undefined. Mirrors the bulk plane's duplicate read. */
+const DUPLICATE_ORIGINAL = /Original doc_id: ([^,\s]+), Status: (\S+)/;
+function duplicateOriginalOf(errorMsg: string | undefined): { id: string; status: string } | undefined {
+	if (errorMsg === undefined) return undefined;
+	const match = DUPLICATE_ORIGINAL.exec(errorMsg);
+	if (match === null) return undefined;
+	const [, id, status] = match;
+	if (id === undefined || status === undefined) return undefined;
+	return { id, status };
+}
 	// Per-file isolation: a page whose upstream write fails is recorded as `failed` and the sweep continues, so one
 	// failed write never voids the pages that landed. Invalid pages never reach here (see `ingestDocs`). The call
 	// reports `partial` when anything landed alongside failures, and refuses only when nothing did.
@@ -1335,10 +1345,15 @@ async function ingestDocsLightrag(
 					const tracked = await resolveLightragDocumentIds(lightrag, uploaded.track_id, fetchImpl, pollOptions);
 					if (!tracked.ok) return failedSettlement(tracked);
 					const failedDocument = tracked.documents.find((document) => document.status?.toLowerCase() === "failed");
-					if (failedDocument !== undefined) {
+					// Content already indexed under another name is that document, not a
+					// failure: settle it ingested against the original, as the bulk plane
+					// does. Only a duplicate of a failed original stays failed.
+					const duplicate = failedDocument === undefined ? undefined : duplicateOriginalOf(failedDocument.error_msg);
+					const duplicateId = duplicate !== undefined && duplicate.status.toLowerCase() !== "failed" ? duplicate.id : undefined;
+					if (failedDocument !== undefined && duplicateId === undefined) {
 						return { ok: false, reason: `lightrag: document failed to process${failedDocument.error_msg ? `: ${failedDocument.error_msg}` : ""}` };
 					}
-					const [documentId] = tracked.ids;
+					const [documentId] = duplicateId !== undefined ? [duplicateId] : tracked.ids;
 					if (documentId === undefined || tracked.ids.length !== 1) {
 						return { ok: false, reason: `lightrag: track_status listed ${tracked.ids.length} documents for one page` };
 					}
