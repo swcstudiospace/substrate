@@ -32,6 +32,8 @@ import {
 	type SteeringDirectiveInput,
 	boardConformanceFailures,
 	type ConformanceFailureBoardInput,
+	boardCorpusRollups,
+	type CorpusRollupInput,
 } from "./loop-board.ts";
 import type { LoopGraphNode } from "./loop-graph.ts";
 
@@ -416,5 +418,66 @@ describe("boardConformanceFailures (SB-3)", () => {
 		const many = Array.from({ length: 15 }, (_, i) => input({ verdictId: `verd-${i}`, walksPassed: i }));
 		expect(boardConformanceFailures(many, NOW).length).toBe(10);
 		expect(boardConformanceFailures(many, NOW, 3).length).toBe(3);
+	});
+});
+
+describe("boardCorpusRollups (SB-7.3)", () => {
+	function rollupInput(project: string, graphId: string, overrides: Partial<CorpusRollupInput> = {}): CorpusRollupInput {
+		return {
+			graph_id: graphId,
+			project,
+			ready: 1,
+			blocked: 2,
+			terminal: 3,
+			node_count: 6,
+			states: { ready: 1, started: 2, completed: 3 },
+			...overrides,
+		};
+	}
+
+	test("rolls up per project with exact separation, plus a totals row", () => {
+		const items = boardCorpusRollups(
+			[rollupInput("proj-b", "g-b1"), rollupInput("proj-a", "g-a1"), rollupInput("proj-a", "g-a2")],
+			NOW_MS,
+		);
+		expect(items.map((item) => item.project)).toEqual(["proj-a", "proj-b", null]);
+		const a = items[0];
+		expect(a?.kind).toBe("corpus-project");
+		expect(a?.graphs).toBe(2);
+		expect(a?.frontier).toEqual({ ready: 2, blocked: 4, terminal: 6 });
+		expect(a?.nodes).toBe(12);
+		expect(a?.states).toEqual({ ready: 2, started: 4, completed: 6 });
+		const totals = items[2];
+		expect(totals?.kind).toBe("corpus-totals");
+		expect(totals?.projects).toBe(2);
+		expect(totals?.graphs).toBe(3);
+		expect(totals?.frontier).toEqual({ ready: 3, blocked: 6, terminal: 9 });
+		expect(totals?.nodes).toBe(18);
+	});
+
+	test("every item is stamped with the query id and its inputs", () => {
+		const items = boardCorpusRollups([rollupInput("proj-a", "g-a1")], NOW_MS, 5);
+		for (const item of items) {
+			expect(item.query).toBe("corpus-rollups");
+			expect(item.inputs).toEqual({ nowMs: NOW_MS, limit: 5 });
+		}
+	});
+
+	test("the limit bounds project rows but the totals row always rides along", () => {
+		const items = boardCorpusRollups(
+			[rollupInput("proj-a", "g-a1"), rollupInput("proj-b", "g-b1"), rollupInput("proj-c", "g-c1")],
+			NOW_MS,
+			2,
+		);
+		expect(items.map((item) => item.project)).toEqual(["proj-a", "proj-b", null]);
+		expect(items[2]?.graphs).toBe(3);
+	});
+
+	test("an empty corpus is one totals row over zero projects, not an error", () => {
+		const items = boardCorpusRollups([], NOW_MS);
+		expect(items).toHaveLength(1);
+		expect(items[0]?.kind).toBe("corpus-totals");
+		expect(items[0]?.projects).toBe(0);
+		expect(items[0]?.graphs).toBe(0);
 	});
 });

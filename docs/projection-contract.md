@@ -189,6 +189,56 @@ Sources: `packages/mcp-server/src/loop-trace.ts` (assembly), wired as the
 - Redaction follows the note below: ids, states, phases, tables,
   counters and instants only.
 
+## 7. The cross-project graph corpus (FSM Program SB-7)
+
+Sources: `packages/mcp-server/src/loop-corpus.ts` (read model), wired
+as the `corpus_graphs` / `corpus_similar` / `corpus_history` /
+`corpus_rollups` read tools in `packages/mcp-server/src/mcp.ts`, with
+the rollup query (`corpus-rollups`) in
+`packages/mcp-server/src/loop-board.ts`.
+
+- The corpus is a read model over the one index namespace
+  (`graph_index` + `graph_nodes` + `graph_edges`, ADR 0004): no new
+  store, no migration. Every project's graphs were always in one
+  namespace; the corpus is the surface that treats them as one —
+  structure computed, matches served, the project named on every row
+  and answer.
+- The project is the graph's repo. A graph with no repo reads project
+  `unattributed` — never guessed, never silently merged into another
+  project's counts. List surfaces accept a project filter and honour
+  it exactly.
+- Waves are levelled from the stored edges by the frontier adapter's
+  convention (§1's `toFrontierGraph` is the authority on stored edge
+  meaning): a `blocks` edge flips, every other non-`loopback` kind
+  reads as `depends` (`from` waits on `to`), and `loopback` edges
+  never level. A node's wave is its longest dependency chain,
+  computed by bounded relaxation, so a depends cycle converges to
+  its longest acyclic reading instead of looping.
+- Similarity is UT-2's rule, verbatim — the corpus does not invent a
+  second semantics for its known consumer. The wave signature is the
+  wave widths comma-joined (`"1,3,2"`); distance is the summed
+  absolute per-wave width difference; a different wave count is a
+  different structure, not a far one; `exact` is distance 0, `near`
+  is distance ≤ 2. A match names its source project; a cross-project
+  match (`same_project: false`) is the template-borrowing feature,
+  not a leak.
+- History records are served field-for-field in UT-2's
+  `GraphHistoryRecord` shape (`graphId`, `repo`, `project`,
+  `outcome`, `waves`, `nodeKinds`, `durationsHours`), so a
+  `HistorySource` over this surface is a transport, not a
+  translation. Two gaps are named in the answer's provenance block
+  rather than filled: node kinds were never recorded in the index
+  (`nodeKinds` serves `{}`, `node_kinds_recorded: false`), and
+  durations exist only where envelope transitions were recorded
+  (per node: last − first `wall_ts`, in hours).
+- The board's `corpus-rollups` query rolls per-graph frontier/health
+  inputs — computed through the loop query path of §1–§2, never a
+  second projection semantics — up per project, with a totals row.
+  The scan is bounded (200 graphs); `cap_reached`, `refused` and
+  `skipped` counters keep a partial scan honest.
+- Redaction follows the note below: ids, states, counters and
+  instants only.
+
 ## Redaction note
 
 Projection surfaces carry ids, counts, checksums (prefixes only), enums,

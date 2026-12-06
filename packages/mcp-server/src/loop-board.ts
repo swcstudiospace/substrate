@@ -44,7 +44,8 @@ export type BoardQueryId =
 	| "expired-directives"
 	| "htil-queue"
 	| "htil-expired"
-	| "conformance-failures";
+	| "conformance-failures"
+	| "corpus-rollups";
 
 /** Stuck threshold: idle for more than 24 hours since the last transition. */
 export const BOARD_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -743,4 +744,101 @@ export function boardConformanceFailures(
 		(a, b) => b.walksFailed - a.walksFailed || compareText(a.project, b.project) || compareText(a.verdictId, b.verdictId),
 	);
 	return findings.slice(0, bounded);
+}
+
+/** The most project rows one corpus-rollups answer carries; the totals row always rides along. */
+export const BOARD_CORPUS_LIST_LIMIT = 100;
+
+/** One graph's contribution to the corpus rollup (FSM Program SB-7.3, SPE-45274): its project plus the frontier and health counts the loop query path computed for it. */
+export interface CorpusRollupInput {
+	graph_id: string;
+	/** The project the graph belongs to (its repo, or `unattributed`). */
+	project: string;
+	ready: number;
+	blocked: number;
+	terminal: number;
+	node_count: number;
+	/** Node counts by state, as `graph_health` reports them. */
+	states: Readonly<Record<string, number>>;
+}
+
+/** One corpus-rollups board item: a per-project row (`project` set) or the totals row (`project: null`, `projects` = how many projects rolled up). */
+export interface CorpusRollupItem {
+	query: Extract<BoardQueryId, "corpus-rollups">;
+	inputs: { nowMs: number; limit: number };
+	kind: "corpus-project" | "corpus-totals";
+	project: string | null;
+	projects?: number;
+	graphs: number;
+	frontier: { ready: number; blocked: number; terminal: number };
+	nodes: number;
+	states: Record<string, number>;
+}
+
+/**
+ * `corpus-rollups` (SB-7.3): the cross-project frontier/health
+ * rollup — one item per project (its graphs' frontier totals and
+ * node-state counts, project ascending) plus a totals item, so the
+ * board answers "how is every project's graph estate doing" in one
+ * query. Pure over the per-graph inputs the wiring computed through
+ * the loop query path; project separation is exact — a graph counts
+ * only under its own project.
+ */
+export function boardCorpusRollups(
+	inputs: readonly CorpusRollupInput[],
+	nowMs: number,
+	limit: number = BOARD_CORPUS_LIST_LIMIT,
+): CorpusRollupItem[] {
+	const bounded = clampLimit(limit);
+	interface Acc {
+		graphs: number;
+		ready: number;
+		blocked: number;
+		terminal: number;
+		nodes: number;
+		states: Record<string, number>;
+	}
+	const fresh = (): Acc => ({ graphs: 0, ready: 0, blocked: 0, terminal: 0, nodes: 0, states: {} });
+	const add = (acc: Acc, input: CorpusRollupInput) => {
+		acc.graphs++;
+		acc.ready += input.ready;
+		acc.blocked += input.blocked;
+		acc.terminal += input.terminal;
+		acc.nodes += input.node_count;
+		for (const [state, count] of Object.entries(input.states))
+			acc.states[state] = (acc.states[state] ?? 0) + count;
+	};
+	const byProject = new Map<string, Acc>();
+	const totals = fresh();
+	for (const input of inputs) {
+		const acc = byProject.get(input.project) ?? fresh();
+		add(acc, input);
+		byProject.set(input.project, acc);
+		add(totals, input);
+	}
+	const items: CorpusRollupItem[] = [...byProject.entries()]
+		.sort(([a], [b]) => compareText(a, b))
+		.slice(0, bounded)
+		.map(([project, acc]) => ({
+			query: "corpus-rollups" as const,
+			inputs: { nowMs, limit: bounded },
+			kind: "corpus-project" as const,
+			project,
+			graphs: acc.graphs,
+			frontier: { ready: acc.ready, blocked: acc.blocked, terminal: acc.terminal },
+			nodes: acc.nodes,
+			states: acc.states,
+		}));
+	items.push({
+		query: "corpus-rollups",
+		inputs: { nowMs, limit: bounded },
+		kind: "corpus-totals",
+		project: null,
+		projects: byProject.size,
+		graphs: totals.graphs,
+		frontier: { ready: totals.ready, blocked: totals.blocked, terminal: totals.terminal },
+		nodes: totals.nodes,
+		states: totals.states,
+	});
+	return items;
 }
