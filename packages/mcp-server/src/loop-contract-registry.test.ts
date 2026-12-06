@@ -25,8 +25,10 @@ import {
 	InMemoryContractRegistryDriver,
 	LOOP_CONTRACT_ID,
 	LOOP_CONTRACT_REGISTER_ACTION,
+	publisherDigest,
 	type ContractRegistrationRecord,
 } from "./loop-contract-registry.ts";
+import { UT_CONFORMANCE_CORPUS, UT_CONFORMANCE_CORPUS_DIGEST, UT_GUARD_CATALOGUE, UT_GUARD_CATALOGUE_DIGEST, UT_LOOP_CONTRACT, UT_LOOP_CONTRACT_DIGEST } from "./loop-conformance.fixtures.ts";
 
 const FIXED_NOW = new Date("2026-12-06T00:00:00.000Z");
 
@@ -316,5 +318,95 @@ describe("ContractRegistry snapshot and drift", () => {
 		expect(snapshot.current_version).toBeNull();
 		expect(snapshot.versions).toEqual([]);
 		expect(snapshot.drift.stale_pins).toEqual([]);
+	});
+});
+
+describe("ContractRegistry corpora (SB-3)", () => {
+	const CORPUS_SOURCE = { repo: "swcstudiospace/ultrathink", ref: "origin/main", path: "contracts/loop-contract/conformance-corpus.json" };
+
+	async function registryWithLoopContract() {
+		const made = makeRegistry();
+		await made.registry.registerContractVersion({
+			contract_id: "loop-contract",
+			major: 1,
+			minor: 0,
+			admission: { admitted_by: "gate:UT-3 publication (claude-ultrathink PR #416)" },
+		});
+		return made;
+	}
+
+	test("the committed UT fixtures verify under the publisher's digest rule", () => {
+		expect(publisherDigest(UT_CONFORMANCE_CORPUS)).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect(publisherDigest(UT_LOOP_CONTRACT)).toBe(UT_LOOP_CONTRACT_DIGEST);
+		expect(publisherDigest(UT_GUARD_CATALOGUE)).toBe(UT_GUARD_CATALOGUE_DIGEST);
+		expect(UT_CONFORMANCE_CORPUS["digest"]).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+	});
+
+	test("registerCorpus stores the verified corpus and reports a corpus registration", async () => {
+		const { registry, records } = await registryWithLoopContract();
+		const row = await registry.registerCorpus({
+			contract_id: "loop-contract",
+			corpus_version: 1,
+			fsm_schema_version: 3,
+			body: UT_CONFORMANCE_CORPUS,
+			source: CORPUS_SOURCE,
+		});
+		expect(row.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect(row.corpus_version).toBe(1);
+		const corpusRecord = records.find((record) => record.artefact_kind === "corpus");
+		expect(corpusRecord?.payload["action"]).toBe(LOOP_CONTRACT_REGISTER_ACTION);
+		expect(corpusRecord?.ref).toBe("loop-contract/corpus@1");
+		expect(corpusRecord?.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		const read = await registry.corpus("loop-contract", 1);
+		expect(read?.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect(read === null ? -1 : (read.body["walks"] as unknown[]).length).toBe(130);
+		expect((await registry.corpora("loop-contract")).length).toBe(1);
+	});
+
+	test("re-registering the same corpus is idempotent and reports no second registration", async () => {
+		const { registry, records } = await registryWithLoopContract();
+		const input = { contract_id: "loop-contract", corpus_version: 1, fsm_schema_version: 3, body: UT_CONFORMANCE_CORPUS, source: CORPUS_SOURCE };
+		await registry.registerCorpus(input);
+		const before = records.filter((record) => record.artefact_kind === "corpus").length;
+		const again = await registry.registerCorpus(input);
+		expect(again.digest).toBe(UT_CONFORMANCE_CORPUS_DIGEST);
+		expect(records.filter((record) => record.artefact_kind === "corpus").length).toBe(before);
+	});
+
+	test("a corpus against an unregistered contract is refused unknown_contract", async () => {
+		const { registry } = makeRegistry();
+		const error = await catchContract(() =>
+			registry.registerCorpus({ contract_id: "loop-contract", corpus_version: 1, fsm_schema_version: 3, body: UT_CONFORMANCE_CORPUS, source: CORPUS_SOURCE }),
+		);
+		expect(error.rule).toBe("unknown_contract");
+	});
+
+	test("a body whose declared digest does not recompute is refused digest_mismatch, nothing stored", async () => {
+		const { registry } = await registryWithLoopContract();
+		const tampered = { ...UT_CONFORMANCE_CORPUS, fsmSchemaVersion: 3, walks: [] };
+		const error = await catchContract(() =>
+			registry.registerCorpus({ contract_id: "loop-contract", corpus_version: 1, fsm_schema_version: 3, body: tampered, source: CORPUS_SOURCE }),
+		);
+		expect(error.rule).toBe("digest_mismatch");
+		expect(await registry.corpus("loop-contract", 1)).toBeNull();
+	});
+
+	test("the same corpus version under a different digest is refused — a registered corpus never changes in place", async () => {
+		const { registry } = await registryWithLoopContract();
+		await registry.registerCorpus({ contract_id: "loop-contract", corpus_version: 1, fsm_schema_version: 3, body: UT_CONFORMANCE_CORPUS, source: CORPUS_SOURCE });
+		const altered = { ...UT_CONFORMANCE_CORPUS, walks: (UT_CONFORMANCE_CORPUS["walks"] as unknown[]).slice(1) };
+		const alteredBody = { ...altered, digest: publisherDigest(altered) };
+		const error = await catchContract(() =>
+			registry.registerCorpus({ contract_id: "loop-contract", corpus_version: 1, fsm_schema_version: 3, body: alteredBody, source: CORPUS_SOURCE }),
+		);
+		expect(error.rule).toBe("digest_mismatch");
+	});
+
+	test("an artefact naming a different contract or version is refused bad_request", async () => {
+		const { registry } = await registryWithLoopContract();
+		const error = await catchContract(() =>
+			registry.registerCorpus({ contract_id: "loop-contract", corpus_version: 2, fsm_schema_version: 3, body: UT_CONFORMANCE_CORPUS, source: CORPUS_SOURCE }),
+		);
+		expect(error.rule).toBe("bad_request");
 	});
 });

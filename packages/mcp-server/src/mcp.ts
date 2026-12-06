@@ -30,6 +30,7 @@ import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError } from "./loop-htil-bus.ts";
+import { ConformanceError } from "./loop-conformance.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
 import { reservedEmitRefusal } from "./reserved-actions.ts";
@@ -1701,6 +1702,178 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					expired_at: item.question.expired_at,
 					expired_age_ms: item.expiredAgeMs,
 				})),
+			});
+		},
+	);
+
+	// FSM Program SB-3 (SPE-45219): federated conformance, hosted.
+	// Submissions and evaluations are write tools behind the scoped-write
+	// gate; verdicts and the corpus read are the operator's surfaces.
+	// The runner's lifecycle records are emitted server-side (surface =
+	// the caller's), so the reserved `loop.conformance.*` actions are
+	// only ever written by the conformance facade itself.
+	const conformanceFor = (surface: Surface) =>
+		substrate.index?.conformance({
+			emit: async (record) => {
+				await substrate.emit({
+					surface,
+					kind: "note",
+					summary:
+						record.action === "loop.conformance.verdict"
+							? `conformance verdict: ${record.project}/${record.table_name} ${record.outcome ?? "?"} (${record.corpus_digest?.slice(0, 8) ?? ""})`
+							: `conformance submit: ${record.project}/${record.table_name}`,
+					payload: { runtime: "conformance", ...record.payload },
+				});
+			},
+		});
+
+	server.registerTool(
+		"conformance_submit",
+		{
+			title: "Submit an FSM table for conformance evaluation",
+			description:
+				"Submit one project's FSM table (in the contract dialect: the `loop-contract` artefact shape — " +
+				"lifecycles + transitions, with its publisher digest) to the hosted conformance runner. Intake " +
+				"recomputes the digest and refuses a mismatch; resubmitting the same table is idempotent. " +
+				"Dialect mapping is the submitter's job (via the contract registry's mappings); the runner " +
+				"never translates dialects.",
+			inputSchema: {
+				project: z.string(),
+				table_name: z.string(),
+				contract_id: z.string(),
+				table_version: z.string(),
+				table: z.record(z.string(), z.unknown()),
+				notes: z.array(z.string()).optional(),
+				submitted_by: z.string().optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("conformance_submit", callerSurface, {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const conformance = conformanceFor(callerSurface ?? "claude-code");
+			if (!conformance) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const submission = await conformance.submitTable(args);
+				return json({
+					submission_id: submission.submission_id,
+					project: submission.project,
+					table_name: submission.table_name,
+					table_digest: submission.table_digest,
+				});
+			} catch (error) {
+				if (error instanceof ConformanceError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"conformance_evaluate",
+		{
+			title: "Evaluate a submitted FSM table against a registered corpus",
+			description:
+				"Run the hosted conformance evaluation: the corpus named by `corpus_contract_id` + " +
+				"`corpus_version` (defaults: the UT `loop-contract` corpus v1) executed deterministically " +
+				"against the submission's table. The verdict names the corpus digest and every failing " +
+				"walk; re-evaluating is a new verdict, never an edit.",
+			inputSchema: {
+				submission_id: z.string(),
+				corpus_contract_id: z.string().optional(),
+				corpus_version: z.number().int().optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("conformance_evaluate", callerSurface, {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const conformance = conformanceFor(callerSurface ?? "claude-code");
+			if (!conformance) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const verdict = await conformance.evaluate(args.submission_id, {
+					contract_id: args.corpus_contract_id ?? "loop-contract",
+					corpus_version: args.corpus_version ?? 1,
+				});
+				return json({
+					verdict_id: verdict.verdict_id,
+					submission_id: verdict.submission_id,
+					outcome: verdict.outcome,
+					walks_total: verdict.walks_total,
+					walks_passed: verdict.walks_passed,
+					corpus_digest: verdict.corpus_digest,
+					failing_walk_ids: verdict.failing_walks.map((failure) => failure.walk_id),
+				});
+			} catch (error) {
+				if (error instanceof ConformanceError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"conformance_verdicts",
+		{
+			title: "List conformance verdicts",
+			description:
+				"Conformance verdicts, oldest first, optionally filtered by project, submission or outcome. " +
+				"Each verdict names its corpus digest, its walk counts, and its failing walks with reasons.",
+			inputSchema: {
+				project: z.string().optional(),
+				submission_id: z.string().optional(),
+				outcome: z.enum(["pass", "fail"]).optional(),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			if (!substrate.index) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const conformance = conformanceFor(callerSurface ?? "claude-code");
+			if (!conformance) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const verdicts = await conformance.verdicts(args);
+			return json({
+				count: verdicts.length,
+				verdicts: verdicts.slice(0, 50).map((verdict) => ({
+					verdict_id: verdict.verdict_id,
+					submission_id: verdict.submission_id,
+					corpus_digest: verdict.corpus_digest,
+					outcome: verdict.outcome,
+					walks_total: verdict.walks_total,
+					walks_passed: verdict.walks_passed,
+					failing_walks: verdict.failing_walks.map((failure) => ({ walk_id: failure.walk_id, kind: failure.kind, reason: failure.reason })),
+					evaluated_at: verdict.evaluated_at,
+				})),
+			});
+		},
+	);
+
+	server.registerTool(
+		"conformance_corpus",
+		{
+			title: "Get a registered conformance corpus",
+			description:
+				"The registered conformance corpus for a contract (default: the UT `loop-contract` corpus " +
+				"v1): its publisher digest, FSM schema version, walk counts and where it came from. The " +
+				"corpus body itself is served by digest — this surface reports the registration, not the walks.",
+			inputSchema: {
+				contract_id: z.string().optional(),
+				corpus_version: z.number().int().optional(),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			if (!substrate.index) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const contractId = args.contract_id ?? "loop-contract";
+			const corpusVersion = args.corpus_version ?? 1;
+			const row = await substrate.index.contractRegistry().corpus(contractId, corpusVersion);
+			if (row === null) return text(`No corpus ${contractId}@${corpusVersion} is registered.`);
+			const walks = Array.isArray(row.body["walks"]) ? row.body["walks"] : [];
+			return json({
+				contract_id: row.contract_id,
+				corpus_version: row.corpus_version,
+				fsm_schema_version: row.fsm_schema_version,
+				digest: row.digest,
+				walks: walks.length,
+				source: row.source,
+				registered_at: row.created_at,
 			});
 		},
 	);

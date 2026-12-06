@@ -19,6 +19,7 @@ import { DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE } from "./corpus/slo.ts";
 import { CORPUS_ROOT_ACTION } from "./corpus/root.ts";
 import { FORGET_ACTION } from "./memory-forget.ts";
 import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
+import { CONFORMANCE_SUBMIT_ACTION, CONFORMANCE_VERDICT_ACTION } from "./loop-conformance.ts";
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
 import { FORGET_BATCH_ACTION } from "./session-rollback.ts";
@@ -41,6 +42,11 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	HTIL_ASK_ACTION,
 	HTIL_ANSWER_ACTION,
 	HTIL_EXPIRED_ACTION,
+	// FSM Program SB-3: the conformance runner's records. A verdict is the hosted evaluation's word on a
+	// project's table, so both actions are written only by the conformance facade itself (server-side emits
+	// through the `conformance_submit` / `conformance_evaluate` tools and the operator seed).
+	CONFORMANCE_SUBMIT_ACTION,
+	CONFORMANCE_VERDICT_ACTION,
 ]);
 
 /**

@@ -57,6 +57,7 @@ import { bunLiveSessionAuthority, type LiveSessionAuthority } from "./planning/s
 import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
 import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
 import { HtilBus, PostgresHtilBusDriver, type HtilBusOptions } from "./loop-htil-bus.ts";
+import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } from "./loop-conformance.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
 import {
@@ -1336,6 +1337,71 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists htil_questions_open_fingerprint_idx on htil_questions (fingerprint) where status = 'open';
 			create index if not exists htil_questions_status_due_idx on htil_questions (status, due_at)`,
 	},
+	// FSM Program SB-3 (SPE-45219): federated conformance, hosted (F3).
+	// The SB-1 registry gains corpus storage: one row per (contract,
+	// corpus version) holding the publisher's fixture artefact verbatim
+	// (its digest verified at registration under the publisher's rule).
+	// Plain Postgres (ADR 0004), additive and idempotent.
+	{
+		version: 59,
+		name: "contract_corpora",
+		phase: "expand",
+		down: `drop table if exists contract_corpora`,
+		sql: `
+			create table if not exists contract_corpora (
+				contract_id        text not null,
+				corpus_version     integer not null,
+				fsm_schema_version integer not null,
+				digest             text not null,
+				body               jsonb not null,
+				source             jsonb not null,
+				created_at         timestamptz not null default now(),
+				primary key (contract_id, corpus_version)
+			)`,
+	},
+	// FSM Program SB-3 (SPE-45219): the conformance module's own tables.
+	// Submissions are FSM tables offered by the four projects (in the
+	// contract dialect, digest-verified at intake); verdicts are the
+	// hosted runner's answers — one row per evaluation, the failing
+	// walks named in jsonb, mirrored as loop.conformance.* events in
+	// the ledger. Plain Postgres (ADR 0004), additive and idempotent.
+	{
+		version: 60,
+		name: "conformance_submissions_verdicts",
+		phase: "expand",
+		down: `drop table if exists conformance_verdicts; drop table if exists conformance_submissions`,
+		sql: `
+			create table if not exists conformance_submissions (
+				submission_id text not null,
+				project       text not null,
+				table_name    text not null,
+				contract_id   text not null,
+				table_version text not null,
+				table_digest  text not null,
+				table_body    jsonb not null,
+				notes         jsonb not null default '[]',
+				submitted_by  text,
+				created_at    timestamptz not null default now(),
+				primary key (submission_id)
+			);
+			create index if not exists conformance_submissions_project_idx on conformance_submissions (project, created_at);
+			create table if not exists conformance_verdicts (
+				verdict_id        text not null,
+				submission_id     text not null,
+				corpus_contract_id text not null,
+				corpus_version    integer not null,
+				corpus_digest     text not null,
+				outcome           text not null constraint conformance_verdicts_outcome_check check (outcome in ('pass', 'fail')),
+				walks_total       integer not null,
+				walks_passed      integer not null,
+				failing_walks     jsonb not null default '[]',
+				evaluated_at      timestamptz not null,
+				created_at        timestamptz not null default now(),
+				primary key (verdict_id)
+			);
+			create index if not exists conformance_verdicts_submission_idx on conformance_verdicts (submission_id, created_at);
+			create index if not exists conformance_verdicts_outcome_idx on conformance_verdicts (outcome, created_at)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1467,6 +1533,23 @@ export class IndexStore implements MemoryStore {
 	 */
 	htilBus(options: HtilBusOptions = {}): HtilBus {
 		return new HtilBus(new PostgresHtilBusDriver(this.sql), options);
+	}
+
+	/**
+	 * The hosted conformance runner (FSM Program SB-3, SPE-45219) over this
+	 * store's pool: digest-verified table submissions and corpus verdicts
+	 * in the step-60 tables. `options` carries the emitter the caller wires
+	 * to the event ingest; the corpus loader defaults to this store's own
+	 * contract registry (step 59), so evaluations read the corpus the
+	 * registry verified.
+	 */
+	conformance(options: ConformanceOptions = {}): LoopConformance {
+		return new LoopConformance(new PostgresConformanceDriver(this.sql), {
+			...options,
+			corpus:
+				options.corpus ??
+				(async (contractId, corpusVersion) => new ContractRegistry(new PostgresContractRegistryDriver(this.sql)).corpus(contractId, corpusVersion)),
+		});
 	}
 
 	/**

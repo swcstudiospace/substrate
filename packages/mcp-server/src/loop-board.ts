@@ -43,7 +43,8 @@ export type BoardQueryId =
 	| "pending-steering"
 	| "expired-directives"
 	| "htil-queue"
-	| "htil-expired";
+	| "htil-expired"
+	| "conformance-failures";
 
 /** Stuck threshold: idle for more than 24 hours since the last transition. */
 export const BOARD_STUCK_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -65,6 +66,9 @@ export const BOARD_STEERING_LIST_LIMIT = 10;
 
 /** HTIL queue list size on the board (FSM Program SB-4). */
 export const BOARD_HTIL_LIST_LIMIT = 10;
+
+/** Conformance-failures list size on the board (FSM Program SB-3). */
+export const BOARD_CONFORMANCE_LIST_LIMIT = 10;
 
 /**
  * One graph node as the stuck query reads it. `lastTransitionMs` is the
@@ -665,4 +669,78 @@ export function steeringSection(
 export function composeBriefSectionsInOrder(sections: BriefSectionTexts): string {
 	const rendered = BRIEF_SECTION_ORDER.map((name) => sections[name] ?? "").filter((text) => text !== "");
 	return rendered.join("\n\n");
+}
+
+
+/** One failing conformance verdict as the board reads it: the verdict row, projected. */
+export interface ConformanceFailureBoardInput {
+	verdictId: string;
+	submissionId: string;
+	project: string;
+	tableName: string;
+	corpusDigest: string;
+	walksTotal: number;
+	walksPassed: number;
+	evaluatedAtMs: number;
+	firstFailure: {
+		walkId: string;
+		kind: string;
+		reason: string;
+		steps: Array<{ event: string; to?: string }>;
+	} | null;
+}
+
+/**
+ * A failing conformance verdict as a board finding: the project, its
+ * table, the corpus digest the verdict was computed against, the
+ * walk counts, and the first failing walk printed (id, kind, reason,
+ * steps) — the failure is legible from the board alone, per SB-3's
+ * done-when. Read-only: the finding never mutates the runner.
+ */
+export interface ConformanceFailureFinding {
+	query: Extract<BoardQueryId, "conformance-failures">;
+	inputs: { nowMs: number; limit: number };
+	severity: "warning";
+	verdictId: string;
+	submissionId: string;
+	project: string;
+	tableName: string;
+	corpusDigest: string;
+	walksTotal: number;
+	walksPassed: number;
+	walksFailed: number;
+	evaluatedAtMs: number;
+	firstFailingWalk: ConformanceFailureBoardInput["firstFailure"];
+}
+
+/**
+ * Failing conformance verdicts as findings: most walks failed first,
+ * then project ascending, verdict id ascending on ties — the same
+ * inputs always yield the same board. At most `limit` findings.
+ */
+export function boardConformanceFailures(
+	items: readonly ConformanceFailureBoardInput[],
+	nowMs: number,
+	limit: number = BOARD_CONFORMANCE_LIST_LIMIT,
+): ConformanceFailureFinding[] {
+	const bounded = clampLimit(limit);
+	const findings: ConformanceFailureFinding[] = items.map((item) => ({
+		query: "conformance-failures",
+		inputs: { nowMs, limit: bounded },
+		severity: "warning",
+		verdictId: item.verdictId,
+		submissionId: item.submissionId,
+		project: item.project,
+		tableName: item.tableName,
+		corpusDigest: item.corpusDigest,
+		walksTotal: item.walksTotal,
+		walksPassed: item.walksPassed,
+		walksFailed: item.walksTotal - item.walksPassed,
+		evaluatedAtMs: item.evaluatedAtMs,
+		firstFailingWalk: item.firstFailure,
+	}));
+	findings.sort(
+		(a, b) => b.walksFailed - a.walksFailed || compareText(a.project, b.project) || compareText(a.verdictId, b.verdictId),
+	);
+	return findings.slice(0, bounded);
 }
