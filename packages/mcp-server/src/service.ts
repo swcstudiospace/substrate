@@ -203,6 +203,8 @@ import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, probeLightrag, queryForTool, type LightragQueryMode, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
+import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
+import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
@@ -1993,7 +1995,21 @@ export class Substrate {
 				gate: this.planes.gate("cache"),
 			});
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
-		this.teiClient = createTeiClient(config.tei, { fetch: this.teiFetch });
+		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
+		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
+		// Gate off, or gate on with an unusable remote, keeps the default path byte-identical.
+		const remoteResult = parseRemoteTeiConfig(process.env);
+		const remoteTarget = resolveEmbedTarget(process.env, remoteResult);
+		if (isRemoteTeiGateOn(process.env) && !remoteResult.ok) {
+			process.stderr.write(`[substrate] embedding plane: SUBSTRATE_TEI_REMOTE=on but remote config ${remoteResult.reason}; using default\n`);
+		}
+		if (remoteTarget.kind !== "default") {
+			process.stderr.write("[substrate] embedding plane: remote TEI profile active\n");
+		}
+		this.teiClient = createTeiClient(
+			remoteTarget.kind === "remote" ? remoteToTeiConfig(remoteTarget.config) : config.tei,
+			{ fetch: this.teiFetch },
+		);
 		this.embeddings = createEmbeddingService({
 			client: this.teiClient,
 			cache: this.cache,
