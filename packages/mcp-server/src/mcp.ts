@@ -29,6 +29,8 @@ import { projectLoopTransitions } from "./loop-graph.ts";
 import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { graphNodeTrace, graphTrace } from "./loop-trace.ts";
+import { scanRollupInputs } from "./loop-corpus.ts";
+import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError } from "./loop-htil-bus.ts";
 import { ConformanceError } from "./loop-conformance.ts";
@@ -1794,6 +1796,107 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				});
 			},
 		});
+
+
+	server.registerTool(
+		"corpus_graphs",
+		{
+			title: "List the cross-project graph corpus",
+			description:
+				"Every project's graphs in the one index namespace, as corpus summaries: the project " +
+				"(the graph's repo, or `unattributed`) named on every row, node/edge counts, and the " +
+				"levelled wave structure with its UT-2 wave signature. `project` filters to one " +
+				"project exactly. The window is bounded; `cap_reached` says when the corpus runs past it.",
+			inputSchema: { project: z.string().min(1).optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ project }) => {
+			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			return json(await substrate.index.corpus().graphs({ project }));
+		},
+	);
+
+	server.registerTool(
+		"corpus_similar",
+		{
+			title: "Find structural template matches for a graph",
+			description:
+				"Graphs whose levelled wave structure matches the given graph's under UT-2's rule " +
+				"(exact: same wave signature; near: same wave count, summed width distance at most 2). " +
+				"Each match names its source project — a cross-project match is the template-borrowing " +
+				"feature, flagged `same_project: false`. Ids, states and counters only.",
+			inputSchema: { graph_id: z.string().min(1) },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id }) => {
+			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const result = await substrate.index.corpus().similar(graph_id);
+			if (!result) return text(`No graph ${graph_id} in the corpus index.`);
+			return json(result);
+		},
+	);
+
+	server.registerTool(
+		"corpus_history",
+		{
+			title: "Serve graph history records for template learning",
+			description:
+				"History records in UT-2's GraphHistoryRecord shape (graphId, repo, project, outcome, " +
+				"waves, nodeKinds, durationsHours) — the production source behind the consumer's " +
+				"HistorySource seam. The provenance block names the two corpus gaps honestly: node " +
+				"kinds were never recorded in the index (nodeKinds serves empty), and durations exist " +
+				"only where envelope transitions were recorded.",
+			inputSchema: { project: z.string().min(1).optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ project }) => {
+			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			return json(
+				await substrate.index.corpus().history({ project }, async (graphId) => {
+					const transitions = await loopTransitionsFor({ graph_id: graphId });
+					return transitions.ok ? transitions.events : [];
+				}),
+			);
+		},
+	);
+
+	server.registerTool(
+		"corpus_rollups",
+		{
+			title: "Cross-project frontier and health rollups",
+			description:
+				"The board's corpus-rollups query served live: per project, its graphs' frontier " +
+				"totals (ready/blocked/terminal) and node-state counts, computed through the loop " +
+				"query path over a bounded scan, plus a totals row. `cap_reached`, `refused` and " +
+				"`skipped` counters keep a partial scan honest.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			if (!substrate.index) return text("The cross-project corpus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const nowMs = Date.now();
+			const scan = await scanRollupInputs(
+				substrate.index.corpus(),
+				loopDeps,
+				async (graphId) => {
+					const view = await substrate.getGraph(graphId, callerSurface ?? "unattributed");
+					return view ? toLoopGraph(view) : null;
+				},
+				async (graphId) => {
+					const transitions = await loopTransitionsFor({ graph_id: graphId });
+					return transitions.ok ? transitions.events : null;
+				},
+				nowMs,
+			);
+			return json({
+				rollups: boardCorpusRollups(scan.inputs, nowMs),
+				scanned: scan.scanned,
+				cap_reached: scan.cap_reached,
+				refused: scan.refused,
+				skipped: scan.skipped,
+			});
+		},
+	);
 
 	server.registerTool(
 		"conformance_submit",

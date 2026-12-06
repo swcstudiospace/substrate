@@ -58,6 +58,7 @@ import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
 import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
 import { HtilBus, PostgresHtilBusDriver, type HtilBusOptions } from "./loop-htil-bus.ts";
 import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } from "./loop-conformance.ts";
+import { LoopCorpus, PostgresCorpusDriver } from "./loop-corpus.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
 import {
@@ -1550,6 +1551,19 @@ export class IndexStore implements MemoryStore {
 				options.corpus ??
 				(async (contractId, corpusVersion) => new ContractRegistry(new PostgresContractRegistryDriver(this.sql)).corpus(contractId, corpusVersion)),
 		});
+	}
+
+	/**
+	 * The cross-project graph corpus (FSM Program SB-7, SPE-45227) over
+	 * this store's pool: the read model over the one index namespace —
+	 * project-scoped graph summaries, UT-2-aligned structural
+	 * similarity, history records in the consumer's shape, and the
+	 * per-graph inputs the board's corpus rollups consume. It only
+	 * builds the corpus; no statement runs until a surface is read,
+	 * and it needs no tables of its own.
+	 */
+	corpus(): LoopCorpus {
+		return new LoopCorpus(new PostgresCorpusDriver(this.sql));
 	}
 
 	/**
