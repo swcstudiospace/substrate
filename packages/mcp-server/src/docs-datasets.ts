@@ -59,9 +59,23 @@ export async function planningDatasetRegistry(
 	return { datasetOf, datasets: [...new Set(datasetOf.values())].sort() };
 }
 
+/** Longest one checkout's git layout read may stall the registry before it keeps its own dataset. */
+const OWNER_OF_TIMEOUT_MS = 5000;
+
 async function datasetOfCheckout(checkout: PlanningCheckout, fs: PlanningFs, reposRoot: string): Promise<string> {
-	const owner = await ownerOf(checkout.root, fs);
-	return owner !== null && dirname(owner) === reposRoot ? basename(owner) : checkout.key;
+	const { promise: timeoutOutcome, resolve: resolveTimeout } = Promise.withResolvers<null>();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		resolveTimeout(null);
+	}, OWNER_OF_TIMEOUT_MS);
+	try {
+		const owner = await Promise.race([ownerOf(checkout.root, fs), timeoutOutcome]);
+		if (timedOut) process.stderr.write(`[docs-datasets] owner lookup timed out for checkout ${checkout.root}; using key fallback\n`);
+		return owner !== null && dirname(owner) === reposRoot ? basename(owner) : checkout.key;
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** The checkout directory that owns this checkout's git common directory, or null when it cannot be named. */
