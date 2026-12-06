@@ -1088,6 +1088,8 @@ class LightragFake {
 	failUploadWhen: ((content: string) => boolean) | null = null;
 	conflictUploadWhen: ((content: string) => boolean) | null = null;
 	trackStatusFails = false;
+	/** Answers track_status for a track id, replacing the default processed document. */
+	trackStatusFor: ((trackId: string) => unknown) | null = null;
 	/** `never` keeps the pipeline busy, so a parse never finishes and the ingest is a timeout. */
 	parseBehavior: "done" | "never" = "done";
 	private nextTrack = 1;
@@ -1136,6 +1138,7 @@ class LightragFake {
 		if (url.pathname === "/documents/pipeline_status") return Response.json(this.parseBehavior === "never" ? { busy: true } : { busy: false });
 		if (url.pathname.startsWith("/documents/track_status/")) {
 			if (this.trackStatusFails) return Response.json({ detail: "track store down" }, { status: 503 });
+			if (this.trackStatusFor !== null) return Response.json(this.trackStatusFor(decodeURIComponent(url.pathname.split("/").pop() ?? "")));
 			return Response.json(trackStatusBody(url.pathname));
 		}
 		return Response.json({ detail: "no route" }, { status: 404 });
@@ -1273,6 +1276,52 @@ describe("docs_ingest on the LightRAG plane: failed writes and graph corrections
 		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
 		if (outcome.ok) throw new Error("expected a refusal: the document id could not be resolved");
 		expect(outcome.reason).toBe("lightrag 503: track store down");
+		expect(seen.size).toBe(0);
+	});
+
+	test("a duplicate of a processed document settles ingested against the original, not failed", async () => {
+		const fake = new LightragFake();
+		fake.trackStatusFor = (trackId) => ({
+			track_id: trackId,
+			documents: [
+				{
+					id: "dup-1",
+					status: "failed",
+					file_path: "wt-abc:.planning__PLAN.md",
+					content_summary: "[DUPLICATE:content_hash] Original document: doc-9",
+					error_msg: "Identical content already exists under another filename. Original doc_id: doc-9, Status: processed",
+				},
+			],
+			total_count: 1,
+			status_summary: { failed: 1 },
+		});
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (!outcome.ok) throw new Error(`expected ingest: ${outcome.reason}`);
+		expect(outcome.results[0]).toMatchObject({ status: "ingested", document_id: "doc-9" });
+		expect([...seen.values()].map((record) => record.document_id)).toEqual(["doc-9"]);
+	});
+
+	test("a duplicate of a failed document stays failed", async () => {
+		const fake = new LightragFake();
+		fake.trackStatusFor = (trackId) => ({
+			track_id: trackId,
+			documents: [
+				{
+					id: "dup-2",
+					status: "failed",
+					file_path: "wt-abc:.planning__PLAN.md",
+					content_summary: "[DUPLICATE:content_hash] Original document: doc-8",
+					error_msg: "Identical content already exists under another filename. Original doc_id: doc-8, Status: failed",
+				},
+			],
+			total_count: 1,
+			status_summary: { failed: 1 },
+		});
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (outcome.ok) throw new Error("expected a refusal: the only page duplicates a failed original");
+		expect(outcome.reason).toContain("doc-8");
 		expect(seen.size).toBe(0);
 	});
 
