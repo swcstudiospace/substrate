@@ -41,11 +41,18 @@ try:
     if mode == "rate":
         print("rate limit exceeded (HTTP 429)", file=sys.stderr)
         sys.exit(1)
-    args = sys.argv[1:]
-    prompt = ""
-    if "--prompt-file" in args:
-        prompt = open(args[args.index("--prompt-file") + 1]).read()
-    print(json.dumps({"text": "fake extraction output"}))
+    if mode == "protocol":
+        print(json.dumps({"payload_type": "run.output.delta", "payload": {"kind": "run_output_delta", "text": "AP"}}))
+        print(json.dumps({"payload_type": "run.output.delta", "payload": {"kind": "run_output_delta", "text": "PLE"}}))
+        print(json.dumps({"payload_type": "run.terminal.completed", "payload": {"kind": "run_terminal", "text": "APPLE"}}))
+    elif mode == "empty":
+        print("muse: session log unavailable: no usable config directory", file=sys.stderr)
+    else:
+        args = sys.argv[1:]
+        prompt = ""
+        if "--prompt-file" in args:
+            prompt = open(args[args.index("--prompt-file") + 1]).read()
+        print(json.dumps({"text": "fake extraction output"}))
 finally:
     event("E")
 `;
@@ -254,6 +261,25 @@ describe("lightrag-llm-bridge", () => {
 			}
 			const drained = registryLines(h.registry).filter((e) => e.type === "drained");
 			expect(drained.length).toBe(3);
+		});
+	});
+
+	test("session protocol: terminal text wins over deltas, stderr chatter is never served", async () => {
+		await withServer({}, async (h) => {
+			writeFileSync(h.control, "protocol");
+			const res = await extract(h.port, "protocol prompt");
+			expect(res.status).toBe(200);
+			expect(await contentOf(res)).toBe("APPLE");
+		});
+	});
+
+	test("empty stdout with stderr warnings is a 502, never cached chatter", async () => {
+		await withServer({}, async (h) => {
+			writeFileSync(h.control, "empty");
+			const res = await extract(h.port, "empty prompt");
+			expect(res.status).toBe(502);
+			const body = (await res.json()) as { error: { code: string } };
+			expect(body.error.code).toBe("cli_error");
 		});
 	});
 });
