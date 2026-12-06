@@ -6,7 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import { CORPUS_PROTOCOL, MAX_NEARDUP_ITEMS, MAX_NEARDUP_PAIRS, MAX_NEARDUP_SKIPPED, MAX_NEARDUP_TEXT_CHARS, type CorpusNeardupResponse, type NeardupItem } from "@substrate/corpus";
 import type { CorpusSettings } from "../config.ts";
-import { TEI_REASONS, type TeiEmbedResult } from "../planes/tei.ts";
+import { TEI_REASONS } from "../planes/tei.ts";
+import type { EmbeddingResult } from "../embed.ts";
 import { defined } from "../test-support.ts";
 import { corpusNeardupReply, type NeardupDeps } from "./neardup.ts";
 import type { CorpusReply } from "./service.ts";
@@ -31,12 +32,12 @@ interface Fake {
 }
 
 /** An embedding service answering each text from `vectors` (unit `[0, 0, 1]` for an unknown text), unless `answer` takes over. */
-function fake(vectors: Record<string, number[]>, options: { settings?: CorpusSettings; vmGuest?: boolean; answer?: (texts: readonly string[]) => Promise<TeiEmbedResult> } = {}): Fake {
+function fake(vectors: Record<string, number[]>, options: { settings?: CorpusSettings; vmGuest?: boolean; answer?: (texts: readonly string[]) => Promise<EmbeddingResult> } = {}): Fake {
 	const calls: string[][] = [];
 	const embed: Embed = async (texts) => {
 		calls.push([...texts]);
 		if (options.answer !== undefined) return options.answer(texts);
-		return { ok: true, vectors: texts.map((text) => Float32Array.from(vectors[text] ?? [0, 0, 1])), model: "test-model", dim: 3 };
+		return { ok: true, vectors: texts.map((text) => Float32Array.from(vectors[text] ?? [0, 0, 1])), model: "test-model", dim: 3, plane: "local" };
 	};
 	return { calls, deps: { settings: options.settings ?? ON, vmGuest: options.vmGuest ?? false, embeddings: { embed } } };
 }
@@ -277,14 +278,14 @@ describe("when the embedding service cannot answer", () => {
 	test("vectors of different lengths are 503 dim-mismatch, never a 500", async () => {
 		const { deps } = fake(
 			{},
-			{ answer: async () => ({ ok: true, vectors: [Float32Array.from([1, 0, 0]), Float32Array.from([1, 0])], model: "test-model", dim: 3 }) },
+			{ answer: async () => ({ ok: true, vectors: [Float32Array.from([1, 0, 0]), Float32Array.from([1, 0])], model: "test-model", dim: 3, plane: "local" }) },
 		);
 		const reply = await corpusNeardupReply(deps, request([item("a.md", "a"), item("b.md", "b")]), "omp");
 		expect(refusal(reply)).toEqual({ status: 503, reason: "corpus.embeddings-unavailable", detail: "dim-mismatch" });
 	});
 
 	test("an answer with the wrong number of vectors is 503 bad-response", async () => {
-		const { deps } = fake({}, { answer: async () => ({ ok: true, vectors: [Float32Array.from([1, 0, 0])], model: "test-model", dim: 3 }) });
+		const { deps } = fake({}, { answer: async () => ({ ok: true, vectors: [Float32Array.from([1, 0, 0])], model: "test-model", dim: 3, plane: "local" }) });
 		const reply = await corpusNeardupReply(deps, request([item("a.md", "a"), item("b.md", "b")]), "omp");
 		expect(refusal(reply)).toEqual({ status: 503, reason: "corpus.embeddings-unavailable", detail: "bad-response" });
 	});
@@ -299,7 +300,7 @@ describe("a large comparison does not hold the event loop", () => {
 	const vectorOf = (index: number): Float32Array => Float32Array.from({ length: DIMENSION }, (_, k) => Math.sin(((index === COUNT - 1 ? 0 : index) + 1) * (k + 1)));
 
 	function large(yieldFn?: () => Promise<void>): NeardupDeps {
-		const answer = async (texts: readonly string[]): Promise<TeiEmbedResult> => ({ ok: true, vectors: texts.map((text) => vectorOf(Number(text.slice("doc-".length)))), model: "test-model", dim: DIMENSION });
+		const answer = async (texts: readonly string[]): Promise<EmbeddingResult> => ({ ok: true, vectors: texts.map((text) => vectorOf(Number(text.slice("doc-".length)))), model: "test-model", dim: DIMENSION, plane: "local" });
 		return { ...fake({}, { answer }).deps, ...(yieldFn === undefined ? {} : { yieldFn }) };
 	}
 

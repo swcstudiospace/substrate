@@ -205,6 +205,8 @@ import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
+import { parseTailnetTeiConfig, tailnetToTeiConfig } from "./tailnet-tei-config.ts";
+import { createEmbedRouter } from "./embed-router.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
@@ -2006,10 +2008,41 @@ export class Substrate {
 		if (remoteTarget.kind !== "default") {
 			process.stderr.write("[substrate] embedding plane: remote TEI profile active\n");
 		}
-		this.teiClient = createTeiClient(
-			remoteTarget.kind === "remote" ? remoteToTeiConfig(remoteTarget.config) : config.tei,
-			{ fetch: this.teiFetch },
-		);
+		// The dual embedding plane (SB-2, SPE-45215): the router owns the door whenever the
+		// remote profile does not. Local first (the shared `tei` gated fetch, exactly as
+		// before); the tailnet standby as its peer when enrolled, on the plain fetch seam —
+		// one plane's outage must not open the other's breaker, so the router's health
+		// state is the tailnet plane's isolation. A refused tailnet config never refuses
+		// boot: it is logged once and the local plane serves alone. The remote profile
+		// keeps its own wiring untouched and the tailnet plane does not enrol beside it.
+		const tailnetResult = parseTailnetTeiConfig(process.env);
+		if (remoteTarget.kind === "remote") {
+			if (tailnetResult.ok) {
+				process.stderr.write("[substrate] embedding plane: tailnet plane configured but the remote TEI profile owns the door; not enrolled\n");
+			}
+			this.teiClient = createTeiClient(remoteToTeiConfig(remoteTarget.config), { fetch: this.teiFetch });
+		} else if (tailnetResult.ok) {
+			const localClient = createTeiClient(config.tei, { fetch: this.teiFetch });
+			const tailnetClient = createTeiClient(
+				tailnetToTeiConfig(tailnetResult.config, {
+					...(config.tei?.model ? { model: config.tei.model } : {}),
+					...(config.tei?.dim ? { dim: config.tei.dim } : {}),
+				}),
+				{ fetch: stores?.teiFetch ?? fetch },
+			);
+			this.teiClient = createEmbedRouter({
+				members: [
+					{ plane: "local", client: localClient },
+					{ plane: "tailnet", client: tailnetClient },
+				],
+			});
+			process.stderr.write("[substrate] embedding plane: dual plane active (local first, tailnet peer; health-probed fall-over)\n");
+		} else {
+			if (tailnetResult.reason !== "disabled") {
+				process.stderr.write(`[substrate] embedding plane: tailnet config ${tailnetResult.reason}; local plane serves alone\n`);
+			}
+			this.teiClient = createEmbedRouter({ members: [{ plane: "local", client: createTeiClient(config.tei, { fetch: this.teiFetch }) }] });
+		}
 		this.embeddings = createEmbeddingService({
 			client: this.teiClient,
 			cache: this.cache,

@@ -11,10 +11,16 @@
  * The cache is read only once the model and dimension are known (pinned, or learned from a first answer), because the
  * key needs the model and a hit has to be compared with the dimension. The first call after a start with no pins is
  * therefore all misses; it still writes.
+ *
+ * Every answer the service gives carries its provenance (SB-2): the plane that served the vectors, `cache`
+ * when every vector came from the cache, or `mixed` when the cache and a plane shared the answer. A cached
+ * vector's origin plane is not recorded — the key names the model, never the plane — so cache answers are
+ * named for what they are.
  */
 import { createHash } from "node:crypto";
 import { decodeEmbeddingBytes, type ReadThroughCache } from "./cache.ts";
-import { MAX_TEXTS_PER_CALL, clampText, type TeiClient, type TeiEmbedOptions, type TeiEmbedResult } from "./planes/tei.ts";
+import type { EmbedPlaneSnapshot } from "./embed-router.ts";
+import { MAX_TEXTS_PER_CALL, clampText, type TeiClient, type TeiEmbedOptions, type TeiPlane, type TeiReason } from "./planes/tei.ts";
 
 /** The cache surface the service uses; the production `ReadThroughCache` has it. */
 export type EmbeddingCacheStore = Pick<ReadThroughCache, "peekMany" | "putEntry">;
@@ -27,12 +33,28 @@ export interface EmbeddingServiceDeps {
 	cacheEnabled: boolean;
 	/** `SUBSTRATE_EMBED_CACHE_TTL_S`: seconds every written entry lives. */
 	ttlS: number;
+	/** The plane a bare client stands for when its answers carry no stamp of their own. Default `local`. The dual-plane router stamps every answer itself, so this only names a single-client wiring. */
+	clientPlane?: TeiPlane;
 }
 
+/**
+ * Where an embed answer's vectors came from (SB-2): a plane, `cache` when every vector came from the
+ * `emb` cache, or `mixed` when the cache and a plane shared the answer. Closed: consumers switch on it.
+ */
+export const EMBED_ANSWER_PLANES = ["local", "tailnet", "cache", "mixed"] as const;
+export type EmbedAnswerPlane = (typeof EMBED_ANSWER_PLANES)[number];
+
+/** The service's embed answer: the client's answer plus its provenance. Failure answers are the client's, unchanged. */
+export type EmbeddingResult =
+	| { ok: true; vectors: Float32Array[]; model: string; dim: number; plane: EmbedAnswerPlane }
+	| { ok: false; reason: TeiReason };
+
 export interface EmbeddingService {
-	embed(texts: readonly string[], options?: TeiEmbedOptions): Promise<TeiEmbedResult>;
+	embed(texts: readonly string[], options?: TeiEmbedOptions): Promise<EmbeddingResult>;
 	/** The client's view, for the fabric: model, dimension, last latency. */
 	snapshot: TeiClient["snapshot"];
+	/** The planes' standing, when the client is the dual-plane router; empty for a bare client. SB-9's health surface reads this. */
+	planes(): EmbedPlaneSnapshot[];
 }
 
 /** What a cached vector is stored as. */
@@ -62,10 +84,14 @@ export function decodeVector(stored: StoredVector, dim: number): Float32Array | 
 export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingService {
 	const { client } = deps;
 
-	async function embed(texts: readonly string[], options?: TeiEmbedOptions): Promise<TeiEmbedResult> {
+	async function embed(texts: readonly string[], options?: TeiEmbedOptions): Promise<EmbeddingResult> {
 		const cache = deps.cache;
 		// Not configured, or no cache: the client answers, and an unconfigured client sends nothing.
-		if (!client.configured || !deps.cacheEnabled || cache === null || texts.length === 0) return client.embed(texts, options);
+		if (!client.configured || !deps.cacheEnabled || cache === null || texts.length === 0) {
+			const direct = await client.embed(texts, options);
+			if (!direct.ok) return direct;
+			return { ...direct, plane: direct.plane ?? deps.clientPlane ?? "local" };
+		}
 		// The same bound as the client's, checked on the ORIGINAL count before any text is clamped, hashed or looked up, so
 		// the answer does not depend on the cache and a huge call allocates nothing.
 		if (texts.length > MAX_TEXTS_PER_CALL) return { ok: false, reason: "input-refused" };
@@ -95,9 +121,11 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 		const missing = unique.filter((text) => !found.has(text));
 		let model = known.model ?? "";
 		let dim = known.dim ?? 0;
+		let freshPlane: TeiPlane | undefined;
 		if (missing.length > 0) {
 			const fresh = await client.embed(missing, options);
 			if (!fresh.ok) return fresh;
+			freshPlane = fresh.plane;
 			model = fresh.model;
 			dim = fresh.dim;
 			missing.forEach((text, index) => {
@@ -113,7 +141,9 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 			if (vector === undefined) return { ok: false, reason: "bad-response" };
 			vectors.push(vector);
 		}
-		return { ok: true, vectors, model, dim };
+		const fromCache = unique.length - missing.length;
+		const plane: EmbedAnswerPlane = missing.length === 0 ? "cache" : fromCache > 0 ? "mixed" : (freshPlane ?? deps.clientPlane ?? "local");
+		return { ok: true, vectors, model, dim, plane };
 	}
 
 	/** Writes the fresh vectors, a chunk at a time, and stops at the first refusal: a cache that is down is not asked again by this call. */
@@ -131,5 +161,10 @@ export function createEmbeddingService(deps: EmbeddingServiceDeps): EmbeddingSer
 		}
 	}
 
-	return { embed, snapshot: () => client.snapshot() };
+	function planes(): EmbedPlaneSnapshot[] {
+		const candidate = client as TeiClient & { planesSnapshot?: () => EmbedPlaneSnapshot[] };
+		return typeof candidate.planesSnapshot === "function" ? candidate.planesSnapshot() : [];
+	}
+
+	return { embed, snapshot: () => client.snapshot(), planes };
 }

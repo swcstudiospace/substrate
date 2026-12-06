@@ -22,8 +22,7 @@ import {
 	type NeardupPair,
 } from "@substrate/corpus";
 import type { CorpusSettings } from "../config.ts";
-import type { EmbeddingService } from "../embed.ts";
-import type { TeiEmbedResult } from "../planes/tei.ts";
+import type { EmbeddingResult, EmbeddingService } from "../embed.ts";
 import type { Surface } from "../types.ts";
 import { corpusGate } from "./ingest.ts";
 import { refusal, type CorpusFailure, type CorpusReply } from "./service.ts";
@@ -83,7 +82,7 @@ export async function corpusNeardupReply(deps: NeardupDeps, raw: unknown, surfac
 	}
 
 	// The service settles to a value and never rejects; a rejection would still be an unavailable service, not a 500.
-	const result: TeiEmbedResult = await deps.embeddings.embed(embedded.map((item) => item.text)).catch((): TeiEmbedResult => ({ ok: false, reason: "unavailable" }));
+	const result: EmbeddingResult = await deps.embeddings.embed(embedded.map((item) => item.text)).catch((): EmbeddingResult => ({ ok: false, reason: "unavailable" }));
 	if (!result.ok) return embeddingsUnavailable(result.reason);
 	if (result.vectors.length !== embedded.length) return embeddingsUnavailable("bad-response");
 	const { vectors: embeddings, model, dim } = result;

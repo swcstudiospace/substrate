@@ -38,8 +38,13 @@ export const TEI_REASONS = [
 ] as const;
 export type TeiReason = (typeof TEI_REASONS)[number];
 
+/** The embedding planes an answer can name. Closed: answers and status surfaces switch on it. */
+export const TEI_PLANES = ["local", "tailnet"] as const;
+export type TeiPlane = (typeof TEI_PLANES)[number];
+
+/** An embed answer. `plane` is set by the dual-plane router on every answer it serves (SB-2); a bare client leaves it unset. */
 export type TeiEmbedResult =
-	| { ok: true; vectors: Float32Array[]; model: string; dim: number }
+	| { ok: true; vectors: Float32Array[]; model: string; dim: number; plane?: TeiPlane }
 	| { ok: false; reason: TeiReason };
 
 /** The facts of `GET /info` the client uses. */
