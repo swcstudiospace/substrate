@@ -8259,9 +8259,10 @@ export class Substrate {
 		// no hashes are saved, and the next pass retries everything. Bound the
 		// batch size and the work per pass instead; progress resumes through the
 		// saved hashes. Six pages stay inside the budget even when extraction runs
-		// ~30s per document; eight batches bound a pass to ~48 pages.
+		// ~30s per document; thirty-two batches bound a pass to ~192 pages while
+		// the duplicate settlement keeps most batches to fast original lookups.
 		const PLANNING_PASS_MAX_PAGES = 6;
-		const PLANNING_PASS_MAX_BATCHES = 8;
+		const PLANNING_PASS_MAX_BATCHES = 32;
 		const paced: { dataset: string; batch: PlanningPage[] }[] = [];
 		for (const { dataset, batch } of batches)
 			for (let i = 0; i < batch.length; i += PLANNING_PASS_MAX_PAGES) paced.push({ dataset, batch: batch.slice(i, i + PLANNING_PASS_MAX_PAGES) });
@@ -8270,6 +8271,7 @@ export class Substrate {
 		let ingestOk = true;
 		let ingested = 0;
 		let ingestFailed = 0;
+		let firstFailure: string | undefined;
 		for (const { dataset, batch } of due) {
 			const outcome = await this.ingestDocs({ dataset, pages: batch }, "substrate");
 			if (!outcome.ok) {
@@ -8279,10 +8281,13 @@ export class Substrate {
 				// a systematic refusal can cause.
 				ingestOk = false;
 				ingestFailed += batch.length;
+				firstFailure ??= outcome.reason;
 				continue;
 			}
-			ingested += outcome.results.filter((result) => result.status !== "failed").length;
-			ingestFailed += outcome.results.filter((result) => result.status === "failed").length;
+			const failedResults = outcome.results.filter((result) => result.status === "failed");
+			ingested += outcome.results.length - failedResults.length;
+			ingestFailed += failedResults.length;
+			if (failedResults.length > 0) firstFailure ??= failedResults[0]?.error ?? "unknown page failure";
 				// A result names its page by source URL: a checkout's absolute file URL, which no other checkout shares. The repo path
 				// alone would not do, since two checkouts can hold the same relative path.
 				const keyBySource = new Map<string | undefined, string>(batch.map((page) => [page.source_url, planningPageKey(page.checkout, page.path)] as const));
@@ -8297,7 +8302,7 @@ export class Substrate {
 				}
 			await this.savePlanningHashes(stored);
 		}
-		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}\n`);
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}${firstFailure !== undefined ? `, first failure: ${redact(firstFailure).slice(0, 160)}` : ""}\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
 			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
