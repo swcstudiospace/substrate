@@ -28,6 +28,7 @@ import { acknowledgeSteeringWithState, DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_IN
 import { projectLoopTransitions } from "./loop-graph.ts";
 import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
+import { graphNodeTrace, graphTrace } from "./loop-trace.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError } from "./loop-htil-bus.ts";
 import { ConformanceError } from "./loop-conformance.ts";
@@ -1441,6 +1442,18 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		if (!outcome.ok) return { ok: false as const, body: outcome.body };
 		return { ok: true as const, ...transitionEventsFromLedger(outcome.result.events) };
 	};
+	// FSM Program SB-5 (SPE-45223): the trace assembly reads the graph's raw
+	// ledger rows (every kind, payloads included) — classification is the
+	// assembly's work, in loop-trace.ts. Same fetch discipline as
+	// loopTransitionsFor: ascending, capped at MAX_QUERY_LIMIT.
+	const loopRowsFor = async (graphId: string) => {
+		const outcome = await substrate.queryEventsFor(
+			{ graph_id: graphId, order: "asc", limit: MAX_QUERY_LIMIT, include_payload: true },
+			callerSurface,
+		);
+		if (!outcome.ok) return { ok: false as const, body: outcome.body };
+		return { ok: true as const, rows: outcome.result.events as unknown[] };
+	};
 	const loopGraphFor = async (route: string, graphId: string) => {
 		const graphGate = await substrate.scopedGraphRefusal(route, callerSurface, graphId);
 		if (graphGate !== null) return { ok: false as const, reply: refusalReply(graphGate.body) };
@@ -1536,6 +1549,61 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const transitions = await loopTransitionsFor({ graph_id });
 			if (!transitions.ok) return refusalReply(transitions.body);
 			return json(loopGraphHealthQuery(loopDeps, found.graph, transitions.events));
+		},
+	);
+
+	// FSM Program SB-5 (SPE-45223): the five-layer loop trace, beside the
+	// graph queries. Layers are Swarm X10's taxonomy (ultrathink, swarm,
+	// workbook, realm, pstack); a layer with no recorded transitions is
+	// reported marker-only or absent with a reason — never synthesised.
+	// Every answer carries the drift section and the assembly latency
+	// measured against the brief budget. Ids, states and counters only.
+	server.registerTool(
+		"graph_trace",
+		{
+			title: "Get a graph's five-layer loop trace",
+			description:
+				"The graph's transitions assembled into the five loop layers (ultrathink, swarm, workbook, realm, " +
+				"pstack), ordered by ledger position, grouped by node, each entry carrying its native seq and seq " +
+				"space. A layer with no recorded transitions reads marker-only or absent with a reason. Also " +
+				"carries `drift` (the projection watermark versus the FSM truth) and `latency` (assembly ms " +
+				"against the brief budget). Ids, states and counters only.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id }) => {
+			const found = await loopGraphFor("graph_trace", graph_id);
+			if (!found.ok) return found.reply;
+			const fetched = await loopRowsFor(graph_id);
+			if (!fetched.ok) return refusalReply(fetched.body);
+			return json(graphTrace(loopDeps, found.graph, fetched.rows, { nowMs: Date.now(), rowCap: MAX_QUERY_LIMIT }));
+		},
+	);
+
+	server.registerTool(
+		"graph_node_trace",
+		{
+			title: "Get one node's five-layer loop trace",
+			description:
+				"One node's transitions across the five loop layers (ultrathink, swarm, workbook, realm, pstack), " +
+				"ordered by ledger position, each entry carrying its native seq and seq space. A layer with no " +
+				"recorded transitions for this node reads marker-only or absent with a reason — an unsandboxed " +
+				"node's realm layer says so. Also carries the graph's `drift` section and the assembly `latency`. " +
+				"Ids, states and counters only.",
+			inputSchema: { graph_id: z.string(), node_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id, node_id }) => {
+			const found = await loopGraphFor("graph_node_trace", graph_id);
+			if (!found.ok) return found.reply;
+			const fetched = await loopRowsFor(graph_id);
+			if (!fetched.ok) return refusalReply(fetched.body);
+			const answer = graphNodeTrace(loopDeps, found.graph, fetched.rows, node_id, { nowMs: Date.now(), rowCap: MAX_QUERY_LIMIT });
+			const known = found.graph.nodes.some((node) => node.node_id === node_id);
+			if (!known && answer.entries.length === 0 && answer.layers.every((layer) => layer.presence === "absent")) {
+				return text(`No node ${node_id} in graph ${graph_id}.`);
+			}
+			return json(answer);
 		},
 	);
 

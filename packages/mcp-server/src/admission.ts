@@ -300,6 +300,8 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	graph_node_history: "read",
 	graph_blocked_by: "read",
 	graph_health: "read",
+	graph_trace: "read",
+	graph_node_trace: "read",
 	contract_registry: "read",
 	htil_queue: "read",
 	conformance_verdicts: "read",

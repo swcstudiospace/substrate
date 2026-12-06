@@ -154,6 +154,41 @@ characters of `[A-Za-z0-9._:-]`, one swarm `correlation_id` bound to exactly
 one Graph ID (atomic insert-or-get; `created`/`existing`/`unbound`). Do not
 conflate the two patterns.
 
+## 6. The five-layer loop trace (FSM Program SB-5, F4)
+
+Sources: `packages/mcp-server/src/loop-trace.ts` (assembly), wired as the
+`graph_trace` / `graph_node_trace` read tools in
+`packages/mcp-server/src/mcp.ts`, beside the graph queries of §1–§2.
+
+- Layers are Swarm X10's taxonomy (`swarm/loop_trace.py`), one trace
+  concept across the stack: `ultrathink`, `swarm`, `workbook`, `realm`,
+  `pstack`, in that canonical order. Classification is by ledger payload
+  shape: an F1 contract event (`kind: "transition"` with a string
+  `table`) belongs to the layer its table's prefix names, except
+  `swarm.workbook`, which is the workbook layer; a substrate envelope
+  transition (`payload.action: "loop.transition"`) is the ultrathink
+  layer, or pstack when a state carries the `pstack:` prefix the
+  loop-pstack mapper preserves. An F1 table with any other prefix is
+  **unclassified**: counted, and named by table in the answer — never
+  forced into a layer.
+- Ordering is the ledger stream position (`ledger_pos`). An entry also
+  carries its native `seq` with its `seq_space` (`envelope` or
+  `f1:<table>`): the two seq spaces are never merged into one numbering.
+- A layer with no transition entries for the node (or graph) reads
+  `marker-only` or `absent`, with a reason — never a synthesised entry.
+  Today's known marker case: Swarm's tee (`substrate_tee.py`) does not
+  carry F1 fields into the substrate payload, so a tee'd transition
+  evidences the swarm layer without detail until the tee carries them.
+- Every answer carries the drift section of §2 (the same computation
+  the graph queries use), the row window (`returned` / `cap` /
+  `cap_reached` — the fetch is capped and says so), and a `latency`
+  block: the measured assembly time against the brief budget
+  (`DEFAULT_GRAPH_BRIEF_BUDGET_MS`). The measured p95 for the pure
+  assembly is recorded in the SB-5 phase VERIFICATION, not asserted
+  here.
+- Redaction follows the note below: ids, states, phases, tables,
+  counters and instants only.
+
 ## Redaction note
 
 Projection surfaces carry ids, counts, checksums (prefixes only), enums,
