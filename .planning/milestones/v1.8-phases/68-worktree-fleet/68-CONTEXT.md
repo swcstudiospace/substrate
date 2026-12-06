@@ -19,3 +19,7 @@ Inventory, hygiene, conflict forecasts and disk limits for the git worktrees tha
 
 ## Canonical references
 `packages/worktree-snapshot` (rollback snapshots), `packages/projector`, `docs/swarm-workspace.md`, `docs/coordination.md`, `scripts/doctor-runtime.ts`
+
+## Decision (2026-12-06, owner-approved option A, SPE-45050 C4, executed as SPE-45051)
+
+The workspace guard stays wired to its existing caller, `prune --execute`, which runs it before each removal with `SUBSTRATE_WORKTREE_GUARD_ALLOW` as the only bypass: no new removal path is added, every refusal stays fail-closed (including the known over-refusal where a squash-merged head counts as unpushed by `rev-list`, which is proven by test rather than relaxed), and the guard gains a single root-validation entry plus deterministic refusal ordering with edge-case tests (null, empty, oversize, duplicate, concurrent, timeout, permission, partial-write) to show an unknown fact is never a pass.
