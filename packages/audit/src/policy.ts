@@ -170,6 +170,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// FSM Program SB-3: the conformance verdict + corpus reads — verdicts, failing walks and the corpus registration, like htil_queue.
 	"conformance_verdicts",
 	"conformance_corpus",
+	// FSM Program SB-5: the five-layer trace reads — ids, states, tables and counters only, like graph_health.
+	"graph_trace",
+	"graph_node_trace",
 ]);
 
 /**
