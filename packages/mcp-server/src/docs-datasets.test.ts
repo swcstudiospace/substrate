@@ -420,6 +420,20 @@ describe("the per-repo dataset registry", () => {
 			expect(Object.fromEntries(backward.datasetOf)).toEqual(Object.fromEntries(forward.datasetOf));
 		}));
 
+	test("a hung owner lookup falls back to the key instead of stalling the registry", () =>
+		inTree(async (base) => {
+			const reposRoot = join(base, "src", "repos");
+			const hung = keyed(mainCheckout(join(reposRoot, "hung-repo")));
+			const hanging: PlanningFs = {
+				...fs,
+				statFile: () => Promise.withResolvers<never>().promise,
+			};
+			const started = Date.now();
+			const registry = await planningDatasetRegistry([hung], hanging, reposRoot);
+			expect(registry.datasetOf.get(hung.key)).toBe(hung.key);
+			expect(Date.now() - started).toBeLessThan(30_000);
+		}), 15_000);
+
 	test("no planning roots name no repo datasets; the known set adds the skills library and the corpus", () =>
 		inTree(async (base) => {
 			const reposRoot = join(base, "src", "repos");
