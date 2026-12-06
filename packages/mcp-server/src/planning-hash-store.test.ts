@@ -210,15 +210,15 @@ describe("the planning refresh with the hash store on", () => {
 
 describe("the planning refresh pacing", () => {
 	test("a large change set goes out in small batches, the pass is capped, and the next pass resumes the rest", async () => {
-		for (let i = 0; i < 60; i++) writeFileSync(join(dir, ".planning", `page-${String(i).padStart(2, "0")}.md`), `# Page ${i}\n\nBody ${i}.\n`);
-		const all = [ROADMAP, STATE, ...Array.from({ length: 60 }, (_, i) => `.planning/page-${String(i).padStart(2, "0")}.md`)];
+		for (let i = 0; i < 200; i++) writeFileSync(join(dir, ".planning", `page-${String(i).padStart(3, "0")}.md`), `# Page ${i}\n\nBody ${i}.\n`);
+		const all = [ROADMAP, STATE, ...Array.from({ length: 200 }, (_, i) => `.planning/page-${String(i).padStart(3, "0")}.md`)];
 		const store = memoryPlanningHashStore();
 		const first = server(ON, store);
 		await first.refresh();
-		expect(first.batches.length).toBe(8);
+		expect(first.batches.length).toBe(32);
 		for (const batch of first.batches) expect(batch.length).toBeLessThanOrEqual(6);
 		const sent = first.batches.flat();
-		expect(sent).toHaveLength(48);
+		expect(sent).toHaveLength(192);
 		const second = server(ON, store);
 		await second.refresh();
 		expect(second.batches.flat().sort()).toEqual(all.filter((page) => !sent.includes(page)).sort());
