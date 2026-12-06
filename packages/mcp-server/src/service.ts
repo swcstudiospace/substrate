@@ -8251,16 +8251,34 @@ export class Substrate {
 				group.push(page);
 				byDataset.set(dataset, group);
 			}
-			const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
+		const batches = [...byDataset].flatMap(([dataset, group]) => (batchPagesForIngest(group) as PlanningPage[][]).map((batch) => ({ dataset, batch })));
+		// The LightRAG pipeline settles a document only after extraction, and the
+		// bulk wait budget caps at five minutes: a batch sized only by bytes can
+		// hold hundreds of pages and never settle in time, so the whole pass fails,
+		// no hashes are saved, and the next pass retries everything. Bound the
+		// batch size and the work per pass instead; progress resumes through the
+		// saved hashes. Six pages stay inside the budget even when extraction runs
+		// ~30s per document; eight batches bound a pass to ~48 pages.
+		const PLANNING_PASS_MAX_PAGES = 6;
+		const PLANNING_PASS_MAX_BATCHES = 8;
+		const paced: { dataset: string; batch: PlanningPage[] }[] = [];
+		for (const { dataset, batch } of batches)
+			for (let i = 0; i < batch.length; i += PLANNING_PASS_MAX_PAGES) paced.push({ dataset, batch: batch.slice(i, i + PLANNING_PASS_MAX_PAGES) });
+		const due = paced.slice(0, PLANNING_PASS_MAX_BATCHES);
+		const deferred = paced.length - due.length;
 		let ingestOk = true;
 		let ingested = 0;
 		let ingestFailed = 0;
-		for (const { dataset, batch } of batches) {
+		for (const { dataset, batch } of due) {
 			const outcome = await this.ingestDocs({ dataset, pages: batch }, "substrate");
 			if (!outcome.ok) {
+				// A timed-out batch no longer poisons the pass: later batches still
+				// proceed, successes still save hashes, and the failed batch stays
+				// pending for the next pass. The per-pass cap above bounds the churn
+				// a systematic refusal can cause.
 				ingestOk = false;
 				ingestFailed += batch.length;
-				break;
+				continue;
 			}
 			ingested += outcome.results.filter((result) => result.status !== "failed").length;
 			ingestFailed += outcome.results.filter((result) => result.status === "failed").length;
@@ -8278,7 +8296,7 @@ export class Substrate {
 				}
 			await this.savePlanningHashes(stored);
 		}
-		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed\n`);
+		process.stderr.write(`[substrate] planning refresh (${reason}): ingested ${ingested} page(s), ${ingestFailed} failed${deferred > 0 ? `, ${deferred} batch(es) deferred` : ""}\n`);
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
 			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
