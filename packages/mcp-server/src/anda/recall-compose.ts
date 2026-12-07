@@ -165,6 +165,18 @@ function cloneRecall(value: ComposedRecall): ComposedRecall {
 	};
 }
 
+/** Guard a cache entry before use: malformed values are treated as a miss, never thrown. */
+function isValidCacheEntry(
+	entry: unknown,
+): entry is { value: ComposedRecall; storedAtMs: number } {
+	if (entry === null || typeof entry !== "object") return false;
+	const candidate = entry as { value?: unknown; storedAtMs?: unknown };
+	if (typeof candidate.storedAtMs !== "number" || !Number.isFinite(candidate.storedAtMs)) return false;
+	const value = candidate.value as ComposedRecall | null | undefined;
+	if (value === null || typeof value !== "object") return false;
+	return Array.isArray(value.hits) && Array.isArray(value.degradedReasons) && Array.isArray(value.statePath);
+}
+
 /** Compose one recall question across the nexus and the three injected sources. Never rejects. */
 export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps): Promise<ComposedRecall> {
 	const runId = sha256Hex(JSON.stringify([input.space, input.query, input.surface]));
@@ -177,7 +189,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	step("start");
 
 	// An empty (or whitespace-only) query is an input error: no cache, source, nexus or persist call at all.
-	if (input.query.trim() === "") {
+	if (typeof input.query !== "string" || input.query.trim() === "") {
 		step("fail");
 		return {
 			state: "error",
@@ -194,7 +206,13 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	const ttlS = clampTtlS(input.ttlS);
 	const staleMs =
 		input.staleMs !== undefined && Number.isFinite(input.staleMs) ? Math.max(0, input.staleMs) : ttlS * 2_000;
-	const nowMs = deps.now();
+	let nowMs: number;
+	try {
+		const nowValue = deps.now();
+		nowMs = typeof nowValue === "number" && Number.isFinite(nowValue) ? nowValue : Date.now();
+	} catch {
+		nowMs = Date.now();
+	}
 	const cacheKey = recallCacheKey(input.space, input.query);
 
 	let staleValue: ComposedRecall | null = null;
@@ -206,12 +224,17 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		} catch {
 			entry = null;
 		}
+		if (entry !== null && !isValidCacheEntry(entry)) entry = null;
 		if (entry !== null) {
 			const ageMs = nowMs - entry.storedAtMs;
 			if (ageMs <= ttlS * 1_000) {
-				return { ...cloneRecall(entry.value), cache: "hit" };
+				try {
+					return { ...cloneRecall(entry.value), cache: "hit" };
+				} catch {
+					entry = null;
+				}
 			}
-			if (ageMs <= staleMs) staleValue = entry.value;
+			if (entry !== null && ageMs <= staleMs) staleValue = entry.value;
 		}
 	}
 

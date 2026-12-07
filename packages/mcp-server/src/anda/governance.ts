@@ -207,15 +207,17 @@ export async function applySupersessionPlan(
 	}
 
 	for (const item of revise) {
+		const assertionId = item?.assertionId ?? "";
 		let result: NexusResult<{ revised: boolean }>;
 		try {
 			result = await port.revise({ space, assertionId: item.assertionId, text: item.text, idempotencyKey: item.idempotencyKey });
 		} catch {
 			result = { ok: false, reason: "unavailable" };
 		}
-		applied.revise.push({ assertionId: item.assertionId, result });
+		applied.revise.push({ assertionId, result });
 	}
 	for (const item of forgetDryRun) {
+		const assertionId = item?.assertionId ?? "";
 		const dryRun = !confirmForget;
 		let result: NexusResult<ForgetOutput>;
 		try {
@@ -223,7 +225,7 @@ export async function applySupersessionPlan(
 		} catch {
 			result = { ok: false, reason: "unavailable" };
 		}
-		applied.forget.push({ assertionId: item.assertionId, dryRun, result });
+		applied.forget.push({ assertionId, dryRun, result });
 	}
 	return applied;
 }
