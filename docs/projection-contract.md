@@ -288,6 +288,52 @@ uniformity and a surface, not a second fold.
 - Redaction follows the note below: ids, states, counters and
   instants only.
 
+## 9. The Stack Release Train (FSM Program SB-6, F5)
+
+Sources: `packages/mcp-server/src/loop-train.ts` (intake, the joint
+construction, citation serving), wired as the `train_citation` read
+tool in `packages/mcp-server/src/mcp.ts`; intake and run-building
+are operator-run (`packages/mcp-server/src/train-run.ts`). Tables:
+`train_closeouts` + `train_runs` (migration steps 61–62).
+
+- The train format is the contributing project's, verbatim
+  (Ultrathink's UT-8, `train-proof.ts`): a closeout record is
+  `{ project, milestone, treeHash, ciVerdictHash }` — field names
+  exactly as declared there — and the closeout hash is sha256 over
+  the record's canonical JSON (keys sorted at every depth, string
+  values as literal UTF-8, never `\u`-escaped: an escaping
+  canonicaliser computes a different hash for any record whose
+  milestone carries a non-ASCII character, and the intake's
+  recompute check would refuse it). Intake recomputes the hash and
+  refuses a presented hash that does not recompute.
+- A closeout is immutable once taken in: the same (project,
+  milestone) with the same hash is an idempotent re-intake; with a
+  different hash it is refused. A re-shipped milestone is filed
+  under a new milestone name, never a rewritten closeout.
+- A run joins named closeouts with the hourly root (the latest
+  gate-batch root the notary produced for the window, supplied to
+  the run builder and validated as a sha256 hash — the run names
+  the root it joined). Leaf order is declared: closeout hashes
+  sorted by (project, milestone) ascending, the hourly root last;
+  a leaf's position is its index in that order.
+- The joint tree is the TRAIN convention, not the ledger's: sha256
+  over the raw byte concatenation of hash pairs, walked by
+  position parity, odd levels duplicating the last leaf, a
+  one-leaf tree's root equal to the leaf. It is a different
+  instrument from the ledger's RFC 6962 event tree
+  (`@substrate/ledger`) and neither is translated into the other —
+  citations are built to verify under UT-8's
+  `verifyInclusionProof`, and the facade verifies every citation
+  with the same walk before serving it.
+- A run carries the anchor record that WOULD be submitted via the
+  existing anchor path (memo-only, roots only: joint root, run id,
+  leaf count) and `submitted: false`. The first real devnet submit
+  is the owner's authorization (SPE-45268), filed as an HTIL bus
+  item at SB-6's close; nothing in the train signs, submits, or
+  reads a key.
+- Redaction follows the note below: ids, hashes, states and
+  counters only.
+
 ## Redaction note
 
 Projection surfaces carry ids, counts, checksums (prefixes only), enums,
