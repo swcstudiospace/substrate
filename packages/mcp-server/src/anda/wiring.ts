@@ -314,7 +314,7 @@ export class AndaWiring {
 						statePath: ["idle", "loading", "error"],
 						reason: "missing-observe-receipt",
 					};
-					this.#lastDecision = { state: outcome.state, reason: outcome.reason };
+					this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
 					decisions.push(outcome);
 					continue;
 				}
@@ -333,7 +333,7 @@ export class AndaWiring {
 						statePath: ["idle", "loading", "error"],
 						reason: "decision-failed",
 					};
-					this.#lastDecision = { state: outcome.state, reason: outcome.reason };
+					this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
 					decisions.push(outcome);
 				}
 			}
