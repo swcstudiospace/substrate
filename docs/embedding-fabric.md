@@ -62,6 +62,64 @@ The dimension verdict is single-store: the standby serves, by design, the same m
 
 The https remote profile (`SUBSTRATE_TEI_REMOTE*`, TEI-Mac W1) is unchanged: when its gate routes, it owns the door and the tailnet plane does not enrol beside it. The fabric row below still reports one plane's view — the preferred healthy one's, through the router's snapshot; per-plane standing is the service's `planes()` snapshot, which the health surface (SB-9) reads.
 
+## Embedding economics (SB-9)
+
+The router keeps per-plane accounting now, and the health surface
+shows both planes' numbers. For every plane the router tracks —
+per process, since boot, never persisted: attempts, served,
+failures by reason, fall-overs served (calls served after an
+earlier candidate failed inside the same request; once a plane is
+marked down the router routes around it directly, which the
+counters show as the down plane's attempts stopping), and a
+bounded ring of the last 128 successful latencies giving p50/p95,
+plus the interactive-class p95 (calls of at most 4 texts) that the
+spillover rule reads. `fabric_status`'s snapshot carries the block
+as `embedding: { planes, economics }` beside the single-plane
+`tei` row; `packages/mcp-server/src/embed-economics.ts` turns the
+snapshots into economics rows and a D6-style panel
+(`renderPlaneEconomicsPanel`) that never fabricates — a plane
+that is not configured renders as not configured, and a plane
+with no serves yet renders its share as an em dash.
+
+The cost model is declared in that module, because the planes'
+prices are not both money. Local is the shared VPS TEI container,
+already running for LightRAG and ingest: marginal cost ~0, the
+real cost contention on a shared plane. Tailnet is the operator's
+Mac mini: electricity plus contention with the operator's own
+desktop use — a borrowed, personal machine, marked scarce and
+spent deliberately.
+
+The selection policy was tuned against SB-9's measurement window
+(2026-12-07; the record is in the phase folder,
+`measurement-window.md`). Live on this host, the local plane's
+single-text p50 is 31.4 ms (p95 76.8 ms) and per-text compute is
+~23–37 ms roughly constant, so a 32-text batch occupies it for
+~0.71 s at p50; the tailnet leg is a fixed ~285 ms round trip
+(263–295 ms, SB-2's discovery) before compute, and the Mac's
+per-text compute is unmeasured while the plane is not configured.
+So: interactive calls stay local-first — 77 ms against a 285 ms
+floor is not a tuning question — and bulk batches (≥ 32 texts)
+spill to the tailnet plane first only when the local plane is
+measurably contended (interactive p95 above 150 ms, ~2× the
+window's unloaded 76.8 ms) and the tailnet plane is eligible. The
+spill's worst case is bounded (+~285 ms on a ~713 ms job if Mac
+compute merely matches this host); its purpose is keeping the
+shared local plane responsive, not a proven speed win. With no
+interactive samples yet, nothing spills; without the wiring's
+`spillover` option, SB-2's policy stands exactly.
+
+The breaker question SB-2 deferred is decided: a dedicated
+`tei-tailnet` breaker is NOT warranted. The first plane-level
+failure already removes the tailnet plane from rotation — stricter
+than a threshold breaker's trip point — and while any plane stays
+eligible a down plane is attempted zero times (the window suite
+pins it: after a dual outage, ten local serves inside the tailnet
+plane's down window attempt it not once). Attempts resume only
+under the all-down probe rule or after the 30 s window. A registry
+breaker would duplicate that state machine inside the fabric's
+closed plane vocabulary; the router's health state remains the
+isolation, now surfaced with its numbers.
+
 ## The fabric row
 
 `fabric_status` reports `tei` as the eighth resource, between `hindsight` and `tailscale-proxy`. It is `unconfigured` without `TEI_URL`. Configured, it shows the endpoint class of `TEI_URL`, the breaker state, and a `detail` of `model`, `modelSource`, `dimension` and `latencyMs`. `model` is the pin, else the model a first embed learned, else the model `GET /info` last named, and `modelSource` says which of `pinned`, `learned`, `observed` or `none` it is (`none` only while `model` is null). An observed model is only what TEI reported: it never keys the cache and never counts as a pin. `dimension` is the pin, else the length of the last good vector. `latencyMs` is the round trip of the last successful request. The row is `ok` only when `GET /health` answered, `GET /info` answered and named the pinned model, and the breaker is closed. The probe asks `/health` first and then `/info`, one try each, one after the other inside one deadline of one second. Side by side, a half-open breaker (which admits one request) would refuse the second, so a TEI that had just recovered would still read as down; in sequence the first probe after recovery reports it available. The probe is shared by fabric calls within a two-second window; `/healthz` never makes it.

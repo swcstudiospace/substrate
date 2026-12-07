@@ -207,7 +207,8 @@ import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
 import { parseTailnetTeiConfig, tailnetToTeiConfig } from "./tailnet-tei-config.ts";
-import { createEmbedRouter } from "./embed-router.ts";
+import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS } from "./embed-router.ts";
+import { planeEconomicsRows } from "./embed-economics.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
@@ -2036,6 +2037,8 @@ export class Substrate {
 					{ plane: "local", client: localClient },
 					{ plane: "tailnet", client: tailnetClient },
 				],
+				// SB-9: the tuned spillover policy, at the measurement window's defaults.
+				spillover: EMBED_SPILLOVER_DEFAULTS,
 			});
 			process.stderr.write("[substrate] embedding plane: dual plane active (local first, tailnet peer; health-probed fall-over)\n");
 		} else {
@@ -10088,11 +10091,14 @@ export class Substrate {
 			},
 			snapshot: () => {
 				const seen = this.teiClient.snapshot();
+				const planes = this.embeddings.planes();
 				return {
 					cache: this.cache.health(),
 					eventBus: { enabled: this.eventBusHealth().enabled },
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
+					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
+					embedding: { planes, economics: planeEconomicsRows(planes) },
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null },
 				};
