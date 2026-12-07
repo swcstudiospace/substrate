@@ -75,7 +75,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isPinnedRepo(value: unknown): value is Record<string, unknown> {
+function isPinnedRepo(value: unknown): value is Record<string, unknown> & { repo: string; commit: string; license: string } {
 	if (!isRecord(value)) return false;
 	return (
 		typeof value.repo === "string" &&
@@ -92,26 +92,73 @@ export function validatePins(pins: unknown): AndaPins | string {
 	if (!isRecord(pins)) return "pins must be a JSON object";
 	const andaBrain = pins.andaBrain;
 	if (!isPinnedRepo(andaBrain)) return "andaBrain needs an https github.com repo, an exact 40-hex commit, and a license";
-	if (typeof andaBrain.cargoPackage !== "string" || andaBrain.cargoPackage.length === 0) {
+	const brainRepo = andaBrain.repo;
+	const brainCommit = andaBrain.commit;
+	const brainLicense = andaBrain.license;
+	const brainCargoPackage = andaBrain.cargoPackage;
+	if (typeof brainCargoPackage !== "string" || brainCargoPackage.length === 0) {
 		return "andaBrain.cargoPackage must be a non-empty string";
 	}
-	const features = andaBrain.features;
-	if (!Array.isArray(features) || features.length === 0 || features.some((f: unknown) => typeof f !== "string" || f.length === 0)) {
+	const brainFeaturesValue = andaBrain.features;
+	if (!Array.isArray(brainFeaturesValue) || brainFeaturesValue.length === 0) {
 		return "andaBrain.features must be a non-empty list of feature names";
+	}
+	const brainFeatures: string[] = [];
+	for (const feature of brainFeaturesValue) {
+		if (typeof feature !== "string" || feature.length === 0) {
+			return "andaBrain.features must be a non-empty list of feature names";
+		}
+		brainFeatures.push(feature);
 	}
 	const andaDb = pins.andaDb;
 	if (!isPinnedRepo(andaDb)) return "andaDb needs an https github.com repo, an exact 40-hex commit, and a license";
-	if (typeof andaDb.nexusPackagePattern !== "string" || andaDb.nexusPackagePattern.length === 0) {
+	const dbRepo = andaDb.repo;
+	const dbCommit = andaDb.commit;
+	const dbLicense = andaDb.license;
+	const dbNexusPackagePattern = andaDb.nexusPackagePattern;
+	if (typeof dbNexusPackagePattern !== "string" || dbNexusPackagePattern.length === 0) {
 		return "andaDb.nexusPackagePattern must be a non-empty string";
 	}
-	if (typeof pins.rustToolchain !== "string" || !/^\d+\.\d+\.\d+$/.test(pins.rustToolchain)) {
+	const rustToolchain = pins.rustToolchain;
+	if (typeof rustToolchain !== "string" || !/^\d+\.\d+\.\d+$/.test(rustToolchain)) {
 		return "rustToolchain must be an exact x.y.z version";
 	}
 	const tsRs = pins.tsRs;
-	if (!isRecord(tsRs) || [tsRs.crate, tsRs.generated, tsRs.regen].some((v) => typeof v !== "string" || v.length === 0)) {
+	if (!isRecord(tsRs)) return "tsRs needs non-empty crate, generated, and regen strings";
+	const tsRsCrate = tsRs.crate;
+	const tsRsGenerated = tsRs.generated;
+	const tsRsRegen = tsRs.regen;
+	if (
+		typeof tsRsCrate !== "string" ||
+		tsRsCrate.length === 0 ||
+		typeof tsRsGenerated !== "string" ||
+		tsRsGenerated.length === 0 ||
+		typeof tsRsRegen !== "string" ||
+		tsRsRegen.length === 0
+	) {
 		return "tsRs needs non-empty crate, generated, and regen strings";
 	}
-	return pins as unknown as AndaPins;
+	return {
+		andaBrain: {
+			repo: brainRepo,
+			commit: brainCommit,
+			license: brainLicense,
+			cargoPackage: brainCargoPackage,
+			features: brainFeatures,
+		},
+		andaDb: {
+			repo: dbRepo,
+			commit: dbCommit,
+			license: dbLicense,
+			nexusPackagePattern: dbNexusPackagePattern,
+		},
+		rustToolchain,
+		tsRs: {
+			crate: tsRsCrate,
+			generated: tsRsGenerated,
+			regen: tsRsRegen,
+		},
+	};
 }
 
 /** The checkout directory for one pinned repo: `<dir>/<name>-<shortsha>`. */
@@ -165,7 +212,28 @@ function parseMetadata(stdout: string): CargoMetadata | string {
 	if (!isRecord(parsed) || typeof parsed.target_directory !== "string" || !Array.isArray(parsed.packages)) {
 		return "cargo metadata JSON is missing target_directory or packages";
 	}
-	return parsed as unknown as CargoMetadata;
+	const targetDirectory = parsed.target_directory;
+	const packages: CargoMetadata["packages"] = [];
+	for (const pkg of parsed.packages) {
+		if (!isRecord(pkg) || typeof pkg.name !== "string") continue;
+		const packageName = pkg.name;
+		const targets: CargoMetadata["packages"][number]["targets"] = [];
+		if (Array.isArray(pkg.targets)) {
+			for (const target of pkg.targets) {
+				if (!isRecord(target) || typeof target.name !== "string") continue;
+				const targetName = target.name;
+				const kind: string[] = [];
+				if (Array.isArray(target.kind)) {
+					for (const entry of target.kind) {
+						if (typeof entry === "string") kind.push(entry);
+					}
+				}
+				targets.push({ name: targetName, kind });
+			}
+		}
+		packages.push({ name: packageName, targets });
+	}
+	return { target_directory: targetDirectory, packages };
 }
 
 /** Release binary paths for one package in a metadata document; empty when it ships no binary. */
