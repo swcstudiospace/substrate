@@ -75,7 +75,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isPinnedRepo(value: unknown): value is { repo: string; commit: string; license: string } {
+function isPinnedRepo(value: unknown): value is Record<string, unknown> {
 	if (!isRecord(value)) return false;
 	return (
 		typeof value.repo === "string" &&
@@ -90,22 +90,25 @@ function isPinnedRepo(value: unknown): value is { repo: string; commit: string; 
 /** Validate the pin manifest. The pins on success; a string is the refusal reason. */
 export function validatePins(pins: unknown): AndaPins | string {
 	if (!isRecord(pins)) return "pins must be a JSON object";
-	if (!isPinnedRepo(pins.andaBrain)) return "andaBrain needs an https github.com repo, an exact 40-hex commit, and a license";
-	if (typeof pins.andaBrain.cargoPackage !== "string" || pins.andaBrain.cargoPackage.length === 0) {
+	const andaBrain = pins.andaBrain;
+	if (!isPinnedRepo(andaBrain)) return "andaBrain needs an https github.com repo, an exact 40-hex commit, and a license";
+	if (typeof andaBrain.cargoPackage !== "string" || andaBrain.cargoPackage.length === 0) {
 		return "andaBrain.cargoPackage must be a non-empty string";
 	}
-	const features = pins.andaBrain.features;
-	if (!Array.isArray(features) || features.length === 0 || features.some((f) => typeof f !== "string" || f.length === 0)) {
+	const features = andaBrain.features;
+	if (!Array.isArray(features) || features.length === 0 || features.some((f: unknown) => typeof f !== "string" || f.length === 0)) {
 		return "andaBrain.features must be a non-empty list of feature names";
 	}
-	if (!isPinnedRepo(pins.andaDb)) return "andaDb needs an https github.com repo, an exact 40-hex commit, and a license";
-	if (typeof pins.andaDb.nexusPackagePattern !== "string" || pins.andaDb.nexusPackagePattern.length === 0) {
+	const andaDb = pins.andaDb;
+	if (!isPinnedRepo(andaDb)) return "andaDb needs an https github.com repo, an exact 40-hex commit, and a license";
+	if (typeof andaDb.nexusPackagePattern !== "string" || andaDb.nexusPackagePattern.length === 0) {
 		return "andaDb.nexusPackagePattern must be a non-empty string";
 	}
 	if (typeof pins.rustToolchain !== "string" || !/^\d+\.\d+\.\d+$/.test(pins.rustToolchain)) {
 		return "rustToolchain must be an exact x.y.z version";
 	}
-	if (!isRecord(pins.tsRs) || [pins.tsRs.crate, pins.tsRs.generated, pins.tsRs.regen].some((v) => typeof v !== "string" || v.length === 0)) {
+	const tsRs = pins.tsRs;
+	if (!isRecord(tsRs) || [tsRs.crate, tsRs.generated, tsRs.regen].some((v) => typeof v !== "string" || v.length === 0)) {
 		return "tsRs needs non-empty crate, generated, and regen strings";
 	}
 	return pins as unknown as AndaPins;

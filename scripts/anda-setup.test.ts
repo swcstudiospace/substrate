@@ -11,6 +11,13 @@ function realPins(): AndaPins {
 	return pins;
 }
 
+/** A mutable deep clone of pins.json for rejection tests: one field corrupted, everything else intact. */
+function mutatedPins(mutate: (pins: Record<string, Record<string, unknown>>) => void): Record<string, Record<string, unknown>> {
+	const pins = structuredClone(pinsJson) as unknown as Record<string, Record<string, unknown>>;
+	mutate(pins);
+	return pins;
+}
+
 describe("parseArgs", () => {
 	test("defaults to check mode under ~/.cache/substrate-anda", () => {
 		expect(parseArgs([])).toEqual({ mode: "check", dir: join(homedir(), ".cache", "substrate-anda") });
@@ -37,26 +44,29 @@ describe("validatePins", () => {
 	});
 
 	test("rejects a short commit sha", () => {
-		const pins = structuredClone(pinsJson) as Record<string, { commit: string }>;
-		const brain = pins.andaBrain;
-		if (brain === undefined) throw new Error("fixture pins must carry andaBrain");
-		brain.commit = "75a71f90";
+		const pins = mutatedPins((p) => {
+			const brain = p.andaBrain;
+			if (brain === undefined) throw new Error("fixture pins must carry andaBrain");
+			brain.commit = "75a71f90";
+		});
 		expect(validatePins(pins)).toBeString();
 	});
 
 	test("rejects a non-https repo", () => {
-		const pins = structuredClone(pinsJson) as Record<string, { repo: string }>;
-		const db = pins.andaDb;
-		if (db === undefined) throw new Error("fixture pins must carry andaDb");
-		db.repo = "http://github.com/ldclabs/anda-db";
+		const pins = mutatedPins((p) => {
+			const db = p.andaDb;
+			if (db === undefined) throw new Error("fixture pins must carry andaDb");
+			db.repo = "http://github.com/ldclabs/anda-db";
+		});
 		expect(validatePins(pins)).toBeString();
 	});
 
 	test("rejects an empty feature list", () => {
-		const pins = structuredClone(pinsJson) as Record<string, { features: string[] }>;
-		const brain = pins.andaBrain;
-		if (brain === undefined) throw new Error("fixture pins must carry andaBrain");
-		brain.features = [];
+		const pins = mutatedPins((p) => {
+			const brain = p.andaBrain;
+			if (brain === undefined) throw new Error("fixture pins must carry andaBrain");
+			brain.features = [];
+		});
 		expect(validatePins(pins)).toBeString();
 	});
 
