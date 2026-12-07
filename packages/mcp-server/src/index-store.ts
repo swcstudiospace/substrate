@@ -1487,6 +1487,30 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists actions_work_orders_status_opened_idx on actions_work_orders (status, opened_at);
 			create index if not exists actions_work_orders_repo_ref_idx on actions_work_orders (repo, ref_kind, ref_number)`,
 	},
+	// KB Module Programme Wave 2 (extraction contract): the yield sidecar on
+	// the corpus manifest. A document the plane reports as processed can still
+	// carry an empty or degraded extraction (the LightRAG LLM bridge serves an
+	// empty extraction, sentinel-marked, when its own breaker is open, and the
+	// plane graphs it without complaint). These columns record the extraction
+	// audit's verdict per row: `yield_state` is null until audited, then
+	// 'verified' or 'quarantined'; `yield_reason` names why a quarantined row
+	// was held ('empty-extraction' or 'degraded-extraction'); `yield_audited_at`
+	// is when the audit last looked. Quarantine is a label, never a delete: the
+	// row and its plane document stay, visible in corpus status, and a later
+	// audit that finds real extraction clears the row back to 'verified'.
+	// Additive and idempotent: three nullable columns, no existing row touched;
+	// an older release never names them.
+	// OPERATORS: rehearse on a restored dump before production, like steps 33 to 35.
+	{
+		version: 64,
+		name: "corpus_documents_extraction_yield_sidecar",
+		phase: "expand",
+		down: `alter table corpus_documents drop column if exists yield_audited_at; alter table corpus_documents drop column if exists yield_reason; alter table corpus_documents drop column if exists yield_state`,
+		sql: `
+			alter table corpus_documents add column if not exists yield_state text constraint corpus_documents_yield_state_check check (yield_state is null or yield_state in ('verified', 'quarantined'));
+			alter table corpus_documents add column if not exists yield_reason text;
+			alter table corpus_documents add column if not exists yield_audited_at timestamptz`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */

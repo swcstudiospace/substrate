@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { CORPUS_NAME_PREFIX, type CorpusDocument, type CorpusEntry } from "@substrate/corpus";
 import type { BulkDocumentOutcome, BulkTextDocument, LightragBulkPlane, PlaneListedDocument, PlaneListing } from "../planes/lightrag-bulk.ts";
 import { planeDocumentIdForName } from "./names.ts";
-import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, MarkedProvenance, RecordedDocument, RefreshedMetadata } from "./store.ts";
+import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, MarkedProvenance, MarkedYield, RecordedDocument, RefreshedMetadata } from "./store.ts";
 
 export function sha256Hex(text: string): string {
 	return createHash("sha256").update(text, "utf8").digest("hex");
@@ -37,6 +37,9 @@ export function makeRow(over: Partial<ManifestRow> & Pick<ManifestRow, "repo" | 
 		manifestSeq: 1,
 		supersededBy: null,
 		ingestedAt: null,
+		yieldState: null,
+		yieldReason: null,
+		yieldAuditedAt: null,
 		...over,
 	};
 }
@@ -84,7 +87,7 @@ export class FakeStore implements CorpusStore {
 		if (this.failRecordOnce.delete(key)) throw new Error("connection lost");
 		this.log.push(`record:${row.path}`);
 		this.seq += 1;
-		this.rows.set(key, { ...row, commit: row.commit ?? null, supersededBy: row.supersededBy ?? null, ingestedAt: new Date(0).toISOString(), state: "active", manifestSeq: this.seq });
+		this.rows.set(key, { ...row, commit: row.commit ?? null, supersededBy: row.supersededBy ?? null, ingestedAt: new Date(0).toISOString(), state: "active", manifestSeq: this.seq, yieldState: null, yieldReason: null, yieldAuditedAt: null });
 	}
 
 	async refreshMetadata(row: RefreshedMetadata): Promise<boolean> {
@@ -113,6 +116,16 @@ export class FakeStore implements CorpusStore {
 		this.seq += 1;
 		this.rows.set(key, { ...held, manifestSeq: this.seq });
 		this.prov.set(key, { prov_class: row.provClass, prov_generated_at: row.provGeneratedAt });
+		return true;
+	}
+
+	async markYield(row: MarkedYield): Promise<boolean> {
+		const key = this.key(row.repo, row.path);
+		const held = this.row(row.repo, row.path);
+		if (held === undefined || held.state !== "active") return false;
+		this.log.push(`yield:${row.path}=${row.yieldState}`);
+		this.seq += 1;
+		this.rows.set(key, { ...held, yieldState: row.yieldState, yieldReason: row.yieldReason, yieldAuditedAt: "2026-01-01T00:00:00.000Z", manifestSeq: this.seq });
 		return true;
 	}
 
@@ -156,6 +169,7 @@ export class FakeStore implements CorpusStore {
 			total: rows.length,
 			active: active.length,
 			tombstoned: rows.length - active.length,
+			quarantined: active.filter((row) => row.yieldState === "quarantined").length,
 			byRepo: [],
 			byKind: [],
 			byTier: [],

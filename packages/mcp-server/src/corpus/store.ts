@@ -28,7 +28,16 @@ export interface ManifestRow {
 	supersededBy: string | null;
 	/** ISO time the current content reached the plane (`ingested_at`, else `updated_at`): a metadata refresh does not move it. Null when the database gave neither. */
 	ingestedAt: string | null;
+	/** The extraction audit's verdict for this row (step-64 sidecar): null until audited. A quarantined row stays active and searchable; the label is the contract, not a removal. */
+	yieldState: YieldState | null;
+	/** Why a quarantined row was held (`empty-extraction` or `degraded-extraction`); null for a verified or unaudited row. */
+	yieldReason: string | null;
+	/** ISO time the extraction audit last looked at this row; null when it never has. */
+	yieldAuditedAt: string | null;
 }
+
+/** The extraction audit's verdict on one manifest row (step-64 sidecar values). */
+export type YieldState = "verified" | "quarantined";
 
 /** What `recordIngested` writes: the document as the plane now holds it. */
 export interface RecordedDocument {
@@ -65,6 +74,15 @@ export interface MarkedProvenance {
 	provClass: ProvenanceClass;
 	/** The header instant as written; null when the header carries none. */
 	provGeneratedAt: string | null;
+}
+
+/** What `markYield` writes: the step-64 extraction-yield sidecar of one file row. */
+export interface MarkedYield {
+	repo: string;
+	path: string;
+	yieldState: YieldState;
+	/** The closed reason for a quarantine (`empty-extraction` or `degraded-extraction`); null clears it for a verified row. */
+	yieldReason: string | null;
 }
 
 /** What the Merkle root covers of one document. */
@@ -117,6 +135,13 @@ export interface CorpusStore {
 	 * recorded: a failed sidecar write fails the commit, so the graph and the sidecar never disagree.
 	 */
 	markProvenance(row: MarkedProvenance): Promise<boolean>;
+	/**
+	 * Writes the step-64 extraction-yield sidecar (`yield_state`, `yield_reason`, `yield_audited_at`) of the ACTIVE row at
+	 * `(repo, path)` and takes the next `manifest_seq`. False when there is no active row, so a repeat after a tombstone
+	 * is a no-op. The audit calls this per row it probed: a failed sidecar write fails the audit run, so the manifest
+	 * never claims a verdict the audit did not reach.
+	 */
+	markYield(row: MarkedYield): Promise<boolean>;
 	/** How many ACTIVE rows hold this plane document id. */
 	activeReferences(documentId: string): Promise<number>;
 	/**
@@ -160,6 +185,7 @@ export function toManifestRow(record: Record<string, unknown>): ManifestRow | nu
 	if (typeof repo !== "string" || typeof path !== "string" || typeof sha256 !== "string") return null;
 	if (!isDocKind(kind) || !isDocTier(tierNumber) || !isCorpusSource(source)) return null;
 	if (state !== "active" && state !== "tombstoned") return null;
+	const yieldState: YieldState | null = record.yield_state === "verified" || record.yield_state === "quarantined" ? record.yield_state : null;
 	return {
 		repo,
 		path,
@@ -174,6 +200,9 @@ export function toManifestRow(record: Record<string, unknown>): ManifestRow | nu
 		manifestSeq: numberOf(record.manifest_seq),
 		supersededBy: typeof record.superseded_by_path === "string" && record.superseded_by_path.length > 0 ? record.superseded_by_path : null,
 		ingestedAt: isoOf(record.ingested_at) ?? isoOf(record.updated_at),
+		yieldState,
+		yieldReason: yieldState === "quarantined" && (record.yield_reason === "empty-extraction" || record.yield_reason === "degraded-extraction") ? record.yield_reason : null,
+		yieldAuditedAt: isoOf(record.yield_audited_at),
 	};
 }
 
@@ -228,6 +257,9 @@ export function bunCorpusStore(sql: SQL): CorpusStore {
 					docs_document_id = excluded.docs_document_id,
 					ingested_at = now(),
 					tombstoned_at = null,
+					yield_state = null,
+					yield_reason = null,
+					yield_audited_at = null,
 					updated_at = now(),
 					manifest_seq = nextval(pg_get_serial_sequence('corpus_documents', 'manifest_seq'))`;
 		},
@@ -247,6 +279,18 @@ export function bunCorpusStore(sql: SQL): CorpusStore {
 				update corpus_documents
 				set prov_class = ${row.provClass},
 					prov_generated_at = ${row.provGeneratedAt},
+					updated_at = now(),
+					manifest_seq = nextval(pg_get_serial_sequence('corpus_documents', 'manifest_seq'))
+				where repo = ${row.repo} and path = ${row.path} and state = 'active'
+				returning 1 as changed`;
+			return rows.length === 1;
+		},
+		async markYield(row: MarkedYield): Promise<boolean> {
+			const rows = await sql`
+				update corpus_documents
+				set yield_state = ${row.yieldState},
+					yield_reason = ${row.yieldReason},
+					yield_audited_at = now(),
 					updated_at = now(),
 					manifest_seq = nextval(pg_get_serial_sequence('corpus_documents', 'manifest_seq'))
 				where repo = ${row.repo} and path = ${row.path} and state = 'active'
@@ -284,7 +328,7 @@ export function bunCorpusStore(sql: SQL): CorpusStore {
 		},
 		async status(): Promise<CorpusStatusSummary> {
 			const [totals, byRepo, byKind, byTier, last, newest, version] = await Promise.all([
-				sql`select count(*) filter (where state = 'active')::int as active, count(*) filter (where state = 'tombstoned')::int as tombstoned from corpus_documents`,
+				sql`select count(*) filter (where state = 'active')::int as active, count(*) filter (where state = 'tombstoned')::int as tombstoned, count(*) filter (where state = 'active' and yield_state = 'quarantined')::int as quarantined from corpus_documents`,
 				sql`
 					select repo, count(*) filter (where state = 'active')::int as active, count(*) filter (where state = 'tombstoned')::int as tombstoned
 					from corpus_documents group by repo order by repo limit ${STATUS_MAX_REPOS}`,
@@ -296,11 +340,13 @@ export function bunCorpusStore(sql: SQL): CorpusStore {
 			]);
 			const active = numberOf(totals[0]?.active);
 			const tombstoned = numberOf(totals[0]?.tombstoned);
+			const quarantined = numberOf(totals[0]?.quarantined);
 			const lastIngest: unknown = last[0]?.last;
 			return {
 				total: active + tombstoned,
 				active,
 				tombstoned,
+				quarantined,
 				byRepo: byRepo.flatMap((row: Record<string, unknown>) => (typeof row.repo === "string" ? [{ repo: row.repo, active: numberOf(row.active), tombstoned: numberOf(row.tombstoned) }] : [])),
 				byKind: byKind.flatMap((row: Record<string, unknown>) => (isDocKind(row.kind) ? [{ kind: row.kind, count: numberOf(row.n) }] : [])),
 				byTier: byTier.flatMap((row: Record<string, unknown>) => {

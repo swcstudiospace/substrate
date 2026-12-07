@@ -33,7 +33,17 @@ describe("toManifestRow", () => {
 	const record = { repo: "a/b", path: "x.md", kind: "doc", tier: 2, sha256: "f".repeat(64), bytes: 5, source: "github", commit_sha: null, state: "active", docs_document_id: "doc-1", manifest_seq: "42" };
 
 	test("reads a database row, with the bigint sequence as a string and a null commit", () => {
-		expect(toManifestRow(record)).toEqual({ repo: "a/b", path: "x.md", kind: "doc", tier: 2, sha256: "f".repeat(64), bytes: 5, source: "github", commit: null, state: "active", documentId: "doc-1", manifestSeq: 42, supersededBy: null, ingestedAt: null });
+		expect(toManifestRow(record)).toEqual({ repo: "a/b", path: "x.md", kind: "doc", tier: 2, sha256: "f".repeat(64), bytes: 5, source: "github", commit: null, state: "active", documentId: "doc-1", manifestSeq: 42, supersededBy: null, ingestedAt: null, yieldState: null, yieldReason: null, yieldAuditedAt: null });
+	});
+
+	test("reads the extraction-yield sidecar, and an out-of-list yield state reads as unaudited, never guessed", () => {
+		const stamp = new Date("2026-03-02T10:00:00.000Z");
+		expect(toManifestRow({ ...record, yield_state: "quarantined", yield_reason: "degraded-extraction", yield_audited_at: stamp })).toMatchObject({
+			yieldState: "quarantined",
+			yieldReason: "degraded-extraction",
+			yieldAuditedAt: "2026-03-02T10:00:00.000Z",
+		});
+		expect(toManifestRow({ ...record, yield_state: "vanished" })).toMatchObject({ yieldState: null });
 	});
 
 	test("reads the superseded-by marker and the ingestion time, falling back to the update time and to null", () => {
