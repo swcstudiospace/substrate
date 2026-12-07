@@ -4027,7 +4027,7 @@ export class Substrate {
 		}
 		if (this.andaWiring !== null && this.andaWiring.stats().outboxPending > 0) {
 			const andaLeft = deadline - Date.now();
-			if (andaLeft > 0) await Promise.race([this.andaWiring.drainFormation(), Bun.sleep(andaLeft)]);
+			if (andaLeft > 0) await Promise.race([this.andaWiring.drainFormation().catch(() => undefined), Bun.sleep(andaLeft)]);
 		}
 		if (options.abandon === true) this.stopRetainDrain();
 		if (options.abandon === true) this.stopAndaDrain();
@@ -4696,7 +4696,7 @@ export class Substrate {
 	private ensureAndaDrainTimer(): void {
 		if (this.andaDrainTimer !== null || this.andaWiring === null) return;
 		this.andaDrainTimer = setInterval(() => {
-			void this.andaWiring?.drainFormation();
+			void this.andaWiring?.drainFormation().catch(() => {});
 		}, ANDA_DRAIN_INTERVAL_MS);
 		this.andaDrainTimer.unref();
 	}

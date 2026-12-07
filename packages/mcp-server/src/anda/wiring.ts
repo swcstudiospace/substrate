@@ -198,27 +198,33 @@ export class AndaWiring {
 				andaConcepts.push(...hits.map((hit) => hit.concept));
 			},
 		});
-		const composed = await composeRecall(
-			{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}) },
-			{
-				nexus: port,
-				indexSearch: async () => input.sources.indexHits,
-				hindsightRecall: async () => input.sources.hindsightHits,
-				lightragSearch: async (query, limit) => {
-					const hits = await input.sources.lightragSearch(query, limit);
-					lightragConcepts.push(...hits.map((hit) => hit.concept));
-					return hits;
+		let composed: ComposedRecall;
+		try {
+			composed = await composeRecall(
+				{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}) },
+				{
+					nexus: port,
+					indexSearch: async () => input.sources.indexHits,
+					hindsightRecall: async () => input.sources.hindsightHits,
+					lightragSearch: async (query, limit) => {
+						const hits = await input.sources.lightragSearch(query, limit);
+						lightragConcepts.push(...hits.map((hit) => hit.concept));
+						return hits;
+					},
+					// The service's own read-through cache already governs this path with generation-correct
+					// invalidation; a second, generation-blind cache here would serve pre-write compositions
+					// after a write. The composer's cache dep belongs to standalone consumers.
+					cache: null,
+					persistRun: async (run) => {
+						capturedRun = run;
+					},
+					now: this.#now,
 				},
-				// The service's own read-through cache already governs this path with generation-correct
-				// invalidation; a second, generation-blind cache here would serve pre-write compositions
-				// after a write. The composer's cache dep belongs to standalone consumers.
-				cache: null,
-				persistRun: async (run) => {
-					capturedRun = run;
-				},
-				now: this.#now,
-			},
-		);
+			);
+		} catch {
+			this.#persistFailures += 1;
+			return null;
+		}
 		const expected = input.servedConcepts.filter((concept) => typeof concept === "string" && concept.trim() !== "");
 		const parity: ParityReport | null =
 			expected.length === 0
@@ -280,7 +286,14 @@ export class AndaWiring {
 				if (idempotencyKey.startsWith("formation:")) this.#receipts.set(idempotencyKey.slice("formation:".length), receipt);
 			},
 		});
-		const drain = await this.#outbox.drain(port, { max });
+		let drain: DrainResult;
+		try {
+			drain = await this.#outbox.drain(port, { max });
+		} catch {
+			this.#persistFailures += 1;
+			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
+			return { drain: { sent: 0, failed: queuedBefore.length, deadLettered: 0, remaining: this.#outbox.size() }, decisions: [] };
+		}
 		const decisions: DecisionOutcome[] = [];
 		if (this.ledgerActive && drain.sent > 0) {
 			const stillQueued = new Set(this.#outbox.pending().map((entry) => entry.id));
@@ -289,9 +302,40 @@ export class AndaWiring {
 				if (stillQueued.has(entry.id) || dead.has(entry.id)) continue;
 				const receipt = this.#receipts.get(entry.id);
 				this.#receipts.delete(entry.id);
-				if (receipt === undefined) continue;
-				const outcome = await this.#decide(entry, receipt);
-				decisions.push(outcome);
+				if (receipt === undefined) {
+					this.#decisions.error += 1;
+					this.#persistFailures += 1;
+					const outcome: DecisionOutcome = {
+						state: "error",
+						idempotencyKey: entry.id,
+						payloadDigest: "",
+						txRef: null,
+						memo: null,
+						statePath: ["idle", "loading", "error"],
+						reason: "missing-observe-receipt",
+					};
+					this.#lastDecision = { state: outcome.state, reason: outcome.reason };
+					decisions.push(outcome);
+					continue;
+				}
+				try {
+					const outcome = await this.#decide(entry, receipt);
+					decisions.push(outcome);
+				} catch {
+					this.#decisions.error += 1;
+					this.#persistFailures += 1;
+					const outcome: DecisionOutcome = {
+						state: "error",
+						idempotencyKey: entry.id,
+						payloadDigest: "",
+						txRef: null,
+						memo: null,
+						statePath: ["idle", "loading", "error"],
+						reason: "decision-failed",
+					};
+					this.#lastDecision = { state: outcome.state, reason: outcome.reason };
+					decisions.push(outcome);
+				}
 			}
 		} else {
 			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
