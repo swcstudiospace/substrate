@@ -136,7 +136,7 @@ function validLimit(limit: number | undefined): boolean {
 /** Non-empty output lines, unescaped; null when the output announces an error instead of listing items. */
 function outputLines(output: string): string[] | null {
 	const lines = output.split(/\r?\n/).filter((line) => line.trim() !== "");
-	if (lines.some((line) => line.trimStart().toUpperCase().startsWith("ERROR"))) return null;
+	if (lines.some((line) => line.trimStart().startsWith("ERROR"))) return null;
 	return lines.map(unescapeField);
 }
 

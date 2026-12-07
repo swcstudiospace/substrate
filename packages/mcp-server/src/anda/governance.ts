@@ -199,9 +199,9 @@ export async function applySupersessionPlan(
 	const forgetDryRun = Array.isArray(plan?.forgetDryRun) ? plan.forgetDryRun : [];
 	const confirmForget = opts?.confirmForget === true;
 	if (typeof space !== "string" || space === "") {
-		for (const item of revise) applied.revise.push({ assertionId: item.assertionId, result: { ok: false, reason: "input-refused" } });
+		for (const item of revise) applied.revise.push({ assertionId: item?.assertionId ?? "", result: { ok: false, reason: "input-refused" } });
 		for (const item of forgetDryRun) {
-			applied.forget.push({ assertionId: item.assertionId, dryRun: !confirmForget, result: { ok: false, reason: "input-refused" } });
+			applied.forget.push({ assertionId: item?.assertionId ?? "", dryRun: !confirmForget, result: { ok: false, reason: "input-refused" } });
 		}
 		return applied;
 	}
