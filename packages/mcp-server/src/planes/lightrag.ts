@@ -999,6 +999,105 @@ export async function deleteDocuments(
 	return { ok: false, reason: `lightrag delete: unexpected status ${status.slice(0, 40)}` };
 }
 
+/** One name-sorted page from `POST /documents/paginated`. Null is a failed read: the caller must not treat that as absence. */
+interface NamePage {
+	entries: Array<{ id: string; name: string }>;
+	totalPages: number;
+	totalCount: number;
+}
+
+/** The page size the name lookup reads (`POST /documents/paginated`, `file_path` order). */
+const FIND_NAME_PAGE_SIZE = 200;
+
+/** The most pages the name lookup binary-searches before giving up as unknown; beyond this, absence is unprovable. */
+const FIND_NAME_MAX_PAGES = 250;
+
+/** One `file_path`-sorted page. Null is any read that cannot prove what the page holds. */
+async function namePage(config: LightragConfig, fetchImpl: FetchLike, page: number, timeoutMs: number): Promise<NamePage | null> {
+	const answered = await call(config, fetchImpl, "/documents/paginated", {
+		method: "POST",
+		json: true,
+		body: JSON.stringify({ page, page_size: FIND_NAME_PAGE_SIZE, sort_field: "file_path", sort_direction: "asc" }),
+		timeoutMs,
+	});
+	if (!answered.ok) return null;
+	const body = answered.body;
+	if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+	const record = body as Record<string, unknown>;
+	if (!Array.isArray(record.documents)) return null;
+	const pagination = record.pagination;
+	if (pagination === null || typeof pagination !== "object" || Array.isArray(pagination)) return null;
+	const pageRecord = pagination as Record<string, unknown>;
+	const totalPages = pageRecord.total_pages;
+	const totalCount = pageRecord.total_count;
+	if (typeof totalPages !== "number" || !Number.isInteger(totalPages) || totalPages < 0) return null;
+	if (typeof totalCount !== "number" || !Number.isInteger(totalCount) || totalCount < 0) return null;
+	const entries: Array<{ id: string; name: string }> = [];
+	for (const entry of record.documents as unknown[]) {
+		if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
+		const item = entry as Record<string, unknown>;
+		if (typeof item.id !== "string" || item.id.length === 0 || typeof item.file_path !== "string") return null;
+		entries.push({ id: item.id, name: item.file_path });
+	}
+	return { entries, totalPages, totalCount };
+}
+
+/**
+ * Find the real document id stored under `name` (the document's `file_path`), or prove it absent. Binary-searches
+ * the `file_path`-sorted listing (read page 1, halve [lo, hi] by comparing `name` against each page's first/last
+ * `file_path`, then re-read the home page and require `total_count` unchanged): a count that moved, or any read
+ * that fails, is `plane-unavailable` — unknown, never absence. `id: null` only when the name is provably absent.
+ * Never throws.
+ */
+export async function findDocumentIdByName(
+	config: LightragConfig,
+	name: string,
+	fetchImpl: FetchLike = fetch,
+	timeoutMs = 8000,
+): Promise<{ ok: true; id: string | null } | { ok: false; reason: string; detail?: string }> {
+	try {
+		if (name.trim().length === 0) return { ok: false, reason: "lightrag: empty document name" };
+		const unknown = { ok: false, reason: "plane-unavailable" } as const;
+		const first = await namePage(config, fetchImpl, 1, timeoutMs);
+		if (first === null) return unknown;
+		if (first.totalCount === 0) return { ok: true, id: null };
+		if (first.totalPages > FIND_NAME_MAX_PAGES) return unknown;
+		const idOnPage = (page: NamePage): string | undefined => page.entries.find((entry) => entry.name === name)?.id;
+		const onFirst = idOnPage(first);
+		if (onFirst !== undefined) return { ok: true, id: onFirst };
+		let lo = 1;
+		let hi = Math.max(1, first.totalPages);
+		let home = 1;
+		let guard = 0;
+		while (lo <= hi) {
+			guard += 1;
+			if (guard > 128) return unknown;
+			const mid = Math.floor((lo + hi) / 2);
+			const page = mid === 1 ? first : await namePage(config, fetchImpl, mid, timeoutMs);
+			if (page === null || page.totalCount !== first.totalCount) return unknown;
+			const onPage = idOnPage(page);
+			if (onPage !== undefined) return { ok: true, id: onPage };
+			const start = page.entries[0]?.name;
+			const end = page.entries[page.entries.length - 1]?.name;
+			if (start === undefined || end === undefined) return unknown;
+			home = mid;
+			if (name < start) hi = mid - 1;
+			else if (name > end) lo = mid + 1;
+			else return { ok: true, id: null };
+		}
+		const again = home === 1 ? first : await namePage(config, fetchImpl, home, timeoutMs);
+		if (again === null || again.totalCount !== first.totalCount) return unknown;
+		const onAgain = idOnPage(again);
+		if (onAgain !== undefined) return { ok: true, id: onAgain };
+		const againFirst = again.entries[0]?.name;
+		const againLast = again.entries[again.entries.length - 1]?.name;
+		if (againFirst === undefined || againLast === undefined) return again.totalCount === 0 ? { ok: true, id: null } : unknown;
+		return name < againFirst || name > againLast ? { ok: true, id: null } : unknown;
+	} catch {
+		return { ok: false, reason: "plane-unavailable" };
+	}
+}
+
 /**
  * The document name a page uploads under: its repo path with `/`
  * flattened to `__`, so `docs/a/README.md` and `README.md` never
