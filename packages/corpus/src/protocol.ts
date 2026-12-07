@@ -251,6 +251,8 @@ export interface CorpusStatusResponse {
 	total: number;
 	active: number;
 	tombstoned: number;
+	/** Active rows the extraction audit has quarantined (empty or degraded extraction): labelled, never deleted, retried by re-audit. */
+	quarantined: number;
 	byRepo: Array<{ repo: string; active: number; tombstoned: number }>;
 	byKind: Array<{ kind: DocKind; count: number }>;
 	byTier: Array<{ tier: DocTier; count: number }>;
