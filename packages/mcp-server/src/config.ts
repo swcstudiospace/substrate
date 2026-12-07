@@ -21,7 +21,7 @@ import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
-import { isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
+import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
 import { railwayFromEnv, type RailwayConfig } from "./railway.ts";
 import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
@@ -66,6 +66,13 @@ export interface LightragConfig {
 	url: string;
 	apiKey?: string;
 	queryMode?: LightragQueryMode;
+	/**
+	 * Budget for one tool-door query (`docs_lightrag_query`), ms
+	 * (`SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS`). `lightragFromEnv` resolves
+	 * it when the variable is set; a config built without it falls back
+	 * to `DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS` at the call site.
+	 */
+	queryTimeoutMs?: number;
 }
 
 /**
@@ -89,7 +96,15 @@ export function lightragFromEnv(env: Record<string, string | undefined> = proces
 	if (!url) return null;
 	const apiKey = env.LIGHTRAG_API_KEY?.trim();
 	const { mode } = resolveLightragQueryMode(env);
-	return { url, ...(apiKey ? { apiKey } : {}), ...(mode !== null ? { queryMode: mode } : {}) };
+	const queryTimeoutRaw = env.SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS;
+	return {
+		url,
+		...(apiKey ? { apiKey } : {}),
+		...(mode !== null ? { queryMode: mode } : {}),
+		...(queryTimeoutRaw !== undefined && queryTimeoutRaw.trim() !== ""
+			? { queryTimeoutMs: boundedInt(queryTimeoutRaw, DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, 1_000, 240_000) }
+			: {}),
+	};
 }
 
 /** Default per-request timeout of the TEI client, ms (`SUBSTRATE_TEI_TIMEOUT_MS`). */

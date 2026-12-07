@@ -992,6 +992,70 @@ describe("queryForTool (the docs_lightrag_query door)", () => {
 		expect(await queryForTool(PLAIN, { question: "  " }, fake.fetch)).toEqual({ ok: false, reason: "lightrag: empty query", fingerprint: fingerprintOf("  ") });
 	});
 
+	/** A fetch that never answers: it rejects with the abort signal's reason when the caller's budget fires, exactly as real fetch does. */
+	function hangingFetch(): FetchLike {
+		return (_input, init) =>
+			new Promise<Response>((_resolve, reject) => {
+				const signal = init?.signal ?? null;
+				if (signal === null) {
+					reject(new Error("hangingFetch: no abort signal was passed"));
+					return;
+				}
+				if (signal.aborted) {
+					reject(signal.reason);
+					return;
+				}
+				signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+			});
+	}
+
+	/** A fetch that answers with `body` after `delayMs`, unless the caller's budget aborts it first. */
+	function delayedFetch(delayMs: number, body: unknown): FetchLike {
+		return (_input, init) =>
+			new Promise<Response>((resolve, reject) => {
+				const signal = init?.signal ?? null;
+				const timer = setTimeout(() => resolve(json(body)), delayMs);
+				if (signal !== null) {
+					if (signal.aborted) {
+						clearTimeout(timer);
+						reject(signal.reason);
+						return;
+					}
+					signal.addEventListener(
+						"abort",
+						() => {
+							clearTimeout(timer);
+							reject(signal.reason);
+						},
+						{ once: true },
+					);
+				}
+			});
+	}
+
+	test("a call the budget aborts is reported timedOut, on the config budget by default", async () => {
+		const timed = await queryForTool({ ...PLAIN, queryTimeoutMs: 25 }, { question: "cold graph q?" }, hangingFetch());
+		if (timed.ok) throw new Error("expected a failure");
+		expect(timed.timedOut).toBe(true);
+		expect(timed.reason).toStartWith("lightrag unreachable");
+	});
+
+	test("the config budget bounds the tool door: an answer inside it serves, an answer past it times out", async () => {
+		const body = { data: { chunks: [{ content: "kept", file_path: "docs__a.md", score: 0.5 }] } };
+		const answered = await queryForTool({ ...PLAIN, queryTimeoutMs: 5_000 }, { question: "q?" }, delayedFetch(50, body));
+		if (!answered.ok) throw new Error(answered.reason);
+		expect(answered.chunks).toHaveLength(1);
+		const starved = await queryForTool({ ...PLAIN, queryTimeoutMs: 10 }, { question: "q?" }, delayedFetch(50, body));
+		if (starved.ok) throw new Error("expected a failure");
+		expect(starved.timedOut).toBe(true);
+	});
+
+	test("an explicit timeoutMs still overrides the config budget", async () => {
+		const timed = await queryForTool({ ...PLAIN, queryTimeoutMs: 60_000 }, { question: "q?" }, hangingFetch(), 15);
+		if (timed.ok) throw new Error("expected a failure");
+		expect(timed.timedOut).toBe(true);
+	});
+
 	test("isLightragQueryMode accepts exactly the five modes the client sends", () => {
 		for (const mode of ["naive", "local", "global", "hybrid", "mix"]) expect(isLightragQueryMode(mode)).toBe(true);
 		for (const mode of ["bypass", "", 3, null, undefined]) expect(isLightragQueryMode(mode)).toBe(false);

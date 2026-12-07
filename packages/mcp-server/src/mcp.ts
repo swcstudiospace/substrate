@@ -2997,7 +2997,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					}
 					lastReason = answered.reason;
 					// An open plane breaker refused the call without reaching LightRAG: another attempt would be refused too, so it is not retried.
-					if (answered.reason === LIGHTRAG_CIRCUIT_OPEN) break;
+					// A call that consumed the whole query budget is not retried either: the budget already priced one cold graph query.
+					if (answered.reason === LIGHTRAG_CIRCUIT_OPEN || answered.timedOut === true) break;
 				}
 				ragMachine.recordFailure(settings, `lightrag_query: ${lastReason}`, report);
 				const degraded = await hindsightRagFallback(substrate, callerSurface, question, entityList, relationList, lastReason);

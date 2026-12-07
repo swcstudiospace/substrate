@@ -708,6 +708,21 @@ describe("docs backend selection (LightRAG cutover)", () => {
 		expect(config).toEqual({ url: "http://lightrag.test", apiKey: "k" });
 		expect(JSON.stringify(config)).not.toContain("k-secret");
 	});
+
+	test("lightragFromEnv: the query budget is carried only when its variable is set, clamped, junk falling back to the default", () => {
+		expect(lightragFromEnv({ LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS: "45000" })).toEqual({
+			url: "http://lightrag.test",
+			queryTimeoutMs: 45_000,
+		});
+		expect(lightragFromEnv({ LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS: "999999999" })).toEqual({
+			url: "http://lightrag.test",
+			queryTimeoutMs: 240_000,
+		});
+		expect(lightragFromEnv({ LIGHTRAG_URL: "http://lightrag.test", SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS: "junk" })).toEqual({
+			url: "http://lightrag.test",
+			queryTimeoutMs: 180_000,
+		});
+	});
 });
 
 describe("LightRAG search and the lightrag plane", () => {
