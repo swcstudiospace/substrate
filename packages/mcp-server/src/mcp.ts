@@ -30,6 +30,7 @@ import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { graphNodeTrace, graphTrace } from "./loop-trace.ts";
 import { replayGraphUniform } from "./loop-replay-uniform.ts";
+import { TrainError } from "./loop-train.ts";
 import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
@@ -1637,6 +1638,47 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const fetched = await loopRowsFor(graph_id);
 			if (!fetched.ok) return refusalReply(fetched.body);
 			return json(replayGraphUniform(loopDeps, found.graph, fetched.rows, Date.now()));
+		},
+	);
+
+	// FSM Program SB-6 (SPE-45225): the Stack Release Train's citation
+	// surface, beside the graph queries and the registry. A project's
+	// closeout joins a run (the operator-run intake/build in
+	// train-run.ts); this read serves the citation in UT-8's shape —
+	// the joint root, the closeout's leaf position, the inclusion
+	// path — verified by the facade before it is served. The first
+	// devnet submit stays gated on the owner's authorization
+	// (SPE-45268): every run's anchor record reads submitted: false.
+	server.registerTool(
+		"train_citation",
+		{
+			title: "Get a project's Stack Release Train citation",
+			description:
+				"One project's citation in the Stack Release Train's joint root: the closeout (its record and " +
+				"recomputed hash), the latest run that joined it (the declared leaf list, the hourly root, the " +
+				"joint root, and the anchor record that would be submitted — `submitted: false` until the " +
+				"owner's first-submit authorization), and the citation itself in UT-8's TrainCitation shape " +
+				"(jointRoot, position, inclusionProof, verificationEntryPoint), verified before serving. " +
+				"Ids, hashes, states and counters only.",
+			inputSchema: { project: z.string(), milestone: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ project, milestone }) => {
+			if (!substrate.index) return text("The release train lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const { citation, run, closeout } = await substrate.index.train().citation(project, milestone);
+				return json({
+					project: closeout.project,
+					milestone: closeout.milestone,
+					closeout_hash: closeout.closeout_hash,
+					record: closeout.record,
+					run: { run_id: run.run_id, joint_root: run.joint_root, hourly_root: run.hourly_root, leaves: run.leaves, anchor_record: run.anchor_record },
+					citation,
+				});
+			} catch (error) {
+				if (error instanceof TrainError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
 		},
 	);
 

@@ -1,0 +1,92 @@
+{
+  "dry_run": true,
+  "stored": false,
+  "submitted": false,
+  "run": {
+    "run_id": "fsm-loop-contract-dry-run",
+    "hourly_root": "5f45d38dc4da611035788264aa99eca66ea50424ea4bdf56b09455252b920cbf",
+    "joint_root": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+    "leaves": [
+      {
+        "kind": "closeout",
+        "project": "agent-realm",
+        "milestone": "FSM Program — Loop Contract",
+        "hash": "029d37f2d8a3ea47578fcc7bbd28b8090de49e30071bc1fa4d1f9c8edb7490de"
+      },
+      {
+        "kind": "closeout",
+        "project": "agent-substrate",
+        "milestone": "FSM Program — Loop Contract",
+        "hash": "c6620932e7df8d823f45bec02c91f2cb1f3c6b26eec99b95ec75e0cb7672353f"
+      },
+      {
+        "kind": "closeout",
+        "project": "agent-swarm",
+        "milestone": "FSM Program — Loop Contract",
+        "hash": "87c91b3edba1f19f6a407758cfeef115537e471efec453329bdbb699125f8a61"
+      },
+      {
+        "kind": "closeout",
+        "project": "claude-ultrathink",
+        "milestone": "FSM Program — Loop Contract",
+        "hash": "d4cfc7002e591b15bab2622008568cf1833ab36643cb8d6f043345bc4ed75b3e"
+      },
+      {
+        "kind": "hourly-root",
+        "project": null,
+        "milestone": null,
+        "hash": "5f45d38dc4da611035788264aa99eca66ea50424ea4bdf56b09455252b920cbf"
+      }
+    ],
+    "anchor_record": {
+      "run_id": "fsm-loop-contract-dry-run",
+      "joint_root": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+      "hourly_root": "5f45d38dc4da611035788264aa99eca66ea50424ea4bdf56b09455252b920cbf",
+      "leaf_count": 5,
+      "submitted": false
+    },
+    "created_at": "2026-12-07T00:15:48.180Z"
+  },
+  "citations": {
+    "agent-realm@FSM Program — Loop Contract": {
+      "jointRoot": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+      "position": 0,
+      "inclusionProof": [
+        "c6620932e7df8d823f45bec02c91f2cb1f3c6b26eec99b95ec75e0cb7672353f",
+        "097bc93b61036a724cf1eee4ce0e0cb46108578bde6804f5566b51ccba3d88ab",
+        "f2c0170e8c3121ca55f3d33422be45cb0452f74776a9bd06c6643551d2f3ad21"
+      ],
+      "verificationEntryPoint": "train_citation"
+    },
+    "agent-substrate@FSM Program — Loop Contract": {
+      "jointRoot": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+      "position": 1,
+      "inclusionProof": [
+        "029d37f2d8a3ea47578fcc7bbd28b8090de49e30071bc1fa4d1f9c8edb7490de",
+        "097bc93b61036a724cf1eee4ce0e0cb46108578bde6804f5566b51ccba3d88ab",
+        "f2c0170e8c3121ca55f3d33422be45cb0452f74776a9bd06c6643551d2f3ad21"
+      ],
+      "verificationEntryPoint": "train_citation"
+    },
+    "agent-swarm@FSM Program — Loop Contract": {
+      "jointRoot": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+      "position": 2,
+      "inclusionProof": [
+        "d4cfc7002e591b15bab2622008568cf1833ab36643cb8d6f043345bc4ed75b3e",
+        "aa531b3986e4ada5a6d21132f6bf7288259297325a7ffb8360b83648c387c399",
+        "f2c0170e8c3121ca55f3d33422be45cb0452f74776a9bd06c6643551d2f3ad21"
+      ],
+      "verificationEntryPoint": "train_citation"
+    },
+    "claude-ultrathink@FSM Program — Loop Contract": {
+      "jointRoot": "9064ac1fe1490b81fb0d77fc09efc7b3856691d31f5b53735d8d1b1959ab6067",
+      "position": 3,
+      "inclusionProof": [
+        "87c91b3edba1f19f6a407758cfeef115537e471efec453329bdbb699125f8a61",
+        "aa531b3986e4ada5a6d21132f6bf7288259297325a7ffb8360b83648c387c399",
+        "f2c0170e8c3121ca55f3d33422be45cb0452f74776a9bd06c6643551d2f3ad21"
+      ],
+      "verificationEntryPoint": "train_citation"
+    }
+  }
+}

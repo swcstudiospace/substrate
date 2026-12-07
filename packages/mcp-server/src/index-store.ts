@@ -58,6 +58,7 @@ import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
 import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
 import { HtilBus, PostgresHtilBusDriver, type HtilBusOptions } from "./loop-htil-bus.ts";
 import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } from "./loop-conformance.ts";
+import { LoopTrain, PostgresTrainDriver, type LoopTrainOptions } from "./loop-train.ts";
 import { LoopCorpus, PostgresCorpusDriver } from "./loop-corpus.ts";
 import { bunPlanningHashStore, type PlanningHashStore } from "./planning-hash-store.ts";
 import { bunReflectStore, type ReflectStore } from "./corpus/reflect-store.ts";
@@ -1403,6 +1404,49 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			create index if not exists conformance_verdicts_submission_idx on conformance_verdicts (submission_id, created_at);
 			create index if not exists conformance_verdicts_outcome_idx on conformance_verdicts (outcome, created_at)`,
 	},
+	// FSM Program SB-6 (SPE-45225): the Stack Release Train's tables.
+	// Closeouts are the four projects' milestone records in UT-8's
+	// declared format, taken in once and immutable (a re-shipped
+	// milestone is a new milestone name, never a rewritten closeout);
+	// runs are constructions over named closeout sets plus the hourly
+	// root, each carrying the joint root and the anchor record that
+	// would be submitted. Plain Postgres (ADR 0004), additive and
+	// idempotent.
+	{
+		version: 61,
+		name: "train_closeouts",
+		phase: "expand",
+		down: `drop table if exists train_closeouts`,
+		sql: `
+			create table if not exists train_closeouts (
+				project         text not null,
+				milestone       text not null,
+				tree_hash       text not null,
+				ci_verdict_hash text not null,
+				closeout_hash   text not null,
+				record          jsonb not null,
+				created_at      timestamptz not null default now(),
+				primary key (project, milestone)
+			);
+			create index if not exists train_closeouts_hash_idx on train_closeouts (closeout_hash)`,
+	},
+	{
+		version: 62,
+		name: "train_runs",
+		phase: "expand",
+		down: `drop table if exists train_runs`,
+		sql: `
+			create table if not exists train_runs (
+				run_id        text not null,
+				hourly_root   text not null,
+				joint_root    text not null,
+				leaves        jsonb not null,
+				anchor_record jsonb not null,
+				created_at    timestamptz not null default now(),
+				primary key (run_id)
+			);
+			create index if not exists train_runs_joint_root_idx on train_runs (joint_root, created_at)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1551,6 +1595,17 @@ export class IndexStore implements MemoryStore {
 				options.corpus ??
 				(async (contractId, corpusVersion) => new ContractRegistry(new PostgresContractRegistryDriver(this.sql)).corpus(contractId, corpusVersion)),
 		});
+	}
+
+	/**
+	 * The Stack Release Train over this store's pool (FSM Program SB-6, SPE-45225): closeout intake in UT-8's
+	 * declared format, joint Merkle constructions over the projects' closeouts plus the hourly root, and the
+	 * citations served from them. It only builds the facade; no statement runs until an intake, a run or a
+	 * citation uses it, and the tables are created by migration steps 61-62. `options` carries the record
+	 * emitter the caller wires to the event ingest.
+	 */
+	train(options: LoopTrainOptions = {}): LoopTrain {
+		return new LoopTrain(new PostgresTrainDriver(this.sql), options);
 	}
 
 	/**
