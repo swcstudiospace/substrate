@@ -33,6 +33,8 @@ export interface GreptileScanOptions {
 	maxBytes?: number | undefined;
 	/** Only the first `maxRepos` repositories (sorted by `owner/repo`) are read. Default: all. */
 	maxRepos?: number | undefined;
+	/** When set, only these exact `owner/repo` directories are scanned; `maxRepos` applies after this allowlist. Undefined: all. Empty: none. */
+	allowRepos?: readonly string[] | undefined;
 	readFile?: ((path: string) => Uint8Array) | undefined;
 	lstat?: ((path: string) => FileStat | null) | undefined;
 }
@@ -89,10 +91,12 @@ export async function scanGreptileExport(dir: string, opts: GreptileScanOptions 
 		}
 	}
 	candidates.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
-	const limit = opts.maxRepos === undefined ? candidates.length : Math.max(0, Math.floor(opts.maxRepos));
-	if (candidates.length > limit) notes.push(`${candidates.length - limit} greptile repositories left unread by the repository cap`);
+	const allowed = opts.allowRepos === undefined ? undefined : new Set(opts.allowRepos);
+	const pool = allowed === undefined ? candidates : candidates.filter((candidate) => allowed.has(candidate.repo));
+	const limit = opts.maxRepos === undefined ? pool.length : Math.max(0, Math.floor(opts.maxRepos));
+	if (pool.length > limit) notes.push(`${pool.length - limit} greptile repositories left unread by the repository cap`);
 
-	for (const candidate of candidates.slice(0, limit)) {
+	for (const candidate of pool.slice(0, limit)) {
 		const problems: string[] = [];
 		let files = 0;
 		let bytes = 0;

@@ -188,6 +188,26 @@ describe("substrate corpus sync", () => {
 	});
 });
 
+	test("with a greptile source from the environment the sync ingests a knowledge-base entry, narrowed by the allowlist", async () => {
+		const f = fixture();
+		const exportDir = tempDir("corpus-watch-greptile-");
+		dirs.push(exportDir);
+		writeTree(exportDir, { "Acme/Gamma/architecture.md": "# gamma\n", "Acme/Other/notes.md": "# other\n" });
+		planAllAdd();
+		stub.on("POST /corpus/ingest", answerIngest());
+		stub.on("POST /events", () => ({ status: 200, body: { ok: true } }));
+		const env = { ...f.env, SUBSTRATE_CORPUS_SOURCE: "fs,greptile", SUBSTRATE_CORPUS_GREPTILE_DIR: exportDir, SUBSTRATE_CORPUS_GREPTILE_REPOS: "Acme/Gamma" };
+
+		const result = await run(["sync", "--root", f.root, "--execute"], { runner: f.runner, env });
+
+		expect(result.code).toBe(0);
+		const documents = list(rec(stub.requests("/corpus/ingest")[0]?.body, "ingest").documents, "documents");
+		expect(documents.map((document) => `${document.repo}:${document.path}`).sort()).toContain("Acme/Gamma:architecture.md");
+		expect(documents.some((document) => document.repo === "Acme/Other")).toBe(false);
+		const request = rec(defined(stub.requests("/corpus/plan")[0], "a plan").body, "plan");
+		expect(rec(request.scope, "scope").coverage).toContainEqual({ repo: "Acme/Gamma", source: "greptile" });
+	});
+
 describe("substrate corpus reconcile", () => {
 	test("a dry run plans, reports the drift and the problems, and repairs nothing", async () => {
 		const f = fixture();
@@ -231,6 +251,23 @@ describe("substrate corpus reconcile", () => {
 		expect(result.err).toContain("corpus reconcile failed");
 	});
 });
+
+	test("with a greptile source from the flags the sweep ingests the knowledge-base entry", async () => {
+		const f = fixture();
+		const exportDir = tempDir("corpus-watch-greptile-");
+		dirs.push(exportDir);
+		writeTree(exportDir, { "Acme/Gamma/architecture.md": "# gamma\n" });
+		planAllAdd();
+		stub.on("POST /corpus/ingest", answerIngest());
+		stub.on("POST /events", () => ({ status: 200, body: {} }));
+
+		const result = await run(["watch", "--once", "--root", f.root, "--source", "greptile", "--greptile-dir", exportDir], { runner: f.runner, env: f.env });
+
+		expect(result.code).toBe(0);
+		const documents = list(rec(stub.requests("/corpus/ingest")[0]?.body, "ingest").documents, "documents");
+		expect(documents.map((document) => `${document.repo}:${document.path}`)).toEqual(["Acme/Gamma:architecture.md"]);
+		expect(rec(syncEvents()[0]?.payload, "payload")).toMatchObject({ trigger: "sweep", outcome: "ok" });
+	});
 
 describe("substrate corpus watch --once", () => {
 	test("runs one sweep of every repository through the sync path and exits", async () => {

@@ -292,6 +292,39 @@ describe("substrate corpus plan", () => {
 			const scope = await planScope(["--source", "greptile", "--greptile-dir", exportDir], { runner });
 			expect(scope).toEqual({ coverage: [{ repo: "Acme/Gamma", source: "greptile" }], maxTier: 2 });
 		});
+		test("the scan sources and the Greptile directory come from the environment, and the flags replace them", async () => {
+			const exportDir = tempDir("greptile-");
+			dirs.push(exportDir);
+			writeTree(exportDir, { "Acme/Alpha/architecture.md": "# alpha\n", "Acme/Beta/architecture.md": "# beta\n" });
+			const { root, runner } = fixture();
+			const env = { SUBSTRATE_CORPUS_SOURCE: "greptile", SUBSTRATE_CORPUS_GREPTILE_DIR: exportDir };
+			expect((await planScope(["--root", root], { runner })).coverage).toEqual([
+				{ repo: "Acme/Alpha", source: "fs" },
+				{ repo: "Acme/Beta", source: "fs" },
+			]);
+			expect((await run(["plan"], { runner, env: { SUBSTRATE_CORPUS_SOURCE: "greptile" } })).code).toBe(2);
+			expect((await planScope([], { runner, env })).coverage).toEqual([
+				{ repo: "Acme/Alpha", source: "greptile" },
+				{ repo: "Acme/Beta", source: "greptile" },
+			]);
+			expect((await planScope(["--root", root, "--source", "fs"], { runner, env })).coverage).toEqual([
+				{ repo: "Acme/Alpha", source: "fs" },
+				{ repo: "Acme/Beta", source: "fs" },
+			]);
+		});
+
+		test("the Greptile allowlist comes from SUBSTRATE_CORPUS_GREPTILE_REPOS", async () => {
+			const exportDir = tempDir("greptile-");
+			dirs.push(exportDir);
+			writeTree(exportDir, { "Acme/Alpha/architecture.md": "# alpha\n", "Acme/Beta/architecture.md": "# beta\n" });
+			const { runner } = fixture();
+			const env = { SUBSTRATE_CORPUS_SOURCE: "greptile", SUBSTRATE_CORPUS_GREPTILE_DIR: exportDir, SUBSTRATE_CORPUS_GREPTILE_REPOS: "Acme/Beta" };
+			expect((await planScope([], { runner, env })).coverage).toEqual([{ repo: "Acme/Beta", source: "greptile" }]);
+			expect((await planScope([], { runner, env: { ...env, SUBSTRATE_CORPUS_GREPTILE_REPOS: "Acme/Alpha,Acme/Beta" } })).coverage).toEqual([
+				{ repo: "Acme/Alpha", source: "greptile" },
+				{ repo: "Acme/Beta", source: "greptile" },
+			]);
+		});
 
 		test("--max-repos leaves the repositories it cut out of the coverage", async () => {
 			const gh = fakeGhOwner({ "Acme/One": { files: { "README.md": "one\n" } }, "Acme/Two": { files: { "README.md": "two\n" } } });
