@@ -215,7 +215,7 @@ describe("SUBSTRATE_BRIEF_RECALL=off (the default)", () => {
 		await withHindsight(async () => {
 			const w = world({});
 			const detail = await w.substrate.briefDetailed(WITH_GRAPH, undefined, (WITH_GRAPH).surface);
-			const expected = await composeBrief(WITH_GRAPH, { index: indexOf() as never, greptime: null }, undefined, undefined, { budgetMs: 1200, recentWindowDays: 30, drift: {} });
+			const expected = await composeBrief(WITH_GRAPH, { index: indexOf() as never, greptime: null }, undefined, undefined, { budgetMs: 1200, recentWindowDays: 30, drift: {}, docs: () => ({}) });
 			expect(detail.text).toBe(expected);
 			expect(detail.etag).toBe(briefEtag(expected));
 			expect(detail.text).not.toContain("Recalled context");
@@ -311,7 +311,7 @@ describe("SUBSTRATE_BRIEF_RECALL=enforce", () => {
 			// The title names every bank that answered, and the age.
 			for (const bank of CONFIGURED) expect(lines[at]).toContain(bank);
 			expect(lines[at]).toContain("<1m old):");
-			expect(lines.slice(at + 1)).toEqual(["- use pnpm, not npm (world)", "- deploy token [REDACTED] rotates weekly", "- private to sub-omp", "drift-views: unknown", "drift-reconciled: unknown", "drift-lag: unknown", "drift-ledger: unknown", "Drift: unknown — live signals unavailable; nothing claims consistency."]);
+			expect(lines.slice(at + 1)).toEqual(["- use pnpm, not npm (world)", "- deploy token [REDACTED] rotates weekly", "- private to sub-omp", "drift-views: unknown", "drift-reconciled: unknown", "drift-lag: unknown", "drift-ledger: unknown", "Drift: unknown — live signals unavailable; nothing claims consistency.", "docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."]);
 			expect(warm.etag).not.toBe(off.etag);
 			// The recall section sits before the always-on drift section: the warm brief is the off brief with the recall block inserted.
 			const driftAt = lines.findIndex((line) => line === "drift-views: unknown");

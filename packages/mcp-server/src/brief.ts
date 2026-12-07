@@ -89,6 +89,17 @@ export interface BriefOptions {
 	 * throwing or misshapen reader fails open to `unknown`.
 	 */
 	drift?: DriftSnapshotDeps;
+	/**
+	 * Docs-plane snapshot (planning corpus). When present the brief gains a
+	 * `docs` section of at most five lines after every read has settled:
+	 * the current `planning_hash`, the changed-page count, the last STATE
+	 * reflect freshness, the corpus/manifest freshness, plus one human line
+	 * pointing at `docs_search`. The reader returns untrusted local state;
+	 * shape-checked, never trusted. Absent: the text is exactly today's.
+	 * The read never throws the brief: a throwing or misshapen reader
+	 * fails open and the section is absent.
+	 */
+	docs?: DocsReader;
 }
 
 /**
@@ -152,6 +163,95 @@ export function freshnessHeaderLines(generatedAtMs: number, reading: FreshnessRe
 				? `Freshness: STALE — the graph is ${freshnessAge(reading.lagMs)} behind (as of ${asOf}).`
 				: `Freshness: the graph is ${freshnessAge(reading.lagMs)} behind, within budget (as of ${asOf}).`;
 	return [`generated-at: ${new Date(generatedAtMs).toISOString()}`, `graph-as-of: ${asOf}`, `ingest-lag-ms: ${lag}`, human];
+}
+
+/** Docs-plane snapshot the brief renders. Every field is nullable: unknown, never a freshness claim. */
+export interface DocsSnapshot {
+	/** Current `planning_hash` from the latest `docs.planning` note. */
+	planningHash: string | null;
+	/** Changed-page count of the latest planning pass. */
+	changedPages: number | null;
+	/** Epoch ms of the last STATE reflect. */
+	lastStateReflectMs: number | null;
+	/** Epoch ms of the newest corpus/manifest change. */
+	corpusFreshnessMs: number | null;
+}
+
+/**
+ * The docs-plane reader: `() => DocsSnapshot`-shaped unknown, sourced from
+ * local state/ledger only — never a LightRAG fetch on the brief path.
+ */
+export type DocsReader = () => unknown;
+
+/** The most lines `formatDocsSnapshot` ever returns; the brief inserts at most this many. */
+export const MAX_DOCS_SNAPSHOT_LINES = 5;
+
+/** The longest `planning_hash` the `docs-planning` line prints; longer hashes truncate. */
+const MAX_PLANNING_HASH_CHARS = 128;
+
+function asDocsHash(value: unknown): string | null {
+	return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function asDocsCount(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+function asDocsEpochMs(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function docsField(value: unknown, key: string): unknown {
+	return value !== null && typeof value === "object" && key in (value as Record<string, unknown>) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * Read the docs-plane snapshot through the injected reader. Never throws:
+ * a throwing reader or a non-object return degrades to null, and the
+ * compose omits the section — fail-open, like the four reads.
+ */
+export function readDocsSnapshot(reader: DocsReader | undefined): DocsSnapshot | null {
+	if (typeof reader !== "function") return null;
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return null;
+		return {
+			planningHash: asDocsHash(docsField(raw, "planningHash")),
+			changedPages: asDocsCount(docsField(raw, "changedPages")),
+			lastStateReflectMs: asDocsEpochMs(docsField(raw, "lastStateReflectMs")),
+			corpusFreshnessMs: asDocsEpochMs(docsField(raw, "corpusFreshnessMs")),
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** Whole minutes, hours or days, coarse so two briefs a second apart print the same text. */
+function docsAge(diffMs: number): string {
+	const minutes = Math.floor(Math.max(0, diffMs) / 60_000);
+	if (minutes < 1) return "under a minute";
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 48) return `${hours}h`;
+	return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * Brief-ready lines: at most `MAX_DOCS_SNAPSHOT_LINES` lines, machine lines
+ * first, one human line last. Unknown signals render as `unknown` lines,
+ * never as freshness claims. Never throws.
+ */
+export function formatDocsSnapshot(snap: DocsSnapshot, nowMs: number = Date.now()): string[] {
+	try {
+		const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+		const hash = snap.planningHash !== null ? (snap.planningHash.length > MAX_PLANNING_HASH_CHARS ? `${snap.planningHash.slice(0, MAX_PLANNING_HASH_CHARS - 1)}…` : snap.planningHash) : "unknown";
+		const changed = snap.changedPages !== null ? String(snap.changedPages) : "unknown";
+		const reflect = snap.lastStateReflectMs !== null ? `${docsAge(now - snap.lastStateReflectMs)} ago (as of ${new Date(snap.lastStateReflectMs).toISOString()})` : "unknown";
+		const corpus = snap.corpusFreshnessMs !== null ? `${docsAge(now - snap.corpusFreshnessMs)} ago (as of ${new Date(snap.corpusFreshnessMs).toISOString()})` : "unknown";
+		return [`docs-planning: ${hash}`, `docs-changed: ${changed}`, `docs-reflect: ${reflect}`, `docs-corpus: ${corpus}`, "Query planning docs with docs_search (graph mode)."].slice(0, MAX_DOCS_SNAPSHOT_LINES);
+	} catch {
+		return ["docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."];
+	}
 }
 
 /** The most nodes one brief lists; past it the line says how many were left out (the cached encoding caps a section at 2000 items). */
@@ -542,6 +642,16 @@ export async function composeBriefSections(
 		});
 		const lines = formatDriftSnapshot(snap, generatedAtMs);
 		section("drift", lines, lines.map((text) => ({ text })));
+	}
+	// The docs-plane snapshot, from a local-state reader the caller injected;
+	// the brief never fetches LightRAG on this path. Absent or faulty reader:
+	// no section, exactly today's text.
+	if (options.docs !== undefined) {
+		const snap = readDocsSnapshot(options.docs);
+		if (snap !== null) {
+			const lines = formatDocsSnapshot(snap, generatedAtMs);
+			section("docs", lines, lines.map((text) => ({ text })));
+		}
 	}
 
 

@@ -69,6 +69,40 @@ describe("composeBrief", () => {
 	});
 });
 
+describe("docs-plane section", () => {
+	const NOW = 1_700_000_000_000;
+	const REQUEST = { repo: "r", surface: "claude-code" } as const;
+
+	test("appears with all five lines when the reader returns data", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			docs: () => ({ planningHash: "ph-abc", changedPages: 3, lastStateReflectMs: NOW - 5 * 60_000, corpusFreshnessMs: NOW - 65 * 60_000 }),
+		});
+		expect(brief).toContain("docs-planning: ph-abc");
+		expect(brief).toContain("docs-changed: 3");
+		expect(brief).toContain("docs-reflect: 5m ago");
+		expect(brief).toContain("docs-corpus: 1h ago");
+		expect(brief).toContain("Query planning docs with docs_search (graph mode).");
+	});
+
+	test("is absent when the reader is absent", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW });
+		expect(brief).not.toContain("docs-planning:");
+		expect(brief).not.toContain("docs_search");
+	});
+
+	test("fails open when the reader throws — no section, no throw", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			docs: () => {
+				throw new Error("ledger is down");
+			},
+		});
+		expect(brief).toContain("## Substrate brief: r");
+		expect(brief).not.toContain("docs-planning:");
+	});
+});
+
 describe("how the brief reports a lease", () => {
 	/** One graph, one node, with whatever lease the test wants on it. */
 	function indexWith(node: Record<string, unknown>) {

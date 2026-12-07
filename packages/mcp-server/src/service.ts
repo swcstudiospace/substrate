@@ -108,6 +108,7 @@ import {
 	type PageSettlement,
 } from "./docs-ingest.ts";
 import { buildStateReflectEvent, isStateReflectPath, summaryPhaseOf, type StateReflectEvent } from "./state-reflect.ts";
+import { fileStateIngestStore, ingestStateReflectDocument } from "./state-ingest.ts";
 import { computeStateFreshnessLag, type StateFreshnessReading } from "./state-freshness.ts";
 import { validateT0Provenance } from "./t0-provenance.ts";
 import { CORPUS_FRESHNESS_DATASET, LagSettler, TRIGGER_RECORD_DEADLINE_MS, corpusFreshnessRow, withDeadline, createFreshnessState, evaluateFreshness, type DatasetFreshness, type FreshnessState } from "./docs-freshness.ts";
@@ -1808,6 +1809,10 @@ export class Substrate {
 	private planningDirty = false;
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
+	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
+	private lastPlanningHash: string | null = null;
+	/** Changed-page count of the latest planning pass; null until one emits. Feeds the brief's docs section. */
+	private lastPlanningChangedCount: number | null = null;
 	/** Stops the planning poll's interval; null while the poll is not running. */
 	private planningStop: (() => void) | null = null;
 	/** `graphId/nodeId` → tail of that node's gated-completion chain. */
@@ -2612,6 +2617,7 @@ export class Substrate {
 						...recallOptions,
 						...this.freshnessBriefOptions(request),
 						...this.driftBriefOptions(),
+						...this.docsBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -2963,6 +2969,22 @@ export class Substrate {
 	 */
 	private driftBriefOptions(): Partial<BriefOptions> {
 		return { drift: {} };
+	}
+	/**
+	 * The docs-plane seam (planning corpus). Zero new I/O: the reader holds
+	 * only local state — the latest `docs.planning` hash and changed-page
+	 * count, `lastStateReflectAtMs`, and the corpus SLO's newest-manifest
+	 * time. Never fetches LightRAG on the brief path.
+	 */
+	private docsBriefOptions(): Partial<BriefOptions> {
+		return {
+			docs: () => ({
+				planningHash: this.lastPlanningHash,
+				changedPages: this.lastPlanningChangedCount,
+				lastStateReflectMs: this.lastStateReflectAtMs,
+				corpusFreshnessMs: this.corpusSlo.newestAtMs(),
+			}),
+		};
 	}
 
 
@@ -8309,7 +8331,48 @@ export class Substrate {
 			// Phase 100 (F1): STATE.md writes and SUMMARY transitions in this pass emit reflect events carrying run lineage.
 			// Fail-open: a builder refusal is logged and the pass (and its note) continues.
 			const stateReflect = this.buildStateReflectEvents(pages, pending, registry.datasetOf, reason);
+		// Flush this pass's reflect events through the cache-aside STATE ingester, so
+		// the events on the note are also the documents the docs plane holds. The
+		// store is the sibling of the docs state file; without a LightRAG config or
+		// that file there is nowhere durable to record them, so the flush is a no-op.
+		// Each flush is fail-open: one refusal is logged and the pass continues.
+		const stateIngestStore = this.config.lightrag !== null && this.config.docsStateFile !== null
+			? fileStateIngestStore(this.config.docsStateFile.replace(/[^/]+$/, ".lightrag_ingest_state.json"))
+			: null;
+		for (const event of stateReflect) {
+			const lightrag = this.config.lightrag;
+			const page = pages.find((candidate) => candidate.checkout === event.lineage.graph_id && candidate.path === event.path);
+			if (stateIngestStore === null || lightrag === null || page === undefined) continue;
+			if (page.source_url === undefined) {
+				process.stderr.write(`[substrate] state reflect skipped ${event.path} — no source_url\n`);
+				continue;
+			}
+			try {
+				const outcome = await ingestStateReflectDocument(lightrag, {
+					name: event.path.split("/").pop() ?? event.path,
+					content: event.body,
+					source_url: page.source_url,
+					commit: event.lineage.commit,
+					graph_id: event.lineage.graph_id,
+					phase: event.lineage.phase,
+					// The same provenance buildStateReflectEvents validated for kind `context`.
+					provenance: {
+						worktree: this.config.planningCheckouts.find((checkout) => checkout.key === event.lineage.graph_id)?.root ?? event.lineage.graph_id,
+						project: registry.datasetOf.get(event.lineage.graph_id) ?? event.lineage.graph_id,
+						agent: "substrate",
+						session: "planning-refresh",
+						event: reason,
+						content_hash: event.lineage.commit,
+					},
+				}, this.lightragFetch, stateIngestStore);
+				if (!outcome.ok) process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${outcome.reason}\n`);
+			} catch (cause) {
+				process.stderr.write(`[substrate] state reflect ingest failed ${event.path} — ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}\n`);
+			}
+		}
 			if (ingestOk) this.lastStateReflectAtMs = Date.now();
+		this.lastPlanningHash = planningContentHash(pages);
+		this.lastPlanningChangedCount = trigger.paths.length;
 		await this.emit({
 			surface: "substrate",
 			kind: "note",
