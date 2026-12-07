@@ -35,7 +35,7 @@ import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError } from "./loop-htil-bus.ts";
-import { ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
+import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
@@ -1933,7 +1933,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			inputSchema: {
 				order_id: z.string(),
 				claimed_by: z.string().optional(),
-				stale_after_ms: z.number().optional(),
+				stale_after_ms: z.number().min(ACTIONS_CLAIM_STALE_MS).optional(),
 			},
 		},
 		async (args) => {

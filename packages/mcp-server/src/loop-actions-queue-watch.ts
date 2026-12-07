@@ -115,11 +115,11 @@ export async function watchActionsQueue(options: ActionsQueueWatchOptions): Prom
 			refreshing = false;
 		}
 	};
-	await refresh();
 	await options.listenSql.listen(ACTIONS_QUEUE_NOTIFY_CHANNEL, (payload: string) => {
 		log(`hint: ${payload}`);
 		void refresh();
 	});
+	await refresh();
 	log(`listening on ${ACTIONS_QUEUE_NOTIFY_CHANNEL}, signal at ${options.signalPath}`);
 	return {
 		async close(): Promise<void> {

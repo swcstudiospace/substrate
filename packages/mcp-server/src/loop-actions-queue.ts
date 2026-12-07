@@ -627,8 +627,8 @@ export class ActionsQueue {
 		const orderId = requireName(input?.order_id, "order_id");
 		const claimedBy = requireName(input?.claimed_by, "claimed_by");
 		const staleAfterMs = input?.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS;
-		if (typeof staleAfterMs !== "number" || !Number.isFinite(staleAfterMs) || staleAfterMs < 0) {
-			throw badRequest("actions queue: stale_after_ms must be a non-negative number");
+		if (typeof staleAfterMs !== "number" || !Number.isFinite(staleAfterMs) || staleAfterMs < ACTIONS_CLAIM_STALE_MS) {
+			throw badRequest("actions queue: stale_after_ms must be at least the 4h stale window");
 		}
 		const claimedAtMs = input?.claimed_at !== undefined ? parseInstant(input.claimed_at, "claimed_at") : this.#now().getTime();
 		const claimedAt = new Date(claimedAtMs).toISOString();
@@ -692,6 +692,8 @@ export class ActionsQueue {
 		const closedAtMs = input?.closed_at !== undefined ? parseInstant(input.closed_at, "closed_at") : this.#now().getTime();
 		const closedAt = new Date(closedAtMs).toISOString();
 		assertCleanText(summary, "the result summary");
+		for (const url of urls) assertCleanText(url, "the result url");
+		if (verdict !== null) assertCleanText(verdict, "the result verdict");
 
 		const current = await this.#driver.getOrder(orderId);
 		if (current === null) throw new ActionsQueueError("not_found", `actions queue: no order named ${orderId}`);
