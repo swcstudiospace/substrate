@@ -522,3 +522,56 @@ operator-run seed). The `conformance_submissions` /
 the record; the corpus itself is versioned in the Loop Contract
 registry (`contract_corpora`, migration step 59) under the
 publisher's digest rule.
+
+## Muse Code Actions work orders (programme design §7)
+
+A Session Lane work order is not a new `EVENT_KIND` either. The
+queue's lifecycle maps onto the existing `note` kind with
+`payload.action` values; the queue contract is encoded in
+`packages/mcp-server/src/loop-actions-queue.ts` (`ActionsQueue`). The
+events are emitted under the dedicated queue session
+`muse-actions-queue`, with `payload.runtime` `actions-queue`; a
+drainer discovers orders by folding that session's events and reads
+the queue's truth from the `actions_queue` tool.
+
+- `actions.work_order.opened` (kind `note`): an order was opened.
+  Payload: `action`, `order_id`, `engine` (`spark` | `wonder` |
+  `auto`), `repo`, `ref` (`{kind, number}`), `head_sha` (or null),
+  `task` (the task text — the drainer resumes from this event's fold,
+  so the order travels in it), `trigger` (`{kind, evidence}`),
+  `requester`, `opened_at`.
+- `actions.work_order.claimed` (kind `note`): a drainer claimed the
+  order — the first claim wins, enforced by one conditional update on
+  the stored row. Payload: `action`, `order_id`, `engine`, `repo`,
+  `ref`, `claimed_by`, `claimed_at`, `reclaimed` (boolean),
+  `previous_claimed_by` (on a reclaim of a stale claim).
+- `actions.work_order.completed` (kind `note`): the standing claimant
+  closed the order done. Payload: `action`, `order_id`, `engine`,
+  `repo`, `ref`, `result` (`{summary, urls, verdict?}`), `closed_at`,
+  `closed_by`.
+- `actions.work_order.failed` (kind `note`): the standing claimant
+  closed the order failed, the diagnosis carried as the `result`.
+  Payload as `completed`.
+
+All four actions are reserved (`RESERVED_NOTE_ACTIONS` in
+`packages/mcp-server/src/reserved-actions.ts`): a drainer trusts a
+claim or a result by its action alone, so `events_emit` and
+`POST /events` refuse them; only the queue's own server-side emits
+write them (through the `actions_work_order_open` /
+`actions_work_order_claim` / `actions_work_order_complete` /
+`actions_work_order_fail` MCP tools). The `actions_work_orders`
+table in the index (migration step 63) is the queue's truth; these
+events are its routing mirror. The read surface is the `actions_queue`
+MCP tool.
+
+Draining is event-driven, never polled. The Postgres driver issues
+`pg_notify` on the channel `actions_work_orders` after every landed
+lifecycle write (payload `{"order_id", "action"}` — a hint, never the
+record), and the watcher (`actions-queue-watch-run.ts`,
+`loop-actions-queue-watch.ts`) LISTENs on it and rewrites a wake-signal
+file (`{updated_at, open, claimed, done, failed, open_order_ids}`) that
+a Muse session's hook tests: a session wakes only when the signal
+names open orders, claims first-claim-wins, drains, and exits. NOTIFY
+delivers on commit, so the server-side wake is push at millisecond
+scale; the watcher also refreshes once at startup, so orders opened
+while it was down are signalled as soon as it returns.

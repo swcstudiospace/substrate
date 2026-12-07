@@ -57,6 +57,7 @@ import { bunLiveSessionAuthority, type LiveSessionAuthority } from "./planning/s
 import { bunCorpusStore, type CorpusStore } from "./corpus/store.ts";
 import { ContractRegistry, PostgresContractRegistryDriver, type ContractRegistryOptions } from "./loop-contract-registry.ts";
 import { HtilBus, PostgresHtilBusDriver, type HtilBusOptions } from "./loop-htil-bus.ts";
+import { ActionsQueue, PostgresActionsQueueDriver, type ActionsQueueOptions } from "./loop-actions-queue.ts";
 import { LoopConformance, PostgresConformanceDriver, type ConformanceOptions } from "./loop-conformance.ts";
 import { LoopTrain, PostgresTrainDriver, type LoopTrainOptions } from "./loop-train.ts";
 import { LoopCorpus, PostgresCorpusDriver } from "./loop-corpus.ts";
@@ -1447,6 +1448,45 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			);
 			create index if not exists train_runs_joint_root_idx on train_runs (joint_root, created_at)`,
 	},
+	// Muse Code Actions (programme design §7): the Session Lane's work-order
+	// queue. One plain-Postgres table in the index (ADR 0004: no
+	// hypertables, no Timescale policies) holding one row per work
+	// order: the order (engine, repo, ref, head, task, trigger,
+	// requester), its lifecycle (open/claimed/done/failed) and its
+	// claim and result. The queue module is `loop-actions-queue.ts`;
+	// the table is the queue's truth and the
+	// actions.work_order.* events are its routing mirror. Additive
+	// and idempotent, like every expand step.
+	{
+		version: 63,
+		name: "actions_work_orders",
+		phase: "expand",
+		down: `drop table if exists actions_work_orders`,
+		sql: `
+			create table if not exists actions_work_orders (
+				order_id         text not null,
+				engine           text not null constraint actions_work_orders_engine_check check (engine in ('spark', 'wonder', 'auto')),
+				repo             text not null,
+				ref_kind         text not null constraint actions_work_orders_ref_kind_check check (ref_kind in ('pull_request', 'issue')),
+				ref_number       integer not null,
+				head_sha         text,
+				task             text not null,
+				trigger_kind     text not null constraint actions_work_orders_trigger_kind_check check (trigger_kind in ('converge_stop', 'cycling', 'workflow_files', 'summons')),
+				trigger_evidence jsonb not null default '{}',
+				requester        text not null,
+				status           text not null constraint actions_work_orders_status_check check (status in ('open', 'claimed', 'done', 'failed')),
+				claimed_by       text,
+				claimed_at       timestamptz,
+				result           jsonb,
+				opened_at        timestamptz not null,
+				closed_at        timestamptz,
+				created_at       timestamptz not null default now(),
+				updated_at       timestamptz not null default now(),
+				primary key (order_id)
+			);
+			create index if not exists actions_work_orders_status_opened_idx on actions_work_orders (status, opened_at);
+			create index if not exists actions_work_orders_repo_ref_idx on actions_work_orders (repo, ref_kind, ref_number)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1578,6 +1618,17 @@ export class IndexStore implements MemoryStore {
 	 */
 	htilBus(options: HtilBusOptions = {}): HtilBus {
 		return new HtilBus(new PostgresHtilBusDriver(this.sql), options);
+	}
+
+	/**
+	 * The Muse Code Actions work-order queue over this store's pool (programme design §7): the Session Lane's
+	 * durable queue — order intake with the design's payload validation, first-claim-wins claims with
+	 * stale-claim reclaim, claimant-only closes and the drainer's queue read. It only builds the queue;
+	 * no statement runs until an order is opened, claimed, closed or read, and the table is created by
+	 * migration step 63. `options` carries the lifecycle emitter the caller wires to the event ingest.
+	 */
+	actionsQueue(options: ActionsQueueOptions = {}): ActionsQueue {
+		return new ActionsQueue(new PostgresActionsQueueDriver(this.sql), options);
 	}
 
 	/**

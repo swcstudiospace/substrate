@@ -18,6 +18,12 @@ import { RECONCILE_APPLIED_ACTION, RECONCILE_PLAN_ACTION } from "./cross-layer-r
 import { DOCS_CANARY_ACTION, DOCS_CANARY_SURFACE } from "./corpus/slo.ts";
 import { CORPUS_ROOT_ACTION } from "./corpus/root.ts";
 import { FORGET_ACTION } from "./memory-forget.ts";
+import {
+	ACTIONS_WORK_ORDER_CLAIMED_ACTION,
+	ACTIONS_WORK_ORDER_COMPLETED_ACTION,
+	ACTIONS_WORK_ORDER_FAILED_ACTION,
+	ACTIONS_WORK_ORDER_OPENED_ACTION,
+} from "./loop-actions-queue.ts";
 import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
 import { CONFORMANCE_SUBMIT_ACTION, CONFORMANCE_VERDICT_ACTION } from "./loop-conformance.ts";
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
@@ -47,6 +53,13 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	// through the `conformance_submit` / `conformance_evaluate` tools and the operator seed).
 	CONFORMANCE_SUBMIT_ACTION,
 	CONFORMANCE_VERDICT_ACTION,
+	// Muse Code Actions (programme design §7): the work-order queue's lifecycle records. A drainer trusts a
+	// claim or a result by its action alone, so all four are written only by the queue itself
+	// (server-side emits through the `actions_work_order_*` tools).
+	ACTIONS_WORK_ORDER_OPENED_ACTION,
+	ACTIONS_WORK_ORDER_CLAIMED_ACTION,
+	ACTIONS_WORK_ORDER_COMPLETED_ACTION,
+	ACTIONS_WORK_ORDER_FAILED_ACTION,
 ]);
 
 /**

@@ -35,6 +35,7 @@ import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError } from "./loop-htil-bus.ts";
+import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
 import { ragRetryDelay } from "./rag-retry.ts";
@@ -1844,6 +1845,215 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					due_at: item.question.due_at,
 					expired_at: item.question.expired_at,
 					expired_age_ms: item.expiredAgeMs,
+				})),
+			});
+		},
+	);
+
+	// Muse Code Actions (programme design §7): the Session Lane's work-order
+	// queue. Opens, claims and closes are write tools behind the
+	// scoped-write gate; the queue is the drainer's read surface. The
+	// queue's lifecycle records are emitted server-side (surface = the
+	// caller's, session = the queue session), so the reserved
+	// `actions.work_order.*` actions are only ever written by the queue
+	// itself.
+	const actionsQueueFor = (surface: Surface) =>
+		substrate.index?.actionsQueue({
+			emit: async (record) => {
+				await substrate.emit({
+					surface,
+					kind: record.kind,
+					summary: `actions work_order ${record.action.replace("actions.work_order.", "")}: ${record.order_id} (${record.repo} ${record.ref_kind} #${record.ref_number})`,
+					session_id: ACTIONS_QUEUE_SESSION_ID,
+					repo: record.repo,
+					payload: { runtime: "actions-queue", ...record.payload },
+				});
+			},
+		});
+
+	server.registerTool(
+		"actions_work_order_open",
+		{
+			title: "Open a Muse Code Actions work order",
+			description:
+				"Open a work order on the Session Lane queue: fix-shaped work an escalation trigger " +
+				"(converge_stop, cycling, workflow_files) or a human summons hands to a Muse session. " +
+				"The order names its engine (spark | wonder | auto; default auto), the repo and the pull " +
+				"request or issue it points at, the head sha at emission where one exists, and the task text. " +
+				"The requester is the caller's own writer identity — never caller-supplied, so no caller " +
+				"can open in another's name — and the timestamp is the server clock. A caller-supplied " +
+				"`order_id` must be unique — ids are never reused across orders.",
+			inputSchema: {
+				order_id: z.string().optional(),
+				engine: z.enum(["spark", "wonder", "auto"]).optional(),
+				repo: z.string(),
+				ref: z.object({ kind: z.enum(["pull_request", "issue"]), number: z.number().int() }),
+				head_sha: z.string().optional(),
+				task: z.string(),
+				trigger: z.object({
+					kind: z.enum(["converge_stop", "cycling", "workflow_files", "summons"]),
+					evidence: z.record(z.string(), z.unknown()).optional(),
+				}),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("actions_work_order_open", callerSurface, { repo: args.repo });
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const queue = actionsQueueFor(callerSurface ?? "claude-code");
+			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const { order, emit_error } = await queue.open({ ...args, requester: memoryToolWriter(callerSurface, undefined) });
+				return json({
+					order_id: order.order_id,
+					status: order.status,
+					engine: order.engine,
+					repo: order.repo,
+					ref: { kind: order.ref_kind, number: order.ref_number },
+					opened_at: order.opened_at,
+					...(emit_error !== undefined ? { emit_error } : {}),
+				});
+			} catch (error) {
+				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"actions_work_order_claim",
+		{
+			title: "Claim a work order from the Session Lane queue",
+			description:
+				"Claim an open work order — the first claim wins, enforced by one conditional update on " +
+				"the stored record, so two drainers racing one order cannot both hold it. A standing " +
+				"claim younger than the stale window (default 4h) refuses, naming the claimant; an older " +
+				"one is reclaimed and the result says so. The claim is taken in the caller's own writer " +
+				"identity — `claimed_by` is never caller-supplied, so no caller can claim in another's name.",
+			inputSchema: {
+				order_id: z.string(),
+				stale_after_ms: z.number().min(ACTIONS_CLAIM_STALE_MS).optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const queue = actionsQueueFor(callerSurface ?? "claude-code");
+			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const existing = await queue.get(args.order_id);
+				const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
+				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
+					order_id: args.order_id,
+					claimed_by: memoryToolWriter(callerSurface, undefined),
+					...(args.stale_after_ms !== undefined ? { stale_after_ms: args.stale_after_ms } : {}),
+				});
+				return json({
+					order_id: order.order_id,
+					status: order.status,
+					claimed_by: order.claimed_by,
+					claimed_at: order.claimed_at,
+					reclaimed,
+					previous_claimed_by,
+					...(emit_error !== undefined ? { emit_error } : {}),
+				});
+			} catch (error) {
+				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	const closeWorkOrder = (tool: "actions_work_order_complete" | "actions_work_order_fail") =>
+		async (args: { order_id: string; result: { summary: string; urls?: string[] | undefined; verdict?: string | undefined } }) => {
+			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const queue = actionsQueueFor(callerSurface ?? "claude-code");
+			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const existing = await queue.get(args.order_id);
+				const writeGate = await substrate.scopedWriteRefusal(tool, callerSurface, existing ? { repo: existing.repo } : {});
+				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+				const input = {
+					order_id: args.order_id,
+					actor: memoryToolWriter(callerSurface, undefined),
+					result: { summary: args.result.summary, urls: args.result.urls ?? [], ...(args.result.verdict !== undefined ? { verdict: args.result.verdict } : {}) },
+				};
+				const { order, emit_error } = tool === "actions_work_order_complete" ? await queue.complete(input) : await queue.fail(input);
+				return json({ order_id: order.order_id, status: order.status, closed_at: order.closed_at, ...(emit_error !== undefined ? { emit_error } : {}) });
+			} catch (error) {
+				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		};
+
+	server.registerTool(
+		"actions_work_order_complete",
+		{
+			title: "Complete a claimed work order",
+			description:
+				"Close a claimed work order as done, with the result: a one-line summary, the links that " +
+				"prove it (PR and comment URLs), and the gate verdict where one applies. Only the " +
+				"standing claimant can close its own order: the close is made in the caller's own writer " +
+				"identity — `actor` is never caller-supplied — and must match the claim.",
+			inputSchema: {
+				order_id: z.string(),
+				result: z.object({ summary: z.string(), urls: z.array(z.string()).optional(), verdict: z.string().optional() }),
+			},
+		},
+		closeWorkOrder("actions_work_order_complete"),
+	);
+
+	server.registerTool(
+		"actions_work_order_fail",
+		{
+			title: "Fail a claimed work order",
+			description:
+				"Close a claimed work order as failed, with the diagnosis as the result — a failed order " +
+				"is a receipt, not a silent drop. Only the standing claimant can close its own order: " +
+				"the close is made in the caller's own writer identity — `actor` is never " +
+				"caller-supplied — and must match the claim.",
+			inputSchema: {
+				order_id: z.string(),
+				result: z.object({ summary: z.string(), urls: z.array(z.string()).optional(), verdict: z.string().optional() }),
+			},
+		},
+		closeWorkOrder("actions_work_order_fail"),
+	);
+
+	server.registerTool(
+		"actions_queue",
+		{
+			title: "Get the Session Lane work-order queue",
+			description:
+				"The drainer's read of the work-order queue: every order, open first (the work), then " +
+				"claimed (in flight), then done and failed — FIFO inside a state — with the counts. " +
+				"`status` and `repo` narrow the listing; the counts always describe the whole queue.",
+			inputSchema: { status: z.enum(["open", "claimed", "done", "failed"]).optional(), repo: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const queue = actionsQueueFor(callerSurface ?? "claude-code");
+			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const model = await queue.queue(args);
+				return json({
+				counts: model.counts,
+				orders: model.orders.map((order) => ({
+					order_id: order.order_id,
+					status: order.status,
+					engine: order.engine,
+					repo: order.repo,
+					ref: { kind: order.ref_kind, number: order.ref_number },
+					head_sha: order.head_sha,
+					task: order.task,
+					trigger: { kind: order.trigger_kind, evidence: order.trigger_evidence },
+					requester: order.requester,
+					claimed_by: order.claimed_by,
+					claimed_at: order.claimed_at,
+					result: order.result,
+					opened_at: order.opened_at,
+					closed_at: order.closed_at,
 				})),
 			});
 		},
