@@ -512,8 +512,15 @@ export class ActionsQueue {
 		this.#now = options.now ?? (() => new Date());
 	}
 
-	async #report(record: Omit<ActionsQueueRecord, "payload">, payloadExtra: Record<string, unknown>): Promise<void> {
-		if (this.#emit === undefined) return;
+	/**
+	 * Report a landed lifecycle change to the emitter. The table is the truth and the write has
+	 * already committed (and NOTIFY'd), so an emit failure never throws over it: the failure is
+	 * returned and surfaces on the operation's result as `emit_error`, where the caller sees the
+	 * mirror lagged instead of mistaking a landed write for a failed one and retrying into a
+	 * refusal. Returns undefined when the record was reported (or no emitter is wired).
+	 */
+	async #report(record: Omit<ActionsQueueRecord, "payload">, payloadExtra: Record<string, unknown>): Promise<string | undefined> {
+		if (this.#emit === undefined) return undefined;
 		const payload: Record<string, unknown> = {
 			action: record.action,
 			order_id: record.order_id,
@@ -522,7 +529,12 @@ export class ActionsQueue {
 			ref: { kind: record.ref_kind, number: record.ref_number },
 		};
 		for (const [key, value] of Object.entries(payloadExtra)) payload[key] = value;
-		await this.#emit({ ...record, payload });
+		try {
+			await this.#emit({ ...record, payload });
+			return undefined;
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
 	}
 
 	/**
@@ -532,7 +544,7 @@ export class ActionsQueue {
 	 * dedup, because two escalations of the same PR at different heads
 	 * are two jobs.
 	 */
-	async open(input: ActionsWorkOrderInput): Promise<{ order: ActionsWorkOrderRow }> {
+	async open(input: ActionsWorkOrderInput): Promise<{ order: ActionsWorkOrderRow; emit_error?: string }> {
 		const repo = requireName(input?.repo, "repo");
 		if (!REPO_PATTERN.test(repo)) throw badRequest(`actions queue: repo must be an owner/name pair, got ${JSON.stringify(repo)}`);
 		const task = requireName(input?.task, "task");
@@ -570,6 +582,7 @@ export class ActionsQueue {
 
 		assertCleanText(task, "the task text");
 		assertCleanText(JSON.stringify(evidence), "the trigger evidence");
+		assertCleanText(requester, "the requester");
 
 		if (callerId !== null) {
 			const existing = await this.#driver.getOrder(callerId);
@@ -599,7 +612,7 @@ export class ActionsQueue {
 		};
 		const inserted = await this.#driver.insertOrder(row);
 		if (!inserted) throw badRequest(`actions queue: order_id ${orderId} already names an order; ids are unique per order`);
-		await this.#report(
+		const emitError = await this.#report(
 			{ action: ACTIONS_WORK_ORDER_OPENED_ACTION, kind: "note", order_id: orderId, repo, ref_kind: refKind, ref_number: refNumber, engine },
 			{
 				head_sha: headSha,
@@ -609,7 +622,7 @@ export class ActionsQueue {
 				opened_at: openedAt,
 			},
 		);
-		return { order: row };
+		return { order: row, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
 	}
 
 	#generateId(openedAtMs: number): string {
@@ -623,7 +636,7 @@ export class ActionsQueue {
 	 * an older one is reclaimed, and the record names the previous
 	 * claimant. Terminal orders refuse `not_open` with their state.
 	 */
-	async claim(input: ActionsClaimInput): Promise<{ order: ActionsWorkOrderRow; reclaimed: boolean; previous_claimed_by: string | null }> {
+	async claim(input: ActionsClaimInput): Promise<{ order: ActionsWorkOrderRow; reclaimed: boolean; previous_claimed_by: string | null; emit_error?: string }> {
 		const orderId = requireName(input?.order_id, "order_id");
 		const claimedBy = requireName(input?.claimed_by, "claimed_by");
 		const staleAfterMs = input?.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS;
@@ -633,6 +646,7 @@ export class ActionsQueue {
 		const claimedAtMs = input?.claimed_at !== undefined ? parseInstant(input.claimed_at, "claimed_at") : this.#now().getTime();
 		const claimedAt = new Date(claimedAtMs).toISOString();
 		const staleCutoff = new Date(claimedAtMs - staleAfterMs).toISOString();
+		assertCleanText(claimedBy, "the claimant");
 
 		const before = await this.#driver.getOrder(orderId);
 		if (before === null) throw new ActionsQueueError("not_found", `actions queue: no order named ${orderId}`);
@@ -651,7 +665,7 @@ export class ActionsQueue {
 		}
 		const reclaimed = before.status === "claimed";
 		const previousClaimedBy = reclaimed ? before.claimed_by : null;
-		await this.#report(
+		const emitError = await this.#report(
 			{
 				action: ACTIONS_WORK_ORDER_CLAIMED_ACTION,
 				kind: "note",
@@ -663,16 +677,16 @@ export class ActionsQueue {
 			},
 			{ claimed_by: claimedBy, claimed_at: claimedAt, reclaimed, ...(previousClaimedBy !== null ? { previous_claimed_by: previousClaimedBy } : {}) },
 		);
-		return { order: row, reclaimed, previous_claimed_by: previousClaimedBy };
+		return { order: row, reclaimed, previous_claimed_by: previousClaimedBy, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
 	}
 
 	/** Complete a claimed order. Only the standing claimant may close it. */
-	async complete(input: ActionsCloseInput): Promise<{ order: ActionsWorkOrderRow }> {
+	async complete(input: ActionsCloseInput): Promise<{ order: ActionsWorkOrderRow; emit_error?: string }> {
 		return this.#close(input, "done", ACTIONS_WORK_ORDER_COMPLETED_ACTION);
 	}
 
 	/** Fail a claimed order, with the diagnosis as the result. Only the standing claimant may close it. */
-	async fail(input: ActionsCloseInput): Promise<{ order: ActionsWorkOrderRow }> {
+	async fail(input: ActionsCloseInput): Promise<{ order: ActionsWorkOrderRow; emit_error?: string }> {
 		return this.#close(input, "failed", ACTIONS_WORK_ORDER_FAILED_ACTION);
 	}
 
@@ -680,7 +694,7 @@ export class ActionsQueue {
 		input: ActionsCloseInput,
 		status: "done" | "failed",
 		action: typeof ACTIONS_WORK_ORDER_COMPLETED_ACTION | typeof ACTIONS_WORK_ORDER_FAILED_ACTION,
-	): Promise<{ order: ActionsWorkOrderRow }> {
+	): Promise<{ order: ActionsWorkOrderRow; emit_error?: string }> {
 		const orderId = requireName(input?.order_id, "order_id");
 		const actor = requireName(input?.actor, "actor");
 		const summary = requireName(input?.result?.summary, "result.summary");
@@ -693,6 +707,7 @@ export class ActionsQueue {
 		const verdict = optionalName(input?.result?.verdict, "result.verdict");
 		const closedAtMs = input?.closed_at !== undefined ? parseInstant(input.closed_at, "closed_at") : this.#now().getTime();
 		const closedAt = new Date(closedAtMs).toISOString();
+		assertCleanText(actor, "the closing actor");
 		assertCleanText(summary, "the result summary");
 		for (const url of urls) assertCleanText(url, "the result url");
 		if (verdict !== null) assertCleanText(verdict, "the result verdict");
@@ -714,11 +729,11 @@ export class ActionsQueue {
 		if (!closed) {
 			throw new ActionsQueueError("io", `actions queue: order ${orderId} changed under the close; re-read it and retry`);
 		}
-		await this.#report(
+		const emitError = await this.#report(
 			{ action, kind: "note", order_id: orderId, repo: next.repo, ref_kind: next.ref_kind, ref_number: next.ref_number, engine: next.engine },
 			{ result, closed_at: closedAt, closed_by: actor },
 		);
-		return { order: next };
+		return { order: next, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
 	}
 
 	/** One order by id, or null — the drainer's validate read (design §7.4 step 3). */

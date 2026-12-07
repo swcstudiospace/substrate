@@ -1904,7 +1904,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			try {
-				const { order } = await queue.open(args);
+				const { order, emit_error } = await queue.open(args);
 				return json({
 					order_id: order.order_id,
 					status: order.status,
@@ -1912,6 +1912,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					repo: order.repo,
 					ref: { kind: order.ref_kind, number: order.ref_number },
 					opened_at: order.opened_at,
+					...(emit_error !== undefined ? { emit_error } : {}),
 				});
 			} catch (error) {
 				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
@@ -1939,11 +1940,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
-			const existing = await queue.get(args.order_id);
-			const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
-			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			try {
-				const { order, reclaimed, previous_claimed_by } = await queue.claim({
+				const existing = await queue.get(args.order_id);
+				const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
+				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
 					order_id: args.order_id,
 					claimed_by: memoryToolWriter(callerSurface, undefined),
 					...(args.stale_after_ms !== undefined ? { stale_after_ms: args.stale_after_ms } : {}),
@@ -1955,6 +1956,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					claimed_at: order.claimed_at,
 					reclaimed,
 					previous_claimed_by,
+					...(emit_error !== undefined ? { emit_error } : {}),
 				});
 			} catch (error) {
 				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
@@ -1968,17 +1970,17 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
-			const existing = await queue.get(args.order_id);
-			const writeGate = await substrate.scopedWriteRefusal(tool, callerSurface, existing ? { repo: existing.repo } : {});
-			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			try {
+				const existing = await queue.get(args.order_id);
+				const writeGate = await substrate.scopedWriteRefusal(tool, callerSurface, existing ? { repo: existing.repo } : {});
+				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 				const input = {
 					order_id: args.order_id,
 					actor: memoryToolWriter(callerSurface, undefined),
 					result: { summary: args.result.summary, urls: args.result.urls ?? [], ...(args.result.verdict !== undefined ? { verdict: args.result.verdict } : {}) },
 				};
-				const { order } = tool === "actions_work_order_complete" ? await queue.complete(input) : await queue.fail(input);
-				return json({ order_id: order.order_id, status: order.status, closed_at: order.closed_at });
+				const { order, emit_error } = tool === "actions_work_order_complete" ? await queue.complete(input) : await queue.fail(input);
+				return json({ order_id: order.order_id, status: order.status, closed_at: order.closed_at, ...(emit_error !== undefined ? { emit_error } : {}) });
 			} catch (error) {
 				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
 				throw error;

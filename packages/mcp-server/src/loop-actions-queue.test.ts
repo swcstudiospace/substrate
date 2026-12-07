@@ -279,3 +279,35 @@ describe("the queue read", () => {
 		expect(await queue.get("wo-nope")).toBeNull();
 	});
 });
+
+describe("every stored text is redaction-scanned, and a failed emit never fails a landed write", () => {
+	test("redaction-shaped requester and claimant texts are refused typed", async () => {
+		const { queue } = makeQueue();
+		const badRequester = await catchQueue(() => queue.open({ ...ORDER, requester: "the password: hunter2value" }));
+		expect(badRequester.rule).toBe("redaction_refused");
+		const { order } = await queue.open(ORDER);
+		const badClaimant = await catchQueue(() => queue.claim({ order_id: order.order_id, claimed_by: "the password: hunter2value" }));
+		expect(badClaimant.rule).toBe("redaction_refused");
+		const badActor = await catchQueue(async () => {
+			await queue.claim({ order_id: order.order_id, claimed_by: "session-a" });
+			await queue.complete({ order_id: order.order_id, actor: "the password: hunter2value", result: { summary: "done", urls: [] } });
+		});
+		expect(badActor.rule).toBe("redaction_refused");
+	});
+
+	test("an emitter that throws leaves the write landed and surfaces emit_error on the result", async () => {
+		const queue = new ActionsQueue(new InMemoryActionsQueueDriver(), {
+			emit: () => {
+				throw new Error("greptime down");
+			},
+		});
+		const opened = await queue.open(ORDER);
+		expect(opened.emit_error).toContain("greptime down");
+		expect((await queue.get(opened.order.order_id))?.status).toBe("open");
+		const claimed = await queue.claim({ order_id: opened.order.order_id, claimed_by: "session-a" });
+		expect(claimed.emit_error).toContain("greptime down");
+		const closed = await queue.complete({ order_id: opened.order.order_id, actor: "session-a", result: { summary: "done", urls: [] } });
+		expect(closed.emit_error).toContain("greptime down");
+		expect((await queue.get(opened.order.order_id))?.status).toBe("done");
+	});
+});
