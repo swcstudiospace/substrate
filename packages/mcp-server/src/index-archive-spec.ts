@@ -234,6 +234,9 @@ export const ARCHIVE_TABLES: readonly ArchiveTableSpec[] = [
 			text("superseded_by_path"),
 			ts("prov_generated_at"),
 			text("prov_class"),
+			text("yield_state"),
+			text("yield_reason"),
+			ts("yield_audited_at"),
 		],
 		key: ["repo", "path"],
 		// The manifest holds repository-relative paths and digests, never a document body: those live in the docs plane only.
