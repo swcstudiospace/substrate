@@ -26,6 +26,13 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// recorded before they run, like `htil_ask`.
 	"conformance_submit",
 	"conformance_evaluate",
+	// Muse Code Actions (programme design §7): work-order writes change the shared Session Lane queue other
+	// sessions drain, and a claim grants exclusive ownership of an order, so they are recorded
+	// before they run, like `graph_claim`.
+	"actions_work_order_open",
+	"actions_work_order_claim",
+	"actions_work_order_complete",
+	"actions_work_order_fail",
 	"graph_heartbeat",
 	"graph_bind",
 	"memory_write",
@@ -170,6 +177,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// FSM Program SB-3: the conformance verdict + corpus reads — verdicts, failing walks and the corpus registration, like htil_queue.
 	"conformance_verdicts",
 	"conformance_corpus",
+	// Muse Code Actions (programme design §7): the work-order queue read — orders, states and counts only, like htil_queue.
+	"actions_queue",
 	// FSM Program SB-5: the five-layer trace reads — ids, states, tables and counters only, like graph_health.
 	"graph_trace",
 	"graph_node_trace",
