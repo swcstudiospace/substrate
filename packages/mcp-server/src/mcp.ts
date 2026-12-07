@@ -29,6 +29,7 @@ import { projectLoopTransitions } from "./loop-graph.ts";
 import { frontier as loopFrontier, graphHealth as loopGraphHealth } from "../../graph/src/frontier.ts";
 import { graphBlockedBy, graphFrontier, graphHealth as loopGraphHealthQuery, graphNodeHistory, toFrontierGraph, toLoopGraph, transitionEventsFromLedger, type LoopGraphDeps } from "./loop-graph-query.ts";
 import { graphNodeTrace, graphTrace } from "./loop-trace.ts";
+import { replayGraphUniform } from "./loop-replay-uniform.ts";
 import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
@@ -1606,6 +1607,36 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				return text(`No node ${node_id} in graph ${graph_id}.`);
 			}
 			return json(answer);
+		},
+	);
+
+
+	// FSM Program SB-8 (SPE-45229): uniform replay, beside the graph
+	// queries and the trace. Every stream in the graph's ledger rows
+	// folds through the one replay fold; the envelope fold is compared
+	// against the recorded projection's frontier, and every F1 stream
+	// against the ledger's own latest states. Seq gaps, refused rows
+	// and tee markers bound the verdict — never a silent success.
+	server.registerTool(
+		"graph_replay",
+		{
+			title: "Replay a graph from its ledger",
+			description:
+				"Replays the graph's recorded transitions through the one loop fold: the substrate envelope " +
+				"stream folded in seq order and compared against the recorded projection (per-node state diff " +
+				"plus the replayed-vs-recorded frontier, with the drift section), and every F1 contract stream " +
+				"(per table) folded against the ledger's own latest states. Verdicts are matches, differs or " +
+				"partial — seq gaps and tee markers (transitions whose F1 fields were dropped) are named, " +
+				"never folded. Ids, states and counters only.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ graph_id }) => {
+			const found = await loopGraphFor("graph_replay", graph_id);
+			if (!found.ok) return found.reply;
+			const fetched = await loopRowsFor(graph_id);
+			if (!fetched.ok) return refusalReply(fetched.body);
+			return json(replayGraphUniform(loopDeps, found.graph, fetched.rows, Date.now()));
 		},
 	);
 

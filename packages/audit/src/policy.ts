@@ -173,6 +173,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// FSM Program SB-5: the five-layer trace reads — ids, states, tables and counters only, like graph_health.
 	"graph_trace",
 	"graph_node_trace",
+	// FSM Program SB-8: the uniform replay read — ids, states and counters only, like graph_trace.
+	"graph_replay",
 	// FSM Program SB-7: the cross-project corpus reads — summaries, matches, history records and rollups; ids, states and counters only, like graph_trace.
 	"corpus_graphs",
 	"corpus_similar",
