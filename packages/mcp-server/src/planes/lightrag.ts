@@ -98,6 +98,34 @@ function unreachable(cause: unknown): string {
 	return `lightrag unreachable: ${String(cause instanceof Error ? cause.message : cause).slice(0, 200)}`;
 }
 
+/**
+ * Whether a transport failure was this plane's own abort budget firing:
+ * the `AbortSignal.timeout` in `call` raises a DOMException named
+ * `TimeoutError`, and the gated fetch preserves the name through the
+ * breaker, so it survives to here. Callers do not retry a timed-out
+ * call: the budget already priced the whole attempt.
+ */
+function isTimeoutCause(cause: unknown): boolean {
+	if (cause === null || typeof cause !== "object") return false;
+	const name = (cause as { name?: unknown }).name;
+	return name === "TimeoutError" || name === "AbortError";
+}
+
+/**
+ * Default budget for one tool-door query (`docs_lightrag_query`), ms;
+ * `SUBSTRATE_LIGHTRAG_QUERY_TIMEOUT_MS` overrides it in
+ * `lightragFromEnv`. A graph-mode query spends its first LLM call on
+ * keyword extraction through the Muse-CLI bridge before any retrieval
+ * runs: measured cold at ~34 s against an idle bridge (KB programme
+ * Wave 2 forensic follow-up, 2026-12-08), and the bridge's own worst
+ * case is its 30 s queue wait plus its 120 s request timeout. 180 s
+ * sits above that worst case and below LightRAG's 240 s binding
+ * timeout, so one cold graph query can finish. The 4 s budget the
+ * search paths keep could not: every cold `docs_lightrag_query`
+ * aborted on it and the tool degraded without ever reaching retrieval.
+ */
+export const DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS = 180_000;
+
 // NOTE: the substrate's LightRAG reach is read ONLY by `lightragFromEnv`
 // in `../config.ts` (`LIGHTRAG_URL` required, `LIGHTRAG_API_KEY`
 // optional). This plane never defines its own reader — one reader, no
@@ -314,7 +342,7 @@ async function call(
 	fetchImpl: FetchLike,
 	path: string,
 	init: { method: string; body?: RequestInit["body"]; json?: boolean; timeoutMs: number },
-): Promise<{ ok: true; body: unknown } | { ok: false; reason: string; detail?: string }> {
+): Promise<{ ok: true; body: unknown } | { ok: false; reason: string; detail?: string; timedOut?: boolean }> {
 	if (isClearAllRequest(init.method, path)) return { ok: false, reason: LIGHTRAG_CLEAR_ALL_REFUSED };
 	let response: Response;
 	try {
@@ -328,7 +356,7 @@ async function call(
 			signal: AbortSignal.timeout(init.timeoutMs),
 		});
 	} catch (cause) {
-		return { ok: false, reason: unreachable(cause) };
+		return { ok: false, reason: unreachable(cause), ...(isTimeoutCause(cause) ? { timedOut: true as const } : {}) };
 	}
 	if (response.status === 401 || response.status === 403) return { ok: false, reason: `lightrag ${response.status}` };
 	if (!response.ok) {
@@ -506,7 +534,7 @@ export function readGraphDetail(data: unknown, mode: LightragQueryMode): Lightra
 
 export type LightragQueryOutcome =
 	| { ok: true; chunks: DocsChunk[]; detail: LightragGraphDetail; fingerprint?: LightragQueryFingerprint }
-	| { ok: false; reason: string; fingerprint?: LightragQueryFingerprint };
+	| { ok: false; reason: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
 /**
  * `retrieveChunks` with the graph detail kept: the docs-search dispatch
@@ -1161,7 +1189,7 @@ export const LIGHTRAG_SNIPPET_CAP = 1200;
 
 export type LightragToolOutcome =
 	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
-	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint };
+	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
 /**
  * The query the `docs_lightrag_query` tool and `POST /docs/lightrag/query`
@@ -1176,7 +1204,7 @@ export async function queryForTool(
 	config: LightragConfig,
 	input: { question: string; mode?: LightragQueryMode; topK?: number },
 	fetchImpl: FetchLike = fetch,
-	timeoutMs = 4000,
+	timeoutMs = config.queryTimeoutMs ?? DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS,
 ): Promise<LightragToolOutcome> {
 	const answered = await queryWithGraph(config, input.question, fetchImpl, {
 		...(input.mode !== undefined ? { mode: input.mode } : {}),
