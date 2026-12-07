@@ -37,6 +37,7 @@ import { corpusDocumentName } from "@substrate/corpus";
 import { lightragSearchDatasets } from "./docs-datasets.ts";
 import { createMcpServer } from "./mcp.ts";
 import { FakeTree } from "./planning/tree.fixtures.ts";
+import { findDocumentIdByName } from "./planes/lightrag.ts";
 import { Substrate } from "./service.ts";
 import type { EventInput } from "./types.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
@@ -1090,6 +1091,10 @@ class LightragFake {
 	trackStatusFails = false;
 	/** Answers track_status for a track id, replacing the default processed document. */
 	trackStatusFor: ((trackId: string) => unknown) | null = null;
+	/** The documents the name listing knows, in listing order: id and `file_path`. */
+	listedDocuments: Array<{ id: string; file_path: string }> = [];
+	/** Answers the name listing directly, replacing the sliced default reading of `listedDocuments`. */
+	paginatedFor: ((body: { page?: unknown; page_size?: unknown }) => unknown) | null = null;
 	/** `never` keeps the pipeline busy, so a parse never finishes and the ingest is a timeout. */
 	parseBehavior: "done" | "never" = "done";
 	private nextTrack = 1;
@@ -1140,6 +1145,19 @@ class LightragFake {
 			if (this.trackStatusFails) return Response.json({ detail: "track store down" }, { status: 503 });
 			if (this.trackStatusFor !== null) return Response.json(this.trackStatusFor(decodeURIComponent(url.pathname.split("/").pop() ?? "")));
 			return Response.json(trackStatusBody(url.pathname));
+		}
+		if (init?.method === "POST" && url.pathname === "/documents/paginated") {
+			const parsed = JSON.parse(String(init.body)) as { page?: unknown; page_size?: unknown };
+			if (this.paginatedFor !== null) return Response.json(this.paginatedFor(parsed));
+			const pageSize = typeof parsed.page_size === "number" && parsed.page_size > 0 ? parsed.page_size : 200;
+			const page = typeof parsed.page === "number" && parsed.page > 0 ? parsed.page : 1;
+			const totalCount = this.listedDocuments.length;
+			const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / pageSize);
+			const start = (page - 1) * pageSize;
+			return Response.json({
+				documents: this.listedDocuments.slice(start, start + pageSize).map((document) => ({ id: document.id, file_path: document.file_path })),
+				pagination: { total_count: totalCount, total_pages: totalPages, page, page_size: pageSize, has_next: page < totalPages },
+			});
 		}
 		return Response.json({ detail: "no route" }, { status: 404 });
 	};
@@ -1267,6 +1285,110 @@ describe("docs_ingest on the LightRAG plane: failed writes and graph corrections
 		if (outcome.ok) throw new Error("expected a refusal: the only page conflicted");
 		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
 		expect(seen.size).toBe(0);
+	});
+
+	test("a same-name 409 replaces the existing document: delete by id, wait for idle, retry once, and settle ingested", async () => {
+		const fake = new LightragFake();
+		let uploadAttempts = 0;
+		fake.conflictUploadWhen = () => {
+			uploadAttempts += 1;
+			return uploadAttempts === 1;
+		};
+		fake.listedDocuments = [{ id: "doc-existing", file_path: "docs__data-planes.md" }];
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (!outcome.ok) throw new Error(`expected ingest: ${outcome.reason}`);
+		expect(outcome.results[0]).toMatchObject({ status: "ingested" });
+		expect(fake.deletes).toEqual([{ path: "/documents/delete_document", body: { doc_ids: ["doc-existing"], delete_file: false, delete_llm_cache: false } }]);
+		expect(fake.uploads).toHaveLength(1);
+		expect([...seen.values()].map((record) => record.document_id)).toEqual(["doc-1"]);
+	});
+
+	test("a same-name 409 with no matching document on the plane fails the page with no delete", async () => {
+		const fake = new LightragFake();
+		fake.conflictUploadWhen = () => true;
+		fake.listedDocuments = [{ id: "doc-other", file_path: "docs__other.md" }];
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (outcome.ok) throw new Error("expected a refusal: no document names the page");
+		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
+		expect(fake.deletes).toEqual([]);
+		expect(seen.size).toBe(0);
+	});
+
+	test("a retry that still 409s fails the page and deletes exactly once: no loop", async () => {
+		const fake = new LightragFake();
+		let uploadAttempts = 0;
+		fake.conflictUploadWhen = () => {
+			uploadAttempts += 1;
+			return uploadAttempts <= 2;
+		};
+		fake.listedDocuments = [{ id: "doc-existing", file_path: "docs__data-planes.md" }];
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (outcome.ok) throw new Error("expected a refusal: the retry conflicted too");
+		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
+		expect(fake.deletes).toHaveLength(1);
+		expect(fake.uploads).toEqual([]);
+		expect(seen.size).toBe(0);
+	});
+
+	test("a name listing whose count moves across reads fails the page with the original conflict and deletes nothing", async () => {
+		const fake = new LightragFake();
+		fake.conflictUploadWhen = () => true;
+		let reads = 0;
+		fake.paginatedFor = (body) => {
+			reads += 1;
+			return {
+				documents: [{ id: `doc-${reads}`, file_path: "docs__a.md" }],
+				pagination: { total_count: 200 * reads, total_pages: 2 * reads, page: typeof body.page === "number" ? body.page : 1, page_size: 200, has_next: true },
+			};
+		};
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (outcome.ok) throw new Error("expected a refusal: the listing never settled");
+		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
+		expect(fake.deletes).toEqual([]);
+		expect(seen.size).toBe(0);
+	});
+
+	describe("findDocumentIdByName", () => {
+		test("finds the id on the first page, and returns null only for a name the listing brackets as absent", async () => {
+			const fake = new LightragFake();
+			fake.listedDocuments = [
+				{ id: "doc-a", file_path: "a.md" },
+				{ id: "doc-b", file_path: "b.md" },
+			];
+			const config = { url: "http://lightrag.test" };
+			expect(await findDocumentIdByName(config, "b.md", fake.fetch)).toEqual({ ok: true, id: "doc-b" });
+			expect(await findDocumentIdByName(config, "c.md", fake.fetch)).toEqual({ ok: true, id: null });
+			expect(await findDocumentIdByName(config, "aa.md", fake.fetch)).toEqual({ ok: true, id: null });
+			expect(await findDocumentIdByName(config, "0.md", fake.fetch)).toEqual({ ok: true, id: null });
+		});
+
+		test("finds the id on a later page by binary search", async () => {
+			const fake = new LightragFake();
+			fake.listedDocuments = Array.from({ length: 250 }, (_, index) => ({ id: `doc-${index}`, file_path: `d${String(index).padStart(3, "0")}.md` }));
+			const config = { url: "http://lightrag.test" };
+			expect(await findDocumentIdByName(config, "d240.md", fake.fetch)).toEqual({ ok: true, id: "doc-240" });
+			expect(await findDocumentIdByName(config, "d999.md", fake.fetch)).toEqual({ ok: true, id: null });
+		});
+
+		test("proves absence on an empty plane, and refuses a blank name without a lookup", async () => {
+			const fake = new LightragFake();
+			const config = { url: "http://lightrag.test" };
+			expect(await findDocumentIdByName(config, "a.md", fake.fetch)).toEqual({ ok: true, id: null });
+			const callsBefore = fake.requests.length;
+			expect(await findDocumentIdByName(config, "   ", fake.fetch)).toEqual({ ok: false, reason: "lightrag: empty document name" });
+			expect(fake.requests).toHaveLength(callsBefore);
+		});
+
+		test("a listing that cannot be read is unknown, never absent", async () => {
+			const fake = new LightragFake();
+			fake.paginatedFor = () => ({});
+			const config = { url: "http://lightrag.test" };
+			expect(await findDocumentIdByName(config, "a.md", fake.fetch)).toEqual({ ok: false, reason: "plane-unavailable" });
+		});
 	});
 
 	test("a track_status failure fails the page: no document id is invented from the track id", async () => {

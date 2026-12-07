@@ -55,11 +55,13 @@ import type { DocsBackend, LightragConfig } from "./config.ts";
 import type { LightragDatasetList } from "./docs-search.ts";
 import {
 	deleteDocuments as deleteLightragDocuments,
+	findDocumentIdByName,
 	parseDocuments as parseLightragDocuments,
 	pollParseStatus as pollLightragParseStatus,
 	resolveDocumentIds as resolveLightragDocumentIds,
 	storePlanningPage,
 	uploadDocument as uploadLightragDocument,
+	type LightragUploadOutcome,
 } from "./planes/lightrag.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { documentName } from "./planes/lightrag.ts";
@@ -1305,9 +1307,9 @@ function duplicateOriginalOf(errorMsg: string | undefined): { id: string; status
 				const task: Promise<PageSettlement> = (async (): Promise<PageSettlement> => {
 					const name = deps.corpusNames === true ? corpusDocumentName(dataset.id, page.path, sha) : documentName(planningKey ?? page.path);
 					if (deps.corpusNames === true && !isSafeCorpusName(name)) return { ok: false, reason: "unsafe-name" };
-					const uploaded =
+					const uploadOnce = (): Promise<LightragUploadOutcome> =>
 						hint !== undefined
-							? await storePlanningPage(
+							? storePlanningPage(
 									lightrag,
 									{
 										// The bulk corpus scheme names every page, a planning page included: the corpus name replaces the flat one.
@@ -1323,7 +1325,7 @@ function duplicateOriginalOf(errorMsg: string | undefined): { id: string; status
 									},
 									fetchImpl,
 								)
-							: await uploadLightragDocument(
+							: uploadLightragDocument(
 									lightrag,
 									{
 										// The corpus scheme under the migration replay; the flattened name otherwise.
@@ -1333,6 +1335,30 @@ function duplicateOriginalOf(errorMsg: string | undefined): { id: string; status
 									},
 									fetchImpl,
 								);
+					let uploaded = await uploadOnce();
+					if (!uploaded.ok && uploaded.conflict === true) {
+						// LightRAG refuses a same-name document until the existing one is deleted (`409`): find
+						// the stored document, delete it, wait for the pipeline to go idle and retry the
+						// upload ONCE. Any failure in between fails the page with the original conflict
+						// (fail closed, no partial state); a blank name keeps failing as before, with no
+						// lookup.
+						const conflicted = uploaded;
+						if (name.trim().length > 0) {
+							const found = await findDocumentIdByName(lightrag, name, fetchImpl);
+							if (found.ok && found.id !== null) {
+								const deleted = await deleteLightragDocuments(lightrag, dataset.id, [found.id], fetchImpl);
+								// The delete runs in the background and holds the pipeline busy until it finishes: wait for idle before the retry writes.
+								const idle = deleted.ok
+									? await pollLightragParseStatus(lightrag, { dataset_id: dataset.id, document_id: found.id }, fetchImpl, pollBudget(deps.poll))
+									: deleted;
+								if (idle.ok) {
+									const retried = await uploadOnce();
+									if (retried.ok) uploaded = retried;
+									else return failedSettlement(conflicted);
+								} else return failedSettlement(conflicted);
+							} else return failedSettlement(conflicted);
+						}
+					}
 					if (!uploaded.ok) return failedSettlement(uploaded);
 					// LightRAG's upload answers a track id, not a document id. The scan and the pipeline poll are server-global (the ids
 					// they take are ignored on this plane), so no document id is passed; the real id is read from track_status once the
