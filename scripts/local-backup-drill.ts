@@ -245,7 +245,7 @@ export async function runLocalDrill(options: DrillOptions): Promise<DrillResult>
 		const restored = await restoreOnce("restore/scratch");
 		if (!restored.results.every((result) => result.ok)) throw new Error("scratch restore did not reproduce the archive");
 
-		timed(timings, "smoke/counts-and-known-query", async () => {
+		await timed(timings, "smoke/counts-and-known-query", async () => {
 			const check = new IndexStore(scratchUrl);
 			try {
 				const body = await check.readMemoryText(options.runTag);
