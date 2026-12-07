@@ -81,11 +81,11 @@ describe("the corpus row (phase 70)", () => {
 });
 
 describe("buildFabricStatus", () => {
-	test("reports exactly the eight resources, in report order, tei between hindsight and the proxy layer, the corpus last", () => {
+	test("reports exactly the nine resources, in report order, anda between hindsight and tei, the corpus last", () => {
 		const status = buildFabricStatus(healthyFacts());
 		expect(status.resources.map((row) => row.resource)).toEqual([...FABRIC_RESOURCES]);
 		expect(status.resources.at(-1)?.resource).toBe("corpus");
-		expect(FABRIC_RESOURCES).toHaveLength(8);
+		expect(FABRIC_RESOURCES).toHaveLength(9);
 	});
 
 	test("an unconfigured TEI is unconfigured with no detail; a configured one carries its model, dimension and latency and never a URL", () => {
@@ -150,7 +150,7 @@ describe("buildFabricStatus", () => {
 	test("a configured, answering, closed resource with no degradation is ok", () => {
 		const status = buildFabricStatus(healthyFacts());
 		expect(status.resources.find((row) => row.resource === "greptime")?.state).toBe("ok");
-		expect(status.counts.ok).toBe(FABRIC_RESOURCES.length);
+		expect(status.counts.ok).toBe(FABRIC_RESOURCES.length - 1);
 	});
 
 	test("every row carries the checked-at time and the source phrase of its reading", () => {
@@ -184,7 +184,7 @@ describe("buildFabricStatus", () => {
 		expect(rowOf(facts, "dragonfly").endpointClass).toBe("direct");
 	});
 
-	test("counts add up to the eight rows", () => {
+	test("counts add up to the nine rows", () => {
 		const status = buildFabricStatus(withService("greptime", { answered: false }));
 		const total = status.counts.ok + status.counts.degraded + status.counts.unavailable + status.counts.unconfigured;
 		expect(total).toBe(FABRIC_RESOURCES.length);

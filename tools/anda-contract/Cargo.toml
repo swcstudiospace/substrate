@@ -1,0 +1,14 @@
+[package]
+name = "anda-contract"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Anda Brain / Cognitive Nexus wire types, mirrored in Rust; the source of the generated TypeScript declarations the Memory Fabric builds against."
+
+# Standalone: this crate is its own workspace root so it never joins (or is
+# picked up by) any other workspace in the checkout.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+ts-rs = "12.0.1"

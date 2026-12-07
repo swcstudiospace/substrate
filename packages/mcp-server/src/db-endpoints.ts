@@ -43,8 +43,8 @@ export function parseProxyAllow(raw: string | undefined): ProxyAllow {
 	return keys;
 }
 
-/** `tei` is the embedding service (phase 64): classified by the same rules, though it is not a database plane. */
-export function classifyEndpoint(_plane: DbPlane | "tei", url: string | undefined, allow: ProxyAllow): EndpointClass {
+/** `tei` is the embedding service (phase 64) and `anda` is the Anda brain: classified by the same rules, though neither is a database plane. */
+export function classifyEndpoint(_plane: DbPlane | "tei" | "anda", url: string | undefined, allow: ProxyAllow): EndpointClass {
 	if (url === undefined || url === "") return "direct";
 	const target = endpointTarget(url);
 	if (target === undefined) return "direct";

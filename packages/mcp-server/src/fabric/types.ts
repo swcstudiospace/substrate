@@ -9,6 +9,7 @@ import type { DbPlane, EndpointClass } from "../db-endpoints.ts";
 import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
+import type { NexusState } from "../anda/fsm.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -18,6 +19,7 @@ export const FABRIC_RESOURCES = [
 
 	"lightrag",
 	"hindsight",
+	"anda",
 	"tei",
 	"tailscale-proxy",
 	"corpus",
@@ -67,6 +69,13 @@ export interface FabricTeiDetail {
 	latencyMs: number | null;
 }
 
+/** The Anda nexus's reading: its version, the last latency the client saw and its lifecycle state. Never a URL or a key. */
+export interface FabricAndaDetail {
+	version: string | null;
+	latencyMs: number | null;
+	lifecycle: NexusState;
+}
+
 /** One objective of the corpus row: the reading (`null` while nobody has measured it) against the threshold it is judged by. */
 export interface SloLine {
 	reading: number | null;
@@ -88,8 +97,8 @@ export interface FabricResourceStatus {
 	/** A fixed phrase naming where the reading came from. Never an error text. */
 	source: string;
 	checkedAt: string;
-	/** Present on the `tei` row (only when TEI is configured) and on the `corpus` row. */
-	detail?: FabricTeiDetail | CorpusDetail;
+	/** Present on the `tei` and `anda` rows (only when configured) and on the `corpus` row. */
+	detail?: FabricTeiDetail | CorpusDetail | FabricAndaDetail;
 }
 
 export interface FabricStatus {
@@ -158,6 +167,8 @@ export interface FabricFacts {
 	services: Record<ServiceName, ServiceReading>;
 	/** The embedding service: the class of `TEI_URL` (null when unset) and what the client has seen. */
 	tei: { endpointClass: EndpointClass | null } & FabricTeiDetail;
+	/** The Anda nexus: the class of its URL (null when unset) and what the client has seen. */
+	anda: { endpointClass: EndpointClass | null } & FabricAndaDetail;
 	cache: { mode: "off" | "on" | "degraded"; hits: number; misses: number; errors: number; bypasses: number } | null;
 	eventBusEnabled: boolean | null;
 	/** The Hindsight retain outbox: retains parked for delivery. */
@@ -182,9 +193,11 @@ export interface FabricHealthView {
 	eventBus: { enabled: boolean };
 	/** What the embedding client has seen (phase 64). */
 	tei: FabricTeiDetail;
+	/** What the Anda client has seen. */
+	anda: FabricAndaDetail;
 	/** Both embedding planes' standing and economics (SB-9): per-plane state, accounting and the declared cost rows. */
 	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
-	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei", { readonly state: "closed" | "open" | "half-open" } | null>;
+	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
 /**
@@ -200,6 +213,8 @@ export interface FabricHealthParts {
 	lightrag: Promise<boolean | null>;
 	/** `null` when TEI is not configured; otherwise whether `/health` and `/info` answered and the model is the pinned one. */
 	tei: Promise<boolean | null>;
+	/** `null` when Anda is not configured or off; otherwise whether it answered. */
+	anda: Promise<boolean | null>;
 }
 
 /** The structural view of the Railway cost report that the fabric reads. */
@@ -216,6 +231,8 @@ export interface FabricConfigView {
 	configured: Record<ServiceName, boolean>;
 	/** The class of `TEI_URL`; null when it is unset. */
 	teiEndpoint: EndpointClass | null;
+	/** The class of the Anda URL; null when it is unset. */
+	andaEndpoint: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
 	/** `SUBSTRATE_CORPUS=on`. */

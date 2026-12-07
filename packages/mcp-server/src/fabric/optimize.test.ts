@@ -28,9 +28,11 @@ function absentFacts(): FabricFacts {
 			greptime: absent,
 			lightrag: absent,
 			hindsight: absent,
+			anda: absent,
 			tei: absent,
 		},
 		tei: { endpointClass: null, model: null, modelSource: "none", dimension: null, latencyMs: null },
+		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
 		eventBusEnabled: null,
 		railway: { status: "unconfigured", projectedMonthlyUsd: null, budgetUsd: null },
 	});

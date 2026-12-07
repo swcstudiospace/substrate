@@ -24,6 +24,7 @@ import {
 	DEFAULT_SKILLS_REMOTE_URL,
 	DEFAULT_SKILLS_REPO,
 	DEFAULT_SKILLS_STATE,
+	andaFromEnv,
 	configWarnings,
 	embedCacheFromEnv,
 	isOperator,
@@ -700,6 +701,58 @@ describe("TEI and the embedding cache (phase 64)", () => {
 		}
 		expect(message).toContain("TEI_URL");
 		expect(message).not.toContain("example.test");
+	});
+});
+
+describe("Anda brain reach", () => {
+	test("with neither Anda URL set there is no Anda, whatever else is set, and no endpoint class", () => {
+		const config = loadConfig({ ANDA_API_KEY: "k", SUBSTRATE_ANDA: "enforce", SUBSTRATE_ANDA_TIMEOUT_MS: "9000" });
+		expect(config.anda).toBeNull();
+		expect(config.dbEndpoints.anda).toBeUndefined();
+		expect(andaFromEnv({})).toBeNull();
+	});
+
+	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off" });
+		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
+			url: "http://127.0.0.1:8300",
+			apiKey: "key",
+			timeoutMs: 2500,
+			mode: "shadow",
+		});
+	});
+
+	test("an unknown mode is off and the timeout is clamped, not refused", () => {
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA: "on" })?.mode).toBe("off");
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA_TIMEOUT_MS: "soon" })?.timeoutMs).toBe(4000);
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA_TIMEOUT_MS: "9999999" })?.timeoutMs).toBe(120_000);
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA_TIMEOUT_MS: "1" })?.timeoutMs).toBe(100);
+	});
+
+	test("the chosen Anda URL is classed like a data-plane endpoint: loopback, a listed proxy or direct", () => {
+		expect(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8300" }).dbEndpoints.anda).toBe("loopback");
+		expect(loadConfig({ ANDA_BRAIN_URL: "http://anda.example.test:8300", SUBSTRATE_DB_PROXY_ALLOW: "anda.example.test:8300" }).dbEndpoints.anda).toBe("proxy");
+		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.anda).toBe("direct");
+		// The database planes' own classes are untouched by it.
+		expect(loadConfig({ ANDA_NEXUS_URL: "http://anda.example.test:8300" }).dbEndpoints.classes).toEqual({});
+	});
+
+	test("enforce refuses a direct Anda URL naming the variable that supplied it, never the host", () => {
+		for (const [env, variable] of [
+			[{ ANDA_NEXUS_URL: "http://anda.example.test:8300" }, "ANDA_NEXUS_URL"],
+			[{ ANDA_BRAIN_URL: "http://anda.example.test:8300" }, "ANDA_BRAIN_URL"],
+		] as const) {
+			let message = "";
+			try {
+				loadConfig({ ...env, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" });
+			} catch (error) {
+				expect(error).toBeInstanceOf(ConfigError);
+				message = error instanceof Error ? error.message : String(error);
+			}
+			expect(message).toContain(variable);
+			expect(message).toContain("SUBSTRATE_DB_ENDPOINT_POLICY");
+			expect(message).not.toContain("example.test");
+		}
 	});
 });
 

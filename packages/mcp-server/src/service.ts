@@ -204,6 +204,8 @@ import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, p
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, probeLightrag, queryForTool, type LightragQueryMode, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
+import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
+import type { NexusPort } from "./anda/port.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
@@ -1711,6 +1713,10 @@ export class Substrate {
 	private readonly teiFetch: FetchLike;
 	/** The TEI client (phase 64): unconfigured without `TEI_URL`, when every call answers `not-configured` and sends nothing. */
 	private readonly teiClient: TeiClient;
+	/** Anda fetch, gated on the cognitive nexus plane's own breaker. Tests inject the fake underneath; production uses the global fetch. */
+	private readonly andaFetch: FetchLike;
+	/** The Anda client: null-configured (and sending nothing) unless an Anda URL is set and `SUBSTRATE_ANDA` is not off. */
+	private readonly andaClient: NexusPort & { snapshot(): AndaSnapshot };
 	/** The one door to embeddings: the TEI client behind the `emb` cache class (`SUBSTRATE_EMBED_CACHE`). */
 	readonly embeddings: EmbeddingService;
 	/** Test seam for the corpus manifest, bulk plane, root clock, anchor verifier and ingest clock; production builds them from the index, the LightRAG config and the devnet reads. */
@@ -1876,6 +1882,7 @@ export class Substrate {
 			lightragFetch?: FetchLike;
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
+			andaFetch?: FetchLike;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
 			/** Tests inject the corpus manifest, the LightRAG bulk plane, the root clock, the anchor verifier and the clock an ingest request is timed with; production builds them from the index, `config.lightrag` and the devnet reads, and times with `performance.now`. */
@@ -2004,6 +2011,14 @@ export class Substrate {
 				gate: this.planes.gate("cache"),
 			});
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
+		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
+		// Shadow and enforce both construct a live client: shadow probes health and the fabric row only and serves
+		// nothing else yet; off (or no Anda URL) keeps the null-configured client, which sends nothing at all.
+		const andaConfig = config.anda !== null && config.anda.mode !== "off" ? config.anda : null;
+		this.andaClient = createAndaClient(
+			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
+			{ fetch: this.andaFetch },
+		);
 		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
 		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
 		// Gate off, or gate on with an unusable remote, keeps the default path byte-identical.
@@ -10126,6 +10141,11 @@ export class Substrate {
 		};
 	}
 
+	/** The Anda nexus as features see it. Unconfigured (or off), every call answers `not-configured` and sends nothing. */
+	andaPort(): NexusPort {
+		return this.andaClient;
+	}
+
 	/**
 	 * The fabric's read-only view of this process (phase 51, SOTA-07). It reads through the existing health, the
 	 * Railway cost report and the retain outbox, adds no probe, and carries presence and endpoint classes only:
@@ -10149,21 +10169,24 @@ export class Substrate {
 					index: probes.index,
 					hindsight: probes.hindsight,
 					lightrag: probes.lightrag,
+					anda: this.andaProbe(FABRIC_HEALTH_WINDOW_MS),
 					tei: this.teiProbe(FABRIC_HEALTH_WINDOW_MS),
 				};
 			},
 			snapshot: () => {
 				const seen = this.teiClient.snapshot();
+				const andaSeen = this.andaClient.snapshot();
 				const planes = this.embeddings.planes();
 				return {
 					cache: this.cache.health(),
 					eventBus: { enabled: this.eventBusHealth().enabled },
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
+					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
-					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null },
+					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 				};
 			},
 			railwayCost: () => this.railway.costReport(),
@@ -10187,9 +10210,11 @@ export class Substrate {
 					dragonfly: this.config.dragonflyUrl !== undefined || this.config.dragonflyRefused !== null,
 					hindsight: hindsightFromEnv() !== null,
 					lightrag: this.config.lightrag !== null,
+					anda: this.config.anda !== null && this.config.anda.mode !== "off",
 					tei: this.config.tei !== null,
 				},
 				teiEndpoint: dbEndpoints.tei ?? null,
+				andaEndpoint: dbEndpoints.anda ?? null,
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },
@@ -10223,6 +10248,26 @@ export class Substrate {
 			() => false,
 		);
 		this.teiProbeShare = { at: now, probe };
+		return probe;
+	}
+
+	/** The field behind `andaProbe`: the last probe and when it started. */
+	private andaProbeShare: { at: number; probe: Promise<boolean | null> } | null = null;
+
+	/**
+	 * Whether the Anda nexus answers its health read: `null` when it is not configured or its mode is off, which sends nothing.
+	 * The fabric's calls inside one window share one probe, and `/healthz` never asks: the cognitive plane has no row there.
+	 */
+	private andaProbe(windowMs: number): Promise<boolean | null> {
+		if (this.config.anda === null || this.config.anda.mode === "off") return Promise.resolve(null);
+		const now = Date.now();
+		const share = this.andaProbeShare;
+		if (share !== null && now - share.at >= 0 && now - share.at < windowMs) return share.probe;
+		const probe = this.andaClient.health(HEALTH_PROBE_MS).then(
+			(answer) => answer.ok,
+			() => false,
+		);
+		this.andaProbeShare = { at: now, probe };
 		return probe;
 	}
 
