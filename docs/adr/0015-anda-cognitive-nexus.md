@@ -103,3 +103,9 @@ The following stay **human-run**, each with its own explicit go-ahead; no agent,
 - `docs/data-planes.md` (store roles and "Never" column), `docs/memory-governance.md`, `docs/anda-brain.md` (operator runbook for this adoption)
 - Upstream: `ldclabs/anda-brain@75a71f902c957b1831aa115a2a7349ba3867fb79`, `ldclabs/anda-db@27d4e16bc13471380c9ac9d7a1a35c40920c486f`
 - Linear: SPE-45770 (N2 decomposition), SPE-45769 (N3 Rust↔TS boundary)
+
+## Appendix: boundary evidence & setup reproducibility
+
+The sidecar-over-NAPI call in §2 rests on checkable evidence — upstream's service artifacts, the one-writer-per-Space in-process lock, the plane-client pattern every fabric application already follows, and the absence of any first-party native plane module — laid out in the "Boundary evidence" section of `docs/anda-roadmap.md`, which also sequences the 20 features (F1–F20) into waves with their entry and operator gates.
+The pins above are machine-readable in `tools/anda-contract/pins.json`. `bun run setup:anda` (check mode) validates that manifest, verifies the pinned Rust toolchain, and prints the exact build plan as JSON, touching nothing.
+`bun run setup:anda -- --build` is operator-run: it clones both repos at their pinned commits and builds release binaries — builds only, starts nothing. Deploying or starting the sidecar stays behind §7's gates.

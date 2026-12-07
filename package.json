@@ -45,6 +45,7 @@
     "parity:gate": "bun scripts/parity-gate.ts",
     "probe:lightrag": "bun scripts/lightrag-probe.ts",
     "probe:anda": "bun scripts/anda-probe.ts",
+    "setup:anda": "bun scripts/anda-setup.ts",
     "reconcile": "bun scripts/reconcile.ts",
     "doctor:runtime": "bun scripts/doctor-runtime.ts",
     "advisor:promote": "bun scripts/promote-advisor.ts",

@@ -1,0 +1,21 @@
+{
+	"andaBrain": {
+		"repo": "https://github.com/ldclabs/anda-brain",
+		"commit": "75a71f902c957b1831aa115a2a7349ba3867fb79",
+		"license": "Apache-2.0",
+		"cargoPackage": "anda_brain",
+		"features": ["mcp", "wiki"]
+	},
+	"andaDb": {
+		"repo": "https://github.com/ldclabs/anda-db",
+		"commit": "27d4e16bc13471380c9ac9d7a1a35c40920c486f",
+		"license": "Apache-2.0",
+		"nexusPackagePattern": "cognitive_nexus"
+	},
+	"rustToolchain": "1.98.1",
+	"tsRs": {
+		"crate": "tools/anda-contract",
+		"generated": "packages/mcp-server/src/planes/anda-types.generated.ts",
+		"regen": "cargo test --manifest-path tools/anda-contract/Cargo.toml export_bindings"
+	}
+}
