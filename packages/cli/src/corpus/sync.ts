@@ -19,10 +19,12 @@ import {
 	type CorpusEntry,
 	type CorpusPlanResponse,
 	type CorpusScope,
+	type CorpusSource,
 	discoverRepos,
 	ensureMirror,
 	type GitBytesRunner,
 	type GitRunner,
+	type GreptileScanOptions,
 	INGEST_STATUSES,
 	MAX_COVERAGE_PAIRS,
 	MAX_PLAN_ENTRIES,
@@ -57,6 +59,12 @@ export interface SyncDeps {
 	maxBytes: number;
 	batchDocs: number;
 	batchBytes: number;
+	/** Scan sources for the inventory; absent reads the filesystem only. */
+	sources?: CorpusSource[] | undefined;
+	/** A Greptile export directory, when the `greptile` source is asked for. */
+	greptileDir?: string | undefined;
+	/** Only these `owner/repo` repositories of the Greptile export are read. */
+	allowRepos?: GreptileScanOptions["allowRepos"];
 }
 
 export interface SyncRequest {
@@ -359,12 +367,16 @@ async function syncInto(deps: SyncDeps, request: SyncRequest, result: SyncResult
 		return view;
 	};
 
+	const sources = deps.sources ?? ["fs"];
 	const inventory = await collectInventory({
 		roots: deps.roots,
 		maxTier: deps.maxTier,
 		maxBytes: deps.maxBytes,
-		sources: ["fs"],
-		maxRepos: 0,
+		sources,
+		greptileDir: deps.greptileDir,
+		allowRepos: deps.allowRepos,
+		// A cap of 0 reads no repository of the export or API sources, so a sync that asks for one reads them all.
+		maxRepos: sources.some((source) => source !== "fs") ? Number.MAX_SAFE_INTEGER : 0,
 		runner: deps.runner,
 		readFile: deps.readFile,
 		repos: request.repos ?? undefined,

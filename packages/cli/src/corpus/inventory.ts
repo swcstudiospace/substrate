@@ -17,6 +17,7 @@ import {
 	type CorpusSource,
 	type DocTier,
 	type GhRunner,
+	type GreptileScanOptions,
 	type GitRunner,
 	type ScanReport,
 	type SkipReason,
@@ -39,6 +40,8 @@ export interface InventoryOptions {
 	githubOwner?: string | undefined;
 	/** Bounds the GitHub and Greptile sources; the filesystem scan is not capped. */
 	maxRepos: number;
+	/** Only these exact `owner/repo` repositories of the Greptile export are read; `maxRepos` applies after this allowlist. */
+	allowRepos?: GreptileScanOptions["allowRepos"];
 	depth?: number | undefined;
 	runner?: GitRunner | undefined;
 	gh?: GhRunner | undefined;
@@ -125,6 +128,7 @@ export async function collectInventory(opts: InventoryOptions): Promise<Inventor
 				maxTier: opts.maxTier,
 				maxBytes: opts.maxBytes,
 				maxRepos: opts.maxRepos,
+				allowRepos: opts.allowRepos,
 				readFile: opts.readFile,
 			}),
 		);

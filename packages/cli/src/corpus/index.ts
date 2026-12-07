@@ -51,6 +51,7 @@ import {
 	type GhRunner,
 	type GitBytesRunner,
 	type GitRunner,
+	type GreptileScanOptions,
 	defaultGitBytesRunner,
 } from "@substrate/corpus";
 import { createBodyStore, type BodyStore } from "./bodies.ts";
@@ -149,8 +150,8 @@ const SPECS: Record<string, FlagSpec> = {
 	status: { values: ["server", "limit"], bools: ["json", "gaps", "help"] },
 	reflect: { values: ["repo", "root", "max-bytes", "server"], bools: ["json", "execute", "help"] },
 	eval: { values: ["root", "tier", "max-bytes", "max-queries", "server"], bools: ["json", "help"] },
-	sync: { values: ["repo", "root", "tier", "max-bytes", "server", "batch-docs", "batch-bytes"], bools: ["execute", "fetch", "json", "help"] },
-	watch: { values: ["root", "tier", "max-bytes", "server", "sweep-s", "batch-docs", "batch-bytes"], bools: ["once", "help"] },
+	sync: { values: ["repo", "root", "tier", "max-bytes", "server", "batch-docs", "batch-bytes", "source", "greptile-dir"], bools: ["execute", "fetch", "json", "help"] },
+	watch: { values: ["root", "tier", "max-bytes", "server", "sweep-s", "batch-docs", "batch-bytes", "source", "greptile-dir"], bools: ["once", "help"] },
 	reconcile: { values: ["root", "tier", "max-bytes", "server", "batch-docs", "batch-bytes"], bools: ["execute", "json", "help"] },
 	hint: { values: ["repo"], bools: ["help"] },
 	hook: { values: ["repo"], bools: ["help"] },
@@ -166,12 +167,26 @@ interface ScanArgs {
 	greptileDir: string | undefined;
 	githubOwner: string | undefined;
 	maxRepos: number;
+	allowRepos: GreptileScanOptions["allowRepos"];
 }
 
 /** `--root` values, else the colon-separated `SUBSTRATE_CORPUS_ROOTS`, else the default root. */
 function resolveRoots(parsed: Parsed, env: Record<string, string | undefined>): string[] {
 	const configured = (env.SUBSTRATE_CORPUS_ROOTS ?? "").split(":").filter((root) => root !== "");
 	return parsed.values.get("root") ?? (configured.length > 0 ? configured : [DEFAULT_ROOT]);
+}
+
+/** A comma-separated list from the environment: trimmed entries, empties dropped. Unset and empty give none. */
+function envList(env: Record<string, string | undefined>, name: string): string[] {
+	const text = env[name]?.trim();
+	if (text === undefined || text === "") return [];
+	return text.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
+}
+
+/** A directory from the environment, trimmed; empty or unset is absent. */
+function envDirectory(text: string | undefined): string | undefined {
+	const trimmed = text?.trim();
+	return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 }
 
 function resolveScanArgs(parsed: Parsed, env: Record<string, string | undefined>): ScanArgs | string {
@@ -193,13 +208,15 @@ function resolveScanArgs(parsed: Parsed, env: Record<string, string | undefined>
 		maxRepos = value;
 	}
 	const sources: CorpusSource[] = [];
-	for (const text of parsed.values.get("source") ?? ["fs"]) {
+	const envSources = envList(env, "SUBSTRATE_CORPUS_SOURCE");
+	for (const text of parsed.values.get("source") ?? (envSources.length > 0 ? envSources : ["fs"])) {
 		for (const name of text.split(",")) {
 			if (!isCorpusSource(name)) return `--source must be one of ${CORPUS_SOURCES.join(", ")}`;
 			if (!sources.includes(name)) sources.push(name);
 		}
 	}
-	const greptileDir = last(parsed, "greptile-dir");
+	const greptileDir = last(parsed, "greptile-dir") ?? envDirectory(env.SUBSTRATE_CORPUS_GREPTILE_DIR);
+	const allowRepos = envList(env, "SUBSTRATE_CORPUS_GREPTILE_REPOS");
 	const githubOwner = last(parsed, "github-owner");
 	if (sources.includes("greptile") && greptileDir === undefined) return "--source greptile needs --greptile-dir DIR";
 	if (sources.includes("github") && githubOwner === undefined) return "--source github needs --github-owner OWNER";
@@ -211,6 +228,7 @@ function resolveScanArgs(parsed: Parsed, env: Record<string, string | undefined>
 		greptileDir,
 		githubOwner,
 		maxRepos,
+		allowRepos: allowRepos.length > 0 ? allowRepos : undefined,
 	};
 }
 
@@ -223,6 +241,7 @@ function inventoryOptions(args: ScanArgs, deps: CorpusDeps, onBody: InventoryOpt
 		greptileDir: args.greptileDir,
 		githubOwner: args.githubOwner,
 		maxRepos: args.maxRepos,
+		allowRepos: args.allowRepos,
 		runner: deps.runner,
 		gh: deps.gh,
 		readFile: deps.readFile,
@@ -345,6 +364,9 @@ async function watchFamily(
 		maxBytes: args.maxBytes,
 		batchDocs,
 		batchBytes,
+		sources: args.sources,
+		greptileDir: args.greptileDir,
+		allowRepos: args.allowRepos,
 		settings: readWatchSettings(deps.env),
 		runner: deps.runner,
 		git: deps.git ?? defaultGitBytesRunner,

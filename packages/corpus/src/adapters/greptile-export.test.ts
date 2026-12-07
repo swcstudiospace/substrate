@@ -94,6 +94,30 @@ describe("scanGreptileExport", () => {
 		expect((await scanGreptileExport(root, { maxRepos: 0 })).entries).toEqual([]);
 	});
 
+	test("allowRepos narrows the scan to the listed owner/repo directories", async () => {
+		const root = fixture({ "Acme/Alpha/x.md": "a", "Acme/Beta/x.md": "b", "Acme/Gamma/x.md": "c" });
+		const result = await scanGreptileExport(root, { allowRepos: ["Acme/Beta"] });
+		expect(result.repos.map((r) => r.repo)).toEqual(["Acme/Beta"]);
+		expect(result.entries.map((e) => e.repo)).toEqual(["Acme/Beta"]);
+		expect(result.entries.map((e) => e.path)).toEqual(["x.md"]);
+		expect((await scanGreptileExport(root)).repos.map((r) => r.repo)).toEqual(["Acme/Alpha", "Acme/Beta", "Acme/Gamma"]);
+	});
+
+	test("an empty allowlist scans nothing", async () => {
+		const root = fixture({ "Acme/Alpha/x.md": "a" });
+		const result = await scanGreptileExport(root, { allowRepos: [] });
+		expect(result.entries).toEqual([]);
+		expect(result.repos).toEqual([]);
+		expect(result.paths.size).toBe(0);
+	});
+
+	test("allowlist is applied before maxRepos", async () => {
+		const root = fixture({ "a/one/x.md": "1", "a/two/x.md": "2", "b/three/x.md": "3", "b/four/x.md": "4" });
+		const result = await scanGreptileExport(root, { allowRepos: ["a/one", "b/three", "b/four"], maxRepos: 2 });
+		expect(result.repos.map((r) => r.repo)).toEqual(["a/one", "b/four"]);
+		expect(result.notes.some((note) => note.startsWith("1 greptile"))).toBe(true);
+	});
+
 	test("a tier bound below 2 reads nothing, since every document is tier 2", async () => {
 		const root = fixture({ "a/one/x.md": "1" });
 		const result = await scanGreptileExport(root, { maxTier: 1 });

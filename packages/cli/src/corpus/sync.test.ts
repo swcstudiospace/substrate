@@ -9,7 +9,7 @@ import {
 	type PlanAction,
 	type PlanItem,
 } from "@substrate/corpus";
-import { commitAll, defined, fingerprint, gitWorld, runGit, writeTree, type GitWorld } from "../../../corpus/src/test-support.ts";
+import { commitAll, defined, fingerprint, gitWorld, runGit, tempDir, writeTree, type GitWorld } from "../../../corpus/src/test-support.ts";
 import type { ClientResult, CorpusClient } from "./client.ts";
 import type { Delivery, DocsSync } from "./events.ts";
 import { ingestOf } from "./testkit.ts";
@@ -325,6 +325,39 @@ describe("runSync outcomes and events", () => {
 		const events: DocsSync[] = [];
 		await runSync(depsFor(w, fakeServer().client, events), request({ repos: null, trigger: "sweep" }));
 		expect(events[0]).toMatchObject({ repo: "*", trigger: "sweep" });
+	});
+});
+
+describe("runSync scan sources", () => {
+	test("a greptile source ingests a knowledge-base entry through the inventory, narrowed by the allowlist", async () => {
+		const w = world();
+		const exportDir = tempDir("greptile-sync-");
+		roots.push(exportDir);
+		writeTree(exportDir, { "Acme/Gamma/architecture.md": "# gamma\n", "Acme/Other/notes.md": "# other\n" });
+		const server = fakeServer();
+		const events: DocsSync[] = [];
+
+		const result = await runSync(
+			depsFor(w, server.client, events, { sources: ["fs", "greptile"], greptileDir: exportDir, allowRepos: ["Acme/Gamma"] }),
+			request({ repos: null, trigger: "sweep" }),
+		);
+
+		expect(result.outcome).toBe("ok");
+		const planned = server.plans.flatMap((plan) => plan.entries);
+		expect(planned.map((entry) => `${entry.repo}:${entry.path}:${entry.source}`).sort()).toContain("Acme/Gamma:architecture.md:greptile");
+		expect(planned.some((entry) => entry.repo === "Acme/Other")).toBe(false);
+		expect(server.ingests.flatMap((ingest) => ingest.documents).map((document) => `${document.repo}:${document.path}=${document.body}`)).toContain("Acme/Gamma:architecture.md=# gamma\n");
+		expect(result.inventory?.scope.coverage).toContainEqual({ repo: "Acme/Gamma", source: "greptile" });
+	});
+
+	test("without the fields the sync reads the filesystem only", async () => {
+		const w = world();
+		const server = fakeServer();
+
+		const result = await runSync(depsFor(w, server.client, []), request());
+
+		expect(result.inventory?.sources).toEqual(["fs"]);
+		expect(result.inventory?.entries.every((entry) => entry.source === "fs")).toBe(true);
 	});
 });
 

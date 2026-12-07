@@ -1,5 +1,6 @@
 /**
- * The six flags of the doc watch (v1.7 phase 65), read in this one file. Everything below `packages/corpus` takes its
+ * The flags of the doc watch (v1.7 phase 65). The six below are read in this file; the last three set the scan sources
+ * and are read by `corpus watch` in `index.ts`, through the same environment. Everything below `packages/corpus` takes its
  * directories and numbers as parameters and never reads the environment.
  *
  *   SUBSTRATE_CORPUS_MIRROR_DIR    where the blobless mirrors live       (default <state dir>/corpus-mirrors)
@@ -8,6 +9,9 @@
  *   SUBSTRATE_CORPUS_MAX_WAIT_MS   longest a burst may last               (default 30000, 1000..600000, never below the debounce)
  *   SUBSTRATE_CORPUS_WATCH_MAX     most directories watched               (default 2000, 10..20000)
  *   SUBSTRATE_CORPUS_SWEEP_S       seconds between full sweeps            (default 900, 30..86400)
+ *   SUBSTRATE_CORPUS_SOURCE        comma list of scan sources (fs, github, greptile)     (default fs)
+ *   SUBSTRATE_CORPUS_GREPTILE_DIR  where the Greptile export lives                (no default)
+ *   SUBSTRATE_CORPUS_GREPTILE_REPOS  comma list of owner/repo allowlisted         (default all)
  *
  * `<state dir>` is `$XDG_STATE_HOME/substrate`, else `~/.local/state/substrate`. A number that is not a plain integer takes
  * its default; one outside its range is clamped to the nearest bound.

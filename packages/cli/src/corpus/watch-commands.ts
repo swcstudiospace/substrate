@@ -14,6 +14,8 @@ import {
 	FULL_SWEEP,
 	type DocTier,
 	type GitBytesRunner,
+	type CorpusSource,
+	type GreptileScanOptions,
 	type GitRunner,
 	type HintBatch,
 	readHints,
@@ -44,6 +46,12 @@ export interface WatchContext {
 	maxBytes: number;
 	batchDocs: number;
 	batchBytes: number;
+	/** Scan sources for the inventory; absent reads the filesystem only. */
+	sources?: CorpusSource[] | undefined;
+	/** A Greptile export directory, when the `greptile` source is asked for. */
+	greptileDir?: string | undefined;
+	/** Only these `owner/repo` repositories of the Greptile export are read. */
+	allowRepos?: GreptileScanOptions["allowRepos"];
 	settings: WatchSettings;
 	/** Discovery's git runner (a test seam). */
 	runner: GitRunner | undefined;
@@ -66,6 +74,9 @@ function syncDeps(ctx: WatchContext): SyncDeps {
 		git: ctx.git,
 		readFile: ctx.readFile,
 		now: ctx.now,
+		sources: ctx.sources,
+		greptileDir: ctx.greptileDir,
+		allowRepos: ctx.allowRepos,
 		roots: ctx.roots,
 		mirrorDir: ctx.settings.mirrorDir,
 		maxTier: ctx.maxTier,
