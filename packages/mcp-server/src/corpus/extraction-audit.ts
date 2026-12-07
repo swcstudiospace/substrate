@@ -108,7 +108,8 @@ export async function auditExtractionYield(
 	deps: { store: CorpusStore; config: LightragConfig; fetchImpl?: FetchLike; timeoutMs?: number },
 	limit: number,
 ): Promise<ExtractionAuditSummary> {
-	const { rows } = await deps.store.activeRows(limit);
+	const { rows, truncated } = await deps.store.activeRows(limit);
+	if (truncated) throw new Error(`corpus-extraction-audit: active manifest exceeds limit ${limit}: refusing to audit a prefix as the whole corpus`);
 	const summary: ExtractionAuditSummary = {
 		audited: 0,
 		verified: 0,

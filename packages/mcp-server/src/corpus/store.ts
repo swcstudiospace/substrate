@@ -185,6 +185,7 @@ export function toManifestRow(record: Record<string, unknown>): ManifestRow | nu
 	if (typeof repo !== "string" || typeof path !== "string" || typeof sha256 !== "string") return null;
 	if (!isDocKind(kind) || !isDocTier(tierNumber) || !isCorpusSource(source)) return null;
 	if (state !== "active" && state !== "tombstoned") return null;
+	const yieldState: YieldState | null = record.yield_state === "verified" || record.yield_state === "quarantined" ? record.yield_state : null;
 	return {
 		repo,
 		path,
@@ -199,8 +200,8 @@ export function toManifestRow(record: Record<string, unknown>): ManifestRow | nu
 		manifestSeq: numberOf(record.manifest_seq),
 		supersededBy: typeof record.superseded_by_path === "string" && record.superseded_by_path.length > 0 ? record.superseded_by_path : null,
 		ingestedAt: isoOf(record.ingested_at) ?? isoOf(record.updated_at),
-		yieldState: record.yield_state === "verified" || record.yield_state === "quarantined" ? record.yield_state : null,
-		yieldReason: typeof record.yield_reason === "string" && record.yield_reason.length > 0 ? record.yield_reason : null,
+		yieldState,
+		yieldReason: yieldState === "quarantined" && (record.yield_reason === "empty-extraction" || record.yield_reason === "degraded-extraction") ? record.yield_reason : null,
 		yieldAuditedAt: isoOf(record.yield_audited_at),
 	};
 }

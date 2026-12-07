@@ -23,7 +23,7 @@ let limit = 1000;
 for (let i = 0; i < args.length; i++) {
 	if (args[i] === "--limit") {
 		const raw = args[++i];
-		if (raw === undefined || !/^\d+$/.test(raw)) exitUsage("--limit needs a positive integer");
+		if (raw === undefined || !/^\d+$/.test(raw) || Number(raw) < 1) exitUsage("--limit needs a positive integer");
 		limit = Number(raw);
 	} else {
 		exitUsage(`unknown argument ${args[i]}`);
