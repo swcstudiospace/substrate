@@ -1080,7 +1080,8 @@ function trackStatusBody(pathname: string) {
  * A LightRAG stand-in for the ingest path. The upload route records each file it accepts (its content, source URL
  * and the graph the form carries), answers 500 for any content `failUploadWhen` names and HTTP 409 for any content
  * `conflictUploadWhen` names. Scan and parse status answer at once; `track_status` answers the real document id;
- * every DELETE is recorded (`deletes`) and a per-document delete answers `deletion_started`.
+ * every DELETE is recorded (`deletes`) and a per-document delete answers `deletion_started`, unless a scripted
+ * `deleteOutcomes` entry (consumed in order) replaces it.
  */
 class LightragFake {
 	readonly uploads: Array<{ content: string; source_url: string; graph: string; metadata: { source_url: string; commit: string } }> = [];
@@ -1097,15 +1098,19 @@ class LightragFake {
 	paginatedFor: ((body: { page?: unknown; page_size?: unknown }) => unknown) | null = null;
 	/** `never` keeps the pipeline busy, so a parse never finishes and the ingest is a timeout. */
 	parseBehavior: "done" | "never" = "done";
+	/** Scripted per-document delete answers, consumed in order; exhausted (or unset) answers `deletion_started`. */
+	deleteOutcomes: Array<"busy" | "started"> = [];
 	private nextTrack = 1;
 	readonly fetch: FetchLike = async (input, init) => {
 		const url = new URL(String(input));
 		this.requests.push(`${init?.method ?? "GET"} ${url.pathname}`);
 		if (init?.method === "DELETE") {
 			this.deletes.push({ path: url.pathname, body: typeof init.body === "string" ? JSON.parse(init.body) : init.body });
-			return url.pathname === "/documents/delete_document"
-				? Response.json({ status: "deletion_started", message: "started", doc_id: "x" })
-				: Response.json({ detail: "clear-all must never be reached" }, { status: 500 });
+			if (url.pathname !== "/documents/delete_document") return Response.json({ detail: "clear-all must never be reached" }, { status: 500 });
+			if (this.deleteOutcomes.shift() === "busy") {
+				return Response.json({ status: "busy", message: "Pipeline is busy with another operation." });
+			}
+			return Response.json({ status: "deletion_started", message: "started", doc_id: "x" });
 		}
 		if (url.pathname === "/health") return Response.json({ status: "healthy", pipeline_busy: false, core_version: "fake" });
 		if (init?.method === "POST" && url.pathname === "/documents/upload") {
@@ -1329,6 +1334,46 @@ describe("docs_ingest on the LightRAG plane: failed writes and graph corrections
 		if (outcome.ok) throw new Error("expected a refusal: the retry conflicted too");
 		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
 		expect(fake.deletes).toHaveLength(1);
+		expect(fake.uploads).toEqual([]);
+		expect(seen.size).toBe(0);
+	});
+
+	test("a delete the plane answers busy waits for idle and retries: the page settles ingested after exactly two deletes", async () => {
+		const fake = new LightragFake();
+		let uploadAttempts = 0;
+		fake.conflictUploadWhen = () => {
+			uploadAttempts += 1;
+			return uploadAttempts === 1;
+		};
+		fake.listedDocuments = [{ id: "doc-existing", file_path: "docs__data-planes.md" }];
+		fake.deleteOutcomes = ["busy", "started"];
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (!outcome.ok) throw new Error(`expected ingest: ${outcome.reason}`);
+		expect(outcome.results[0]).toMatchObject({ status: "ingested" });
+		expect(fake.deletes).toEqual([
+			{ path: "/documents/delete_document", body: { doc_ids: ["doc-existing"], delete_file: false, delete_llm_cache: false } },
+			{ path: "/documents/delete_document", body: { doc_ids: ["doc-existing"], delete_file: false, delete_llm_cache: false } },
+		]);
+		expect(fake.uploads).toHaveLength(1);
+		expect([...seen.values()].map((record) => record.document_id)).toEqual(["doc-1"]);
+	});
+
+	test("a delete busy on every attempt fails the page with the original conflict after exactly three deletes, with no upload retry", async () => {
+		const fake = new LightragFake();
+		let uploadAttempts = 0;
+		fake.conflictUploadWhen = () => {
+			uploadAttempts += 1;
+			return true;
+		};
+		fake.listedDocuments = [{ id: "doc-existing", file_path: "docs__data-planes.md" }];
+		fake.deleteOutcomes = ["busy", "busy", "busy"];
+		const { seen, ingest } = lightragHarness(fake);
+		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
+		if (outcome.ok) throw new Error("expected a refusal: the delete stayed busy");
+		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
+		expect(fake.deletes).toHaveLength(3);
+		expect(uploadAttempts).toBe(1);
 		expect(fake.uploads).toEqual([]);
 		expect(seen.size).toBe(0);
 	});
