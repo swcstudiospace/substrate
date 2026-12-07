@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { SQL } from "bun";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
@@ -18,6 +18,7 @@ import { nodePlanningFs } from "./planning/fs.ts";
 import { Substrate } from "./service.ts";
 import { defined } from "./test-support.ts";
 import type { EventInput } from "./types.ts";
+import type { FetchLike } from "./planes/lightrag.ts";
 
 const STATE = ".planning/STATE.md";
 const ROADMAP = ".planning/ROADMAP.md";
@@ -47,11 +48,12 @@ interface Run {
 }
 
 /** A server whose docs plane is a spy: pages succeed unless `failing` names them; calls in `failBatches` fail the whole call, the way a bulk timeout does. */
-function server(env: Record<string, string>, store: PlanningHashStore, failing: readonly string[] = [], failBatches: readonly number[] = []): Run {
+function server(env: Record<string, string>, store: PlanningHashStore, failing: readonly string[] = [], failBatches: readonly number[] = [], lightragFetch?: FetchLike): Run {
 	const substrate = new Substrate(loadConfig({ LIGHTRAG_URL: "http://lightrag.invalid", SUBSTRATE_DOCS_BACKEND: "lightrag", SUBSTRATE_PLANNING_ROOTS: dir, ...env }), {
 		index: null,
 		greptime: null,
 		planningHashes: store,
+		...(lightragFetch !== undefined ? { lightragFetch } : {}),
 	});
 	const batches: string[][] = [];
 	const datasets: string[] = [];
@@ -205,6 +207,70 @@ describe("the planning refresh with the hash store on", () => {
 		await write.refresh();
 		expect(write.batches.flat().sort()).toEqual([ROADMAP, STATE]);
 		expect(defined(write.events[0], "the planning note").payload?.action).toBe("docs.planning");
+	});
+});
+describe("the planning refresh's STATE reflect flush", () => {
+	const docsState = () => join(dir, "docs-state.json");
+	const ingestState = () => join(dir, ".lightrag_ingest_state.json");
+
+	/** A scripted LightRAG fake: route handlers answer per pathname; unknown routes are loud 500s. */
+	function planeFetch(routes: Record<string, () => Response>, calls: string[]): FetchLike {
+		return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const url = String(input);
+			calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+			const handler = routes[new URL(url).pathname];
+			if (!handler) return Response.json({ status: "error", message: "no fake route" }, { status: 500 });
+			return handler();
+		};
+	}
+
+	const okPlane = (calls: string[]): FetchLike =>
+		planeFetch(
+			{
+				"/documents/upload": () => Response.json({ status: "success", track_id: "trk-1" }),
+				"/documents/text": () => Response.json({ status: "success", track_id: "trk-1" }),
+				"/documents/track_status/trk-1": () => Response.json({ track_id: "trk-1", documents: [{ id: "doc-1", status: "processed", file_path: "STATE.md" }], total_count: 1 }),
+				"/documents/scan": () => Response.json({ status: "success" }),
+				"/documents/pipeline_status": () => Response.json({ busy: false }),
+			},
+			calls,
+		);
+
+	test("a STATE.md change produces a reflect event and a last-good ingest record", async () => {
+		const store = memoryPlanningHashStore();
+		const calls: string[] = [];
+		const fetch = okPlane(calls);
+		await server({ ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() }, store, [], [], fetch).refresh();
+		writeFileSync(join(dir, STATE), "# State\n\nPhase 65, shipped.\n");
+		const run = server({ ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() }, store, [], [], fetch);
+		await run.refresh();
+		const note = defined(run.events[0], "the planning note");
+		expect(note.payload?.action).toBe("docs.planning");
+		const reflect = note.payload?.state_reflect as Array<{ path: string }> | undefined;
+		expect(reflect?.map((event) => event.path)).toEqual([STATE]);
+		const saved = JSON.parse(readFileSync(ingestState(), "utf8")) as Record<string, unknown>;
+		expect(saved.last_good_state_reflect).toMatchObject({ track_id: "trk-1", doc_ids: ["doc-1"], phase: "STATE" });
+		expect((saved.last_attempt as { ok: boolean }).ok).toBe(true);
+		expect(calls.some((call) => call.includes("/documents/upload") || call.includes("/documents/text"))).toBe(true);
+	});
+
+	test("a failing plane keeps the pass green: hashes persist and the attempt is stamped", async () => {
+		const store = memoryPlanningHashStore();
+		const calls: string[] = [];
+		const fetch = planeFetch(
+			{ "/documents/upload": () => Response.json({ status: "error", message: "boom" }), "/documents/text": () => Response.json({ status: "error", message: "boom" }) },
+			calls,
+		);
+		await server({ ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() }, store, [], [], fetch).refresh();
+		writeFileSync(join(dir, STATE), "# State\n\nPhase 65, shipped.\n");
+		const run = server({ ...ON, SUBSTRATE_DOCS_STATE_FILE: docsState() }, store, [], [], fetch);
+		await run.refresh();
+		const checkout = planningSessionId(nodePlanningFs(), dir);
+		expect([...(await store.load()).keys()]).toContain(planningPageKey(checkout, STATE));
+		expect(run.events).toHaveLength(1);
+		const saved = JSON.parse(readFileSync(ingestState(), "utf8")) as Record<string, unknown>;
+		expect(saved.last_good_state_reflect).toBeNull();
+		expect(saved.last_attempt).toMatchObject({ ok: false });
 	});
 });
 
