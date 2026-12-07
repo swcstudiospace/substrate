@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { FetchLike } from "../planes/lightrag.ts";
+import { defined } from "../test-support.ts";
 import { RECALL_SUITES, runRecallSuite, scoreRecallContext } from "./recall-suites.ts";
 
 function json(body: unknown, status = 200): Response {
@@ -43,7 +44,7 @@ describe("the suite data", () => {
 });
 
 describe("scoreRecallContext", () => {
-	const probe = RECALL_SUITES[1]!.probes[0]!;
+	const probe = defined(defined(RECALL_SUITES[1], "the substrate recall suite").probes[0], "the substrate suite's first probe");
 
 	test("passes a context carrying the ground truth, case-insensitively", () => {
 		expect(scoreRecallContext(probe, "ADR 0004 assigns GREPTIME the ledger and Timescale the index.")).toMatchObject({ pass: true, failures: [] });
