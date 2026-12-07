@@ -175,7 +175,7 @@ import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
 import { grantedToCaller, memoryExpiry, normalizeSubject, visibleToCaller } from "./memory-policy.ts";
-import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type RecallReply } from "./memory-recall.ts";
+import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { governMemoryWrite } from "./memory-write.ts";
@@ -202,10 +202,12 @@ import {
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
 import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { lightragOp, probeLightrag, queryForTool, type LightragQueryMode, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import type { NexusPort } from "./anda/port.ts";
+import type { SourceHit } from "./anda/recall-compose.ts";
+import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
@@ -1717,6 +1719,10 @@ export class Substrate {
 	private readonly andaFetch: FetchLike;
 	/** The Anda client: null-configured (and sending nothing) unless an Anda URL is set and `SUBSTRATE_ANDA` is not off. */
 	private readonly andaClient: NexusPort & { snapshot(): AndaSnapshot };
+	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
+	private readonly andaWiring: AndaWiring | null;
+	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
+	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** The one door to embeddings: the TEI client behind the `emb` cache class (`SUBSTRATE_EMBED_CACHE`). */
 	readonly embeddings: EmbeddingService;
 	/** Test seam for the corpus manifest, bulk plane, root clock, anchor verifier and ingest clock; production builds them from the index, the LightRAG config and the devnet reads. */
@@ -2012,13 +2018,27 @@ export class Substrate {
 			});
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
 		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
-		// Shadow and enforce both construct a live client: shadow probes health and the fabric row only and serves
-		// nothing else yet; off (or no Anda URL) keeps the null-configured client, which sends nothing at all.
-		const andaConfig = config.anda !== null && config.anda.mode !== "off" ? config.anda : null;
+		// Shadow and enforce both construct a live client; off (or no Anda URL) keeps the null-configured
+		// client, which sends nothing at all. A per-feature mode on its own constructs it too: the Wave B
+		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
+		const andaConfig =
+			config.anda !== null && (config.anda.mode !== "off" || config.anda.recallMode !== "off" || config.anda.ledgerMode !== "off") ? config.anda : null;
 		this.andaClient = createAndaClient(
 			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
 			{ fetch: this.andaFetch },
 		);
+		this.andaWiring =
+			andaConfig === null
+				? null
+				: new AndaWiring({
+						port: this.andaClient,
+						globalMode: andaConfig.mode,
+						recallMode: andaConfig.recallMode,
+						ledgerMode: andaConfig.ledgerMode,
+						ledgerThreshold: andaConfig.ledgerThreshold,
+						rpcUrl: config.solana.rpcUrl,
+						store: this.greptime,
+					});
 		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
 		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
 		// Gate off, or gate on with an unusable remote, keeps the default path byte-identical.
@@ -3557,6 +3577,14 @@ export class Substrate {
 		// bump above is the one flush they need.
 		// Forwards to one document run in acceptance order: a stalled older
 		// version must not land after (and replace) its accepted replacement.
+		// Wave B formation (F3): an accepted, verified write mirrors to the nexus through the formation
+		// outbox, drained in the background; Feature B decides each formed write into the ledger there.
+		// A deduplicated replay enqueues nothing — the first write already mirrored this entry — and the
+		// mirror never blocks or fails the write: the outbox is in-memory and the drain is the timer's.
+		if (this.andaWiring !== null && result.outcome === "accepted" && result.verified_persisted && result.entry && !result.deduplicated) {
+			this.andaWiring.noteWrite({ id: result.entry.id, surface: result.writer, text: result.entry.text, accepted: true });
+			this.ensureAndaDrainTimer();
+		}
 		if (result.outcome === "accepted" && result.verified_persisted && result.entry) {
 			const entry = result.entry;
 			const hindsight = hindsightFromEnv();
@@ -3699,7 +3727,8 @@ export class Substrate {
 					this.index ? this.index.searchMemory(query, scope, limit, includeSuperseded, read) : Promise.resolve([]),
 					this.recallUncounted({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo),
 				]);
-				return mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
+				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
+				return this.andaRecallHook(merged, { query, entries, recall, surface, ...(limit !== undefined ? { limit } : {}) });
 			},
 		});
 		if (ledger.graphLinked !== true && ledger.causal !== true) return merged;
@@ -3710,6 +3739,61 @@ export class Substrate {
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
+	}
+
+	/**
+	 * Wave B recall composition (F2) over a `memory_search` the service is already answering. In shadow
+	 * the composition runs, its run record and F20 parity row persist, and the served reply is returned
+	 * untouched; in enforce the composed nexus and LightRAG hits join the derived hits (deduped by
+	 * normalized text against everything already served). The index and hindsight legs are the caller's
+	 * own fetched answers — no second fan-out — and LightRAG is the one new fetch. Never throws: a
+	 * wiring failure returns the caller's answer, because a recall enhancement must not fail recall.
+	 */
+	private async andaRecallHook(
+		merged: MergedMemoryResults,
+		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number },
+	): Promise<MergedMemoryResults> {
+		const wiring = this.andaWiring;
+		if (wiring === null || !wiring.recallActive) return merged;
+		try {
+			const outcome = await wiring.composeForSearch({
+				query: context.query,
+				surface: context.surface,
+				...(context.limit !== undefined ? { limit: context.limit } : {}),
+				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
+				sources: {
+					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
+					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank })),
+					lightragSearch: (query, limit) => this.andaLightragHits(query, limit),
+				},
+			});
+			if (outcome === null || !wiring.recallServes) return merged;
+			const servedTexts = new Set<string>([
+				...context.entries.map((entry) => normalizeRecallText(entry.text)),
+				...merged.derived.map((hit) => normalizeRecallText(hit.text)),
+			]);
+			const extra: DerivedMemoryHit[] = [];
+			for (const hit of outcome.composed.hits) {
+				if (hit.source !== "anda" && hit.source !== "lightrag") continue;
+				const key = normalizeRecallText(hit.text);
+				if (servedTexts.has(key)) continue;
+				servedTexts.add(key);
+				extra.push({ bank: hit.source, id: hit.provenance ?? hit.concept, text: hit.text, derived: true, tags: [], score: hit.score, asOf: new Date().toISOString() });
+			}
+			if (extra.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...extra] };
+		} catch {
+			return merged;
+		}
+	}
+
+	/** The LightRAG leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
+	private async andaLightragHits(query: string, limit: number): Promise<SourceHit[]> {
+		const lightrag = this.config.lightrag;
+		if (lightrag === null) return [];
+		const outcome = await this.lightragQuery(lightrag, { question: query, topK: Math.min(limit, MAX_LIGHTRAG_TOP_K) });
+		if (!outcome.ok) throw new Error(outcome.reason);
+		return outcome.chunks.map((chunk): SourceHit => ({ source: "lightrag", concept: chunk.title, text: chunk.content, score: chunk.score, provenance: chunk.sourceUrl }));
 	}
 
 	/**
@@ -3941,7 +4025,12 @@ export class Substrate {
 		if (left > 0 && this.retainOutbox.size() > 0) {
 			await Promise.race([this.drainRetainOutbox(), Bun.sleep(left)]);
 		}
+		if (this.andaWiring !== null && this.andaWiring.stats().outboxPending > 0) {
+			const andaLeft = deadline - Date.now();
+			if (andaLeft > 0) await Promise.race([this.andaWiring.drainFormation().catch(() => undefined), Bun.sleep(andaLeft)]);
+		}
 		if (options.abandon === true) this.stopRetainDrain();
+		if (options.abandon === true) this.stopAndaDrain();
 		if (options.abandon === true && !this.retainOutbox.durable) this.retainOutbox.abandonAll();
 		await this.awaitTrackedRetains(Math.max(0, deadline - Date.now()));
 	}
@@ -4601,6 +4690,22 @@ export class Substrate {
 		if (this.retainDrainTimer === null) return;
 		clearInterval(this.retainDrainTimer);
 		this.retainDrainTimer = null;
+	}
+
+	/** Start the Anda formation drain tick once. It is unref'd, so a queued formation never holds the process. */
+	private ensureAndaDrainTimer(): void {
+		if (this.andaDrainTimer !== null || this.andaWiring === null) return;
+		this.andaDrainTimer = setInterval(() => {
+			void this.andaWiring?.drainFormation().catch(() => {});
+		}, ANDA_DRAIN_INTERVAL_MS);
+		this.andaDrainTimer.unref();
+	}
+
+	/** Stop the Anda formation drain tick, as `stopRetainDrain` does for the retain outbox. */
+	private stopAndaDrain(): void {
+		if (this.andaDrainTimer === null) return;
+		clearInterval(this.andaDrainTimer);
+		this.andaDrainTimer = null;
 	}
 
 	/** Start the event buffer's drain tick once. It is unref'd, so a parked event never holds the process. */
@@ -10146,6 +10251,11 @@ export class Substrate {
 		return this.andaClient;
 	}
 
+	/** The Wave B wiring's operator surface (modes, formation outbox, last run, decision tally); null when no Anda feature is on. */
+	andaStats(): AndaWiringStats | null {
+		return this.andaWiring?.stats() ?? null;
+	}
+
 	/**
 	 * The fabric's read-only view of this process (phase 51, SOTA-07). It reads through the existing health, the
 	 * Railway cost report and the retain outbox, adds no probe, and carries presence and endpoint classes only:
@@ -10490,6 +10600,9 @@ export interface LedgerJobs {
 
 /** The bound on every per-plane probe `/healthz` makes. */
 export const HEALTH_PROBE_MS = 1000;
+
+/** How often the Anda formation outbox drains to the nexus (Wave B, F3): brisk beside the retain drain, unref'd, and silent while the outbox is empty. */
+export const ANDA_DRAIN_INTERVAL_MS = 15_000;
 
 export interface PlaneHealth {
 	/** Reachable as of this request; `null` when the plane is not configured (or, for the cache, not yet used). */

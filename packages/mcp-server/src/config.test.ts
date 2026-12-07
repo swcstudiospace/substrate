@@ -713,13 +713,35 @@ describe("Anda brain reach", () => {
 	});
 
 	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
-		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off" });
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
 		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
 			url: "http://127.0.0.1:8300",
 			apiKey: "key",
 			timeoutMs: 2500,
 			mode: "shadow",
+			recallMode: "shadow",
+			ledgerMode: "shadow",
+			ledgerThreshold: 0.5,
 		});
+	});
+
+	test("feature modes follow the global mode when unset, win when named, and a bad value is off", () => {
+		const base = { ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA: "shadow" };
+		expect(andaFromEnv(base)?.recallMode).toBe("shadow");
+		expect(andaFromEnv(base)?.ledgerMode).toBe("shadow");
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_RECALL: "off" })?.recallMode).toBe("off");
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_RECALL: " ENFORCE " })?.recallMode).toBe("enforce");
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_LEDGER: "on" })?.ledgerMode).toBe("off");
+		expect(andaFromEnv({ ANDA_NEXUS_URL: "http://127.0.0.1:8300", SUBSTRATE_ANDA_RECALL: "enforce" })?.recallMode).toBe("enforce");
+	});
+
+	test("the ledger threshold is a number in 0..1, else the default", () => {
+		const base = { ANDA_NEXUS_URL: "http://127.0.0.1:8300" };
+		expect(andaFromEnv(base)?.ledgerThreshold).toBe(0.5);
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_LEDGER_THRESHOLD: "0.75" })?.ledgerThreshold).toBe(0.75);
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_LEDGER_THRESHOLD: "0" })?.ledgerThreshold).toBe(0);
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_LEDGER_THRESHOLD: "1.5" })?.ledgerThreshold).toBe(0.5);
+		expect(andaFromEnv({ ...base, SUBSTRATE_ANDA_LEDGER_THRESHOLD: "high" })?.ledgerThreshold).toBe(0.5);
 	});
 
 	test("an unknown mode is off and the timeout is clamped, not refused", () => {

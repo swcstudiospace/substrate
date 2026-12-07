@@ -1,0 +1,223 @@
+/**
+ * Wave B wiring (docs/anda-roadmap.md): mode gates, salience, the shadow composition's evidence row,
+ * formation drain and Feature B's deferred-send decisions — against a stub NexusPort and an in-memory
+ * evidence store. No network, no ledger, no chain.
+ */
+import { describe, expect, test } from "bun:test";
+import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
+import type { NexusPort, NexusResult, ObserveReceipt, RecallOutput } from "./port.ts";
+import { AndaWiring, salienceFromReceipt, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
+
+function stubPort(overrides: Partial<{ observe: (text: string) => ObserveReceipt; recallHits: RecallOutput["hits"] }> = {}): NexusPort & { observed: string[] } {
+	const observed: string[] = [];
+	const port: NexusPort & { observed: string[] } = {
+		observed,
+		configured: true,
+		health: async () => ({ ok: true, value: { version: "stub", spaces: 1, latencyMs: 1 } }),
+		executeKip: async () => ({ ok: false, reason: "bad-response" }),
+		observe: async (input) => {
+			observed.push(input.idempotencyKey);
+			const receipt = overrides.observe?.(input.text) ?? { receiptId: `r:${input.idempotencyKey}`, formed: 1 };
+			return { ok: true, value: receipt } as NexusResult<ObserveReceipt>;
+		},
+		recall: async () => ({ ok: true, value: { hits: overrides.recallHits ?? [], briefing: null } }) as NexusResult<RecallOutput>,
+		revise: async () => ({ ok: true, value: { revised: true } }),
+		forget: async () => ({ ok: true, value: { forgotten: false, dryRun: true } }),
+		probe: async () => ({ ok: true, value: { known: false } }),
+		attention: async () => ({ ok: true, value: [] }),
+		maintain: async () => ({ ok: false, reason: "unavailable" }),
+		exportDigest: async () => ({ ok: true, value: { digest: "", bytes: 0 } }),
+	};
+	return port;
+}
+
+function memoryStore(): AndaEvidenceStore & { links: AndaDecisionLinkRow[]; runs: AndaRecallRunRow[] } {
+	const links: AndaDecisionLinkRow[] = [];
+	const runs: AndaRecallRunRow[] = [];
+	return {
+		links,
+		runs,
+		andaDecisionLink: async (key) => links.find((row) => row.idempotency_key === key) ?? null,
+		insertAndaDecisionLink: async (row) => {
+			links.push(row);
+		},
+		insertAndaRecallRun: async (row) => {
+			runs.push(row);
+		},
+	};
+}
+
+function wiring(overrides: Partial<AndaWiringDeps> = {}) {
+	const port = stubPort();
+	const store = memoryStore();
+	const instance = new AndaWiring({
+		port,
+		globalMode: "shadow",
+		recallMode: "shadow",
+		ledgerMode: "shadow",
+		ledgerThreshold: 0.5,
+		rpcUrl: "https://api.devnet.solana.com",
+		store,
+		now: () => 1_700_000_000_000,
+		...overrides,
+	});
+	return { instance, port, store };
+}
+
+describe("AndaWiring mode gates", () => {
+	test("modes map to the feature gates", () => {
+		const { instance } = wiring();
+		expect(instance.recallActive).toBe(true);
+		expect(instance.recallServes).toBe(false);
+		expect(instance.formationActive).toBe(true);
+		expect(instance.ledgerActive).toBe(true);
+		const off = new AndaWiring({
+			port: stubPort(),
+			globalMode: "off",
+			recallMode: "off",
+			ledgerMode: "off",
+			ledgerThreshold: 0.5,
+			rpcUrl: "https://api.devnet.solana.com",
+			store: null,
+		});
+		expect(off.recallActive).toBe(false);
+		expect(off.formationActive).toBe(false);
+		expect(off.ledgerActive).toBe(false);
+	});
+});
+
+describe("salienceFromReceipt", () => {
+	test("formed counts map to the diminishing score", () => {
+		expect(salienceFromReceipt({ receiptId: "r", formed: 0 })).toBe(0);
+		expect(salienceFromReceipt({ receiptId: "r", formed: 1 })).toBe(0.5);
+		expect(salienceFromReceipt({ receiptId: "r", formed: 3 })).toBe(0.75);
+		expect(salienceFromReceipt({ receiptId: "r", formed: -2 })).toBe(0);
+	});
+});
+
+describe("AndaWiring.composeForSearch", () => {
+	const sources = {
+		indexHits: [{ source: "index" as const, concept: "deploy-window", text: "Deploys happen on Fridays.", score: 0, provenance: "entry-1" }],
+		hindsightHits: [{ source: "hindsight" as const, concept: "deploy-window", text: "Deploys happen on Fridays.", score: 0, provenance: "bank-a" }],
+		lightragSearch: async () => [{ source: "lightrag" as const, concept: "release-train", text: "The release train leaves weekly.", score: 0.4, provenance: "doc-1" }],
+	};
+
+	test("shadow composition persists the run record with its parity row", async () => {
+		const { instance, store } = wiring();
+		const outcome = await instance.composeForSearch({
+			query: "when do deploys happen",
+			surface: "muse",
+			servedConcepts: ["deploy-window"],
+			sources,
+		});
+		expect(outcome).not.toBeNull();
+		expect(outcome?.composed.hits.length).toBeGreaterThan(0);
+		expect(store.runs).toHaveLength(1);
+		expect(store.runs[0]?.space).toBe("sub-muse");
+		expect(store.runs[0]?.parity).not.toBeNull();
+		const parity = JSON.parse(store.runs[0]?.parity ?? "null") as { stores: { store: string; recallAtK: number }[] } | null;
+		expect(parity?.stores.map((row) => row.store).sort()).toEqual(["anda", "hindsight", "lightrag"]);
+		expect(instance.stats().lastRun?.hitCount).toBe(outcome?.composed.hits.length);
+	});
+
+	test("no served concepts scores no parity, and the run still records", async () => {
+		const { instance, store } = wiring();
+		const outcome = await instance.composeForSearch({ query: "anything", surface: "muse", servedConcepts: [], sources });
+		expect(outcome?.parity).toBeNull();
+		expect(store.runs).toHaveLength(1);
+		expect(store.runs[0]?.parity).toBeNull();
+	});
+
+	test("the feature off answers null and records nothing", async () => {
+		const { instance, store } = wiring({ recallMode: "off" });
+		expect(await instance.composeForSearch({ query: "q", surface: "muse", servedConcepts: ["x"], sources })).toBeNull();
+		expect(store.runs).toHaveLength(0);
+	});
+});
+
+describe("AndaWiring formation + Feature B", () => {
+	test("noteWrite is null while formation is off, and queues while on", () => {
+		const { instance } = wiring();
+		expect(instance.noteWrite({ id: "m1", surface: "muse", text: "A fact.", accepted: true })?.status).toBe("queued");
+		const off = new AndaWiring({
+			port: stubPort(),
+			globalMode: "off",
+			recallMode: "off",
+			ledgerMode: "off",
+			ledgerThreshold: 0.5,
+			rpcUrl: "https://api.devnet.solana.com",
+			store: null,
+		});
+		expect(off.noteWrite({ id: "m1", surface: "muse", text: "A fact.", accepted: true })).toBeNull();
+	});
+
+	test("a drain forms the writes and records their decisions; the shadow send defers", async () => {
+		const port = stubPort({ observe: (text) => ({ receiptId: "r", formed: text.includes("salient") ? 2 : 0 }) });
+		const store = memoryStore();
+		const instance = new AndaWiring({
+			port,
+			globalMode: "shadow",
+			recallMode: "off",
+			ledgerMode: "shadow",
+			ledgerThreshold: 0.5,
+			rpcUrl: "https://api.devnet.solana.com",
+			store,
+			now: () => 1_700_000_000_000,
+		});
+		instance.noteWrite({ id: "m-salient", surface: "muse", text: "A salient fact.", accepted: true });
+		instance.noteWrite({ id: "m-quiet", surface: "muse", text: "A quiet reinforcement.", accepted: true });
+		const { drain, decisions } = await instance.drainFormation();
+		expect(drain.sent).toBe(2);
+		expect(decisions).toHaveLength(2);
+		const bySubject = new Map(decisions.map((decision) => [decision.idempotencyKey, decision]));
+		expect(bySubject.size).toBe(2);
+		const states = decisions.map((decision) => decision.state).sort();
+		// formed=2 scores 2/3 >= 0.5: memo formed, send deferred in shadow -> ledger-failed with the memo recorded.
+		// formed=0 scores 0 < 0.5: below-threshold, recorded with no memo.
+		expect(states).toEqual(["below-threshold", "ledger-failed"]);
+		expect(store.links).toHaveLength(2);
+		expect(store.links.some((row) => row.memo !== null && row.tx_ref === null)).toBe(true);
+		expect(store.links.some((row) => row.memo === null)).toBe(true);
+		expect(instance.stats().decisions["below-threshold"]).toBe(1);
+	});
+
+	test("a replayed drain sends nothing twice and decides nothing twice", async () => {
+		const port = stubPort();
+		const store = memoryStore();
+		const instance = new AndaWiring({
+			port,
+			globalMode: "enforce",
+			recallMode: "off",
+			ledgerMode: "enforce",
+			ledgerThreshold: 0.5,
+			rpcUrl: "https://api.devnet.solana.com",
+			store,
+			now: () => 1_700_000_000_000,
+		});
+		instance.noteWrite({ id: "m1", surface: "muse", text: "A fact.", accepted: true });
+		const first = await instance.drainFormation();
+		expect(first.drain.sent).toBe(1);
+		const second = await instance.drainFormation();
+		expect(second.drain.sent).toBe(0);
+		expect(second.decisions).toHaveLength(0);
+		expect(port.observed).toHaveLength(1);
+	});
+
+	test("the ledger off drains formation without deciding", async () => {
+		const store = memoryStore();
+		const instance = new AndaWiring({
+			port: stubPort(),
+			globalMode: "shadow",
+			recallMode: "off",
+			ledgerMode: "off",
+			ledgerThreshold: 0.5,
+			rpcUrl: "https://api.devnet.solana.com",
+			store,
+		});
+		instance.noteWrite({ id: "m1", surface: "muse", text: "A fact.", accepted: true });
+		const { drain, decisions } = await instance.drainFormation();
+		expect(drain.sent).toBe(1);
+		expect(decisions).toHaveLength(0);
+		expect(store.links).toHaveLength(0);
+	});
+});

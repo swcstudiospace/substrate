@@ -555,6 +555,39 @@ export interface NewAnchor {
 	anchored_at: string;
 }
 
+/**
+ * One row of `anda_decision_links`: a Feature B decision's link between its idempotency key and, when the
+ * decision reached the chain, its transaction. `memo` / `tx_ref` are null where the decision formed no memo
+ * (below threshold) or no transaction (a deferred or failed send) — the row exists either way, so a decision
+ * is never invisible because it did not ledger.
+ */
+export interface AndaDecisionLinkRow {
+	idempotency_key: string;
+	payload_digest: string;
+	memo: string | null;
+	tx_ref: string | null;
+	/** ISO instant the decision was recorded (the deps clock of `decideAndLedger`). */
+	at: string;
+}
+
+/**
+ * One row of `anda_recall_runs`: a composed recall's run record (counts and hashes only — no question text,
+ * no hit text) with its shadow parity summary as JSON, the evidence the Wave B gate is read from.
+ */
+export interface AndaRecallRunRow {
+	run_id: string;
+	at: string;
+	query_hash: string;
+	space: string;
+	state: string;
+	hit_count: number;
+	sources_used: string;
+	cache: string;
+	nexus: string;
+	/** The F20 parity summary for this run as JSON, or null when no comparison was scored. */
+	parity: string | null;
+}
+
 /** One row of `graph_chain_leaves`: an event's place in its (graph, session) chain for one hour (D73-02). */
 export interface GraphChainLeafRow {
 	period_start: string;
@@ -1079,6 +1112,24 @@ export class GreptimeClient {
 			);
 		} catch (cause) {
 			warnings.push(`graph_chain_leaves not created in append_mode: ${String(cause)}`);
+		}
+
+		// Anda Wave B evidence tables (docs/anda-roadmap.md): Feature B's decision links and F2's recall
+		// run records. Append-only for the same reason as graph_chain_leaves: a decision recorded twice in
+		// one millisecond must not silently replace the first record — `andaDecisionLink` reads the first.
+		try {
+			await this.sql(
+				`CREATE TABLE IF NOT EXISTS "anda_decision_links" ("ts" TIMESTAMP TIME INDEX, "idempotency_key" STRING, "payload_digest" STRING, "memo" STRING, "tx_ref" STRING) WITH ('append_mode' = 'true')`,
+			);
+		} catch (cause) {
+			warnings.push(`anda_decision_links not created in append_mode: ${String(cause)}`);
+		}
+		try {
+			await this.sql(
+				`CREATE TABLE IF NOT EXISTS "anda_recall_runs" ("ts" TIMESTAMP TIME INDEX, "run_id" STRING, "query_hash" STRING, "space" STRING, "state" STRING, "hit_count" BIGINT, "sources_used" STRING, "cache" STRING, "nexus" STRING, "parity" STRING) WITH ('append_mode' = 'true')`,
+			);
+		} catch (cause) {
+			warnings.push(`anda_recall_runs not created in append_mode: ${String(cause)}`);
 		}
 
 		await this.sql(`
@@ -1903,6 +1954,65 @@ export class GreptimeClient {
 				`${v(row.memo)}, ${v(row.tx_sig)}, ${v(row.signer)}, ${v(row.cluster)}, ` +
 				`${v(row.slot)}, ${v(row.anchored_at)}, NULL)`,
 		);
+	}
+
+	/**
+	 * The first recorded link row for one Feature B idempotency key, or null when the decision has never
+	 * been recorded. First wins: `decideAndLedger` treats a hit as a replay, so a later duplicate row (a
+	 * record retried after a lost reply) never rewrites what the decision settled as.
+	 */
+	async andaDecisionLink(idempotencyKey: string): Promise<AndaDecisionLinkRow | null> {
+		const rows = await this.sql(
+			`SELECT "idempotency_key", "payload_digest", "memo", "tx_ref", "ts" FROM "anda_decision_links" WHERE "idempotency_key" = ${this.q(idempotencyKey)} ORDER BY "ts" ASC LIMIT 1`,
+		);
+		const first = rows[0];
+		if (first === undefined) return null;
+		return {
+			idempotency_key: String(first.idempotency_key),
+			payload_digest: String(first.payload_digest),
+			memo: first.memo === null || first.memo === undefined ? null : String(first.memo),
+			tx_ref: first.tx_ref === null || first.tx_ref === undefined ? null : String(first.tx_ref),
+			at: isoTime(first.ts),
+		};
+	}
+
+	/** Record one Feature B decision link row. Append-only, like every ledger write. */
+	async insertAndaDecisionLink(row: AndaDecisionLinkRow): Promise<void> {
+		const v = (value: string | number | null): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anda_decision_links" ("ts", "idempotency_key", "payload_digest", "memo", "tx_ref") VALUES (` +
+				`${v(row.at)}, ${v(row.idempotency_key)}, ${v(row.payload_digest)}, ${v(row.memo)}, ${v(row.tx_ref)})`,
+		);
+	}
+
+	/** Record one composed recall's run row (F2's `persistRun` sink). Append-only, like every ledger write. */
+	async insertAndaRecallRun(row: AndaRecallRunRow): Promise<void> {
+		const v = (value: string | number | null): string => this.q(value);
+		await this.sql(
+			`INSERT INTO "anda_recall_runs" ("ts", "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity") VALUES (` +
+				`${v(row.at)}, ${v(row.run_id)}, ${v(row.query_hash)}, ${v(row.space)}, ${v(row.state)}, ${v(row.hit_count)}, ` +
+				`${v(row.sources_used)}, ${v(row.cache)}, ${v(row.nexus)}, ${v(row.parity)})`,
+		);
+	}
+
+	/** The newest composed-recall run rows, newest first — the operator's Wave B shadow evidence. */
+	async recentAndaRecallRuns(limit = 20): Promise<AndaRecallRunRow[]> {
+		const capped = Math.min(200, Math.max(1, Math.floor(limit)));
+		const rows = await this.sql(
+			`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${capped}`,
+		);
+		return rows.map((row) => ({
+			run_id: String(row.run_id),
+			at: isoTime(row.ts),
+			query_hash: String(row.query_hash),
+			space: String(row.space),
+			state: String(row.state),
+			hit_count: Number(row.hit_count),
+			sources_used: String(row.sources_used),
+			cache: String(row.cache),
+			nexus: String(row.nexus),
+			parity: row.parity === null || row.parity === undefined ? null : String(row.parity),
+		}));
 	}
 
 	/**
