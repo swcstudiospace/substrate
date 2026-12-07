@@ -67,7 +67,7 @@ describe("fabric tools", () => {
 		}
 	});
 
-	test("fabric_status reports the eight resources, and a resource nothing configures is never ok", async () => {
+	test("fabric_status reports the nine resources, and a resource nothing configures is never ok", async () => {
 		const { fetch } = recordingFetch(() => ({}));
 		const client = await connect(substrateWith({}, fetch));
 		const reply = await call(client, "fabric_status");
@@ -79,11 +79,12 @@ describe("fabric tools", () => {
 			"greptime",
 			"lightrag",
 			"hindsight",
+			"anda",
 			"tei",
 			"tailscale-proxy",
 			"corpus",
 		]);
-		for (const name of ["dragonfly", "timescaledb-index", "greptime", "lightrag", "tei", "tailscale-proxy", "corpus"]) {
+		for (const name of ["dragonfly", "timescaledb-index", "greptime", "lightrag", "anda", "tei", "tailscale-proxy", "corpus"]) {
 			expect(body.resources.find((row) => row.resource === name)?.state).toBe("unconfigured");
 		}
 	});
@@ -126,11 +127,12 @@ describe("fabric tools", () => {
 		expect(reply.text).not.toContain(TOKEN);
 		const body = reply.json() as { checks: Array<{ id: string; status: string; evidence: string }> };
 		const statusOf = (id: string) => body.checks.find((check) => check.id === id)?.status;
-		for (const id of ["resource-state.greptime", "resource-state.timescaledb-index", "resource-state.dragonfly", "resource-state.lightrag", "resource-state.tei"]) {
+		for (const id of ["resource-state.greptime", "resource-state.timescaledb-index", "resource-state.dragonfly", "resource-state.lightrag", "resource-state.anda", "resource-state.tei"]) {
 			expect(statusOf(id)).toBe("NOT_APPLICABLE");
 		}
 		expect(statusOf("resource-state.tailscale-proxy")).toBe("NOT_APPLICABLE");
 		expect(statusOf("tei-endpoint-private")).toBe("NOT_APPLICABLE");
+		expect(statusOf("anda-endpoint-private")).toBe("NOT_APPLICABLE");
 		expect(statusOf("resource-state.corpus")).toBe("NOT_APPLICABLE");
 		expect(statusOf("audit-policy-fabric-tools")).toBe("PASS");
 		expect(statusOf("report-redaction")).toBe("PASS");

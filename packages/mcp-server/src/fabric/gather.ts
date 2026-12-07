@@ -60,12 +60,13 @@ export async function gatherFabricFacts(
 	const parts = sources.health();
 	// DG-1a (phase 80): the Dragonfly gate probe rides the same per-source deadline as every other plane; absent, today's row is kept exactly. `null` verdicts likewise.
 	const probeSource = sources.dragonflyProbe;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, costRead, corpusRead, dragonflyRead] = await Promise.all([
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
 		within(() => parts.lightrag, deadlineMs),
 		within(() => parts.tei, deadlineMs),
+		within(() => parts.anda, deadlineMs),
 		within<FabricCostView>(() => sources.railwayCost(), deadlineMs),
 		sources.config.corpusEnabled ? within<CorpusSourceReading>(() => sources.corpus(), deadlineMs) : Promise.resolve(null),
 		probeSource !== undefined ? within<DragonflyReadinessVerdict | null>(() => probeSource(), deadlineMs) : Promise.resolve(null),
@@ -140,6 +141,14 @@ export async function gatherFabricFacts(
 			degraded: false,
 			source: teiRead.ok ? "probe().tei" : `probe().tei: ${teiRead.reason}`,
 		},
+		anda: {
+			configured: config.configured.anda,
+			held: false,
+			answered: andaRead.ok ? andaRead.value : null,
+			breaker: breakerOf(breakers.anda),
+			degraded: snapshot.anda.lifecycle === "degraded",
+			source: andaRead.ok ? "probe().anda" : `probe().anda: ${andaRead.reason}`,
+		},
 	};
 
 	const railway: FabricFacts["railway"] = costRead.ok
@@ -152,6 +161,7 @@ export async function gatherFabricFacts(
 		endpoints: { ...config.endpointClasses },
 		services,
 		tei: { endpointClass: config.teiEndpoint, ...snapshot.tei },
+		anda: { endpointClass: config.andaEndpoint, ...snapshot.anda },
 		cache: {
 			mode: cache.mode,
 			hits: cache.hits,

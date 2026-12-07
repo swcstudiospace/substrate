@@ -147,6 +147,17 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	const anda = rows.get("anda");
+	if (anda?.state === "degraded") {
+		found.push({
+			id: "anda-degraded",
+			resource: "anda",
+			action: "The Anda nexus answers but reports a degraded lifecycle, or its breaker is half-open. Check its endpoint and breaker.",
+			evidence: `state degraded; source: ${anda.source}`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({

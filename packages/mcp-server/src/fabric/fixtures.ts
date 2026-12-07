@@ -35,11 +35,12 @@ export function healthyServices(): Record<ServiceName, ServiceReading> {
 		greptime: readyService("health().greptime"),
 		lightrag: readyService("health().planes.lightrag"),
 		hindsight: readyService("health().planes.hindsight"),
+		anda: absentService(),
 		tei: readyService("probe().tei"),
 	};
 }
 
-/** Every resource configured and answering, every data plane and the embedding service behind a proxy or loopback, the cache answering, the bus on, the corpus within its objectives. */
+/** Every resource configured and answering except Anda (unconfigured by default), every data plane and the embedding service behind a proxy or loopback, the cache answering, the bus on, the corpus within its objectives. */
 export function healthyFacts(overrides: Partial<FabricFacts> = {}): FabricFacts {
 	return {
 		checkedAt: CHECKED_AT,
@@ -47,6 +48,7 @@ export function healthyFacts(overrides: Partial<FabricFacts> = {}): FabricFacts 
 		endpoints: { greptime: "proxy", postgres: "loopback", dragonfly: "loopback" },
 		services: healthyServices(),
 		tei: { endpointClass: "loopback", model: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
+		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
 		cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0 },
 		eventBusEnabled: true,
 		outbox: { parked: 0, oldestAt: null },
@@ -64,6 +66,7 @@ export function unconfiguredFacts(): FabricFacts {
 		greptime: absentService(),
 		lightrag: absentService(),
 		hindsight: absentService(),
+		anda: absentService(),
 		tei: absentService(),
 	};
 	return {
@@ -72,6 +75,7 @@ export function unconfiguredFacts(): FabricFacts {
 		endpoints: {},
 		services,
 		tei: { endpointClass: null, model: null, modelSource: "none", dimension: null, latencyMs: null },
+		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
 		cache: null,
 		eventBusEnabled: null,
 		outbox: { parked: 0, oldestAt: null },

@@ -1,5 +1,5 @@
 /**
- * Aggregate status across the eight fabric resources (phase 51, SOTA-07; the embedding service joined in phase 64 and the corpus in phase 70). Pure: it reads a facts object and
+ * Aggregate status across the nine fabric resources (phase 51, SOTA-07; the embedding service joined in phase 64 and the corpus in phase 70). Pure: it reads a facts object and
  * returns rows, so it is testable without a service, a socket or a clock.
  *
  * State rules, applied in this order for a service row:
@@ -89,7 +89,7 @@ export function corpusRow(facts: FabricFacts): FabricResourceStatus {
 	return { ...base, state: "ok", source: "corpus.slo", detail };
 }
 
-/** The eight rows in report order, with per-state counts. Pure. */
+/** The nine rows in report order, with per-state counts. Pure. */
 export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	const at = facts.checkedAt;
 	const resources: FabricResourceStatus[] = [
@@ -98,6 +98,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 		serviceRow("greptime", facts.endpoints.greptime ?? "unset", facts.services.greptime, at),
 		serviceRow("lightrag", "not-applicable", facts.services.lightrag, at),
 		serviceRow("hindsight", "not-applicable", facts.services.hindsight, at),
+		andaRow(facts, at),
 		teiRow(facts, at),
 		proxyRow(facts),
 		corpusRow(facts),
@@ -113,6 +114,14 @@ function teiRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
 	if (!facts.services.tei.configured) return row;
 	const { model, modelSource, dimension, latencyMs } = facts.tei;
 	return { ...row, detail: { model, modelSource, dimension, latencyMs } };
+}
+
+/** The Anda nexus's row: its class is its URL's, and a configured one carries the version, the latency and the lifecycle the client saw. */
+function andaRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
+	const row = serviceRow("anda", facts.anda.endpointClass ?? "unset", facts.services.anda, checkedAt);
+	if (!facts.services.anda.configured) return row;
+	const { version, latencyMs, lifecycle } = facts.anda;
+	return { ...row, detail: { version, latencyMs, lifecycle } };
 }
 
 function serviceRow(

@@ -15,6 +15,7 @@ function snapshot(): FabricHealthView {
 		cache: { enabled: true, connected: true, mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0 },
 		eventBus: { enabled: true },
 		tei: { model: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
+		anda: { version: null, latencyMs: null, lifecycle: "unconfigured" },
 	embedding: { planes: [], economics: [] },
 		breakers: {
 			greptime: { state: "closed" },
@@ -23,6 +24,7 @@ function snapshot(): FabricHealthView {
 			hindsight: { state: "closed" },
 			lightrag: { state: "closed" },
 			tei: { state: "closed" },
+			anda: null,
 		},
 	};
 }
@@ -35,6 +37,7 @@ function healthyParts(): FabricHealthParts {
 		hindsight: Promise.resolve(true),
 		lightrag: Promise.resolve(true),
 		tei: Promise.resolve(true),
+		anda: Promise.resolve(null),
 	};
 }
 
@@ -54,8 +57,9 @@ function sources(overrides: Partial<FabricSources> = {}): FabricSources {
 		config: {
 			endpointPolicy: "enforce",
 			endpointClasses: { greptime: "proxy" },
-			configured: { dragonfly: true, "timescaledb-index": true, greptime: true, lightrag: true, hindsight: true, tei: true },
+			configured: { dragonfly: true, "timescaledb-index": true, greptime: true, lightrag: true, hindsight: true, tei: true, anda: false },
 			teiEndpoint: "loopback",
+			andaEndpoint: null,
 			dragonflyRefused: false,
 			corpusEnabled: true,
 			docsSlo: { ...SLO_DEFAULTS },
@@ -298,7 +302,7 @@ describe("the LightRAG row", () => {
 			config: { ...base.config, configured: { ...base.config.configured, lightrag: false } },
 		});
 		expect(rowOf(facts, "lightrag").state).toBe("unconfigured");
-		expect(buildFabricStatus(facts).counts.ok).toBe(FABRIC_RESOURCES.length - 1);
+		expect(buildFabricStatus(facts).counts.ok).toBe(FABRIC_RESOURCES.length - 2);
 	});
 
 	test("a configured LightRAG with no probe answer (null) is unavailable, not ok", async () => {
