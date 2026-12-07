@@ -43,7 +43,10 @@ describe("the suite data", () => {
 });
 
 describe("scoreRecallContext", () => {
-	const probe = RECALL_SUITES[1]!.probes[0]!;
+	const substrateSuite = RECALL_SUITES[1];
+	if (substrateSuite === undefined) throw new Error("recall suites are missing the suite at index 1");
+	const probe = substrateSuite.probes[0];
+	if (probe === undefined) throw new Error("the recall suite at index 1 has no probes");
 
 	test("passes a context carrying the ground truth, case-insensitively", () => {
 		expect(scoreRecallContext(probe, "ADR 0004 assigns GREPTIME the ledger and Timescale the index.")).toMatchObject({ pass: true, failures: [] });
