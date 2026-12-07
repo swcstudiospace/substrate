@@ -1339,14 +1339,20 @@ function duplicateOriginalOf(errorMsg: string | undefined): { id: string; status
 					if (!uploaded.ok && uploaded.conflict === true) {
 						// LightRAG refuses a same-name document until the existing one is deleted (`409`): find
 						// the stored document, delete it, wait for the pipeline to go idle and retry the
-						// upload ONCE. Any failure in between fails the page with the original conflict
-						// (fail closed, no partial state); a blank name keeps failing as before, with no
-						// lookup.
+						// upload ONCE. A delete the plane answers `busy` (another writer holds the pipeline)
+						// waits for idle and retries, at most 3 delete attempts; any failure in between fails
+						// the page with the original conflict (fail closed, no partial state); a blank name
+						// keeps failing as before, with no lookup.
 						const conflicted = uploaded;
 						if (name.trim().length > 0) {
 							const found = await findDocumentIdByName(lightrag, name, fetchImpl);
 							if (found.ok && found.id !== null) {
-								const deleted = await deleteLightragDocuments(lightrag, dataset.id, [found.id], fetchImpl);
+								let deleted = await deleteLightragDocuments(lightrag, dataset.id, [found.id], fetchImpl);
+								for (let attempt = 1; !deleted.ok && deleted.retryable === true && attempt < 3; attempt += 1) {
+									const waited = await pollLightragParseStatus(lightrag, { dataset_id: dataset.id, document_id: found.id }, fetchImpl, pollBudget(deps.poll));
+									if (!waited.ok) return failedSettlement(conflicted);
+									deleted = await deleteLightragDocuments(lightrag, dataset.id, [found.id], fetchImpl);
+								}
 								// The delete runs in the background and holds the pipeline busy until it finishes: wait for idle before the retry writes.
 								const idle = deleted.ok
 									? await pollLightragParseStatus(lightrag, { dataset_id: dataset.id, document_id: found.id }, fetchImpl, pollBudget(deps.poll))
