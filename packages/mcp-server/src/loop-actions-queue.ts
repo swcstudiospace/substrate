@@ -588,10 +588,8 @@ export class ActionsQueue {
 			const existing = await this.#driver.getOrder(callerId);
 			if (existing !== null) throw badRequest(`actions queue: order_id ${callerId} already names an order; ids are unique per order`);
 		}
-		const orderId = callerId ?? this.#generateId(openedAtMs);
 		const nowIso = this.#now().toISOString();
-		const row: ActionsWorkOrderRow = {
-			order_id: orderId,
+		const base = {
 			engine,
 			repo,
 			ref_kind: refKind,
@@ -601,28 +599,49 @@ export class ActionsQueue {
 			trigger_kind: triggerKind,
 			trigger_evidence: evidence,
 			requester,
-			status: "open",
-			claimed_by: null,
-			claimed_at: null,
-			result: null,
+			status: "open" as const,
+			claimed_by: null as null,
+			claimed_at: null as null,
+			result: null as null,
 			opened_at: openedAt,
-			closed_at: null,
+			closed_at: null as null,
 			created_at: nowIso,
 			updated_at: nowIso,
 		};
-		const inserted = await this.#driver.insertOrder(row);
-		if (!inserted) throw badRequest(`actions queue: order_id ${orderId} already names an order; ids are unique per order`);
-		const emitError = await this.#report(
-			{ action: ACTIONS_WORK_ORDER_OPENED_ACTION, kind: "note", order_id: orderId, repo, ref_kind: refKind, ref_number: refNumber, engine },
-			{
-				head_sha: headSha,
-				task,
-				trigger: { kind: triggerKind, evidence },
-				requester,
-				opened_at: openedAt,
-			},
-		);
-		return { order: row, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
+		if (callerId !== null) {
+			const row: ActionsWorkOrderRow = { ...base, order_id: callerId };
+			const inserted = await this.#driver.insertOrder(row);
+			if (!inserted) throw badRequest(`actions queue: order_id ${callerId} already names an order; ids are unique per order`);
+			const emitError = await this.#report(
+				{ action: ACTIONS_WORK_ORDER_OPENED_ACTION, kind: "note", order_id: callerId, repo, ref_kind: refKind, ref_number: refNumber, engine },
+				{
+					head_sha: headSha,
+					task,
+					trigger: { kind: triggerKind, evidence },
+					requester,
+					opened_at: openedAt,
+				},
+			);
+			return { order: row, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
+		}
+		for (let attempt = 0; attempt < 5; attempt++) {
+			const orderId = this.#generateId(openedAtMs);
+			const row: ActionsWorkOrderRow = { ...base, order_id: orderId };
+			const inserted = await this.#driver.insertOrder(row);
+			if (!inserted) continue;
+			const emitError = await this.#report(
+				{ action: ACTIONS_WORK_ORDER_OPENED_ACTION, kind: "note", order_id: orderId, repo, ref_kind: refKind, ref_number: refNumber, engine },
+				{
+					head_sha: headSha,
+					task,
+					trigger: { kind: triggerKind, evidence },
+					requester,
+					opened_at: openedAt,
+				},
+			);
+			return { order: row, ...(emitError !== undefined ? { emit_error: emitError } : {}) };
+		}
+		throw new ActionsQueueError("io", "actions queue: could not allocate an order id; retry the open");
 	}
 
 	#generateId(openedAtMs: number): string {

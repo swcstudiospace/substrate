@@ -1879,8 +1879,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"Open a work order on the Session Lane queue: fix-shaped work an escalation trigger " +
 				"(converge_stop, cycling, workflow_files) or a human summons hands to a Muse session. " +
 				"The order names its engine (spark | wonder | auto; default auto), the repo and the pull " +
-				"request or issue it points at, the head sha at emission where one exists, the task text, " +
-				"and the requester (a GitHub login, or `system` for automatic triggers). A caller-supplied " +
+				"request or issue it points at, the head sha at emission where one exists, and the task text. " +
+				"The requester is the caller's own writer identity — never caller-supplied, so no caller " +
+				"can open in another's name — and the timestamp is the server clock. A caller-supplied " +
 				"`order_id` must be unique — ids are never reused across orders.",
 			inputSchema: {
 				order_id: z.string().optional(),
@@ -1893,8 +1894,6 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					kind: z.enum(["converge_stop", "cycling", "workflow_files", "summons"]),
 					evidence: z.record(z.string(), z.unknown()).optional(),
 				}),
-				requester: z.string(),
-				opened_at: z.string().optional(),
 			},
 		},
 		async (args) => {
@@ -1904,7 +1903,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			try {
-				const { order, emit_error } = await queue.open(args);
+				const { order, emit_error } = await queue.open({ ...args, requester: memoryToolWriter(callerSurface, undefined) });
 				return json({
 					order_id: order.order_id,
 					status: order.status,
@@ -2036,8 +2035,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
-			const model = await queue.queue(args);
-			return json({
+			try {
+				const model = await queue.queue(args);
+				return json({
 				counts: model.counts,
 				orders: model.orders.map((order) => ({
 					order_id: order.order_id,
