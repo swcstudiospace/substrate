@@ -2056,6 +2056,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					closed_at: order.closed_at,
 				})),
 			});
+			} catch (error) {
+				if (error instanceof ActionsQueueError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
 		},
 	);
 
