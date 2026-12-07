@@ -24,7 +24,7 @@ import {
 	projectionDriftFindings,
 	type CorpusIngestSettings,
 } from "./ingest.ts";
-import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, MarkedProvenance, RecordedDocument, RefreshedMetadata } from "./store.ts";
+import type { ActiveLeaves, ActiveRows, CorpusStatusSummary, CorpusStore, ManifestRow, MarkedProvenance, MarkedYield, RecordedDocument, RefreshedMetadata } from "./store.ts";
 
 /** One live project the census reads: its repo id and its checkout directory. Read-only: the runner never writes under `dir`. */
 export interface CensusProject {
@@ -107,6 +107,9 @@ class ScratchStore implements CorpusStore {
 			state: "active",
 			manifestSeq: this.seq,
 			ingestedAt: new Date(0).toISOString(),
+			yieldState: null,
+			yieldReason: null,
+			yieldAuditedAt: null,
 		});
 	}
 
@@ -128,6 +131,11 @@ class ScratchStore implements CorpusStore {
 	// The census asserts on the drift graph and the request note, never on a sidecar: accept the mark
 	// so the wiring's commit point runs, without storing anything a scratch reader could see.
 	async markProvenance(_row: MarkedProvenance): Promise<boolean> {
+		return true;
+	}
+
+	// The census never audits extraction either: accept the yield mark on the same terms.
+	async markYield(_row: MarkedYield): Promise<boolean> {
 		return true;
 	}
 
@@ -154,7 +162,7 @@ class ScratchStore implements CorpusStore {
 	async status(): Promise<CorpusStatusSummary> {
 		const rows = [...this.rows.values()];
 		const active = rows.filter((row) => row.state === "active").length;
-		return { total: rows.length, active, tombstoned: rows.length - active, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, newestChangeAt: null, manifestVersion: this.seq };
+		return { total: rows.length, active, tombstoned: rows.length - active, quarantined: rows.filter((row) => row.state === "active" && row.yieldState === "quarantined").length, byRepo: [], byKind: [], byTier: [], lastIngestAt: null, newestChangeAt: null, manifestVersion: this.seq };
 	}
 
 	async newestIngestAt(): Promise<string | null> {

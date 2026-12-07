@@ -24,8 +24,8 @@ State vocabulary, used exactly:
 | # | Feature | Resources | Module | State | Proof |
 |---|---|---|---|---|---|
 | F1 | Fabric row: Anda as the seventh fabric constituent (status, breaker, detail) | anda | `packages/mcp-server/src/fabric/` (`types.ts`, `status.ts`, `gather.ts`) + service wiring, `packages/mcp-server/src/planes/anda.ts`, `packages/mcp-server/src/anda/fsm.ts` | wired | `packages/mcp-server/src/fabric/status.test.ts`, `packages/mcp-server/src/fabric/gather.test.ts`, `packages/mcp-server/src/anda/fsm.test.ts` |
-| F2 | Nexus-guided recall composition across sources with cache (Feature A) | anda, index, hindsight, lightrag, cache | `packages/mcp-server/src/anda/recall-compose.ts` | library | `packages/mcp-server/src/anda/recall-compose.test.ts` |
-| F3 | Formation dual-write: governed memories queued and drained to the Nexus (`FormationOutbox`) | anda | `packages/mcp-server/src/anda/formation.ts` | library | `packages/mcp-server/src/anda/formation.test.ts` |
+| F2 | Nexus-guided recall composition across sources with cache (Feature A) | anda, index, hindsight, lightrag, cache | `packages/mcp-server/src/anda/recall-compose.ts` + service wiring `packages/mcp-server/src/anda/wiring.ts` | wired | `packages/mcp-server/src/anda/recall-compose.test.ts` |
+| F3 | Formation dual-write: governed memories queued and drained to the Nexus (`FormationOutbox`) | anda | `packages/mcp-server/src/anda/formation.ts` + service wiring `packages/mcp-server/src/anda/wiring.ts` | wired | `packages/mcp-server/src/anda/formation.test.ts` |
 | F4 | Sleep bridge: formed-since-sleep counts mapped to daydream/quick/full scopes | anda | `packages/mcp-server/src/anda/formation.ts` | library | `packages/mcp-server/src/anda/formation.test.ts` |
 | F5 | Cognitive brief section rendered from one recall output (`renderBriefSection`) | anda | `packages/mcp-server/src/anda/formation.ts` | library | `packages/mcp-server/src/anda/formation.test.ts` |
 | F6 | Docs formation: document references mapped to Nexus observations | anda, lightrag | `packages/mcp-server/src/anda/graph-cognition.ts` | library | `packages/mcp-server/src/anda/graph-cognition.test.ts` |
@@ -42,13 +42,16 @@ State vocabulary, used exactly:
 | F17 | Shared-space policy: per-surface Space read/write decisions, default-deny cross-scope | anda | `packages/mcp-server/src/anda/session-cognition.ts` | library | `packages/mcp-server/src/anda/session-cognition.test.ts` |
 | F18 | Nexus metric rows for the ledger + self-test re-encode queue | anda, greptime | `packages/mcp-server/src/anda/session-cognition.ts` | library | `packages/mcp-server/src/anda/session-cognition.test.ts` |
 | F19 | Swarm-lane cognition: lane claim recall, outcome observation, playbook tally | anda | `packages/mcp-server/src/anda/session-cognition.ts` | library | `packages/mcp-server/src/anda/session-cognition.test.ts` |
-| F20 | Parity scoring and chaos verdicts across recall sources | anda, index, hindsight, lightrag | `packages/mcp-server/src/anda/reliability.ts` | library | `packages/mcp-server/src/anda/reliability.test.ts` |
+| F20 | Parity scoring and chaos verdicts across recall sources | anda, index, hindsight, lightrag | `packages/mcp-server/src/anda/reliability.ts` | library (the parity scorer is wired into F2's shadow path; the standing golden-set proof is Wave D) | `packages/mcp-server/src/anda/reliability.test.ts` |
 
 Feature B — threshold-gated Nexus decision ledgering on Solana devnet
 (`packages/mcp-server/src/anda/ledger-decision.ts`, proof
-`packages/mcp-server/src/anda/ledger-decision.test.ts`) — is F2's companion: it ledgers the
-decisions recall composition produces. It is library-state like F2, and any real devnet send
-through it is operator-gated exactly as F10's is.
+`packages/mcp-server/src/anda/ledger-decision.test.ts`) — is F2's companion: the wiring
+(`packages/mcp-server/src/anda/wiring.ts`) decides each formed write from its Nexus salience
+(the formation receipt's `formed / (formed + 1)` against `SUBSTRATE_ANDA_LEDGER_THRESHOLD`) and
+records the link rows in Greptime's `anda_decision_links`. It is wired like F2; any real devnet
+send through it is operator-gated exactly as F10's is — until a submitter is wired, an
+above-threshold decision records as Ledger-Deferred (memo formed, no transaction).
 
 ## Waves
 
@@ -58,11 +61,14 @@ F1, the plane client, the `NexusPort` seam (`packages/mcp-server/src/anda/port.t
 contract crate, and every library module above with its unit tests. `SUBSTRATE_ANDA` defaults
 `off`; nothing is deployed or started. Exit state: typecheck and the unit suites green.
 
-### Wave B — Feature A + B service wiring (next)
+### Wave B — Feature A + B service wiring (landed)
 
-Wire F2 into the `memory_search` read path and the F3 outbox (drained from the
-`memory_write` path) plus Feature B's ledgering of composed decisions, so recall and formation
-actually cross the plane.
+F2 is wired into the `memory_search` read path, the F3 outbox is drained from the
+`memory_write` path, and Feature B ledgers each formed write's decision — all through
+`packages/mcp-server/src/anda/wiring.ts`, behind the per-feature modes
+`SUBSTRATE_ANDA_RECALL` / `SUBSTRATE_ANDA_LEDGER` (unset follows `SUBSTRATE_ANDA`; a named
+mode is that feature's independent kill/promotion switch). Run records and parity rows persist
+to Greptime's `anda_recall_runs`; decision links to `anda_decision_links`.
 
 - **Entry gate:** `SUBSTRATE_ANDA=shadow` first in any live environment — formation mirrored,
   recall fetched and compared, recalled text not yet served to callers. The Wave A unit suites
@@ -70,7 +76,8 @@ actually cross the plane.
   `enforce`.
 - **Operator gates:** sidecar deployed and started by a human (`bun run setup:anda -- --build`
   builds the pinned binaries; it starts nothing); Brain model chosen and keys supplied (BYOK);
-  `off → shadow` promotion.
+  `off → shadow` promotion; the first devnet send (Feature B's submit leg, shared with the
+  anchor train's authorisation).
 
 ### Wave C — F3–F9 service wiring
 

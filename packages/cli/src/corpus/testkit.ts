@@ -93,6 +93,7 @@ export function statusOf(): CorpusStatusResponse {
 		protocol: CORPUS_PROTOCOL,
 		total: 5,
 		active: 4,
+		quarantined: 0,
 		tombstoned: 1,
 		byRepo: [{ repo: "Acme/Alpha", active: 4, tombstoned: 1 }],
 		byKind: [{ kind: "doc", count: 3 }],
