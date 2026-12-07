@@ -684,8 +684,10 @@ export class ActionsQueue {
 		const orderId = requireName(input?.order_id, "order_id");
 		const actor = requireName(input?.actor, "actor");
 		const summary = requireName(input?.result?.summary, "result.summary");
+		const rawUrls = input?.result?.urls ?? [];
+		if (!Array.isArray(rawUrls)) throw badRequest("actions queue: result.urls must be an array of strings");
 		const urls: string[] = [];
-		for (const url of input?.result?.urls ?? []) {
+		for (const url of rawUrls) {
 			urls.push(requireName(url, "result.urls[]"));
 		}
 		const verdict = optionalName(input?.result?.verdict, "result.verdict");

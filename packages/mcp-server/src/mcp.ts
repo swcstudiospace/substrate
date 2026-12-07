@@ -1928,24 +1928,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"Claim an open work order — the first claim wins, enforced by one conditional update on " +
 				"the stored record, so two drainers racing one order cannot both hold it. A standing " +
 				"claim younger than the stale window (default 4h) refuses, naming the claimant; an older " +
-				"one is reclaimed and the result says so. `claimed_by` defaults to the caller's writer " +
-				"identity.",
+				"one is reclaimed and the result says so. The claim is taken in the caller's own writer " +
+				"identity — `claimed_by` is never caller-supplied, so no caller can claim in another's name.",
 			inputSchema: {
 				order_id: z.string(),
-				claimed_by: z.string().optional(),
 				stale_after_ms: z.number().min(ACTIONS_CLAIM_STALE_MS).optional(),
 			},
 		},
 		async (args) => {
 			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
-			const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, {});
-			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const existing = await queue.get(args.order_id);
+			const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			try {
 				const { order, reclaimed, previous_claimed_by } = await queue.claim({
-					...args,
-					claimed_by: args.claimed_by ?? memoryToolWriter(callerSurface, undefined),
+					order_id: args.order_id,
+					claimed_by: memoryToolWriter(callerSurface, undefined),
+					...(args.stale_after_ms !== undefined ? { stale_after_ms: args.stale_after_ms } : {}),
 				});
 				return json({
 					order_id: order.order_id,
@@ -1963,16 +1964,17 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 
 	const closeWorkOrder = (tool: "actions_work_order_complete" | "actions_work_order_fail") =>
-		async (args: { order_id: string; actor?: string | undefined; result: { summary: string; urls?: string[] | undefined; verdict?: string | undefined } }) => {
+		async (args: { order_id: string; result: { summary: string; urls?: string[] | undefined; verdict?: string | undefined } }) => {
 			if (!substrate.index) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
-			const writeGate = await substrate.scopedWriteRefusal(tool, callerSurface, {});
-			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			const queue = actionsQueueFor(callerSurface ?? "claude-code");
 			if (!queue) return text("The work-order queue lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const existing = await queue.get(args.order_id);
+			const writeGate = await substrate.scopedWriteRefusal(tool, callerSurface, existing ? { repo: existing.repo } : {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			try {
 				const input = {
 					order_id: args.order_id,
-					actor: args.actor ?? memoryToolWriter(callerSurface, undefined),
+					actor: memoryToolWriter(callerSurface, undefined),
 					result: { summary: args.result.summary, urls: args.result.urls ?? [], ...(args.result.verdict !== undefined ? { verdict: args.result.verdict } : {}) },
 				};
 				const { order } = tool === "actions_work_order_complete" ? await queue.complete(input) : await queue.fail(input);
@@ -1990,11 +1992,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			description:
 				"Close a claimed work order as done, with the result: a one-line summary, the links that " +
 				"prove it (PR and comment URLs), and the gate verdict where one applies. Only the " +
-				"standing claimant can close its own order. `actor` defaults to the caller's writer " +
-				"identity and must match the claim.",
+				"standing claimant can close its own order: the close is made in the caller's own writer " +
+				"identity — `actor` is never caller-supplied — and must match the claim.",
 			inputSchema: {
 				order_id: z.string(),
-				actor: z.string().optional(),
 				result: z.object({ summary: z.string(), urls: z.array(z.string()).optional(), verdict: z.string().optional() }),
 			},
 		},
@@ -2007,11 +2008,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Fail a claimed work order",
 			description:
 				"Close a claimed work order as failed, with the diagnosis as the result — a failed order " +
-				"is a receipt, not a silent drop. Only the standing claimant can close its own order. " +
-				"`actor` defaults to the caller's writer identity and must match the claim.",
+				"is a receipt, not a silent drop. Only the standing claimant can close its own order: " +
+				"the close is made in the caller's own writer identity — `actor` is never " +
+				"caller-supplied — and must match the claim.",
 			inputSchema: {
 				order_id: z.string(),
-				actor: z.string().optional(),
 				result: z.object({ summary: z.string(), urls: z.array(z.string()).optional(), verdict: z.string().optional() }),
 			},
 		},

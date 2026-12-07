@@ -186,6 +186,22 @@ describe("claims — first claim wins", () => {
 });
 
 describe("closing orders", () => {
+	test("a non-array result.urls is refused as bad_request, never iterated into characters", async () => {
+		const { queue } = makeQueue();
+		const { order } = await queue.open(ORDER);
+		await queue.claim({ order_id: order.order_id, claimed_by: "session-a" });
+		const asString = await catchQueue(() =>
+			queue.complete({ order_id: order.order_id, actor: "session-a", result: { summary: "x", urls: "https://example.com" as unknown as string[] } }),
+		);
+		expect(asString.rule).toBe("bad_request");
+		const asNumbers = await catchQueue(() =>
+			queue.complete({ order_id: order.order_id, actor: "session-a", result: { summary: "x", urls: [42] as unknown as string[] } }),
+		);
+		expect(asNumbers.rule).toBe("bad_request");
+		const read = await queue.get(order.order_id);
+		expect(read?.status).toBe("claimed");
+	});
+
 	test("only the standing claimant can close, the close lands once, and the result is stored and reported", async () => {
 		const { queue, records } = makeQueue();
 		const { order } = await queue.open(ORDER);
