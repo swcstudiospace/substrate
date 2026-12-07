@@ -5,7 +5,7 @@
  * stamped with, and how the health state moved.
  */
 import { describe, expect, test } from "bun:test";
-import { createEmbedRouter, EMBED_PLANE_HEALTH_TTL_MS, type EmbedRouterMember } from "./embed-router.ts";
+import { createEmbedRouter, EMBED_PLANE_HEALTH_TTL_MS, EMBED_SPILLOVER_DEFAULTS, type EmbedRouterMember } from "./embed-router.ts";
 import type { TeiClient, TeiEmbedResult, TeiInfoResult, TeiReason } from "./planes/tei.ts";
 
 type EmbedScript = (texts: readonly string[]) => TeiEmbedResult | Promise<TeiEmbedResult>;
@@ -222,5 +222,125 @@ describe("probe and the read surfaces", () => {
 		const router = routerOf(local, tailnet);
 		const answer = await router.info();
 		expect(answer.ok && answer.info.modelId).toBe("peer-model");
+	});
+});
+
+describe("router economics (SB-9)", () => {
+	test("stats count attempts, serves, failures by reason and fall-overs; the ring gives percentiles", async () => {
+		let nowMs = 1_000_000;
+		const local = fakePlane();
+		const tailnet = fakePlane();
+		let localCalls = 0;
+		local.setEmbed((texts) => {
+			localCalls += 1;
+			if (localCalls === 1) {
+				nowMs += 40;
+				return { ok: true, vectors: texts.map(() => new Float32Array(4)), model: "test-model", dim: 4 };
+			}
+			return { ok: false, reason: "unavailable" };
+		});
+		tailnet.setEmbed((texts) => {
+			nowMs += 300;
+			return { ok: true, vectors: texts.map(() => new Float32Array(4)), model: "test-model", dim: 4 };
+		});
+		const router = createEmbedRouter({
+			members: [
+				{ plane: "local", client: local.client },
+				{ plane: "tailnet", client: tailnet.client },
+			],
+			now: () => nowMs,
+		});
+
+		await router.embed(["a"]);
+		const second = await router.embed(["b"]);
+		expect(second.ok ? second.plane : null).toBe("tailnet");
+
+		const localStats = router.planesSnapshot().find((entry) => entry.plane === "local")?.stats;
+		expect(localStats?.attempts).toBe(2);
+		expect(localStats?.served).toBe(1);
+		expect(localStats?.failures).toBe(1);
+		expect(localStats?.failuresByReason).toEqual({ unavailable: 1 });
+		expect(localStats?.latencyP50Ms).toBe(40);
+		expect(localStats?.interactiveP95Ms).toBe(40);
+
+		const tailnetStats = router.planesSnapshot().find((entry) => entry.plane === "tailnet")?.stats;
+		expect(tailnetStats?.attempts).toBe(1);
+		expect(tailnetStats?.served).toBe(1);
+		expect(tailnetStats?.falloversServed).toBe(1);
+		expect(tailnetStats?.latencyP95Ms).toBe(300);
+	});
+
+	test("a request-level refusal is counted on its plane and never falls over", async () => {
+		const local = fakePlane();
+		const tailnet = fakePlane();
+		local.setEmbed(fail("input-refused"));
+		const router = routerOf(local, tailnet);
+		const result = await router.embed(["x"]);
+		expect(result.ok).toBe(false);
+		expect(tailnet.embedCalls).toBe(0);
+		const stats = router.planesSnapshot().find((entry) => entry.plane === "local")?.stats;
+		expect(stats?.failuresByReason).toEqual({ "input-refused": 1 });
+		expect(stats?.served).toBe(0);
+		expect(stats?.latencyP95Ms).toBeNull();
+	});
+});
+
+describe("spillover (SB-9.2)", () => {
+	function contendedRouter(interactiveMs: number, withPolicy: boolean) {
+		let nowMs = 1_000_000;
+		const local = fakePlane();
+		const tailnet = fakePlane();
+		local.setEmbed((texts) => {
+			nowMs += texts.length <= 4 ? interactiveMs : 23 * texts.length;
+			return { ok: true, vectors: texts.map(() => new Float32Array(4)), model: "test-model", dim: 4 };
+		});
+		tailnet.setEmbed((texts) => {
+			nowMs += 285 + 23 * texts.length;
+			return { ok: true, vectors: texts.map(() => new Float32Array(4)), model: "test-model", dim: 4 };
+		});
+		const router = createEmbedRouter({
+			members: [
+				{ plane: "local", client: local.client },
+				{ plane: "tailnet", client: tailnet.client },
+			],
+			now: () => nowMs,
+			...(withPolicy ? { spillover: EMBED_SPILLOVER_DEFAULTS } : {}),
+		});
+		return { router, local, tailnet };
+	}
+
+	const bulk = Array.from({ length: 32 }, (_, i) => `text ${i}`);
+
+	test("a bulk batch spills to the tailnet plane when the local plane is contended", async () => {
+		const { router, tailnet } = contendedRouter(200, true);
+		for (let i = 0; i < 6; i++) await router.embed(["one"]);
+		const result = await router.embed(bulk);
+		expect(result.ok ? result.plane : null).toBe("tailnet");
+		expect(tailnet.embedCalls).toBe(1);
+	});
+
+	test("a bulk batch stays local while the local plane is calm, and a small batch never spills", async () => {
+		const calm = contendedRouter(30, true);
+		for (let i = 0; i < 6; i++) await calm.router.embed(["one"]);
+		const calmBulk = await calm.router.embed(bulk);
+		expect(calmBulk.ok ? calmBulk.plane : null).toBe("local");
+		expect(calm.tailnet.embedCalls).toBe(0);
+
+		const contended = contendedRouter(200, true);
+		for (let i = 0; i < 6; i++) await contended.router.embed(["one"]);
+		const smallBatch = await contended.router.embed(["a", "b", "c", "d", "e", "f", "g", "h"]);
+		expect(smallBatch.ok ? smallBatch.plane : null).toBe("local");
+	});
+
+	test("no interactive samples means no spill, and without the policy nothing spills", async () => {
+		const fresh = contendedRouter(200, true);
+		const freshBulk = await fresh.router.embed(bulk);
+		expect(freshBulk.ok ? freshBulk.plane : null).toBe("local");
+
+		const noPolicy = contendedRouter(200, false);
+		for (let i = 0; i < 6; i++) await noPolicy.router.embed(["one"]);
+		const noPolicyBulk = await noPolicy.router.embed(bulk);
+		expect(noPolicyBulk.ok ? noPolicyBulk.plane : null).toBe("local");
+		expect(noPolicy.tailnet.embedCalls).toBe(0);
 	});
 });

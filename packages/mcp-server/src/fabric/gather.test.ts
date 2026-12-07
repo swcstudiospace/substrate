@@ -15,6 +15,7 @@ function snapshot(): FabricHealthView {
 		cache: { enabled: true, connected: true, mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0 },
 		eventBus: { enabled: true },
 		tei: { model: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
+	embedding: { planes: [], economics: [] },
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },

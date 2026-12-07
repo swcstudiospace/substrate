@@ -7,6 +7,8 @@
 import type { SloBreach, SloReadings, SloThresholds } from "@substrate/corpus";
 import type { DbPlane, EndpointClass } from "../db-endpoints.ts";
 import type { TeiModelSource } from "../planes/tei.ts";
+import type { PlaneEconomicsRow } from "../embed-economics.ts";
+import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -180,6 +182,8 @@ export interface FabricHealthView {
 	eventBus: { enabled: boolean };
 	/** What the embedding client has seen (phase 64). */
 	tei: FabricTeiDetail;
+	/** Both embedding planes' standing and economics (SB-9): per-plane state, accounting and the declared cost rows. */
+	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
