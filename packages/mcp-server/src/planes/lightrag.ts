@@ -1045,8 +1045,10 @@ async function namePage(config: LightragConfig, fetchImpl: FetchLike, page: numb
 /**
  * Find the real document id stored under `name` (the document's `file_path`), or prove it absent. Binary-searches
  * the `file_path`-sorted listing (read page 1, halve [lo, hi] by comparing `name` against each page's first/last
- * `file_path`, then re-read the home page and require `total_count` unchanged): a count that moved, or any read
- * that fails, is `plane-unavailable` — unknown, never absence. `id: null` only when the name is provably absent.
+ * `file_path`): on the home page, a name that is present returns its id with no re-read, since an id that races a
+ * delete is harmless (delete treats unknown ids as deleted). If reads bracket the name as absent, the home page is
+ * re-read once to guard against a listing shift; if it is still absent the name is provably absent for this pass
+ * and `id: null` is returned. Any failed or unreadable page read is `plane-unavailable` — unknown, never absence.
  * Never throws.
  */
 export async function findDocumentIdByName(
@@ -1074,7 +1076,7 @@ export async function findDocumentIdByName(
 			if (guard > 128) return unknown;
 			const mid = Math.floor((lo + hi) / 2);
 			const page = mid === 1 ? first : await namePage(config, fetchImpl, mid, timeoutMs);
-			if (page === null || page.totalCount !== first.totalCount) return unknown;
+			if (page === null) return unknown;
 			const onPage = idOnPage(page);
 			if (onPage !== undefined) return { ok: true, id: onPage };
 			const start = page.entries[0]?.name;
@@ -1083,16 +1085,19 @@ export async function findDocumentIdByName(
 			home = mid;
 			if (name < start) hi = mid - 1;
 			else if (name > end) lo = mid + 1;
-			else return { ok: true, id: null };
+			else {
+				const again = await namePage(config, fetchImpl, home, timeoutMs);
+				if (again === null) return unknown;
+				if (again.entries.length === 0) return again.totalCount === 0 ? { ok: true, id: null } : unknown;
+				const onAgain = idOnPage(again);
+				return onAgain !== undefined ? { ok: true, id: onAgain } : { ok: true, id: null };
+			}
 		}
-		const again = home === 1 ? first : await namePage(config, fetchImpl, home, timeoutMs);
-		if (again === null || again.totalCount !== first.totalCount) return unknown;
+		const again = await namePage(config, fetchImpl, home, timeoutMs);
+		if (again === null) return unknown;
+		if (again.entries.length === 0) return again.totalCount === 0 ? { ok: true, id: null } : unknown;
 		const onAgain = idOnPage(again);
-		if (onAgain !== undefined) return { ok: true, id: onAgain };
-		const againFirst = again.entries[0]?.name;
-		const againLast = again.entries[again.entries.length - 1]?.name;
-		if (againFirst === undefined || againLast === undefined) return again.totalCount === 0 ? { ok: true, id: null } : unknown;
-		return name < againFirst || name > againLast ? { ok: true, id: null } : unknown;
+		return onAgain !== undefined ? { ok: true, id: onAgain } : { ok: true, id: null };
 	} catch {
 		return { ok: false, reason: "plane-unavailable" };
 	}
