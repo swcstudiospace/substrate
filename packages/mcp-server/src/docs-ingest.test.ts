@@ -1333,23 +1333,34 @@ describe("docs_ingest on the LightRAG plane: failed writes and graph corrections
 		expect(seen.size).toBe(0);
 	});
 
-	test("a name listing whose count moves across reads fails the page with the original conflict and deletes nothing", async () => {
+	test("a name listing whose count moves across reads still resolves the id best-effort and settles ingested", async () => {
 		const fake = new LightragFake();
-		fake.conflictUploadWhen = () => true;
+		let uploadAttempts = 0;
+		fake.conflictUploadWhen = () => {
+			uploadAttempts += 1;
+			return uploadAttempts === 1;
+		};
 		let reads = 0;
 		fake.paginatedFor = (body) => {
 			reads += 1;
-			return {
-				documents: [{ id: `doc-${reads}`, file_path: "docs__a.md" }],
-				pagination: { total_count: 200 * reads, total_pages: 2 * reads, page: typeof body.page === "number" ? body.page : 1, page_size: 200, has_next: true },
-			};
+			const page = typeof body.page === "number" ? body.page : 1;
+			return page === 1
+				? {
+						documents: [{ id: "doc-a", file_path: "docs__a.md" }],
+						pagination: { total_count: 200 * reads, total_pages: 2 * reads, page: 1, page_size: 200, has_next: true },
+					}
+				: {
+						documents: [{ id: "doc-existing", file_path: "docs__data-planes.md" }],
+						pagination: { total_count: 200 * reads, total_pages: 2 * reads, page, page_size: 200, has_next: true },
+					};
 		};
 		const { seen, ingest } = lightragHarness(fake);
 		const outcome = await ingest({ dataset: "agent-substrate", pages: [PAGE] });
-		if (outcome.ok) throw new Error("expected a refusal: the listing never settled");
-		expect(outcome.reason).toBe("lightrag 409 same-name conflict");
-		expect(fake.deletes).toEqual([]);
-		expect(seen.size).toBe(0);
+		if (!outcome.ok) throw new Error(`expected ingest: ${outcome.reason}`);
+		expect(outcome.results[0]).toMatchObject({ status: "ingested" });
+		expect(fake.deletes).toEqual([{ path: "/documents/delete_document", body: { doc_ids: ["doc-existing"], delete_file: false, delete_llm_cache: false } }]);
+		expect(fake.uploads).toHaveLength(1);
+		expect([...seen.values()].map((record) => record.document_id)).toEqual(["doc-1"]);
 	});
 
 	describe("findDocumentIdByName", () => {
