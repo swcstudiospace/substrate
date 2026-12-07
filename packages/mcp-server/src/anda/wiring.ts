@@ -1,0 +1,366 @@
+/**
+ * Wave B service wiring for the Cognitive Nexus (docs/anda-roadmap.md): the service-path call sites of
+ * F2 (recall composition), F3 (formation dual-write) and Feature B (decision ledgering), behind the
+ * per-feature modes of `config.ts`.
+ *
+ * Everything here is an adapter: the feature modules stay pure, this module owns the effects they are
+ * fed — the plane client (through a capturing proxy, never a second client), the Greptime evidence
+ * tables, the service's source answers — and the mode gates decide how far an answer may travel:
+ *
+ * - F2: `shadow` composes, scores the F20 parity comparison and records the run; the caller's served
+ *   answer is untouched. `enforce` additionally hands the composed nexus/lightrag hits back for the
+ *   caller to serve as derived hits.
+ * - F3: formation follows the global mode — accepted, verified writes are mirrored to the nexus
+ *   through the library outbox whenever the brain is on at all (shadow included: mirroring is what
+ *   shadow means on the write path).
+ * - Feature B: each formation the nexus accepts is scored for salience from its observe receipt
+ *   (`formed / (formed + 1)`) and decided through `decideAndLedger`. The devnet send is operator-gated
+ *   (the first-submit authorisation): with no submitter injected the send leg throws its deferral and
+ *   the decision records as the prompt's Ledger-Deferred outcome — memo formed, link row written, no
+ *   transaction. In `shadow` the send never runs by definition.
+ *
+ * Nothing in this module throws into a caller: a nexus, ledger or store failure degrades the feature,
+ * never the memory path it rides on.
+ */
+import { createHash } from "node:crypto";
+import type { AndaMode } from "../config.ts";
+import type { AndaRecallRunRow, GreptimeClient } from "../greptime.ts";
+import { createFormationOutbox, type DrainResult, type EnqueueResult, type FormationEntry, type FormationMemory, type FormationOutbox } from "./formation.ts";
+import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerDeps, type LedgerLink } from "./ledger-decision.ts";
+import { spaceForSurface, type NexusPort, type ObserveReceipt } from "./port.ts";
+import { composeRecall, type ComposedRecall, type RecallRunRecord, type SourceHit } from "./recall-compose.ts";
+import { scoreParity, type ParityReport } from "./reliability.ts";
+
+/** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
+export type AndaEvidenceStore = Pick<GreptimeClient, "andaDecisionLink" | "insertAndaDecisionLink" | "insertAndaRecallRun">;
+
+/** What the wiring needs from its host. Every effect is injected; the module itself opens nothing. */
+export interface AndaWiringDeps {
+	/** The service's one Anda plane client (F1). */
+	port: NexusPort;
+	/** The global `SUBSTRATE_ANDA` mode: gates formation (F3). */
+	globalMode: AndaMode;
+	/** Feature A's mode (`SUBSTRATE_ANDA_RECALL`). */
+	recallMode: AndaMode;
+	/** Feature B's mode (`SUBSTRATE_ANDA_LEDGER`). */
+	ledgerMode: AndaMode;
+	/** Feature B's salience threshold, 0..1. */
+	ledgerThreshold: number;
+	/** The devnet RPC URL the decision gate judges first (`config.solana.rpcUrl`); never echoed into an outcome. */
+	rpcUrl: string;
+	/** The evidence store, or null when the substrate runs without its ledger. */
+	store: AndaEvidenceStore | null;
+	/**
+	 * The real devnet submitter, resolving the transaction signature. Absent until the first-submit
+	 * operator gate opens; while absent, above-threshold decisions record as Ledger-Deferred.
+	 */
+	submitMemo?: (memo: string) => Promise<string>;
+	/** The clock, ms since the epoch. */
+	now?: () => number;
+}
+
+/** The per-call sources of one composed recall: the service's own answers, adapted. */
+export interface AndaSearchSources {
+	/** The index entries the caller is already serving, adapted to source hits. */
+	indexHits: SourceHit[];
+	/** The hindsight recall hits the caller is already serving, adapted to source hits. */
+	hindsightHits: SourceHit[];
+	/** A live LightRAG query (the one source `memory_search` does not already fetch). */
+	lightragSearch(query: string, limit: number): Promise<SourceHit[]>;
+}
+
+/** What one shadow/enforce composition produced: the composed answer and its parity row, when scored. */
+export interface AndaComposedSearch {
+	composed: ComposedRecall;
+	parity: ParityReport | null;
+}
+
+/** The wiring's operator surface: modes, outbox depth, the last run and the decision tally. Counts only. */
+export interface AndaWiringStats {
+	globalMode: AndaMode;
+	recallMode: AndaMode;
+	ledgerMode: AndaMode;
+	outboxPending: number;
+	outboxDeadLettered: number;
+	lastRun: { state: ComposedRecall["state"]; hitCount: number; at: string } | null;
+	lastParity: ParityReport | null;
+	decisions: Record<DecisionState, number>;
+	lastDecision: { state: DecisionState; reason?: string } | null;
+	persistFailures: number;
+}
+
+/** The dedup key of one hit's text, the composer's own rule: trimmed, lowercased, whitespace collapsed. */
+export function normalizeRecallText(text: string): string {
+	return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * The Nexus salience of one formed write, from its observe receipt: `formed / (formed + 1)` — a write
+ * that only reinforced what the nexus already knew scores 0, a write forming one new concept scores
+ * 0.5, and the score rises with diminishing returns per concept. Deterministic in the receipt alone.
+ */
+export function salienceFromReceipt(receipt: ObserveReceipt): number {
+	const formed = Number.isFinite(receipt.formed) && receipt.formed > 0 ? Math.floor(receipt.formed) : 0;
+	return formed / (formed + 1);
+}
+
+const DECISION_STATES: readonly DecisionState[] = ["below-threshold", "ledgered", "replayed", "ledger-failed", "error"];
+
+/** Wrap a port so observe receipts and recall hits are captured as they pass; every method delegates. */
+function wrapPort(
+	port: NexusPort,
+	hooks: {
+		onObserve?: (idempotencyKey: string, receipt: ObserveReceipt) => void;
+		onRecall?: (hits: readonly { concept: string }[]) => void;
+	},
+): NexusPort {
+	return {
+		configured: port.configured,
+		health: (timeoutMs) => port.health(timeoutMs),
+		executeKip: (space, command, timeoutMs) => port.executeKip(space, command, timeoutMs),
+		observe: async (input) => {
+			const answer = await port.observe(input);
+			if (answer.ok) hooks.onObserve?.(input.idempotencyKey, answer.value);
+			return answer;
+		},
+		recall: async (input) => {
+			const answer = await port.recall(input);
+			if (answer.ok) hooks.onRecall?.(answer.value.hits);
+			return answer;
+		},
+		revise: (input) => port.revise(input),
+		forget: (input) => port.forget(input),
+		probe: (space, topic) => port.probe(space, topic),
+		attention: (space, limit) => port.attention(space, limit),
+		maintain: (space, scope) => port.maintain(space, scope),
+		exportDigest: (space) => port.exportDigest(space),
+	};
+}
+
+export class AndaWiring {
+	readonly #deps: AndaWiringDeps;
+	readonly #now: () => number;
+	readonly #outbox: FormationOutbox = createFormationOutbox();
+	readonly #receipts = new Map<string, ObserveReceipt>();
+	#lastRun: AndaWiringStats["lastRun"] = null;
+	#lastParity: ParityReport | null = null;
+	readonly #decisions: Record<DecisionState, number> = { "below-threshold": 0, ledgered: 0, replayed: 0, "ledger-failed": 0, error: 0 };
+	#lastDecision: AndaWiringStats["lastDecision"] = null;
+	#persistFailures = 0;
+
+	constructor(deps: AndaWiringDeps) {
+		this.#deps = deps;
+		this.#now = deps.now ?? (() => Date.now());
+	}
+
+	/** Whether recall composition runs at all (shadow or enforce). */
+	get recallActive(): boolean {
+		return this.#deps.recallMode !== "off";
+	}
+
+	/** Whether composed hits may be served (enforce only; shadow records and discards). */
+	get recallServes(): boolean {
+		return this.#deps.recallMode === "enforce";
+	}
+
+	/** Whether accepted writes mirror to the nexus (the global mode is not off). */
+	get formationActive(): boolean {
+		return this.#deps.globalMode !== "off";
+	}
+
+	/** Whether formation receipts are decided into the ledger at all. */
+	get ledgerActive(): boolean {
+		return this.#deps.ledgerMode !== "off";
+	}
+
+	/**
+	 * Compose one recall for a `memory_search` the service is already answering. The index and hindsight
+	 * legs are the caller's own fetched answers (no second fan-out); the nexus and LightRAG legs are
+	 * fetched by the composition. The run record and the F20 parity row (expected concepts = the served
+	 * index entries' subjects) persist to the evidence store when one is configured. Never rejects; a
+	 * surface with no nexus space, or the feature off, answers null and the caller serves its own answer.
+	 */
+	async composeForSearch(input: {
+		query: string;
+		surface: string;
+		limit?: number;
+		servedConcepts: readonly string[];
+		sources: AndaSearchSources;
+	}): Promise<AndaComposedSearch | null> {
+		if (!this.recallActive) return null;
+		const space = spaceForSurface(input.surface);
+		if (space === null) return null;
+		const andaConcepts: string[] = [];
+		const lightragConcepts: string[] = [];
+		let capturedRun: RecallRunRecord | null = null;
+		const port = wrapPort(this.#deps.port, {
+			onRecall: (hits) => {
+				andaConcepts.push(...hits.map((hit) => hit.concept));
+			},
+		});
+		const composed = await composeRecall(
+			{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}) },
+			{
+				nexus: port,
+				indexSearch: async () => input.sources.indexHits,
+				hindsightRecall: async () => input.sources.hindsightHits,
+				lightragSearch: async (query, limit) => {
+					const hits = await input.sources.lightragSearch(query, limit);
+					lightragConcepts.push(...hits.map((hit) => hit.concept));
+					return hits;
+				},
+				// The service's own read-through cache already governs this path with generation-correct
+				// invalidation; a second, generation-blind cache here would serve pre-write compositions
+				// after a write. The composer's cache dep belongs to standalone consumers.
+				cache: null,
+				persistRun: async (run) => {
+					capturedRun = run;
+				},
+				now: this.#now,
+			},
+		);
+		const expected = input.servedConcepts.filter((concept) => typeof concept === "string" && concept.trim() !== "");
+		const parity: ParityReport | null =
+			expected.length === 0
+				? null
+				: scoreParity([{ query: input.query, expectedConcepts: [...expected] }], {
+						anda: [{ query: input.query, concepts: andaConcepts }],
+						hindsight: [{ query: input.query, concepts: input.sources.hindsightHits.map((hit) => hit.concept) }],
+						lightrag: [{ query: input.query, concepts: lightragConcepts }],
+					});
+		this.#lastParity = parity;
+		if (capturedRun !== null) {
+			const run: RecallRunRecord = capturedRun;
+			this.#lastRun = { state: run.state, hitCount: run.hitCount, at: run.at };
+			if (this.#deps.store !== null) {
+				const row: AndaRecallRunRow = {
+					run_id: run.runId,
+					at: run.at,
+					query_hash: run.queryHash,
+					space: run.space,
+					state: run.state,
+					hit_count: run.hitCount,
+					sources_used: run.sourcesUsed.join(","),
+					cache: composed.cache,
+					nexus: composed.nexus,
+					parity: parity === null ? null : JSON.stringify(parity),
+				};
+				try {
+					await this.#deps.store.insertAndaRecallRun(row);
+				} catch {
+					this.#persistFailures += 1;
+				}
+			}
+		}
+		return { composed, parity };
+	}
+
+	/**
+	 * Offer one accepted, verified write to the formation outbox. The governance verdict is the caller's
+	 * (an accepted write is `accepted: true` by construction of the call site); refusals, oversize texts
+	 * and unnameable surfaces settle as the outbox's own result and are the caller's to ignore. Null when
+	 * formation is off — the write path then does nothing at all.
+	 */
+	noteWrite(memory: FormationMemory): EnqueueResult | null {
+		if (!this.formationActive) return null;
+		return this.#outbox.enqueue(memory);
+	}
+
+	/**
+	 * One drain pass: send the queued formations to the nexus, then decide each newly formed write into
+	 * the ledger (Feature B) from its captured observe receipt. Never rejects; a drain with the feature
+	 * off, or an empty outbox, is a zero pass.
+	 */
+	async drainFormation(max = 32): Promise<{ drain: DrainResult; decisions: DecisionOutcome[] }> {
+		const zero: DrainResult = { sent: 0, failed: 0, deadLettered: 0, remaining: this.#outbox.size() };
+		if (!this.formationActive || this.#outbox.size() === 0) return { drain: zero, decisions: [] };
+		const queuedBefore = this.#outbox.pending();
+		const port = wrapPort(this.#deps.port, {
+			onObserve: (idempotencyKey, receipt) => {
+				if (idempotencyKey.startsWith("formation:")) this.#receipts.set(idempotencyKey.slice("formation:".length), receipt);
+			},
+		});
+		const drain = await this.#outbox.drain(port, { max });
+		const decisions: DecisionOutcome[] = [];
+		if (this.ledgerActive && drain.sent > 0) {
+			const stillQueued = new Set(this.#outbox.pending().map((entry) => entry.id));
+			const dead = new Set(this.#outbox.deadLetters().map((entry) => entry.id));
+			for (const entry of queuedBefore) {
+				if (stillQueued.has(entry.id) || dead.has(entry.id)) continue;
+				const receipt = this.#receipts.get(entry.id);
+				this.#receipts.delete(entry.id);
+				if (receipt === undefined) continue;
+				const outcome = await this.#decide(entry, receipt);
+				decisions.push(outcome);
+			}
+		} else {
+			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
+		}
+		return { drain, decisions };
+	}
+
+	/** Decide one formed write into the ledger. The deps are the wiring's; the module's gates rule. */
+	async #decide(entry: FormationEntry, receipt: ObserveReceipt): Promise<DecisionOutcome> {
+		const space = spaceForSurface(entry.surface) ?? "sub-unattributed";
+		const payload = JSON.stringify({
+			id: entry.id,
+			surface: entry.surface,
+			text_sha256: createHash("sha256").update(entry.text).digest("hex"),
+		});
+		const store = this.#deps.store;
+		const deps: LedgerDeps = {
+			rpcUrl: this.#deps.rpcUrl,
+			now: this.#now,
+			seen: async (key) => {
+				if (store === null) return null;
+				const row = await store.andaDecisionLink(key);
+				return row === null
+					? null
+					: { idempotencyKey: row.idempotency_key, payloadDigest: row.payload_digest, memo: row.memo, txRef: row.tx_ref, at: row.at };
+			},
+			record: async (link: LedgerLink) => {
+				if (store === null) return;
+				await store.insertAndaDecisionLink({
+					idempotency_key: link.idempotencyKey,
+					payload_digest: link.payloadDigest,
+					memo: link.memo,
+					tx_ref: link.txRef,
+					at: link.at,
+				});
+			},
+			submit:
+				this.#deps.submitMemo !== undefined && this.#deps.ledgerMode === "enforce"
+					? this.#deps.submitMemo
+					: async () => {
+							throw new Error(
+								this.#deps.ledgerMode === "shadow"
+									? "anda ledger shadow: the decision records; the devnet send does not run in shadow"
+									: "anda ledger send deferred: no devnet submitter is wired (the first-submit operator gate is closed)",
+							);
+						},
+		};
+		const outcome = await decideAndLedger(
+			{ space, subject: entry.id, score: salienceFromReceipt(receipt), threshold: this.#deps.ledgerThreshold, payload },
+			deps,
+		);
+		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
+		this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
+		return outcome;
+	}
+
+	/** The operator surface: modes, outbox depth, the last run and parity row, the decision tally. */
+	stats(): AndaWiringStats {
+		return {
+			globalMode: this.#deps.globalMode,
+			recallMode: this.#deps.recallMode,
+			ledgerMode: this.#deps.ledgerMode,
+			outboxPending: this.#outbox.size(),
+			outboxDeadLettered: this.#outbox.deadLetters().length,
+			lastRun: this.#lastRun,
+			lastParity: this.#lastParity,
+			decisions: { ...this.#decisions },
+			lastDecision: this.#lastDecision,
+			persistFailures: this.#persistFailures,
+		};
+	}
+}

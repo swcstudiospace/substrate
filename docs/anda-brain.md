@@ -49,6 +49,9 @@ Set by the operator in the service environment; **values are never committed, do
 | `ANDA_BRAIN_URL` | Base URL the plane uses for Anda Brain memory-interface calls |
 | `ANDA_API_KEY` | Credential the plane presents to the sidecar; operator-supplied, rotatable, never printed |
 | `SUBSTRATE_ANDA` | Master flag: `off` (default) \| `shadow` \| `enforce` — see ADR 0015 §6; promotion is operator-gated |
+| `SUBSTRATE_ANDA_RECALL` | Feature A (F2) mode: unset follows `SUBSTRATE_ANDA`; a named mode wins for recall composition alone — the feature's independent kill/promotion switch |
+| `SUBSTRATE_ANDA_LEDGER` | Feature B mode: unset follows `SUBSTRATE_ANDA`; a named mode wins for decision ledgering alone. The devnet send itself stays operator-gated — until a submitter is wired, above-threshold decisions record as Ledger-Deferred |
+| `SUBSTRATE_ANDA_LEDGER_THRESHOLD` | Feature B's salience threshold, 0..1 (default 0.5): a formed write scoring at or above it is ledgered |
 | `SUBSTRATE_ANDA_TIMEOUT_MS` | Optional per-call timeout bound for plane calls; leave unset unless tuning |
 | `SUBSTRATE_ANDA_SPACE_PREFIX` | Optional override for the `sub-` Space prefix; leave unset for the standard mapping |
 

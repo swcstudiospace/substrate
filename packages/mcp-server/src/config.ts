@@ -135,6 +135,9 @@ export function teiFromEnv(env: Record<string, string | undefined> = process.env
 /** Default per-request timeout of the Anda client, ms (`SUBSTRATE_ANDA_TIMEOUT_MS`). */
 export const DEFAULT_ANDA_TIMEOUT_MS = 4000;
 
+/** Default salience threshold for Feature B decision ledgering (`SUBSTRATE_ANDA_LEDGER_THRESHOLD`): a write whose Nexus salience scores at or above it is ledgered. */
+export const DEFAULT_ANDA_LEDGER_THRESHOLD = 0.5;
+
 /** How far the Anda brain may go: `off` never calls it, `shadow` calls and only reports, `enforce` lets its answers count. */
 export type AndaMode = "off" | "shadow" | "enforce";
 
@@ -150,6 +153,28 @@ export interface AndaConfig {
 	apiKey?: string;
 	timeoutMs: number;
 	mode: AndaMode;
+	/** Feature A (recall composition) reach: `SUBSTRATE_ANDA_RECALL`, following `mode` when unset. */
+	recallMode: AndaMode;
+	/** Feature B (decision ledgering) reach: `SUBSTRATE_ANDA_LEDGER`, following `mode` when unset. */
+	ledgerMode: AndaMode;
+	/** Feature B's salience threshold, 0..1 (`SUBSTRATE_ANDA_LEDGER_THRESHOLD`). */
+	ledgerThreshold: number;
+}
+
+/**
+ * One feature's Anda mode: unset follows the global `mode`; a named mode wins; anything else is `off`,
+ * so a typo never switches a feature on (the `SUBSTRATE_ANDA` rule, per feature).
+ */
+function andaFeatureMode(raw: string | undefined, global: AndaMode): AndaMode {
+	const value = raw?.trim().toLowerCase() ?? "";
+	if (value === "") return global;
+	return value === "shadow" || value === "enforce" || value === "off" ? value : "off";
+}
+
+/** The Feature B threshold the environment names: a finite number in 0..1, else the default — a bad value never crashes a boot. */
+function andaLedgerThreshold(raw: string | undefined): number {
+	const parsed = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
+	return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : DEFAULT_ANDA_LEDGER_THRESHOLD;
 }
 
 /** The Anda URL the environment names and the variable that named it, or null when neither is set. Trailing slashes stripped, like TEI. */
@@ -173,6 +198,9 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 		...(apiKey ? { apiKey } : {}),
 		timeoutMs: boundedInt(env.SUBSTRATE_ANDA_TIMEOUT_MS, DEFAULT_ANDA_TIMEOUT_MS, 100, 120_000),
 		mode,
+		recallMode: andaFeatureMode(env.SUBSTRATE_ANDA_RECALL, mode),
+		ledgerMode: andaFeatureMode(env.SUBSTRATE_ANDA_LEDGER, mode),
+		ledgerThreshold: andaLedgerThreshold(env.SUBSTRATE_ANDA_LEDGER_THRESHOLD),
 	};
 }
 
