@@ -10,6 +10,12 @@
  * - F2: `shadow` composes, scores the F20 parity comparison and records the run; the caller's served
  *   answer is untouched. `enforce` additionally hands the composed nexus/lightrag hits back for the
  *   caller to serve as derived hits.
+ * - F13: the composition's nexus leg is probe-gated (reliability.ts `probeFirst` over a wiring-lifetime
+ *   probe cache): a definitive probe negative answers the leg with no hits and the full recall fan-out
+ *   never runs; a positive or an uncertain probe (port failure, unprobeable topic) always fans out —
+ *   the gate may only ever save work, never suppress an answer the nexus might have had. A gated leg
+ *   still records `nexus: "used"` in the run: the nexus WAS consulted, through the probe, and its
+ *   negative knowledge is part of the composed answer. The gate's counters ride {@link AndaWiringStats}.
  * - F3: formation follows the global mode — accepted, verified writes are mirrored to the nexus
  *   through the library outbox whenever the brain is on at all (shadow included: mirroring is what
  *   shadow means on the write path).
@@ -27,9 +33,9 @@ import type { AndaMode } from "../config.ts";
 import type { AndaRecallRunRow, GreptimeClient } from "../greptime.ts";
 import { createFormationOutbox, type DrainResult, type EnqueueResult, type FormationEntry, type FormationMemory, type FormationOutbox } from "./formation.ts";
 import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerDeps, type LedgerLink } from "./ledger-decision.ts";
-import { spaceForSurface, type NexusPort, type ObserveReceipt } from "./port.ts";
+import { spaceForSurface, type NexusPort, type ObserveReceipt, type RecallInput } from "./port.ts";
 import { composeRecall, type ComposedRecall, type RecallRunRecord, type SourceHit } from "./recall-compose.ts";
-import { scoreParity, type ParityReport } from "./reliability.ts";
+import { createProbeCache, probeFirst, scoreParity, type ParityReport, type ProbeCache } from "./reliability.ts";
 
 /** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
 export type AndaEvidenceStore = Pick<GreptimeClient, "andaDecisionLink" | "insertAndaDecisionLink" | "insertAndaRecallRun">;
@@ -87,6 +93,8 @@ export interface AndaWiringStats {
 	decisions: Record<DecisionState, number>;
 	lastDecision: { state: DecisionState; reason?: string } | null;
 	persistFailures: number;
+	/** F13 probe-gate tallies: compositions whose nexus leg was probe-checked, and how many the gate closed. */
+	probeGate: { checks: number; skips: number };
 }
 
 /** The dedup key of one hit's text, the composer's own rule: trimmed, lowercased, whitespace collapsed. */
@@ -112,6 +120,8 @@ function wrapPort(
 	hooks: {
 		onObserve?: (idempotencyKey: string, receipt: ObserveReceipt) => void;
 		onRecall?: (hits: readonly { concept: string }[]) => void;
+		/** F13: consulted before a recall delegates; a false answer settles the leg with no hits. */
+		gateRecall?: (input: RecallInput) => Promise<boolean>;
 	},
 ): NexusPort {
 	return {
@@ -124,6 +134,9 @@ function wrapPort(
 			return answer;
 		},
 		recall: async (input) => {
+			if (hooks.gateRecall !== undefined && !(await hooks.gateRecall(input))) {
+				return { ok: true, value: { hits: [], briefing: null } };
+			}
 			const answer = await port.recall(input);
 			if (answer.ok) hooks.onRecall?.(answer.value.hits);
 			return answer;
@@ -147,10 +160,14 @@ export class AndaWiring {
 	readonly #decisions: Record<DecisionState, number> = { "below-threshold": 0, ledgered: 0, replayed: 0, "ledger-failed": 0, error: 0 };
 	#lastDecision: AndaWiringStats["lastDecision"] = null;
 	#persistFailures = 0;
+	readonly #probeCache: ProbeCache;
+	#probeGateChecks = 0;
+	#probeGateSkips = 0;
 
 	constructor(deps: AndaWiringDeps) {
 		this.#deps = deps;
 		this.#now = deps.now ?? (() => Date.now());
+		this.#probeCache = createProbeCache({ now: this.#now });
 	}
 
 	/** Whether recall composition runs at all (shadow or enforce). */
@@ -196,6 +213,15 @@ export class AndaWiring {
 		const port = wrapPort(this.#deps.port, {
 			onRecall: (hits) => {
 				andaConcepts.push(...hits.map((hit) => hit.concept));
+			},
+			gateRecall: async (recallInput) => {
+				this.#probeGateChecks += 1;
+				const verdict = await probeFirst(this.#deps.port, this.#probeCache, recallInput.space, recallInput.query);
+				if (verdict.known === false) {
+					this.#probeGateSkips += 1;
+					return false;
+				}
+				return true;
 			},
 		});
 		let composed: ComposedRecall;
@@ -405,6 +431,7 @@ export class AndaWiring {
 			decisions: { ...this.#decisions },
 			lastDecision: this.#lastDecision,
 			persistFailures: this.#persistFailures,
+			probeGate: { checks: this.#probeGateChecks, skips: this.#probeGateSkips },
 		};
 	}
 }
