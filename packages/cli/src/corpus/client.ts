@@ -330,13 +330,20 @@ export function createCorpusClient(config: ClientConfig): CorpusClient {
 		if (config.token !== undefined) headers.authorization = `Bearer ${config.token}`;
 		let response: Response;
 		let text: string;
+		// The runtime's fetch imposes its own 300-second ceiling on a request, independent of the abort
+		// signal, and a corpus batch legitimately runs far past it (the bulk plane waits on the batch's own
+		// track statuses). `timeout: 0` disables the fetch-level ceiling so the configured budget on the
+		// signal is the one deadline; without it every long batch died at 300s while the error message
+		// reported this client's full budget as if it had elapsed.
+		const init: RequestInit & { timeout: number } = {
+			method,
+			headers,
+			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			signal: AbortSignal.timeout(config.timeoutMs),
+			timeout: 0,
+		};
 		try {
-			response = await fetchImpl(`${config.url}${route}`, {
-				method,
-				headers,
-				...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				signal: AbortSignal.timeout(config.timeoutMs),
-			});
+			response = await fetchImpl(`${config.url}${route}`, init);
 			text = await response.text();
 		} catch (cause) {
 			if (cause instanceof Error && (cause.name === "TimeoutError" || cause.name === "AbortError")) {
