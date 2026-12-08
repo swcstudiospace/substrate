@@ -13,7 +13,7 @@ The substrate reaches the sidecar only through `substrate-mcp` (`packages/mcp-se
 | Anda Brain | formation / recall / revise / feedback / forget + sleep, on top of the Nexus | `http://<anda-forwarder>:<brain-port>` |
 | `substrate-mcp` plane | the only caller; redactor + governance gate run here before any write | in-process |
 
-Spaces: one per surface, `sub-<surface>` (mirroring Hindsight banks), plus `sub-shared`. Cross-scope access is default-deny (Phase 100 T0 provenance contract); the plane resolves the Space from the authenticated principal, never from caller text.
+Spaces: one per surface, `sub-<surface>` (mirroring Hindsight banks), plus `sub-shared`. Cross-scope access is default-deny (Phase 100 T0 provenance contract); the plane resolves the Space from the authenticated principal, never from caller text. **A named Space must already exist before the Nexus will serve it** — spaces are host-provisioned (§3.5), never created by a request; a call against an unprovisioned Space is refused by the server and the plane reports `space-refused`.
 
 ## 1. Setup (operator-run)
 
@@ -69,7 +69,7 @@ curl -sS "http://<anda-forwarder>:<nexus-port>/"
 curl -sS -X POST "http://<anda-forwarder>:<nexus-port>/kip" \
   -H 'content-type: application/json' \
   -H "authorization: Bearer $ANDA_API_KEY" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"execute_kip","params":{"command":"DESCRIBE PRIMER"}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"execute_kip","params":{"kip":"2.0","space":{"id":"sub-<surface>"},"execution":{"mode":"independent"},"operations":[{"language":"META","command":"DESCRIBE PRIMER"}]}}'
 ```
 
 Reading the result:
@@ -79,6 +79,39 @@ Reading the result:
 - Both ok but Brain calls fail ⇒ single-downstream `degraded` (§6): usually the BYOK model leg (§1) still unconfigured.
 
 The substrate-side view is the plane's health in `/healthz`, same as every other plane: `ready`, or `degraded`/`failed` with a closed reason. Brief and recall keep serving from Hindsight/LightRAG regardless (§6).
+
+## 3.5 The wire, as the pinned server speaks it (verified 2026-12-08)
+
+The first version of the contract (ADR 0015 §2, and the first `tools/anda-contract`) recorded an assumed dialect — `params: {"command": …}`, one command per request, text output — that the pinned server rejects at decode. Wave A/B tests passed only because their fake spoke the same assumption. What follows is the verified wire, proven against the pinned binary by `packages/mcp-server/src/planes/anda-live.test.ts`; the ADR stands as the decision record, this section is the corrected wire summary.
+
+**Request.** `POST /kip`, JSON-RPC `execute_kip`, where `params` is the KIP 2.0 request envelope itself: `kip: "2.0"`, the Space at envelope level (`space: {"id": "sub-<surface>"}` — the id is the store key verbatim), `execution` (`mode: "independent"`; a write also carries `idempotency_key` — one logical mutation intent, whose replay returns the ORIGINAL receipt), `operations[]` (each `{language, command}` with the language declared: KQL reads, KML mutates, META introspects), the actor as `context.client` on a write, and `options: {"dry_run": true}` for a rehearsal.
+
+**Response.** The body is the bare KIP response — `{kip, status, results[]}` — on every HTTP status: 200 succeeded, 207 partial, 400 failed execution, 404 a missing Space or element, 409 an epistemic refusal. Each result carries its own `status`, the JSON `result`, an `error` object (`{code, category, message}` — e.g. `InvalidSyntax`, `NotFoundOrNotVisible`, `SchemaSymbolNotFound`, `EvidenceCorrectionRequired`), and, on a committed write, a `receipt` (`tx_id` is `<space>#<seq>`).
+
+**Dialect essentials** (the commands the plane constructs):
+
+- Observe: `CREATE EVIDENCE ?e { CLIENT KEY "<key>" SET FIELDS { evidence_class: "observation", payload: "<text>" } }`, with the same key as the envelope idempotency key.
+- Recall / probe: `SEARCH CONCEPT "<q>" [LIMIT n]` and `SEARCH EVIDENCE "<q>" [LIMIT n]` in one envelope. Hits carry the full element; evidence text is at `element.payload.inline`, a concept's words in its attributes. Search is stemmed keyword search — a score is not an exact-match confidence.
+- Revise: `UPDATE "<id>" SET ATTRIBUTES { text: "<text>" }`. Against Evidence the server refuses (`EvidenceCorrectionRequired`): evidence is corrected with new evidence, never rewritten.
+- Forget: `PURGE "<id>" CONFIRM "PURGE"`; a dry run is the same command under envelope `options.dry_run`, answering `no_effect` with a "PURGE would erase …" warning. A missing element is `NotFoundOrNotVisible` with the element's id in the message; a missing Space has the `MemorySpace "<id>" does not exist` form — that distinction is how the plane tells `space-refused` from a settled forget.
+- Attention: `FIND(?c, ?c.name, ?c.summary, ?c.due_at) WHERE { ?c CONCEPT {type: "Commitment"} }` (and `"Watch"`). Rows are projection tuples — the element first, then field values; attribute slots project as null, so read the attributes off the element. Concept fields live in attributes per the bundled cognitive-memory profile (a Commitment requires `summary` + `status`; timestamps need the `YYYY-MM-DDTHH:mm:ss.SSSZ` form).
+- Health: `GET /` answers `{name, version}`; the space count is a `LIST SPACES` envelope call (result: a bare array of spaces).
+- `DESCRIBE PRIMER` returns the primer document as a JSON object; its `contents` counts are inline (`{activity, assertion, concept, evidence, proposition}`).
+
+**Two named gaps** (the plane answers both with an honest `bad-response`, never an invention):
+
+- **Settlement counts are Brain-side.** The port's `maintain` report (`formed_since_last`, `corrections`, `commitments_due`, `archived`) exists nowhere on the pinned Nexus — the primer does not carry them. Closing this is Wave C / F4's Brain-side settlement surface.
+- **No whole-space export.** `EXPORT CAPSULE` is proposition-scoped only. The port's `exportDigest` therefore has no honest answer against this server; closing this is Wave D / F10's item.
+
+**Provisioning Spaces (operator-run, part of promotion).** Before `SUBSTRATE_ANDA` leaves `off` for a deployment whose Nexus database is fresh, provision every `sub-<surface>` Space (plus `sub-shared` and `sub-unattributed`) into the Nexus data directory, with the Nexus service STOPPED (the tool takes the database writer lock and refuses a live server):
+
+```bash
+systemctl stop <anda-nexus-unit>
+tools/anda-provision/provision-spaces.sh <anda-data-dir> sub-<surface> [sub-<surface>…]
+systemctl start <anda-nexus-unit>
+```
+
+The tool (`tools/anda-provision/`) runs inside the pinned anda-db checkout's server crate, so the store it writes is built by the same code as the pinned server binary; each Space is created (idempotently) under the system principal with the bundled cognitive-memory profile installed and activated. Verify with the §3 probes: `LIST SPACES` shows the provisioned ids, and a `DESCRIBE PRIMER` against one answers instead of refusing. Only then promote `off → shadow`, re-probe (`bun run probe:anda`), and read parity before `enforce` (ADR 0015 §6).
 
 ## 4. Contract bindings — regeneration and stale check (checkout-only)
 
