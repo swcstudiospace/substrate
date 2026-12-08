@@ -106,7 +106,7 @@ function docs(...names: string[]): BulkTextDocument[] {
 }
 
 describe("insertBatch", () => {
-	test("three documents go in one request, wait on one poll loop, and map to their plane ids in input order", async () => {
+	test("three documents go in one request, settle from their track status, and map to their plane ids in input order", async () => {
 		const { plane, calls, time } = fakePlane({
 			"POST /documents/texts": [accepted("insert-1")],
 			"GET /documents/pipeline_status": [BUSY(), IDLE()],
@@ -124,9 +124,9 @@ describe("insertBatch", () => {
 			{ name: "c.md", status: "ingested", documentId: "doc-c" },
 		]);
 		expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([{ texts: ["alpha", "beta", "gamma"], file_sources: ["a.md", "b.md", "c.md"] }]);
-		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(2);
+		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(0);
 		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBe(1);
-		expect(time.sleeps).toEqual([1000]);
+		expect(time.sleeps).toEqual([]);
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
 
@@ -145,9 +145,10 @@ describe("insertBatch", () => {
 		expect(failure.reason?.startsWith("pipeline-failed: LLM failed x")).toBe(true);
 		expect(failure.reason?.length).toBeLessThanOrEqual("pipeline-failed: ".length + 200);
 		expect(outcomes[2]).toEqual({ name: "c.md", status: "failed", reason: "unknown-document" });
-		// The enqueue behind the answer is asynchronous, so an absent document is read a bounded number of times, not forever.
-		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBe(3);
-		expect(time.sleeps).toHaveLength(2);
+		// The enqueue behind the answer is asynchronous, so an absent document is given a bounded grace
+		// (ABSENT_GRACE_MS of 1 s polls), not forever and not a global idle instant.
+		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBe(31);
+		expect(time.sleeps).toHaveLength(30);
 	});
 
 	test("identical text under another name settles as ingested with the original's id, unless the original failed", async () => {
@@ -199,7 +200,7 @@ describe("insertBatch", () => {
 			{ name: "c.md", status: "ingested", documentId: "doc-c" },
 		]);
 		expect(calls.filter((call) => call.method === "POST").map((call) => namesOf(call.body))).toEqual([["a.md", "b.md", "c.md"], ["a.md"], ["b.md"], ["c.md"]]);
-		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(1);
+		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(0);
 	});
 
 	test("a 409 on a single document is a conflict with no retry and no pipeline wait", async () => {
@@ -208,18 +209,37 @@ describe("insertBatch", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	test("a pipeline that stays busy ends at the batch bound with timeout, still reading the status once at the end", async () => {
+	test("a batch whose documents never settle ends at the batch bound with timeout, however busy the pipeline is", async () => {
 		const { plane, calls, time } = fakePlane({
 			"POST /documents/texts": [accepted("insert-1")],
 			"GET /documents/pipeline_status": [BUSY()],
-			"GET /documents/track_status/insert-1": [listing("insert-1", [])],
+			"GET /documents/track_status/insert-1": [listing("insert-1", [tracked("doc-a", "a.md", "processing")])],
 		});
 		expect(await plane.insertBatch(docs("a.md"))).toEqual([{ name: "a.md", status: "failed", reason: "timeout" }]);
 		const spent = time.sleeps.reduce((sum, ms) => sum + ms, 0);
 		expect(spent).toBeLessThanOrEqual(bulkTimeoutMs(1));
 		expect(spent).toBeGreaterThanOrEqual(bulkTimeoutMs(1) - 1000);
-		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(time.sleeps.length + 1);
-		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBe(1);
+		// The wait is the batch's own track status, polled to the bound; the global pipeline state is never read.
+		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(0);
+		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBeGreaterThan(1);
+	});
+
+	test("a batch settles from its own track statuses while the pipeline stays busy with unrelated work", async () => {
+		const { plane, calls, time } = fakePlane({
+			"POST /documents/texts": [accepted("insert-1")],
+			"GET /documents/pipeline_status": [BUSY()],
+			"GET /documents/track_status/insert-1": [
+				listing("insert-1", [tracked("doc-a", "a.md", "processing"), tracked("doc-b", "b.md", "processing")]),
+				listing("insert-1", [tracked("doc-a", "a.md"), tracked("doc-b", "b.md")]),
+			],
+		});
+		expect(await plane.insertBatch(docs("a.md", "b.md"))).toEqual([
+			{ name: "a.md", status: "ingested", documentId: "doc-a" },
+			{ name: "b.md", status: "ingested", documentId: "doc-b" },
+		]);
+		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(0);
+		expect(count(calls, "GET", "/documents/track_status/insert-1")).toBe(2);
+		expect(time.sleeps).toEqual([1000]);
 	});
 
 	test("a document already processed when the bound hits keeps its id; only the open ones time out", async () => {
@@ -237,7 +257,7 @@ describe("insertBatch", () => {
 	test("the batch timeout grows with the batch and is capped", () => {
 		expect(bulkTimeoutMs(10)).toBeGreaterThan(bulkTimeoutMs(1));
 		expect(bulkTimeoutMs(1)).toBeGreaterThan(0);
-		expect(bulkTimeoutMs(100_000)).toBe(300_000);
+		expect(bulkTimeoutMs(100_000)).toBe(14_400_000);
 		expect(bulkTimeoutMs(100_000)).toBe(bulkTimeoutMs(1_000));
 	});
 
@@ -284,13 +304,13 @@ describe("insertBatch", () => {
 		expect(reached).toBe(1);
 	});
 
-	test("a fenced workspace or an unusable insert answer fails the documents without waiting", async () => {
+	test("a failed track read or an unusable insert answer fails the documents without waiting", async () => {
 		const fenced = fakePlane({
 			"POST /documents/texts": [accepted("insert-1")],
-			"GET /documents/pipeline_status": [json({ busy: false, recovery_required: true, recovery_message: "fenced" })],
+			"GET /documents/track_status/insert-1": [json({ detail: "down" }, 503)],
 		});
 		expect(await fenced.plane.insertBatch(docs("a.md"))).toEqual([{ name: "a.md", status: "failed", reason: "plane-unavailable" }]);
-		expect(count(fenced.calls, "GET", "/documents/track_status/insert-1")).toBe(0);
+		expect(count(fenced.calls, "GET", "/documents/track_status/insert-1")).toBe(1);
 
 		const noTrack = fakePlane({ "POST /documents/texts": [json({ status: "success", message: "m" })] });
 		expect(await noTrack.plane.insertBatch(docs("a.md"))).toEqual([{ name: "a.md", status: "failed", reason: "plane-unavailable" }]);
@@ -361,14 +381,14 @@ describe("request splitting", () => {
 		return { plane: createLightragBulkPlane(CONFIG, { fetch: fetchImpl, sleep: async () => {} }), calls, sent };
 	}
 
-	test("more documents than one request may carry are split in order, with one pipeline wait", async () => {
+	test("more documents than one request may carry are split in order, with no pipeline wait", async () => {
 		const { plane, calls, sent } = splittingPlane();
 		const names = Array.from({ length: 2 * BULK_MAX_DOCUMENTS_PER_REQUEST + 50 }, (_, index) => `d${index}.md`);
 		const outcomes = await plane.insertBatch(docs(...names));
 		expect([...sent.values()].map((group) => group.length)).toEqual([BULK_MAX_DOCUMENTS_PER_REQUEST, BULK_MAX_DOCUMENTS_PER_REQUEST, 50]);
 		expect([...sent.values()].flat()).toEqual(names);
 		expect(outcomes.map((outcome) => [outcome.name, outcome.status, outcome.documentId])).toEqual(names.map((name) => [name, "ingested", `doc-${name}`]));
-		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(1);
+		expect(count(calls, "GET", "/documents/pipeline_status")).toBe(0);
 	});
 
 	test("documents are split by bytes too, and one larger than a request is rejected on its own", async () => {

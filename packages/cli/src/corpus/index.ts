@@ -114,8 +114,13 @@ export const USAGE =
 export const DEFAULT_ROOT = "/root/src/repos";
 export const DEFAULT_BATCH_DOCS = 20;
 export const DEFAULT_BATCH_BYTES = 1_000_000;
-/** A plan or an ingest batch of a few thousand entries is megabytes of JSON; the server needs time to judge it. */
-export const CORPUS_TIMEOUT_MS = 120_000;
+/**
+ * A plan or an ingest batch of a few thousand entries is megabytes of JSON; the server needs time to judge it.
+ * An ingest request must also outwait the bulk plane's own batch budget (60 s plus 10 minutes per document,
+ * capped at 4 hours in `lightrag-bulk.ts`): this cap is that 4 hours plus a margin for the server's own
+ * bookkeeping, so a slow batch is answered, never cut off by the client.
+ */
+export const CORPUS_TIMEOUT_MS = 14_700_000;
 
 export interface CorpusDeps {
 	/** The substrate's base URL, without a trailing slash. */
