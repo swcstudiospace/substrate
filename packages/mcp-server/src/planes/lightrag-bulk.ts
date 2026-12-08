@@ -10,10 +10,13 @@
  *   same order) answers `{ status, message, track_id }`. A same-name document
  *   is HTTP 409 for the WHOLE request (nothing is enqueued), so a batch with a
  *   clash is retried one document at a time.
- * - wait: `GET /documents/pipeline_status` until idle (`pollParseStatus`), once
- *   for the whole batch.
- * - map: `GET /documents/track_status/{track_id}` once per accepted request;
- *   each listed document is matched to its input by `file_path`.
+ * - wait: none. An insert never waits for the global pipeline to idle:
+ *   unrelated traffic (the reflect trickle, the corpus-sync sweeps, another
+ *   writer's batch) must not be able to starve this batch.
+ * - map: `GET /documents/track_status/{track_id}` is polled per accepted
+ *   request until every listed document settles; each listed document is
+ *   matched to its input by `file_path`. Only deletions still wait for a
+ *   global idle, because a delete has no track status of its own.
  * - delete: `DELETE /documents/delete_document` (`deleteDocuments` of
  *   `lightrag.ts`), 50 ids per request. The clear-all route is refused by the
  *   one choke point in `lightrag.ts` and is never built here.
@@ -103,22 +106,26 @@ export const BULK_LIST_MAX_PAGES = 250;
 export const BULK_LIST_MAX_ELAPSED_MS = 120_000;
 const LIST_REQUEST_TIMEOUT_MS = 15_000;
 
-const BATCH_BASE_TIMEOUT_MS = 30_000;
-const BATCH_PER_DOCUMENT_TIMEOUT_MS = 2_000;
-const BATCH_MAX_TIMEOUT_MS = 300_000;
+const BATCH_BASE_TIMEOUT_MS = 60_000;
+const BATCH_PER_DOCUMENT_TIMEOUT_MS = 600_000;
+const BATCH_MAX_TIMEOUT_MS = 14_400_000;
 const POLL_INTERVAL_MS = 1_000;
 const POLL_REQUEST_TIMEOUT_MS = 4_000;
 const DELETE_REQUEST_TIMEOUT_MS = 8_000;
 const DELETE_BUSY_RETRIES = 5;
 const ERROR_DETAIL_MAX = 200;
 const PARSE_TIMEOUT = "parse-timeout";
-// How many idle reads of the track status may list a document as absent before it is `unknown-document`: the enqueue behind the insert answer runs in the background.
+// How many reads of the track status may list a document as absent before it is `unknown-document`: the enqueue behind the insert answer runs in the background.
 const ABSENT_STATUS_READS = 3;
+// How long a document may stay absent from its track status before it is `unknown-document`, however busy the
+// pipeline is with other work: absence is judged on the batch's own track, never on a global idle instant.
+const ABSENT_GRACE_MS = 30_000;
 const NO_DOCUMENT = { dataset_id: "", document_id: "" };
 
 /**
  * The time one batch of `count` documents may take, for the insert request and
- * for the pipeline wait alike: 30 s plus 2 s per document, never above 300 s.
+ * for the track-status wait alike: 60 s plus 10 minutes per document (a slow
+ * local extraction model needs minutes per chunk), never above 4 hours.
  */
 export function bulkTimeoutMs(count: number): number {
 	return Math.min(BATCH_MAX_TIMEOUT_MS, BATCH_BASE_TIMEOUT_MS + BATCH_PER_DOCUMENT_TIMEOUT_MS * Math.max(0, count));
@@ -165,6 +172,8 @@ interface Slot {
 	doc: Prepared;
 	trackId: string;
 	last: "none" | "absent" | "active";
+	absentReads: number;
+	absentSince?: number | undefined;
 }
 
 interface Context {
@@ -375,11 +384,11 @@ async function readStatuses(context: Context, pending: readonly Slot[], outcomes
 			const entries = tracked.filter((entry) => entry.filePath === slot.doc.name);
 			const entry = entries.find((candidate) => candidate.status === "processed") ?? entries[0];
 			if (entry === undefined) {
-				open.push({ ...slot, last: "absent" });
+				open.push({ ...slot, last: "absent", absentReads: slot.absentReads + 1, absentSince: slot.absentSince ?? context.now() });
 				continue;
 			}
 			const settled = settleEntry(slot.doc.name, entry, failedPlaneIds);
-			if (settled === undefined) open.push({ ...slot, last: "active" });
+			if (settled === undefined) open.push({ ...slot, last: "active", absentReads: 0, absentSince: undefined });
 			else outcomes[slot.doc.index] = settled;
 		}
 	}
@@ -387,43 +396,36 @@ async function readStatuses(context: Context, pending: readonly Slot[], outcomes
 }
 
 /**
- * The one pipeline wait of a batch. Polls until the pipeline is idle, reads the
- * track statuses, and, when the plane has not listed a document yet (the
- * enqueue runs in the background) or still works on it, waits again within the
- * same budget. A document an idle plane still does not list after a few reads
- * was never enqueued: `unknown-document`. Anything else still open at the bound
- * is `timeout`.
+ * The wait of a batch: poll each accepted request's own track status until
+ * every document settles. The global pipeline state is never consulted — the
+ * pipeline may stay busy with unrelated work for the whole wait without
+ * starving this batch. A document the track status never lists, across
+ * {@link ABSENT_STATUS_READS} reads spanning {@link ABSENT_GRACE_MS}, was
+ * never enqueued: `unknown-document`. Anything else still open when the
+ * batch budget is spent is `timeout`: a stuck batch fails loudly in bounded
+ * time, never hangs.
  */
 async function settleAll(context: Context, groups: readonly Accepted[], outcomes: Outcomes, failedPlaneIds: Set<string>): Promise<void> {
-	let pending: Slot[] = groups.flatMap((group) => group.docs.map((doc): Slot => ({ doc, trackId: group.trackId, last: "none" })));
+	let pending: Slot[] = groups.flatMap((group) => group.docs.map((doc): Slot => ({ doc, trackId: group.trackId, last: "none", absentReads: 0 })));
 	const budgetMs = bulkTimeoutMs(pending.length);
 	const started = context.now();
-	let idleReads = 0;
 	while (pending.length > 0) {
 		if (aborted(context)) {
 			for (const slot of pending) outcomes[slot.doc.index] = failed(slot.doc.name, "timeout");
 			return;
 		}
-		const reading = await pollIdleOnce(context);
-		if (reading.kind === "failed") {
-			for (const slot of pending) outcomes[slot.doc.index] = failed(slot.doc.name, reading.reason);
-			return;
-		}
-		const exhausted = context.now() - started >= budgetMs;
-		if (reading.kind === "idle" || exhausted) {
-			if (reading.kind === "idle") idleReads += 1;
-			pending = await readStatuses(context, pending, outcomes, failedPlaneIds);
-			if (reading.kind === "idle" && idleReads >= ABSENT_STATUS_READS) {
-				for (const slot of pending) if (slot.last === "absent") outcomes[slot.doc.index] = failed(slot.doc.name, "unknown-document");
-				pending = pending.filter((slot) => slot.last !== "absent");
+		pending = await readStatuses(context, pending, outcomes, failedPlaneIds);
+		const now = context.now();
+		pending = pending.filter((slot) => {
+			if (slot.last === "absent" && slot.absentReads >= ABSENT_STATUS_READS && slot.absentSince !== undefined && now - slot.absentSince >= ABSENT_GRACE_MS) {
+				outcomes[slot.doc.index] = failed(slot.doc.name, "unknown-document");
+				return false;
 			}
-		}
+			return true;
+		});
 		if (pending.length === 0) return;
-		if (exhausted) {
-			for (const slot of pending) {
-				const reason = reading.kind === "idle" && slot.last === "absent" ? "unknown-document" : "timeout";
-				outcomes[slot.doc.index] = failed(slot.doc.name, reason);
-			}
+		if (now - started >= budgetMs) {
+			for (const slot of pending) outcomes[slot.doc.index] = failed(slot.doc.name, "timeout");
 			return;
 		}
 		await context.sleep(POLL_INTERVAL_MS);
