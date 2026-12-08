@@ -221,3 +221,59 @@ describe("AndaWiring formation + Feature B", () => {
 		expect(store.links).toHaveLength(0);
 	});
 });
+
+describe("AndaWiring F13 probe-first gate", () => {
+	function countingPort(probeAnswer: NexusResult<{ known: boolean }>) {
+		const calls = { probe: 0, recall: 0 };
+		const port = stubPort({ recallHits: [{ concept: "deploy-window", text: "Deploys happen on Fridays.", score: 1, actor: null, provenance: "E-1" }] });
+		port.probe = async () => {
+			calls.probe += 1;
+			return probeAnswer;
+		};
+		const innerRecall = port.recall;
+		port.recall = async (input) => {
+			calls.recall += 1;
+			return innerRecall(input);
+		};
+		return { port, calls };
+	}
+	const gateSources = {
+		indexHits: [],
+		hindsightHits: [],
+		lightragSearch: async () => [],
+	};
+
+	test("a definitive probe negative gates the recall leg, and the answer is cached", async () => {
+		const { port, calls } = countingPort({ ok: true, value: { known: false } });
+		const { instance } = wiring({ port });
+		const first = await instance.composeForSearch({ query: "nothing here", surface: "muse", servedConcepts: [], sources: gateSources });
+		expect(first).not.toBeNull();
+		expect(calls.probe).toBe(1);
+		expect(calls.recall).toBe(0);
+		expect(instance.stats().probeGate).toEqual({ checks: 1, skips: 1 });
+		const second = await instance.composeForSearch({ query: "nothing here", surface: "muse", servedConcepts: [], sources: gateSources });
+		expect(second).not.toBeNull();
+		expect(calls.probe).toBe(1);
+		expect(calls.recall).toBe(0);
+		expect(instance.stats().probeGate).toEqual({ checks: 2, skips: 2 });
+	});
+
+	test("a probe positive lets the recall leg run", async () => {
+		const { port, calls } = countingPort({ ok: true, value: { known: true } });
+		const { instance } = wiring({ port });
+		const outcome = await instance.composeForSearch({ query: "deploy windows", surface: "muse", servedConcepts: [], sources: gateSources });
+		expect(outcome).not.toBeNull();
+		expect(calls.probe).toBe(1);
+		expect(calls.recall).toBe(1);
+		expect(instance.stats().probeGate).toEqual({ checks: 1, skips: 0 });
+	});
+
+	test("an uncertain probe (port refusal) never gates: the recall leg still runs", async () => {
+		const { port, calls } = countingPort({ ok: false, reason: "unavailable" });
+		const { instance } = wiring({ port });
+		const outcome = await instance.composeForSearch({ query: "deploy windows", surface: "muse", servedConcepts: [], sources: gateSources });
+		expect(outcome).not.toBeNull();
+		expect(calls.recall).toBe(1);
+		expect(instance.stats().probeGate).toEqual({ checks: 1, skips: 0 });
+	});
+});
