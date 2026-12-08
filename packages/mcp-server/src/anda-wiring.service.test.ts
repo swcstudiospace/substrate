@@ -21,7 +21,7 @@ function substrateOver(fake: AndaFake, mode: string): Substrate {
 describe("memory_search Anda composition (Wave B)", () => {
 	test("shadow composes and records the run, and the served reply gains nothing", async () => {
 		const fake = new AndaFake();
-		fake.texts.set("sub-unattributed", ["Deploys happen on Fridays."]);
+		fake.seed("sub-unattributed", "Deploys happen on Fridays.");
 		const substrate = substrateOver(fake, "shadow");
 		const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
 		expect(reply.derived).toEqual([]);
@@ -35,7 +35,7 @@ describe("memory_search Anda composition (Wave B)", () => {
 
 	test("enforce serves the composed nexus hits as derived hits", async () => {
 		const fake = new AndaFake();
-		fake.texts.set("sub-unattributed", ["Deploys happen on Fridays."]);
+		fake.seed("sub-unattributed", "Deploys happen on Fridays.");
 		const substrate = substrateOver(fake, "enforce");
 		const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
 		const andaHits = reply.derived.filter((hit) => hit.bank === "anda");

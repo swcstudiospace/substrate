@@ -1,7 +1,8 @@
 /**
- * The Anda (Cognitive Nexus) plane client against the recording {@link AndaFake}. No network: every request
- * lands in the fake's call log, so the wire contract (method, path, body, auth presence) and the "sends
- * nothing" refusals are checked, not only the outcome.
+ * The Anda (Cognitive Nexus) plane client against the recording {@link AndaFake}, which speaks the
+ * canonical KIP 2.0 envelope wire. No network: every request lands in the fake's call log, so the wire
+ * contract (method, path, body, auth presence) and the "sends nothing" refusals are checked, not only
+ * the outcome. The pinned binary itself is covered by planes/anda-live.test.ts.
  */
 import { describe, expect, test } from "bun:test";
 import type { PlaneFetch } from "@substrate/observability";
@@ -16,6 +17,12 @@ function clientOver(fake: AndaFake, extra: { apiKey?: string } = {}) {
 		{ url: "http://anda.test:8080", timeoutMs: 5_000, ...(extra.apiKey === undefined ? {} : { apiKey: extra.apiKey }) },
 		{ fetch: fake.fetch },
 	);
+}
+
+/** A client over a fake whose test space is provisioned, as the host-side tool provisions it live. */
+function provisionedClient(fake: AndaFake, extra: { apiKey?: string } = {}) {
+	fake.provision(SPACE);
+	return clientOver(fake, extra);
 }
 
 describe("not configured", () => {
@@ -58,14 +65,20 @@ describe("health and lifecycle", () => {
 		expect(health.ok).toBe(true);
 		if (!health.ok) return;
 		expect(health.value.version).toBe("fake-0");
-		expect(health.value.spaces).toBe(0);
+		// The fake, like the pinned server, always holds its default space.
+		expect(health.value.spaces).toBe(1);
 		expect(health.value.latencyMs).toBeGreaterThanOrEqual(0);
 
 		const snapshot = anda.snapshot();
 		expect(snapshot.lifecycle).toBe("ready");
 		expect(snapshot.version).toBe("fake-0");
 		expect(snapshot.lastLatencyMs).not.toBeNull();
-		expect(fake.requests).toEqual([{ method: "GET", path: "/", authed: false, body: null }]);
+		expect(fake.requests.map((request) => [request.method, request.path, request.authed])).toEqual([
+			["GET", "/", false],
+			["POST", "/kip", false],
+		]);
+		const listSpaces = fake.requests[1]?.body as { params: { operations: { command: string }[] } };
+		expect(listSpaces.params.operations[0]?.command).toBe("LIST SPACES");
 	});
 
 	test("a failed health read lands failed and a later ok read recovers to ready", async () => {
@@ -82,29 +95,32 @@ describe("health and lifecycle", () => {
 describe("observe and recall", () => {
 	test("an observation is recalled as a hit carrying its text and provenance", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
+		const anda = provisionedClient(fake);
 		const receipt = await anda.observe({
 			space: SPACE,
 			text: "the nexus remembers maui",
 			actor: "tester",
 			idempotencyKey: "obs-1",
 		});
-		expect(receipt).toEqual({ ok: true, value: { receiptId: "obs-1", formed: 1 } });
+		expect(receipt).toEqual({ ok: true, value: { receiptId: "sub-test#1", formed: 1 } });
 
+		// A replay under the same key answers the ORIGINAL receipt — same transaction, same formation
+		// count — and forms nothing twice.
 		const replay = await anda.observe({
 			space: SPACE,
 			text: "the nexus remembers maui",
 			actor: "tester",
 			idempotencyKey: "obs-1",
 		});
-		expect(replay).toEqual({ ok: true, value: { receiptId: "obs-1", formed: 0 } });
+		expect(replay).toEqual({ ok: true, value: { receiptId: "sub-test#1", formed: 1 } });
 
 		const recall = await anda.recall({ space: SPACE, query: "maui" });
 		expect(recall.ok).toBe(true);
 		if (!recall.ok) return;
 		expect(recall.value.hits).toHaveLength(1);
 		expect(recall.value.hits[0]?.text).toBe("the nexus remembers maui");
-		expect(recall.value.hits[0]?.provenance).toBe(SPACE);
+		expect(recall.value.hits[0]?.concept).toBe("E-1");
+		expect(recall.value.hits[0]?.provenance).toBe("sub-test#1");
 		expect(recall.value.briefing).toBeNull();
 
 		const miss = await anda.recall({ space: SPACE, query: "absent" });
@@ -112,9 +128,35 @@ describe("observe and recall", () => {
 		if (miss.ok) expect(miss.value.hits).toEqual([]);
 	});
 
+	test("the observe envelope carries the space, the key and the actor", async () => {
+		const fake = new AndaFake();
+		const anda = provisionedClient(fake);
+		await anda.observe({ space: SPACE, text: "wire shape", actor: "tester", idempotencyKey: "obs-wire" });
+		const request = fake.requests.at(-1);
+		const body = request?.body as {
+			method: string;
+			params: {
+				kip: string;
+				space: { id: string };
+				execution: { mode: string; idempotency_key: string };
+				context: { client: string };
+				operations: { language: string; command: string }[];
+			};
+		};
+		expect(body.method).toBe("execute_kip");
+		expect(body.params.kip).toBe("2.0");
+		expect(body.params.space).toEqual({ id: SPACE });
+		expect(body.params.execution).toEqual({ mode: "independent", idempotency_key: "obs-wire" });
+		expect(body.params.context).toEqual({ client: "tester" });
+		expect(body.params.operations).toHaveLength(1);
+		expect(body.params.operations[0]?.language).toBe("KML");
+		expect(body.params.operations[0]?.command).toContain("CREATE EVIDENCE");
+		expect(body.params.operations[0]?.command).toContain('CLIENT KEY "obs-wire"');
+	});
+
 	test("quotes and newlines in the text survive the command round trip exactly", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
+		const anda = provisionedClient(fake);
 		const text = 'say "hi" then\nleave\\quietly';
 		expect((await anda.observe({ space: SPACE, text, actor: "tester", idempotencyKey: "obs-esc" })).ok).toBe(true);
 		const recall = await anda.recall({ space: SPACE, query: "hi" });
@@ -124,33 +166,51 @@ describe("observe and recall", () => {
 		expect(recall.value.hits[0]?.text).toBe(text);
 	});
 
-	test("probe, revise, attention and maintain read back what was formed", async () => {
+	test("probe, revise, attention and the settlement read behave as the pinned server does", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
-		await anda.observe({ space: SPACE, text: "commitment: ship the nexus by 2027-01-15", actor: "a", idempotencyKey: "c-1" });
-		await anda.observe({ space: SPACE, text: "a plain note about tides", actor: "a", idempotencyKey: "n-1" });
+		const anda = provisionedClient(fake);
+		const commitmentId = fake.seedCommitment(SPACE, {
+			name: "ship the nexus",
+			summary: "ship the nexus by friday",
+			dueAt: "2027-01-15T00:00:00.000Z",
+		});
+		const noteId = fake.seed(SPACE, "a plain note about tides");
 
 		expect(await anda.probe(SPACE, "tides")).toEqual({ ok: true, value: { known: true } });
 		expect(await anda.probe(SPACE, "glacier")).toEqual({ ok: true, value: { known: false } });
 
-		expect(await anda.revise({ space: SPACE, assertionId: "n-1", text: "a plain note about currents", idempotencyKey: "r-1" }))
+		// A concept takes a revision; the revised text is what recall finds afterwards.
+		expect(await anda.revise({ space: SPACE, assertionId: commitmentId, text: "ship the nexus by monday", idempotencyKey: "r-1" }))
 			.toEqual({ ok: true, value: { revised: true } });
-		const afterRevise = await anda.recall({ space: SPACE, query: "currents" });
+		const afterRevise = await anda.recall({ space: SPACE, query: "monday" });
 		expect(afterRevise.ok && afterRevise.value.hits).toHaveLength(1);
+
+		// Evidence is never rewritten: the same call against the note's element id is the Nexus's
+		// refusal, mapped — not a silent success.
+		expect(await anda.revise({ space: SPACE, assertionId: noteId, text: "a plain note about currents", idempotencyKey: "r-2" }))
+			.toEqual({ ok: false, reason: "bad-response" });
 
 		const attention = await anda.attention(SPACE);
 		expect(attention.ok).toBe(true);
 		if (!attention.ok) return;
 		expect(attention.value).toHaveLength(1);
 		expect(attention.value[0]?.kind).toBe("commitment");
-		expect(attention.value[0]?.text).toContain("ship the nexus");
-		expect(attention.value[0]?.dueAt).toBe("2027-01-15");
+		expect(attention.value[0]?.text).toBe("ship the nexus by friday");
+		expect(attention.value[0]?.dueAt).toBe("2027-01-15T00:00:00.000Z");
 
-		const report = await anda.maintain(SPACE, "quick");
-		expect(report).toEqual({
-			ok: true,
-			value: { scope: "quick", formedSinceLast: 2, corrections: 1, commitmentsDue: 1, archived: 0 },
-		});
+		// The pinned primer carries no settlement counts, so the settlement read is an honest refusal.
+		expect(await anda.maintain(SPACE, "quick")).toEqual({ ok: false, reason: "bad-response" });
+		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("DESCRIBE PRIMER");
+	});
+
+	test("the raw escape hatch returns the primer document as JSON text", async () => {
+		const fake = new AndaFake();
+		const anda = provisionedClient(fake);
+		const primer = await anda.executeKip(SPACE, "DESCRIBE PRIMER");
+		expect(primer.ok).toBe(true);
+		if (!primer.ok) return;
+		expect(primer.value).toContain('"contents"');
+		expect(primer.value).toContain('"evidence"');
 	});
 });
 
@@ -178,12 +238,22 @@ describe("refusals send nothing", () => {
 		expect(await anda.recall({ space: "-leading-dash", query: "x" })).toEqual({ ok: false, reason: "space-refused" });
 		expect(fake.requests).toHaveLength(0);
 	});
+
+	test("a space the nexus does not hold is space-refused, from the server's own answer", async () => {
+		const fake = new AndaFake();
+		const anda = clientOver(fake);
+		expect(await anda.recall({ space: "sub-ghost", query: "x" })).toEqual({ ok: false, reason: "space-refused" });
+		expect(await anda.observe({ space: "sub-ghost", text: "x", actor: "a", idempotencyKey: "k" })).toEqual({
+			ok: false,
+			reason: "space-refused",
+		});
+	});
 });
 
 describe("failure mapping", () => {
 	test("a 500 and a thrown transport error are unavailable; a non-JSON 200 is bad-response", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
+		const anda = provisionedClient(fake);
 		fake.failNext(1, "http500");
 		expect(await anda.health()).toEqual({ ok: false, reason: "unavailable" });
 		fake.failNext(1, "throw");
@@ -216,60 +286,62 @@ describe("failure mapping", () => {
 		expect(await slow.recall({ space: SPACE, query: "x" })).toEqual({ ok: false, reason: "timeout" });
 	});
 
-	test("a JSON-RPC error answer is bad-response, never a value", async () => {
+	test("a command the nexus cannot parse is bad-response, never a value", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
+		const anda = provisionedClient(fake);
 		expect(await anda.executeKip(SPACE, "BOGUS VERB")).toEqual({ ok: false, reason: "bad-response" });
 	});
 });
 
 describe("forget", () => {
-	test("a dry run sends no command at all, and a real forget removes the assertion", async () => {
+	test("a dry run rehearses the purge on the server, and a real forget removes the element", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
-		await anda.observe({ space: SPACE, text: "forget me not", actor: "a", idempotencyKey: "f-1" });
+		const anda = provisionedClient(fake);
+		const id = fake.seed(SPACE, "forget me not");
 		const before = fake.requests.length;
 
-		expect(await anda.forget({ space: SPACE, assertionId: "f-1", dryRun: true })).toEqual({
+		// The dry run is a real request — the envelope's dry_run option — and the Nexus's rehearsal
+		// answers that the element WOULD be forgotten; nothing is removed by it.
+		expect(await anda.forget({ space: SPACE, assertionId: id, dryRun: true })).toEqual({
 			ok: true,
-			value: { forgotten: false, dryRun: true },
+			value: { forgotten: true, dryRun: true },
 		});
-		expect(fake.requests).toHaveLength(before);
-		expect(JSON.stringify(fake.requests.map((request) => request.body))).not.toContain("DELETE");
+		expect(fake.requests.length).toBeGreaterThan(before);
+		const dryBody = JSON.stringify(fake.requests.at(-1)?.body);
+		expect(dryBody).toContain("PURGE");
+		expect(dryBody).toContain('"dry_run":true');
+		expect(await anda.probe(SPACE, "forget")).toEqual({ ok: true, value: { known: true } });
 
-		expect(await anda.forget({ space: SPACE, assertionId: "f-1", dryRun: false })).toEqual({
+		expect(await anda.forget({ space: SPACE, assertionId: id, dryRun: false })).toEqual({
 			ok: true,
 			value: { forgotten: true, dryRun: false },
 		});
-		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("DELETE CONCEPT");
+		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("PURGE");
 		expect(await anda.probe(SPACE, "forget")).toEqual({ ok: true, value: { known: false } });
+
+		// Forgetting what was never there is a settled false, not an error.
+		expect(await anda.forget({ space: SPACE, assertionId: "E-99", dryRun: false })).toEqual({
+			ok: true,
+			value: { forgotten: false, dryRun: false },
+		});
 	});
 });
 
 describe("export digest", () => {
-	test("the digest is stable for the same content and moves when the content does", async () => {
+	test("the digest is an honest refusal: the pinned nexus has no whole-space export", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake);
+		const anda = provisionedClient(fake);
 		await anda.observe({ space: SPACE, text: "alpha digest text", actor: "a", idempotencyKey: "d-1" });
-		const first = await anda.exportDigest(SPACE);
-		const second = await anda.exportDigest(SPACE);
-		expect(first.ok).toBe(true);
-		expect(second).toEqual(first);
-		if (!first.ok) return;
-		expect(first.value.digest).toMatch(/^[0-9a-f]{64}$/);
-		expect(first.value.bytes).toBe("alpha digest text".length);
-
-		await anda.observe({ space: SPACE, text: "beta digest text", actor: "a", idempotencyKey: "d-2" });
-		const third = await anda.exportDigest(SPACE);
-		expect(third.ok).toBe(true);
-		if (third.ok) expect(third.value.digest).not.toBe(first.value.digest);
+		expect(await anda.exportDigest(SPACE)).toEqual({ ok: false, reason: "bad-response" });
+		// The attempt was really sent — the refusal is the server's surface, not a local shortcut.
+		expect(JSON.stringify(fake.requests.map((request) => request.body))).toContain("EXPORT CAPSULE");
 	});
 });
 
 describe("api key handling", () => {
 	test("the key rides as a bearer on every request and appears in no result, snapshot, or log", async () => {
 		const fake = new AndaFake();
-		const anda = clientOver(fake, { apiKey: KEY });
+		const anda = provisionedClient(fake, { apiKey: KEY });
 		const health = await anda.health();
 		const receipt = await anda.observe({ space: SPACE, text: "keyed observation", actor: "a", idempotencyKey: "k-1" });
 		const recall = await anda.recall({ space: SPACE, query: "keyed" });
