@@ -1,26 +1,37 @@
 /**
  * The Cognitive Nexus (Anda Brain) plane client (SPE-45774).
  *
- * Transport is the KIP JSON-RPC contract surface pinned in ADR 0015: `POST /kip`, method `execute_kip`, one
- * command per request, plus `GET /` for health. That is the whole surface this client speaks. Live Brain REST
- * parity is an operator-gated probe, not something this module assumes: nothing here calls a REST memory route.
+ * Transport is the canonical KIP 2.0 wire, verified against the pinned Nexus server itself (2026-12-08):
+ * `POST /kip` carries a JSON-RPC `execute_kip` whose `params` is the KIP request envelope — `kip: "2.0"`,
+ * the Space named at envelope level, an `execution` block (mode, and the idempotency key for a write), and
+ * `operations[]`, each one command with its declared language (KQL reads, KML mutates, META introspects).
+ * The response body is the bare KIP response — `{ status, results[] }`, one result per operation, each with
+ * its own status, JSON result, error object and commit receipt — whatever the HTTP status (200 succeeded,
+ * 207 partial, 400 failed, 404 a missing Space or element). `GET /` answers `{ name, version }` for health;
+ * the space count comes from a `LIST SPACES` envelope call. That is the whole surface this client speaks.
+ * Live Brain REST parity is an operator-gated probe, not something this module assumes: nothing here calls
+ * a REST memory route.
  *
- * Sleep (maintenance) cycles are scheduled Brain-side; `MAINTAIN` is not a KIP verb this client may invent.
- * `maintain` is therefore the settlement *read*: it executes `DESCRIBE PRIMER` and maps the four counts the
- * primer prints. A primer without every count is `bad-response` — the counts are never zero-filled guesses.
+ * What the pinned Nexus does not offer, this client does not invent:
+ * - Settlement counts are Brain-side. `maintain` is the settlement *read*: it executes `DESCRIBE PRIMER`
+ *   and maps the four counts when a primer ever prints them; the pinned primer carries none of them, so
+ *   against it `maintain` answers `bad-response` — the counts are never zero-filled guesses (Wave C / F4
+ *   names the Brain-side settlement surface that closes this).
+ * - There is no whole-space export. `exportDigest` attempts the only export there is (`EXPORT CAPSULE`,
+ *   which is proposition-scoped) and answers `bad-response`: a capsule is not the space digest the port
+ *   promises, and a refusal is mapped, never papered over (Wave D / F10 names this gap).
+ * - Evidence is never rewritten: `revise` against an evidence element is refused by the Nexus
+ *   (`EvidenceCorrectionRequired`) and maps to `bad-response`; revising a concept sets its `text`
+ *   attribute via `UPDATE … SET ATTRIBUTES`.
+ * - A named Space must already exist — spaces are host-provisioned (tools/anda-provision), never created
+ *   by a request. A missing Space answers `space-refused`; a missing element inside `forget` is a settled
+ *   `{ forgotten: false }`, and inside any other method a `bad-response`.
  *
  * Every method implements {@link NexusPort} and never rejects. With no configuration every call answers
- * `not-configured` and sends nothing. KIP output is text: recall and attention parse it line by line, one line
- * being one item; output that cannot be read that way (an `ERROR` line, a missing `output`) is `bad-response`,
- * never invented hits. `forget` with `dryRun` is a no-op plan: it sends no command at all and answers
- * `{ forgotten: false, dryRun: true }`, claiming nothing about whether the assertion exists.
- *
- * Commands are scoped with an `IN SPACE "<space>"` prefix the client adds, so the raw `executeKip` escape
- * hatch is space-scoped too. Interpolated text is escaped (backslash, double quote, CR, LF) before it can
- * reach a command. The API key, when configured, rides only as `Authorization: Bearer`; it is never logged,
- * returned, or part of a result.
+ * `not-configured` and sends nothing. Interpolated text is escaped (backslash, double quote, CR, LF)
+ * before it can reach a command. The API key, when configured, rides only as `Authorization: Bearer`; it
+ * is never logged, returned, or part of a result.
  */
-import { createHash } from "node:crypto";
 import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
 import { transitionNexus, type NexusState } from "../anda/fsm.ts";
 import {
@@ -41,7 +52,15 @@ import {
 	type SettlementReport,
 	type SettlementScope,
 } from "../anda/port.ts";
-import type { KipExecuteRequest } from "./anda-types.generated.ts";
+import type {
+	KipErrorObject,
+	KipExecuteRequest,
+	KipLanguage,
+	KipOperation,
+	KipOperationResult,
+	KipRequestEnvelope,
+	KipResponse,
+} from "./anda-types.generated.ts";
 
 /** Where the nexus is and how calls to it are bounded. */
 export interface AndaClientConfig {
@@ -70,13 +89,14 @@ export function andaOp(inputOrMethod: string | URL | Request, url?: string): str
 export const MAX_ANDA_TEXT_CHARS = 20_000;
 /** Longest recall / probe query sent; longer is `input-refused`. */
 export const MAX_ANDA_QUERY_CHARS = 2_000;
-/** Longest KIP command sent, prefix included, measured after construction; longer is `input-refused`. */
+/** Longest single KIP command sent, measured after construction; longer is `input-refused`. */
 export const MAX_ANDA_COMMAND_CHARS = 8_000;
 
 /** What a space name may look like on this transport: lowercase slug with dashes or underscores, 1–80 chars. */
 const SPACE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 
 type Sent = { ok: true; body: unknown; latencyMs: number } | { ok: false; reason: NexusReason };
+type KipSent = { ok: true; response: KipResponse } | { ok: false; reason: NexusReason };
 
 function errorName(cause: unknown): string {
 	return cause instanceof Error ? cause.name : "";
@@ -103,24 +123,6 @@ function escapeField(text: string): string {
 	return text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\r", "\\r").replaceAll("\n", "\\n");
 }
 
-/** Inverse of {@link escapeField} for one output line; an unknown escape keeps the escaped character. */
-function unescapeField(text: string): string {
-	let out = "";
-	for (let index = 0; index < text.length; index += 1) {
-		const char = text[index] ?? "";
-		if (char !== "\\" || index + 1 >= text.length) {
-			out += char;
-			continue;
-		}
-		const next = text[index + 1] ?? "";
-		index += 1;
-		if (next === "n") out += "\n";
-		else if (next === "r") out += "\r";
-		else out += next;
-	}
-	return out;
-}
-
 function validSpace(space: unknown): space is string {
 	return typeof space === "string" && SPACE_PATTERN.test(space);
 }
@@ -133,11 +135,78 @@ function validLimit(limit: number | undefined): boolean {
 	return limit === undefined || (Number.isInteger(limit) && limit > 0);
 }
 
-/** Non-empty output lines, unescaped; null when the output announces an error instead of listing items. */
-function outputLines(output: string): string[] | null {
-	const lines = output.split(/\r?\n/).filter((line) => line.trim() !== "");
-	if (lines.some((line) => line.trimStart().startsWith("ERROR"))) return null;
-	return lines.map(unescapeField);
+function asRecord(value: unknown): Record<string, unknown> | null {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function stringField(record: Record<string, unknown>, key: string): string | null {
+	const value = record[key];
+	return typeof value === "string" && value !== "" ? value : null;
+}
+
+function numberField(record: Record<string, unknown>, key: string): number | null {
+	const value = record[key];
+	return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Whether a parsed body is the bare KIP response: a string `status` over a `results` array. */
+function isKipResponse(body: unknown): body is KipResponse {
+	const record = asRecord(body);
+	return record !== null && typeof record.status === "string" && Array.isArray(record.results);
+}
+
+/**
+ * The closed reason for one KIP error object. A missing MemorySpace is the caller's space being refused;
+ * every other engine refusal is a `bad-response` — the closed reason set has no finer word for it, and the
+ * engine's own code stays on the wire log, never in a result.
+ */
+function mapError(error: KipErrorObject | undefined): NexusReason {
+	if (
+		error?.code === "NotFoundOrNotVisible" &&
+		typeof error.message === "string" &&
+		error.message.startsWith("MemorySpace")
+	) {
+		return "space-refused";
+	}
+	return "bad-response";
+}
+
+/** The failure one operation result carries, or null when the operation settled (succeeded, or a dry run's `no_effect`). */
+function opFailure(op: KipOperationResult): NexusReason | null {
+	if (op.status === "succeeded" || op.status === "no_effect") return null;
+	return mapError(op.error);
+}
+
+/** The first failure across a batch's results, or null when every operation settled. */
+function firstFailure(results: KipOperationResult[]): NexusReason | null {
+	for (const op of results) {
+		const failure = opFailure(op);
+		if (failure !== null) return failure;
+	}
+	return null;
+}
+
+/** The declared language for one raw command, from its leading verb; the parsed command stays authoritative server-side. */
+function languageFor(command: string): KipLanguage {
+	const verb = (/^\s*([A-Za-z]+)/.exec(command)?.[1] ?? "").toUpperCase();
+	if (verb === "FIND") return "KQL";
+	if (["DESCRIBE", "LIST", "SEARCH", "VERIFY", "VALIDATE", "PREVIEW", "HISTORY", "CHANGES", "EXPORT"].includes(verb)) {
+		return "META";
+	}
+	return "KML";
+}
+
+/** The `changes` list of a write result: the elements one operation created, updated or purged. */
+function changesOf(op: KipOperationResult): Record<string, unknown>[] | null {
+	const result = asRecord(op.result);
+	if (result === null || !Array.isArray(result.changes)) return null;
+	const changes: Record<string, unknown>[] = [];
+	for (const change of result.changes) {
+		const record = asRecord(change);
+		if (record === null) return null;
+		changes.push(record);
+	}
+	return changes;
 }
 
 /**
@@ -188,20 +257,18 @@ export function createAndaClient(
 		lifecycle = transitionNexus(lifecycle, event).state;
 	}
 
-	/** One bounded request, one attempt: KIP writes are not retried blind, and a 5xx answers `unavailable` at once. */
-	async function send(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number | undefined): Promise<Sent> {
+	/** One bounded GET, one attempt; the health read only. A 5xx answers `unavailable` at once. */
+	async function send(path: string, timeoutMs: number | undefined): Promise<Sent> {
 		if (config === null) return { ok: false, reason: "not-configured" };
 		if (base === null) return { ok: false, reason: "unavailable" };
 		const headers: Record<string, string> = { accept: "application/json" };
-		if (body !== undefined) headers["content-type"] = "application/json";
 		if (config.apiKey !== undefined) headers.authorization = `Bearer ${config.apiKey}`;
 		const started = performance.now();
 		let response: Response;
 		try {
 			response = await fetchImpl(new URL(path, base).toString(), {
-				method,
+				method: "GET",
 				headers,
-				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				signal: AbortSignal.timeout(effectiveTimeout(timeoutMs)),
 			});
 		} catch (cause) {
@@ -224,37 +291,133 @@ export function createAndaClient(
 	}
 
 	/**
-	 * One space-scoped KIP command over JSON-RPC. The `IN SPACE` prefix is part of the command built here, so
-	 * the post-construction cap is measured on the whole string. A JSON-RPC `error`, or a result whose `output`
-	 * is not a string, is `bad-response`.
+	 * One envelope POST, one attempt: KIP writes are not retried blind. The KIP response body is parsed on
+	 * every HTTP status — a failed execution (400), a partial batch (207) and a missing Space or element
+	 * (404) all carry one — and only a body that is not a KIP response falls back to status mapping.
 	 */
-	async function execute(space: string, inner: string, timeoutMs?: number): Promise<NexusResult<string>> {
+	async function sendKip(request: KipExecuteRequest, timeoutMs: number | undefined): Promise<KipSent> {
 		if (config === null) return { ok: false, reason: "not-configured" };
-		if (!validSpace(space)) return { ok: false, reason: "space-refused" };
-		const command = `IN SPACE "${space}" ${inner}`;
-		if (command.length > MAX_ANDA_COMMAND_CHARS) return { ok: false, reason: "input-refused" };
-		const request: KipExecuteRequest = {
-			jsonrpc: "2.0",
-			id: nextId,
-			method: "execute_kip",
-			params: { command },
+		if (base === null) return { ok: false, reason: "unavailable" };
+		const headers: Record<string, string> = { accept: "application/json", "content-type": "application/json" };
+		if (config.apiKey !== undefined) headers.authorization = `Bearer ${config.apiKey}`;
+		const started = performance.now();
+		let response: Response;
+		try {
+			response = await fetchImpl(new URL("kip", base).toString(), {
+				method: "POST",
+				headers,
+				body: JSON.stringify(request),
+				signal: AbortSignal.timeout(effectiveTimeout(timeoutMs)),
+			});
+		} catch (cause) {
+			return { ok: false, reason: classify(cause) };
+		}
+		let parsed: unknown;
+		try {
+			parsed = await response.json();
+		} catch (cause) {
+			if (isTimeout(cause)) return { ok: false, reason: "timeout" };
+			return { ok: false, reason: response.status === 429 || response.status >= 500 ? "unavailable" : "bad-response" };
+		}
+		lastLatencyMs = Math.max(0, Math.round(performance.now() - started));
+		if (isKipResponse(parsed)) return { ok: true, response: parsed };
+		if (response.status === 413) return { ok: false, reason: "input-refused" };
+		if (response.status === 429 || response.status >= 500) return { ok: false, reason: "unavailable" };
+		return { ok: false, reason: "bad-response" };
+	}
+
+	interface ExecuteOptions {
+		idempotencyKey?: string;
+		actor?: string;
+		dryRun?: boolean;
+		timeoutMs?: number;
+	}
+
+	/**
+	 * Run one batch of operations in one envelope against `space` (null: no Space named, the server's
+	 * default context — `LIST SPACES` is the one such call). The envelope's execution key is the write's
+	 * idempotency key, and the actor rides as the envelope's audit `context.client`. Transport and
+	 * envelope-level failures answer here; per-operation failures are the caller's to read.
+	 */
+	async function executeOps(
+		space: string | null,
+		operations: KipOperation[],
+		opts: ExecuteOptions = {},
+	): Promise<NexusResult<KipOperationResult[]>> {
+		if (config === null) return { ok: false, reason: "not-configured" };
+		if (space !== null && !validSpace(space)) return { ok: false, reason: "space-refused" };
+		for (const op of operations) {
+			if (op.command.length > MAX_ANDA_COMMAND_CHARS) return { ok: false, reason: "input-refused" };
+		}
+		const envelope: KipRequestEnvelope = {
+			kip: "2.0",
+			...(space === null ? {} : { space: { id: space } }),
+			execution: {
+				mode: "independent",
+				...(opts.idempotencyKey === undefined ? {} : { idempotency_key: opts.idempotencyKey }),
+			},
+			operations,
+			...(opts.actor === undefined ? {} : { context: { client: opts.actor } }),
+			...(opts.dryRun === true ? { options: { dry_run: true } } : {}),
 		};
+		const request: KipExecuteRequest = { jsonrpc: "2.0", id: nextId, method: "execute_kip", params: envelope };
 		nextId += 1;
-		const sent = await send("POST", "kip", request, timeoutMs);
+		const sent = await sendKip(request, opts.timeoutMs);
 		if (!sent.ok) return sent;
-		if (sent.body === null || typeof sent.body !== "object" || Array.isArray(sent.body)) return { ok: false, reason: "bad-response" };
-		const rpcError: unknown = Reflect.get(sent.body, "error");
-		if (rpcError !== undefined && rpcError !== null) return { ok: false, reason: "bad-response" };
-		const result: unknown = Reflect.get(sent.body, "result");
-		const output: unknown = result !== null && typeof result === "object" ? Reflect.get(result, "output") : undefined;
-		if (typeof output !== "string") return { ok: false, reason: "bad-response" };
-		return { ok: true, value: output };
+		const { response } = sent;
+		if (response.results.length === 0 && response.error !== undefined) {
+			return { ok: false, reason: mapError(response.error) };
+		}
+		if (response.status === "outcome_unknown") return { ok: false, reason: "bad-response" };
+		return { ok: true, value: response.results };
+	}
+
+	/** The hits of one SEARCH result, strictly read: a result without a `hits` array is not a search answer. */
+	function searchHits(op: KipOperationResult): Record<string, unknown>[] | null {
+		const result = asRecord(op.result);
+		if (result === null || !Array.isArray(result.hits)) return null;
+		const hits: Record<string, unknown>[] = [];
+		for (const hit of result.hits) {
+			const record = asRecord(hit);
+			if (record === null) return null;
+			hits.push(record);
+		}
+		return hits;
+	}
+
+	/**
+	 * One SEARCH hit as a recall hit. The text is the element's own words — an evidence payload, else a
+	 * concept's `text` or `summary` attribute, else the search snippet; the concept is the element's name
+	 * when it has one, else its id. Provenance is the transaction that formed the element; the Nexus names
+	 * no actor on a hit, so actor stays null.
+	 */
+	function toRecallHit(hit: Record<string, unknown>): RecallHit | null {
+		const element = asRecord(hit.element) ?? {};
+		const attributes = asRecord(element.attributes) ?? {};
+		const payload = asRecord(element.payload) ?? {};
+		const system = asRecord(element._system) ?? {};
+		const id = stringField(hit, "id") ?? stringField(element, "id");
+		const name = stringField(element, "name");
+		const text =
+			stringField(payload, "inline") ??
+			stringField(attributes, "text") ??
+			stringField(attributes, "summary") ??
+			stringField(hit, "snippet") ??
+			name;
+		if (id === null || text === null) return null;
+		return {
+			concept: name ?? id,
+			text,
+			score: numberField(hit, "score") ?? 0,
+			actor: null,
+			provenance: stringField(system, "created_tx"),
+		};
 	}
 
 	async function health(timeoutMs?: number): Promise<NexusResult<NexusHealth>> {
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
-			const sent = await send("GET", ".", undefined, timeoutMs);
+			const sent = await send(".", timeoutMs);
 			if (!sent.ok) {
 				applyHealth("probe_failed");
 				return sent;
@@ -265,13 +428,24 @@ export function createAndaClient(
 			}
 			const namedVersion: unknown = Reflect.get(sent.body, "version");
 			const healthVersion = typeof namedVersion === "string" && namedVersion !== "" ? namedVersion : null;
-			const namedSpaces: unknown = Reflect.get(sent.body, "spaces");
-			const spaces = Array.isArray(namedSpaces)
-				? namedSpaces.length
-				: typeof namedSpaces === "number" && Number.isInteger(namedSpaces) && namedSpaces >= 0
-					? namedSpaces
-					: null;
 			version = healthVersion;
+			// `GET /` names no spaces; the count is a `LIST SPACES` envelope call, best-effort: the read
+			// failing degrades the probe to partial, it does not fail a health the server itself answered.
+			let spaces: number | null = null;
+			const listed = await executeOps(null, [{ language: "META", command: "LIST SPACES" }], {
+				...(timeoutMs === undefined ? {} : { timeoutMs }),
+			});
+			if (listed.ok) {
+				const op = listed.value[0];
+				if (op !== undefined && opFailure(op) === null) {
+					const result = op.result;
+					if (Array.isArray(result)) spaces = result.length;
+					else {
+						const wrapped = asRecord(result);
+						if (wrapped !== null && Array.isArray(wrapped.spaces)) spaces = wrapped.spaces.length;
+					}
+				}
+			}
 			applyHealth(spaces === null ? "probe_partial" : "probe_ok");
 			return { ok: true, value: { version: healthVersion, spaces, latencyMs: sent.latencyMs } };
 		} catch (cause) {
@@ -284,7 +458,18 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(command)) return { ok: false, reason: "input-refused" };
-			return await execute(space, command, timeoutMs);
+			const sent = await executeOps(space, [{ language: languageFor(command), command }], {
+				...(timeoutMs === undefined ? {} : { timeoutMs }),
+			});
+			if (!sent.ok) return sent;
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) return { ok: false, reason: failure };
+			if (typeof op.result === "string") return { ok: true, value: op.result };
+			if (op.result !== undefined && op.result !== null) return { ok: true, value: JSON.stringify(op.result) };
+			if (op.receipt !== undefined) return { ok: true, value: JSON.stringify(op.receipt) };
+			return { ok: false, reason: "bad-response" };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -298,13 +483,27 @@ export function createAndaClient(
 			if (typeof input.text !== "string" || input.text === "" || input.text.length > MAX_ANDA_TEXT_CHARS) {
 				return { ok: false, reason: "input-refused" };
 			}
-			const inner = `UPSERT CONCEPT KEY "${escapeField(input.idempotencyKey)}" ACTOR "${escapeField(input.actor)}" TEXT "${escapeField(input.text)}"`;
-			const sent = await execute(input.space, inner);
+			// An observation lands as Evidence: the caller's key is both the evidence's CLIENT KEY and the
+			// envelope's idempotency key, so a replay answers the original receipt instead of forming twice.
+			const command = `CREATE EVIDENCE ?e { CLIENT KEY "${escapeField(input.idempotencyKey)}" SET FIELDS { evidence_class: "observation", payload: "${escapeField(input.text)}" } }`;
+			const sent = await executeOps(input.space, [{ language: "KML", command }], {
+				idempotencyKey: input.idempotencyKey,
+				actor: input.actor,
+			});
 			if (!sent.ok) return sent;
-			const receipt = /receipt "([^"]+)"/.exec(sent.value);
-			const formed = /\bformed (\d+)\b/.exec(sent.value);
-			if (receipt === null || formed === null) return { ok: false, reason: "bad-response" };
-			return { ok: true, value: { receiptId: unescapeField(receipt[1] ?? ""), formed: Number(formed[1]) } };
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) return { ok: false, reason: failure };
+			const receiptId = op.receipt?.tx_id;
+			if (receiptId === undefined || receiptId === "") return { ok: false, reason: "bad-response" };
+			const changes = changesOf(op);
+			const formed =
+				changes !== null
+					? changes.filter((change) => change.op === "create").length
+					: (op.receipt?.change_summary?.by_op.create ?? null);
+			if (formed === null) return { ok: false, reason: "bad-response" };
+			return { ok: true, value: { receiptId, formed } };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -317,22 +516,29 @@ export function createAndaClient(
 			if (!nonEmpty(input.query) || input.query.length > MAX_ANDA_QUERY_CHARS || !validLimit(input.limit)) {
 				return { ok: false, reason: "input-refused" };
 			}
-			// `tokenBudget` has no spelling in the KIP text command; the nexus default applies.
-			const sent = await execute(input.space, `SEARCH "${escapeField(input.query)}"`);
+			// `tokenBudget` has no spelling in a KIP search; the nexus default applies. Recall reads both
+			// searchable kinds in one envelope: concepts and evidence, merged by the Nexus's own score.
+			const limitClause = input.limit === undefined ? "" : ` LIMIT ${input.limit}`;
+			const query = escapeField(input.query);
+			const sent = await executeOps(input.space, [
+				{ language: "META", command: `SEARCH CONCEPT "${query}"${limitClause}` },
+				{ language: "META", command: `SEARCH EVIDENCE "${query}"${limitClause}` },
+			]);
 			if (!sent.ok) return sent;
-			const lines = outputLines(sent.value);
-			if (lines === null) return { ok: false, reason: "bad-response" };
-			const limited = input.limit === undefined ? lines : lines.slice(0, input.limit);
-			// One line is one hit; the score is the rank within this recall (first line strongest), and the
-			// provenance is the space the hit was read from. KIP text names no actor, so actor stays null.
-			const hits: RecallHit[] = limited.map((text, index) => ({
-				concept: text,
-				text,
-				score: 1 / (index + 1),
-				actor: null,
-				provenance: input.space,
-			}));
-			return { ok: true, value: { hits, briefing: null } };
+			const failure = firstFailure(sent.value);
+			if (failure !== null) return { ok: false, reason: failure };
+			const hits: RecallHit[] = [];
+			for (const op of sent.value) {
+				const raw = searchHits(op);
+				if (raw === null) return { ok: false, reason: "bad-response" };
+				for (const hit of raw) {
+					const mapped = toRecallHit(hit);
+					if (mapped === null) return { ok: false, reason: "bad-response" };
+					hits.push(mapped);
+				}
+			}
+			hits.sort((a, b) => b.score - a.score);
+			return { ok: true, value: { hits: input.limit === undefined ? hits : hits.slice(0, input.limit), briefing: null } };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -346,12 +552,20 @@ export function createAndaClient(
 			if (typeof input.text !== "string" || input.text === "" || input.text.length > MAX_ANDA_TEXT_CHARS) {
 				return { ok: false, reason: "input-refused" };
 			}
-			const inner = `UPDATE CONCEPT ID "${escapeField(input.assertionId)}" TEXT "${escapeField(input.text)}" KEY "${escapeField(input.idempotencyKey)}"`;
-			const sent = await execute(input.space, inner);
+			// The correction sets the element's `text` attribute under the envelope's idempotency key, so a
+			// replay revises once. The Nexus refuses this against evidence (it is corrected, never
+			// rewritten) and against a missing element; both map through the operation failure.
+			const command = `UPDATE "${escapeField(input.assertionId)}" SET ATTRIBUTES { text: "${escapeField(input.text)}" }`;
+			const sent = await executeOps(input.space, [{ language: "KML", command }], {
+				idempotencyKey: input.idempotencyKey,
+				actor: "substrate",
+			});
 			if (!sent.ok) return sent;
-			const revised = /\brevised (true|false)\b/.exec(sent.value);
-			if (revised === null) return { ok: false, reason: "bad-response" };
-			return { ok: true, value: { revised: revised[1] === "true" } };
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) return { ok: false, reason: failure };
+			return { ok: true, value: { revised: true } };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -362,14 +576,30 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(input.space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(input.assertionId) || typeof input.dryRun !== "boolean") return { ok: false, reason: "input-refused" };
-			// A dry run is a no-op plan: no command is sent, write or read, and nothing is claimed about the
-			// assertion beyond that it was not forgotten by this call.
-			if (input.dryRun) return { ok: true, value: { forgotten: false, dryRun: true } };
-			const sent = await execute(input.space, `DELETE CONCEPT ID "${escapeField(input.assertionId)}"`);
+			// KIP's forget is PURGE; a dry run rehearses the same command under the envelope's `dry_run`
+			// option, so the answer is the Nexus's own rehearsal, not a local guess.
+			const command = `PURGE "${escapeField(input.assertionId)}" CONFIRM "PURGE"`;
+			const sent = await executeOps(input.space, [{ language: "KML", command }], { dryRun: input.dryRun });
 			if (!sent.ok) return sent;
-			const forgotten = /\bforgotten (true|false)\b/.exec(sent.value);
-			if (forgotten === null) return { ok: false, reason: "bad-response" };
-			return { ok: true, value: { forgotten: forgotten[1] === "true", dryRun: false } };
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) {
+				// A missing element is a settled answer for forget, not an error: there was nothing to
+				// forget. (A missing Space keeps its own reason through mapError.)
+				if (op.error?.code === "NotFoundOrNotVisible" && failure === "bad-response") {
+					return { ok: true, value: { forgotten: false, dryRun: input.dryRun } };
+				}
+				return { ok: false, reason: failure };
+			}
+			if (!input.dryRun) return { ok: true, value: { forgotten: true, dryRun: false } };
+			// The rehearsal says what it would erase in its warnings; silence (or an empty change list)
+			// means the element is already gone and there would be nothing to forget.
+			const wouldErase = (op.warnings ?? []).some((warning) =>
+				(typeof warning === "string" ? warning : (warning.message ?? "")).includes("would erase"),
+			);
+			const changes = changesOf(op);
+			return { ok: true, value: { forgotten: wouldErase || (changes !== null && changes.length > 0), dryRun: true } };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -380,11 +610,21 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!nonEmpty(topic) || topic.length > MAX_ANDA_QUERY_CHARS) return { ok: false, reason: "input-refused" };
-			const sent = await execute(space, `SEARCH "${escapeField(topic)}" LIMIT 1`);
+			const query = escapeField(topic);
+			const sent = await executeOps(space, [
+				{ language: "META", command: `SEARCH CONCEPT "${query}" LIMIT 1` },
+				{ language: "META", command: `SEARCH EVIDENCE "${query}" LIMIT 1` },
+			]);
 			if (!sent.ok) return sent;
-			const lines = outputLines(sent.value);
-			if (lines === null) return { ok: false, reason: "bad-response" };
-			return { ok: true, value: { known: lines.length > 0 } };
+			const failure = firstFailure(sent.value);
+			if (failure !== null) return { ok: false, reason: failure };
+			let known = false;
+			for (const op of sent.value) {
+				const raw = searchHits(op);
+				if (raw === null) return { ok: false, reason: "bad-response" };
+				if (raw.length > 0) known = true;
+			}
+			return { ok: true, value: { known } };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -395,25 +635,49 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!validLimit(limit)) return { ok: false, reason: "input-refused" };
-			const sent = await execute(space, "FIND Commitment");
-			if (!sent.ok) return sent;
-			const lines = outputLines(sent.value);
-			if (lines === null) return { ok: false, reason: "bad-response" };
-			const limited = limit === undefined ? lines : lines.slice(0, limit);
-			// Best-effort per line: a `kind:id text` head names its own kind and id; a plain line is a commitment
-			// (that is what was asked for) with its position in this answer as its id. A due time is read only
-			// when the line carries an ISO-looking date.
-			const items: AttentionItem[] = limited.map((line, index) => {
-				const headed = /^(commitment|watch):(\S+)\s+(.*)$/i.exec(line);
-				const due = /\b(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)\b/.exec(line);
-				return {
-					kind: headed?.[1]?.toLowerCase() === "watch" ? "watch" : "commitment",
-					id: headed?.[2] ?? `${space}:${index}`,
-					text: headed?.[3] ?? line,
-					dueAt: due?.[1] ?? null,
-				};
+			// Attention is the space's open commitments and armed watches, read with one FIND per kind.
+			// Settled items (a fulfilled/cancelled/expired commitment, a fired/expired/disarmed watch) are
+			// not attention and are filtered here; the rest sort due-first, undated last.
+			const kinds = [
+				{ type: "Commitment", kind: "commitment", open: new Set(["pending", "blocked"]) },
+				{ type: "Watch", kind: "watch", open: new Set(["armed"]) },
+			] as const;
+			const items: AttentionItem[] = [];
+			for (const { type, kind, open } of kinds) {
+				const command = `FIND(?c, ?c.name, ?c.summary, ?c.due_at) WHERE { ?c CONCEPT {type: "${type}"} }`;
+				const sent = await executeOps(space, [{ language: "KQL", command }]);
+				if (!sent.ok) return sent;
+				const op = sent.value[0];
+				if (op === undefined) return { ok: false, reason: "bad-response" };
+				const failure = opFailure(op);
+				if (failure !== null) return { ok: false, reason: failure };
+				// A FIND result is a list of projection rows: one row per element, holding the projected
+				// values in order — the element itself first, then the field values (attribute slots
+				// project as null; attributes are not fields, so the element carries everything).
+				const rows = Array.isArray(op.result) ? op.result : [];
+				for (const raw of rows) {
+					const row = asRecord(Array.isArray(raw) ? raw[0] : raw);
+					if (row === null) return { ok: false, reason: "bad-response" };
+					const id = stringField(row, "id");
+					if (id === null) return { ok: false, reason: "bad-response" };
+					const attributes = asRecord(row.attributes) ?? {};
+					const status = stringField(attributes, "status");
+					if (status !== null && !open.has(status)) continue;
+					items.push({
+						kind,
+						id,
+						text: stringField(attributes, "summary") ?? stringField(row, "name") ?? "",
+						dueAt: stringField(attributes, "due_at"),
+					});
+				}
+			}
+			items.sort((a, b) => {
+				if (a.dueAt === null && b.dueAt === null) return 0;
+				if (a.dueAt === null) return 1;
+				if (b.dueAt === null) return -1;
+				return a.dueAt < b.dueAt ? -1 : a.dueAt > b.dueAt ? 1 : 0;
 			});
-			return { ok: true, value: items };
+			return { ok: true, value: limit === undefined ? items : items.slice(0, limit) };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -424,20 +688,45 @@ export function createAndaClient(
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
 			if (!(SETTLEMENT_SCOPES as readonly string[]).includes(scope)) return { ok: false, reason: "input-refused" };
-			const sent = await execute(space, "DESCRIBE PRIMER");
+			const sent = await executeOps(space, [{ language: "META", command: "DESCRIBE PRIMER" }]);
 			if (!sent.ok) return sent;
-			const count = (key: string): number | null => {
-				const match = new RegExp(`^${key}:\\s*(\\d+)\\s*$`, "m").exec(sent.value);
-				return match === null ? null : Number(match[1]);
-			};
-			const formedSinceLast = count("formed_since_last");
-			const corrections = count("corrections");
-			const commitmentsDue = count("commitments_due");
-			const archived = count("archived");
-			if (formedSinceLast === null || corrections === null || commitmentsDue === null || archived === null) {
-				return { ok: false, reason: "bad-response" };
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) return { ok: false, reason: failure };
+			// The primer document rides as a JSON object, or as JSON text under a `document` key. The four
+			// settlement counts are read wherever a primer prints them (the document, its contents, or a
+			// nested counts block); a primer without every count — the pinned Nexus's included — is
+			// `bad-response`, never a zero-filled report.
+			let doc = asRecord(op.result);
+			if (doc !== null && typeof doc.document === "string") {
+				try {
+					doc = asRecord(JSON.parse(doc.document));
+				} catch {
+					return { ok: false, reason: "bad-response" };
+				}
 			}
-			return { ok: true, value: { scope, formedSinceLast, corrections, commitmentsDue, archived } };
+			if (doc === null) return { ok: false, reason: "bad-response" };
+			const contents = asRecord(doc.contents);
+			const candidates = [doc, contents, contents === null ? null : asRecord(contents.counts)];
+			const keys = ["formed_since_last", "corrections", "commitments_due", "archived"] as const;
+			for (const candidate of candidates) {
+				if (candidate === null) continue;
+				const values = keys.map((key) => numberField(candidate, key));
+				if (values.every((value) => value !== null)) {
+					return {
+						ok: true,
+						value: {
+							scope,
+							formedSinceLast: values[0] ?? 0,
+							corrections: values[1] ?? 0,
+							commitmentsDue: values[2] ?? 0,
+							archived: values[3] ?? 0,
+						},
+					};
+				}
+			}
+			return { ok: false, reason: "bad-response" };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}
@@ -447,10 +736,18 @@ export function createAndaClient(
 		try {
 			if (config === null) return { ok: false, reason: "not-configured" };
 			if (!validSpace(space)) return { ok: false, reason: "space-refused" };
-			const sent = await execute(space, "EXPORT");
+			// The attempt is real — the only export the pinned Nexus has — and its outcome is mapped, never
+			// dressed up: a refusal is the operation's failure, and even a success is one proposition's
+			// capsule, not the digest of the space the port promises. Both answer `bad-response` until a
+			// whole-space export exists (Wave D / F10).
+			const command = "EXPORT CAPSULE ?p WHERE { ?p PROPOSITION (?s, ?pred, ?o) }";
+			const sent = await executeOps(space, [{ language: "META", command }]);
 			if (!sent.ok) return sent;
-			const encoded = new TextEncoder().encode(sent.value);
-			return { ok: true, value: { digest: createHash("sha256").update(encoded).digest("hex"), bytes: encoded.length } };
+			const op = sent.value[0];
+			if (op === undefined) return { ok: false, reason: "bad-response" };
+			const failure = opFailure(op);
+			if (failure !== null) return { ok: false, reason: failure };
+			return { ok: false, reason: "bad-response" };
 		} catch (cause) {
 			return { ok: false, reason: classify(cause) };
 		}

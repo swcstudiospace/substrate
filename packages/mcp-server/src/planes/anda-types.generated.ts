@@ -11,15 +11,43 @@
  * ldclabs/anda-db@27d4e16bc13471380c9ac9d7a1a35c40920c486f.
  */
 
-export type KipExecuteRequest = { jsonrpc: string, id: number, method: string, params: KipCommandParams, };
+export type KipExecuteRequest = { jsonrpc: string, id: number, method: string, params: KipRequestEnvelope, };
 
-export type KipCommandParams = { command: string, };
+export type KipRequestEnvelope = { kip: string, request_id?: string, space?: KipSpaceSelector, execution?: KipExecution, operations: Array<KipOperation>, context?: KipRequestContext, options?: KipRequestOptions, };
 
-export type KipExecuteResponse = { jsonrpc: string, id: number, result?: KipResult, error?: KipError, };
+export type KipSpaceSelector = { id?: string, uri?: string, };
 
-export type KipResult = { output?: string, };
+export type KipExecution = { mode: KipExecutionMode, on_error?: KipOnError, idempotency_key?: string, };
 
-export type KipError = { code: number, message: string, };
+export type KipExecutionMode = "independent" | "sequence" | "atomic";
+
+export type KipOnError = "stop" | "continue";
+
+export type KipOperation = { op_id?: string, language?: KipLanguage, command: string, };
+
+export type KipLanguage = "KQL" | "KML" | "META";
+
+export type KipRequestContext = { client?: string, purpose?: string, };
+
+export type KipRequestOptions = { dry_run?: boolean, };
+
+export type KipResponse = { kip: string, request_id?: string, status: KipResponseStatus, results: Array<KipOperationResult>, error?: KipErrorObject, };
+
+export type KipResponseStatus = "succeeded" | "failed" | "partial" | "outcome_unknown";
+
+export type KipOperationResult = { op_id?: string, status: KipOperationStatus, result?: unknown, error?: KipErrorObject, receipt?: KipReceipt, warnings?: Array<KipWarning> | undefined, };
+
+export type KipOperationStatus = "succeeded" | "failed" | "skipped" | "rolled_back" | "no_effect";
+
+export type KipErrorObject = { code: string, category?: string, message: string, hint?: string, };
+
+export type KipWarning = string | { code: string, message?: string, };
+
+export type KipReceipt = { status: KipReceiptStatus, tx_id?: string, space_id?: string, space_seq?: number, change_summary?: KipChangeSummary, };
+
+export type KipChangeSummary = { by_op: { [key in string]: number }, elements: number, };
+
+export type KipReceiptStatus = "committed" | "no_effect" | "pending" | "unknown";
 
 export type MemoryIntent = "observe" | "recall" | "revise" | "feedback" | "forget";
 
