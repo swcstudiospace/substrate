@@ -279,4 +279,18 @@ describe("the near-duplicate call", () => {
 		const result = await client().neardup(sent);
 		expect(result.ok === false && result.error.kind).toBe("invalid");
 	});
+
+	test("disables the fetch-level timeout so the configured budget is the one deadline", async () => {
+		let seenInit: (RequestInit & { timeout?: number }) | undefined;
+		const fetchImpl = (async (_url: unknown, init?: RequestInit & { timeout?: number }) => {
+			seenInit = init;
+			return new Response(JSON.stringify({ error: "nope" }), { status: 401 });
+		}) as unknown as typeof fetch;
+		const result = await createCorpusClient({ url: "http://127.0.0.1:9", token: "tok-1", timeoutMs: 14_700_000, fetchImpl }).status();
+		expect(result.ok).toBe(false);
+		// The runtime fetch would otherwise cut the request at its own 300s ceiling, long before a bulk
+		// batch's configured budget elapsed; the abort signal must still carry that budget.
+		expect(seenInit?.timeout).toBe(0);
+		expect(seenInit?.signal).toBeInstanceOf(AbortSignal);
+	});
 });
