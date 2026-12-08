@@ -471,7 +471,7 @@ export class AndaFake {
 		if (command.startsWith("PURGE")) {
 			const id = fields[0] ?? "";
 			const element = fakeSpace.elements.get(id);
-			if (element === undefined) {
+			if (element === undefined || element.purged) {
 				return {
 					status: "failed",
 					error: {
