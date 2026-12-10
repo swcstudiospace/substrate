@@ -97,8 +97,8 @@ describe("buildFabricStatus", () => {
 	});
 
 	test("a TEI with no pin and no embed yet still shows the model /info named, and says it was only observed", () => {
-		const facts = healthyFacts({ tei: { endpointClass: "loopback", model: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 } });
-		expect(rowOf(facts, "tei").detail).toEqual({ model: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 });
+		const facts = healthyFacts({ tei: { endpointClass: "loopback", model: "seen-model", observedModel: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 } });
+		expect(rowOf(facts, "tei").detail).toEqual({ model: "seen-model", observedModel: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 });
 	});
 
 	test("a configured TEI that does not answer or whose breaker is open is unavailable, a half-open one degraded", () => {

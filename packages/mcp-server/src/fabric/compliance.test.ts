@@ -43,11 +43,11 @@ describe("buildFabricCompliance", () => {
 	});
 
 	test("a TEI URL that is neither loopback nor an allowed proxy fails the TEI endpoint check; loopback and proxy pass; unset is not applicable", () => {
-		const direct = check(healthyFacts({ tei: { endpointClass: "direct", model: "m", modelSource: "pinned", dimension: 3, latencyMs: 1 } }), "tei-endpoint-private");
+		const direct = check(healthyFacts({ tei: { endpointClass: "direct", model: "m", observedModel: null, modelSource: "pinned", dimension: 3, latencyMs: 1 } }), "tei-endpoint-private");
 		expect(direct.status).toBe("FAIL");
 		expect(direct.evidence).not.toContain("http");
 		expect(check(healthyFacts(), "tei-endpoint-private")).toMatchObject({ status: "PASS", evidence: "tei endpoint is loopback" });
-		const proxied = healthyFacts({ tei: { endpointClass: "proxy", model: "m", modelSource: "pinned", dimension: 3, latencyMs: 1 } });
+		const proxied = healthyFacts({ tei: { endpointClass: "proxy", model: "m", observedModel: null, modelSource: "pinned", dimension: 3, latencyMs: 1 } });
 		expect(check(proxied, "tei-endpoint-private").status).toBe("PASS");
 		expect(check(unconfiguredFacts(), "tei-endpoint-private").status).toBe("NOT_APPLICABLE");
 	});
@@ -91,9 +91,9 @@ describe("buildFabricCompliance", () => {
 	});
 
 	test("a model only observed from /info is reported and passes the redaction check, and a secret-shaped one fails it", () => {
-		const observed = healthyFacts({ tei: { endpointClass: "loopback", model: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 } });
+		const observed = healthyFacts({ tei: { endpointClass: "loopback", model: "seen-model", observedModel: "seen-model", modelSource: "observed", dimension: null, latencyMs: 9 } });
 		expect(check(observed, "report-redaction").status).toBe("PASS");
-		const leaky = healthyFacts({ tei: { endpointClass: "loopback", model: `sk-${"a".repeat(24)}`, modelSource: "observed", dimension: null, latencyMs: 9 } });
+		const leaky = healthyFacts({ tei: { endpointClass: "loopback", model: `sk-${"a".repeat(24)}`, observedModel: `sk-${"a".repeat(24)}`, modelSource: "observed", dimension: null, latencyMs: 9 } });
 		expect(check(leaky, "report-redaction").status).toBe("FAIL");
 	});
 
@@ -192,5 +192,25 @@ describe("E28: swarm lease heartbeat check", () => {
 		expect(fail).toMatchObject({ status: "FAIL", evidence: "3 live lease(s) without heartbeat for 2 TTLs" });
 		expect(check(healthyFacts({ leaseDrift: { staleHeartbeat: 0 } }), "swarm-lease-heartbeat").status).toBe("PASS");
 		expect(check(healthyFacts(), "swarm-lease-heartbeat")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no lease-drift reading" });
+	});
+});
+
+describe("H52: TEI model drift check", () => {
+	const withTei = (patch: Partial<FabricFacts["tei"]>) =>
+		healthyFacts({ tei: { endpointClass: "loopback", model: "pinned-model", observedModel: "pinned-model", modelSource: "pinned", dimension: 384, latencyMs: 12, ...patch } });
+
+	test("the observed model agreeing with the expected model passes, naming the model", () => {
+		expect(check(withTei({}), "tei-model-drift")).toEqual({ id: "tei-model-drift", status: "PASS", evidence: "model pinned-model agrees with /info" });
+	});
+
+	test("a different model named by /info fails, naming expected against observed", () => {
+		expect(check(withTei({ observedModel: "other-model" }), "tei-model-drift")).toEqual({ id: "tei-model-drift", status: "FAIL", evidence: "expected model pinned-model but /info named other-model" });
+	});
+
+	test("nothing observed, nothing expected, and no pin to drift from are each not applicable, naming why", () => {
+		expect(check(withTei({ observedModel: null }), "tei-model-drift")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no model named by /info yet" });
+		expect(check(withTei({ model: null }), "tei-model-drift")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no expected model to compare /info against" });
+		expect(check(withTei({ modelSource: "none" }), "tei-model-drift").status).toBe("NOT_APPLICABLE");
+		expect(check(withTei({ modelSource: "observed", observedModel: "elsewhere" }), "tei-model-drift").status).toBe("NOT_APPLICABLE");
 	});
 });

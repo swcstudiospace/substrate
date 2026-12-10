@@ -272,9 +272,18 @@ describeLive("the skills registry against a live index", () => {
 		}
 	});
 
+	test("the proposed count spans every repo and drops when a proposal is declined (H51)", async () => {
+		const before = await a.proposedSkillCount();
+		await a.upsertProposedSkill(proposal({ name: "count-skill", pr_number: 77 }));
+		expect(await a.proposedSkillCount()).toBe(before + 1);
+		const declined = await a.decideSkill(decision({ name: "count-skill", pr_number: 77, decision: "decline", merge_sha: null }));
+		expect(declined).toMatchObject({ outcome: "applied", row: { state: "declined" } });
+		expect(await a.proposedSkillCount()).toBe(before);
+	});
+
 	test("nothing in the store deletes: every row written above is still there", async () => {
 		const rows = (await raw`select count(*)::int as n from skills_registry where repo = ${REPO}`) as Array<{ n: number }>;
-		// idem, known, unproposed, walk, no-skill, race, evolving (three), the hyphen pair (two) and two retired pairs (four) = 15 rows; "never-approved" left none.
-		expect(rows[0]?.n).toBe(15);
+		// idem, known, unproposed, walk, no-skill, race, evolving (three), the hyphen pair (two), two retired pairs (four) and count-skill = 16 rows; "never-approved" left none.
+		expect(rows[0]?.n).toBe(16);
 	});
 });

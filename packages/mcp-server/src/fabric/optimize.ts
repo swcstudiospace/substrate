@@ -29,14 +29,20 @@ export const CACHE_HIT_RATE_MIN_READS = 100;
 export const ROLLUP_STALE_SECONDS = 7200;
 /** F32: a full day without a graph lifecycle event while history exists means the claim/heartbeat flow has gone quiet. */
 export const GRAPH_HISTORY_SILENT_SECONDS = 86400;
+/** H54: a full day (the GRAPH_HISTORY_SILENT_SECONDS day-scale precedent) without a write to the oldest present bank; idle banks are legitimate, so this is info-only. */
+export const HINDSIGHT_BANK_WRITE_STALE_SECONDS = 86400;
 /** F37: a parity reading needs at least this many scored queries behind it; smaller samples are noise. */
 export const ANDA_PARITY_MIN_QUERIES = 5;
+/** H58: every nexus probe skipping needs at least this many checks behind it before it is evidence rather than noise. */
+export const ANDA_PROBE_GATE_MIN_CHECKS = 10;
 /** F39: a retain parked in the outbox longer than this is stale, not merely queued. */
 export const OUTBOX_STALE_MS = 3_600_000;
 /** F33: memory used fraction (used/maxmemory) worth an early warning; the readiness probe degrades at 0.8. */
 export const DRAGONFLY_HEADROOM_WARN = 0.6;
 /** G49: the last anchor verification in this process is stale once it is a day old. */
 export const ANCHOR_VERIFY_STALE_HOURS = 24;
+/** H53: the ledger write-probe cadence defaults to 60s (config ledger.writeProbeS); five missed cadences make the last ok verdict stale. */
+export const GREPTIME_PROBE_STALE_SECONDS = 300;
 
 const RESOURCE_RANK: readonly string[] = [...FABRIC_RESOURCES, "railway"];
 const SEVERITY_RANK: Readonly<Record<FabricSeverity, number>> = { attention: 0, info: 1 };
@@ -307,8 +313,19 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			id: "event-dlq-evicted",
 			resource: "greptime",
 			action: "Dead-letter records were evicted at the bound and are lost. Replay what remains in the dead-letter store, and raise the bound if the backlog is legitimate.",
-			evidence: `${facts.deadLetterEvicted} dead-letter record(s) evicted at the bound since boot (silent loss; replay what remains)`,
+			evidence: `${facts.deadLetterEvicted} dead-letter record(s) evicted${facts.eventBuffer?.max !== undefined ? ` at bound ${facts.eventBuffer.max}` : ""} since boot (silent loss; replay what remains)`,
 			severity: "attention",
+		});
+	}
+
+	// H57: parked events in a memory-only buffer are lost on restart; durable or empty buffers stay silent.
+	if (facts.eventBuffer !== undefined && facts.eventBuffer.durable === false && facts.eventBuffer.pending > 0) {
+		found.push({
+			id: "event-buffer-nondurable",
+			resource: "greptime",
+			action: "Set SUBSTRATE_LEDGER_BUFFER_PATH to a durable file path so parked events survive a restart.",
+			evidence: `${facts.eventBuffer.pending} event(s) parked in a memory-only buffer (lost on restart)`,
+			severity: "info",
 		});
 	}
 
@@ -488,6 +505,19 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// H54: the oldest present bank has had no write for over a day — the retain
+	// path or its bank workers may have gone quiet, though an idle-by-design
+	// bank is legitimate, so this stays info.
+	if (hindsightOps !== undefined && hindsightOps.oldestLastWriteAgeSeconds !== null && hindsightOps.oldestLastWriteAgeSeconds > HINDSIGHT_BANK_WRITE_STALE_SECONDS) {
+		found.push({
+			id: "hindsight-bank-write-stale",
+			resource: "hindsight",
+			action: "Check the retain path and bank workers for the oldest present bank; ignore if the bank is idle by design.",
+			evidence: `oldest present bank last written ${Math.round(hindsightOps.oldestLastWriteAgeSeconds / 3600)} h ago`,
+			severity: "info",
+		});
+	}
+
 	// F36: entries past reverify_after must be re-checked before they are acted
 	// on; the reverify sweep (index-sweep) is the operator step that clears them.
 	const reverify = facts.reverifyBacklog;
@@ -497,6 +527,21 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			resource: "timescaledb-index",
 			action: "Memory entries are past their reverify_after deadline. Run the reverify sweep (index-sweep) so the entries are re-checked before they are acted on.",
 			evidence: `${reverify.due} memory entr(ies) past reverify_after`,
+			severity: "info",
+		});
+	}
+
+	// H55: expired-tagged lines served under report mode stay visible by
+	// design; the counter is a per-compose assignment. Enforce mode serving
+	// expired lines is unreachable by construction (the index omits expired
+	// entries) and is owned by the compliance FAIL branch, so it stays silent here.
+	const memoryExpiry = facts.memoryExpiry;
+	if (memoryExpiry !== undefined && memoryExpiry.mode === "report" && memoryExpiry.expiredServedInLastBrief > 0) {
+		found.push({
+			id: "memory-expired-served",
+			resource: "timescaledb-index",
+			action: "Expired entries stay visible under report mode. Switch SUBSTRATE_MEMORY_EXPIRY to enforce to hide them, or reverify/clean the entries.",
+			evidence: `${memoryExpiry.expiredServedInLastBrief} expired-tagged line(s) in last brief (report mode)`,
 			severity: "info",
 		});
 	}
@@ -522,6 +567,28 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			resource: "anda",
 			action: "One parity store recalls far less than the composed answer. Run the nexus store sync so the drifting store catches up, then re-score parity.",
 			evidence: `worst store recall@K ${andaHealth.worstRecallAtK.toFixed(2)} over ${andaHealth.parityQueries} queries`,
+			severity: "attention",
+		});
+	}
+
+	// H58: probe-gate skips are saved work, not failures — info only. Every check skipping over a real sample means the probe never confirmed a store.
+	if (andaHealth !== undefined && andaHealth.probeGate.checks >= ANDA_PROBE_GATE_MIN_CHECKS && andaHealth.probeGate.skips === andaHealth.probeGate.checks) {
+		found.push({
+			id: "anda-probe-gate-all-skipped",
+			resource: "anda",
+			action: "Check nexus reachability and the known-store configuration so the probe can confirm a store instead of skipping every check.",
+			evidence: `all ${andaHealth.probeGate.checks} nexus probe(s) skipped (known=false); saved work, but the probe never confirmed a store`,
+			severity: "info",
+		});
+	}
+
+	// H60: the last composed recall run ended in error; the wiring logs name the nexus/compose cause.
+	if (andaHealth !== undefined && andaHealth.lastRunState === "error") {
+		found.push({
+			id: "anda-last-run-error",
+			resource: "anda",
+			action: "Check the nexus/compose error in the wiring logs for the last composed recall run, fix the cause, and retry the run.",
+			evidence: "last composed recall run ended in error",
 			severity: "attention",
 		});
 	}
@@ -558,6 +625,22 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			resource: "lightrag",
 			action: "Re-run the extraction audit and a corpus reconcile (POST /corpus/reconcile) so the quarantined rows are repaired or tombstoned. Quarantined rows stay active and searchable meanwhile.",
 			evidence: `${quarantine.quarantined} active row(s) quarantined of ${quarantine.active} active (${quarantine.tombstoned} tombstoned)`,
+			severity: "attention",
+		});
+	}
+
+	// H59: the manifest keeps changing while ingest does not, by at least the freshness window; metadata-only churn or a failing ingest masked by manifest writes. A smaller gap is a normal refresh.
+	if (
+		quarantine !== undefined &&
+		quarantine.changeAgeS !== null &&
+		quarantine.ingestAgeS !== null &&
+		quarantine.ingestAgeS - quarantine.changeAgeS >= facts.corpus.thresholds.freshnessS
+	) {
+		found.push({
+			id: "corpus-changes-without-ingest",
+			resource: "lightrag",
+			action: "Investigate the ingest path: the manifest is changing without a matching ingest (metadata-only churn, or a failing ingest masked by manifest writes).",
+			evidence: `manifest changed ${Math.round(quarantine.changeAgeS / 3600)} h ago but last ingest was ${Math.round(quarantine.ingestAgeS / 3600)} h ago`,
 			severity: "attention",
 		});
 	}
@@ -616,6 +699,41 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			action: "No anchor verification has run in over a day in this process. Schedule a periodic verifyGraph sweep so the anchor chain is checked regularly.",
 			evidence: `${Math.round(anchorVerify.ageHours)} h since last anchor verification`,
 			severity: "info",
+		});
+	}
+
+	// H56: a truncated shared-context scan is a floor, not a total; the cap hides further keys.
+	const sharedContext = facts.sharedContext;
+	if (sharedContext !== undefined && sharedContext.truncated === true) {
+		found.push({
+			id: "shared-context-truncated",
+			resource: "dragonfly",
+			action: "Raise the shared-context scan cap (DEFAULT_RECONCILE_CAPS.cacheKeys) for a full count, or review shared-context TTLs if keys are accumulating past the cap.",
+			evidence: `${sharedContext.keys} shared-context key(s) counted; scan truncated at cap (floor, not a total)`,
+			severity: "info",
+		});
+	}
+
+	// H51: proposals awaiting an operator approve/decline decision pile up silently; zero or absent stays silent.
+	if (facts.skillsProposed !== undefined && facts.skillsProposed.pending > 0) {
+		found.push({
+			id: "skills-proposed-pending",
+			resource: "timescaledb-index",
+			action: "Skill proposals are waiting on an operator decision. Review them with skills_list (state proposed) and record each decision with skills_approve (approve or decline).",
+			evidence: `${facts.skillsProposed.pending} skill proposal(s) awaiting an approve/decline decision`,
+			severity: "info",
+		});
+	}
+
+	// H53: the last write probe succeeded but long ago; a failed probe already degrades the row (greptime-degraded above), so this covers stale-ok only.
+	const writeProbe = facts.greptimeWriteProbe;
+	if (writeProbe !== undefined && writeProbe.ok === true && writeProbe.ageSeconds !== null && writeProbe.ageSeconds > GREPTIME_PROBE_STALE_SECONDS) {
+		found.push({
+			id: "greptime-write-probe-stale",
+			resource: "greptime",
+			action: "The last successful ledger write probe is stale. Check the ledger write-probe interval/config (ledger.writeProbeS) and that the /healthz probes are running.",
+			evidence: `last successful write probe ${writeProbe.ageSeconds}s ago`,
+			severity: "attention",
 		});
 	}
 

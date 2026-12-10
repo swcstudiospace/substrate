@@ -14,7 +14,7 @@ function snapshot(): FabricHealthView {
 	return {
 		cache: { enabled: true, connected: true, mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0 },
 		eventBus: { enabled: true },
-		tei: { model: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
+		tei: { model: "test-model", observedModel: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
 		anda: { version: null, latencyMs: null, lifecycle: "unconfigured" },
 	embedding: { planes: [], economics: [] },
 		memoryExpiry: { mode: "report", expiredServedInLastBrief: 0 },
@@ -45,7 +45,7 @@ function snapshot(): FabricHealthView {
 /** Every plane answers its healthy reading. */
 function healthyParts(): FabricHealthParts {
 	return {
-		greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: false, writeUnread: false }),
+		greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: false, writeUnread: false, lastProbeAt: null, lastProbeOk: null }),
 		index: Promise.resolve(true),
 		hindsight: Promise.resolve(true),
 		lightrag: Promise.resolve(true),
@@ -129,7 +129,7 @@ describe("gatherFabricFacts", () => {
 
 	test("a Greptime that never answers leaves the index and the other planes unaffected", async () => {
 		const facts = await gatherFabricFacts(
-			sources({ health: () => ({ ...healthyParts(), greptime: never<{ up: boolean; eventsWritable: boolean; writeTimedOut: boolean; writeUnread: boolean }>() }) }),
+			sources({ health: () => ({ ...healthyParts(), greptime: never<{ up: boolean; eventsWritable: boolean; writeTimedOut: boolean; writeUnread: boolean; lastProbeAt: number | null; lastProbeOk: boolean | null }>() }) }),
 			{ deadlineMs: 20 },
 		);
 		expect(rowOf(facts, "greptime")).toMatchObject({ state: "unavailable" });
@@ -156,9 +156,9 @@ describe("gatherFabricFacts", () => {
 
 	test("event-buffer and dead-letter snapshot values are carried into facts", async () => {
 		const facts = await gatherFabricFacts(sources({
-			snapshot: () => ({ ...snapshot(), eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" }, deadLetterEvicted: 2, docRefreshDeadLetterDepth: 4 }),
+			snapshot: () => ({ ...snapshot(), eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z", max: 10000, durable: false }, deadLetterEvicted: 2, docRefreshDeadLetterDepth: 4 }),
 		}));
-		expect(facts.eventBuffer).toEqual({ pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" });
+		expect(facts.eventBuffer).toEqual({ pending: 3, oldestAt: "2026-10-20T23:00:00.000Z", max: 10000, durable: false });
 		expect(facts.deadLetterEvicted).toBe(2);
 		expect(facts.docRefreshDeadLetterDepth).toBe(4);
 		expect(rowOf(facts, "greptime").state).toBe("ok");
@@ -297,7 +297,7 @@ describe("the corpus row", () => {
 describe("a stalled write on the Greptime row", () => {
 	test("a write probe still waiting at its bound makes the Greptime row unavailable with the timeout reason, never ok", async () => {
 		const facts = await gatherFabricFacts(
-			sources({ health: () => ({ ...healthyParts(), greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: true, writeUnread: false }) }) }),
+			sources({ health: () => ({ ...healthyParts(), greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: true, writeUnread: false, lastProbeAt: null, lastProbeOk: null }) }) }),
 		);
 		const row = rowOf(facts, "greptime");
 		expect(row.state).toBe("unavailable");
@@ -502,11 +502,12 @@ describe("the graph-history span source (F32)", () => {
 
 describe("the Hindsight bank-operation snapshot (F35)", () => {
 	test("a present snapshot reading is folded into facts.hindsightOps, zeros included", async () => {
-		const ops = { failed: 2, pending: 5, banksWithFailures: 1 };
+		const ops = { failed: 2, pending: 5, banksWithFailures: 1, oldestLastWriteAgeSeconds: 90061 };
 		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), hindsightOps: ops }) }));
 		expect(facts.hindsightOps).toEqual(ops);
-		const zero = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0 } }) }));
-		expect(zero.hindsightOps).toEqual({ failed: 0, pending: 0, banksWithFailures: 0 });
+		expect(facts.hindsightOps?.oldestLastWriteAgeSeconds).toBe(90061);
+		const zero = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: null } }) }));
+		expect(zero.hindsightOps).toEqual({ failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: null });
 	});
 
 	test("a null snapshot reading keeps today's facts exactly: no hindsightOps key", async () => {
@@ -559,11 +560,11 @@ describe("the cache SWR counters (F34)", () => {
 
 describe("the corpus-quarantine source (G46)", () => {
 	test("a reading is carried into the facts, zeros included", async () => {
-		const counts = { quarantined: 2, tombstoned: 5, active: 10 };
+		const counts = { quarantined: 2, tombstoned: 5, active: 10, changeAgeS: 60, ingestAgeS: 3600 };
 		const facts = await gatherFabricFacts(sources({ corpusQuarantine: async () => counts }));
 		expect(facts.corpusQuarantine).toEqual(counts);
-		const zero = await gatherFabricFacts(sources({ corpusQuarantine: async () => ({ quarantined: 0, tombstoned: 0, active: 0 }) }));
-		expect(zero.corpusQuarantine).toEqual({ quarantined: 0, tombstoned: 0, active: 0 });
+		const zero = await gatherFabricFacts(sources({ corpusQuarantine: async () => ({ quarantined: 0, tombstoned: 0, active: 0, changeAgeS: 0, ingestAgeS: 0 }) }));
+		expect(zero.corpusQuarantine).toEqual({ quarantined: 0, tombstoned: 0, active: 0, changeAgeS: 0, ingestAgeS: 0 });
 	});
 
 	test("an absent source keeps today's facts exactly: no corpusQuarantine key", async () => {
@@ -583,7 +584,7 @@ describe("the corpus-quarantine source (G46)", () => {
 	});
 
 	test("a source that misses the deadline is silent", async () => {
-		const facts = await gatherFabricFacts(sources({ corpusQuarantine: () => never<{ quarantined: number; tombstoned: number; active: number } | null>() }), { deadlineMs: 20 });
+		const facts = await gatherFabricFacts(sources({ corpusQuarantine: () => never<{ quarantined: number; tombstoned: number; active: number; changeAgeS: number | null; ingestAgeS: number | null } | null>() }), { deadlineMs: 20 });
 		expect("corpusQuarantine" in facts).toBe(false);
 		expect(rowOf(facts, "greptime").state).toBe("ok");
 	});
@@ -676,5 +677,89 @@ describe("the anchor-verify stamp (G49)", () => {
 	test("a null stamp keeps today's facts exactly: no anchorVerify key", async () => {
 		const facts = await gatherFabricFacts(sources());
 		expect("anchorVerify" in facts).toBe(false);
+	});
+});
+
+describe("the anda-health snapshot (F37+H58+H60)", () => {
+	test("a present andaHealth carries the widened probe-gate and last-run fields into the facts", async () => {
+		const andaHealth = { persistFailures: 1, ledgerFailed: 2, parityQueries: 9, worstRecallAtK: 0.4, probeGate: { checks: 12, skips: 12 }, lastRunState: "error" };
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), andaHealth }) }));
+		expect(facts.andaHealth).toEqual(andaHealth);
+	});
+
+	test("a null andaHealth keeps today's facts exactly: no andaHealth key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("andaHealth" in facts).toBe(false);
+	});
+});
+
+describe("the pending skill proposals source (H51)", () => {
+	test("a count folds to facts.skillsProposed.pending", async () => {
+		const facts = await gatherFabricFacts(sources({ skillsProposed: async () => 3 }));
+		expect(facts.skillsProposed).toEqual({ pending: 3 });
+	});
+
+	test("an absent source keeps today's facts exactly: no skillsProposed key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("skillsProposed" in facts).toBe(false);
+	});
+
+	test("a null count keeps today's facts exactly: no skillsProposed key", async () => {
+		const facts = await gatherFabricFacts(sources({ skillsProposed: async () => null }));
+		expect("skillsProposed" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ skillsProposed: async () => { throw new Error("boom"); } }));
+		expect("skillsProposed" in facts).toBe(false);
+		expect(rowOf(facts, "timescaledb-index").state).toBe("ok");
+	});
+});
+
+describe("the Greptime write-probe age (H53)", () => {
+	test("a probe 120s before checkedAt ages to 120 seconds, verdict carried", async () => {
+		const facts = await gatherFabricFacts(sources({
+			health: () => ({ ...healthyParts(), greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: false, writeUnread: false, lastProbeAt: Date.parse(NOW) - 120_000, lastProbeOk: true }) }),
+		}));
+		expect(facts.greptimeWriteProbe).toEqual({ ok: true, ageSeconds: 120 });
+	});
+
+	test("a failed probe carries ok false with its age", async () => {
+		const facts = await gatherFabricFacts(sources({
+			health: () => ({ ...healthyParts(), greptime: Promise.resolve({ up: true, eventsWritable: true, writeTimedOut: false, writeUnread: false, lastProbeAt: Date.parse(NOW) - 30_000, lastProbeOk: false }) }),
+		}));
+		expect(facts.greptimeWriteProbe).toEqual({ ok: false, ageSeconds: 30 });
+	});
+
+	test("no probe yet keeps today's facts exactly: no greptimeWriteProbe key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("greptimeWriteProbe" in facts).toBe(false);
+	});
+});
+
+describe("the shared-context source (H56)", () => {
+	test("a reading is carried into the facts as keys, truncated or not, zero included", async () => {
+		const facts = await gatherFabricFacts(sources({ sharedContextKeys: async () => ({ count: 12, truncated: true }) }));
+		expect(facts.sharedContext).toEqual({ keys: 12, truncated: true });
+		const complete = await gatherFabricFacts(sources({ sharedContextKeys: async () => ({ count: 3, truncated: false }) }));
+		expect(complete.sharedContext).toEqual({ keys: 3, truncated: false });
+		const zero = await gatherFabricFacts(sources({ sharedContextKeys: async () => ({ count: 0, truncated: false }) }));
+		expect(zero.sharedContext).toEqual({ keys: 0, truncated: false });
+	});
+
+	test("an absent source keeps today's facts exactly: no sharedContext key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("sharedContext" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ sharedContextKeys: async () => null }));
+		expect("sharedContext" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ sharedContextKeys: async () => { throw new Error("boom"); } }));
+		expect("sharedContext" in facts).toBe(false);
+		expect(rowOf(facts, "dragonfly").state).toBe("ok");
 	});
 });
