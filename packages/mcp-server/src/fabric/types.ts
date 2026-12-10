@@ -183,6 +183,8 @@ export interface FabricFacts {
 	memoryExpiry?: { mode: string; expiredServedInLastBrief: number };
 	/** C14: STATE-reflect lag reading (seconds + stale verdict). Absent: no freshness check. */
 	stateReflect?: { lagSeconds: number | null; stale: boolean };
+	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
+	deadLetterDepth?: number;
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -207,6 +209,8 @@ export interface FabricHealthView {
 	memoryExpiry: { mode: string; expiredServedInLastBrief: number };
 	/** C14: the last cached STATE-freshness reading (lag seconds + stale verdict). */
 	stateReflect: { lagSeconds: number | null; stale: boolean };
+	/** C13: records parked in the event dead-letter store right now. */
+	deadLetterDepth: number;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 

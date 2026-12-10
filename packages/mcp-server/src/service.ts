@@ -10321,6 +10321,8 @@ export class Substrate {
 					embedding: { planes, economics: planeEconomicsRows(planes) },
 					// C14: the last cached STATE-freshness reading (lag + stale only).
 					stateReflect: { lagSeconds: this.lastStateFreshness.lagSeconds, stale: this.lastStateFreshness.stale },
+					// C13: the event dead-letter store's parked-record count.
+					deadLetterDepth: this.deadLetters.depth(),
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.

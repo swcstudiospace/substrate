@@ -183,5 +183,6 @@ export async function gatherFabricFacts(
 		embedding: snapshot.embedding,
 		memoryExpiry: snapshot.memoryExpiry,
 		stateReflect: snapshot.stateReflect,
+		deadLetterDepth: snapshot.deadLetterDepth,
 	};
 }

@@ -181,6 +181,17 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		}
 	}
 
+	// C13: parked dead letters are failed ingests waiting on an operator; name the depth.
+	if (facts.deadLetterDepth !== undefined && facts.deadLetterDepth > 0) {
+		found.push({
+			id: "event-dlq-parked",
+			resource: "greptime",
+			action: "Event records are parked in the dead-letter store after failed delivery. Inspect and replay them with the dead-letter tools once the cause is fixed.",
+			evidence: `${facts.deadLetterDepth} record(s) parked`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({
