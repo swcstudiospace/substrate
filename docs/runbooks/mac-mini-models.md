@@ -110,6 +110,21 @@ record):
   `:latest` suffix while the configured id is bare — confirm which form
   the binding sends before the next canary attempt (C2b decision).
 
+Run 2 (C2b approvals, same day):
+
+- Embed route is live, not down: the launchd standby serves on its
+  loopback service port and a tailnet-bind port (bearer-gated;
+  `/info` names `BAAI/bge-small-en-v1.5`, dim 384 with the host-env
+  bearer). The earlier `:8080` DOWN was a wrong-port probe. Parity
+  re-measured vs VPS TEI: **PASS, min cosine 0.999998** (bar ≥ 0.999).
+  Enrollment (C2c) still needs its own per-run approval.
+- Backlog runner identified: the LightRAG-bound Ollama GPU runner
+  itself under production extraction load (no separate runner to
+  pause; ~86% of recent POSTs timing out at ~4 min). Single streamed
+  canary retry: 0 chunks in 170 s — still **UNCLAIMED**. Do not
+  restart native Ollama/`llama-server` as a fallback; the bridge
+  carries the load meanwhile.
+
 ## Rollback
 
 - Embed: unset the `SUBSTRATE_TEI_TAILNET_*` entries, restart

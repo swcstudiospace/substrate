@@ -144,3 +144,171 @@ or enrollment, the operator must decide at checkpoint C2b:
 
 No parity number was taken in this run; the 2026-12-06 cosine value is
 prior art only and is not carried forward as evidence.
+
+## Run 2 — C2b / LLM-backlog / DELETE approvals (criterion 6, 2026-12-10)
+
+Recorded verbatim from the operator HITL approvals for this run only,
+before any live command in Run 2:
+
+- C2b APPROVED: embed-agent remediation on Mac (fix-and-restart launchd
+  agent with absolute paths, or route to its live bearer port using
+  host-env credentials — values never in repo/evidence) followed by
+  parity drill vs VPS TEI (PASS bar per plan, >=0.999 cosine or plan
+  threshold).
+- LLM backlog APPROVED: identify backlog runner read-only; wait for
+  drain OR pause THAT runner only (named first in evidence); then ONE
+  streamed canary retry. NO Ollama/llama-server restart, NO kill of
+  unnamed processes, NO new generation jobs.
+- DELETE APPROVED: `rm scripts/mac-mini-setup.sh` (untracked, D-01
+  rejected). Execute it, verify absence, record hash/size from 46-01
+  evidence (7898 B). This is the ONLY approved deletion.
+- NOT approved: C2c (SUBSTRATE_TEI_TAILNET_* writes, substrate-mcp
+  restart, swap-drill --apply, production-reads flip), LightRAG
+  recreate/rebind, all 46-03 checkpoints (archive, live probe bar
+  needing recreate, PARITY_GATE live, cutover, removal, storage).
+
+Branch at Run 2 start: `feat/wave-d-toolkit` @ `e81835d5` (HEAD moved
+under parallel sessions; worked on current HEAD, no branch switch).
+
+### Step 0 — DELETE executed
+
+- Pre-delete verification: `scripts/mac-mini-setup.sh` present,
+  7898 bytes (matches 46-01 evidence), sha256
+  `3ebf268a96443c55b80558c08d0f24c3321bf861870d432d29a6804b4cafee60`,
+  untracked in git status.
+- Executed: `rm scripts/mac-mini-setup.sh` (the only approved deletion).
+- Post-delete verification: file absent (`ls` → No such file;
+  no longer in git status).
+
+### Step 1 — Read-only identification (embed agent + backlog runner)
+
+**Embed agent (actual port/config, read-only):**
+
+- launchd `com.substrate.embed-remote`: state running, program
+  `~/embed-remote/run.sh` by absolute path, last exit 126 is the stale
+  pre-venv wait status (log shows earlier `No such file or directory`
+  on the venv python, then a successful start: model loaded,
+  serving).
+- Two live `standby.py` processes, both `--model BAAI/bge-small-en-v1.5`:
+  loopback-bind on service port 18081 (the launchd child's listener)
+  and tailnet-bind on port 8082 (parented to init, started earlier
+  boot-independently — not the launchd child).
+- Bearer gate: `BEARER_TOKEN_FILE` env name (path under
+  `~/embed-remote/`, value never read into evidence; loaded in-process
+  on the Mac only). Unauthenticated `/health` + `/info` → 401 on both
+  ports (gate working, expected).
+- Authorized identity (bearer used in-process on the Mac, never
+  echoed): loopback `:18081` `/health` 200, `/info` 200 naming
+  `BAAI/bge-small-en-v1.5`, dim 384 per startup log
+  (`ready … model=BAAI/bge-small-en-v1.5 dim=384`).
+- VPS-side: the same bearer is present in VPS host env as
+  `SUBSTRATE_TEI_REMOTE_API_KEY` (name only; gate `on`, model
+  `BAAI/bge-small-en-v1.5`, dim 384). Against the Mac tailnet-bind
+  embed: `/health` 200, `/info` 200 naming `BAAI/bge-small-en-v1.5`.
+  The probed `:8080` route from Run 1 is simply not this service's
+  port — DOWN-on-8080 was a wrong-port artifact, not an outage.
+
+**Backlog runner (process tree, log source, queue trend):**
+
+- Native Ollama serve (parent init) → GPU `llama-server` child: the
+  single runner serving all `/v1/chat/completions` traffic on the Mac
+  Ollama port. No separate foreign/backlog process exists.
+- Two samples ~2 min apart (14:04 UTC, 14:06 UTC): log size growing
+  (9,177,585 → 9,208,514 B), runner actively processing new tasks
+  (prompt lengths ~2k tokens, slot 0 busy), Mac load average 18.19 —
+  the runner is saturated, not drained and not deadlocked (tasks keep
+  starting/completing).
+- Recent POST outcomes (last 100): 86 × HTTP 500 at ~3m50s–4m0s
+  durations (caller-side timeouts surfacing as 500s), 14 × 200.
+- Caller shape: LightRAG on the VPS is bound to this runner
+  (`LLM_BINDING=openai`, `LLM_MODEL=qwen3-4b-extract-gpu` confirmed
+  by env name/value class from container inspect; embedding binding
+  loopback). The Muse-CLI bridge registry tail shows a steady
+  `drained` stream — fallback is actively processing work the Mac
+  route cannot absorb. No `launch.py`/`collect` markers in the serve
+  log; the backlog traffic class matches production LightRAG
+  extraction load through the bound route.
+
+**Runner verdict: AMBIGUOUS/non-separable for pause.** The "backlog
+runner" is the LightRAG-bound Ollama runner itself under production
+load; there is no distinct unnamed runner to pause without pausing
+the production LLM route. Per the HITL constraint (pause THAT runner
+only, named first; if identity is ambiguous STOP the pause path and
+record UNCLAIMED-blocked), **no pause was applied**, no process was
+signalled, Ollama/`llama-server` was not restarted. The canary retry
+below ran against the live (undrained) runner as the single approved
+probe.
+
+### Step 2 — Embed remediation + parity drill (C2b)
+
+**Remediation: none required — route path taken, zero Mac mutations.**
+The launchd agent is alive and identity-correct on its live ports;
+the fix was addressing, not repair: route to the tailnet-bind embed
+port with the host-env bearer (`SUBSTRATE_TEI_REMOTE_API_KEY`, VPS
+host env by name). No Mac file was edited, no `.bak` snapshot was
+needed, no agent restart occurred. Rollback: nothing to roll back on
+the Mac; the VPS-side route test used env values in-process only and
+wrote nothing. (Had the agent been down, the approved fix-and-restart
+with absolute paths was *not* needed because `run.sh` already invokes
+the venv python by absolute home path and the service is up.)
+
+**Parity drill vs VPS TEI (fresh, this run):** primary = VPS TEI
+loopback (host-env `TEI_URL`; embeddings smoke 200, dim 384);
+standby = Mac tailnet embed (host-env `SUBSTRATE_TEI_REMOTE_URL` +
+bearer). 15-string fixture, cosine comparison, dim must be 384,
+pass bar ≥ 0.999 with no behavior mismatch:
+
+- **Verdict: PASS.** Comparable fixtures 14/15 (empty fixture
+  both-reject, compatible). **Minimum cosine 0.999998** (≥ 0.999 bar).
+  Behavior mismatches: 0. Report:
+  `docs/embedding-standby-parity.md` (endpoint URLs recorded by env
+  name/class only, never literals).
+- The 2026-12-06 value (0.999999) is not carried forward; this run's
+  0.999998 is the evidence. Parity PASS unlocks C2c *eligibility* —
+  C2c itself was NOT approved in this run and was NOT executed (no
+  `SUBSTRATE_TEI_TAILNET_*` writes, no `substrate-mcp` restart, no
+  swap-drill `--apply`, no production-reads flip).
+
+### Step 3 — Single streamed canary retry (LLM backlog approval)
+
+Shape: `POST /v1/chat/completions`, `stream: true`, prompt
+"Reply with: ok", `max_tokens: 8`, model `qwen3-4b-extract-gpu`,
+170 s deadline, against the Mac Ollama endpoint from the VPS.
+Exactly one attempt (no retry loop, no restart fallback, no new
+generation jobs beyond the canary itself).
+
+| Attempt | Elapsed | First chunk | Chunks | Returned model | Error |
+|---|---|---|---|---|---|
+| Run 2 (single) | 170430 ms | none | 0 | none | TimeoutError |
+
+**Verdict: FAIL — LLM route UNCLAIMED (Run 2).** Zero chunks in
+170 s behind the saturated runner; no completion payload, so no
+returned-model identity to assert. Tags/health remain context only
+(D-03). Posture unchanged: LightRAG stays on its current binding,
+Muse-CLI bridge fallback (D-05) stands, runner left untouched.
+
+### Step 4 — Bridge flatness (Task 8, D-05)
+
+Bridge registry `/var/lib/substrate/lightrag-llm-bridge/queue.jsonl`
+(read-only): 12,899 lines at check time; tail entries are
+`drained` events ~30–40 s apart — fallback traffic is actively
+flowing for production LightRAG extraction that the Mac route cannot
+absorb. This is **non-flat outside drills**, recorded honestly: it
+corroborates the queue-backlog classification (the bridge is
+carrying the load the Mac runner times out on). No bridge/bypass
+code was modified.
+
+### Run 2 stop state
+
+- Step 0 DELETE: done, absence verified.
+- Step 1 identification: embed actual port/config proven (talinet-bind
+  port class 8082 + loopback 18081, bearer-gated, identity correct);
+  backlog runner = the LightRAG-bound Ollama GPU runner itself —
+  pause path honestly blocked as non-separable, nothing paused.
+- Step 2 embed: no remediation needed (route path); parity PASS
+  (min cosine 0.999998 ≥ 0.999, 0 mismatches). C2c NOT executed —
+  ready to request, pending operator HITL for that run.
+- Step 3 canary: FAIL/UNCLAIMED, 0 chunks, 170430 ms, no returned
+  model. LLM route stays unclaimed; bridge fallback posture stands.
+- Zero C2c actions, zero 46-03 actions, zero Mac mutations, zero
+  secret literals in this file.
