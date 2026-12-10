@@ -312,3 +312,30 @@ code was modified.
   model. LLM route stays unclaimed; bridge fallback posture stands.
 - Zero C2c actions, zero 46-03 actions, zero Mac mutations, zero
   secret literals in this file.
+
+## Run 3 — C2c enrollment + off-peak LLM canary (criterion 6, 2026-12-10)
+
+Recorded verbatim from the operator HITL approvals for this run only,
+before any live command in Run 3:
+
+- C2c APPROVED: set `SUBSTRATE_TEI_TAILNET_URL` / `SUBSTRATE_TEI_TAILNET_API_KEY` /
+  `SUBSTRATE_TEI_TAILNET_MODEL` / `SUBSTRATE_TEI_TAILNET_DIM` in the
+  server environment (values from host env only, never in
+  repo/evidence/report), restart `substrate-mcp`, confirm
+  `GET /healthz` 200 + embed plane reports tailnet model + swap-drill
+  DRY-RUN only. Rollback if unhealthy: restore snapshot env, restart,
+  loopback TEI serves alone.
+- LLM off-peak APPROVED: read-only drain sampling on Mac (log growth,
+  load, slot/process state), wait bounded (30 min window) for genuine
+  drain/off-peak, then ONE streamed canary retry. NO Ollama/
+  `llama-server` restart, NO kills/signals, NO new generation load,
+  NO second retry.
+- NOT approved: swap-drill `--apply`, production endpoint flip beyond
+  additive plane config, LightRAG recreate/rebind, all 46-03
+  checkpoints (archive, `PARITY_GATE` live, cutover, removal, storage).
+
+Branch at Run 3 start: `feat/wave-d-toolkit` @ `674f3461` (HEAD moved
+under parallel sessions; worked on current HEAD, no branch switch).
+Service manager detected: systemd unit `substrate-mcp`, env file
+`/etc/substrate/substrate.env` (mode 0600, no `SUBSTRATE_TEI_TAILNET_*`
+keys present at start). Baseline `GET /healthz` = 200 before enrollment.
