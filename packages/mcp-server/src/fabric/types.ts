@@ -179,6 +179,8 @@ export interface FabricFacts {
 	dragonflyReadiness?: DragonflyReadinessVerdict | null;
 	/** Both embedding planes' standing and economics (A2, SB-9 carried into facts). Absent: no economics rule fires. */
 	embedding?: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
+	/** B9: memory-expiry mode and expired-tagged lines in the last composed brief. Absent: no coherence check. */
+	memoryExpiry?: { mode: string; expiredServedInLastBrief: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -199,6 +201,8 @@ export interface FabricHealthView {
 	anda: FabricAndaDetail;
 	/** Both embedding planes' standing and economics (SB-9): per-plane state, accounting and the declared cost rows. */
 	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
+	/** B9: the memory-expiry mode and expired-tagged lines in the last composed brief. */
+	memoryExpiry: { mode: string; expiredServedInLastBrief: number };
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 

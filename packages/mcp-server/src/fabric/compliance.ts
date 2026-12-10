@@ -37,6 +37,7 @@ export function buildFabricCompliance(input: {
 		secretFreeReportCheck(status, suggestions),
 		...status.resources.map(resourceCheck),
 		corpusFreshnessCheck(facts),
+		memoryExpiryCoherenceCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -70,6 +71,22 @@ function corpusFreshnessCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `freshness ${freshnessS}s exceeds threshold ${corpus.thresholds.freshnessS}s` };
 	}
 	return { id, status: "PASS", evidence: `freshness ${freshnessS}s within threshold ${corpus.thresholds.freshnessS}s` };
+}
+
+/**
+ * B9: expiry coherence between the index mode and what briefs actually
+ * served. Under `enforce` an expired-tagged line in the last composed
+ * brief means the layers disagree (FAIL); under `report` it is tagged
+ * and expected (PASS with the count); absent facts are not applicable.
+ */
+function memoryExpiryCoherenceCheck(facts: FabricFacts): FabricCheck {
+	const id = "memory-expiry-coherence";
+	const expiry = facts.memoryExpiry;
+	if (expiry === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no memory-expiry reading" };
+	if (expiry.mode === "enforce" && expiry.expiredServedInLastBrief > 0) {
+		return { id, status: "FAIL", evidence: `mode enforce but last brief served ${expiry.expiredServedInLastBrief} expired-tagged line(s)` };
+	}
+	return { id, status: "PASS", evidence: `mode ${expiry.mode}; ${expiry.expiredServedInLastBrief} expired-tagged line(s) in last brief` };
 }
 
 /** The endpoint policy is enforce, so a direct endpoint refuses boot rather than being reported. */

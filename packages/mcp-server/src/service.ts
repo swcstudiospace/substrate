@@ -2669,6 +2669,7 @@ export class Substrate {
 				// Without sections the fallback cannot strip recall later, so the text saved then is rendered
 				// without it: the stored snapshot never carries derived recall.
 				const saved = decodable ? text : renderFullBrief(sections.filter((section) => section.id !== "recall"));
+				this.lastExpiredMemoryLines = saved.split(" — expired").length - 1;
 				return this.cache.put(
 					"brief-snapshot",
 					request.surface,
@@ -10316,6 +10317,8 @@ export class Substrate {
 					embedding: { planes, economics: planeEconomicsRows(planes) },
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
+					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
+					memoryExpiry: { mode: this.config.memoryExpiry, expiredServedInLastBrief: this.lastExpiredMemoryLines },
 				};
 			},
 			railwayCost: () => this.railway.costReport(),
@@ -10350,6 +10353,8 @@ export class Substrate {
 			},
 		};
 	}
+	/** B9: expired-tagged memory lines in the last composed brief (the coherence signal the fabric reads). */
+	private lastExpiredMemoryLines = 0;
 	/** The last DG-1a verdict any fabric probe produced (A3); the brief reads it synchronously. */
 	private lastDragonflyVerdict: DragonflyReadinessVerdict | null = null;
 	/** DG-1a gate probe verdict (phase 80), over the cache's own connection; `null` when the cache holds no client. Never throws. */
