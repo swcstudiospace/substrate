@@ -108,6 +108,13 @@ export interface BriefOptions {
 	 * Absent, unconfigured, or faulty: no section, exactly today's text.
 	 */
 	anda?: AndaReader;
+	/**
+	 * Dragonfly gate verdict (A3, DG-1a). Sync reader over the last probe
+	 * verdict the caller cached. When it reports a non-ok state, the heading
+	 * gains a `dragonfly-gate:` line naming the state and first reason.
+	 * Absent, ok, or faulty: no line, exactly today's text.
+	 */
+	dragonflyGate?: () => unknown;
 }
 
 /**
@@ -307,6 +314,26 @@ export function formatAndaSnapshot(snap: AndaBriefSnapshot): string[] {
 		return [`anda: ${lifecycle}`, `anda-version: ${version}`, `anda-latency: ${latency}`].slice(0, MAX_ANDA_SNAPSHOT_LINES);
 	} catch {
 		return ["anda: unknown", "anda-version: unknown", "anda-latency: unknown"];
+	}
+}
+
+/**
+ * A3: the heading's dragonfly-gate line(s) from a sync reader over the last
+ * cached DG-1a verdict. Only a non-ok state with a bounded reason phrase
+ * renders; ok/absent/faulty renders nothing. Never throws.
+ */
+export function dragonflyGateLines(reader: (() => unknown) | undefined): string[] {
+	if (typeof reader !== "function") return [];
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return [];
+		const state = asDocsHash(docsField(raw, "state"));
+		if (state === null || state === "ok") return [];
+		const reasons = docsField(raw, "reasons");
+		const first = Array.isArray(reasons) ? asDocsHash(reasons[0]) : null;
+		return [first !== null ? `dragonfly-gate: ${state} (${first})` : `dragonfly-gate: ${state}`];
+	} catch {
+		return [];
 	}
 }
 
@@ -567,7 +594,8 @@ export async function composeBriefSections(
 	const freshnessLines = options.freshness
 		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
 		: [];
-	section("heading", [headingLine, ...freshnessLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text }))]);
+	const gateLines = dragonflyGateLines(options.dragonflyGate);
+	section("heading", [headingLine, ...freshnessLines, ...gateLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text })), ...gateLines.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead ? await graphRead : null;
 

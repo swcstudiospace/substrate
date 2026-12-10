@@ -135,6 +135,22 @@ describe("anda section (A1)", () => {
 		expect(brief).toContain("anda-version: unknown");
 		expect(brief).toContain("anda-latency: unknown");
 	});
+
+	test("A3: a non-ok dragonfly gate verdict names state and first reason in the heading", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			dragonflyGate: () => ({ state: "degraded", reasons: ["memory headroom ratio at or above 0.80"] }),
+		});
+		expect(brief).toContain("dragonfly-gate: degraded (memory headroom ratio at or above 0.80)");
+	});
+
+	test("A3: ok/absent/throwing gate readers add no line", async () => {
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW });
+		for (const dragonflyGate of [() => ({ state: "ok", reasons: [] }), () => null, () => { throw new Error("probe down"); }]) {
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW, dragonflyGate });
+			expect(brief).toBe(expected);
+		}
+	});
 });
 
 describe("how the brief reports a lease", () => {
