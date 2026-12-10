@@ -157,6 +157,7 @@ export async function gatherFabricFacts(
 	const railway: FabricFacts["railway"] = costRead.ok
 		? { status: costRead.value.status, projectedMonthlyUsd: costRead.value.projectedMonthlyUsd, budgetUsd: costRead.value.budgetUsd }
 		: { status: "unknown", projectedMonthlyUsd: null, budgetUsd: null };
+	const anchor = anchorRead?.ok ? anchorRead.value : null;
 
 	return {
 		checkedAt,
@@ -187,6 +188,6 @@ export async function gatherFabricFacts(
 		memoryExpiry: snapshot.memoryExpiry,
 		stateReflect: snapshot.stateReflect,
 		deadLetterDepth: snapshot.deadLetterDepth,
-		...(anchorRead !== null && anchorRead.ok && anchorRead.value !== null ? { anchor: anchorRead.value } : {}),
+		...(anchor !== null ? { anchor } : {}),
 	};
 }
