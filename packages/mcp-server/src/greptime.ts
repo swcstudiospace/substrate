@@ -2042,6 +2042,24 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * The newest Anda decision-link rows, newest first. Append-only: a retried record can duplicate an
+	 * idempotency key, so duplicates are possible here (unlike `andaDecisionLink`, which reads first-wins).
+	 */
+	async recentAndaDecisions(limit = 20): Promise<AndaDecisionLinkRow[]> {
+		const capped = Math.min(200, Math.max(1, Math.floor(limit)));
+		const rows = await this.sql(
+			`SELECT "idempotency_key", "payload_digest", "memo", "tx_ref", "ts" FROM "anda_decision_links" ORDER BY "ts" DESC LIMIT ${capped}`,
+		);
+		return rows.map((row) => ({
+			idempotency_key: String(row.idempotency_key),
+			payload_digest: String(row.payload_digest),
+			memo: row.memo === null || row.memo === undefined ? null : String(row.memo),
+			tx_ref: row.tx_ref === null || row.tx_ref === undefined ? null : String(row.tx_ref),
+			at: isoTime(row.ts),
+		}));
+	}
+
+	/**
 	 * Write one hour's chain leaves (D73-02): one row per event, at its place in its (graph, session)
 	 * chain. Append-only, like every ledger write. The anchor job calls this before the anchors row, so no
 	 * anchors row exists for an hour whose leaves were not stored.

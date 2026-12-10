@@ -79,7 +79,13 @@ export async function gatherFabricFacts(
 	const andaRecallSource = sources.andaRecallRuns;
 	// F39: the requires-incomplete held count rides the same deadline; absent source keeps facts.requiresIncomplete undefined.
 	const requiresIncompleteSource = sources.requiresIncomplete;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead] = await Promise.all([
+	// G48: the gate-open held count rides the same deadline; absent source keeps facts.gateOpen undefined.
+	const gateOpenSource = sources.gateOpen;
+	// G46: the corpus quarantine counts ride the same deadline; absent source keeps facts.corpusQuarantine undefined.
+	const corpusQuarantineSource = sources.corpusQuarantine;
+	// G45: the recent Anda decision-link summary rides the same deadline; absent source keeps facts.andaDecisions undefined.
+	const andaDecisionsSource = sources.andaDecisions;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -99,6 +105,9 @@ export async function gatherFabricFacts(
 		reverifySource !== undefined ? within(() => reverifySource(), deadlineMs) : Promise.resolve(null),
 		andaRecallSource !== undefined ? within(() => andaRecallSource(), deadlineMs) : Promise.resolve(null),
 		requiresIncompleteSource !== undefined ? within(() => requiresIncompleteSource(), deadlineMs) : Promise.resolve(null),
+		gateOpenSource !== undefined ? within(() => gateOpenSource(), deadlineMs) : Promise.resolve(null),
+		corpusQuarantineSource !== undefined ? within(() => corpusQuarantineSource(), deadlineMs) : Promise.resolve(null),
+		andaDecisionsSource !== undefined ? within(() => andaDecisionsSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -184,6 +193,10 @@ export async function gatherFabricFacts(
 		? { status: costRead.value.status, projectedMonthlyUsd: costRead.value.projectedMonthlyUsd, budgetUsd: costRead.value.budgetUsd }
 		: { status: "unknown", projectedMonthlyUsd: null, budgetUsd: null };
 	const anchor = anchorRead?.ok ? anchorRead.value : null;
+	// G49: the anchor-verify stamp ages against checkedAt (stamped on the real clock upstream; a restart resets it to null). Null stamp stays absent; a future stamp clamps to zero.
+	const anchorVerifyStamp = snapshot.anchorVerify;
+	const anchorVerifyAgeMs = anchorVerifyStamp === null ? null : Date.parse(checkedAt) - anchorVerifyStamp.atMs;
+	const anchorVerify = anchorVerifyStamp === null || anchorVerifyAgeMs === null ? null : { ageHours: Number.isFinite(anchorVerifyAgeMs) ? Math.max(0, anchorVerifyAgeMs / 3_600_000) : 0, ok: anchorVerifyStamp.ok, trusted: anchorVerifyStamp.trusted };
 
 	return {
 		checkedAt,
@@ -218,7 +231,11 @@ export async function gatherFabricFacts(
 		memoryExpiry: snapshot.memoryExpiry,
 		stateReflect: snapshot.stateReflect,
 		deadLetterDepth: snapshot.deadLetterDepth,
+		eventBuffer: snapshot.eventBuffer,
+		deadLetterEvicted: snapshot.deadLetterEvicted,
+		docRefreshDeadLetterDepth: snapshot.docRefreshDeadLetterDepth,
 		...(anchor !== null ? { anchor } : {}),
+		...(anchorVerify !== null ? { anchorVerify } : {}),
 		...(leaseRead?.ok && leaseRead.value !== null ? { leaseHealth: { expiredHeld: leaseRead.value } } : {}),
 		...(snapshot.andaMirrorDead !== null ? { andaMirror: { deadLettered: snapshot.andaMirrorDead } } : {}),
 		...(snapshot.andaHealth !== null ? { andaHealth: snapshot.andaHealth } : {}),
@@ -230,9 +247,13 @@ export async function gatherFabricFacts(
 		...(historySpanRead?.ok && historySpanRead.value !== null ? { historySpan: historySpanRead.value } : {}),
 		...(reverifyBacklogRead?.ok && reverifyBacklogRead.value !== null ? { reverifyBacklog: { due: reverifyBacklogRead.value } } : {}),
 		...(andaRecallRunsRead?.ok && andaRecallRunsRead.value !== null ? { andaRecallRuns: andaRecallRunsRead.value } : {}),
+		...(andaDecisionsRead?.ok && andaDecisionsRead.value !== null ? { andaDecisions: andaDecisionsRead.value } : {}),
 		...(snapshot.eventBus.publishFailures !== undefined ? { busHealth: { publishFailures: snapshot.eventBus.publishFailures, subscriptionDrops: snapshot.eventBus.subscriptionDrops ?? 0 } } : {}),
 		...(requiresIncompleteRead?.ok && requiresIncompleteRead.value !== null ? { requiresIncomplete: { held: requiresIncompleteRead.value } } : {}),
+		...(gateOpenRead?.ok && gateOpenRead.value !== null ? { gateOpen: { held: gateOpenRead.value } } : {}),
 		...(snapshot.corpusDrifted !== null ? { corpusDrift: { drifted: snapshot.corpusDrifted } } : {}),
 		...(snapshot.recallProvenance !== null ? { recallProvenance: snapshot.recallProvenance } : {}),
+		...(corpusQuarantineRead?.ok && corpusQuarantineRead.value !== null ? { corpusQuarantine: corpusQuarantineRead.value } : {}),
+		...(snapshot.lastNeardup !== null ? { lastNeardup: snapshot.lastNeardup } : {}),
 	};
 }

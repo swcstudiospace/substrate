@@ -259,6 +259,26 @@ describe("E24: hindsight bank-coverage line", () => {
 			expect(hindsightBankLines(reader)).toEqual([]);
 		}
 	});
+
+	test("a relations bank with failed or pending work appends its clause; every other relations shape is byte-identical", () => {
+		const relations = (entry: Record<string, unknown>) => health({ relationsBank: "sub-relations", banks: [entry] });
+		const withWork = relations({ bank: "sub-relations", present: true, failedOperations: 3, pendingOperations: 1 });
+		expect(hindsightBankLines(() => withWork)).toEqual(["hindsight-banks: 5 upstream, 1 missing, 2 unconfigured, relations 3 failed, 1 pending"]);
+		const unchanged = [
+			relations({ bank: "sub-relations", present: true, failedOperations: 0, pendingOperations: 0 }),
+			relations({ bank: "sub-relations", present: true, failedOperations: null, pendingOperations: null }),
+			relations({ bank: "sub-other", present: true, failedOperations: 3, pendingOperations: 1 }),
+			health({ relationsBank: "sub-relations", banks: [] }),
+			health({ banks: [{ bank: "sub-relations", present: true, failedOperations: 3, pendingOperations: 1 }] }),
+			health({ relationsBank: 42, banks: [{ bank: "sub-relations", present: true, failedOperations: 3, pendingOperations: 1 }] }),
+			health({ relationsBank: "", banks: [{ bank: "", present: true, failedOperations: 3, pendingOperations: 1 }] }),
+			relations({ bank: "sub-relations", present: false, failedOperations: 3, pendingOperations: 1 }),
+			relations({ bank: "sub-relations", present: null, failedOperations: 3, pendingOperations: 1 }),
+		];
+		for (const reading of unchanged) {
+			expect(hindsightBankLines(() => reading)).toEqual(["hindsight-banks: 5 upstream, 1 missing, 2 unconfigured"]);
+		}
+	});
 });
 
 describe("how the brief reports a lease", () => {

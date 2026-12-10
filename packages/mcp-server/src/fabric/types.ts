@@ -217,6 +217,22 @@ export interface FabricFacts {
 	requiresIncomplete?: { held: number };
 	/** F40: corpus files drifted from their stored checksum/seq. Absent: no drift rule fires. */
 	corpusDrift?: { drifted: number };
+	/** G48: held nodes gated by an incomplete predecessor. Absent: no gate-open rule fires. */
+	gateOpen?: { held: number };
+	/** G49: age of the last anchor verification in this process (hours, computed in gather against checkedAt). Absent when no verifyGraph stamp exists: no anchor-verify rule fires. */
+	anchorVerify?: { ageHours: number; ok: boolean; trusted: boolean };
+	/** G41: events parked in the event buffer awaiting retry. Absent: no event-buffer rule fires. */
+	eventBuffer?: { pending: number; oldestAt: string | null };
+	/** G42: dead-letter records evicted at the bound since boot. Absent: no eviction rule fires. */
+	deadLetterEvicted?: number;
+	/** G44: doc-refresh failures parked in their dead-letter store. Absent: no doc-refresh rule fires. */
+	docRefreshDeadLetterDepth?: number;
+	/** G46: corpus manifest counts (quarantined active rows, tombstoned, active). Absent: no quarantine rule fires. */
+	corpusQuarantine?: { quarantined: number; tombstoned: number; active: number };
+	/** G47: counts from the last corpus neardup comparison. Absent: no neardup rule fires. */
+	lastNeardup?: { compared: number; pairs: number; truncated: boolean };
+	/** G45: recent Anda ledger decision links summarized. Absent: no anda-decisions rule fires. */
+	andaDecisions?: { runs: number; withTxRef: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -257,6 +273,16 @@ export interface FabricHealthView {
 	andaHealth: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null } | null;
 	/** F40: corpus files graphed as drifted in this process; null when the corpus is off. */
 	corpusDrifted: number | null;
+	/** G41: events parked in the event buffer awaiting retry (pending + oldest parked time). */
+	eventBuffer: { pending: number; oldestAt: string | null };
+	/** G42: dead-letter records evicted at the bound since boot. */
+	deadLetterEvicted: number;
+	/** G44: doc-refresh failures parked in their dead-letter store; 0 until a DocRefresher is wired into it. */
+	docRefreshDeadLetterDepth: number;
+	/** G47: counts from the last corpus neardup comparison; null until one runs. */
+	lastNeardup: { compared: number; pairs: number; truncated: boolean } | null;
+	/** G49: reduced stamp of the last verifyGraph in this process (real-clock ms + ok/trusted); null until one runs. In-memory only: a restart resets it. */
+	anchorVerify: { atMs: number; ok: boolean; trusted: boolean } | null;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
@@ -336,5 +362,11 @@ export interface FabricSources {
 	andaRecallRuns?(): Promise<{ runs: number; scored: number; meanRecallAtK: number | null } | null>;
 	/** F39: held nodes with an incomplete requires/blocks predecessor. Absent keeps today's facts exactly; `null` likewise. */
 	requiresIncomplete?(): Promise<number | null>;
+	/** G48: held nodes gated by an incomplete predecessor. Absent keeps today's facts exactly; `null` likewise. */
+	gateOpen?(): Promise<number | null>;
+	/** G46: corpus manifest quarantine counts. Absent keeps today's facts exactly; `null` likewise. */
+	corpusQuarantine?(): Promise<{ quarantined: number; tombstoned: number; active: number } | null>;
+	/** G45: recent Anda decision-link summary. Absent keeps today's facts exactly; `null` likewise. */
+	andaDecisions?(): Promise<{ runs: number; withTxRef: number } | null>;
 	config: FabricConfigView;
 }

@@ -201,7 +201,7 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
@@ -209,7 +209,7 @@ import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
-import { summarizeRecallRuns } from "./anda/recall-summary.ts";
+import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
@@ -283,6 +283,7 @@ import { toCapsuleRecord } from "./memory-record.ts";
 import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
+import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
 	RecallPrefetcher,
 	BRIEF_RECALL_CAP_MS,
@@ -1776,6 +1777,8 @@ export class Substrate {
 	/** Phase 76: the ledger event buffer (parked events awaiting retry) and the dead-letter store (events that never reached the ledger). */
 	private readonly eventBuffer: EventBuffer;
 	private readonly deadLetters: DeadLetterStore;
+	/** Doc-refresh dead-letter store (event-dead-letter's store, distinct from the event buffer's). Depth stays 0 until a DocRefresher is wired into it; that production integration is a separate step. */
+	private readonly docRefreshDeadLetters: DocRefreshDeadLetterStore;
 	/** Phase 85 (E4/E7): the TTL'd delegation queue and the per-worktree leader fence, both in-process, audited through the ledger. */
 	private readonly delegationQueue = new DelegationQueue();
 	private readonly leaderFence = new LeaderFence();
@@ -1831,8 +1834,12 @@ export class Substrate {
 	private lastStateReflectAtMs: number | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
 	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
+	/** G49: reduced stamp of the last verifyGraph verdict in this process (real-clock ms + ok/trusted only, never the full verdict). In-memory only: a restart resets it to null, which the fabric reads as never verified. Stamped with Date.now(), not opts.now, because the fabric ages the stamp against the real now() — a test-injected clock would corrupt that age. */
+	private lastAnchorVerify: { atMs: number; ok: boolean; trusted: boolean } | null = null;
 	/** E25: provenance counts of the last successful LightRAG query; the fabric reads them synchronously, no new I/O. */
 	private lastLightragProvenance: LightragRecallProvenance | null = null;
+	/** G47: counts from the last corpus neardup comparison; the fabric reads them synchronously, no new I/O. */
+	private lastNeardup: { compared: number; pairs: number; truncated: boolean } | null = null;
 	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
 	private lastPlanningHash: string | null = null;
 	/** Changed-page count of the latest planning pass; null until one emits. Feeds the brief's docs section. */
@@ -2240,6 +2247,7 @@ export class Substrate {
 		// phase 76: the dead-letter store is built first, so a parked event that spends its budget has somewhere to go. A
 		// buffer file from a previous boot is hydrated now, and its tick starts when anything is parked.
 		this.deadLetters = new DeadLetterStore({ path: config.eventBuffer.deadLetterPath, max: config.eventBuffer.deadLetterMax });
+		this.docRefreshDeadLetters = new DocRefreshDeadLetterStore();
 		this.eventBuffer = new EventBuffer({ path: config.eventBuffer.path, max: config.eventBuffer.max, maxAttempts: config.eventBuffer.maxAttempts, deadLetters: this.deadLetters });
 		if (this.eventBuffer.size() > 0) this.ensureEventDrainTimer();
 		// uplift-4 S5: the recall prefetcher (inert unless SUBSTRATE_BRIEF_RECALL is shadow or enforce) and the
@@ -3078,7 +3086,10 @@ export class Substrate {
 		const health = this.hindsightInventoryHealth();
 		if (health === null) return {};
 		return {
-			hindsightBanks: () => health,
+			hindsightBanks: () => {
+				const hindsight = hindsightFromEnv();
+				return hindsight === null ? health : { ...health, relationsBank: bankForSurface(hindsight, RELATION_BANK_SURFACE) };
+			},
 		};
 	}
 
@@ -8047,8 +8058,12 @@ export class Substrate {
 	 * `POST /corpus/neardup`: excerpts embedded through the cached embedding service, the similar pairs returned. Advisory: it reads
 	 * no manifest and changes nothing, so it needs no index.
 	 */
-	corpusNeardup(raw: unknown, callerSurface: Surface | null): Promise<CorpusReply<CorpusNeardupResponse>> {
-		return corpusNeardupReply({ settings: this.config.corpus, vmGuest: this.config.vmGuest, embeddings: this.embeddings }, raw, callerSurface);
+	async corpusNeardup(raw: unknown, callerSurface: Surface | null): Promise<CorpusReply<CorpusNeardupResponse>> {
+		const reply = await corpusNeardupReply({ settings: this.config.corpus, vmGuest: this.config.vmGuest, embeddings: this.embeddings }, raw, callerSurface);
+		if (reply.ok) {
+			this.lastNeardup = { compared: reply.body.compared, pairs: reply.body.pairs.length, truncated: reply.body.truncated };
+		}
+		return reply;
 	}
 
 	/** `GET /corpus/status` and the `corpus_status` tool. */
@@ -9326,7 +9341,10 @@ export class Substrate {
 		// before the event read — not when the hour loop starts — and every
 		// hour's allowance below is what's left of it.
 		const verifyStartedAt = Date.now();
-		if (!this.greptime) return { ok: false, events: 0, reason: "greptime not configured", chain: { ok: false, reason: "greptime not configured" }, hours: [], uncovered: { count: 0, ids: [] }, legacy: { count: 0, ids: [] }, missing: { count: 0, ids: [] }, trusted: false, trusted_reason: "greptime not configured" };
+		if (!this.greptime) {
+			this.lastAnchorVerify = { atMs: Date.now(), ok: false, trusted: false };
+			return { ok: false, events: 0, reason: "greptime not configured", chain: { ok: false, reason: "greptime not configured" }, hours: [], uncovered: { count: 0, ids: [] }, legacy: { count: 0, ids: [] }, missing: { count: 0, ids: [] }, trusted: false, trusted_reason: "greptime not configured" };
+		}
 		// Read by the graph id in its stored form, for the same reason `emit` looks
 		// the session up by its normalised one.
 		const stored = normalizeIdentifier(graphId) ?? graphId;
@@ -9365,8 +9383,13 @@ export class Substrate {
 			trusted: false,
 			trusted_reason: "anchor check skipped (anchors: false)",
 		};
-		if (!withAnchors) return emptyHours;
-		return this.hourReport(stored, rows, chain, now, opts.rpc, verifyStartedAt);
+		if (!withAnchors) {
+			this.lastAnchorVerify = { atMs: Date.now(), ok: emptyHours.ok, trusted: false };
+			return emptyHours;
+		}
+		const verdict = await this.hourReport(stored, rows, chain, now, opts.rpc, verifyStartedAt);
+		this.lastAnchorVerify = { atMs: Date.now(), ok: verdict.ok, trusted: verdict.trusted };
+		return verdict;
 	}
 
 	/**
@@ -10420,6 +10443,7 @@ export class Substrate {
 					}
 					return { failed, pending, banksWithFailures };
 				})();
+				const eventBufferStats = this.eventBuffer.stats();
 				return {
 					cache: this.cache.health(),
 					eventBus: (() => {
@@ -10440,6 +10464,10 @@ export class Substrate {
 					stateReflect: { lagSeconds: this.lastStateFreshness.lagSeconds, stale: this.lastStateFreshness.stale },
 					// C13: the event dead-letter store's parked-record count.
 					deadLetterDepth: this.deadLetters.depth(),
+					// G41/G42/G44: event-buffer pending/oldest, dead-letter evictions since boot, and doc-refresh dead-letter depth (0 until a DocRefresher is wired).
+					eventBuffer: { pending: eventBufferStats.pending, oldestAt: eventBufferStats.oldestAt },
+					deadLetterEvicted: this.deadLetters.evicted(),
+					docRefreshDeadLetterDepth: this.docRefreshDeadLetters.depth(),
 					// D20: formation mirrors dead-lettered in the nexus outbox; null when wiring absent.
 					andaMirrorDead: this.andaWiring?.stats().outboxDeadLettered ?? null,
 					// F37: Anda persist/decision failures and the last parity reading; null when wiring absent.
@@ -10461,6 +10489,10 @@ export class Substrate {
 					hindsightOps,
 					// F40: corpus files graphed as drifted from their stored checksum/seq in this process; null when corpus is off.
 					corpusDrifted: this.config.corpus.enabled ? driftedFiles().length : null,
+					// G49: reduced stamp of the last verifyGraph in this process; null until one runs (a restart resets it).
+					anchorVerify: this.lastAnchorVerify,
+					// G47: counts from the last corpus neardup comparison; null until one runs.
+					lastNeardup: this.lastNeardup,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
@@ -10495,6 +10527,8 @@ export class Substrate {
 			ingestLag: async () => (this.greptime === null ? null : this.greptime.recentIngestLag()),
 			// F38: the newest composed-recall run rows, summarized; no ledger, no reading.
 			andaRecallRuns: async () => (this.greptime === null ? null : summarizeRecallRuns(await this.greptime.recentAndaRecallRuns(20))),
+			// G45: the newest Anda decision-link rows, summarized; no ledger, no reading.
+			andaDecisions: async () => (this.greptime === null ? null : summarizeDecisions(await this.greptime.recentAndaDecisions(20))),
 			// E27: the realm's lease hints, read-only; unconfigured, unreadable or malformed is null, never a throw.
 			realmLeases: async () => {
 				if (this.config.realmStateDir === null) return null;
@@ -10509,6 +10543,15 @@ export class Substrate {
 			leaseDrift: async () => (this.index === null ? null : this.index.staleHeartbeatCount()),
 			// F40: held nodes whose requires/blocks predecessor is incomplete; no index, no reading.
 			requiresIncomplete: async () => (this.index === null ? null : this.index.requiresIncompleteHeldCount()),
+			// G48: held nodes gated by an incomplete predecessor; no index, no reading.
+			gateOpen: async () => (this.index === null ? null : this.index.gateOpenHeldCount()),
+			// G46: corpus manifest quarantine counts via status(); no store, no reading.
+			corpusQuarantine: async () => {
+				const store = this.corpusStore();
+				if (store === null) return null;
+				const s = await store.status();
+				return { quarantined: s.quarantined, tombstoned: s.tombstoned, active: s.active };
+			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },
