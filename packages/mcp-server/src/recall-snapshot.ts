@@ -147,10 +147,22 @@ export const RECALL_STALE_FACTOR = 2;
 const FUTURE_SKEW_MS = 60_000;
 const ELLIPSIS = "…";
 
-/** One recalled line, already single-line, redacted and clipped. `type` is the plane's own tag (world, experience, observation), kept only when it is a plain word. */
+/** One recalled line, already single-line, redacted and clipped. `type` is the plane's own tag (world, experience, observation), kept only when it is a plain word. `digest` (B6) is the first 12 hex of the SHA-256 of the clipped text: provenance a reader can match against a capsule/record hash prefix. */
 export interface RecallLine {
 	text: string;
 	type?: string;
+	digest?: string;
+}
+
+/** B6: the provenance digest of one clipped recall line. */
+export function recallLineDigest(text: string): string {
+	return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12);
+}
+
+/** B10: dedupe key over normalized text (case/whitespace-insensitive), so near-identical hits from different banks fold to one line. */
+export function recallDedupeKey(text: string): string {
+	const normalized = foldLine(text).toLowerCase().replace(/\s+/g, " ").trim();
+	return createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 16);
 }
 
 /**
@@ -175,6 +187,7 @@ const MAX_FANOUT_BANKS = 64;
 
 const LineSchema = z.object({
 	text: z.string().min(1).max(MAX_RECALL_HIT_CHARS * 2),
+	digest: z.string().regex(/^[0-9a-f]{12}$/).optional(),
 	type: z.string().regex(/^[A-Za-z][A-Za-z_-]{0,15}$/).optional(),
 });
 
@@ -278,7 +291,8 @@ export function recallSection(snapshot: RecallSnapshot, nowMs: number): BriefSec
 	const items: BriefItem[] = snapshot.hits.map((hit) => {
 		const body = clip(foldLine(hit.text), MAX_RECALL_HIT_CHARS);
 		const tail = hit.type !== undefined ? ` (${hit.type})` : "";
-		return { text: `- ${body}${tail}`, clip: [2, 2 + body.length] };
+		const prefix = hit.digest !== undefined ? `- [d:${hit.digest}] ` : "- ";
+		return { text: `${prefix}${body}${tail}`, clip: [prefix.length, prefix.length + body.length] };
 	});
 	// Graph scope: the claimed graph's lines follow the own-bank ones, each saying which graph it came from.
 	if (snapshot.graph !== undefined) {
@@ -286,7 +300,8 @@ export function recallSection(snapshot: RecallSnapshot, nowMs: number): BriefSec
 		for (const hit of snapshot.graph.hits) {
 			const body = clip(foldLine(hit.text), MAX_RECALL_HIT_CHARS);
 			const tail = hit.type !== undefined ? ` (${hit.type})` : "";
-			items.push({ text: `${prefix}${body}${tail}`, clip: [prefix.length, prefix.length + body.length] });
+			const dtag = hit.digest !== undefined ? ` [d:${hit.digest}]` : "";
+			items.push({ text: `${prefix}${body}${tail}${dtag}`, clip: [prefix.length, prefix.length + body.length] });
 		}
 	}
 	return { id: "recall", lines: ["", title, ...items.map((item) => item.text)], title, items };
@@ -344,10 +359,13 @@ export function buildFanoutLines(hits: readonly RecallHitInput[], banks: readonl
 		if (lines.length >= MAX_RECALL_HITS) break;
 		if (!banks.includes(hit.bank) || hit.scope !== wanted) continue;
 		const text = clip(redact(foldLine(hit.text)), MAX_RECALL_HIT_CHARS);
-		if (text.length === 0 || seen.has(text)) continue;
-		seen.add(text);
+		if (text.length === 0) continue;
+		const key = recallDedupeKey(text);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		const type = hit.type !== undefined && /^[A-Za-z][A-Za-z_-]{0,15}$/.test(hit.type) ? hit.type : undefined;
-		lines.push(type !== undefined ? { text, type } : { text });
+		const digest = recallLineDigest(text);
+		lines.push(type !== undefined ? { text, type, digest } : { text, digest });
 	}
 	return lines;
 }
@@ -387,17 +405,20 @@ export function scopeRecall(
 	const wanted = graphId.trim();
 	const max = Number.isFinite(budget) ? Math.min(GRAPH_RECALL_MAX_HITS, Math.max(0, Math.trunc(budget))) : 0;
 	if (wanted === "" || max === 0) return [];
-	const seen = new Set<string>(options.exclude ?? []);
+	const seen = new Set<string>((options.exclude ?? []).map((text) => recallDedupeKey(text)));
 	const lines: RecallLine[] = [];
 	for (const hit of hits) {
 		if (lines.length >= max) break;
 		if (hit.graph_id !== wanted) continue;
 		if (options.banks !== undefined && !options.banks.includes(hit.bank)) continue;
 		const text = clip(redact(foldLine(hit.text)), MAX_RECALL_HIT_CHARS);
-		if (text.length === 0 || seen.has(text)) continue;
-		seen.add(text);
+		if (text.length === 0) continue;
+		const key = recallDedupeKey(text);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		const type = hit.type !== undefined && /^[A-Za-z][A-Za-z_-]{0,15}$/.test(hit.type) ? hit.type : undefined;
-		lines.push(type !== undefined ? { text, type } : { text });
+		const digest = recallLineDigest(text);
+		lines.push(type !== undefined ? { text, type, digest } : { text, digest });
 	}
 	return lines;
 }
