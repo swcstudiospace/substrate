@@ -115,6 +115,13 @@ export interface BriefOptions {
 	 * Absent, ok, or faulty: no line, exactly today's text.
 	 */
 	dragonflyGate?: () => unknown;
+	/**
+	 * Realm daemon socket presence (D16). Sync reader over local state only.
+	 * When it reports a resolved state directory, the brief gains a `realm`
+	 * section naming socket presence. Absent, unresolved, or faulty: no
+	 * section, exactly today's text.
+	 */
+	realm?: () => unknown;
 }
 
 /**
@@ -332,6 +339,24 @@ export function dragonflyGateLines(reader: (() => unknown) | undefined): string[
 		const reasons = docsField(raw, "reasons");
 		const first = Array.isArray(reasons) ? asDocsHash(reasons[0]) : null;
 		return [first !== null ? `dragonfly-gate: ${state} (${first})` : `dragonfly-gate: ${state}`];
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * D16: the realm section line from a sync reader over local state. Only a
+ * reader that resolved a state directory renders; `present` must be an
+ * explicit boolean. Never throws.
+ */
+export function realmSocketLines(reader: (() => unknown) | undefined): string[] {
+	if (typeof reader !== "function") return [];
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return [];
+		const present = docsField(raw, "present");
+		if (present !== true && present !== false) return [];
+		return [`realm-socket: ${present ? "present" : "absent"}`];
 	} catch {
 		return [];
 	}
@@ -747,6 +772,12 @@ export async function composeBriefSections(
 			const lines = formatAndaSnapshot(snap);
 			section("anda", lines, lines.map((text) => ({ text })));
 		}
+	}
+	// The Realm daemon socket line (D16), from local state the caller injected.
+	// Absent or unresolved reader: no section, exactly today's text.
+	if (options.realm !== undefined) {
+		const lines = realmSocketLines(options.realm);
+		if (lines.length > 0) section("realm", lines, lines.map((text) => ({ text })));
 	}
 
 

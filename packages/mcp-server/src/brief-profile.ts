@@ -44,6 +44,8 @@ export const BRIEF_SECTION_PRIORITY = {
 	docs: 2,
 	// Anda Nexus snapshot (A1), three short lines. As urgent as drift/docs: it survives compacts and prints right after the heading block.
 	anda: 2,
+	// Realm daemon socket line (D16), one short line. As urgent as drift/docs: it survives compacts and prints right after the heading block.
+	realm: 2,
 	nodes: 4,
 	actions: 5,
 	others: 6,
@@ -66,6 +68,7 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	drift: "drift",
 	docs: "docs",
 	anda: "anda",
+	realm: "realm",
 	decisions: "decisions",
 	nodes: "nodes",
 	actions: "actions",

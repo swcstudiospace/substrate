@@ -6,6 +6,7 @@
  * get MCP. Same code underneath.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { RedisClient } from "bun";
@@ -1667,6 +1668,7 @@ function liveInvocationFor(caller: LiveSessionCaller, call: McpToolCall): LiveSe
 	return null;
 }
 
+
 export class Substrate {
 	readonly index: IndexStore | null;
 	/** Phase 68: the registry store a test injected, `null` for none; undefined builds it from the index on first use (see `worktreeAccess`). */
@@ -2659,6 +2661,7 @@ export class Substrate {
 						...this.docsBriefOptions(),
 						...this.andaBriefOptions(),
 						...this.dragonflyGateBriefOptions(),
+						...this.realmBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -3043,6 +3046,19 @@ export class Substrate {
 	private dragonflyGateBriefOptions(): Partial<BriefOptions> {
 		return {
 			dragonflyGate: () => this.lastDragonflyVerdict,
+		};
+	}
+
+	/**
+	 * The realm seam (D16): active only when SUBSTRATE_REALM_STATE_DIR is
+	 * set (env-only, so briefs never depend on ambient host config files).
+	 * Answers socket presence from local state only.
+	 */
+	private realmBriefOptions(): Partial<BriefOptions> {
+		const dir = this.config.realmStateDir;
+		if (dir === null) return {};
+		return {
+			realm: () => ({ present: existsSync(join(dir, "run", "control.sock")) }),
 		};
 	}
 
