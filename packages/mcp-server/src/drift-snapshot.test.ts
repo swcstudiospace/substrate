@@ -176,6 +176,25 @@ describe("formatDriftSnapshot", () => {
 		expect(lines[4]).toContain("ledger behind");
 	});
 
+	test("A4: the views line lists the top 3 counts, largest first, folding the rest", () => {
+		const lines = formatDriftSnapshot(
+			{
+				views: [
+					{ view: "v-a", count: 1 },
+					{ view: "v-b", count: 9 },
+					{ view: "v-c", count: 3 },
+					{ view: "v-d", count: 7 },
+					{ view: "v-e", count: 2 },
+				],
+				lastReconcileMs: NOW - 60_000,
+				lagMs: 30_000,
+				ledgerBehind: false,
+			},
+			NOW,
+		);
+		expect(lines[0]).toBe("drift-views: v-b=9, v-d=7, v-c=3, +2 more");
+	});
+
 	test("never throws on junk input", () => {
 		const lines = formatDriftSnapshot({ views: "x", lastReconcileMs: -5, lagMs: "soon", ledgerBehind: 1 } as never, NOW);
 		expect(lines.length).toBe(MAX_DRIFT_SNAPSHOT_LINES);

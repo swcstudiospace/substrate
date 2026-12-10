@@ -63,8 +63,8 @@ export interface DriftSnapshotDeps {
 /** Lag at or under this is fresh; past it the reconcile reads stale. Mirrors `INGEST_STALE_MS`. */
 export const DRIFT_LAG_BUDGET_MS = 15 * 60_000;
 
-/** How many `view=count` pairs the `drift-views` line lists before folding the rest into `+N more`. */
-const MAX_VIEWS_PER_LINE = 8;
+/** How many `view=count` pairs the `drift-views` line lists (largest counts first, A4) before folding the rest into `+N more`. */
+const MAX_VIEWS_PER_LINE = 3;
 
 /** The longest view name the `drift-views` line prints; longer names truncate. */
 const MAX_VIEW_CHARS = 128;
@@ -213,7 +213,9 @@ function totalDrift(views: DriftViewCount[] | null): number | null {
 /** The `view=count` pairs the machine and human lines share, folded past the cap. */
 function shownViews(views: DriftViewCount[]): string {
 	const drifted = views.filter((entry) => entry.count > 0);
-	const shown = drifted
+	// A4: largest counts first (stable for ties), so the folded tail is the long tail.
+	const ranked = [...drifted].sort((a, b) => b.count - a.count);
+	const shown = ranked
 		.slice(0, MAX_VIEWS_PER_LINE)
 		.map((entry) => `${entry.view}=${entry.count}`)
 		.join(", ");
