@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- mac-mini-models.plist — user LaunchAgent for the model host.
+     Install:  cp to ~/Library/LaunchAgents/com.substrate.mac-models.plist then
+               launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.substrate.mac-models.plist
+     Runs scripts/mac-mini-healthcheck.sh (installed to /usr/local/substrate/)
+     every 600 s; appends JSONL to ~/Library/Logs/substrate-mac-models.log.
+     The healthcheck is native-shape only (Phase 46 D-01/D-10): it verifies
+     the native Ollama endpoint and the launchd embed endpoint and never
+     starts or recreates anything. Never reboots. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.substrate.mac-models</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/usr/local/substrate/mac-mini-healthcheck.sh</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>REPLACE_WITH_HOME/Library/Logs/substrate-mac-models.log</string>
+    <key>StandardErrorPath</key>
+    <string>REPLACE_WITH_HOME/Library/Logs/substrate-mac-models.log</string>
+</dict>
+</plist>
