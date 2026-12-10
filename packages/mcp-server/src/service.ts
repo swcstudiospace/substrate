@@ -2653,6 +2653,7 @@ export class Substrate {
 						...this.freshnessBriefOptions(request),
 						...this.driftBriefOptions(),
 						...this.docsBriefOptions(),
+						...this.andaBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -3019,6 +3020,16 @@ export class Substrate {
 				lastStateReflectMs: this.lastStateReflectAtMs,
 				corpusFreshnessMs: this.corpusSlo.newestAtMs(),
 			}),
+		};
+	}
+
+	/**
+	 * The Anda seam (A1). Zero new I/O: the reader holds only the nexus
+	 * client's last-seen snapshot. An unconfigured nexus renders no section.
+	 */
+	private andaBriefOptions(): Partial<BriefOptions> {
+		return {
+			anda: () => this.andaClient.snapshot(),
 		};
 	}
 

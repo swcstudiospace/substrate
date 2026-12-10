@@ -103,6 +103,40 @@ describe("docs-plane section", () => {
 	});
 });
 
+describe("anda section (A1)", () => {
+	const NOW = 1_700_000_000_000;
+	const REQUEST = { repo: "r", surface: "claude-code" } as const;
+
+	test("appears with three lines when the reader reports a configured nexus", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			anda: () => ({ lifecycle: "ready", version: "2.1.0", lastLatencyMs: 42 }),
+		});
+		expect(brief).toContain("anda: ready");
+		expect(brief).toContain("anda-version: 2.1.0");
+		expect(brief).toContain("anda-latency: 42ms");
+	});
+
+	test("is absent when unconfigured or throwing — byte-identical for absent", async () => {
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW });
+		for (const anda of [() => ({ lifecycle: "unconfigured", version: null, lastLatencyMs: null }), () => { throw new Error("nexus down"); }]) {
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW, anda });
+			expect(brief).toBe(expected);
+			expect(brief).not.toContain("anda:");
+		}
+	});
+
+	test("null fields render as unknown, never a health claim", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			anda: () => ({ lifecycle: "degraded", version: null, lastLatencyMs: null }),
+		});
+		expect(brief).toContain("anda: degraded");
+		expect(brief).toContain("anda-version: unknown");
+		expect(brief).toContain("anda-latency: unknown");
+	});
+});
+
 describe("how the brief reports a lease", () => {
 	/** One graph, one node, with whatever lease the test wants on it. */
 	function indexWith(node: Record<string, unknown>) {
