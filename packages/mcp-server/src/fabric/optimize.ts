@@ -192,6 +192,18 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// C11: eligible hours with ingest but no anchor row are ledger history the
+	// anchor has not covered yet; name the count and the lag.
+	if (facts.anchor !== undefined && facts.anchor.uncovered > 0) {
+		found.push({
+			id: "anchor-uncovered",
+			resource: "greptime",
+			action: "Eligible ledger hours have ingest records but no hourly anchor. Let the anchor job catch up, or run it for the uncovered hours.",
+			evidence: `${facts.anchor.uncovered} uncovered hour(s)${facts.anchor.more ? " (more below the cap)" : ""}; lag ${facts.anchor.lagHours === null ? "unknown" : `${facts.anchor.lagHours}h`}`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({

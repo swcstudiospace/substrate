@@ -185,6 +185,8 @@ export interface FabricFacts {
 	stateReflect?: { lagSeconds: number | null; stale: boolean };
 	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
 	deadLetterDepth?: number;
+	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
+	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -270,5 +272,7 @@ export interface FabricSources {
 	outbox(): { size: number; oldestAt: string | null };
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
+	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */
+	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
 	config: FabricConfigView;
 }

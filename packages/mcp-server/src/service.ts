@@ -10341,6 +10341,11 @@ export class Substrate {
 			},
 			// DG-1a (phase 80): the probe reuses the cache's own `bunRedis` connection; no second client, and its timeout is the cache's command timeout.
 			dragonflyProbe: () => this.dragonflyReadiness(),
+			anchorCoverage: async () => {
+				if (this.greptime === null) return null;
+				const coverage = await this.greptime.anchorCoverage();
+				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
+			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },

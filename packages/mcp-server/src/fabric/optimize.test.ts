@@ -226,3 +226,14 @@ describe("C13: event DLQ depth suggestion", () => {
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
+
+describe("C11: anchor coverage suggestion", () => {
+	test("uncovered eligible hours yield one attention suggestion naming count and lag", () => {
+		const found = suggest(healthyFacts({ anchor: { lagHours: 5, uncovered: 3, more: false } })).find((s) => s.id === "anchor-uncovered");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 uncovered hour(s); lag 5h");
+		expect(ids(healthyFacts({ anchor: { lagHours: 1, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
