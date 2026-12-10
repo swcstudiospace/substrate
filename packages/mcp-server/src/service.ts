@@ -3487,7 +3487,7 @@ export class Substrate {
 		const records = entries.map((entry) => toCapsuleRecord(entry, { now }));
 		const output = exportCapsule(records, { producer: "substrate-mcp", now });
 		const draft = capsuleExportEvent(output);
-		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: draft.payload as unknown as Record<string, unknown> });
+		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: { ...draft.payload } });
 		return output;
 	}
 
