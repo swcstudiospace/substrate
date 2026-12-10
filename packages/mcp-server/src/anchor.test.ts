@@ -305,6 +305,25 @@ describe("runAnchorJob candidates and exits", () => {
 		expect(inserts).toHaveLength(1);
 		expect(inserts[0]?.period_start).toBe(new Date(late).toISOString());
 	});
+
+describe("C12: onAnchored hook", () => {
+	test("fires once after a fresh anchor with period, root and count", async () => {
+		const seen: Array<{ periodStartIso: string; root: string; eventCount: number }> = [];
+		const { deps: d } = deps({ onAnchored: (info) => { seen.push(info); } });
+		const result = await runAnchorJob(d);
+		expect(result.anchored).toBe(1);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]?.periodStartIso).toBe(new Date(H10).toISOString());
+		expect(seen[0]?.root).toBe(ROOT);
+		expect(seen[0]?.eventCount).toBe(3);
+	});
+
+	test("a throwing hook never fails the anchor", async () => {
+		const { deps: d } = deps({ onAnchored: () => { throw new Error("capsule store down"); } });
+		const result = await runAnchorJob(d);
+		expect(result).toEqual({ code: 0, anchored: 1, adopted: 0, failed: 0 });
+	});
+});
 });
 
 describe("runAnchorJob send path", () => {

@@ -273,6 +273,8 @@ import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
 import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSession, type EpisodicRecord, type LinkedEpisodic } from "./fabric/episodic.ts";
+import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
+import { toCapsuleRecord } from "./memory-record.ts";
 import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
@@ -3468,6 +3470,25 @@ export class Substrate {
 		if (query.session_id !== undefined) return episodesForSession(records, query.session_id, query.graph_id);
 		if (query.graph_id !== undefined) return episodesForGraph(records, query.graph_id);
 		return [];
+	}
+
+	/**
+	 * C12: export every governed memory record as a capsule and ledger the
+	 * export note. Refuses (throws) when the record set is empty, over the
+	 * capsule cap, or the index is absent — a partial capsule is never
+	 * silently produced. The anchor job calls this after a successful hour
+	 * anchor via its `onAnchored` hook; a hook failure never fails the anchor.
+	 */
+	async exportMemoryCapsule(): Promise<CapsuleOutput> {
+		if (this.index === null) throw new Error("exportMemoryCapsule: no index configured");
+		const { entries, truncated } = await this.index.memoryEntriesForCapsule(MAX_CAPSULE_RECORDS);
+		if (truncated) throw new Error(`exportMemoryCapsule: more than ${MAX_CAPSULE_RECORDS} memory records; refusing a partial capsule`);
+		const now = () => new Date();
+		const records = entries.map((entry) => toCapsuleRecord(entry, { now }));
+		const output = exportCapsule(records, { producer: "substrate-mcp", now });
+		const draft = capsuleExportEvent(output);
+		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: draft.payload as unknown as Record<string, unknown> });
+		return output;
 	}
 
 	/**
