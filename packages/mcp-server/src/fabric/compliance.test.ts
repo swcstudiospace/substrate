@@ -150,3 +150,18 @@ describe("C14: state-reflect freshness check", () => {
 		expect(check(healthyFacts(), "state-reflect-freshness").status).toBe("NOT_APPLICABLE");
 	});
 });
+
+describe("D19: TEI plane parity canary", () => {
+	const plane = (name: "local" | "tailnet", over: Partial<{ model: string | null; dim: number | null; configured: boolean }> = {}) => ({
+		plane: name, configured: true, state: "up" as const, reason: null, model: "m1", dim: 384, lastLatencyMs: 10,
+		stats: { attempts: 0, served: 0, failures: 0, failuresByReason: {}, falloversServed: 0, latencyP50Ms: null, latencyP95Ms: null, interactiveP95Ms: null }, ...over,
+	});
+
+	test("agreeing planes pass, mismatched model or dim fails, single/absent is not applicable", () => {
+		expect(check(healthyFacts({ embedding: { planes: [plane("local"), plane("tailnet")], economics: [] } }), "tei-plane-parity")).toMatchObject({ status: "PASS" });
+		expect(check(healthyFacts({ embedding: { planes: [plane("local"), plane("tailnet", { model: "m2" })], economics: [] } }), "tei-plane-parity").status).toBe("FAIL");
+		expect(check(healthyFacts({ embedding: { planes: [plane("local"), plane("tailnet", { dim: 768 })], economics: [] } }), "tei-plane-parity").status).toBe("FAIL");
+		expect(check(healthyFacts({ embedding: { planes: [plane("local")], economics: [] } }), "tei-plane-parity").status).toBe("NOT_APPLICABLE");
+		expect(check(healthyFacts(), "tei-plane-parity").status).toBe("NOT_APPLICABLE");
+	});
+});
