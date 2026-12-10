@@ -184,6 +184,22 @@ describe("B7: supersession chain in brief memory lines", () => {
 	});
 });
 
+describe("D16: realm socket line", () => {
+	const REQUEST = { repo: "r", surface: "claude-code" } as const;
+
+	test("present and absent render one line; unresolved or throwing omit byte-identically", async () => {
+		const up = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { realm: () => ({ present: true }) });
+		expect(up).toContain("realm-socket: present");
+		const down = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { realm: () => ({ present: false }) });
+		expect(down).toContain("realm-socket: absent");
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null });
+		for (const realm of [() => null, () => ({}), () => { throw new Error("fs down"); }]) {
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { realm });
+			expect(brief).toBe(expected);
+		}
+	});
+});
+
 describe("how the brief reports a lease", () => {
 	/** One graph, one node, with whatever lease the test wants on it. */
 	function indexWith(node: Record<string, unknown>) {

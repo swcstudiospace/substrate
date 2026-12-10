@@ -204,6 +204,30 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// D15: claimed nodes past lease expiry are stale holds a swarm lease
+	// bridge would collide with; name the count.
+	if (facts.leaseHealth !== undefined && facts.leaseHealth.expiredHeld > 0) {
+		found.push({
+			id: "lease-expired-held",
+			resource: "timescaledb-index",
+			action: "Graph nodes remain claimed past their lease expiry. Reclaim or expire the stale holds so the swarm lease bridge does not collide with them.",
+			evidence: `${facts.leaseHealth.expiredHeld} expired lease(s) still held`,
+			severity: "attention",
+		});
+	}
+
+	// D20: dead-lettered nexus formation mirrors usually mean a missing
+	// host-provisioned space (spaces are never created by a request).
+	if (facts.andaMirror !== undefined && facts.andaMirror.deadLettered > 0) {
+		found.push({
+			id: "anda-mirror-dead-lettered",
+			resource: "anda",
+			action: "Nexus formation mirrors are dead-lettered. Provision the missing spaces with tools/anda-provision (spaces are host-provisioned, never created by a request), then replay the outbox.",
+			evidence: `${facts.andaMirror.deadLettered} mirror(s) dead-lettered`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({

@@ -62,7 +62,8 @@ export async function gatherFabricFacts(
 	const probeSource = sources.dragonflyProbe;
 	// C11: anchor coverage rides the same deadline; absent source keeps facts.anchor undefined.
 	const anchorSource = sources.anchorCoverage;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead] = await Promise.all([
+	const leaseSource = sources.leaseHealth;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -73,6 +74,7 @@ export async function gatherFabricFacts(
 		sources.config.corpusEnabled ? within<CorpusSourceReading>(() => sources.corpus(), deadlineMs) : Promise.resolve(null),
 		probeSource !== undefined ? within<DragonflyReadinessVerdict | null>(() => probeSource(), deadlineMs) : Promise.resolve(null),
 		anchorSource !== undefined ? within(() => anchorSource(), deadlineMs) : Promise.resolve(null),
+		leaseSource !== undefined ? within(() => leaseSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -189,5 +191,7 @@ export async function gatherFabricFacts(
 		stateReflect: snapshot.stateReflect,
 		deadLetterDepth: snapshot.deadLetterDepth,
 		...(anchor !== null ? { anchor } : {}),
+		...(leaseRead?.ok && leaseRead.value !== null ? { leaseHealth: { expiredHeld: leaseRead.value } } : {}),
+		...(snapshot.andaMirrorDead !== null ? { andaMirror: { deadLettered: snapshot.andaMirrorDead } } : {}),
 	};
 }

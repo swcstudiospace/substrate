@@ -39,6 +39,7 @@ export function buildFabricCompliance(input: {
 		corpusFreshnessCheck(facts),
 		memoryExpiryCoherenceCheck(facts),
 		stateReflectCheck(facts),
+		teiPlaneParityCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -101,6 +102,22 @@ function stateReflectCheck(facts: FabricFacts): FabricCheck {
 	if (reflect === undefined || reflect.lagSeconds === null) return { id, status: "NOT_APPLICABLE", evidence: "no STATE-reflect reading" };
 	if (reflect.stale) return { id, status: "FAIL", evidence: `STATE reflect lag ${reflect.lagSeconds}s is stale` };
 	return { id, status: "PASS", evidence: `STATE reflect lag ${reflect.lagSeconds}s within threshold` };
+}
+
+/**
+ * D19: TEI standby parity canary. With both embedding planes configured,
+ * their model and dimension must agree or fall-over would mix vector
+ * spaces. One configured plane (or no economics reading) is not applicable.
+ */
+function teiPlaneParityCheck(facts: FabricFacts): FabricCheck {
+	const id = "tei-plane-parity";
+	const planes = (facts.embedding?.planes ?? []).filter((plane) => plane.configured);
+	if (planes.length < 2) return { id, status: "NOT_APPLICABLE", evidence: "fewer than two configured embedding planes" };
+	const rendered = planes.map((plane) => `${plane.plane}:${plane.model ?? "unknown"}/${plane.dim ?? "unknown"}`).join(", ");
+	const first = planes[0];
+	const agrees = first !== undefined && planes.every((plane) => plane.model === first.model && plane.dim === first.dim);
+	if (!agrees) return { id, status: "FAIL", evidence: `plane model/dim mismatch: ${rendered}` };
+	return { id, status: "PASS", evidence: `planes agree: ${rendered}` };
 }
 
 /** The endpoint policy is enforce, so a direct endpoint refuses boot rather than being reported. */

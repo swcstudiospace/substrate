@@ -237,3 +237,26 @@ describe("C11: anchor coverage suggestion", () => {
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
+
+describe("D15: expired lease holds suggestion", () => {
+	test("stale holds yield one attention suggestion; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ leaseHealth: { expiredHeld: 4 } })).find((s) => s.id === "lease-expired-held");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("4 expired lease(s) still held");
+		expect(ids(healthyFacts({ leaseHealth: { expiredHeld: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("D20: anda mirror dead-letter suggestion", () => {
+	test("dead-lettered mirrors yield one attention suggestion naming provisioning; clean/absent silent", () => {
+		const found = suggest(healthyFacts({ andaMirror: { deadLettered: 2 } })).find((s) => s.id === "anda-mirror-dead-lettered");
+		expect(found?.resource).toBe("anda");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("2 mirror(s) dead-lettered");
+		expect(found?.action).toContain("tools/anda-provision");
+		expect(ids(healthyFacts({ andaMirror: { deadLettered: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});

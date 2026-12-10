@@ -820,6 +820,8 @@ export interface SubstrateConfig {
 	memoryExpiry: MemoryExpiryMode;
 	/** The unrecognised `SUBSTRATE_MEMORY_EXPIRY` value, for the boot warning; null when the key parsed or was unset. */
 	memoryExpiryRejected: string | null;
+	/** D16: Realm state directory (`SUBSTRATE_REALM_STATE_DIR`); null = no realm line in the brief. */
+	realmStateDir: string | null;
 	/**
 	 * Which preimage `memory.write` hashes (`SUBSTRATE_HASH_VERSION`). `v1` (the
 	 * default, and the value of anything that is not `v2`) is today's object.
@@ -1355,6 +1357,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		ragMachine: loadRagMachineSettings(env),
 		// uplift-3 N4
 		...memoryExpiryFromEnv(env.SUBSTRATE_MEMORY_EXPIRY),
+		realmStateDir: typeof env.SUBSTRATE_REALM_STATE_DIR === "string" && env.SUBSTRATE_REALM_STATE_DIR.trim() !== "" ? env.SUBSTRATE_REALM_STATE_DIR.trim() : null,
 		...hashVersionFromEnv(env.SUBSTRATE_HASH_VERSION),
 		...memoryLifecycleFromEnv(env.SUBSTRATE_MEMORY_LIFECYCLE),
 		// uplift-5 S5a

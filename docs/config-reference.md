@@ -178,6 +178,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_REALM_STATE_DIR` | path | none | Realm state directory path | no realm line in the brief | mcp-server/config.ts | yes |
 | `SUBSTRATE_BRIEF_SESSIONS` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: the brief carries no sessions, steering or handoffs section and is byte-identical to before, and the session_context tool and GET /session/context refuse with session-context.disabled; on: those sections are appended live to every full brief (under the brief's own deadline) and the digest is served. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_SESSION_SNAPSHOT` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: the session_snapshot tool refuses with session-snapshot.disabled and reads nothing; on: the read-only multi-worktree snapshot digest is served, gated by the repo allowlist and labeled with freshness and degradation. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_BRIEF_BUDGET_MS` | number | 1200 | 0 = no deadline | 1200 ms. See `docs/observability.md` | mcp-server/config.ts | yes |
