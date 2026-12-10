@@ -38,6 +38,7 @@ export function buildFabricCompliance(input: {
 		...status.resources.map(resourceCheck),
 		corpusFreshnessCheck(facts),
 		memoryExpiryCoherenceCheck(facts),
+		stateReflectCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -87,6 +88,19 @@ function memoryExpiryCoherenceCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `mode enforce but last brief served ${expiry.expiredServedInLastBrief} expired-tagged line(s)` };
 	}
 	return { id, status: "PASS", evidence: `mode ${expiry.mode}; ${expiry.expiredServedInLastBrief} expired-tagged line(s) in last brief` };
+}
+
+/**
+ * C14: STATE-reflect freshness by name. FAIL when the last cached reading
+ * is stale (lag past STATE_FRESHNESS_STALE_AFTER_S); PASS within it;
+ * NOT_APPLICABLE when no reading exists yet.
+ */
+function stateReflectCheck(facts: FabricFacts): FabricCheck {
+	const id = "state-reflect-freshness";
+	const reflect = facts.stateReflect;
+	if (reflect === undefined || reflect.lagSeconds === null) return { id, status: "NOT_APPLICABLE", evidence: "no STATE-reflect reading" };
+	if (reflect.stale) return { id, status: "FAIL", evidence: `STATE reflect lag ${reflect.lagSeconds}s is stale` };
+	return { id, status: "PASS", evidence: `STATE reflect lag ${reflect.lagSeconds}s within threshold` };
 }
 
 /** The endpoint policy is enforce, so a direct endpoint refuses boot rather than being reported. */

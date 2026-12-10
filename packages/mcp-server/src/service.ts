@@ -1821,6 +1821,8 @@ export class Substrate {
 	private planningDirty = false;
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
+	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
+	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
 	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
 	private lastPlanningHash: string | null = null;
 	/** Changed-page count of the latest planning pass; null until one emits. Feeds the brief's docs section. */
@@ -10117,7 +10119,9 @@ export class Substrate {
 				(max, value) => (typeof value === "number" && (max === null || value > max) ? value : max),
 				null,
 			);
-			return computeStateFreshnessLag({ stateMtimeMs, lastSuccessIngestAtMs: this.lastStateReflectAtMs, nowMs: Date.now() });
+			const reading = computeStateFreshnessLag({ stateMtimeMs, lastSuccessIngestAtMs: this.lastStateReflectAtMs, nowMs: Date.now() });
+			this.lastStateFreshness = reading;
+			return reading;
 		} catch {
 			return { lagSeconds: null, stale: false, reason: "unknown: freshness read failed" };
 		}
@@ -10315,6 +10319,8 @@ export class Substrate {
 					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
+					// C14: the last cached STATE-freshness reading (lag + stale only).
+					stateReflect: { lagSeconds: this.lastStateFreshness.lagSeconds, stale: this.lastStateFreshness.stale },
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.

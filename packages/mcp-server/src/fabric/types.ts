@@ -181,6 +181,8 @@ export interface FabricFacts {
 	embedding?: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	/** B9: memory-expiry mode and expired-tagged lines in the last composed brief. Absent: no coherence check. */
 	memoryExpiry?: { mode: string; expiredServedInLastBrief: number };
+	/** C14: STATE-reflect lag reading (seconds + stale verdict). Absent: no freshness check. */
+	stateReflect?: { lagSeconds: number | null; stale: boolean };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -203,6 +205,8 @@ export interface FabricHealthView {
 	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	/** B9: the memory-expiry mode and expired-tagged lines in the last composed brief. */
 	memoryExpiry: { mode: string; expiredServedInLastBrief: number };
+	/** C14: the last cached STATE-freshness reading (lag seconds + stale verdict). */
+	stateReflect: { lagSeconds: number | null; stale: boolean };
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
