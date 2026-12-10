@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- mac-mini-reboot.plist — root LaunchDaemon for the daily reboot.
+     Install (root): cp to /Library/LaunchDaemons/org.substrate.mac-reboot.plist then
+               sudo launchctl bootstrap system /Library/LaunchDaemons/org.substrate.mac-reboot.plist
+     Reboots daily 03:00 local time (operator-confirmed 2026-12-10). The Mac
+     model shape is native (Phase 46 D-01): native Ollama and the launchd
+     embed agent are the services that must recover post-boot; recovery is
+     verified after each reboot by the healthcheck agent and the Phase 46
+     canary/probe checks (D-08 post-reboot bar), not by container restart
+     policies. Change Hour/Minute to move the window. Unload to disable. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.substrate.mac-reboot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/sbin/shutdown</string>
+        <string>-r</string>
+        <string>now</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>3</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+</dict>
+</plist>

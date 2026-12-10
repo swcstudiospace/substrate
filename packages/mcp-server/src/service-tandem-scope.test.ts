@@ -17,7 +17,7 @@ import { loadConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { resolveRecallBanks } from "./memory-recall.ts";
 import { clearEnsuredBanks, type FetchLike } from "./planes/hindsight.ts";
-import { GRAPH_RECALL_MAX_HITS, RECALL_TITLE_PREFIX, buildRecallQuery, fanoutSnapshotArgs } from "./recall-snapshot.ts";
+import { GRAPH_RECALL_MAX_HITS, RECALL_TITLE_PREFIX, buildRecallQuery, fanoutSnapshotArgs, recallLineDigest } from "./recall-snapshot.ts";
 import { Substrate } from "./service.ts";
 
 class FakeRedis implements CacheRedis {
@@ -324,7 +324,8 @@ function fanoutKey(extra: Record<string, unknown> = {}): string {
 	return cacheKey("recall-snapshot", "grok-bot", "0:0", { ...fanoutSnapshotArgs(REPO, fanoutBanks("grok-bot"), buildRecallQuery(REPO, [])), ...extra });
 }
 
-const OWN_LINES = ["- own rule one", "- own rule two", "- own rule three"];
+const OWN_LINES = ["own rule one", "own rule two", "own rule three"].map((text) => `- ${text} [d:${recallLineDigest(text)}]`);
+const graphLine = (graph: string, text: string) => `- [graph ${graph}] ${text} [d:${recallLineDigest(text)}]`;
 const BRIEF_SNAPSHOT_ARGS = { repo: REPO, branch: null, recall: "enforce", recallBank: OWN_BANK } as const;
 
 describe("the brief's recall with SUBSTRATE_BRIEF_RECALL_SCOPE off", () => {
@@ -352,7 +353,7 @@ describe("the brief's recall with SUBSTRATE_BRIEF_RECALL_SCOPE=graph", () => {
 			// The own bank's three lines keep their three; the graph gets its own budget of three, so the fourth ut-1 line is cut
 			// and the other graph's line never appears.
 			expect(GRAPH_RECALL_MAX_HITS).toBe(3);
-			expect(recalledLines(text)).toEqual([...OWN_LINES, "- [graph ut-1] ut-1 note alpha", "- [graph ut-1] ut-1 note beta", "- [graph ut-1] ut-1 note gamma"]);
+			expect(recalledLines(text)).toEqual([...OWN_LINES, graphLine("ut-1", "ut-1 note alpha"), graphLine("ut-1", "ut-1 note beta"), graphLine("ut-1", "ut-1 note gamma")]);
 			expect(text).not.toContain("ut-1 note delta");
 			expect(text).not.toContain("ut-2 note only");
 		});
@@ -368,7 +369,7 @@ describe("the brief's recall with SUBSTRATE_BRIEF_RECALL_SCOPE=graph", () => {
 			// Same repo, same surface, another graph: its own fan-out, its own entry, none of ut-1's lines.
 			const two = await brief(w, GRAPH_TWO);
 			expect(recallCalls(w.fake)).toBe(CONFIGURED.length * 2);
-			expect(recalledLines(two)).toEqual([...OWN_LINES, "- [graph ut-2] ut-2 note only"]);
+			expect(recalledLines(two)).toEqual([...OWN_LINES, graphLine("ut-2", "ut-2 note only")]);
 			expect(two).not.toContain("ut-1 note");
 			expect(one).not.toContain("ut-2 note only");
 
@@ -392,7 +393,7 @@ describe("the brief's recall with SUBSTRATE_BRIEF_RECALL_SCOPE=graph", () => {
 
 			const scoped = briefWorld(SCOPED, { redis: off.redis, fake: off.fake });
 			const text = await brief(scoped, GRAPH_ONE);
-			expect(recalledLines(text)).toEqual([...OWN_LINES, "- [graph ut-1] ut-1 note alpha", "- [graph ut-1] ut-1 note beta", "- [graph ut-1] ut-1 note gamma"]);
+			expect(recalledLines(text)).toEqual([...OWN_LINES, graphLine("ut-1", "ut-1 note alpha"), graphLine("ut-1", "ut-1 note beta"), graphLine("ut-1", "ut-1 note gamma")]);
 
 			// And the reverse: the scoped entry does not leak graph lines into the unscoped brief.
 			expect(recalledLines(await brief(off, GRAPH_ONE))).toEqual(OWN_LINES);

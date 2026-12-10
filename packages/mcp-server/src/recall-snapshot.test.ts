@@ -29,6 +29,8 @@ import {
 	buildRecallLines,
 	buildRecallQuery,
 	formatAge,
+	buildFanoutLines,
+	recallLineDigest,
 	loadRecallConfig,
 	parseRecallSnapshot,
 	recallBriefResult,
@@ -420,7 +422,10 @@ describe("buildRecallLines", () => {
 			bank,
 			repo,
 		);
-		expect(lines).toEqual([{ text: "a", type: "world" }, { text: "b" }]);
+		expect(lines).toEqual([
+			{ text: "a", type: "world", digest: recallLineDigest("a") },
+			{ text: "b", digest: recallLineDigest("b") },
+		]);
 	});
 });
 
@@ -490,6 +495,31 @@ describe("recallSection", () => {
 		const text = renderFullBrief([heading, recallSection(snapshot, T0)]);
 		expect(text.split("\n").slice(0, 2)).toEqual(["## Substrate brief: acme/app", ""]);
 		expect(text.endsWith("- quote versions")).toBe(true);
+	});
+});
+
+describe("B6+B10: recall digests and normalized dedupe", () => {
+	const hit = (bank: string, text: string, scope = "repo:acme/app"): RecallHitInput => ({ bank, text, scope });
+
+	test("fan-out lines carry the content digest; near-identical hits fold to one", () => {
+		const lines = buildFanoutLines(
+			[hit("sub-omp", "Use  pnpm, not npm"), hit("sub-claude-code", "use pnpm, not npm"), hit("sub-omp", "fence the lease")],
+			["sub-omp", "sub-claude-code"],
+			"acme/app",
+		);
+		expect(lines).toHaveLength(2);
+		const first = defined(lines[0]);
+		expect(first.digest).toBe(recallLineDigest(first.text));
+		expect(first.digest).toMatch(/^[0-9a-f]{12}$/);
+	});
+
+	test("recallSection prefixes the digest provenance and round-trips the snapshot schema", () => {
+		const lines = buildFanoutLines([hit("sub-omp", "use pnpm, not npm")], ["sub-omp"], "acme/app");
+		const first = defined(lines[0]);
+		const snap: RecallSnapshot = { bank: "sub-omp", at: new Date(T0).toISOString(), hits: lines };
+		const section = recallSection(snap, T0);
+		expect(section.lines[2]).toContain(`use pnpm, not npm [d:${first.digest}]`);
+		expect(parseRecallSnapshot(snap)?.hits[0]?.digest).toBe(first.digest);
 	});
 });
 
@@ -612,7 +642,7 @@ describe("RecallPrefetcher", () => {
 		expect(recalls).toEqual([{ surface: "omp", repo: "acme/app", bank: "sub-omp", query: "Decisions and warnings for acme/app: lease fencing", budgetMs: 1500 }]);
 		expect(puts).toHaveLength(1);
 		expect(puts[0]).toMatchObject({ surface: "omp", repo: "acme/app", bank: "sub-omp", ttlS: TTL_S * 2 });
-		expect(puts[0]?.snapshot).toEqual({ bank: "sub-omp", at: new Date(T0).toISOString(), hits: [{ text: "use pnpm, not npm", type: "world" }] });
+		expect(puts[0]?.snapshot).toEqual({ bank: "sub-omp", at: new Date(T0).toISOString(), hits: [{ text: "use pnpm, not npm", type: "world", digest: recallLineDigest("use pnpm, not npm") }] });
 		expect(observed).toEqual([{ surface: "omp", result: "ok" }]);
 	});
 
@@ -882,8 +912,11 @@ describe("graph recall scope", () => {
 	});
 
 	test("scopeRecall keeps only hits whose graph_id equals the claimed graph, in recall order, within the budget", () => {
-		expect(scopeRecall(hits, "g-a", 2)).toEqual([{ text: "graph a one" }, { text: "graph a two", type: "decision" }]);
-		expect(scopeRecall(hits, "g-b")).toEqual([{ text: "graph b one" }]);
+		expect(scopeRecall(hits, "g-a", 2)).toEqual([
+			{ text: "graph a one", digest: recallLineDigest("graph a one") },
+			{ text: "graph a two", type: "decision", digest: recallLineDigest("graph a two") },
+		]);
+		expect(scopeRecall(hits, "g-b")).toEqual([{ text: "graph b one", digest: recallLineDigest("graph b one") }]);
 		expect(scopeRecall(hits, "g-none")).toEqual([]);
 		// The budget is the graph's own, never past GRAPH_RECALL_MAX_HITS, and never a hit without a graph.
 		expect(scopeRecall(hits, "g-a", 99)).toHaveLength(GRAPH_RECALL_MAX_HITS);
@@ -916,7 +949,7 @@ describe("graph recall scope", () => {
 		expect(defined(lines[0]).text).not.toContain(SECRET);
 		expect(defined(lines[0]).text).not.toContain("\n");
 		expect(Array.from(defined(lines[1]).text).length).toBeLessThanOrEqual(MAX_RECALL_HIT_CHARS);
-		expect(lines[2]).toEqual({ text: "graph a one" });
+		expect(lines[2]).toEqual({ text: "graph a one", digest: recallLineDigest("graph a one") });
 	});
 
 	test("scope off is the snapshot itself: the same object, the same section, the same bytes", () => {
@@ -938,7 +971,11 @@ describe("graph recall scope", () => {
 		expect(scoped.hits).toHaveLength(MAX_RECALL_HITS);
 		expect(scoped.graph).toEqual({
 			graph_id: "g-a",
-			hits: [{ text: "graph a one" }, { text: "graph a two", type: "decision" }, { text: "graph a three" }],
+			hits: [
+				{ text: "graph a one", digest: recallLineDigest("graph a one") },
+				{ text: "graph a two", type: "decision", digest: recallLineDigest("graph a two") },
+				{ text: "graph a three", digest: recallLineDigest("graph a three") },
+			],
 		});
 		// The input snapshot is not mutated.
 		expect(ownSnapshot.graph).toBeUndefined();
@@ -947,16 +984,16 @@ describe("graph recall scope", () => {
 			"- own one (world)",
 			"- own two",
 			"- own three",
-			"- [graph g-a] graph a one",
-			"- [graph g-a] graph a two (decision)",
-			"- [graph g-a] graph a three",
+			`- [graph g-a] graph a one [d:${recallLineDigest("graph a one")}]`,
+			`- [graph g-a] graph a two (decision) [d:${recallLineDigest("graph a two")}]`,
+			`- [graph g-a] graph a three [d:${recallLineDigest("graph a three")}]`,
 		]);
 		expect(defined(section.items[3]).clip).toEqual(["- [graph g-a] ".length, "- [graph g-a] ".length + "graph a one".length]);
 	});
 
 	test("a graph line that repeats an own-bank line is not shown twice, and a smaller budget is honoured", () => {
 		const scoped = withGraphScope("graph", ownSnapshot, [hit("own two", "g-a"), hit("graph a one", "g-a"), hit("graph a two", "g-a")], "g-a", 1);
-		expect(scoped.graph?.hits).toEqual([{ text: "graph a one" }]);
+		expect(scoped.graph?.hits).toEqual([{ text: "graph a one", digest: recallLineDigest("graph a one") }]);
 	});
 
 	test("a graph-scoped snapshot survives the cache round trip; an unscoped one carries no graph key", () => {

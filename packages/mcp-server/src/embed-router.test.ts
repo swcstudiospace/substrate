@@ -344,3 +344,38 @@ describe("spillover (SB-9.2)", () => {
 		expect(noPolicy.tailnet.embedCalls).toBe(0);
 	});
 });
+
+describe("B8: probe-first gating (F13 analogue)", () => {
+	test("a definitive probe negative on a never-seen plane skips its embed and falls over", async () => {
+		const local = fakePlane();
+		local.setProbe({ ok: false, reason: "unavailable" });
+		const tailnet = fakePlane();
+		const router = routerOf(local, tailnet);
+		const answer = await router.embed(["a"]);
+		expect(answer).toMatchObject({ ok: true, plane: "tailnet" });
+		expect(local.probeCalls).toBe(1);
+		expect(local.embedCalls).toBe(0);
+		const snap = router.planesSnapshot().find((row) => row.plane === "local");
+		expect(snap?.state).toBe("down");
+		expect(snap?.stats.failures).toBe(1);
+	});
+
+	test("a positive probe proceeds to embed; a known-up plane is not re-probed", async () => {
+		const local = fakePlane();
+		const router = routerOf(local, null);
+		await router.embed(["a"]);
+		expect(local.probeCalls).toBe(1);
+		await router.embed(["b"]);
+		expect(local.probeCalls).toBe(1);
+		expect(local.embedCalls).toBe(2);
+	});
+
+	test("single plane, probe negative: the probe reason is the answer, no embed attempted", async () => {
+		const local = fakePlane();
+		local.setProbe({ ok: false, reason: "timeout" });
+		const router = routerOf(local, null);
+		const answer = await router.embed(["a"]);
+		expect(answer).toEqual({ ok: false, reason: "timeout" });
+		expect(local.embedCalls).toBe(0);
+	});
+});

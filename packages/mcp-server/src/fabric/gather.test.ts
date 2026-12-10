@@ -17,6 +17,7 @@ function snapshot(): FabricHealthView {
 		tei: { model: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
 		anda: { version: null, latencyMs: null, lifecycle: "unconfigured" },
 	embedding: { planes: [], economics: [] },
+		memoryExpiry: { mode: "report", expiredServedInLastBrief: 0 },
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },

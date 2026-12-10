@@ -384,6 +384,7 @@ function teiFake(vectors: Record<string, number[]>, model = "test-model"): { fet
 		const path = new URL(String(input)).pathname;
 		paths.push(path);
 		if (path === "/info") return Response.json({ model_id: model, max_input_length: 512, max_client_batch_size: 32 });
+		if (path === "/health") return new Response("", { status: 200 });
 		if (path === "/embed") {
 			const body: unknown = JSON.parse(String(init?.body));
 			const inputs = typeof body === "object" && body !== null && "inputs" in body && Array.isArray(body.inputs) ? body.inputs : [];

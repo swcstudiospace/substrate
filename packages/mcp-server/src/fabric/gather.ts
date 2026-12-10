@@ -181,5 +181,6 @@ export async function gatherFabricFacts(
 		},
 		dragonflyReadiness: dragonflyVerdict,
 		embedding: snapshot.embedding,
+		memoryExpiry: snapshot.memoryExpiry,
 	};
 }

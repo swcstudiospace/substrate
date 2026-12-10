@@ -132,3 +132,12 @@ describe("A5: corpus freshness check", () => {
 	});
 });
 });
+
+describe("B9: memory-expiry coherence check", () => {
+	test("enforce with expired lines served fails; report passes with count; absent is not applicable", () => {
+		expect(check(healthyFacts({ memoryExpiry: { mode: "enforce", expiredServedInLastBrief: 2 } }), "memory-expiry-coherence")).toMatchObject({ status: "FAIL" });
+		expect(check(healthyFacts({ memoryExpiry: { mode: "report", expiredServedInLastBrief: 2 } }), "memory-expiry-coherence")).toMatchObject({ status: "PASS", evidence: expect.stringContaining("2 expired-tagged") });
+		expect(check(healthyFacts({ memoryExpiry: { mode: "enforce", expiredServedInLastBrief: 0 } }), "memory-expiry-coherence").status).toBe("PASS");
+		expect(check(healthyFacts(), "memory-expiry-coherence").status).toBe("NOT_APPLICABLE");
+	});
+});
