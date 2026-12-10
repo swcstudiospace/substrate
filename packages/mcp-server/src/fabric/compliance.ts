@@ -32,6 +32,7 @@ export function buildFabricCompliance(input: {
 		endpointsPrivateCheck(facts),
 		endpointPolicyCheck(facts),
 		teiEndpointCheck(facts),
+		teiModelDriftCheck(facts),
 		andaEndpointCheck(facts),
 		auditCheck(),
 		secretFreeReportCheck(status, suggestions),
@@ -180,6 +181,20 @@ function teiEndpointCheck(facts: FabricFacts): FabricCheck {
 	return { id, status: "PASS", evidence: `tei endpoint is ${endpointClass}` };
 }
 
+
+/**
+ * H52: the model `/info` last named must agree with the expected model (the pin, or the one learned from an embed).
+ * With nothing observed, nothing expected, or no pin to drift from (source `none`/`observed`), the check is not applicable.
+ */
+function teiModelDriftCheck(facts: FabricFacts): FabricCheck {
+	const id = "tei-model-drift";
+	const { model, observedModel, modelSource } = facts.tei;
+	if (observedModel === null) return { id, status: "NOT_APPLICABLE", evidence: "no model named by /info yet" };
+	if (model === null) return { id, status: "NOT_APPLICABLE", evidence: "no expected model to compare /info against" };
+	if (modelSource === "none" || modelSource === "observed") return { id, status: "NOT_APPLICABLE", evidence: `model source is ${modelSource}: nothing pinned to drift from` };
+	if (observedModel !== model) return { id, status: "FAIL", evidence: `expected model ${model} but /info named ${observedModel}` };
+	return { id, status: "PASS", evidence: `model ${model} agrees with /info` };
+}
 /**
  * The Anda nexus's endpoint is loopback or an allowed proxy. The text sent to it is document content, so an Anda URL that
  * reaches the public network is a FAIL under either policy; an unset one is not applicable, never a pass.

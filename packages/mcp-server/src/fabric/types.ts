@@ -64,6 +64,7 @@ export const FABRIC_TOOLS = ["fabric_status", "fabric_optimize", "fabric_complia
  */
 export interface FabricTeiDetail {
 	model: string | null;
+	observedModel: string | null;
 	modelSource: TeiModelSource;
 	dimension: number | null;
 	latencyMs: number | null;
@@ -204,11 +205,11 @@ export interface FabricFacts {
 	/** F32: graph_history live-row estimate and newest event age in seconds. Absent or null fields: no history rule fires. */
 	historySpan?: { rowsEstimate: number | null; newestAgeSeconds: number | null };
 	/** F35: Hindsight bank operation backlog from the inventory probe. Absent: no bank-failure rule fires. */
-	hindsightOps?: { failed: number; pending: number; banksWithFailures: number };
+	hindsightOps?: { failed: number; pending: number; banksWithFailures: number; oldestLastWriteAgeSeconds: number | null };
 	/** F36: memory entries past their reverify_after deadline. Absent: no reverify rule fires. */
 	reverifyBacklog?: { due: number };
 	/** F37: Anda persist/decision failure counts and the last parity reading. Absent: no anda health rule fires. */
-	andaHealth?: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null };
+	andaHealth?: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null; probeGate: { checks: number; skips: number }; lastRunState: string | null };
 	/** F38: recent composed-recall runs summarized (counts + mean worst-store recall@K). Absent: no recall-parity rule fires. */
 	andaRecallRuns?: { runs: number; scored: number; meanRecallAtK: number | null };
 	/** F39: event-bus publish failures and subscription drops. Absent: no bus-drops rule fires. */
@@ -222,17 +223,23 @@ export interface FabricFacts {
 	/** G49: age of the last anchor verification in this process (hours, computed in gather against checkedAt). Absent when no verifyGraph stamp exists: no anchor-verify rule fires. */
 	anchorVerify?: { ageHours: number; ok: boolean; trusted: boolean };
 	/** G41: events parked in the event buffer awaiting retry. Absent: no event-buffer rule fires. */
-	eventBuffer?: { pending: number; oldestAt: string | null };
+	eventBuffer?: { pending: number; oldestAt: string | null; max?: number; durable?: boolean };
 	/** G42: dead-letter records evicted at the bound since boot. Absent: no eviction rule fires. */
 	deadLetterEvicted?: number;
 	/** G44: doc-refresh failures parked in their dead-letter store. Absent: no doc-refresh rule fires. */
 	docRefreshDeadLetterDepth?: number;
-	/** G46: corpus manifest counts (quarantined active rows, tombstoned, active). Absent: no quarantine rule fires. */
-	corpusQuarantine?: { quarantined: number; tombstoned: number; active: number };
+	/** G46/H59: corpus manifest counts (quarantined active rows, tombstoned, active) plus change/ingest ages in seconds. Absent: no quarantine rule fires. */
+	corpusQuarantine?: { quarantined: number; tombstoned: number; active: number; changeAgeS: number | null; ingestAgeS: number | null };
 	/** G47: counts from the last corpus neardup comparison. Absent: no neardup rule fires. */
 	lastNeardup?: { compared: number; pairs: number; truncated: boolean };
 	/** G45: recent Anda ledger decision links summarized. Absent: no anda-decisions rule fires. */
 	andaDecisions?: { runs: number; withTxRef: number };
+	/** H51: skill proposals awaiting an approve/decline decision, deployment-wide. Absent: no skills-pending rule fires. */
+	skillsProposed?: { pending: number };
+	/** H53: age and verdict of the last Greptime ledger write probe. Present only when a probe has run (lastProbeAt set); absent keeps writeUnread semantics. */
+	greptimeWriteProbe?: { ok: boolean | null; ageSeconds: number | null };
+	/** H56: shared-context keys counted by a capped scan. Absent: no shared-context rule fires. */
+	sharedContext?: { keys: number; truncated: boolean };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -268,13 +275,13 @@ export interface FabricHealthView {
 	/** E25: the last successful LightRAG query's recall provenance; null until one succeeds. */
 	recallProvenance: { chunks: number; withDocumentId: number; withSourceUrl: number; entities: number; relations: number } | null;
 	/** F35: Hindsight bank operation backlog (failed/pending sums over present banks); null when the inventory is off or its probe has not answered ok. */
-	hindsightOps: { failed: number; pending: number; banksWithFailures: number } | null;
+	hindsightOps: { failed: number; pending: number; banksWithFailures: number; oldestLastWriteAgeSeconds: number | null } | null;
 	/** F37: Anda persist/decision failure counts and the last parity reading; null when the wiring is absent. */
-	andaHealth: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null } | null;
+	andaHealth: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null; probeGate: { checks: number; skips: number }; lastRunState: string | null } | null;
 	/** F40: corpus files graphed as drifted in this process; null when the corpus is off. */
 	corpusDrifted: number | null;
 	/** G41: events parked in the event buffer awaiting retry (pending + oldest parked time). */
-	eventBuffer: { pending: number; oldestAt: string | null };
+	eventBuffer: { pending: number; oldestAt: string | null; max?: number; durable?: boolean };
 	/** G42: dead-letter records evicted at the bound since boot. */
 	deadLetterEvicted: number;
 	/** G44: doc-refresh failures parked in their dead-letter store; 0 until a DocRefresher is wired into it. */
@@ -292,7 +299,7 @@ export interface FabricHealthView {
  */
 export interface FabricHealthParts {
 	/** `up` is the ping's answer; `eventsWritable` is the ledger's write verdict; `writeTimedOut` is a write still waiting at its bound; `writeUnread` is no write verdict yet. */
-	greptime: Promise<{ readonly up: boolean; readonly eventsWritable: boolean; readonly writeTimedOut: boolean; readonly writeUnread: boolean }>;
+	greptime: Promise<{ readonly up: boolean; readonly eventsWritable: boolean; readonly writeTimedOut: boolean; readonly writeUnread: boolean; readonly lastProbeAt: number | null; readonly lastProbeOk: boolean | null }>;
 	index: Promise<boolean>;
 	hindsight: Promise<boolean | null>;
 
@@ -364,9 +371,13 @@ export interface FabricSources {
 	requiresIncomplete?(): Promise<number | null>;
 	/** G48: held nodes gated by an incomplete predecessor. Absent keeps today's facts exactly; `null` likewise. */
 	gateOpen?(): Promise<number | null>;
-	/** G46: corpus manifest quarantine counts. Absent keeps today's facts exactly; `null` likewise. */
-	corpusQuarantine?(): Promise<{ quarantined: number; tombstoned: number; active: number } | null>;
+	/** G46/H59: corpus manifest quarantine counts plus change/ingest ages. Absent keeps today's facts exactly; `null` likewise. */
+	corpusQuarantine?(): Promise<{ quarantined: number; tombstoned: number; active: number; changeAgeS: number | null; ingestAgeS: number | null } | null>;
 	/** G45: recent Anda decision-link summary. Absent keeps today's facts exactly; `null` likewise. */
 	andaDecisions?(): Promise<{ runs: number; withTxRef: number } | null>;
+	/** H51: skill proposals awaiting an approve/decline decision, deployment-wide. Absent keeps today's facts exactly; `null` likewise. */
+	skillsProposed?(): Promise<number | null>;
+	/** H56: shared-context key count from a capped scan. Absent keeps today's facts exactly; `null` likewise. */
+	sharedContextKeys?(): Promise<{ count: number; truncated: boolean } | null>;
 	config: FabricConfigView;
 }

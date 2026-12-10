@@ -112,8 +112,8 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 function teiRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
 	const row = serviceRow("tei", facts.tei.endpointClass ?? "unset", facts.services.tei, checkedAt);
 	if (!facts.services.tei.configured) return row;
-	const { model, modelSource, dimension, latencyMs } = facts.tei;
-	return { ...row, detail: { model, modelSource, dimension, latencyMs } };
+	const { model, observedModel, modelSource, dimension, latencyMs } = facts.tei;
+	return { ...row, detail: { model, observedModel, modelSource, dimension, latencyMs } };
 }
 
 /** The Anda nexus's row: its class is its URL's, and a configured one carries the version, the latency and the lifecycle the client saw. */

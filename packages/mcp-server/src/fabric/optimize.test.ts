@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { healthyFacts, healthyServices } from "./fixtures.ts";
-import { buildFabricSuggestions, CACHE_MIN_READS, GRAPH_HISTORY_SILENT_SECONDS, ROLLUP_STALE_SECONDS } from "./optimize.ts";
+import { buildFabricSuggestions, CACHE_MIN_READS, GRAPH_HISTORY_SILENT_SECONDS, GREPTIME_PROBE_STALE_SECONDS, HINDSIGHT_BANK_WRITE_STALE_SECONDS, ROLLUP_STALE_SECONDS } from "./optimize.ts";
 import { buildFabricStatus } from "./status.ts";
 import type { FabricFacts, ServiceName } from "./types.ts";
 
@@ -31,7 +31,7 @@ function absentFacts(): FabricFacts {
 			anda: absent,
 			tei: absent,
 		},
-		tei: { endpointClass: null, model: null, modelSource: "none", dimension: null, latencyMs: null },
+		tei: { endpointClass: null, model: null, observedModel: null, modelSource: "none", dimension: null, latencyMs: null },
 		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
 		eventBusEnabled: null,
 		railway: { status: "unconfigured", projectedMonthlyUsd: null, budgetUsd: null },
@@ -260,8 +260,22 @@ describe("G41-G44: event buffer and DLQ visibility suggestions", () => {
 		const found = suggest(healthyFacts({ deadLetterEvicted: 2 })).find((s) => s.id === "event-dlq-evicted");
 		expect(found?.resource).toBe("greptime");
 		expect(found?.severity).toBe("attention");
-		expect(found?.evidence).toBe("2 dead-letter record(s) evicted at the bound since boot (silent loss; replay what remains)");
+		expect(found?.evidence).toBe("2 dead-letter record(s) evicted since boot (silent loss; replay what remains)");
+		const bounded = suggest(healthyFacts({ deadLetterEvicted: 2, eventBuffer: { pending: 0, oldestAt: null, max: 10000 } })).find((s) => s.id === "event-dlq-evicted");
+		expect(bounded?.evidence).toBe("2 dead-letter record(s) evicted at bound 10000 since boot (silent loss; replay what remains)");
 		expect(ids(healthyFacts({ deadLetterEvicted: 0 }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+
+	test("pending events in a memory-only buffer fire naming the durable path; durable, absent or empty stays silent", () => {
+		const found = suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z", durable: false } })).find((s) => s.id === "event-buffer-nondurable");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("3 event(s) parked in a memory-only buffer (lost on restart)");
+		expect(found?.action).toContain("SUBSTRATE_LEDGER_BUFFER_PATH");
+		expect(suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z", durable: true } })).find((s) => s.id === "event-buffer-nondurable")).toBeUndefined();
+		expect(suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" } })).find((s) => s.id === "event-buffer-nondurable")).toBeUndefined();
+		expect(ids(healthyFacts({ eventBuffer: { pending: 0, oldestAt: null, durable: false } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 
@@ -459,7 +473,7 @@ describe("F32: graph history silence suggestion", () => {
 
 describe("F35: Hindsight bank-failure suggestion", () => {
 	test("failed bank operations yield one attention suggestion naming the backlog and the workers/control plane", () => {
-		const found = suggest(healthyFacts({ hindsightOps: { failed: 4, pending: 7, banksWithFailures: 2 } })).find((s) => s.id === "hindsight-bank-failures");
+		const found = suggest(healthyFacts({ hindsightOps: { failed: 4, pending: 7, banksWithFailures: 2, oldestLastWriteAgeSeconds: 3600 } })).find((s) => s.id === "hindsight-bank-failures");
 		expect(found?.resource).toBe("hindsight");
 		expect(found?.severity).toBe("attention");
 		expect(found?.evidence).toBe("4 failed operation(s) across 2 bank(s), 7 pending");
@@ -468,7 +482,30 @@ describe("F35: Hindsight bank-failure suggestion", () => {
 	});
 
 	test("pending-only and absent readings stay silent", () => {
-		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 9, banksWithFailures: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 9, banksWithFailures: 0, oldestLastWriteAgeSeconds: 3600 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H54: Hindsight bank-write-stale suggestion", () => {
+	test("a present bank unwritten for over a day yields one info suggestion naming the retain path and bank workers", () => {
+		const found = suggest(healthyFacts({ hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: 90000 } })).find((s) => s.id === "hindsight-bank-write-stale");
+		expect(found?.resource).toBe("hindsight");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("oldest present bank last written 25 h ago");
+		expect(found?.action).toContain("retain path");
+		expect(found?.action).toContain("bank workers");
+		expect(found?.action).toContain("idle by design");
+	});
+
+	test("the stale bound is strict: exactly a day stays silent, one second past fires", () => {
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: HINDSIGHT_BANK_WRITE_STALE_SECONDS } }))).toEqual([]);
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: HINDSIGHT_BANK_WRITE_STALE_SECONDS + 1 } }))).toEqual(["hindsight-bank-write-stale"]);
+	});
+
+	test("a null age, a fresh write and an absent reading stay silent", () => {
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0, oldestLastWriteAgeSeconds: 3600 } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
@@ -484,6 +521,24 @@ describe("F36: memory reverify-due suggestion", () => {
 
 	test("zero due and an absent reading stay silent", () => {
 		expect(ids(healthyFacts({ reverifyBacklog: { due: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H55: memory expired-served suggestion", () => {
+	test("expired-tagged lines served under report mode yield one info suggestion naming the enforce switch", () => {
+		const found = suggest(healthyFacts({ memoryExpiry: { mode: "report", expiredServedInLastBrief: 3 } })).find((s) => s.id === "memory-expired-served");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("3 expired-tagged line(s) in last brief (report mode)");
+		expect(found?.action).toContain("SUBSTRATE_MEMORY_EXPIRY");
+		expect(found?.action).toContain("enforce");
+		expect(found?.action).toContain("reverify/clean");
+	});
+
+	test("enforce mode, zero served and an absent reading stay silent here", () => {
+		expect(ids(healthyFacts({ memoryExpiry: { mode: "enforce", expiredServedInLastBrief: 3 } }))).toEqual([]);
+		expect(ids(healthyFacts({ memoryExpiry: { mode: "report", expiredServedInLastBrief: 0 } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
@@ -534,7 +589,7 @@ describe("F34: cache stale-serving suggestion", () => {
 
 describe("F37: Anda persist-failure and parity suggestions", () => {
 	test("persist failures fire naming the greptime anda tables", () => {
-		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 2, ledgerFailed: 1, parityQueries: 0, worstRecallAtK: null } })).find((s) => s.id === "anda-persist-failures");
+		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 2, ledgerFailed: 1, parityQueries: 0, worstRecallAtK: null, probeGate: { checks: 0, skips: 0 }, lastRunState: null } })).find((s) => s.id === "anda-persist-failures");
 		expect(found?.resource).toBe("anda");
 		expect(found?.severity).toBe("attention");
 		expect(found?.evidence).toBe("2 anda persist failure(s), 1 ledger decision failure(s)");
@@ -542,10 +597,44 @@ describe("F37: Anda persist-failure and parity suggestions", () => {
 	});
 
 	test("a low worst-store recall over enough queries fires; thin samples stay silent", () => {
-		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.3 } })).find((s) => s.id === "anda-parity-low");
+		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.3, probeGate: { checks: 0, skips: 0 }, lastRunState: null } })).find((s) => s.id === "anda-parity-low");
 		expect(found?.evidence).toBe("worst store recall@K 0.30 over 9 queries");
-		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 4, worstRecallAtK: 0.3 } }))).toEqual([]);
-		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.8 } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 4, worstRecallAtK: 0.3, probeGate: { checks: 0, skips: 0 }, lastRunState: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.8, probeGate: { checks: 0, skips: 0 }, lastRunState: null } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H58+H60: Anda probe-gate and last-run suggestions", () => {
+	const base = { persistFailures: 0, ledgerFailed: 0, parityQueries: 0, worstRecallAtK: null };
+
+	test("every probe skipping over enough checks fires info naming the saved work", () => {
+		const found = suggest(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 12, skips: 12 }, lastRunState: null } })).find((s) => s.id === "anda-probe-gate-all-skipped");
+		expect(found?.resource).toBe("anda");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("all 12 nexus probe(s) skipped (known=false); saved work, but the probe never confirmed a store");
+		expect(found?.action).toContain("nexus reachability");
+		expect(found?.action).toContain("known-store");
+	});
+
+	test("thin samples, a confirmed store, zero checks and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 9, skips: 9 }, lastRunState: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 12, skips: 11 }, lastRunState: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 0, skips: 0 }, lastRunState: null } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+
+	test("a last run in error fires attention naming the wiring logs", () => {
+		const found = suggest(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 0, skips: 0 }, lastRunState: "error" } })).find((s) => s.id === "anda-last-run-error");
+		expect(found?.resource).toBe("anda");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("last composed recall run ended in error");
+		expect(found?.action).toContain("nexus/compose error");
+		expect(found?.action).toContain("wiring logs");
+	});
+
+	test("a null or non-error last-run state stays silent", () => {
+		expect(ids(healthyFacts({ andaHealth: { ...base, probeGate: { checks: 0, skips: 0 }, lastRunState: "ok" } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
@@ -613,7 +702,7 @@ describe("F40: corpus-drift and requires-incomplete suggestions", () => {
 
 describe("G46: corpus-quarantined suggestion", () => {
 	test("quarantined active rows fire naming the extraction audit and reconcile", () => {
-		const found = suggest(healthyFacts({ corpusQuarantine: { quarantined: 4, tombstoned: 7, active: 40 } })).find((s) => s.id === "corpus-quarantined");
+		const found = suggest(healthyFacts({ corpusQuarantine: { quarantined: 4, tombstoned: 7, active: 40, changeAgeS: null, ingestAgeS: null } })).find((s) => s.id === "corpus-quarantined");
 		expect(found?.resource).toBe("lightrag");
 		expect(found?.severity).toBe("attention");
 		expect(found?.evidence).toBe("4 active row(s) quarantined of 40 active (7 tombstoned)");
@@ -623,8 +712,35 @@ describe("G46: corpus-quarantined suggestion", () => {
 	});
 
 	test("zero and absent readings stay silent", () => {
-		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40 } }))).toEqual([]);
+		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: null, ingestAgeS: null } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H59: corpus-changes-without-ingest suggestion", () => {
+	test("manifest writes well past the freshness window without an ingest fire naming the ingest path", () => {
+		const threshold = healthyFacts().corpus.thresholds.freshnessS;
+		const found = suggest(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: 7200, ingestAgeS: 7200 + threshold + 7200 } })).find((s) => s.id === "corpus-changes-without-ingest");
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("manifest changed 2 h ago but last ingest was 28 h ago");
+		expect(found?.action).toContain("ingest path");
+		expect(found?.action).toContain("metadata-only churn");
+		expect(found?.action).toContain("manifest writes");
+	});
+
+	test("a gap exactly at the freshness threshold fires; one second under and equal ages stay silent", () => {
+		const threshold = healthyFacts().corpus.thresholds.freshnessS;
+		const at = (ingestAgeS: number) => healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: 3600, ingestAgeS } });
+		expect(ids(at(3600 + threshold))).toContain("corpus-changes-without-ingest");
+		expect(ids(at(3600 + threshold - 1))).toEqual([]);
+		expect(ids(at(3600))).toEqual([]);
+	});
+
+	test("null ages stay silent", () => {
+		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: null, ingestAgeS: 999_999 } }))).toEqual([]);
+		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: 3600, ingestAgeS: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40, changeAgeS: null, ingestAgeS: null } }))).toEqual([]);
 	});
 });
 
@@ -690,6 +806,56 @@ describe("G49: anchor-verify suggestions", () => {
 	});
 
 	test("an absent stamp stays silent on both rules", () => {
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H51: skills-proposed-pending suggestion", () => {
+	test("pending proposals fire info on the index resource naming the decision door", () => {
+		const found = suggest(healthyFacts({ skillsProposed: { pending: 2 } })).find((s) => s.id === "skills-proposed-pending");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("2 skill proposal(s) awaiting an approve/decline decision");
+		expect(found?.action).toContain("skills_list");
+		expect(found?.action).toContain("skills_approve");
+	});
+
+	test("zero and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ skillsProposed: { pending: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H53: greptime-write-probe-stale suggestion", () => {
+	test("a successful probe older than the stale bound fires attention naming the interval config", () => {
+		const age = GREPTIME_PROBE_STALE_SECONDS + 1;
+		const found = suggest(healthyFacts({ greptimeWriteProbe: { ok: true, ageSeconds: age } })).find((s) => s.id === "greptime-write-probe-stale");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("last successful write probe " + age + "s ago");
+		expect(found?.action).toContain("writeProbeS");
+	});
+
+	test("exactly at the bound, a failed probe, an unread verdict and an absent reading stay silent", () => {
+		expect(ids(healthyFacts({ greptimeWriteProbe: { ok: true, ageSeconds: GREPTIME_PROBE_STALE_SECONDS } }))).toEqual([]);
+		expect(ids(healthyFacts({ greptimeWriteProbe: { ok: false, ageSeconds: GREPTIME_PROBE_STALE_SECONDS + 600 } }))).toEqual([]);
+		expect(ids(healthyFacts({ greptimeWriteProbe: { ok: null, ageSeconds: GREPTIME_PROBE_STALE_SECONDS + 600 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("H56: shared-context-truncated suggestion", () => {
+	test("a truncated scan fires info naming the cap and TTL review", () => {
+		const found = suggest(healthyFacts({ sharedContext: { keys: 10000, truncated: true } })).find((s) => s.id === "shared-context-truncated");
+		expect(found?.resource).toBe("dragonfly");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("10000 shared-context key(s) counted; scan truncated at cap (floor, not a total)");
+		expect(found?.action).toContain("scan cap");
+		expect(found?.action).toContain("TTL");
+	});
+
+	test("not-truncated and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ sharedContext: { keys: 3, truncated: false } }))).toEqual([]);
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });

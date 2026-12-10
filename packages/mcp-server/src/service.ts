@@ -276,6 +276,7 @@ import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
+import { SHARED_PREFIX } from "./fabric/shared-context.ts";
 import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSession, type EpisodicRecord, type LinkedEpisodic } from "./fabric/episodic.ts";
 import { parseRealmLeaseHints } from "./fabric/realm-leases.ts";
 import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
@@ -10414,6 +10415,9 @@ export class Substrate {
 						// With the write probe on, a probe that has recorded no verdict is an unknown write. With it off (interval 0) the
 						// verdict is metadata-only, so nothing is missing and the Greptime row is not unavailable for want of a write.
 						writeUnread: this.config.ledger.writeProbeS > 0 && (probe.probe === null || probe.probe.lastProbeAt === null),
+						// H53: when the last write probe ran and how it answered, for the fabric's stale-probe age; the error text stays /healthz-only.
+						lastProbeAt: probe.probe?.lastProbeAt ?? null,
+						lastProbeOk: probe.probe?.lastProbeOk ?? null,
 					})),
 					index: probes.index,
 					hindsight: probes.hindsight,
@@ -10435,13 +10439,15 @@ export class Substrate {
 					let failed = 0;
 					let pending = 0;
 					let banksWithFailures = 0;
+					let oldestLastWriteAgeSeconds: number | null = null;
 					for (const bank of inventory.banks) {
 						if (bank.present !== true) continue;
 						failed += bank.failedOperations ?? 0;
 						pending += bank.pendingOperations ?? 0;
 						if ((bank.failedOperations ?? 0) > 0) banksWithFailures += 1;
+						if (bank.lastWriteAgeSeconds !== null && (oldestLastWriteAgeSeconds === null || bank.lastWriteAgeSeconds > oldestLastWriteAgeSeconds)) oldestLastWriteAgeSeconds = bank.lastWriteAgeSeconds;
 					}
-					return { failed, pending, banksWithFailures };
+					return { failed, pending, banksWithFailures, oldestLastWriteAgeSeconds };
 				})();
 				const eventBufferStats = this.eventBuffer.stats();
 				return {
@@ -10456,7 +10462,7 @@ export class Substrate {
 						};
 					})(),
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
-					tei: { model: seen.model ?? seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
+					tei: { model: seen.model ?? seen.observedModel, observedModel: seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
 					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
@@ -10465,7 +10471,7 @@ export class Substrate {
 					// C13: the event dead-letter store's parked-record count.
 					deadLetterDepth: this.deadLetters.depth(),
 					// G41/G42/G44: event-buffer pending/oldest, dead-letter evictions since boot, and doc-refresh dead-letter depth (0 until a DocRefresher is wired).
-					eventBuffer: { pending: eventBufferStats.pending, oldestAt: eventBufferStats.oldestAt },
+					eventBuffer: { pending: eventBufferStats.pending, oldestAt: eventBufferStats.oldestAt, max: eventBufferStats.max, durable: eventBufferStats.durable },
 					deadLetterEvicted: this.deadLetters.evicted(),
 					docRefreshDeadLetterDepth: this.docRefreshDeadLetters.depth(),
 					// D20: formation mirrors dead-lettered in the nexus outbox; null when wiring absent.
@@ -10482,6 +10488,8 @@ export class Substrate {
 										andaStats.lastParity === null
 											? null
 											: andaStats.lastParity.stores.reduce<number | null>((worst, store) => (store.total > 0 && (worst === null || store.recallAtK < worst) ? store.recallAtK : worst), null),
+									probeGate: andaStats.probeGate,
+									lastRunState: andaStats.lastRun?.state ?? null,
 								},
 					// E25: the last successful LightRAG query's recall provenance; null until one succeeds.
 					recallProvenance: this.lastLightragProvenance,
@@ -10517,6 +10525,8 @@ export class Substrate {
 				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
 			},
 			leaseHealth: async () => (this.index === null ? null : this.index.expiredLeaseCount()),
+			// H51: pending skill proposals deployment-wide; no index, no reading.
+			skillsProposed: async () => (this.index === null ? null : this.index.proposedSkillCount()),
 			// F36: memory entries past reverify_after; no index, no reading.
 			reverifyBacklog: async () => (this.index === null ? null : this.index.reverifyBacklogCount()),
 			// F31: per-layer rollup refresh ages; no index, no reading (v51 unapplied reads null inside the store).
@@ -10529,6 +10539,16 @@ export class Substrate {
 			andaRecallRuns: async () => (this.greptime === null ? null : summarizeRecallRuns(await this.greptime.recentAndaRecallRuns(20))),
 			// G45: the newest Anda decision-link rows, summarized; no ledger, no reading.
 			andaDecisions: async () => (this.greptime === null ? null : summarizeDecisions(await this.greptime.recentAndaDecisions(20))),
+			// H56: shared-context keys under a capped scan; an off cache (empty + truncated) or a failed scan is no reading, never zero.
+			sharedContextKeys: async () => {
+				try {
+					const s = await this.cache.scanKeys(`${SHARED_PREFIX}*`, DEFAULT_RECONCILE_CAPS.cacheKeys);
+					if (s.keys.length === 0 && s.truncated) return null;
+					return { count: s.keys.length, truncated: s.truncated };
+				} catch {
+					return null;
+				}
+			},
 			// E27: the realm's lease hints, read-only; unconfigured, unreadable or malformed is null, never a throw.
 			realmLeases: async () => {
 				if (this.config.realmStateDir === null) return null;
@@ -10545,12 +10565,18 @@ export class Substrate {
 			requiresIncomplete: async () => (this.index === null ? null : this.index.requiresIncompleteHeldCount()),
 			// G48: held nodes gated by an incomplete predecessor; no index, no reading.
 			gateOpen: async () => (this.index === null ? null : this.index.gateOpenHeldCount()),
-			// G46: corpus manifest quarantine counts via status(); no store, no reading.
+			// G46/H59: corpus manifest quarantine counts and change/ingest ages via status(); no store, no reading.
 			corpusQuarantine: async () => {
 				const store = this.corpusStore();
 				if (store === null) return null;
 				const s = await store.status();
-				return { quarantined: s.quarantined, tombstoned: s.tombstoned, active: s.active };
+				const now = Date.now();
+				const ageS = (at: string | null): number | null => {
+					if (at === null) return null;
+					const ms = Date.parse(at);
+					return Number.isFinite(ms) ? Math.max(0, (now - ms) / 1000) : null;
+				};
+				return { quarantined: s.quarantined, tombstoned: s.tombstoned, active: s.active, changeAgeS: ageS(s.newestChangeAt), ingestAgeS: ageS(s.lastIngestAt) };
 			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,

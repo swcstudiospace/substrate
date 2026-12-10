@@ -3533,6 +3533,19 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * H51: skill proposals still awaiting an operator approve/decline decision,
+	 * across every repo (the fabric is deployment-wide). One bounded count on
+	 * the state index.
+	 */
+	async proposedSkillCount(): Promise<number> {
+		return this.plane("skills.proposed-count", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from skills_registry where state = 'proposed'`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
 	 * Full-text search. Superseded entries are excluded by default: an agent asking
 	 * what is true wants what is in force, not every version of it. A decision log is
 	 * still readable — `includeSuperseded` is how you read it.

@@ -85,7 +85,11 @@ export async function gatherFabricFacts(
 	const corpusQuarantineSource = sources.corpusQuarantine;
 	// G45: the recent Anda decision-link summary rides the same deadline; absent source keeps facts.andaDecisions undefined.
 	const andaDecisionsSource = sources.andaDecisions;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead] = await Promise.all([
+	// H51: the pending skill-proposal count rides the same deadline; absent source keeps facts.skillsProposed undefined.
+	const skillsProposedSource = sources.skillsProposed;
+	// H56: the shared-context key count rides the same deadline; absent source keeps facts.sharedContext undefined.
+	const sharedContextKeysSource = sources.sharedContextKeys;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -108,6 +112,8 @@ export async function gatherFabricFacts(
 		gateOpenSource !== undefined ? within(() => gateOpenSource(), deadlineMs) : Promise.resolve(null),
 		corpusQuarantineSource !== undefined ? within(() => corpusQuarantineSource(), deadlineMs) : Promise.resolve(null),
 		andaDecisionsSource !== undefined ? within(() => andaDecisionsSource(), deadlineMs) : Promise.resolve(null),
+		skillsProposedSource !== undefined ? within(() => skillsProposedSource(), deadlineMs) : Promise.resolve(null),
+		sharedContextKeysSource !== undefined ? within(() => sharedContextKeysSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -197,6 +203,8 @@ export async function gatherFabricFacts(
 	const anchorVerifyStamp = snapshot.anchorVerify;
 	const anchorVerifyAgeMs = anchorVerifyStamp === null ? null : Date.parse(checkedAt) - anchorVerifyStamp.atMs;
 	const anchorVerify = anchorVerifyStamp === null || anchorVerifyAgeMs === null ? null : { ageHours: Number.isFinite(anchorVerifyAgeMs) ? Math.max(0, anchorVerifyAgeMs / 3_600_000) : 0, ok: anchorVerifyStamp.ok, trusted: anchorVerifyStamp.trusted };
+	// H53: the last write probe's age against checkedAt. No probe yet (lastProbeAt null) stays absent, keeping writeUnread semantics; a future stamp clamps to zero.
+	const greptimeWriteProbe = greptime === null || greptime.lastProbeAt === null ? null : (() => { const ageMs = Date.parse(checkedAt) - greptime.lastProbeAt; return { ok: greptime.lastProbeOk, ageSeconds: Number.isFinite(ageMs) ? Math.max(0, Math.floor(ageMs / 1000)) : null }; })();
 
 	return {
 		checkedAt,
@@ -254,6 +262,9 @@ export async function gatherFabricFacts(
 		...(snapshot.corpusDrifted !== null ? { corpusDrift: { drifted: snapshot.corpusDrifted } } : {}),
 		...(snapshot.recallProvenance !== null ? { recallProvenance: snapshot.recallProvenance } : {}),
 		...(corpusQuarantineRead?.ok && corpusQuarantineRead.value !== null ? { corpusQuarantine: corpusQuarantineRead.value } : {}),
+		...(sharedContextKeysRead?.ok && sharedContextKeysRead.value !== null ? { sharedContext: { keys: sharedContextKeysRead.value.count, truncated: sharedContextKeysRead.value.truncated } } : {}),
 		...(snapshot.lastNeardup !== null ? { lastNeardup: snapshot.lastNeardup } : {}),
+		...(skillsProposedRead?.ok && skillsProposedRead.value !== null ? { skillsProposed: { pending: skillsProposedRead.value } } : {}),
+		...(greptimeWriteProbe !== null ? { greptimeWriteProbe } : {}),
 	};
 }
