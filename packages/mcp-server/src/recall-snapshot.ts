@@ -291,8 +291,8 @@ export function recallSection(snapshot: RecallSnapshot, nowMs: number): BriefSec
 	const items: BriefItem[] = snapshot.hits.map((hit) => {
 		const body = clip(foldLine(hit.text), MAX_RECALL_HIT_CHARS);
 		const tail = hit.type !== undefined ? ` (${hit.type})` : "";
-		const prefix = hit.digest !== undefined ? `- [d:${hit.digest}] ` : "- ";
-		return { text: `${prefix}${body}${tail}`, clip: [prefix.length, prefix.length + body.length] };
+		const dtag = hit.digest !== undefined ? ` [d:${hit.digest}]` : "";
+		return { text: `- ${body}${tail}${dtag}`, clip: [2, 2 + body.length] };
 	});
 	// Graph scope: the claimed graph's lines follow the own-bank ones, each saying which graph it came from.
 	if (snapshot.graph !== undefined) {

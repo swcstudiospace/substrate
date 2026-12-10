@@ -282,6 +282,7 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 				const verdict = await member.client.probe(EMBED_PROBE_FIRST_TIMEOUT_MS).catch(() => ({ ok: true as const }));
 				if (!verdict.ok) {
 					if (entry !== undefined) {
+						entry.attempts += 1;
 						entry.failures += 1;
 						entry.failuresByReason[verdict.reason] = (entry.failuresByReason[verdict.reason] ?? 0) + 1;
 					}

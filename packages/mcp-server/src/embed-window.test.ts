@@ -114,10 +114,12 @@ describe("the SB-9 measurement window (harness leg)", () => {
 		// Only the first call fell over inside the request; after it the
 		// router routes around the down plane directly — local sees no
 		// further attempts inside its down window. That is the health
-		// state working, and the accounting says exactly that.
+		// state working, and the accounting says exactly that. B8: the
+		// first fall-over is now probe-gated, so local records a failed
+		// attempt in stats with zero embed calls (the probe saved them).
 		expect(snapshots.find((entry) => entry.plane === "tailnet")?.stats.falloversServed).toBe(1);
 		expect(snapshots.find((entry) => entry.plane === "tailnet")?.stats.served).toBe(10);
-		expect(local.attempts).toBe(1);
+		expect(local.attempts).toBe(0);
 		expect(snapshots.find((entry) => entry.plane === "local")?.state).toBe("down");
 	});
 

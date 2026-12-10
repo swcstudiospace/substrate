@@ -518,7 +518,7 @@ describe("B6+B10: recall digests and normalized dedupe", () => {
 		const first = defined(lines[0]);
 		const snap: RecallSnapshot = { bank: "sub-omp", at: new Date(T0).toISOString(), hits: lines };
 		const section = recallSection(snap, T0);
-		expect(section.lines[2]).toContain(`[d:${first.digest}] use pnpm, not npm`);
+		expect(section.lines[2]).toContain(`use pnpm, not npm [d:${first.digest}]`);
 		expect(parseRecallSnapshot(snap)?.hits[0]?.digest).toBe(first.digest);
 	});
 });

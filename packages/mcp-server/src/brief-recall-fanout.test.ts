@@ -11,7 +11,7 @@ import { loadConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { fanOutBriefRecall } from "./memory-recall.ts";
 import { clearEnsuredBanks, hindsightFromEnv } from "./planes/hindsight.ts";
-import { BRIEF_RECALL_CAP_MS, DEFAULT_RECALL_TTL_S, RECALL_CACHE_VERSION, RECALL_TITLE_PREFIX, briefRecallBudgetMs, buildRecallQuery, fanoutSnapshot, fanoutSnapshotArgs, recallQueryHash, type RecallSnapshot } from "./recall-snapshot.ts";
+import { BRIEF_RECALL_CAP_MS, DEFAULT_RECALL_TTL_S, RECALL_CACHE_VERSION, RECALL_TITLE_PREFIX, briefRecallBudgetMs, buildRecallQuery, fanoutSnapshot, fanoutSnapshotArgs, recallLineDigest, recallQueryHash, type RecallSnapshot } from "./recall-snapshot.ts";
 import { Substrate } from "./service.ts";
 
 const REQUEST = { repo: "acme/app", surface: "grok-bot" } as const;
@@ -117,7 +117,7 @@ describe("brief recall fan-out (SUBSTRATE_BRIEF_RECALL=enforce)", () => {
 			const lines = text.split("\n");
 			const at = lines.findIndex((line) => line.startsWith(RECALL_TITLE_PREFIX));
 			expect(lines[at]).toBe(`${RECALL_TITLE_PREFIX}; Hindsight banks sub-cursor, sub-grok-bot, sub-hermes, sub-omp, <1m old):`);
-			expect(lines.slice(at + 1)).toEqual(["- use pnpm, not npm", "- omp lesson: fence the lease", "- hermes lesson: rotate keys", "drift-views: unknown", "drift-reconciled: unknown", "drift-lag: unknown", "drift-ledger: unknown", "Drift: unknown — live signals unavailable; nothing claims consistency.", "docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."]);
+			expect(lines.slice(at + 1)).toEqual([`- use pnpm, not npm [d:${recallLineDigest("use pnpm, not npm")}]`, `- omp lesson: fence the lease [d:${recallLineDigest("omp lesson: fence the lease")}]`, `- hermes lesson: rotate keys [d:${recallLineDigest("hermes lesson: rotate keys")}]`, "drift-views: unknown", "drift-reconciled: unknown", "drift-lag: unknown", "drift-ledger: unknown", "Drift: unknown — live signals unavailable; nothing claims consistency.", "docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."]);
 		});
 	});
 
@@ -303,7 +303,7 @@ describe("brief recall fan-out (SUBSTRATE_BRIEF_RECALL=enforce)", () => {
 			fake.seed("sub-omp", [{ id: "omp-other", text: "use pnpm, not npm", document_id: "omp-other-doc", tags: [], metadata: { scope: "repo:other/app" }, score: 0.95 }]);
 			const w = world(ENFORCE, fake);
 			const text = (await w.substrate.briefDetailed(REQUEST, undefined, REQUEST.surface)).text;
-			expect(text.split("\n").filter((line) => line === "- use pnpm, not npm")).toHaveLength(1);
+			expect(text.split("\n").filter((line) => line.startsWith("- use pnpm, not npm"))).toHaveLength(1);
 		});
 	});
 
