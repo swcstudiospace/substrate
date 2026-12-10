@@ -35,6 +35,8 @@ export const ANDA_PARITY_MIN_QUERIES = 5;
 export const OUTBOX_STALE_MS = 3_600_000;
 /** F33: memory used fraction (used/maxmemory) worth an early warning; the readiness probe degrades at 0.8. */
 export const DRAGONFLY_HEADROOM_WARN = 0.6;
+/** G49: the last anchor verification in this process is stale once it is a day old. */
+export const ANCHOR_VERIFY_STALE_HOURS = 24;
 
 const RESOURCE_RANK: readonly string[] = [...FABRIC_RESOURCES, "railway"];
 const SEVERITY_RANK: Readonly<Record<FabricSeverity, number>> = { attention: 0, info: 1 };
@@ -268,6 +270,59 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// G41: events parked in the event buffer are ledger writes waiting on a retry; name the depth and how long the oldest has waited.
+	if (facts.eventBuffer !== undefined && facts.eventBuffer.pending > 0) {
+		const oldest = facts.eventBuffer.oldestAt;
+		const delta = oldest === null ? Number.NaN : Date.parse(facts.checkedAt) - Date.parse(oldest);
+		const ageSeconds = Number.isFinite(delta) ? Math.max(0, Math.floor(delta / 1000)) : null;
+		found.push({
+			id: "event-buffer-parked",
+			resource: "greptime",
+			action: "Events are parked in the event buffer awaiting retry. They drain once the ledger answers; check ledger recovery if they stay parked.",
+			evidence:
+				oldest === null || ageSeconds === null
+					? `${facts.eventBuffer.pending} event(s) parked awaiting retry; oldest age unknown`
+					: `${facts.eventBuffer.pending} event(s) parked awaiting retry; oldest ${ageSeconds} s old, parked since ${oldest}`,
+			severity: "attention",
+		});
+	}
+
+	// G41: an hour-old parked event is stale, not merely queued; the parked rule above keeps reporting the buffer itself.
+	if (facts.eventBuffer !== undefined && facts.eventBuffer.pending > 0 && facts.eventBuffer.oldestAt !== null) {
+		const age = Date.parse(facts.checkedAt) - Date.parse(facts.eventBuffer.oldestAt);
+		if (Number.isFinite(age) && age > OUTBOX_STALE_MS) {
+			found.push({
+				id: "event-buffer-stale",
+				resource: "greptime",
+				action: "Events have waited in the event buffer over an hour. Check ledger recovery, then replay the parked events once the ledger answers.",
+				evidence: `${Math.round(age / 60000)} min oldest event parked`,
+				severity: "attention",
+			});
+		}
+	}
+
+	// G42: evictions are cumulative since boot, so this fires on the counter itself; evicted records are gone, unlike parked ones.
+	if (facts.deadLetterEvicted !== undefined && facts.deadLetterEvicted > 0) {
+		found.push({
+			id: "event-dlq-evicted",
+			resource: "greptime",
+			action: "Dead-letter records were evicted at the bound and are lost. Replay what remains in the dead-letter store, and raise the bound if the backlog is legitimate.",
+			evidence: `${facts.deadLetterEvicted} dead-letter record(s) evicted at the bound since boot (silent loss; replay what remains)`,
+			severity: "attention",
+		});
+	}
+
+	// G44: doc-refresh failures parked in their own dead-letter store. Depth stays 0 until a DocRefresher is wired into the store.
+	if (facts.docRefreshDeadLetterDepth !== undefined && facts.docRefreshDeadLetterDepth > 0) {
+		found.push({
+			id: "doc-refresh-dlq-parked",
+			resource: "corpus",
+			action: "Doc-refresh failures are parked in the doc-refresh dead-letter store. Fix the refresh cause, then replay them with a doc-refresh replay.",
+			evidence: `${facts.docRefreshDeadLetterDepth} doc-refresh failure(s) dead-lettered`,
+			severity: "attention",
+		});
+	}
+
 	// C11: eligible hours with ingest but no anchor row are ledger history the
 	// anchor has not covered yet; name the count and the lag.
 	if (facts.anchor !== undefined && facts.anchor.uncovered > 0) {
@@ -492,6 +547,75 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			action: "Corpus files drifted from their ingested versions. Run a corpus reconcile (POST /corpus/reconcile) to compare and repair the docs plane.",
 			evidence: `${facts.corpusDrift.drifted} corpus file(s) drifted from stored checksum/seq`,
 			severity: "attention",
+		});
+	}
+
+	// G46: quarantined rows are still active, so recall keeps citing rows the extraction audit rejected; the audit and reconcile are the operator steps that repair or tombstone them.
+	const quarantine = facts.corpusQuarantine;
+	if (quarantine !== undefined && quarantine.quarantined > 0) {
+		found.push({
+			id: "corpus-quarantined",
+			resource: "lightrag",
+			action: "Re-run the extraction audit and a corpus reconcile (POST /corpus/reconcile) so the quarantined rows are repaired or tombstoned. Quarantined rows stay active and searchable meanwhile.",
+			evidence: `${quarantine.quarantined} active row(s) quarantined of ${quarantine.active} active (${quarantine.tombstoned} tombstoned)`,
+			severity: "attention",
+		});
+	}
+
+	// G47: a truncated neardup reply hides pairs past the cap; only a full pass at a raised cap shows them all.
+	const neardup = facts.lastNeardup;
+	if (neardup !== undefined && neardup.truncated === true && neardup.pairs > 0) {
+		found.push({
+			id: "corpus-neardup-truncated",
+			resource: "lightrag",
+			action: "Raise the neardup pair cap and re-run the near-duplicate check for a full pass, so the pairs hidden by truncation are shown.",
+			evidence: `${neardup.pairs} near-duplicate pair(s) shown of ${neardup.compared} compared; full list truncated`,
+			severity: "info",
+		});
+	}
+
+	// G45: many recent ledger decisions with none anchored is a standing gap. Thin samples are
+	// noise, so runs < 5 (or an absent reading) stays silent.
+	const andaDecisions = facts.andaDecisions;
+	if (andaDecisions !== undefined && andaDecisions.runs >= 5 && andaDecisions.withTxRef === 0) {
+		found.push({
+			id: "anda-decisions-unanchored",
+			resource: "anda",
+			action: "Recent ledger decisions carry no anchor tx_ref. Submit a devnet anchor for the Anda decision links so each decision is anchored.",
+			evidence: `${andaDecisions.runs} recent ledger decision(s), none anchored (no tx_ref)`,
+			severity: "attention",
+		});
+	}
+
+	// G48: a held node gated by an incomplete predecessor is work taken before its gate opened; per-node detail stays the drift scan's job.
+	if (facts.gateOpen !== undefined && facts.gateOpen.held > 0) {
+		found.push({
+			id: "swarm-gate-open",
+			resource: "timescaledb-index",
+			action: "Held nodes are gated by predecessors that are not completed (the gate is still open). Run coord_drift_scan for the per-node detail, then finish the gating predecessors or release the held nodes.",
+			evidence: `${facts.gateOpen.held} held node(s) gated by an incomplete predecessor`,
+			severity: "attention",
+		});
+	}
+
+	// G49: the last anchor verification failed or has gone stale in this process; the stamp is in-memory, so a restart also reads as never verified (absent stays silent).
+	const anchorVerify = facts.anchorVerify;
+	if (anchorVerify !== undefined && anchorVerify.ok === false) {
+		found.push({
+			id: "anchor-verify-failed",
+			resource: "greptime",
+			action: "The last anchor verification failed. Re-run verifyGraph (the anchor-verify check) to see whether the chain and anchors verify now.",
+			evidence: `last anchor verification failed ${anchorVerify.ageHours} h ago`,
+			severity: "attention",
+		});
+	}
+	if (anchorVerify !== undefined && anchorVerify.ageHours > ANCHOR_VERIFY_STALE_HOURS) {
+		found.push({
+			id: "anchor-verify-stale",
+			resource: "greptime",
+			action: "No anchor verification has run in over a day in this process. Schedule a periodic verifyGraph sweep so the anchor chain is checked regularly.",
+			evidence: `${Math.round(anchorVerify.ageHours)} h since last anchor verification`,
+			severity: "info",
 		});
 	}
 

@@ -3,7 +3,7 @@
  * parsed on its own, and a row whose parity is absent, malformed, or scored no store with
  * expectations is unscored — never a throw.
  */
-import type { AndaRecallRunRow } from "../greptime.ts";
+import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
 
 /** Counts over the rows read, and the mean of each scored run's worst-store recall@K. */
 export interface RecallRunSummary {
@@ -44,4 +44,13 @@ export function summarizeRecallRuns(rows: readonly AndaRecallRunRow[]): RecallRu
 		sum += worst;
 	}
 	return { runs: rows.length, scored, meanRecallAtK: scored === 0 ? null : sum / scored };
+}
+
+/** Counts over recent decision-link rows: how many there are, and how many carry an anchor `tx_ref`. */
+export function summarizeDecisions(rows: readonly AndaDecisionLinkRow[]): { runs: number; withTxRef: number } {
+	let withTxRef = 0;
+	for (const row of rows) {
+		if (row.tx_ref !== null) withTxRef += 1;
+	}
+	return { runs: rows.length, withTxRef };
 }

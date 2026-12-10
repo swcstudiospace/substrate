@@ -227,6 +227,55 @@ describe("C13: event DLQ depth suggestion", () => {
 	});
 });
 
+describe("G41-G44: event buffer and DLQ visibility suggestions", () => {
+	test("parked events fire naming the depth and oldest age; unknown ages say unknown; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" } })).find((s) => s.id === "event-buffer-parked");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 event(s) parked awaiting retry; oldest 3600 s old, parked since 2026-10-20T23:00:00.000Z");
+		const unknown = suggest(healthyFacts({ eventBuffer: { pending: 2, oldestAt: null } })).find((s) => s.id === "event-buffer-parked");
+		expect(unknown?.evidence).toBe("2 event(s) parked awaiting retry; oldest age unknown");
+		const unparseable = suggest(healthyFacts({ eventBuffer: { pending: 2, oldestAt: "not-a-date" } })).find((s) => s.id === "event-buffer-parked");
+		expect(unparseable?.evidence).toBe("2 event(s) parked awaiting retry; oldest age unknown");
+		expect(ids(healthyFacts({ eventBuffer: { pending: 0, oldestAt: "2026-10-20T22:00:00.000Z" } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+
+	test("an hour-old parked event escalates beyond the parked rule; exactly an hour old stays silent", () => {
+		const found = suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T22:00:00.000Z" } })).find((s) => s.id === "event-buffer-stale");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("120 min oldest event parked");
+		expect(found?.action).toContain("ledger recovery");
+		expect(found?.action).toContain("replay");
+		const exact = healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" } });
+		expect(suggest(exact).find((s) => s.id === "event-buffer-stale")).toBeUndefined();
+		expect(suggest(exact).find((s) => s.id === "event-buffer-parked")).toBeDefined();
+		expect(suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:30:00.000Z" } })).find((s) => s.id === "event-buffer-stale")).toBeUndefined();
+		expect(suggest(healthyFacts({ eventBuffer: { pending: 3, oldestAt: "not-a-date" } })).find((s) => s.id === "event-buffer-stale")).toBeUndefined();
+		expect(ids(healthyFacts({ eventBuffer: { pending: 0, oldestAt: "2026-10-20T22:00:00.000Z" } }))).toEqual([]);
+	});
+
+	test("evicted dead letters fire on the since-boot counter; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ deadLetterEvicted: 2 })).find((s) => s.id === "event-dlq-evicted");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("2 dead-letter record(s) evicted at the bound since boot (silent loss; replay what remains)");
+		expect(ids(healthyFacts({ deadLetterEvicted: 0 }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+
+	test("parked doc-refresh failures fire naming doc-refresh replay; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ docRefreshDeadLetterDepth: 4 })).find((s) => s.id === "doc-refresh-dlq-parked");
+		expect(found?.resource).toBe("corpus");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("4 doc-refresh failure(s) dead-lettered");
+		expect(found?.action).toContain("doc-refresh replay");
+		expect(ids(healthyFacts({ docRefreshDeadLetterDepth: 0 }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
 describe("C11: anchor coverage suggestion", () => {
 	test("uncovered eligible hours yield one attention suggestion naming count and lag", () => {
 		const found = suggest(healthyFacts({ anchor: { lagHours: 5, uncovered: 3, more: false } })).find((s) => s.id === "anchor-uncovered");
@@ -558,6 +607,89 @@ describe("F40: corpus-drift and requires-incomplete suggestions", () => {
 
 	test("zero and absent readings stay silent", () => {
 		expect(ids(healthyFacts({ corpusDrift: { drifted: 0 }, requiresIncomplete: { held: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("G46: corpus-quarantined suggestion", () => {
+	test("quarantined active rows fire naming the extraction audit and reconcile", () => {
+		const found = suggest(healthyFacts({ corpusQuarantine: { quarantined: 4, tombstoned: 7, active: 40 } })).find((s) => s.id === "corpus-quarantined");
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("4 active row(s) quarantined of 40 active (7 tombstoned)");
+		expect(found?.action).toContain("extraction audit");
+		expect(found?.action).toContain("corpus reconcile");
+		expect(found?.action).toContain("stay active and searchable");
+	});
+
+	test("zero and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ corpusQuarantine: { quarantined: 0, tombstoned: 7, active: 40 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("G47: corpus-neardup-truncated suggestion", () => {
+	test("a truncated neardup stamp with pairs shown fires naming the pair cap", () => {
+		const found = suggest(healthyFacts({ lastNeardup: { compared: 30, pairs: 5, truncated: true } })).find((s) => s.id === "corpus-neardup-truncated");
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("5 near-duplicate pair(s) shown of 30 compared; full list truncated");
+		expect(found?.action).toContain("neardup pair cap");
+		expect(found?.action).toContain("full pass");
+	});
+
+	test("not-truncated, zero-pair and absent stamps stay silent", () => {
+		expect(ids(healthyFacts({ lastNeardup: { compared: 30, pairs: 5, truncated: false } }))).toEqual([]);
+		expect(ids(healthyFacts({ lastNeardup: { compared: 30, pairs: 0, truncated: true } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("G48: swarm-gate-open suggestion", () => {
+	test("held nodes gated by an incomplete predecessor fire naming the drift scan", () => {
+		const found = suggest(healthyFacts({ gateOpen: { held: 3 } })).find((s) => s.id === "swarm-gate-open");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 held node(s) gated by an incomplete predecessor");
+		expect(found?.action).toContain("coord_drift_scan");
+	});
+
+	test("zero and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ gateOpen: { held: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("G49: anchor-verify suggestions", () => {
+	test("a failed last verification fires attention naming verifyGraph", () => {
+		const found = suggest(healthyFacts({ anchorVerify: { ageHours: 2, ok: false, trusted: false } })).find((s) => s.id === "anchor-verify-failed");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("last anchor verification failed 2 h ago");
+		expect(found?.action).toContain("verifyGraph");
+		expect(found?.action).toContain("anchor-verify");
+	});
+
+	test("a fresh successful verification stays silent on both rules", () => {
+		expect(ids(healthyFacts({ anchorVerify: { ageHours: 2, ok: true, trusted: true } }))).toEqual([]);
+	});
+
+	test("a verification older than a day fires info; exactly a day stays silent", () => {
+		const found = suggest(healthyFacts({ anchorVerify: { ageHours: 25, ok: true, trusted: true } })).find((s) => s.id === "anchor-verify-stale");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("25 h since last anchor verification");
+		expect(found?.action).toContain("verifyGraph");
+		expect(ids(healthyFacts({ anchorVerify: { ageHours: 24, ok: true, trusted: true } }))).toEqual([]);
+	});
+
+	test("a failed and stale verification fires both rules", () => {
+		const found = ids(healthyFacts({ anchorVerify: { ageHours: 30, ok: false, trusted: false } }));
+		expect(found).toContain("anchor-verify-failed");
+		expect(found).toContain("anchor-verify-stale");
+	});
+
+	test("an absent stamp stays silent on both rules", () => {
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });

@@ -3,6 +3,9 @@
  * with an incomplete requires predecessor counts; completing the predecessor,
  * releasing the hold, or a gated_by edge does not. Skips unless a database is
  * given, like its sibling live suites:
+ * G48: `gateOpenHeldCount` counts that same gated held node, completing its
+ * gating predecessor clears it, and a gated_by edge never counts in either
+ * requires-incomplete reading.
  *
  *     SUBSTRATE_TEST_PG_URL=postgres://… bun test index-store.edges
  */
@@ -53,5 +56,24 @@ describeLive("requires-incomplete held count against a live index", () => {
 		expect(await a.requiresIncompleteHeldCount()).toBe(before + 1);
 		await a.releaseNode(GRAPH, "held", { force: true }, null);
 		expect(await a.requiresIncompleteHeldCount()).toBe(before);
+	});
+
+	test("G48: gated held node counts in gateOpenHeldCount only; completing the gating predecessor clears it", async () => {
+		await a.registerGraph({
+			graph_id: GRAPH,
+			nodes: [{ node_id: "g2dep" }, { node_id: "g2held" }],
+			edges: [{ from_node: "g2held", to_node: "g2dep", kind: "gated_by" }],
+		});
+		const gateBefore = await a.gateOpenHeldCount();
+		const requiresBefore = await a.requiresIncompleteHeldCount();
+		await a.claimNode(GRAPH, "g2held", "grok-bot", "sess-g48", "grok-bot", 3600);
+		expect(await a.gateOpenHeldCount()).toBe(gateBefore + 1);
+		// A gated_by edge never counts as requires-incomplete (F40's method).
+		expect(await a.requiresIncompleteHeldCount()).toBe(requiresBefore);
+
+		// Completing the gating predecessor clears the gate-open count.
+		await a.registerGraph({ graph_id: GRAPH, nodes: [{ node_id: "g2dep", state: "completed" }] });
+		expect(await a.gateOpenHeldCount()).toBe(gateBefore);
+		expect(await a.requiresIncompleteHeldCount()).toBe(requiresBefore);
 	});
 });

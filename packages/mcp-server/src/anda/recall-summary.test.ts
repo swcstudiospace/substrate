@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SWC Studio
 import { describe, expect, test } from "bun:test";
-import type { AndaRecallRunRow } from "../greptime.ts";
-import { summarizeRecallRuns } from "./recall-summary.ts";
+import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
+import { summarizeDecisions, summarizeRecallRuns } from "./recall-summary.ts";
 
 function row(parity: string | null): AndaRecallRunRow {
 	return {
@@ -51,5 +51,29 @@ describe("summarizeRecallRuns (F38)", () => {
 
 	test("an empty row set summarizes to zeroes", () => {
 		expect(summarizeRecallRuns([])).toEqual({ runs: 0, scored: 0, meanRecallAtK: null });
+	});
+});
+
+function decision(tx_ref: string | null): AndaDecisionLinkRow {
+	return {
+		idempotency_key: "key-1",
+		payload_digest: "digest",
+		memo: null,
+		tx_ref,
+		at: "2026-10-21T00:00:00.000Z",
+	};
+}
+
+describe("summarizeDecisions (G45)", () => {
+	test("counts rows and those carrying a tx_ref, nulls mixed in", () => {
+		expect(summarizeDecisions([decision("tx-1"), decision(null), decision("tx-2")])).toEqual({ runs: 3, withTxRef: 2 });
+	});
+
+	test("all-unanchored rows count zero anchored", () => {
+		expect(summarizeDecisions([decision(null), decision(null)])).toEqual({ runs: 2, withTxRef: 0 });
+	});
+
+	test("an empty row set summarizes to zeroes", () => {
+		expect(summarizeDecisions([])).toEqual({ runs: 0, withTxRef: 0 });
 	});
 });

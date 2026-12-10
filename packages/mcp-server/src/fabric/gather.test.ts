@@ -25,6 +25,11 @@ function snapshot(): FabricHealthView {
 		hindsightOps: null,
 		andaHealth: null,
 		corpusDrifted: null,
+		eventBuffer: { pending: 0, oldestAt: null },
+		deadLetterEvicted: 0,
+		docRefreshDeadLetterDepth: 0,
+		lastNeardup: null,
+		anchorVerify: null,
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },
@@ -147,6 +152,16 @@ describe("gatherFabricFacts", () => {
 		const facts = await gatherFabricFacts(sources({ outbox: () => ({ size: 2, oldestAt: "2026-10-20T23:00:00.000Z" }) }));
 		expect(facts.services.hindsight.degraded).toBe(true);
 		expect(facts.outbox).toEqual({ parked: 2, oldestAt: "2026-10-20T23:00:00.000Z" });
+	});
+
+	test("event-buffer and dead-letter snapshot values are carried into facts", async () => {
+		const facts = await gatherFabricFacts(sources({
+			snapshot: () => ({ ...snapshot(), eventBuffer: { pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" }, deadLetterEvicted: 2, docRefreshDeadLetterDepth: 4 }),
+		}));
+		expect(facts.eventBuffer).toEqual({ pending: 3, oldestAt: "2026-10-20T23:00:00.000Z" });
+		expect(facts.deadLetterEvicted).toBe(2);
+		expect(facts.docRefreshDeadLetterDepth).toBe(4);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
 	});
 
 	test("TEI is read like its siblings: a probe that answers is ok, one that does not is unavailable, one that never answers times out, and its facts carry the client's reading", async () => {
@@ -539,5 +554,127 @@ describe("the cache SWR counters (F34)", () => {
 		expect(withCounters.cache).toEqual({ mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0, stale: 4, wouldServeStale: 2, refreshes: 9, coalesced: 1 });
 		const without = await gatherFabricFacts(sources());
 		expect(without.cache).toEqual({ mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0 });
+	});
+});
+
+describe("the corpus-quarantine source (G46)", () => {
+	test("a reading is carried into the facts, zeros included", async () => {
+		const counts = { quarantined: 2, tombstoned: 5, active: 10 };
+		const facts = await gatherFabricFacts(sources({ corpusQuarantine: async () => counts }));
+		expect(facts.corpusQuarantine).toEqual(counts);
+		const zero = await gatherFabricFacts(sources({ corpusQuarantine: async () => ({ quarantined: 0, tombstoned: 0, active: 0 }) }));
+		expect(zero.corpusQuarantine).toEqual({ quarantined: 0, tombstoned: 0, active: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no corpusQuarantine key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("corpusQuarantine" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ corpusQuarantine: async () => null }));
+		expect("corpusQuarantine" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ corpusQuarantine: async () => { throw new Error("boom"); } }));
+		expect("corpusQuarantine" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+
+	test("a source that misses the deadline is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ corpusQuarantine: () => never<{ quarantined: number; tombstoned: number; active: number } | null>() }), { deadlineMs: 20 });
+		expect("corpusQuarantine" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+});
+
+describe("the neardup stamp snapshot (G47)", () => {
+	test("a present stamp is folded into facts.lastNeardup, truncated or not", async () => {
+		const stamp = { compared: 12, pairs: 3, truncated: true };
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), lastNeardup: stamp }) }));
+		expect(facts.lastNeardup).toEqual(stamp);
+		const complete = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), lastNeardup: { compared: 4, pairs: 1, truncated: false } }) }));
+		expect(complete.lastNeardup).toEqual({ compared: 4, pairs: 1, truncated: false });
+	});
+
+	test("a null stamp keeps today's facts exactly: no lastNeardup key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("lastNeardup" in facts).toBe(false);
+	});
+});
+
+describe("the Anda decision-link source (G45)", () => {
+	test("a reading is carried into the facts, zeros included", async () => {
+		const facts = await gatherFabricFacts(sources({ andaDecisions: async () => ({ runs: 7, withTxRef: 2 }) }));
+		expect(facts.andaDecisions).toEqual({ runs: 7, withTxRef: 2 });
+		const zero = await gatherFabricFacts(sources({ andaDecisions: async () => ({ runs: 0, withTxRef: 0 }) }));
+		expect(zero.andaDecisions).toEqual({ runs: 0, withTxRef: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no andaDecisions key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("andaDecisions" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ andaDecisions: async () => null }));
+		expect("andaDecisions" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ andaDecisions: async () => { throw new Error("boom"); } }));
+		expect("andaDecisions" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+});
+
+describe("the gate-open source (G48)", () => {
+	test("a reading is carried into the facts, zero included", async () => {
+		const facts = await gatherFabricFacts(sources({ gateOpen: async () => 2 }));
+		expect(facts.gateOpen).toEqual({ held: 2 });
+		const zero = await gatherFabricFacts(sources({ gateOpen: async () => 0 }));
+		expect(zero.gateOpen).toEqual({ held: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no gateOpen key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("gateOpen" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ gateOpen: async () => null }));
+		expect("gateOpen" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ gateOpen: async () => { throw new Error("boom"); } }));
+		expect("gateOpen" in facts).toBe(false);
+		expect(rowOf(facts, "timescaledb-index").state).toBe("ok");
+	});
+});
+
+describe("the anchor-verify stamp (G49)", () => {
+	test("a stamp two hours before checkedAt ages to two hours, verdict flags carried", async () => {
+		const atMs = Date.parse(NOW) - 2 * 3_600_000;
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), anchorVerify: { atMs, ok: true, trusted: true } }) }));
+		expect(facts.anchorVerify).toEqual({ ageHours: 2, ok: true, trusted: true });
+	});
+
+	test("a failed, untrusted stamp carries both flags", async () => {
+		const atMs = Date.parse(NOW) - 30 * 60_000;
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), anchorVerify: { atMs, ok: false, trusted: false } }) }));
+		expect(facts.anchorVerify).toEqual({ ageHours: 0.5, ok: false, trusted: false });
+	});
+
+	test("a future stamp clamps to zero age", async () => {
+		const atMs = Date.parse(NOW) + 3_600_000;
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), anchorVerify: { atMs, ok: true, trusted: false } }) }));
+		expect(facts.anchorVerify).toEqual({ ageHours: 0, ok: true, trusted: false });
+	});
+
+	test("a null stamp keeps today's facts exactly: no anchorVerify key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("anchorVerify" in facts).toBe(false);
 	});
 });

@@ -3022,6 +3022,27 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * G48: held nodes gated by an incomplete predecessor — the count form of
+	 * drift.ts `edge.gate_open` (live lease on the held node, a `gated_by` edge
+	 * from it, and the gating node not completed). Bounded count, one read;
+	 * per-node detail stays coord_drift_scan's job. `requires`/`blocks` edges
+	 * are `requiresIncompleteHeldCount`'s, never counted here.
+	 */
+	async gateOpenHeldCount(): Promise<number> {
+		return this.plane("graph.edges.gate-open-held", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from graph_edges e
+				join graph_nodes dn on dn.graph_id = e.graph_id and dn.node_id = e.from_node
+				join graph_nodes up on up.graph_id = e.graph_id and up.node_id = e.to_node
+				where e.kind = 'gated_by'
+				  and dn.claimed_by is not null
+				  and coalesce(dn.lease_expires_at, dn.claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) > now()
+				  and coalesce(up.state, '') <> 'completed'`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
 	 * F36: memory entries past their reverify_after deadline — the backlog the
 	 * reverify sweep (index-sweep) would re-check. Bounded count, one read over
 	 * memory_reverify_idx.

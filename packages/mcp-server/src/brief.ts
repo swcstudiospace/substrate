@@ -374,7 +374,8 @@ export function realmSocketLines(reader: (() => unknown) | undefined): string[] 
  * E24: the hindsight bank-coverage line from a sync reader over the cached
  * inventory health. Only a numeric `upstreamBanks` and a drift object whose
  * `missing`/`unconfigured` are string arrays render; a true `truncated`
- * appends a suffix. Never throws.
+ * appends a suffix, and a present relations bank with failed or pending
+ * work appends its counts. Never throws.
  */
 export function hindsightBankLines(reader: (() => unknown) | undefined): string[] {
 	if (typeof reader !== "function") return [];
@@ -391,7 +392,18 @@ export function hindsightBankLines(reader: (() => unknown) | undefined): string[
 			Array.isArray(value) && value.every((entry) => typeof entry === "string");
 		if (!isStringArray(missing) || !isStringArray(unconfigured)) return [];
 		const suffix = docsField(raw, "truncated") === true ? ", truncated" : "";
-		return [`hindsight-banks: ${upstreamBanks} upstream, ${missing.length} missing, ${unconfigured.length} unconfigured${suffix}`];
+		const line = `hindsight-banks: ${upstreamBanks} upstream, ${missing.length} missing, ${unconfigured.length} unconfigured${suffix}`;
+		const relationsBank = docsField(raw, "relationsBank");
+		const banks = docsField(raw, "banks");
+		if (typeof relationsBank !== "string" || relationsBank.length === 0 || !Array.isArray(banks)) return [line];
+		const entry = banks.find((bank) => docsField(bank, "bank") === relationsBank);
+		if (entry === undefined || docsField(entry, "present") !== true) return [line];
+		const failedValue = docsField(entry, "failedOperations");
+		const pendingValue = docsField(entry, "pendingOperations");
+		const failed = typeof failedValue === "number" && Number.isFinite(failedValue) ? failedValue : 0;
+		const pending = typeof pendingValue === "number" && Number.isFinite(pendingValue) ? pendingValue : 0;
+		if (failed <= 0 && pending <= 0) return [line];
+		return [`${line}, relations ${failed} failed, ${pending} pending`];
 	} catch {
 		return [];
 	}
