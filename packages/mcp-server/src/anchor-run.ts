@@ -55,5 +55,9 @@ const result = await runAnchorJob({
 	rpc,
 	env: { rpcUrl, keypairPath, pubkey, cli },
 	options: flags,
+	// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
+	onAnchored: async () => {
+		await substrate.exportMemoryCapsule();
+	},
 });
 process.exit(result.code);

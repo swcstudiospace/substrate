@@ -215,3 +215,25 @@ describe("A2: TEI economics suggestions", () => {
 	});
 });
 });
+
+describe("C13: event DLQ depth suggestion", () => {
+	test("parked records yield one attention suggestion; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ deadLetterDepth: 3 })).find((s) => s.id === "event-dlq-parked");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 record(s) parked");
+		expect(ids(healthyFacts({ deadLetterDepth: 0 }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("C11: anchor coverage suggestion", () => {
+	test("uncovered eligible hours yield one attention suggestion naming count and lag", () => {
+		const found = suggest(healthyFacts({ anchor: { lagHours: 5, uncovered: 3, more: false } })).find((s) => s.id === "anchor-uncovered");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 uncovered hour(s); lag 5h");
+		expect(ids(healthyFacts({ anchor: { lagHours: 1, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});

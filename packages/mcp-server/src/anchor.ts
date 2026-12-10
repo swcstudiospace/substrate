@@ -100,6 +100,8 @@ export interface AnchorDeps {
 	env: AnchorEnv;
 	clock?: () => number;
 	options?: AnchorCliOptions;
+	/** C12: called after a fresh hour anchors (never on adopt/alarm); a throw is logged and never fails the anchor. */
+	onAnchored?: (info: { periodStartIso: string; root: string; eventCount: number }) => Promise<void> | void;
 }
 
 /** What `anchor-run.ts` passes from its flags. */
@@ -838,6 +840,13 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			return result;
 		}
 		result.anchored += 1;
+		if (deps.onAnchored !== undefined) {
+			try {
+				await deps.onAnchored({ periodStartIso: periodIso, root: digest.root, eventCount: digest.event_count });
+			} catch (cause) {
+				process.stderr.write(`[anchor] ${periodIso} post-anchor hook failed (anchor stands): ${redact(String(cause).slice(0, 200))}\n`);
+			}
+		}
 		process.stdout.write(`[anchor] ${periodIso} anchored ${signature}\n`);
 	}
 

@@ -60,7 +60,9 @@ export async function gatherFabricFacts(
 	const parts = sources.health();
 	// DG-1a (phase 80): the Dragonfly gate probe rides the same per-source deadline as every other plane; absent, today's row is kept exactly. `null` verdicts likewise.
 	const probeSource = sources.dragonflyProbe;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead] = await Promise.all([
+	// C11: anchor coverage rides the same deadline; absent source keeps facts.anchor undefined.
+	const anchorSource = sources.anchorCoverage;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -70,6 +72,7 @@ export async function gatherFabricFacts(
 		within<FabricCostView>(() => sources.railwayCost(), deadlineMs),
 		sources.config.corpusEnabled ? within<CorpusSourceReading>(() => sources.corpus(), deadlineMs) : Promise.resolve(null),
 		probeSource !== undefined ? within<DragonflyReadinessVerdict | null>(() => probeSource(), deadlineMs) : Promise.resolve(null),
+		anchorSource !== undefined ? within(() => anchorSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -154,6 +157,7 @@ export async function gatherFabricFacts(
 	const railway: FabricFacts["railway"] = costRead.ok
 		? { status: costRead.value.status, projectedMonthlyUsd: costRead.value.projectedMonthlyUsd, budgetUsd: costRead.value.budgetUsd }
 		: { status: "unknown", projectedMonthlyUsd: null, budgetUsd: null };
+	const anchor = anchorRead?.ok ? anchorRead.value : null;
 
 	return {
 		checkedAt,
@@ -182,5 +186,8 @@ export async function gatherFabricFacts(
 		dragonflyReadiness: dragonflyVerdict,
 		embedding: snapshot.embedding,
 		memoryExpiry: snapshot.memoryExpiry,
+		stateReflect: snapshot.stateReflect,
+		deadLetterDepth: snapshot.deadLetterDepth,
+		...(anchor !== null ? { anchor } : {}),
 	};
 }

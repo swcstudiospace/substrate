@@ -141,3 +141,12 @@ describe("B9: memory-expiry coherence check", () => {
 		expect(check(healthyFacts(), "memory-expiry-coherence").status).toBe("NOT_APPLICABLE");
 	});
 });
+
+describe("C14: state-reflect freshness check", () => {
+	test("stale fails, fresh passes, no reading is not applicable", () => {
+		expect(check(healthyFacts({ stateReflect: { lagSeconds: 900, stale: true } }), "state-reflect-freshness")).toMatchObject({ status: "FAIL" });
+		expect(check(healthyFacts({ stateReflect: { lagSeconds: 12, stale: false } }), "state-reflect-freshness")).toMatchObject({ status: "PASS", evidence: expect.stringContaining("12s") });
+		expect(check(healthyFacts({ stateReflect: { lagSeconds: null, stale: false } }), "state-reflect-freshness").status).toBe("NOT_APPLICABLE");
+		expect(check(healthyFacts(), "state-reflect-freshness").status).toBe("NOT_APPLICABLE");
+	});
+});

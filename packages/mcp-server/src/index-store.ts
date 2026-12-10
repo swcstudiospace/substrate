@@ -2940,6 +2940,22 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * C12: every memory entry in id order, bounded. The capsule export reads
+	 * through here; `truncated` at the limit refuses rather than exporting a
+	 * silent subset.
+	 */
+	async memoryEntriesForCapsule(limit: number): Promise<{ entries: MemoryEntry[]; truncated: boolean }> {
+		if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("memoryEntriesForCapsule: limit must be a positive integer");
+		return this.plane("memory.capsule.select", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				order by id asc
+				limit ${limit + 1}`) as Array<Record<string, unknown>>;
+			return { entries: rows.slice(0, limit).map((row) => toMemoryEntry(row)), truncated: rows.length > limit };
+		});
+	}
+
+	/**
 	 * True when ANOTHER entry in force shares this entry's plane document. A subject-addressed entry's document id is
 	 * derived from (scope, kind, subject) (`retainDocumentId`) and lives in its WRITER's bank (`bankForSurface`), so
 	 * every live entry of the same writer with that triple writes to one document; deleting it for a forgotten entry

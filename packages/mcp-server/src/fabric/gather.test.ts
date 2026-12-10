@@ -18,6 +18,8 @@ function snapshot(): FabricHealthView {
 		anda: { version: null, latencyMs: null, lifecycle: "unconfigured" },
 	embedding: { planes: [], economics: [] },
 		memoryExpiry: { mode: "report", expiredServedInLastBrief: 0 },
+		stateReflect: { lagSeconds: 12, stale: false },
+		deadLetterDepth: 0,
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },

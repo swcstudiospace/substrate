@@ -273,6 +273,8 @@ import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
 import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSession, type EpisodicRecord, type LinkedEpisodic } from "./fabric/episodic.ts";
+import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
+import { toCapsuleRecord } from "./memory-record.ts";
 import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
@@ -1821,6 +1823,8 @@ export class Substrate {
 	private planningDirty = false;
 	/** Phase 100 (F1): epoch ms of the last planning pass that ingested without failure; null until one completes. Feeds the `state_freshness_lag_seconds` gauge. */
 	private lastStateReflectAtMs: number | null = null;
+	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
+	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
 	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
 	private lastPlanningHash: string | null = null;
 	/** Changed-page count of the latest planning pass; null until one emits. Feeds the brief's docs section. */
@@ -3466,6 +3470,25 @@ export class Substrate {
 		if (query.session_id !== undefined) return episodesForSession(records, query.session_id, query.graph_id);
 		if (query.graph_id !== undefined) return episodesForGraph(records, query.graph_id);
 		return [];
+	}
+
+	/**
+	 * C12: export every governed memory record as a capsule and ledger the
+	 * export note. Refuses (throws) when the record set is empty, over the
+	 * capsule cap, or the index is absent — a partial capsule is never
+	 * silently produced. The anchor job calls this after a successful hour
+	 * anchor via its `onAnchored` hook; a hook failure never fails the anchor.
+	 */
+	async exportMemoryCapsule(): Promise<CapsuleOutput> {
+		if (this.index === null) throw new Error("exportMemoryCapsule: no index configured");
+		const { entries, truncated } = await this.index.memoryEntriesForCapsule(MAX_CAPSULE_RECORDS);
+		if (truncated) throw new Error(`exportMemoryCapsule: more than ${MAX_CAPSULE_RECORDS} memory records; refusing a partial capsule`);
+		const now = () => new Date();
+		const records = entries.map((entry) => toCapsuleRecord(entry, { now }));
+		const output = exportCapsule(records, { producer: "substrate-mcp", now });
+		const draft = capsuleExportEvent(output);
+		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: { ...draft.payload } });
+		return output;
 	}
 
 	/**
@@ -10117,7 +10140,9 @@ export class Substrate {
 				(max, value) => (typeof value === "number" && (max === null || value > max) ? value : max),
 				null,
 			);
-			return computeStateFreshnessLag({ stateMtimeMs, lastSuccessIngestAtMs: this.lastStateReflectAtMs, nowMs: Date.now() });
+			const reading = computeStateFreshnessLag({ stateMtimeMs, lastSuccessIngestAtMs: this.lastStateReflectAtMs, nowMs: Date.now() });
+			this.lastStateFreshness = reading;
+			return reading;
 		} catch {
 			return { lagSeconds: null, stale: false, reason: "unknown: freshness read failed" };
 		}
@@ -10315,6 +10340,10 @@ export class Substrate {
 					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
+					// C14: the last cached STATE-freshness reading (lag + stale only).
+					stateReflect: { lagSeconds: this.lastStateFreshness.lagSeconds, stale: this.lastStateFreshness.stale },
+					// C13: the event dead-letter store's parked-record count.
+					deadLetterDepth: this.deadLetters.depth(),
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
@@ -10333,6 +10362,11 @@ export class Substrate {
 			},
 			// DG-1a (phase 80): the probe reuses the cache's own `bunRedis` connection; no second client, and its timeout is the cache's command timeout.
 			dragonflyProbe: () => this.dragonflyReadiness(),
+			anchorCoverage: async () => {
+				if (this.greptime === null) return null;
+				const coverage = await this.greptime.anchorCoverage();
+				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
+			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },

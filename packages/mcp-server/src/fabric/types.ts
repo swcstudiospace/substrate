@@ -181,6 +181,12 @@ export interface FabricFacts {
 	embedding?: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	/** B9: memory-expiry mode and expired-tagged lines in the last composed brief. Absent: no coherence check. */
 	memoryExpiry?: { mode: string; expiredServedInLastBrief: number };
+	/** C14: STATE-reflect lag reading (seconds + stale verdict). Absent: no freshness check. */
+	stateReflect?: { lagSeconds: number | null; stale: boolean };
+	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
+	deadLetterDepth?: number;
+	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
+	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -203,6 +209,10 @@ export interface FabricHealthView {
 	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	/** B9: the memory-expiry mode and expired-tagged lines in the last composed brief. */
 	memoryExpiry: { mode: string; expiredServedInLastBrief: number };
+	/** C14: the last cached STATE-freshness reading (lag seconds + stale verdict). */
+	stateReflect: { lagSeconds: number | null; stale: boolean };
+	/** C13: records parked in the event dead-letter store right now. */
+	deadLetterDepth: number;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
@@ -262,5 +272,7 @@ export interface FabricSources {
 	outbox(): { size: number; oldestAt: string | null };
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
+	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */
+	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
 	config: FabricConfigView;
 }
