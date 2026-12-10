@@ -22,6 +22,9 @@ function snapshot(): FabricHealthView {
 		deadLetterDepth: 0,
 		andaMirrorDead: null,
 		recallProvenance: null,
+		hindsightOps: null,
+		andaHealth: null,
+		corpusDrifted: null,
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },
@@ -423,5 +426,118 @@ describe("the lease-drift source (E28)", () => {
 		const facts = await gatherFabricFacts(sources({ leaseDrift: () => never<number | null>() }), { deadlineMs: 20 });
 		expect("leaseDrift" in facts).toBe(false);
 		expect(rowOf(facts, "hindsight").state).toBe("ok");
+	});
+});
+
+describe("the rollup-freshness source (F31)", () => {
+	test("a reading is carried into the facts, empty layers included", async () => {
+		const facts = await gatherFabricFacts(sources({ rollupFreshness: async () => [{ layer: "ledger", ageSeconds: 3600 }, { layer: "index", ageSeconds: 10800 }] }));
+		expect(facts.rollupFreshness).toEqual({ layers: [{ layer: "ledger", ageSeconds: 3600 }, { layer: "index", ageSeconds: 10800 }] });
+		const empty = await gatherFabricFacts(sources({ rollupFreshness: async () => [] }));
+		expect(empty.rollupFreshness).toEqual({ layers: [] });
+	});
+
+	test("an absent source keeps today's facts exactly: no rollupFreshness key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("rollupFreshness" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ rollupFreshness: async () => null }));
+		expect("rollupFreshness" in facts).toBe(false);
+	});
+
+	test("a source that misses the deadline or throws is silent, and the other rows keep their state", async () => {
+		const timed = await gatherFabricFacts(sources({ rollupFreshness: () => never<Array<{ layer: string; ageSeconds: number }> | null>() }), { deadlineMs: 20 });
+		expect("rollupFreshness" in timed).toBe(false);
+		expect(rowOf(timed, "timescaledb-index").state).toBe("ok");
+		const failed = await gatherFabricFacts(sources({ rollupFreshness: async () => { throw new Error("boom"); } }));
+		expect("rollupFreshness" in failed).toBe(false);
+		expect(rowOf(failed, "greptime").state).toBe("ok");
+	});
+});
+
+describe("the graph-history span source (F32)", () => {
+	test("a reading is carried into the facts, null fields included", async () => {
+		const facts = await gatherFabricFacts(sources({ historySpan: async () => ({ rowsEstimate: 12, newestAgeSeconds: 90000 }) }));
+		expect(facts.historySpan).toEqual({ rowsEstimate: 12, newestAgeSeconds: 90000 });
+		const empty = await gatherFabricFacts(sources({ historySpan: async () => ({ rowsEstimate: 0, newestAgeSeconds: null }) }));
+		expect(empty.historySpan).toEqual({ rowsEstimate: 0, newestAgeSeconds: null });
+	});
+
+	test("an absent source keeps today's facts exactly: no historySpan key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("historySpan" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ historySpan: async () => null }));
+		expect("historySpan" in facts).toBe(false);
+	});
+
+	test("a source that misses the deadline or throws is silent, and the other rows keep their state", async () => {
+		const timed = await gatherFabricFacts(sources({ historySpan: () => never<{ rowsEstimate: number | null; newestAgeSeconds: number | null } | null>() }), { deadlineMs: 20 });
+		expect("historySpan" in timed).toBe(false);
+		expect(rowOf(timed, "timescaledb-index").state).toBe("ok");
+		const failed = await gatherFabricFacts(sources({ historySpan: async () => { throw new Error("boom"); } }));
+		expect("historySpan" in failed).toBe(false);
+		expect(rowOf(failed, "greptime").state).toBe("ok");
+	});
+});
+
+describe("the Hindsight bank-operation snapshot (F35)", () => {
+	test("a present snapshot reading is folded into facts.hindsightOps, zeros included", async () => {
+		const ops = { failed: 2, pending: 5, banksWithFailures: 1 };
+		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), hindsightOps: ops }) }));
+		expect(facts.hindsightOps).toEqual(ops);
+		const zero = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), hindsightOps: { failed: 0, pending: 0, banksWithFailures: 0 } }) }));
+		expect(zero.hindsightOps).toEqual({ failed: 0, pending: 0, banksWithFailures: 0 });
+	});
+
+	test("a null snapshot reading keeps today's facts exactly: no hindsightOps key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("hindsightOps" in facts).toBe(false);
+	});
+});
+
+describe("the reverify-backlog source (F36)", () => {
+	test("a reading is carried into the facts, zero included", async () => {
+		const facts = await gatherFabricFacts(sources({ reverifyBacklog: async () => 3 }));
+		expect(facts.reverifyBacklog).toEqual({ due: 3 });
+		const zero = await gatherFabricFacts(sources({ reverifyBacklog: async () => 0 }));
+		expect(zero.reverifyBacklog).toEqual({ due: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no reverifyBacklog key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("reverifyBacklog" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ reverifyBacklog: async () => null }));
+		expect("reverifyBacklog" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ reverifyBacklog: async () => { throw new Error("boom"); } }));
+		expect("reverifyBacklog" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+
+	test("a source that misses the deadline is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ reverifyBacklog: () => never<number | null>() }), { deadlineMs: 20 });
+		expect("reverifyBacklog" in facts).toBe(false);
+		expect(rowOf(facts, "hindsight").state).toBe("ok");
+	});
+});
+
+describe("the cache SWR counters (F34)", () => {
+	test("present counters are carried into facts.cache; absent counters keep today's shape", async () => {
+		const withCounters = await gatherFabricFacts(sources({
+			snapshot: () => ({ ...snapshot(), cache: { ...snapshot().cache, stale: 4, wouldServeStale: 2, refreshes: 9, coalesced: 1 } }),
+		}));
+		expect(withCounters.cache).toEqual({ mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0, stale: 4, wouldServeStale: 2, refreshes: 9, coalesced: 1 });
+		const without = await gatherFabricFacts(sources());
+		expect(without.cache).toEqual({ mode: "on", hits: 9, misses: 1, errors: 0, bypasses: 0 });
 	});
 });

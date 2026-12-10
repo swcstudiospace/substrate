@@ -69,7 +69,17 @@ export async function gatherFabricFacts(
 	const realmLeaseSource = sources.realmLeases;
 	// E28: stale-heartbeat lease drift rides the same deadline; absent source keeps facts.leaseDrift undefined.
 	const leaseDriftSource = sources.leaseDrift;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead] = await Promise.all([
+	// F31: rollup refresh ages ride the same deadline; absent source keeps facts.rollupFreshness undefined.
+	const rollupFreshnessSource = sources.rollupFreshness;
+	// F32: the graph_history span rides the same deadline; absent source keeps facts.historySpan undefined.
+	const historySpanSource = sources.historySpan;
+	// F36: the reverify backlog rides the same deadline; absent source keeps facts.reverifyBacklog undefined.
+	const reverifySource = sources.reverifyBacklog;
+	// F38: the recall-run summary rides the same deadline; absent source keeps facts.andaRecallRuns undefined.
+	const andaRecallSource = sources.andaRecallRuns;
+	// F39: the requires-incomplete held count rides the same deadline; absent source keeps facts.requiresIncomplete undefined.
+	const requiresIncompleteSource = sources.requiresIncomplete;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -84,6 +94,11 @@ export async function gatherFabricFacts(
 		ingestLagSource !== undefined ? within(() => ingestLagSource(), deadlineMs) : Promise.resolve(null),
 		realmLeaseSource !== undefined ? within(() => realmLeaseSource(), deadlineMs) : Promise.resolve(null),
 		leaseDriftSource !== undefined ? within(() => leaseDriftSource(), deadlineMs) : Promise.resolve(null),
+		rollupFreshnessSource !== undefined ? within(() => rollupFreshnessSource(), deadlineMs) : Promise.resolve(null),
+		historySpanSource !== undefined ? within(() => historySpanSource(), deadlineMs) : Promise.resolve(null),
+		reverifySource !== undefined ? within(() => reverifySource(), deadlineMs) : Promise.resolve(null),
+		andaRecallSource !== undefined ? within(() => andaRecallSource(), deadlineMs) : Promise.resolve(null),
+		requiresIncompleteSource !== undefined ? within(() => requiresIncompleteSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -183,6 +198,10 @@ export async function gatherFabricFacts(
 			misses: cache.misses,
 			errors: cache.errors,
 			bypasses: cache.bypasses,
+			...(cache.stale !== undefined ? { stale: cache.stale } : {}),
+			...(cache.wouldServeStale !== undefined ? { wouldServeStale: cache.wouldServeStale } : {}),
+			...(cache.refreshes !== undefined ? { refreshes: cache.refreshes } : {}),
+			...(cache.coalesced !== undefined ? { coalesced: cache.coalesced } : {}),
 		},
 		eventBusEnabled: snapshot.eventBus.enabled,
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
@@ -202,9 +221,18 @@ export async function gatherFabricFacts(
 		...(anchor !== null ? { anchor } : {}),
 		...(leaseRead?.ok && leaseRead.value !== null ? { leaseHealth: { expiredHeld: leaseRead.value } } : {}),
 		...(snapshot.andaMirrorDead !== null ? { andaMirror: { deadLettered: snapshot.andaMirrorDead } } : {}),
+		...(snapshot.andaHealth !== null ? { andaHealth: snapshot.andaHealth } : {}),
+		...(snapshot.hindsightOps !== null ? { hindsightOps: snapshot.hindsightOps } : {}),
 		...(ingestLagRead?.ok && ingestLagRead.value !== null ? { ingestLag: ingestLagRead.value } : {}),
 		...(realmLeaseRead?.ok && realmLeaseRead.value !== null ? { realmLeases: realmLeaseRead.value } : {}),
 		...(leaseDriftRead?.ok && leaseDriftRead.value !== null ? { leaseDrift: { staleHeartbeat: leaseDriftRead.value } } : {}),
+		...(rollupFreshnessRead?.ok && rollupFreshnessRead.value !== null ? { rollupFreshness: { layers: rollupFreshnessRead.value } } : {}),
+		...(historySpanRead?.ok && historySpanRead.value !== null ? { historySpan: historySpanRead.value } : {}),
+		...(reverifyBacklogRead?.ok && reverifyBacklogRead.value !== null ? { reverifyBacklog: { due: reverifyBacklogRead.value } } : {}),
+		...(andaRecallRunsRead?.ok && andaRecallRunsRead.value !== null ? { andaRecallRuns: andaRecallRunsRead.value } : {}),
+		...(snapshot.eventBus.publishFailures !== undefined ? { busHealth: { publishFailures: snapshot.eventBus.publishFailures, subscriptionDrops: snapshot.eventBus.subscriptionDrops ?? 0 } } : {}),
+		...(requiresIncompleteRead?.ok && requiresIncompleteRead.value !== null ? { requiresIncomplete: { held: requiresIncompleteRead.value } } : {}),
+		...(snapshot.corpusDrifted !== null ? { corpusDrift: { drifted: snapshot.corpusDrifted } } : {}),
 		...(snapshot.recallProvenance !== null ? { recallProvenance: snapshot.recallProvenance } : {}),
 	};
 }

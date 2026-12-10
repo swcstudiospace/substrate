@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { healthyFacts, healthyServices } from "./fixtures.ts";
-import { buildFabricSuggestions, CACHE_MIN_READS } from "./optimize.ts";
+import { buildFabricSuggestions, CACHE_MIN_READS, GRAPH_HISTORY_SILENT_SECONDS, ROLLUP_STALE_SECONDS } from "./optimize.ts";
 import { buildFabricStatus } from "./status.ts";
 import type { FabricFacts, ServiceName } from "./types.ts";
 
@@ -361,5 +361,203 @@ describe("E25: lightrag recall provenance suggestions", () => {
 		expect(ids(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 6, withSourceUrl: 6, entities: 1, relations: 0 } }))).not.toContain("lightrag-graph-empty");
 		expect(ids(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 6, withSourceUrl: 6, entities: 0, relations: 1 } }))).not.toContain("lightrag-graph-empty");
 		expect(ids(healthyFacts())).not.toContain("lightrag-graph-empty");
+	});
+});
+
+describe("F31: rollup freshness suggestion", () => {
+	test("a stale layer yields one attention suggestion naming the worst layer and the refresh job", () => {
+		const found = suggest(healthyFacts({ rollupFreshness: { layers: [{ layer: "ledger", ageSeconds: 3600 }, { layer: "index", ageSeconds: 10800 }, { layer: "cache", ageSeconds: 60 }] } })).find(
+			(s) => s.id === "rollup-stale",
+		);
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("index rollup 180 min old");
+		expect(found?.action).toContain("rollup refresh");
+	});
+
+	test("the staleness bound is strict: exactly two hours stays silent, one second past fires", () => {
+		expect(ids(healthyFacts({ rollupFreshness: { layers: [{ layer: "ledger", ageSeconds: ROLLUP_STALE_SECONDS }] } }))).toEqual([]);
+		expect(ids(healthyFacts({ rollupFreshness: { layers: [{ layer: "ledger", ageSeconds: ROLLUP_STALE_SECONDS + 1 }] } }))).toEqual(["rollup-stale"]);
+	});
+
+	test("empty layers and an absent reading stay silent", () => {
+		expect(ids(healthyFacts({ rollupFreshness: { layers: [] } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F32: graph history silence suggestion", () => {
+	test("a day without a lifecycle event while history exists yields one info suggestion naming the claim/heartbeat flow", () => {
+		const found = suggest(healthyFacts({ historySpan: { rowsEstimate: 12, newestAgeSeconds: 90000 } })).find((s) => s.id === "graph-history-silent");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("25 h since newest graph_history row");
+		expect(found?.action).toContain("claim/heartbeat");
+	});
+
+	test("the silence bound is strict: exactly a day stays silent, one second past fires", () => {
+		expect(ids(healthyFacts({ historySpan: { rowsEstimate: 12, newestAgeSeconds: GRAPH_HISTORY_SILENT_SECONDS } }))).toEqual([]);
+		expect(ids(healthyFacts({ historySpan: { rowsEstimate: 12, newestAgeSeconds: GRAPH_HISTORY_SILENT_SECONDS + 1 } }))).toEqual(["graph-history-silent"]);
+	});
+
+	test("no history, unknown fields and an absent reading stay silent", () => {
+		expect(ids(healthyFacts({ historySpan: { rowsEstimate: 0, newestAgeSeconds: 90000 } }))).toEqual([]);
+		expect(ids(healthyFacts({ historySpan: { rowsEstimate: null, newestAgeSeconds: 90000 } }))).toEqual([]);
+		expect(ids(healthyFacts({ historySpan: { rowsEstimate: 12, newestAgeSeconds: null } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F35: Hindsight bank-failure suggestion", () => {
+	test("failed bank operations yield one attention suggestion naming the backlog and the workers/control plane", () => {
+		const found = suggest(healthyFacts({ hindsightOps: { failed: 4, pending: 7, banksWithFailures: 2 } })).find((s) => s.id === "hindsight-bank-failures");
+		expect(found?.resource).toBe("hindsight");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("4 failed operation(s) across 2 bank(s), 7 pending");
+		expect(found?.action).toContain("bank workers");
+		expect(found?.action).toContain("control plane");
+	});
+
+	test("pending-only and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ hindsightOps: { failed: 0, pending: 9, banksWithFailures: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F36: memory reverify-due suggestion", () => {
+	test("due entries yield one info suggestion naming the reverify sweep", () => {
+		const found = suggest(healthyFacts({ reverifyBacklog: { due: 5 } })).find((s) => s.id === "memory-reverify-due");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("5 memory entr(ies) past reverify_after");
+		expect(found?.action).toContain("index-sweep");
+	});
+
+	test("zero due and an absent reading stay silent", () => {
+		expect(ids(healthyFacts({ reverifyBacklog: { due: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F33: dragonfly eviction-pressure and headroom suggestions", () => {
+	const readiness = (metrics: Record<string, number | string | null>, state: "ok" | "degraded" | "unavailable" | "unconfigured" = "ok") => ({
+		state,
+		reasons: [],
+		metrics,
+		checkedAt: "2026-10-21T00:00:00.000Z",
+	});
+
+	test("evictions past baseline fire with the delta and memory share", () => {
+		const found = suggest(healthyFacts({ dragonflyReadiness: readiness({ evicted_keys: 340, evicted_keys_baseline: 100, headroom_ratio: 0.72 }) })).find((s) => s.id === "dragonfly-eviction-pressure");
+		expect(found?.resource).toBe("dragonfly");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("240 key(s) evicted since boot baseline; memory at 72% of maxmemory");
+	});
+
+	test("memory past the warn fraction fires the headroom rule", () => {
+		const found = suggest(healthyFacts({ dragonflyReadiness: readiness({ headroom_ratio: 0.65 }) })).find((s) => s.id === "dragonfly-headroom-low");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("memory at 65% of maxmemory");
+	});
+
+	test("at-baseline, below-warn, missing metrics and unavailable stay silent", () => {
+		expect(ids(healthyFacts({ dragonflyReadiness: readiness({ evicted_keys: 100, evicted_keys_baseline: 100, headroom_ratio: 0.6 }) }))).toEqual([]);
+		expect(ids(healthyFacts({ dragonflyReadiness: readiness({ evicted_keys: null, evicted_keys_baseline: null, headroom_ratio: null }) }))).toEqual([]);
+		expect(ids(healthyFacts({ dragonflyReadiness: readiness({ evicted_keys: 999, evicted_keys_baseline: 1, headroom_ratio: 0.99 }, "unavailable") }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F34: cache stale-serving suggestion", () => {
+	test("stale reads served under mode on fire with both counters", () => {
+		const found = suggest(healthyFacts({ cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0, stale: 7, wouldServeStale: 3 } })).find((s) => s.id === "cache-stale-serving");
+		expect(found?.resource).toBe("dragonfly");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("7 stale read(s) served, 3 would-serve under shadow");
+	});
+
+	test("zero, absent-counter and other modes stay silent", () => {
+		expect(ids(healthyFacts({ cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0, stale: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts({ cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0 } }))).toEqual([]);
+		expect(suggest(healthyFacts({ cache: { mode: "off", hits: 0, misses: 0, errors: 0, bypasses: 0, stale: 5 } })).find((s) => s.id === "cache-stale-serving")).toBeUndefined();
+	});
+});
+
+describe("F37: Anda persist-failure and parity suggestions", () => {
+	test("persist failures fire naming the greptime anda tables", () => {
+		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 2, ledgerFailed: 1, parityQueries: 0, worstRecallAtK: null } })).find((s) => s.id === "anda-persist-failures");
+		expect(found?.resource).toBe("anda");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("2 anda persist failure(s), 1 ledger decision failure(s)");
+		expect(found?.action).toContain("anda_recall_runs");
+	});
+
+	test("a low worst-store recall over enough queries fires; thin samples stay silent", () => {
+		const found = suggest(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.3 } })).find((s) => s.id === "anda-parity-low");
+		expect(found?.evidence).toBe("worst store recall@K 0.30 over 9 queries");
+		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 4, worstRecallAtK: 0.3 } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaHealth: { persistFailures: 0, ledgerFailed: 0, parityQueries: 9, worstRecallAtK: 0.8 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F38: Anda recall-run parity suggestion", () => {
+	test("a low mean worst-store recall over scored runs fires", () => {
+		const found = suggest(healthyFacts({ andaRecallRuns: { runs: 20, scored: 8, meanRecallAtK: 0.25 } })).find((s) => s.id === "anda-recall-parity-low");
+		expect(found?.resource).toBe("anda");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("mean worst-store recall@K 0.25 over 8 scored runs");
+	});
+
+	test("thin or unscored readings stay silent", () => {
+		expect(ids(healthyFacts({ andaRecallRuns: { runs: 20, scored: 4, meanRecallAtK: 0.1 } }))).toEqual([]);
+		expect(ids(healthyFacts({ andaRecallRuns: { runs: 20, scored: 9, meanRecallAtK: null } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F39: outbox-stale and event-bus-drops suggestions", () => {
+	test("an hour-old parked retain escalates beyond the backlog rule", () => {
+		const found = suggest(healthyFacts({ outbox: { parked: 3, oldestAt: "2026-10-20T22:00:00.000Z" } })).find((s) => s.id === "hindsight-outbox-stale");
+		expect(found?.resource).toBe("hindsight");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("120 min oldest retain parked");
+	});
+
+	test("a fresh queue and an unparseable age fire only the backlog rule", () => {
+		expect(suggest(healthyFacts({ outbox: { parked: 3, oldestAt: "2026-10-20T23:30:00.000Z" } })).find((s) => s.id === "hindsight-outbox-stale")).toBeUndefined();
+		expect(suggest(healthyFacts({ outbox: { parked: 3, oldestAt: "not-a-date" } })).find((s) => s.id === "hindsight-outbox-stale")).toBeUndefined();
+	});
+
+	test("bus drops fire with both counters; clean counters stay silent", () => {
+		const found = suggest(healthyFacts({ busHealth: { publishFailures: 2, subscriptionDrops: 5 } })).find((s) => s.id === "event-bus-drops");
+		expect(found?.resource).toBe("dragonfly");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("2 publish failure(s), 5 subscription drop(s)");
+		expect(ids(healthyFacts({ busHealth: { publishFailures: 0, subscriptionDrops: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("F40: corpus-drift and requires-incomplete suggestions", () => {
+	test("drifted corpus files fire naming reconcile", () => {
+		const found = suggest(healthyFacts({ corpusDrift: { drifted: 6 } })).find((s) => s.id === "corpus-drift-parked");
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("6 corpus file(s) drifted from stored checksum/seq");
+		expect(found?.action).toContain("corpus/reconcile");
+	});
+
+	test("held nodes with incomplete predecessors fire naming the drift scan", () => {
+		const found = suggest(healthyFacts({ requiresIncomplete: { held: 3 } })).find((s) => s.id === "swarm-requires-incomplete");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("3 held node(s) with incomplete requires/blocks predecessor");
+		expect(found?.action).toContain("coord_drift_scan");
+	});
+
+	test("zero and absent readings stay silent", () => {
+		expect(ids(healthyFacts({ corpusDrift: { drifted: 0 }, requiresIncomplete: { held: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
 	});
 });

@@ -169,7 +169,7 @@ export interface FabricFacts {
 	tei: { endpointClass: EndpointClass | null } & FabricTeiDetail;
 	/** The Anda nexus: the class of its URL (null when unset) and what the client has seen. */
 	anda: { endpointClass: EndpointClass | null } & FabricAndaDetail;
-	cache: { mode: "off" | "on" | "degraded"; hits: number; misses: number; errors: number; bypasses: number } | null;
+	cache: { mode: "off" | "on" | "degraded"; hits: number; misses: number; errors: number; bypasses: number; stale?: number; wouldServeStale?: number; refreshes?: number; coalesced?: number } | null;
 	eventBusEnabled: boolean | null;
 	/** The Hindsight retain outbox: retains parked for delivery. */
 	outbox: { parked: number; oldestAt: string | null };
@@ -199,6 +199,24 @@ export interface FabricFacts {
 	recallProvenance?: { chunks: number; withDocumentId: number; withSourceUrl: number; entities: number; relations: number };
 	/** E28: live leases whose holder stopped beating (2 TTLs). Absent: no heartbeat-drift check fires. */
 	leaseDrift?: { staleHeartbeat: number };
+	/** F31: per-layer rollup refresh age in seconds (v51 rollup_freshness). Absent or empty layers: no rollup rule fires. */
+	rollupFreshness?: { layers: Array<{ layer: string; ageSeconds: number }> };
+	/** F32: graph_history live-row estimate and newest event age in seconds. Absent or null fields: no history rule fires. */
+	historySpan?: { rowsEstimate: number | null; newestAgeSeconds: number | null };
+	/** F35: Hindsight bank operation backlog from the inventory probe. Absent: no bank-failure rule fires. */
+	hindsightOps?: { failed: number; pending: number; banksWithFailures: number };
+	/** F36: memory entries past their reverify_after deadline. Absent: no reverify rule fires. */
+	reverifyBacklog?: { due: number };
+	/** F37: Anda persist/decision failure counts and the last parity reading. Absent: no anda health rule fires. */
+	andaHealth?: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null };
+	/** F38: recent composed-recall runs summarized (counts + mean worst-store recall@K). Absent: no recall-parity rule fires. */
+	andaRecallRuns?: { runs: number; scored: number; meanRecallAtK: number | null };
+	/** F39: event-bus publish failures and subscription drops. Absent: no bus-drops rule fires. */
+	busHealth?: { publishFailures: number; subscriptionDrops: number };
+	/** F39: held nodes whose requires/blocks predecessor is not completed. Absent: no rule fires. */
+	requiresIncomplete?: { held: number };
+	/** F40: corpus files drifted from their stored checksum/seq. Absent: no drift rule fires. */
+	corpusDrift?: { drifted: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -211,8 +229,12 @@ export interface FabricHealthView {
 		misses: number;
 		errors: number;
 		bypasses: number;
+		stale?: number;
+		wouldServeStale?: number;
+		refreshes?: number;
+		coalesced?: number;
 	};
-	eventBus: { enabled: boolean };
+	eventBus: { enabled: boolean; publishFailures?: number; subscriptionDrops?: number };
 	/** What the embedding client has seen (phase 64). */
 	tei: FabricTeiDetail;
 	/** What the Anda client has seen. */
@@ -229,6 +251,12 @@ export interface FabricHealthView {
 	andaMirrorDead: number | null;
 	/** E25: the last successful LightRAG query's recall provenance; null until one succeeds. */
 	recallProvenance: { chunks: number; withDocumentId: number; withSourceUrl: number; entities: number; relations: number } | null;
+	/** F35: Hindsight bank operation backlog (failed/pending sums over present banks); null when the inventory is off or its probe has not answered ok. */
+	hindsightOps: { failed: number; pending: number; banksWithFailures: number } | null;
+	/** F37: Anda persist/decision failure counts and the last parity reading; null when the wiring is absent. */
+	andaHealth: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null } | null;
+	/** F40: corpus files graphed as drifted in this process; null when the corpus is off. */
+	corpusDrifted: number | null;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
@@ -298,5 +326,15 @@ export interface FabricSources {
 	realmLeases?(): Promise<{ held: number; expired: number } | null>;
 	/** E28: stale-heartbeat live-lease count. Absent keeps today's facts exactly; `null` likewise. */
 	leaseDrift?(): Promise<number | null>;
+	/** F31: per-layer rollup refresh ages. Absent keeps today's facts exactly; `null` (v51 unapplied) likewise. */
+	rollupFreshness?(): Promise<Array<{ layer: string; ageSeconds: number }> | null>;
+	/** F32: graph_history span (estimate + newest age). Absent keeps today's facts exactly; `null` (v50 unapplied) likewise. */
+	historySpan?(): Promise<{ rowsEstimate: number | null; newestAgeSeconds: number | null } | null>;
+	/** F36: memory entries past reverify_after. Absent keeps today's facts exactly; `null` likewise. */
+	reverifyBacklog?(): Promise<number | null>;
+	/** F38: recent composed-recall run summary. Absent keeps today's facts exactly; `null` likewise. */
+	andaRecallRuns?(): Promise<{ runs: number; scored: number; meanRecallAtK: number | null } | null>;
+	/** F39: held nodes with an incomplete requires/blocks predecessor. Absent keeps today's facts exactly; `null` likewise. */
+	requiresIncomplete?(): Promise<number | null>;
 	config: FabricConfigView;
 }

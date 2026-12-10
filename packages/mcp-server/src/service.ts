@@ -209,6 +209,7 @@ import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
+import { summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
@@ -218,6 +219,7 @@ import { createEmbedRouter, EMBED_SPILLOVER_DEFAULTS } from "./embed-router.ts";
 import { planeEconomicsRows } from "./embed-economics.ts";
 import { createLightragBulkPlane, type LightragBulkPlane } from "./planes/lightrag-bulk.ts";
 import { corpusNeardupReply } from "./corpus/neardup.ts";
+import { driftedFiles } from "./corpus/ingest.ts";
 import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply, corpusReconcileReply, corpusRootReply, corpusStatusReply, type CorpusReply, type CorpusServiceDeps } from "./corpus/service.ts";
 import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
@@ -10401,9 +10403,34 @@ export class Substrate {
 				const seen = this.teiClient.snapshot();
 				const andaSeen = this.andaClient.snapshot();
 				const planes = this.embeddings.planes();
+				// F37: persist/decision failure counts and the last parity reading from the wiring; null when no Anda feature is on.
+				const andaStats = this.andaWiring?.stats() ?? null;
+				// F35: bank operation backlog summed over the banks the deployment lists; null while the inventory is off or its probe has not answered ok.
+				const inventory = this.hindsightInventoryHealth();
+				const hindsightOps = (() => {
+					if (inventory === null || inventory.ok !== true) return null;
+					let failed = 0;
+					let pending = 0;
+					let banksWithFailures = 0;
+					for (const bank of inventory.banks) {
+						if (bank.present !== true) continue;
+						failed += bank.failedOperations ?? 0;
+						pending += bank.pendingOperations ?? 0;
+						if ((bank.failedOperations ?? 0) > 0) banksWithFailures += 1;
+					}
+					return { failed, pending, banksWithFailures };
+				})();
 				return {
 					cache: this.cache.health(),
-					eventBus: { enabled: this.eventBusHealth().enabled },
+					eventBus: (() => {
+						const stats = this.eventBus?.stats?.();
+						return {
+							enabled: this.eventBusHealth().enabled,
+							...(stats !== undefined
+								? { publishFailures: stats.publishFailures, subscriptionDrops: stats.subscriptionDrops }
+								: {}),
+						};
+					})(),
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
 					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
@@ -10415,8 +10442,25 @@ export class Substrate {
 					deadLetterDepth: this.deadLetters.depth(),
 					// D20: formation mirrors dead-lettered in the nexus outbox; null when wiring absent.
 					andaMirrorDead: this.andaWiring?.stats().outboxDeadLettered ?? null,
+					// F37: Anda persist/decision failures and the last parity reading; null when wiring absent.
+					andaHealth:
+						andaStats === null
+							? null
+							: {
+									persistFailures: andaStats.persistFailures,
+									ledgerFailed: (andaStats.decisions["ledger-failed"] ?? 0) + (andaStats.decisions.error ?? 0),
+									parityQueries: andaStats.lastParity?.queries ?? 0,
+									worstRecallAtK:
+										andaStats.lastParity === null
+											? null
+											: andaStats.lastParity.stores.reduce<number | null>((worst, store) => (store.total > 0 && (worst === null || store.recallAtK < worst) ? store.recallAtK : worst), null),
+								},
 					// E25: the last successful LightRAG query's recall provenance; null until one succeeds.
 					recallProvenance: this.lastLightragProvenance,
+					// F35: Hindsight bank operation backlog; null when the inventory is off or its probe has not answered ok.
+					hindsightOps,
+					// F40: corpus files graphed as drifted from their stored checksum/seq in this process; null when corpus is off.
+					corpusDrifted: this.config.corpus.enabled ? driftedFiles().length : null,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
@@ -10441,8 +10485,16 @@ export class Substrate {
 				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
 			},
 			leaseHealth: async () => (this.index === null ? null : this.index.expiredLeaseCount()),
+			// F36: memory entries past reverify_after; no index, no reading.
+			reverifyBacklog: async () => (this.index === null ? null : this.index.reverifyBacklogCount()),
+			// F31: per-layer rollup refresh ages; no index, no reading (v51 unapplied reads null inside the store).
+			rollupFreshness: async () => (this.index === null ? null : this.index.rollupFreshness()),
+			// F32: graph_history estimate and newest age; no index, no reading (v50 unapplied reads null inside the store).
+			historySpan: async () => (this.index === null ? null : this.index.graphHistorySpan()),
 			// E22: the ledger's own ingest records answer the lag; no ledger, no reading.
 			ingestLag: async () => (this.greptime === null ? null : this.greptime.recentIngestLag()),
+			// F38: the newest composed-recall run rows, summarized; no ledger, no reading.
+			andaRecallRuns: async () => (this.greptime === null ? null : summarizeRecallRuns(await this.greptime.recentAndaRecallRuns(20))),
 			// E27: the realm's lease hints, read-only; unconfigured, unreadable or malformed is null, never a throw.
 			realmLeases: async () => {
 				if (this.config.realmStateDir === null) return null;
@@ -10455,6 +10507,8 @@ export class Substrate {
 			},
 			// E28: live leases whose holder stopped beating; no index, no reading.
 			leaseDrift: async () => (this.index === null ? null : this.index.staleHeartbeatCount()),
+			// F40: held nodes whose requires/blocks predecessor is incomplete; no index, no reading.
+			requiresIncomplete: async () => (this.index === null ? null : this.index.requiresIncompleteHeldCount()),
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },

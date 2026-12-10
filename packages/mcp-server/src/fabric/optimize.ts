@@ -25,6 +25,16 @@ export const CACHE_MIN_READS = 50;
 export const CACHE_LOW_HIT_RATIO = 0.5;
 /** E23: a hit rate needs at least this many reads behind it; small samples are noise. */
 export const CACHE_HIT_RATE_MIN_READS = 100;
+/** F31: rollup buckets refresh hourly; two missed refreshes mean the rollup refresh job is not running. */
+export const ROLLUP_STALE_SECONDS = 7200;
+/** F32: a full day without a graph lifecycle event while history exists means the claim/heartbeat flow has gone quiet. */
+export const GRAPH_HISTORY_SILENT_SECONDS = 86400;
+/** F37: a parity reading needs at least this many scored queries behind it; smaller samples are noise. */
+export const ANDA_PARITY_MIN_QUERIES = 5;
+/** F39: a retain parked in the outbox longer than this is stale, not merely queued. */
+export const OUTBOX_STALE_MS = 3_600_000;
+/** F33: memory used fraction (used/maxmemory) worth an early warning; the readiness probe degrades at 0.8. */
+export const DRAGONFLY_HEADROOM_WARN = 0.6;
 
 const RESOURCE_RANK: readonly string[] = [...FABRIC_RESOURCES, "railway"];
 const SEVERITY_RANK: Readonly<Record<FabricSeverity, number>> = { attention: 0, info: 1 };
@@ -88,6 +98,20 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// F39: an hour-old parked retain is stale, not merely queued; the backlog rule above keeps reporting the queue itself.
+	if (facts.outbox.parked > 0 && facts.outbox.oldestAt !== null) {
+		const age = Date.parse(facts.checkedAt) - Date.parse(facts.outbox.oldestAt);
+		if (Number.isFinite(age) && age > OUTBOX_STALE_MS) {
+			found.push({
+				id: "hindsight-outbox-stale",
+				resource: "hindsight",
+				action: "Retains have waited in the outbox over an hour. Check the Hindsight worker's delivery loop, then replay the parked retains once it answers.",
+				evidence: `${Math.round(age / 60000)} min oldest retain parked`,
+				severity: "attention",
+			});
+		}
+	}
+
 	const greptime = rows.get("greptime");
 	if (greptime?.state === "degraded") {
 		found.push({
@@ -128,6 +152,45 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		}
 	}
 
+	// F33: evictions since the boot baseline mean the working set outgrew maxmemory; the probe's own
+	// degraded verdict carries the state, this rule carries the delta the degraded evidence lacks.
+	const readiness = facts.dragonflyReadiness;
+	if (readiness !== undefined && readiness !== null && readiness.state !== "unavailable") {
+		const evicted = readiness.metrics.evicted_keys;
+		const baseline = readiness.metrics.evicted_keys_baseline;
+		if (typeof evicted === "number" && typeof baseline === "number" && evicted > baseline) {
+			const headroom = readiness.metrics.headroom_ratio;
+			found.push({
+				id: "dragonfly-eviction-pressure",
+				resource: "dragonfly",
+				action: "Keys are being evicted under memory pressure. Review maxmemory and per-class TTLs, and raise the memory ceiling if the working set has genuinely grown.",
+				evidence: `${evicted - baseline} key(s) evicted since boot baseline; memory at ${typeof headroom === "number" ? `${Math.round(headroom * 100)}% of maxmemory` : "unknown share"}`,
+				severity: "attention",
+			});
+		}
+		const headroomRatio = readiness.metrics.headroom_ratio;
+		if (typeof headroomRatio === "number" && headroomRatio > DRAGONFLY_HEADROOM_WARN) {
+			found.push({
+				id: "dragonfly-headroom-low",
+				resource: "dragonfly",
+				action: "Memory use is approaching the readiness degrade threshold (0.80). Review maxmemory and TTLs before the cache degrades outright.",
+				evidence: `memory at ${Math.round(headroomRatio * 100)}% of maxmemory`,
+				severity: "attention",
+			});
+		}
+	}
+
+	// F34: stale serving is the SWR trade made visible; under shadow it forecasts what enforce would serve.
+	if (cache !== null && cache.mode === "on" && (cache.stale ?? 0) > 0) {
+		found.push({
+			id: "cache-stale-serving",
+			resource: "dragonfly",
+			action: "Stale entries are being served while revalidation runs. If freshness matters more than latency here, review the SWR mode (off/shadow/enforce) and the stale TTLs; the durable owner stays authoritative.",
+			evidence: `${cache.stale} stale read(s) served, ${cache.wouldServeStale ?? 0} would-serve under shadow`,
+			severity: "attention",
+		});
+	}
+
 	if (dragonfly?.state === "ok" && facts.eventBusEnabled === false) {
 		found.push({
 			id: "pubsub-hints-off",
@@ -135,6 +198,17 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			action: "Turn SUBSTRATE_EVENT_BUS on if cross-process wake-up hints are wanted.",
 			evidence: "dragonfly answers, and the wake-up bus is off, so no hint is published",
 			severity: "info",
+		});
+	}
+
+	// F39: publish failures and subscription drops mean wake-up hints are being lost; the ledger stays authoritative, so this is latency, not data.
+	if (facts.busHealth !== undefined && facts.busHealth.publishFailures + facts.busHealth.subscriptionDrops > 0) {
+		found.push({
+			id: "event-bus-drops",
+			resource: "dragonfly",
+			action: "The wake-up bus is losing hints. Check Dragonfly pubsub health: its endpoint, connection drops and reconnect backoff.",
+			evidence: `${facts.busHealth.publishFailures} publish failure(s), ${facts.busHealth.subscriptionDrops} subscription drop(s)`,
+			severity: "attention",
 		});
 	}
 
@@ -214,6 +288,17 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			resource: "timescaledb-index",
 			action: "Graph nodes remain claimed past their lease expiry. Reclaim or expire the stale holds so the swarm lease bridge does not collide with them.",
 			evidence: `${facts.leaseHealth.expiredHeld} expired lease(s) still held`,
+			severity: "attention",
+		});
+	}
+
+	// F39: a held node whose requires/blocks predecessor is not completed is work taken out of order; the per-node detail stays the drift scan's job.
+	if (facts.requiresIncomplete !== undefined && facts.requiresIncomplete.held > 0) {
+		found.push({
+			id: "swarm-requires-incomplete",
+			resource: "timescaledb-index",
+			action: "Held nodes depend on predecessors that are not completed. Run coord_drift_scan for the per-node detail, then finish or release the out-of-order holds.",
+			evidence: `${facts.requiresIncomplete.held} held node(s) with incomplete requires/blocks predecessor`,
 			severity: "attention",
 		});
 	}
@@ -303,6 +388,111 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 				severity: "info",
 			});
 		}
+	}
+
+	// F31: a rollup layer whose newest refresh is two hourly buckets old means
+	// the refresh job has missed runs; name the worst layer.
+	const rollupLayers = facts.rollupFreshness?.layers ?? [];
+	let worst: { layer: string; ageSeconds: number } | null = null;
+	for (const layer of rollupLayers) {
+		if (worst === null || layer.ageSeconds > worst.ageSeconds) worst = layer;
+	}
+	if (worst !== null && worst.ageSeconds > ROLLUP_STALE_SECONDS) {
+		found.push({
+			id: "rollup-stale",
+			resource: "timescaledb-index",
+			action: "The rollup refresh job has missed runs (no scheduled job exists today). Run the rollup refresh for the stale layer, or schedule it hourly.",
+			evidence: `${worst.layer} rollup ${Math.round(worst.ageSeconds / 60)} min old`,
+			severity: "attention",
+		});
+	}
+
+	// F32: history rows exist but no graph lifecycle event landed for a day —
+	// the swarm claim/heartbeat flow has gone quiet.
+	const span = facts.historySpan;
+	if (span !== undefined && span.rowsEstimate !== null && span.rowsEstimate > 0 && span.newestAgeSeconds !== null && span.newestAgeSeconds > GRAPH_HISTORY_SILENT_SECONDS) {
+		found.push({
+			id: "graph-history-silent",
+			resource: "timescaledb-index",
+			action: "No graph lifecycle event has landed for a day while history exists. Check the swarm claim/heartbeat flow: holders should claim, heartbeat and release nodes.",
+			evidence: `${Math.round(span.newestAgeSeconds / 3600)} h since newest graph_history row`,
+			severity: "info",
+		});
+	}
+
+	// F35: failed bank operations mean the Hindsight bank workers are not
+	// draining their queues; name the backlog across the present banks.
+	const hindsightOps = facts.hindsightOps;
+	if (hindsightOps !== undefined && hindsightOps.failed > 0) {
+		found.push({
+			id: "hindsight-bank-failures",
+			resource: "hindsight",
+			action: "Hindsight banks report failed operations. Check the bank workers' health and the Hindsight control plane, then let the banks retry their queues.",
+			evidence: `${hindsightOps.failed} failed operation(s) across ${hindsightOps.banksWithFailures} bank(s), ${hindsightOps.pending} pending`,
+			severity: "attention",
+		});
+	}
+
+	// F36: entries past reverify_after must be re-checked before they are acted
+	// on; the reverify sweep (index-sweep) is the operator step that clears them.
+	const reverify = facts.reverifyBacklog;
+	if (reverify !== undefined && reverify.due > 0) {
+		found.push({
+			id: "memory-reverify-due",
+			resource: "timescaledb-index",
+			action: "Memory entries are past their reverify_after deadline. Run the reverify sweep (index-sweep) so the entries are re-checked before they are acted on.",
+			evidence: `${reverify.due} memory entr(ies) past reverify_after`,
+			severity: "info",
+		});
+	}
+
+	// F37: persist failures and failed ledger decisions are evidence the greptime
+	// anda tables or the ledger path are refusing writes; name the counts.
+	const andaHealth = facts.andaHealth;
+	if (andaHealth !== undefined && andaHealth.persistFailures > 0) {
+		found.push({
+			id: "anda-persist-failures",
+			resource: "anda",
+			action: "Composed-recall runs failed to persist. Check the greptime anda tables (anda_recall_runs, anda_decision_links) and replay the formation outbox once the cause is fixed.",
+			evidence: `${andaHealth.persistFailures} anda persist failure(s), ${andaHealth.ledgerFailed} ledger decision failure(s)`,
+			severity: "attention",
+		});
+	}
+
+	// F37: a sub-half worst-store recall over a real parity sample means one
+	// store is drifting from the composed answer; the sync step is named.
+	if (andaHealth !== undefined && andaHealth.worstRecallAtK !== null && andaHealth.worstRecallAtK < 0.5 && andaHealth.parityQueries >= ANDA_PARITY_MIN_QUERIES) {
+		found.push({
+			id: "anda-parity-low",
+			resource: "anda",
+			action: "One parity store recalls far less than the composed answer. Run the nexus store sync so the drifting store catches up, then re-score parity.",
+			evidence: `worst store recall@K ${andaHealth.worstRecallAtK.toFixed(2)} over ${andaHealth.parityQueries} queries`,
+			severity: "attention",
+		});
+	}
+
+	// F38: a low mean worst-store recall over enough scored runs is a standing
+	// parity gap, not one unlucky query; investigation is named, never run.
+	const recallRuns = facts.andaRecallRuns;
+	if (recallRuns !== undefined && recallRuns.scored >= 5 && recallRuns.meanRecallAtK !== null && recallRuns.meanRecallAtK < 0.5) {
+		found.push({
+			id: "anda-recall-parity-low",
+			resource: "anda",
+			action: "Recent composed-recall runs keep scoring low worst-store parity. Investigate store parity (per-store recall@K in the run rows) to find the drifting store.",
+			evidence: `mean worst-store recall@K ${recallRuns.meanRecallAtK.toFixed(2)} over ${recallRuns.scored} scored runs`,
+			severity: "info",
+		});
+	}
+
+	// F40: files graphed as drifted no longer match their stored checksum/seq; recall over them cites a version that changed.
+	if (facts.corpusDrift !== undefined && facts.corpusDrift.drifted > 0) {
+		found.push({
+			id: "corpus-drift-parked",
+			resource: "lightrag",
+			action: "Corpus files drifted from their ingested versions. Run a corpus reconcile (POST /corpus/reconcile) to compare and repair the docs plane.",
+			evidence: `${facts.corpusDrift.drifted} corpus file(s) drifted from stored checksum/seq`,
+			severity: "attention",
+		});
 	}
 
 	const railway = facts.railway;
