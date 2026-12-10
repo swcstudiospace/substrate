@@ -153,6 +153,37 @@ describe("anda section (A1)", () => {
 	});
 });
 
+describe("B7: supersession chain in brief memory lines", () => {
+	const entry = (over: Record<string, unknown>) => ({
+		id: "m1", scope: "global", kind: "decision", text: "use pnpm", writer: "hermes", trust: "human-confirmed",
+		actor: { surface: "hermes" }, version: 2, created: "2026-01-01T00:00:00.000Z", needs_reverification: false,
+		reverify_after: null, expires_at: null, expired: false, ...over,
+	});
+	const indexWith = (entries: unknown[]) => ({
+		getGraph: async () => null,
+		openGraphs: async () => [],
+		memoryForBrief: async () => entries,
+	});
+
+	test("a superseded entry names its replacement; a superseding entry names what it replaces", async () => {
+		const brief = await composeBrief(
+			{ repo: "r", surface: "claude-code" },
+			{ index: indexWith([entry({ superseded_by: "m2" }), entry({ id: "m2", text: "use bun", supersedes: "m1" })]) as never, greptime: null },
+		);
+		expect(brief).toContain("use pnpm (hermes, human-confirmed, v2) — superseded by m2");
+		expect(brief).toContain("use bun (hermes, human-confirmed, v2) — supersedes m1");
+	});
+
+	test("no chain fields: the line is unchanged", async () => {
+		const brief = await composeBrief(
+			{ repo: "r", surface: "claude-code" },
+			{ index: indexWith([entry({})]) as never, greptime: null },
+		);
+		expect(brief).toContain("use pnpm (hermes, human-confirmed, v2)");
+		expect(brief).not.toContain("supersed");
+	});
+});
+
 describe("how the brief reports a lease", () => {
 	/** One graph, one node, with whatever lease the test wants on it. */
 	function indexWith(node: Record<string, unknown>) {

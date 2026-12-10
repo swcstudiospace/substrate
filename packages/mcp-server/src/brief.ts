@@ -433,8 +433,9 @@ function describeNode(node: GraphView["nodes"][number], now = Date.now()): strin
  * `30d` note from last quarter as current. Under `enforce` the index leaves it out.
  */
 function staleness(entry: MemoryEntry): string {
-	if (entry.expired === true) return " — expired";
-	return entry.needs_reverification ? " — needs reverification" : "";
+	const chain = entry.superseded_by ? ` — superseded by ${entry.superseded_by}` : entry.supersedes ? ` — supersedes ${entry.supersedes}` : "";
+	if (entry.expired === true) return ` — expired${chain}`;
+	return entry.needs_reverification ? ` — needs reverification${chain}` : chain;
 }
 
 /** Fail open, but never silently: a swallowed error still reaches the log. */
