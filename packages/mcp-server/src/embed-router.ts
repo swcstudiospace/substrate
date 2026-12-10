@@ -19,6 +19,10 @@
  *   window a request retries it (a request is itself a probe). If
  *   every configured plane is inside its down window, preference
  *   order is attempted anyway rather than refusing outright.
+ * - B8 probe-first (F13 analogue): before the first embed to a
+ *   never-seen (`unknown`) plane, one cheap `probe()` gates it; a
+ *   definitive negative marks the plane down without paying the embed
+ *   timeout, an uncertain probe always proceeds.
  * - Fall-over happens only on plane-level reasons — `timeout`,
  *   `unavailable`, `breaker-open`, `not-configured`, `model-mismatch`,
  *   `dim-mismatch`: the plane is marked down and the next plane
@@ -81,6 +85,9 @@ import type { TeiClient, TeiEmbedOptions, TeiEmbedResult, TeiHealthResult, TeiIn
 
 /** How long a plane stays out of rotation after it goes down, ms. */
 export const EMBED_PLANE_HEALTH_TTL_MS = 30_000;
+
+/** B8 (F13 analogue): bound on the cheap probe before delegating to a never-seen plane, ms. */
+export const EMBED_PROBE_FIRST_TIMEOUT_MS = 2_000;
 
 /** A plane's health, as the router last learned it. Closed. */
 export const EMBED_PLANE_STATES = ["unknown", "up", "down"] as const;
@@ -268,6 +275,22 @@ export function createEmbedRouter(deps: EmbedRouterDeps): EmbedRouter {
 		let fellOver = false;
 		for (const member of orderFor(texts)) {
 			const entry = counters.get(member.plane);
+			// B8 probe-first (F13): a never-seen plane is probed cheaply before the expensive
+			// embed; a definitive negative skips it (failure counted, plane marked down), an
+			// uncertain probe always proceeds — the gate may only save work, never suppress.
+			if (health.get(member.plane)?.state === "unknown" && typeof member.client.probe === "function") {
+				const verdict = await member.client.probe(EMBED_PROBE_FIRST_TIMEOUT_MS).catch(() => ({ ok: true as const }));
+				if (!verdict.ok) {
+					if (entry !== undefined) {
+						entry.failures += 1;
+						entry.failuresByReason[verdict.reason] = (entry.failuresByReason[verdict.reason] ?? 0) + 1;
+					}
+					if (firstFailure === null) firstFailure = { ok: false, reason: verdict.reason };
+					markDown(member, verdict.reason);
+					fellOver = true;
+					continue;
+				}
+			}
 			if (entry !== undefined) entry.attempts += 1;
 			const started = now();
 			const result = await member.client.embed(texts, options);
