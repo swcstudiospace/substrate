@@ -260,3 +260,106 @@ describe("D20: anda mirror dead-letter suggestion", () => {
 		expect(ids(healthyFacts())).toEqual([]);
 	});
 });
+
+describe("E21: anchor cadence lag suggestion", () => {
+	test("lag beyond the steady hour yields one attention suggestion; steady/unknown/absent stays silent", () => {
+		const found = suggest(healthyFacts({ anchor: { lagHours: 4, uncovered: 0, more: false } })).find((s) => s.id === "anchor-cadence-lag");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("4 hour(s) since newest anchored hour");
+		expect(found?.action).toContain("anchor-run");
+		expect(ids(healthyFacts({ anchor: { lagHours: 1, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts({ anchor: { lagHours: 2, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts({ anchor: { lagHours: null, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("E29: anchor coverage truncation suggestion", () => {
+	test("a truncated uncovered-hour list yields one info suggestion; untruncated/absent stays silent", () => {
+		const found = suggest(healthyFacts({ anchor: { lagHours: 1, uncovered: 0, more: true } })).find((s) => s.id === "anchor-coverage-truncated");
+		expect(found?.resource).toBe("greptime");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("uncovered-hour list truncated");
+		expect(found?.action).toContain("coord_drift_scan");
+		expect(ids(healthyFacts({ anchor: { lagHours: 1, uncovered: 0, more: false } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("E27: realm lease hints suggestion", () => {
+	test("expired hints yield one attention suggestion naming realm renewal; zero or absent stays silent", () => {
+		const found = suggest(healthyFacts({ realmLeases: { held: 3, expired: 2 } })).find((s) => s.id === "realm-lease-expired");
+		expect(found?.resource).toBe("timescaledb-index");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("2 realm lease hint(s) expired");
+		expect(found?.action).toContain("realm daemon");
+		expect(ids(healthyFacts({ realmLeases: { held: 3, expired: 0 } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
+
+describe("E23: cache hit-rate suggestion", () => {
+	test("a sub-half hit rate over a real sample fires with the rate and read count", () => {
+		const found = suggest(healthyFacts({ cache: { mode: "on", hits: 50, misses: 150, errors: 0, bypasses: 0 } })).find(
+			(s) => s.id === "cache-hit-rate-low",
+		);
+		expect(found?.resource).toBe("dragonfly");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("25% hit rate over 200 reads");
+		expect(found?.action).toContain("TTL");
+		expect(found?.action).toContain("cache-aside");
+	});
+
+	test("the sample floor is inclusive: exactly 100 reads with a low rate fires", () => {
+		const found = suggest(healthyFacts({ cache: { mode: "on", hits: 40, misses: 60, errors: 0, bypasses: 0 } })).find(
+			(s) => s.id === "cache-hit-rate-low",
+		);
+		expect(found?.evidence).toBe("40% hit rate over 100 reads");
+	});
+
+	test("a healthy rate, a small sample, and a cache not on stay silent", () => {
+		expect(ids(healthyFacts({ cache: { mode: "on", hits: 150, misses: 50, errors: 0, bypasses: 0 } }))).not.toContain("cache-hit-rate-low");
+		expect(ids(healthyFacts({ cache: { mode: "on", hits: 40, misses: 59, errors: 0, bypasses: 0 } }))).not.toContain("cache-hit-rate-low");
+		expect(ids(healthyFacts({ cache: { mode: "off", hits: 50, misses: 150, errors: 0, bypasses: 0 } }))).not.toContain("cache-hit-rate-low");
+		expect(ids(healthyFacts({ cache: { mode: "degraded", hits: 50, misses: 150, errors: 0, bypasses: 0 } }))).not.toContain("cache-hit-rate-low");
+		expect(ids(healthyFacts({ cache: null }))).not.toContain("cache-hit-rate-low");
+	});
+});
+
+describe("E25: lightrag recall provenance suggestions", () => {
+	test("chunks with no document_id yield one attention suggestion naming ingest metadata", () => {
+		const found = suggest(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 0, withSourceUrl: 2, entities: 3, relations: 2 } })).find(
+			(s) => s.id === "lightrag-provenance-thin",
+		);
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("attention");
+		expect(found?.evidence).toBe("6 chunks, none with document_id");
+		expect(found?.action).toContain("source_url");
+		expect(found?.action).toContain("document_id");
+	});
+
+	test("the thin-provenance floor is inclusive at 5 chunks; 4 chunks, one document_id, and absent stay silent", () => {
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 5, withDocumentId: 0, withSourceUrl: 0, entities: 1, relations: 1 } }))).toContain("lightrag-provenance-thin");
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 4, withDocumentId: 0, withSourceUrl: 0, entities: 1, relations: 1 } }))).not.toContain("lightrag-provenance-thin");
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 1, withSourceUrl: 1, entities: 1, relations: 1 } }))).not.toContain("lightrag-provenance-thin");
+		expect(ids(healthyFacts())).not.toContain("lightrag-provenance-thin");
+	});
+
+	test("an empty graph over a real chunk sample yields one info suggestion naming the hybrid graph ingest", () => {
+		const found = suggest(healthyFacts({ recallProvenance: { chunks: 5, withDocumentId: 5, withSourceUrl: 5, entities: 0, relations: 0 } })).find(
+			(s) => s.id === "lightrag-graph-empty",
+		);
+		expect(found?.resource).toBe("lightrag");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toBe("graph detail empty over 5 chunks");
+		expect(found?.action).toContain("hybrid graph ingest");
+	});
+
+	test("the empty-graph rule stays silent below 5 chunks, with any graph detail, and when absent", () => {
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 4, withDocumentId: 4, withSourceUrl: 4, entities: 0, relations: 0 } }))).not.toContain("lightrag-graph-empty");
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 6, withSourceUrl: 6, entities: 1, relations: 0 } }))).not.toContain("lightrag-graph-empty");
+		expect(ids(healthyFacts({ recallProvenance: { chunks: 6, withDocumentId: 6, withSourceUrl: 6, entities: 0, relations: 1 } }))).not.toContain("lightrag-graph-empty");
+		expect(ids(healthyFacts())).not.toContain("lightrag-graph-empty");
+	});
+});

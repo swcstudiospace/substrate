@@ -2539,6 +2539,18 @@ export class IndexStore implements MemoryStore {
 		return rows.map((row) => row.correlation_id);
 	}
 
+	/** The newest correlation id bound to a Graph ID, or null when none is bound (E30 payload stamping). */
+	async correlationForGraph(graphId: string): Promise<string | null> {
+		return this.plane("graph.correlation-for-graph", async () => {
+			const rows = (await this.sql`
+				select correlation_id from graph_bindings
+				where graph_id = ${graphId}
+				order by created desc, correlation_id desc
+				limit 1`) as Array<{ correlation_id: string }>;
+			return rows[0]?.correlation_id ?? null;
+		});
+	}
+
 	// ── memory ─────────────────────────────────────────────────────────────────
 	//
 	// Every write below is reached through `governMemoryWrite` — the gate in
@@ -2965,6 +2977,22 @@ export class IndexStore implements MemoryStore {
 				select count(*)::int as n from graph_nodes
 				where claimed_by is not null
 				  and coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) <= now()`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
+	 * E28: a live lease whose holder has not beat for two TTLs looks alive but
+	 * the holder may be gone. Bounded count, one indexed read; work-idle stays
+	 * coord_drift_scan's job.
+	 */
+	async staleHeartbeatCount(): Promise<number> {
+		return this.plane("graph.lease.stale-heartbeat-count", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from graph_nodes
+				where claimed_by is not null
+				  and coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) > now()
+				  and coalesce(lease_heartbeat_at, claimed_at) <= now() - make_interval(secs => ${2 * DEFAULT_LEASE_TTL_SECONDS})`) as Array<Record<string, unknown>>;
 			return Number(rows[0]?.n ?? 0);
 		});
 	}

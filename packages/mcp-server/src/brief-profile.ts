@@ -46,6 +46,8 @@ export const BRIEF_SECTION_PRIORITY = {
 	anda: 2,
 	// Realm daemon socket line (D16), one short line. As urgent as drift/docs: it survives compacts and prints right after the heading block.
 	realm: 2,
+	// Hindsight bank-coverage line (E24), one short line. As urgent as realm: it survives compacts and prints right after the heading block.
+	"hindsight-banks": 2,
 	nodes: 4,
 	actions: 5,
 	others: 6,
@@ -69,6 +71,7 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	docs: "docs",
 	anda: "anda",
 	realm: "realm",
+	"hindsight-banks": "hindsight banks",
 	decisions: "decisions",
 	nodes: "nodes",
 	actions: "actions",
@@ -407,7 +410,7 @@ export function renderCompactBrief(sections: readonly BriefSection[], stateLine:
 const ENCODING_VERSION = 1;
 /** An encoded brief past this is not one the service wrote; refuse it before parsing. */
 export const MAX_ENCODED_CHARS = 1_048_576;
-const MAX_SECTIONS = 16;
+const MAX_SECTIONS = 17;
 const MAX_ENTRIES = 2000;
 
 /** The cache value for a composed brief: the sections, so either profile renders from one entry. */

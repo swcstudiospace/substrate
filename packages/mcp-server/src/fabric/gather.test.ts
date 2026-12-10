@@ -21,6 +21,7 @@ function snapshot(): FabricHealthView {
 		stateReflect: { lagSeconds: 12, stale: false },
 		deadLetterDepth: 0,
 		andaMirrorDead: null,
+		recallProvenance: null,
 		breakers: {
 			greptime: { state: "closed" },
 			index: { state: "closed" },
@@ -206,6 +207,29 @@ describe("the Dragonfly gate probe (phase 80)", () => {
 	});
 });
 
+describe("the ingest-lag source (E22)", () => {
+	test("a reading is carried into the facts", async () => {
+		const facts = await gatherFabricFacts(sources({ ingestLag: async () => ({ p95Ms: 1200, sample: 50 }) }));
+		expect(facts.ingestLag).toEqual({ p95Ms: 1200, sample: 50 });
+	});
+
+	test("a missing or null source keeps today's facts exactly", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect(facts.ingestLag).toBeUndefined();
+		const nulls = await gatherFabricFacts(sources({ ingestLag: async () => null }));
+		expect(nulls).toEqual(facts);
+	});
+
+	test("a source that misses the deadline or throws leaves no reading, and the other rows keep their state", async () => {
+		const timed = await gatherFabricFacts(sources({ ingestLag: () => never<{ p95Ms: number | null; sample: number } | null>() }), { deadlineMs: 20 });
+		expect(timed.ingestLag).toBeUndefined();
+		expect(rowOf(timed, "greptime").state).toBe("ok");
+		const failed = await gatherFabricFacts(sources({ ingestLag: async () => { throw new Error("boom"); } }));
+		expect(failed.ingestLag).toBeUndefined();
+		expect(rowOf(failed, "greptime").state).toBe("ok");
+	});
+});
+
 describe("the corpus row", () => {
 	test("reads the corpus readings and judges them against the configured thresholds", async () => {
 		const facts = await gatherFabricFacts(sources());
@@ -337,5 +361,67 @@ describe("the LightRAG row", () => {
 		const off = await withBreaker(null);
 		expect(off.services.lightrag.breaker).toBe("off");
 		expect(rowOf(off, "lightrag").state).toBe("ok");
+	});
+});
+
+describe("E27: realm lease hints", () => {
+	test("a present reading is folded into facts.realmLeases, zero counts included", async () => {
+		const facts = await gatherFabricFacts(sources({ realmLeases: async () => ({ held: 3, expired: 1 }) }));
+		expect(facts.realmLeases).toEqual({ held: 3, expired: 1 });
+		const zero = await gatherFabricFacts(sources({ realmLeases: async () => ({ held: 0, expired: 0 }) }));
+		expect(zero.realmLeases).toEqual({ held: 0, expired: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no realmLeases key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("realmLeases" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ realmLeases: async () => null }));
+		expect("realmLeases" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ realmLeases: async () => { throw new Error("boom"); } }));
+		expect("realmLeases" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+
+	test("a source that misses the deadline is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ realmLeases: () => never<{ held: number; expired: number } | null>() }), { deadlineMs: 20 });
+		expect("realmLeases" in facts).toBe(false);
+		expect(rowOf(facts, "hindsight").state).toBe("ok");
+	});
+});
+
+describe("the lease-drift source (E28)", () => {
+	test("a reading is carried into the facts, zero included", async () => {
+		const facts = await gatherFabricFacts(sources({ leaseDrift: async () => 2 }));
+		expect(facts.leaseDrift).toEqual({ staleHeartbeat: 2 });
+		const zero = await gatherFabricFacts(sources({ leaseDrift: async () => 0 }));
+		expect(zero.leaseDrift).toEqual({ staleHeartbeat: 0 });
+	});
+
+	test("an absent source keeps today's facts exactly: no leaseDrift key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("leaseDrift" in facts).toBe(false);
+	});
+
+	test("a null answer is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ leaseDrift: async () => null }));
+		expect("leaseDrift" in facts).toBe(false);
+	});
+
+	test("a source that throws is silent and the other rows keep their state", async () => {
+		const facts = await gatherFabricFacts(sources({ leaseDrift: async () => { throw new Error("boom"); } }));
+		expect("leaseDrift" in facts).toBe(false);
+		expect(rowOf(facts, "greptime").state).toBe("ok");
+	});
+
+	test("a source that misses the deadline is silent", async () => {
+		const facts = await gatherFabricFacts(sources({ leaseDrift: () => never<number | null>() }), { deadlineMs: 20 });
+		expect("leaseDrift" in facts).toBe(false);
+		expect(rowOf(facts, "hindsight").state).toBe("ok");
 	});
 });

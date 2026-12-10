@@ -23,6 +23,8 @@ import {
 export const CACHE_MIN_READS = 50;
 /** A hit ratio below this is worth a suggestion. */
 export const CACHE_LOW_HIT_RATIO = 0.5;
+/** E23: a hit rate needs at least this many reads behind it; small samples are noise. */
+export const CACHE_HIT_RATE_MIN_READS = 100;
 
 const RESOURCE_RANK: readonly string[] = [...FABRIC_RESOURCES, "railway"];
 const SEVERITY_RANK: Readonly<Record<FabricSeverity, number>> = { attention: 0, info: 1 };
@@ -226,6 +228,81 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			evidence: `${facts.andaMirror.deadLettered} mirror(s) dead-lettered`,
 			severity: "attention",
 		});
+	}
+
+	// E27: expired realm lease hints mean the realm daemon has not renewed its
+	// holds; the substrate only reads them, so renewal is named, never done.
+	if (facts.realmLeases !== undefined && facts.realmLeases.expired > 0) {
+		found.push({
+			id: "realm-lease-expired",
+			resource: "timescaledb-index",
+			action: "Realm lease hints are past expiry. Check the realm daemon's lease renewal; the substrate only reads <realmStateDir>/leases.json and never renews.",
+			evidence: `${facts.realmLeases.expired} realm lease hint(s) expired`,
+			severity: "attention",
+		});
+	}
+
+	// E21: steady-state anchor cadence is one hour; a larger lag means the
+	// hourly anchor job has missed runs for devnet coverage.
+	if (facts.anchor !== undefined && facts.anchor.lagHours !== null && facts.anchor.lagHours > 2) {
+		found.push({
+			id: "anchor-cadence-lag",
+			resource: "greptime",
+			action: "The hourly anchor job (anchor-run) has fallen behind its steady one-hour cadence for devnet coverage. Run anchor-run for the missed hours, or check the job schedule.",
+			evidence: `${facts.anchor.lagHours} hour(s) since newest anchored hour`,
+			severity: "attention",
+		});
+	}
+
+	// E29: a truncated uncovered-hour list hides the true extent of the gap;
+	// the full window needs a drift scan or ledger verify.
+	if (facts.anchor?.more === true) {
+		found.push({
+			id: "anchor-coverage-truncated",
+			resource: "greptime",
+			action: "The uncovered-hour list is capped, so the gap may be larger than reported. Run coord_drift_scan / ledger verify for the full window.",
+			evidence: "uncovered-hour list truncated",
+			severity: "info",
+		});
+	}
+
+	// E23: with the cache on, a sub-half hit rate over a real sample means reads
+	// keep falling through to the durable owner instead of being served from cache.
+	if (cache !== null && cache.mode === "on") {
+		const reads = cache.hits + cache.misses;
+		if (reads >= CACHE_HIT_RATE_MIN_READS && cache.hits / reads < 0.5) {
+			found.push({
+				id: "cache-hit-rate-low",
+				resource: "dragonfly",
+				action: "Tune entry TTLs to the reuse window, and keep shared context cache-aside: on a miss, re-read the durable owner once and repopulate the cache.",
+				evidence: `${Math.round((cache.hits / reads) * 100)}% hit rate over ${reads} reads`,
+				severity: "attention",
+			});
+		}
+	}
+
+	// E25: recall without ingest metadata cannot be cited back to a document;
+	// an empty graph over a real chunk sample means hybrid recall is not contributing.
+	const recall = facts.recallProvenance;
+	if (recall !== undefined && recall.chunks >= 5) {
+		if (recall.withDocumentId === 0) {
+			found.push({
+				id: "lightrag-provenance-thin",
+				resource: "lightrag",
+				action: "Re-ingest the corpus carrying source_url/document_id metadata, so recall citations stay traceable to their documents.",
+				evidence: `${recall.chunks} chunks, none with document_id`,
+				severity: "attention",
+			});
+		}
+		if (recall.entities === 0 && recall.relations === 0) {
+			found.push({
+				id: "lightrag-graph-empty",
+				resource: "lightrag",
+				action: "Check the hybrid graph ingest: the query returned no entities or relations, so graph-augmented recall is not contributing.",
+				evidence: `graph detail empty over ${recall.chunks} chunks`,
+				severity: "info",
+			});
+		}
 	}
 
 	const railway = facts.railway;

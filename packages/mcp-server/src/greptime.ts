@@ -1704,6 +1704,32 @@ export class GreptimeClient {
 	}
 
 	/**
+	 * E22: the p95 ingest lag over the newest ingest records — how long events
+	 * waited between their own `ts` and their ledger record. One bounded read,
+	 * newest first, capped like every other read (`queryLimit`). A negative lag
+	 * (clock skew between emitter and ledger) clamps to 0; a record whose
+	 * `event_ts` is unreadable is skipped, as `eventIdsAfter` skips it. Empty
+	 * ⇒ null p95 with no sample, never a fabricated zero.
+	 */
+	async recentIngestLag(limit = 50): Promise<{ p95Ms: number | null; sample: number }> {
+		const rows = await this.sql(
+			`SELECT "event_ts", "ingested_at" FROM "event_ingest" ORDER BY "ingested_at" DESC LIMIT ${queryLimit(limit)}`,
+		);
+		const lags: number[] = [];
+		for (const row of rows) {
+			const ingestedAt = epochMs(row.ingested_at);
+			if (!Number.isFinite(ingestedAt)) throw new GreptimeError("an ingest record has a time that is not a number");
+			const eventTs = epochMs(row.event_ts);
+			if (!Number.isFinite(eventTs)) continue;
+			lags.push(Math.max(0, ingestedAt - eventTs));
+		}
+		if (lags.length === 0) return { p95Ms: null, sample: 0 };
+		lags.sort((a, b) => a - b);
+		// Nearest-rank p95: the smallest value at or above 95% of the sample.
+		return { p95Ms: lags[Math.ceil(lags.length * 0.95) - 1] ?? null, sample: lags.length };
+	}
+
+	/**
 	 * Positions strictly after `cursor`, in (ingested_at, event_id) order, capped.
 	 *
 	 * One statement does the whole ordering job, and every part of it stays

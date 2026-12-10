@@ -1248,6 +1248,39 @@ describe("eventIdsAfter", () => {
 	});
 });
 
+describe("recentIngestLag", () => {
+	test("one bounded newest-first read; p95 is the nearest rank over lags clamped at zero", async () => {
+		// 20 records lagging 100..2000 ms plus one negative lag (clock skew) clamped
+		// to 0: 21 samples, nearest rank ceil(0.95 * 21) = 20 → the 20th smallest, 1900.
+		const rows = Array.from({ length: 20 }, (_, i) => [0, (i + 1) * 100]);
+		rows.push([50, 0]);
+		const { sql } = stubFetch(() => records(["event_ts", "ingested_at"], rows));
+		expect(await new GreptimeClient(config).recentIngestLag()).toEqual({ p95Ms: 1900, sample: 21 });
+		expect(sql).toHaveLength(1);
+		expect(sql[0]).toContain('SELECT "event_ts", "ingested_at" FROM "event_ingest"');
+		expect(sql[0]).toContain('ORDER BY "ingested_at" DESC');
+		expect(sql[0]?.trim().endsWith("LIMIT 50")).toBe(true);
+	});
+
+	test("an empty ledger answers a null p95 with no sample, never a fabricated zero", async () => {
+		stubFetch(() => records(["event_ts", "ingested_at"], []));
+		expect(await new GreptimeClient(config).recentIngestLag()).toEqual({ p95Ms: null, sample: 0 });
+	});
+
+	test("the limit is clamped like every other read, and one sample is its own p95", async () => {
+		const { sql } = stubFetch(() => records(["event_ts", "ingested_at"], [[1_000, 1_250]]));
+		expect(await new GreptimeClient(config).recentIngestLag(7)).toEqual({ p95Ms: 250, sample: 1 });
+		expect(sql[0]?.trim().endsWith("LIMIT 7")).toBe(true);
+	});
+
+	test("an unreadable event_ts is skipped from the sample; an unreadable ingested_at is named, not skipped", async () => {
+		stubFetch(() => records(["event_ts", "ingested_at"], [[null, 500], [0, 100]]));
+		expect(await new GreptimeClient(config).recentIngestLag()).toEqual({ p95Ms: 100, sample: 1 });
+		stubFetch(() => records(["event_ts", "ingested_at"], [[0, null]]));
+		await expect(new GreptimeClient(config).recentIngestLag()).rejects.toThrow("time that is not a number");
+	});
+});
+
 describe("queryEvents", () => {
 	/** The read among the recorded statements — the dialect probe precedes it. */
 	function selectStatement(sql: string[]): string {

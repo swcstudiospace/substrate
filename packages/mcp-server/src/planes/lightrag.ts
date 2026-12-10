@@ -1191,6 +1191,15 @@ export type LightragToolOutcome =
 	| { ok: true; chunks: RagLightragChunk[]; mode: LightragQueryMode; fingerprint?: LightragQueryFingerprint }
 	| { ok: false; reason: string; detail?: string; fingerprint?: LightragQueryFingerprint; timedOut?: boolean };
 
+/** E25: provenance counts of one successful tool query, for the fabric's recall rules. */
+export interface LightragRecallProvenance {
+	chunks: number;
+	withDocumentId: number;
+	withSourceUrl: number;
+	entities: number;
+	relations: number;
+}
+
 /**
  * The query the `docs_lightrag_query` tool and `POST /docs/lightrag/query`
  * serve, over THIS client: the same mode resolution, top-k clamp and
@@ -1199,12 +1208,15 @@ export type LightragToolOutcome =
  * query surface's `RagLightragChunk` shape, redacted and capped; an entry
  * without text is skipped and no usable entry is `lightrag: unexpected
  * response shape`.
+ * The optional `onProvenance` recorder (E25) sees the raw recall counts on
+ * success only; absent, today's behavior is unchanged.
  */
 export async function queryForTool(
 	config: LightragConfig,
 	input: { question: string; mode?: LightragQueryMode; topK?: number },
 	fetchImpl: FetchLike = fetch,
 	timeoutMs = config.queryTimeoutMs ?? DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS,
+	onProvenance?: (provenance: LightragRecallProvenance) => void,
 ): Promise<LightragToolOutcome> {
 	const answered = await queryWithGraph(config, input.question, fetchImpl, {
 		...(input.mode !== undefined ? { mode: input.mode } : {}),
@@ -1223,5 +1235,12 @@ export async function queryForTool(
 		});
 	}
 	if (chunks.length === 0) return { ok: false, reason: "lightrag: unexpected response shape", ...(answered.fingerprint !== undefined ? { fingerprint: answered.fingerprint } : {}) };
+	onProvenance?.({
+		chunks: answered.chunks.length,
+		withDocumentId: answered.chunks.filter((chunk) => chunk.document_id !== undefined).length,
+		withSourceUrl: answered.chunks.filter((chunk) => chunk.source_url !== undefined).length,
+		entities: answered.detail.counts.entities,
+		relations: answered.detail.counts.relations,
+	});
 	return { ok: true, chunks, mode: answered.detail.mode, ...(answered.fingerprint !== undefined ? { fingerprint: answered.fingerprint } : {}) };
 }

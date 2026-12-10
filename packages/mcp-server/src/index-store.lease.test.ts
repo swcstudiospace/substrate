@@ -16,6 +16,7 @@
  * dropped afterwards.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
 import { IndexStore } from "./index-store.ts";
 import { leaseState } from "./lease.ts";
 import { defined } from "./test-support.ts";
@@ -554,6 +555,26 @@ describeLive("exclusive hold against a live index", () => {
 
 		await a.registerGraph({ graph_id: GRAPH, edges: [] });
 		expect(await edgesOfGraph()).toEqual([]);
+	});
+
+	test("a live lease whose holder stopped beating for two TTLs is stale-heartbeat drift", async () => {
+		// The server's clock decides staleness, so the beat is aged by a direct
+		// update — the expireLease precedent — while the lease itself stays live.
+		await freshNode("n22");
+		const raw = new SQL(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
+		try {
+			const claim = await a.claimNode(GRAPH, "n22", "hermes", "sess-a", "hermes", 3600);
+			expect(claim.claimed).toBe(true);
+			expect(await a.staleHeartbeatCount()).toBe(0);
+			await raw`
+				update graph_nodes set lease_heartbeat_at = now() - interval '3600 seconds'
+				where graph_id = ${GRAPH} and node_id = 'n22'`;
+			expect(await a.staleHeartbeatCount()).toBe(1);
+			await a.releaseNode(GRAPH, "n22", { force: true }, null);
+			expect(await a.staleHeartbeatCount()).toBe(0);
+		} finally {
+			await raw.end().catch(() => undefined);
+		}
 	});
 });
 
