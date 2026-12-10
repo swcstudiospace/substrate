@@ -10383,6 +10383,7 @@ export class Substrate {
 				const coverage = await this.greptime.anchorCoverage();
 				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
 			},
+			leaseHealth: async () => (this.index === null ? null : this.index.expiredLeaseCount()),
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },

@@ -187,6 +187,8 @@ export interface FabricFacts {
 	deadLetterDepth?: number;
 	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
 	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
+	/** D15: claimed nodes past lease expiry (stale swarm-bridge holds). Absent: no lease rule fires. */
+	leaseHealth?: { expiredHeld: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -274,5 +276,7 @@ export interface FabricSources {
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */
 	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
+	/** D15: expired-lease hold count. Absent keeps today's facts exactly; `null` likewise. */
+	leaseHealth?(): Promise<number | null>;
 	config: FabricConfigView;
 }

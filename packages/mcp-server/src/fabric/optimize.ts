@@ -204,6 +204,18 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// D15: claimed nodes past lease expiry are stale holds a swarm lease
+	// bridge would collide with; name the count.
+	if (facts.leaseHealth !== undefined && facts.leaseHealth.expiredHeld > 0) {
+		found.push({
+			id: "lease-expired-held",
+			resource: "timescaledb-index",
+			action: "Graph nodes remain claimed past their lease expiry. Reclaim or expire the stale holds so the swarm lease bridge does not collide with them.",
+			evidence: `${facts.leaseHealth.expiredHeld} expired lease(s) still held`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({

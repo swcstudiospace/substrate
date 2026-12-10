@@ -2956,6 +2956,20 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * D15: nodes still claimed past their lease expiry — the stale holds a
+	 * swarm lease bridge would trip over. Bounded count, one indexed read.
+	 */
+	async expiredLeaseCount(): Promise<number> {
+		return this.plane("graph.lease.expiry-count", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from graph_nodes
+				where claimed_by is not null
+				  and coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) <= now()`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
 	 * True when ANOTHER entry in force shares this entry's plane document. A subject-addressed entry's document id is
 	 * derived from (scope, kind, subject) (`retainDocumentId`) and lives in its WRITER's bank (`bankForSurface`), so
 	 * every live entry of the same writer with that triple writes to one document; deleting it for a forgotten entry
