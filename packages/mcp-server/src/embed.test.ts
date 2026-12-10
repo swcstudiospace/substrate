@@ -68,6 +68,7 @@ function fakeTei(options: { model?: string; dim?: number } = {}): FakeTei {
 	const fetchImpl: PlaneFetch = async (input, init) => {
 		const path = new URL(String(input)).pathname;
 		if (path === "/info") return Response.json({ model_id: options.model ?? "test-model", max_client_batch_size: 64 });
+		if (path === "/health") return new Response("", { status: 200 });
 		if (path === "/embed") {
 			if (state.embedStatus !== 200) return new Response("", { status: state.embedStatus });
 			const inputs = inputsOf(init?.body);
