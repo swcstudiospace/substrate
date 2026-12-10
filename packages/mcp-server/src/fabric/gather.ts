@@ -192,5 +192,6 @@ export async function gatherFabricFacts(
 		deadLetterDepth: snapshot.deadLetterDepth,
 		...(anchor !== null ? { anchor } : {}),
 		...(leaseRead?.ok && leaseRead.value !== null ? { leaseHealth: { expiredHeld: leaseRead.value } } : {}),
+		...(snapshot.andaMirrorDead !== null ? { andaMirror: { deadLettered: snapshot.andaMirrorDead } } : {}),
 	};
 }

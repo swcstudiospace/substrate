@@ -216,6 +216,18 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// D20: dead-lettered nexus formation mirrors usually mean a missing
+	// host-provisioned space (spaces are never created by a request).
+	if (facts.andaMirror !== undefined && facts.andaMirror.deadLettered > 0) {
+		found.push({
+			id: "anda-mirror-dead-lettered",
+			resource: "anda",
+			action: "Nexus formation mirrors are dead-lettered. Provision the missing spaces with tools/anda-provision (spaces are host-provisioned, never created by a request), then replay the outbox.",
+			evidence: `${facts.andaMirror.deadLettered} mirror(s) dead-lettered`,
+			severity: "attention",
+		});
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({

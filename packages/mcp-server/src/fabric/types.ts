@@ -189,6 +189,8 @@ export interface FabricFacts {
 	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
 	/** D15: claimed nodes past lease expiry (stale swarm-bridge holds). Absent: no lease rule fires. */
 	leaseHealth?: { expiredHeld: number };
+	/** D20: nexus formation mirrors dead-lettered (often a missing host-provisioned space). Absent: no rule fires. */
+	andaMirror?: { deadLettered: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -215,6 +217,8 @@ export interface FabricHealthView {
 	stateReflect: { lagSeconds: number | null; stale: boolean };
 	/** C13: records parked in the event dead-letter store right now. */
 	deadLetterDepth: number;
+	/** D20: formation-outbox dead-lettered count; null when the wiring is absent. */
+	andaMirrorDead: number | null;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
