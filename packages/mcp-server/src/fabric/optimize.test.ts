@@ -191,4 +191,27 @@ describe("buildFabricSuggestions", () => {
 		const unpriced = healthyFacts({ railway: { status: "unpriced", projectedMonthlyUsd: null, budgetUsd: 50 } });
 		expect(suggest(unpriced)).toEqual([expect.objectContaining({ id: "railway-unpriced", resource: "railway", severity: "info" })]);
 	});
+
+describe("A2: TEI economics suggestions", () => {
+	const econ = (over: Partial<{ plane: "local" | "tailnet"; scarce: boolean; served: number; failures: number; attempts: number; servedShare: number | null; costBasis: string }>) => ({
+		plane: "tailnet" as const, configured: true, state: "up" as const, servedShare: 0.25, served: 10, attempts: 12, failures: 0,
+		latencyP95Ms: 300, costBasis: "operator machine (Mac mini), electricity, desktop contention", scarce: true, ...over,
+	});
+
+	test("a scarce plane carrying served load yields one info suggestion with evidence", () => {
+		const facts = healthyFacts({ embedding: { planes: [], economics: [econ({})] } });
+		const found = suggest(facts).find((s) => s.id === "tei-scarce-tailnet");
+		expect(found?.resource).toBe("tei");
+		expect(found?.severity).toBe("info");
+		expect(found?.evidence).toContain("served 10");
+		expect(found?.evidence).toContain("0.25");
+	});
+
+	test("plane failures yield an attention suggestion; clean and absent economics stay silent", () => {
+		const failing = healthyFacts({ embedding: { planes: [], economics: [econ({ plane: "local", scarce: false, failures: 2, attempts: 32 })] } });
+		expect(suggest(failing).find((s) => s.id === "tei-failures-local")?.severity).toBe("attention");
+		expect(ids(healthyFacts({ embedding: { planes: [], economics: [econ({ scarce: true, served: 0 })] } }))).toEqual([]);
+		expect(ids(healthyFacts())).toEqual([]);
+	});
+});
 });

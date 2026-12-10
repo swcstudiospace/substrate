@@ -180,5 +180,6 @@ export async function gatherFabricFacts(
 			unread: corpusRead === null ? null : corpusRead.ok ? corpusRead.value.unread : corpusRead.reason,
 		},
 		dragonflyReadiness: dragonflyVerdict,
+		embedding: snapshot.embedding,
 	};
 }
