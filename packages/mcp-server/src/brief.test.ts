@@ -103,6 +103,56 @@ describe("docs-plane section", () => {
 	});
 });
 
+describe("anda section (A1)", () => {
+	const NOW = 1_700_000_000_000;
+	const REQUEST = { repo: "r", surface: "claude-code" } as const;
+
+	test("appears with three lines when the reader reports a configured nexus", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			anda: () => ({ lifecycle: "ready", version: "2.1.0", lastLatencyMs: 42 }),
+		});
+		expect(brief).toContain("anda: ready");
+		expect(brief).toContain("anda-version: 2.1.0");
+		expect(brief).toContain("anda-latency: 42ms");
+	});
+
+	test("is absent when unconfigured or throwing — byte-identical for absent", async () => {
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW });
+		for (const anda of [() => ({ lifecycle: "unconfigured", version: null, lastLatencyMs: null }), () => { throw new Error("nexus down"); }]) {
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW, anda });
+			expect(brief).toBe(expected);
+			expect(brief).not.toContain("anda:");
+		}
+	});
+
+	test("null fields render as unknown, never a health claim", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			anda: () => ({ lifecycle: "degraded", version: null, lastLatencyMs: null }),
+		});
+		expect(brief).toContain("anda: degraded");
+		expect(brief).toContain("anda-version: unknown");
+		expect(brief).toContain("anda-latency: unknown");
+	});
+
+	test("A3: a non-ok dragonfly gate verdict names state and first reason in the heading", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, {
+			now: () => NOW,
+			dragonflyGate: () => ({ state: "degraded", reasons: ["memory headroom ratio at or above 0.80"] }),
+		});
+		expect(brief).toContain("dragonfly-gate: degraded (memory headroom ratio at or above 0.80)");
+	});
+
+	test("A3: ok/absent/throwing gate readers add no line", async () => {
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW });
+		for (const dragonflyGate of [() => ({ state: "ok", reasons: [] }), () => null, () => { throw new Error("probe down"); }]) {
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { now: () => NOW, dragonflyGate });
+			expect(brief).toBe(expected);
+		}
+	});
+});
+
 describe("how the brief reports a lease", () => {
 	/** One graph, one node, with whatever lease the test wants on it. */
 	function indexWith(node: Record<string, unknown>) {

@@ -2653,6 +2653,8 @@ export class Substrate {
 						...this.freshnessBriefOptions(request),
 						...this.driftBriefOptions(),
 						...this.docsBriefOptions(),
+						...this.andaBriefOptions(),
+						...this.dragonflyGateBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -3019,6 +3021,23 @@ export class Substrate {
 				lastStateReflectMs: this.lastStateReflectAtMs,
 				corpusFreshnessMs: this.corpusSlo.newestAtMs(),
 			}),
+		};
+	}
+
+	/**
+	 * The Anda seam (A1). Zero new I/O: the reader holds only the nexus
+	 * client's last-seen snapshot. An unconfigured nexus renders no section.
+	 */
+	private andaBriefOptions(): Partial<BriefOptions> {
+		return {
+			anda: () => this.andaClient.snapshot(),
+		};
+	}
+
+	/** The dragonfly-gate seam (A3): the last cached DG-1a verdict, no new I/O. */
+	private dragonflyGateBriefOptions(): Partial<BriefOptions> {
+		return {
+			dragonflyGate: () => this.lastDragonflyVerdict,
 		};
 	}
 
@@ -10331,13 +10350,18 @@ export class Substrate {
 			},
 		};
 	}
+	/** The last DG-1a verdict any fabric probe produced (A3); the brief reads it synchronously. */
+	private lastDragonflyVerdict: DragonflyReadinessVerdict | null = null;
 	/** DG-1a gate probe verdict (phase 80), over the cache's own connection; `null` when the cache holds no client. Never throws. */
 	dragonflyReadiness(): Promise<DragonflyReadinessVerdict | null> {
 		return makeDragonflyProbe(this.cache.redisClient(), {
 			dragonflyUrl: this.config.dragonflyUrl,
 			cacheEnabled: this.config.cacheEnabled,
 			dragonflyRefused: this.config.dragonflyRefused,
-		}, { commandTimeoutMs: this.config.cacheCommandTimeoutMs })();
+		}, { commandTimeoutMs: this.config.cacheCommandTimeoutMs })().then((verdict) => {
+			this.lastDragonflyVerdict = verdict;
+			return verdict;
+		});
 	}
 
 

@@ -36,6 +36,7 @@ export function buildFabricCompliance(input: {
 		auditCheck(),
 		secretFreeReportCheck(status, suggestions),
 		...status.resources.map(resourceCheck),
+		corpusFreshnessCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -52,6 +53,23 @@ function endpointsPrivateCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `direct endpoint(s) under policy ${facts.endpointPolicy}: ${direct.join(", ")}` };
 	}
 	return { id, status: "PASS", evidence: `${planes.length} configured endpoint(s), all loopback or proxy` };
+}
+
+/**
+ * A5: the corpus freshness SLO by name. PASS when the newest manifest is
+ * within the freshness threshold; FAIL when past it; NOT_APPLICABLE when
+ * the corpus is disabled or the freshness reading is unread.
+ */
+function corpusFreshnessCheck(facts: FabricFacts): FabricCheck {
+	const id = "corpus-freshness";
+	const corpus = facts.corpus;
+	if (!corpus.enabled) return { id, status: "NOT_APPLICABLE", evidence: "corpus is disabled" };
+	const freshnessS = corpus.readings.freshnessS;
+	if (freshnessS === null) return { id, status: "NOT_APPLICABLE", evidence: `freshness reading unread${corpus.unread !== null ? ` (${corpus.unread})` : ""}` };
+	if (freshnessS > corpus.thresholds.freshnessS) {
+		return { id, status: "FAIL", evidence: `freshness ${freshnessS}s exceeds threshold ${corpus.thresholds.freshnessS}s` };
+	}
+	return { id, status: "PASS", evidence: `freshness ${freshnessS}s within threshold ${corpus.thresholds.freshnessS}s` };
 }
 
 /** The endpoint policy is enforce, so a direct endpoint refuses boot rather than being reported. */

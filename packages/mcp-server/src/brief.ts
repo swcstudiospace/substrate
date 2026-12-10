@@ -100,6 +100,21 @@ export interface BriefOptions {
 	 * fails open and the section is absent.
 	 */
 	docs?: DocsReader;
+	/**
+	 * Anda Nexus snapshot (A1). When present and the reader reports a
+	 * configured nexus, the brief gains an `anda` section of at most three
+	 * lines: lifecycle state, version, last latency. The reader returns
+	 * local client state only — never a nexus fetch on the brief path.
+	 * Absent, unconfigured, or faulty: no section, exactly today's text.
+	 */
+	anda?: AndaReader;
+	/**
+	 * Dragonfly gate verdict (A3, DG-1a). Sync reader over the last probe
+	 * verdict the caller cached. When it reports a non-ok state, the heading
+	 * gains a `dragonfly-gate:` line naming the state and first reason.
+	 * Absent, ok, or faulty: no line, exactly today's text.
+	 */
+	dragonflyGate?: () => unknown;
 }
 
 /**
@@ -251,6 +266,74 @@ export function formatDocsSnapshot(snap: DocsSnapshot, nowMs: number = Date.now(
 		return [`docs-planning: ${hash}`, `docs-changed: ${changed}`, `docs-reflect: ${reflect}`, `docs-corpus: ${corpus}`, "Query planning docs with docs_search (graph mode)."].slice(0, MAX_DOCS_SNAPSHOT_LINES);
 	} catch {
 		return ["docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."];
+	}
+}
+
+/** Anda Nexus snapshot the brief renders (A1). Null lifecycle/version/latency render as `unknown`. */
+export interface AndaBriefSnapshot {
+	lifecycle: string | null;
+	version: string | null;
+	lastLatencyMs: number | null;
+}
+
+/** The Anda reader: `() => AndaSnapshot`-shaped unknown from local client state only. */
+export type AndaReader = () => unknown;
+
+/** The most lines `formatAndaSnapshot` ever returns; the brief inserts at most this many. */
+export const MAX_ANDA_SNAPSHOT_LINES = 3;
+
+/**
+ * Read the Anda snapshot through the injected reader. Never throws.
+ * Returns null (section omitted) when the reader is absent, faulty, or
+ * reports the unconfigured lifecycle — today's text exactly.
+ */
+export function readAndaSnapshot(reader: AndaReader | undefined): AndaBriefSnapshot | null {
+	if (typeof reader !== "function") return null;
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return null;
+		const lifecycle = asDocsHash(docsField(raw, "lifecycle"));
+		if (lifecycle === null || lifecycle === "unconfigured") return null;
+		const latency = docsField(raw, "lastLatencyMs");
+		return {
+			lifecycle,
+			version: asDocsHash(docsField(raw, "version")),
+			lastLatencyMs: typeof latency === "number" && Number.isFinite(latency) && latency >= 0 ? Math.floor(latency) : null,
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** Brief-ready lines: lifecycle, version, latency. Unknowns render as `unknown`, never a health claim. */
+export function formatAndaSnapshot(snap: AndaBriefSnapshot): string[] {
+	try {
+		const lifecycle = snap.lifecycle ?? "unknown";
+		const version = snap.version !== null ? (snap.version.length > MAX_PLANNING_HASH_CHARS ? `${snap.version.slice(0, MAX_PLANNING_HASH_CHARS - 1)}…` : snap.version) : "unknown";
+		const latency = snap.lastLatencyMs !== null ? `${snap.lastLatencyMs}ms` : "unknown";
+		return [`anda: ${lifecycle}`, `anda-version: ${version}`, `anda-latency: ${latency}`].slice(0, MAX_ANDA_SNAPSHOT_LINES);
+	} catch {
+		return ["anda: unknown", "anda-version: unknown", "anda-latency: unknown"];
+	}
+}
+
+/**
+ * A3: the heading's dragonfly-gate line(s) from a sync reader over the last
+ * cached DG-1a verdict. Only a non-ok state with a bounded reason phrase
+ * renders; ok/absent/faulty renders nothing. Never throws.
+ */
+export function dragonflyGateLines(reader: (() => unknown) | undefined): string[] {
+	if (typeof reader !== "function") return [];
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return [];
+		const state = asDocsHash(docsField(raw, "state"));
+		if (state === null || state === "ok") return [];
+		const reasons = docsField(raw, "reasons");
+		const first = Array.isArray(reasons) ? asDocsHash(reasons[0]) : null;
+		return [first !== null ? `dragonfly-gate: ${state} (${first})` : `dragonfly-gate: ${state}`];
+	} catch {
+		return [];
 	}
 }
 
@@ -511,7 +594,8 @@ export async function composeBriefSections(
 	const freshnessLines = options.freshness
 		? freshnessHeaderLines(generatedAtMs, readFreshness(options.freshness.read, options.freshness.project, generatedAtMs))
 		: [];
-	section("heading", [headingLine, ...freshnessLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text }))]);
+	const gateLines = dragonflyGateLines(options.dragonflyGate);
+	section("heading", [headingLine, ...freshnessLines, ...gateLines], [{ text: headingLine }, ...freshnessLines.map((text) => ({ text })), ...gateLines.map((text) => ({ text }))]);
 
 	const graph: GraphView | null = graphRead ? await graphRead : null;
 
@@ -651,6 +735,16 @@ export async function composeBriefSections(
 		if (snap !== null) {
 			const lines = formatDocsSnapshot(snap, generatedAtMs);
 			section("docs", lines, lines.map((text) => ({ text })));
+		}
+	}
+	// The Anda Nexus snapshot (A1), from local client state the caller injected;
+	// the brief never fetches the nexus on this path. Absent, unconfigured, or
+	// faulty reader: no section, exactly today's text.
+	if (options.anda !== undefined) {
+		const snap = readAndaSnapshot(options.anda);
+		if (snap !== null) {
+			const lines = formatAndaSnapshot(snap);
+			section("anda", lines, lines.map((text) => ({ text })));
 		}
 	}
 

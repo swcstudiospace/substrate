@@ -177,6 +177,8 @@ export interface FabricFacts {
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
 	dragonflyReadiness?: DragonflyReadinessVerdict | null;
+	/** Both embedding planes' standing and economics (A2, SB-9 carried into facts). Absent: no economics rule fires. */
+	embedding?: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */

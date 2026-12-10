@@ -118,4 +118,17 @@ describe("buildFabricCompliance", () => {
 		expect(total).toBe(compliance.checks.length);
 		expect(compliance.checkedAt).toBe(facts.checkedAt);
 	});
+
+describe("A5: corpus freshness check", () => {
+	const withCorpus = (patch: Partial<FabricFacts["corpus"]>) => healthyFacts({ corpus: { ...healthyFacts().corpus, ...patch } });
+
+	test("within threshold passes, past threshold fails, disabled or unread is not applicable", () => {
+		expect(check(withCorpus({ readings: { freshnessS: 100, recall5: 0.9, ingestDocsPerS: 1 } }), "corpus-freshness")).toMatchObject({ status: "PASS" });
+		const stale = check(withCorpus({ readings: { freshnessS: 999_999, recall5: 0.9, ingestDocsPerS: 1 } }), "corpus-freshness");
+		expect(stale.status).toBe("FAIL");
+		expect(stale.evidence).toContain("exceeds threshold");
+		expect(check(withCorpus({ enabled: false }), "corpus-freshness").status).toBe("NOT_APPLICABLE");
+		expect(check(withCorpus({ readings: { freshnessS: null, recall5: null, ingestDocsPerS: null }, unread: "timeout" }), "corpus-freshness")).toMatchObject({ status: "NOT_APPLICABLE", evidence: expect.stringContaining("timeout") });
+	});
+});
 });

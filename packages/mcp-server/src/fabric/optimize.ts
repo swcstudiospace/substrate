@@ -158,6 +158,29 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// A2 (SB-9 economics in facts): a scarce plane carrying served load, or any plane
+	// recording failures, is evidence enough for one suggestion per plane.
+	for (const econ of facts.embedding?.economics ?? []) {
+		if (econ.scarce && econ.served > 0) {
+			found.push({
+				id: `tei-scarce-${econ.plane}`,
+				resource: "tei",
+				action: "The scarce embedding plane is carrying served load. Prefer the local plane for bulk work and keep the scarce plane for interactive embeds.",
+				evidence: `plane ${econ.plane}; served ${econ.served}; served share ${econ.servedShare === null ? "unknown" : econ.servedShare.toFixed(2)}; basis: ${econ.costBasis}`,
+				severity: "info",
+			});
+		}
+		if (econ.failures > 0) {
+			found.push({
+				id: `tei-failures-${econ.plane}`,
+				resource: "tei",
+				action: "An embedding plane is recording failures. Check its endpoint and the plane reason in the economics panel.",
+				evidence: `plane ${econ.plane}; failures ${econ.failures} of ${econ.attempts} attempts`,
+				severity: "attention",
+			});
+		}
+	}
+
 	const railway = facts.railway;
 	if (railway.status === "over-budget" && railway.projectedMonthlyUsd !== null && railway.budgetUsd !== null) {
 		found.push({
