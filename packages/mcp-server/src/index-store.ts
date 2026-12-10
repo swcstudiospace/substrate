@@ -2998,6 +2998,86 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * F40: held nodes whose requires/blocks predecessor is not complete — the count form of
+	 * drift.ts `edge.requires_incomplete` (held-node semantics, gated_by excluded: that is
+	 * `edge.gate_open`). Bounded count, one read; per-node detail stays coord_drift_scan's job.
+	 */
+	async requiresIncompleteHeldCount(): Promise<number> {
+		return this.plane("graph.edges.requires-incomplete-held", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from (
+					select e.graph_id as graph_id, e.from_node as held, e.to_node as dep
+					from graph_edges e where e.kind = 'requires'
+					union all
+					select e.graph_id as graph_id, e.to_node as held, e.from_node as dep
+					from graph_edges e where e.kind = 'blocks'
+				) x
+				join graph_nodes dn on dn.graph_id = x.graph_id and dn.node_id = x.held
+				join graph_nodes up on up.graph_id = x.graph_id and up.node_id = x.dep
+				where dn.claimed_by is not null
+				  and coalesce(dn.lease_expires_at, dn.claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) > now()
+				  and coalesce(up.state, '') <> 'completed'`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
+	 * F36: memory entries past their reverify_after deadline — the backlog the
+	 * reverify sweep (index-sweep) would re-check. Bounded count, one read over
+	 * memory_reverify_idx.
+	 */
+	async reverifyBacklogCount(): Promise<number> {
+		return this.plane("memory.reverify-backlog-count", async () => {
+			const rows = (await this.sql`
+				select count(*)::int as n from memory_entries
+				where reverify_after is not null
+				  and reverify_after <= now()`) as Array<Record<string, unknown>>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
+	/**
+	 * F31: how stale each rollup layer's newest refresh is, in seconds, from the
+	 * v51 `rollup_freshness` summary. Guarded: a database that has not applied
+	 * v51 answers null instead of a 42P01 that would burn the index breaker.
+	 * At most three rows (ledger, index, cache); one grouped aggregate read.
+	 */
+	async rollupFreshness(): Promise<Array<{ layer: string; ageSeconds: number }> | null> {
+		return this.plane("index.rollup-freshness", async () => {
+			const guard = (await this.sql`select to_regclass('rollup_freshness') is null as absent`) as Array<Record<string, unknown>>;
+			if (guard[0]?.absent === true) return null;
+			const rows = (await this.sql`
+				select layer, extract(epoch from now() - max(refreshed_at))::float8 as age_seconds
+				from rollup_freshness
+				group by layer`) as Array<Record<string, unknown>>;
+			return rows.map((row) => ({ layer: String(row.layer), ageSeconds: Number(row.age_seconds) }));
+		});
+	}
+
+	/**
+	 * F32: graph_history visibility without a count(*) scan — the planner's
+	 * live-row estimate plus the newest event's age, computed here from the
+	 * server's timestamp. Guarded like rollupFreshness: v50 unapplied answers
+	 * null, never a 42P01 on the index breaker. An empty table has a null age.
+	 */
+	async graphHistorySpan(): Promise<{ rowsEstimate: number | null; newestAgeSeconds: number | null } | null> {
+		return this.plane("graph.history-span", async () => {
+			const guard = (await this.sql`select to_regclass('graph_history') is null as absent`) as Array<Record<string, unknown>>;
+			if (guard[0]?.absent === true) return null;
+			const rows = (await this.sql`
+				select
+					(select n_live_tup from pg_stat_user_tables where relname = 'graph_history' and schemaname = current_schema()) as rows_estimate,
+					(select occurred_at from graph_history order by occurred_at desc limit 1) as newest_at`) as Array<Record<string, unknown>>;
+			const row = rows[0] ?? {};
+			const newest = instantOf(row.newest_at);
+			return {
+				rowsEstimate: row.rows_estimate === null || row.rows_estimate === undefined ? null : Number(row.rows_estimate),
+				newestAgeSeconds: newest === null ? null : (Date.now() - Date.parse(newest)) / 1000,
+			};
+		});
+	}
+
+	/**
 	 * True when ANOTHER entry in force shares this entry's plane document. A subject-addressed entry's document id is
 	 * derived from (scope, kind, subject) (`retainDocumentId`) and lives in its WRITER's bank (`bankForSurface`), so
 	 * every live entry of the same writer with that triple writes to one document; deleting it for a forgotten entry
