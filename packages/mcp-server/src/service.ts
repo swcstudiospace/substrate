@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { RedisClient } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
@@ -125,7 +125,7 @@ import {
 } from "./drift.ts";
 import { analyzeMigrationHealth, readMigrationDigests, type MigrationHealthReport } from "./migration-health.ts";
 import { createEventBus, type EventBus, type EventBusClient, type EventBusStats, type EventHint } from "./event-bus.ts";
-import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
+import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
 import {
 	DEFAULT_TIMEOUT_MS,
@@ -203,9 +203,10 @@ import {
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
 import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
-import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragToolOutcome } from "./planes/lightrag.ts";
+import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
+import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
@@ -274,6 +275,7 @@ import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
 import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSession, type EpisodicRecord, type LinkedEpisodic } from "./fabric/episodic.ts";
+import { parseRealmLeaseHints } from "./fabric/realm-leases.ts";
 import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOutput } from "./capsule.ts";
 import { toCapsuleRecord } from "./memory-record.ts";
 import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
@@ -1827,6 +1829,8 @@ export class Substrate {
 	private lastStateReflectAtMs: number | null = null;
 	/** C14: the last STATE-freshness reading any health call produced; the fabric reads it synchronously. */
 	private lastStateFreshness: StateFreshnessReading = { lagSeconds: null, stale: false, reason: "unknown: no freshness read yet" };
+	/** E25: provenance counts of the last successful LightRAG query; the fabric reads them synchronously, no new I/O. */
+	private lastLightragProvenance: LightragRecallProvenance | null = null;
 	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
 	private lastPlanningHash: string | null = null;
 	/** Changed-page count of the latest planning pass; null until one emits. Feeds the brief's docs section. */
@@ -2662,6 +2666,7 @@ export class Substrate {
 						...this.andaBriefOptions(),
 						...this.dragonflyGateBriefOptions(),
 						...this.realmBriefOptions(),
+						...this.hindsightBriefOptions(),
 						// The recall cap runs from this call's arrival, not from this compose: a compose that starts after a join (a waiter's own
 						// load) gets only what is left of it, so one call never waits on recall for longer than the cap in total.
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
@@ -3062,6 +3067,19 @@ export class Substrate {
 		};
 	}
 
+	/**
+	 * The hindsight bank-coverage seam (E24): the inventory's newest probe,
+	 * memory only — null when SUBSTRATE_HINDSIGHT_INVENTORY is off, and the
+	 * reader captures the reading taken here, never a plane call.
+	 */
+	private hindsightBriefOptions(): Partial<BriefOptions> {
+		const health = this.hindsightInventoryHealth();
+		if (health === null) return {};
+		return {
+			hindsightBanks: () => health,
+		};
+	}
+
 
 	/** The compose options recall adds: the subject sink in `shadow` and `enforce`, and the fan-out read only in `enforce` (the shadow text is exactly today's). `onCut` runs when the read is cut at the cap. */
 	private recallBriefOptions(request: BriefRequest, repo: string | null, onCut: () => void): Partial<BriefOptions> {
@@ -3145,7 +3163,22 @@ export class Substrate {
 	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
 		const started = performance.now();
 		const idem = this.idempotencyPlan(input, options);
-		const result = await this.append(input, idem);
+		// E30: cross-resource correlation without touching the envelope or its hash schema. A
+		// graph-bound event whose payload names no correlation_id inherits the Graph's newest
+		// swarm binding, so events join the swarm run through metadata alone. The lookup never
+		// runs for graph-less events, an existing payload.correlation_id (the loop.transition
+		// contract owns its own) is never overwritten, and a failed lookup is skipped — the
+		// stamp must never fail an agent's turn. The idempotency plan stays on the original
+		// input: the key reads only idempotency_key and ts, never the payload.
+		let stamped = input;
+		if (typeof input.graph_id === "string" && input.graph_id.length > 0 && input.payload?.["correlation_id"] === undefined && this.index !== null) {
+			try {
+				stamped = stampCorrelation(input, await this.index.correlationForGraph(input.graph_id));
+			} catch {
+				// Binding unreadable: emit the event as given.
+			}
+		}
+		const result = await this.append(stamped, idem);
 		if (result.deduplicated) {
 			// Nothing was written, so nothing is counted as an emit: the tokens and cost its payload
 			// carries were counted when the first attempt was stored.
@@ -3170,6 +3203,7 @@ export class Substrate {
 		this.planningEvent(input);
 		if (result.stored) this.noteDocsCanary(result.event);
 		if (result.stored) this.publishHint(result.event);
+		if (result.stored) this.noteAnchorFormation(result.event);
 		return result;
 	}
 
@@ -8406,6 +8440,23 @@ export class Substrate {
 	}
 
 	/**
+	 * E26: mirror one stored anchor batch into the Anda formation outbox, as the memory_write
+	 * accept path does for verified writes. The guard and memory text are the pure builder's;
+	 * a queued formation starts the drain tick. Never throws — a mirror must not fail an emit.
+	 */
+	private noteAnchorFormation(event: SubstrateEvent): void {
+		try {
+			if (this.andaWiring === null) return;
+			const memory = anchorFormationMemory(event);
+			if (memory === null) return;
+			const result = this.andaWiring.noteWrite(memory);
+			if (result !== null && result.status === "queued") this.ensureAndaDrainTimer();
+		} catch {
+			// The mirror is best-effort: the emit's reply never depends on it.
+		}
+	}
+
+	/**
 	 * One planning pass at a time: a request while a pass runs marks the next pass dirty,
 	 * so a burst of edits costs at most one more scan.
 	 */
@@ -10014,7 +10065,9 @@ export class Substrate {
 	 * same as `docs_search`'s. Never throws; a refusal or failure is the reason.
 	 */
 	lightragQuery(lightrag: LightragConfig, input: { question: string; mode?: LightragQueryMode; topK?: number }): Promise<LightragToolOutcome> {
-		return queryForTool(lightrag, input, this.lightragFetch);
+		return queryForTool(lightrag, input, this.lightragFetch, undefined, (provenance) => {
+			this.lastLightragProvenance = provenance;
+		});
 	}
 
 	/**
@@ -10362,6 +10415,8 @@ export class Substrate {
 					deadLetterDepth: this.deadLetters.depth(),
 					// D20: formation mirrors dead-lettered in the nexus outbox; null when wiring absent.
 					andaMirrorDead: this.andaWiring?.stats().outboxDeadLettered ?? null,
+					// E25: the last successful LightRAG query's recall provenance; null until one succeeds.
+					recallProvenance: this.lastLightragProvenance,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
@@ -10386,6 +10441,20 @@ export class Substrate {
 				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
 			},
 			leaseHealth: async () => (this.index === null ? null : this.index.expiredLeaseCount()),
+			// E22: the ledger's own ingest records answer the lag; no ledger, no reading.
+			ingestLag: async () => (this.greptime === null ? null : this.greptime.recentIngestLag()),
+			// E27: the realm's lease hints, read-only; unconfigured, unreadable or malformed is null, never a throw.
+			realmLeases: async () => {
+				if (this.config.realmStateDir === null) return null;
+				try {
+					const raw: unknown = JSON.parse(await readFile(join(this.config.realmStateDir, "leases.json"), "utf8"));
+					return parseRealmLeaseHints(raw, Date.now());
+				} catch {
+					return null;
+				}
+			},
+			// E28: live leases whose holder stopped beating; no index, no reading.
+			leaseDrift: async () => (this.index === null ? null : this.index.staleHeartbeatCount()),
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },

@@ -191,6 +191,14 @@ export interface FabricFacts {
 	leaseHealth?: { expiredHeld: number };
 	/** D20: nexus formation mirrors dead-lettered (often a missing host-provisioned space). Absent: no rule fires. */
 	andaMirror?: { deadLettered: number };
+	/** E22: p95 event-ingest lag over the newest ledger records (ms + sample size). Absent: no ingest-lag check. */
+	ingestLag?: { p95Ms: number | null; sample: number };
+	/** E27: realm daemon lease hints (read-only). Absent: no realm lease rule fires. */
+	realmLeases?: { held: number; expired: number };
+	/** E25: provenance of the last successful LightRAG query (chunk metadata + graph counts). Absent: no recall rule fires. */
+	recallProvenance?: { chunks: number; withDocumentId: number; withSourceUrl: number; entities: number; relations: number };
+	/** E28: live leases whose holder stopped beating (2 TTLs). Absent: no heartbeat-drift check fires. */
+	leaseDrift?: { staleHeartbeat: number };
 }
 
 /** The synchronous part of the health reading: counters and breaker states that need no probe. */
@@ -219,6 +227,8 @@ export interface FabricHealthView {
 	deadLetterDepth: number;
 	/** D20: formation-outbox dead-lettered count; null when the wiring is absent. */
 	andaMirrorDead: number | null;
+	/** E25: the last successful LightRAG query's recall provenance; null until one succeeds. */
+	recallProvenance: { chunks: number; withDocumentId: number; withSourceUrl: number; entities: number; relations: number } | null;
 	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
@@ -282,5 +292,11 @@ export interface FabricSources {
 	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
 	/** D15: expired-lease hold count. Absent keeps today's facts exactly; `null` likewise. */
 	leaseHealth?(): Promise<number | null>;
+	/** E22: p95 ingest lag over the newest event_ingest records. Absent keeps today's facts exactly; `null` likewise. */
+	ingestLag?(): Promise<{ p95Ms: number | null; sample: number } | null>;
+	/** E27: realm lease hint counts, read-only from leases.json. Absent keeps today's facts exactly; `null` likewise. */
+	realmLeases?(): Promise<{ held: number; expired: number } | null>;
+	/** E28: stale-heartbeat live-lease count. Absent keeps today's facts exactly; `null` likewise. */
+	leaseDrift?(): Promise<number | null>;
 	config: FabricConfigView;
 }

@@ -39,7 +39,9 @@ export function buildFabricCompliance(input: {
 		corpusFreshnessCheck(facts),
 		memoryExpiryCoherenceCheck(facts),
 		stateReflectCheck(facts),
+		ingestLagCheck(facts),
 		teiPlaneParityCheck(facts),
+		leaseHeartbeatCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -102,6 +104,38 @@ function stateReflectCheck(facts: FabricFacts): FabricCheck {
 	if (reflect === undefined || reflect.lagSeconds === null) return { id, status: "NOT_APPLICABLE", evidence: "no STATE-reflect reading" };
 	if (reflect.stale) return { id, status: "FAIL", evidence: `STATE reflect lag ${reflect.lagSeconds}s is stale` };
 	return { id, status: "PASS", evidence: `STATE reflect lag ${reflect.lagSeconds}s within threshold` };
+}
+
+/** E22: the ingest-lag budget — the same window as greptime.ts's INGEST_LAG_MS hour-closure constant, restated here so this builder stays pure. */
+const INGEST_LAG_CHECK_MS = 300_000;
+
+/**
+ * E22: the ledger's ingest lag by name. PASS when the p95 lag over the newest
+ * ingest records is within INGEST_LAG_CHECK_MS; FAIL past it; NOT_APPLICABLE
+ * when no reading exists, the sample is empty, or the p95 is unread.
+ */
+function ingestLagCheck(facts: FabricFacts): FabricCheck {
+	const id = "greptime-ingest-lag";
+	const lag = facts.ingestLag;
+	if (lag === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no ingest-lag reading" };
+	if (lag.sample === 0) return { id, status: "NOT_APPLICABLE", evidence: "no ingest records sampled" };
+	if (lag.p95Ms === null) return { id, status: "NOT_APPLICABLE", evidence: "ingest-lag p95 unread" };
+	if (lag.p95Ms > INGEST_LAG_CHECK_MS) return { id, status: "FAIL", evidence: `ingest lag p95 ${lag.p95Ms}ms over ${INGEST_LAG_CHECK_MS}ms (sample ${lag.sample})` };
+	return { id, status: "PASS", evidence: `ingest lag p95 ${lag.p95Ms}ms within ${INGEST_LAG_CHECK_MS}ms (sample ${lag.sample})` };
+}
+
+/**
+ * E28: swarm lease heartbeat drift by name. A live lease whose holder has
+ * not beat for two TTLs looks alive but the holder may be gone (FAIL);
+ * zero such holds passes; no reading is not applicable. Work-idle stays
+ * coord_drift_scan's job.
+ */
+function leaseHeartbeatCheck(facts: FabricFacts): FabricCheck {
+	const id = "swarm-lease-heartbeat";
+	const drift = facts.leaseDrift;
+	if (drift === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no lease-drift reading" };
+	if (drift.staleHeartbeat > 0) return { id, status: "FAIL", evidence: `${drift.staleHeartbeat} live lease(s) without heartbeat for 2 TTLs` };
+	return { id, status: "PASS", evidence: "no live lease without heartbeat for 2 TTLs" };
 }
 
 /**

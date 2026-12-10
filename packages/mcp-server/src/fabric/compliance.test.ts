@@ -151,6 +151,26 @@ describe("C14: state-reflect freshness check", () => {
 	});
 });
 
+describe("E22: greptime ingest-lag check", () => {
+	test("a p95 within the budget passes, past it fails, and the evidence names the p95 and the sample", () => {
+		const pass = check(healthyFacts({ ingestLag: { p95Ms: 1200, sample: 50 } }), "greptime-ingest-lag");
+		expect(pass).toMatchObject({ status: "PASS" });
+		expect(pass.evidence).toContain("1200ms");
+		expect(pass.evidence).toContain("sample 50");
+		expect(check(healthyFacts({ ingestLag: { p95Ms: 300_000, sample: 50 } }), "greptime-ingest-lag").status).toBe("PASS");
+		const fail = check(healthyFacts({ ingestLag: { p95Ms: 300_001, sample: 50 } }), "greptime-ingest-lag");
+		expect(fail.status).toBe("FAIL");
+		expect(fail.evidence).toContain("300001ms");
+		expect(fail.evidence).toContain("sample 50");
+	});
+
+	test("no reading, an empty sample or an unread p95 is not applicable, each naming why", () => {
+		expect(check(healthyFacts(), "greptime-ingest-lag")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no ingest-lag reading" });
+		expect(check(healthyFacts({ ingestLag: { p95Ms: null, sample: 0 } }), "greptime-ingest-lag")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no ingest records sampled" });
+		expect(check(healthyFacts({ ingestLag: { p95Ms: null, sample: 5 } }), "greptime-ingest-lag")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "ingest-lag p95 unread" });
+	});
+});
+
 describe("D19: TEI plane parity canary", () => {
 	const plane = (name: "local" | "tailnet", over: Partial<{ model: string | null; dim: number | null; configured: boolean }> = {}) => ({
 		plane: name, configured: true, state: "up" as const, reason: null, model: "m1", dim: 384, lastLatencyMs: 10,
@@ -163,5 +183,14 @@ describe("D19: TEI plane parity canary", () => {
 		expect(check(healthyFacts({ embedding: { planes: [plane("local"), plane("tailnet", { dim: 768 })], economics: [] } }), "tei-plane-parity").status).toBe("FAIL");
 		expect(check(healthyFacts({ embedding: { planes: [plane("local")], economics: [] } }), "tei-plane-parity").status).toBe("NOT_APPLICABLE");
 		expect(check(healthyFacts(), "tei-plane-parity").status).toBe("NOT_APPLICABLE");
+	});
+});
+
+describe("E28: swarm lease heartbeat check", () => {
+	test("a stale-heartbeat hold fails and the evidence names the count; zero passes; no reading is not applicable", () => {
+		const fail = check(healthyFacts({ leaseDrift: { staleHeartbeat: 3 } }), "swarm-lease-heartbeat");
+		expect(fail).toMatchObject({ status: "FAIL", evidence: "3 live lease(s) without heartbeat for 2 TTLs" });
+		expect(check(healthyFacts({ leaseDrift: { staleHeartbeat: 0 } }), "swarm-lease-heartbeat").status).toBe("PASS");
+		expect(check(healthyFacts(), "swarm-lease-heartbeat")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no lease-drift reading" });
 	});
 });

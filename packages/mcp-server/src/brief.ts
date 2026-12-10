@@ -122,6 +122,14 @@ export interface BriefOptions {
 	 * section, exactly today's text.
 	 */
 	realm?: () => unknown;
+	/**
+	 * Hindsight bank coverage (E24). Sync reader over the inventory's newest
+	 * probe, memory only — never a plane call on the brief path. When it
+	 * reports a numeric upstream bank count and a drift object, the brief
+	 * gains a `hindsight-banks` section of one line. Absent, misshapen, or
+	 * faulty: no section, exactly today's text.
+	 */
+	hindsightBanks?: () => unknown;
 }
 
 /**
@@ -357,6 +365,33 @@ export function realmSocketLines(reader: (() => unknown) | undefined): string[] 
 		const present = docsField(raw, "present");
 		if (present !== true && present !== false) return [];
 		return [`realm-socket: ${present ? "present" : "absent"}`];
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * E24: the hindsight bank-coverage line from a sync reader over the cached
+ * inventory health. Only a numeric `upstreamBanks` and a drift object whose
+ * `missing`/`unconfigured` are string arrays render; a true `truncated`
+ * appends a suffix. Never throws.
+ */
+export function hindsightBankLines(reader: (() => unknown) | undefined): string[] {
+	if (typeof reader !== "function") return [];
+	try {
+		const raw: unknown = reader();
+		if (raw === null || typeof raw !== "object") return [];
+		const upstreamBanks = docsField(raw, "upstreamBanks");
+		if (typeof upstreamBanks !== "number" || !Number.isFinite(upstreamBanks)) return [];
+		const drift = docsField(raw, "drift");
+		if (drift === null || typeof drift !== "object") return [];
+		const missing = docsField(drift, "missing");
+		const unconfigured = docsField(drift, "unconfigured");
+		const isStringArray = (value: unknown): value is string[] =>
+			Array.isArray(value) && value.every((entry) => typeof entry === "string");
+		if (!isStringArray(missing) || !isStringArray(unconfigured)) return [];
+		const suffix = docsField(raw, "truncated") === true ? ", truncated" : "";
+		return [`hindsight-banks: ${upstreamBanks} upstream, ${missing.length} missing, ${unconfigured.length} unconfigured${suffix}`];
 	} catch {
 		return [];
 	}
@@ -778,6 +813,13 @@ export async function composeBriefSections(
 	if (options.realm !== undefined) {
 		const lines = realmSocketLines(options.realm);
 		if (lines.length > 0) section("realm", lines, lines.map((text) => ({ text })));
+	}
+	// The Hindsight bank-coverage line (E24), from the cached inventory probe
+	// the caller injected; memory only, never a plane call on this path.
+	// Absent or misshapen reader: no section, exactly today's text.
+	if (options.hindsightBanks !== undefined) {
+		const lines = hindsightBankLines(options.hindsightBanks);
+		if (lines.length > 0) section("hindsight-banks", lines, lines.map((text) => ({ text })));
 	}
 
 

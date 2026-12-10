@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chainBriefTrace, composeBrief, freshnessHeaderLines, isBriefTraceId, MAX_BRIEF_TRACE_PAST, mintBriefTraceId, toDate } from "./brief.ts";
+import { chainBriefTrace, composeBrief, freshnessHeaderLines, hindsightBankLines, isBriefTraceId, MAX_BRIEF_TRACE_PAST, mintBriefTraceId, toDate } from "./brief.ts";
 
 describe("toDate", () => {
 	test("reads a Greptime millisecond epoch, which arrives as an integer", () => {
@@ -196,6 +196,67 @@ describe("D16: realm socket line", () => {
 		for (const realm of [() => null, () => ({}), () => { throw new Error("fs down"); }]) {
 			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { realm });
 			expect(brief).toBe(expected);
+		}
+	});
+});
+
+describe("E24: hindsight bank-coverage line", () => {
+	const REQUEST = { repo: "r", surface: "claude-code" } as const;
+	const health = (over: Record<string, unknown> = {}) => ({
+		upstreamBanks: 5,
+		truncated: false,
+		drift: { missing: ["sub-a"], unconfigured: ["sub-x", "sub-y"], notChunks: [], more: 0 },
+		...over,
+	});
+
+	test("a valid reading renders exactly one line with the counts", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { hindsightBanks: () => health() });
+		expect(brief).toContain("hindsight-banks: 5 upstream, 1 missing, 2 unconfigured");
+		expect(brief.split("\n").filter((line) => line.startsWith("hindsight-banks:"))).toHaveLength(1);
+		expect(brief).not.toContain(", truncated");
+	});
+
+	test("a truncated listing appends the suffix", async () => {
+		const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, { hindsightBanks: () => health({ truncated: true }) });
+		expect(brief).toContain("hindsight-banks: 5 upstream, 1 missing, 2 unconfigured, truncated");
+	});
+
+	test("absent, throwing, or misshapen readers omit byte-identically", async () => {
+		const expected = await composeBrief(REQUEST, { index: null, greptime: null });
+		for (const hindsightBanks of [
+			undefined,
+			() => null,
+			() => ({}),
+			() => { throw new Error("probe down"); },
+			() => health({ upstreamBanks: null }),
+			() => health({ upstreamBanks: "5" }),
+			() => health({ drift: null }),
+			() => health({ drift: {} }),
+			() => health({ drift: { missing: "sub-a", unconfigured: [] } }),
+			() => health({ drift: { missing: [1], unconfigured: [] } }),
+			() => health({ drift: { missing: [], unconfigured: [null] } }),
+		]) {
+			const options = hindsightBanks === undefined ? {} : { hindsightBanks };
+			const brief = await composeBrief(REQUEST, { index: null, greptime: null }, undefined, undefined, options);
+			expect(brief).toBe(expected);
+		}
+	});
+
+	test("hindsightBankLines: one line for a valid reading, [] for every malformed shape, never throws", () => {
+		expect(hindsightBankLines(undefined)).toEqual([]);
+		expect(hindsightBankLines(() => { throw new Error("probe down"); })).toEqual([]);
+		expect(hindsightBankLines(() => health())).toEqual(["hindsight-banks: 5 upstream, 1 missing, 2 unconfigured"]);
+		expect(hindsightBankLines(() => health({ truncated: true }))).toEqual(["hindsight-banks: 5 upstream, 1 missing, 2 unconfigured, truncated"]);
+		for (const reader of [
+			() => null,
+			() => 42,
+			() => ({}),
+			() => health({ upstreamBanks: null }),
+			() => health({ drift: null }),
+			() => health({ drift: { missing: [], unconfigured: "sub-x" } }),
+			() => health({ drift: { missing: [1], unconfigured: [] } }),
+		]) {
+			expect(hindsightBankLines(reader)).toEqual([]);
 		}
 	});
 });

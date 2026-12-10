@@ -253,6 +253,21 @@ function normalizedPayload(input: EventInput, idempotency: EventIdempotency | un
 	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return { _payload: payload, [IDEMPOTENCY_PAYLOAD_KEY]: idempotency.key };
 	return { ...payload, [IDEMPOTENCY_PAYLOAD_KEY]: idempotency.key };
 }
+
+/**
+ * E30: stamp a Graph's swarm correlation id into an event's payload. Metadata only —
+ * the envelope and its hash schema are untouched, and a payload that already names a
+ * correlation_id (the loop.transition contract owns its own) is never overwritten.
+ * `null` (no binding) returns the input unchanged; the stamped copy spreads, never mutates.
+ */
+export function stampCorrelation(input: EventInput, correlationId: string | null): EventInput {
+	if (correlationId === null) return input;
+	const payload = input.payload;
+	// A scalar or array payload is wrong on the wire but stored as given today; spreading it would scramble it.
+	if (payload !== undefined && (payload === null || typeof payload !== "object" || Array.isArray(payload))) return input;
+	if (payload?.["correlation_id"] !== undefined) return input;
+	return { ...input, payload: { ...(payload ?? {}), correlation_id: correlationId } };
+}
 /**
  * Loop transition ingest (GSPL Phase 1, U2). A transition is an ordinary event
  * with `payload.action: "loop.transition"` — the ONE ingest path
