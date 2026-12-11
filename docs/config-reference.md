@@ -314,6 +314,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `DATABEND_PASSWORD` | secret-ref | none | Databend HTTP basic-auth password, sent as Basic auth and never logged or reported | an empty password (the loopback root default); queries authenticate as root with an empty password. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_DATABEND_DB` | string | substrate_warehouse | warehouse database identifier (a plain name of letters, digits and underscores) | substrate_warehouse. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_DATABEND_TIMEOUT_MS` | number | 4000 | 100..120000 ms (clamped) | 4000 ms per request. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_DATABEND_SYNC_MAX_FILES` | number | 500 | 1..200000 (integer; a non-integer or out-of-range value falls back) | 500 doc files per sync run; the run's --limit can only lower the count further. See `docs/runbooks/databend-warehouse.md` | scripts/databend-sync.ts | yes |
+| `SUBSTRATE_DATABEND_DLQ_PATH` | string | /tmp/substrate-databend-dlq.jsonl | path of the sync dead-letter JSONL file | /tmp/substrate-databend-dlq.jsonl. See `docs/runbooks/databend-warehouse.md` | scripts/databend-sync.ts | yes |
 
 ## Admission budgets and circuit breakers
 

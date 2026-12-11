@@ -847,6 +847,8 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "DATABEND_PASSWORD", kind: "secret-ref", plane: "warehouse", default: "none", allowed: "Databend HTTP basic-auth password, sent as Basic auth and never logged or reported", unset: "an empty password (the loopback root default); queries authenticate as root with an empty password", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{ name: "SUBSTRATE_DATABEND_DB", kind: "string", plane: "warehouse", default: "substrate_warehouse", allowed: "warehouse database identifier (a plain name of letters, digits and underscores)", unset: "substrate_warehouse", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{ name: "SUBSTRATE_DATABEND_TIMEOUT_MS", kind: "number", plane: "warehouse", default: "4000", allowed: "100..120000 ms (clamped)", unset: "4000 ms per request", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
+	{ name: "SUBSTRATE_DATABEND_SYNC_MAX_FILES", kind: "number", plane: "warehouse", default: "500", allowed: "1..200000 (integer; a non-integer or out-of-range value falls back)", unset: "500 doc files per sync run; the run's --limit can only lower the count further", readBy: "scripts/databend-sync.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
+	{ name: "SUBSTRATE_DATABEND_DLQ_PATH", kind: "string", plane: "warehouse", default: "/tmp/substrate-databend-dlq.jsonl", allowed: "path of the sync dead-letter JSONL file", unset: "/tmp/substrate-databend-dlq.jsonl", readBy: "scripts/databend-sync.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{
 		name: "SUBSTRATE_ANDA",
 		kind: "mode",

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { REDACTED } from "../packages/mcp-server/src/redact.ts";
 import {
 	buildInsertSql,
 	buildInsertSqlBatches,
@@ -7,8 +8,8 @@ import {
 	databendConfigFromEnv,
 	escapeSqlString,
 	parseSyncArgs,
-	redactCapped,
-	redactWithCount,
+	scrubCapped,
+	scrubWithCount,
 	shouldInsert,
 	toIsoTimestamp,
 } from "./databend-sync.ts";
@@ -125,21 +126,21 @@ describe("redaction", () => {
 	// Assembled at runtime so no token-shaped string sits in git (same pattern as greptime-smoke).
 	const DECOY = `ghp_${"A".repeat(36)}`;
 
-	test("redactWithCount strips the secret and counts the marker it introduced", () => {
-		const { text, redactions } = redactWithCount(`pushed with ${DECOY} and a clean tail`);
+	test("scrubWithCount strips the secret and counts the marker it introduced", () => {
+		const { text, redactions } = scrubWithCount(`pushed with ${DECOY} and a clean tail`);
 		expect(text).not.toContain(DECOY);
-		expect(text).toContain("[REDACTED]");
+		expect(text).toContain(REDACTED);
 		expect(redactions).toBeGreaterThanOrEqual(1);
 	});
 
 	test("clean text is unchanged and counts zero redactions", () => {
-		const { text, redactions } = redactWithCount("an ordinary summary line");
+		const { text, redactions } = scrubWithCount("an ordinary summary line");
 		expect(text).toBe("an ordinary summary line");
 		expect(redactions).toBe(0);
 	});
 
-	test("redactCapped redacts before capping, so no secret fragment survives the cut", () => {
-		const capped = redactCapped(`${"x".repeat(50)} ${DECOY} ${"y".repeat(50)}`, 60);
+	test("scrubCapped scrubs before capping, so no secret fragment survives the cut", () => {
+		const capped = scrubCapped(`${"x".repeat(50)} ${DECOY} ${"y".repeat(50)}`, 60);
 		expect(capped.length).toBeLessThanOrEqual(60);
 		expect(capped).not.toContain(DECOY);
 		expect(capped).not.toContain("ghp_");

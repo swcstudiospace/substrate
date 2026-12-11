@@ -46,7 +46,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { readAnchorsSource, readEventsSource, readGraphSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
-import { redact } from "../packages/mcp-server/src/redact.ts";
+import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
 /** Cap applied to every body/text field read from a source, after redaction. */
@@ -171,15 +171,15 @@ export function buildInsertSqlBatches(table: string, rows: readonly WarehouseRow
 	return statements;
 }
 
-/** Redact `text` and report how many redaction markers were introduced. */
-export function redactWithCount(text: string): { text: string; redactions: number } {
-	const redacted = redact(text);
-	const markers = (value: string): number => value.split("[REDACTED]").length - 1;
-	return { text: redacted, redactions: Math.max(0, markers(redacted) - markers(text)) };
+/** Scrub `text` and report how many redaction markers were introduced. */
+export function scrubWithCount(text: string): { text: string; redactions: number } {
+	const scrubbed = redact(text);
+	const markers = (value: string): number => value.split(REDACTED).length - 1;
+	return { text: scrubbed, redactions: Math.max(0, markers(scrubbed) - markers(text)) };
 }
 
-/** Redact first (so no secret fragment survives the cut), then cap the length. */
-export function redactCapped(text: string, cap = BODY_CAP_CHARS): string {
+/** Scrub first (so no secret fragment survives the cut), then cap the length. */
+export function scrubCapped(text: string, cap = BODY_CAP_CHARS): string {
 	return redact(text).slice(0, cap);
 }
 
@@ -268,6 +268,14 @@ export function buildSchemaSql(database: string): string[] {
 // plane client uses. Error text is redacted before it can travel anywhere.
 // ---------------------------------------------------------------------------
 
+/** A plain object narrowed from unknown JSON: non-objects, null and arrays become null. */
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+	const out: Record<string, unknown> = {};
+	for (const [name, cell] of Object.entries(value)) out[name] = cell;
+	return out;
+}
+
 async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array<Record<string, unknown>>> {
 	const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
 	let response: Response;
@@ -283,19 +291,24 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	}
 	const text = await response.text();
 	if (!response.ok) throw new Error(`databend query failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
-	let body: { state?: string; error?: { message?: string } | null; schema?: Array<{ name: string }>; data?: unknown[][] };
+	let parsed: unknown;
 	try {
-		body = JSON.parse(text) as typeof body;
+		parsed = JSON.parse(text);
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	if (body.error?.message) throw new Error(`databend query failed: ${redact(body.error.message).slice(0, 300)}`);
-	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${body.state}: ${redact(text.slice(0, 300))}`);
-	const columns = (body.schema ?? []).map((column) => column.name);
-	return (body.data ?? []).map((cells) => {
+	const body = asPlainRecord(parsed) ?? {};
+	const errorRecord = asPlainRecord(body.error);
+	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
+	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
+	const schema = Array.isArray(body.schema) ? body.schema : [];
+	const columns = schema.map((column) => asPlainRecord(column)?.name).filter((name): name is string => typeof name === "string");
+	const data = Array.isArray(body.data) ? body.data : [];
+	return data.map((cells) => {
 		const row: Record<string, unknown> = {};
+		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];
 		columns.forEach((name, index) => {
-			row[name] = cells[index];
+			row[name] = values[index];
 		});
 		return row;
 	});
@@ -422,12 +435,12 @@ function walkFiles(root: string, accepts: (name: string) => boolean): string[] {
 
 function markdownTitle(body: string, fallback: string): string {
 	const heading = /^#\s+(.+)$/m.exec(body)?.[1];
-	return redactCapped((heading ?? fallback).trim(), 500);
+	return scrubCapped((heading ?? fallback).trim(), 500);
 }
 
 function skillName(body: string, fallback: string): string {
 	const named = /^name:\s*["']?([^"'\n]+)["']?\s*$/m.exec(body)?.[1];
-	return redactCapped((named ?? fallback).trim(), 500);
+	return scrubCapped((named ?? fallback).trim(), 500);
 }
 
 // ---------------------------------------------------------------------------
@@ -443,23 +456,23 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 	const skillRows: WarehouseRow[] = [];
 	for (const path of walkFiles(skillsRoot, (name) => name === "SKILL.md").slice(0, options.limit)) {
 		try {
-			const body = redactCapped(readFileSync(path, "utf8"));
+			const body = scrubCapped(readFileSync(path, "utf8"));
 			const dir = dirname(path);
 			const resourceId = relative(skillsRoot, dir) || dir;
 			state.totals.seen++;
 			skillRows.push({
 				resource_kind: "skill",
-				resource_id: redactCapped(resourceId, 500),
+				resource_id: scrubCapped(resourceId, 500),
 				name: skillName(body, dir.split("/").pop() ?? resourceId),
 				body,
-				source_path: redactCapped(path, 1000),
+				source_path: scrubCapped(path, 1000),
 				updated_at: mtimeIso(path),
 				content_hash: contentHashOf("wh_resources", ["skill", resourceId, body]),
 				ingested_at: ingestedAt,
 			});
 		} catch (cause) {
 			state.totals.failed++;
-			writeDlq(state, { source: "files", table: "wh_resources", path: redactCapped(path, 1000), error: errorText(cause) });
+			writeDlq(state, { source: "files", table: "wh_resources", path: scrubCapped(path, 1000), error: errorText(cause) });
 		}
 	}
 	await insertRows(state, "files", "wh_resources", skillRows);
@@ -481,7 +494,7 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 			if (docCount >= maxFiles) break;
 			docCount++;
 			try {
-				const body = redactCapped(readFileSync(path, "utf8"));
+				const body = scrubCapped(readFileSync(path, "utf8"));
 				const sourcePath = relative(repoRoot, path);
 				state.totals.seen++;
 				docRows.push({
@@ -489,7 +502,7 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 					doc_id: sourcePath,
 					title: markdownTitle(body, path.split("/").pop() ?? sourcePath),
 					body,
-					source_path: redactCapped(sourcePath, 1000),
+					source_path: scrubCapped(sourcePath, 1000),
 					commit: "",
 					updated_at: mtimeIso(path),
 					content_hash: contentHashOf("wh_docs", [group.dataset, sourcePath, body]),
@@ -497,7 +510,7 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 				});
 			} catch (cause) {
 				state.totals.failed++;
-				writeDlq(state, { source: "files", table: "wh_docs", path: redactCapped(path, 1000), error: errorText(cause) });
+				writeDlq(state, { source: "files", table: "wh_docs", path: scrubCapped(path, 1000), error: errorText(cause) });
 			}
 		}
 	}
@@ -517,11 +530,11 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	const entries = await readMemorySource(pgUrl, options.limit);
 	const memoryRows: WarehouseRow[] = entries.map((row) => {
 		const entryId = String(row.id ?? "");
-		const body = redactCapped(String(row.body ?? ""));
+		const body = scrubCapped(String(row.body ?? ""));
 		const createdAt = toIsoTimestamp(row.created);
 		return {
 			entry_id: entryId,
-			subject: redactCapped(String(row.subject ?? "")),
+			subject: scrubCapped(String(row.subject ?? "")),
 			body,
 			scope: String(row.scope ?? ""),
 			kind: String(row.kind ?? ""),
@@ -548,7 +561,7 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 		return {
 			graph_id: graphId,
 			node_id: nodeId,
-			title: redactCapped(String(row.linear_identifier ?? nodeId)),
+			title: scrubCapped(String(row.linear_identifier ?? nodeId)),
 			status: String(row.state ?? ""),
 			surface: String(row.claimed_by ?? ""),
 			updated_at: updatedAt,
@@ -581,7 +594,7 @@ async function syncEvents(state: SyncState, options: SyncOptions): Promise<void>
 			continue;
 		}
 		const ts = toIsoTimestamp(row.ts);
-		const summary = redactCapped(String(row.summary ?? ""));
+		const summary = scrubCapped(String(row.summary ?? ""));
 		eventRows.push({
 			event_id: eventId,
 			ts,

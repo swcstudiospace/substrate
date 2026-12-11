@@ -63,11 +63,17 @@ function toSourceRows(rows: ReadonlyArray<Record<string, unknown>>): DatabendSou
 	});
 }
 
+/** A plain row object (not null, not an array) narrowed from an unknown container. */
+function isRecordRow(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. */
 async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourceRow[]> {
 	const sql = new SQL(pgUrl);
-	const rows = (await sql.unsafe(statement)) as unknown as Array<Record<string, unknown>>;
-	return toSourceRows(rows);
+	const result: unknown = await sql.unsafe(statement);
+	if (!Array.isArray(result)) return [];
+	return toSourceRows(result.filter(isRecordRow));
 }
 
 /**
@@ -113,20 +119,26 @@ async function ledgerQuery(env: LedgerEnvRecord, statement: string): Promise<Arr
 	});
 	const text = await response.text();
 	if (!response.ok) throw new Error(`ledger query failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
-	let body: { error?: string; output?: Array<{ records?: { schema?: { column_schemas?: Array<{ name: string }> }; rows?: unknown[][] } }> };
+	let parsed: unknown;
 	try {
-		body = JSON.parse(text) as typeof body;
+		parsed = JSON.parse(text);
 	} catch {
 		throw new Error(`ledger returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	if (body.error) throw new Error(`ledger query failed: ${redact(body.error).slice(0, 300)}`);
-	const records = body.output?.[0]?.records;
-	if (!records?.rows) return [];
-	const columns = records.schema?.column_schemas?.map((column) => column.name) ?? [];
-	return records.rows.map((cells) => {
+	const body = isRecordRow(parsed) ? parsed : {};
+	if (body.error) throw new Error(`ledger query failed: ${redact(String(body.error)).slice(0, 300)}`);
+	const output = Array.isArray(body.output) ? body.output : [];
+	const records = output.length > 0 && isRecordRow(output[0]) ? output[0] : null;
+	const inner = records !== null && isRecordRow(records.records) ? records.records : null;
+	if (inner === null || !Array.isArray(inner.rows)) return [];
+	const schema = isRecordRow(inner.schema) ? inner.schema : null;
+	const columnSchemas = schema !== null && Array.isArray(schema.column_schemas) ? schema.column_schemas : [];
+	const columns = columnSchemas.map((column) => (isRecordRow(column) ? column.name : undefined)).filter((name): name is string => typeof name === "string");
+	return inner.rows.map((cells) => {
 		const row: Record<string, unknown> = {};
+		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];
 		columns.forEach((name, index) => {
-			row[name] = cells[index];
+			row[name] = values[index];
 		});
 		return row;
 	});
