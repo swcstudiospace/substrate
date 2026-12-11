@@ -81,11 +81,11 @@ describe("the corpus row (phase 70)", () => {
 });
 
 describe("buildFabricStatus", () => {
-	test("reports exactly the nine resources, in report order, anda between hindsight and tei, the corpus last", () => {
+	test("reports exactly the ten resources, in report order, databend after tei, the corpus last", () => {
 		const status = buildFabricStatus(healthyFacts());
 		expect(status.resources.map((row) => row.resource)).toEqual([...FABRIC_RESOURCES]);
 		expect(status.resources.at(-1)?.resource).toBe("corpus");
-		expect(FABRIC_RESOURCES).toHaveLength(9);
+		expect(FABRIC_RESOURCES).toHaveLength(10);
 	});
 
 	test("an unconfigured TEI is unconfigured with no detail; a configured one carries its model, dimension and latency and never a URL", () => {
@@ -106,6 +106,21 @@ describe("buildFabricStatus", () => {
 		expect(rowOf(withService("tei", { answered: null }), "tei").state).toBe("unavailable");
 		expect(rowOf(withService("tei", { breaker: "open" }), "tei").state).toBe("unavailable");
 		expect(rowOf(withService("tei", { breaker: "half-open" }), "tei").state).toBe("degraded");
+	});
+
+	test("an unconfigured Databend is unconfigured with no detail; a configured one carries its version, database and latency", () => {
+		expect(rowOf(unconfiguredFacts(), "databend")).toMatchObject({ state: "unconfigured", endpointClass: "unset" });
+		expect(rowOf(unconfiguredFacts(), "databend").detail).toBeUndefined();
+		const row = rowOf(healthyFacts(), "databend");
+		expect(row).toMatchObject({ state: "ok", endpointClass: "loopback", source: "probe().databend", detail: { version: "test-version", database: "substrate_warehouse", latencyMs: 12 } });
+		expect(JSON.stringify(row)).not.toContain("http");
+	});
+
+	test("a configured Databend that does not answer or whose breaker is open is unavailable, a half-open one degraded", () => {
+		expect(rowOf(withService("databend", { answered: false }), "databend").state).toBe("unavailable");
+		expect(rowOf(withService("databend", { answered: null }), "databend").state).toBe("unavailable");
+		expect(rowOf(withService("databend", { breaker: "open" }), "databend").state).toBe("unavailable");
+		expect(rowOf(withService("databend", { breaker: "half-open" }), "databend").state).toBe("degraded");
 	});
 
 	test("a resource nothing configures is unconfigured and never ok", () => {
@@ -184,7 +199,7 @@ describe("buildFabricStatus", () => {
 		expect(rowOf(facts, "dragonfly").endpointClass).toBe("direct");
 	});
 
-	test("counts add up to the nine rows", () => {
+	test("counts add up to the ten rows", () => {
 		const status = buildFabricStatus(withService("greptime", { answered: false }));
 		const total = status.counts.ok + status.counts.degraded + status.counts.unavailable + status.counts.unconfigured;
 		expect(total).toBe(FABRIC_RESOURCES.length);

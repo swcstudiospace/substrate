@@ -34,6 +34,7 @@ export function buildFabricCompliance(input: {
 		teiEndpointCheck(facts),
 		teiModelDriftCheck(facts),
 		andaEndpointCheck(facts),
+		databendEndpointCheck(facts),
 		auditCheck(),
 		secretFreeReportCheck(status, suggestions),
 		...status.resources.map(resourceCheck),
@@ -207,6 +208,21 @@ function andaEndpointCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `direct endpoint under policy ${facts.endpointPolicy}: anda is neither loopback nor in the proxy allow list` };
 	}
 	return { id, status: "PASS", evidence: `anda endpoint is ${endpointClass}` };
+}
+
+/**
+ * The Databend warehouse's endpoint is loopback or an allowed proxy. The text sent to it is warehouse
+ * content, so a `DATABEND_URL` that reaches the public network is a FAIL under either policy; an unset
+ * one is not applicable, never a pass.
+ */
+function databendEndpointCheck(facts: FabricFacts): FabricCheck {
+	const id = "databend-endpoint-private";
+	const endpointClass = facts.databend.endpointClass;
+	if (endpointClass === null) return { id, status: "NOT_APPLICABLE", evidence: "Databend is not configured" };
+	if (endpointClass === "direct") {
+		return { id, status: "FAIL", evidence: `direct endpoint under policy ${facts.endpointPolicy}: databend is neither loopback nor in the proxy allow list` };
+	}
+	return { id, status: "PASS", evidence: `databend endpoint is ${endpointClass}` };
 }
 
 /** Every fabric tool is a read, so each must have an explicit fail-open audit decision. */

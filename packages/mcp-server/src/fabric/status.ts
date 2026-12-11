@@ -1,5 +1,5 @@
 /**
- * Aggregate status across the nine fabric resources (phase 51, SOTA-07; the embedding service joined in phase 64 and the corpus in phase 70). Pure: it reads a facts object and
+ * Aggregate status across the ten fabric resources (phase 51, SOTA-07; the embedding service joined in phase 64, the corpus in phase 70 and the Databend warehouse in ADR 0016). Pure: it reads a facts object and
  * returns rows, so it is testable without a service, a socket or a clock.
  *
  * State rules, applied in this order for a service row:
@@ -89,7 +89,7 @@ export function corpusRow(facts: FabricFacts): FabricResourceStatus {
 	return { ...base, state: "ok", source: "corpus.slo", detail };
 }
 
-/** The nine rows in report order, with per-state counts. Pure. */
+/** The ten rows in report order, with per-state counts. Pure. */
 export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	const at = facts.checkedAt;
 	const resources: FabricResourceStatus[] = [
@@ -100,6 +100,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 		serviceRow("hindsight", "not-applicable", facts.services.hindsight, at),
 		andaRow(facts, at),
 		teiRow(facts, at),
+		databendRow(facts, at),
 		proxyRow(facts),
 		corpusRow(facts),
 	];
@@ -114,6 +115,14 @@ function teiRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
 	if (!facts.services.tei.configured) return row;
 	const { model, observedModel, modelSource, dimension, latencyMs } = facts.tei;
 	return { ...row, detail: { model, observedModel, modelSource, dimension, latencyMs } };
+}
+
+/** The Databend warehouse's row: its class is `DATABEND_URL`'s, and a configured one carries the version, database and latency the client saw. */
+function databendRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
+	const row = serviceRow("databend", facts.databend.endpointClass ?? "unset", facts.services.databend, checkedAt);
+	if (!facts.services.databend.configured) return row;
+	const { version, database, latencyMs } = facts.databend;
+	return { ...row, detail: { version, database, latencyMs } };
 }
 
 /** The Anda nexus's row: its class is its URL's, and a configured one carries the version, the latency and the lifecycle the client saw. */

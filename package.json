@@ -47,6 +47,7 @@
     "probe:anda": "bun scripts/anda-probe.ts",
     "setup:anda": "bun scripts/anda-setup.ts",
     "reconcile": "bun scripts/reconcile.ts",
+    "databend:sync": "bun scripts/databend-sync.ts",
     "doctor:runtime": "bun scripts/doctor-runtime.ts",
     "advisor:promote": "bun scripts/promote-advisor.ts",
     "config:reference": "bun scripts/config-reference.ts",

@@ -18,6 +18,7 @@ import {
 	DATASOURCE_TYPE,
 	DATASOURCE_UID,
 	DEFAULT_OUT_DIR,
+	FABRIC_SERIES,
 	SLO_SERIES,
 	STEP_OPTIONS,
 	WINDOW_OPTIONS,
@@ -353,17 +354,22 @@ describe("the threshold lines are the catalogue's targets", () => {
 });
 
 describe("the fabric panels (phase 51)", () => {
-	test("each of the nine fabric resources draws exactly one panel, reading an allow-listed series", () => {
+	test("each fabric resource with a series draws exactly one panel; databend is the named gap", () => {
 		const planes = parse(buildDashboards(), "substrate-data-planes.json");
 		const fabric = planes.panels.filter((panel) => panel.title.startsWith("Fabric: "));
-		expect(FABRIC_RESOURCES).toHaveLength(9);
-		expect(fabric).toHaveLength(FABRIC_RESOURCES.length);
-		for (const resource of FABRIC_RESOURCES) {
+		expect(FABRIC_RESOURCES).toHaveLength(10);
+		const drawn = FABRIC_RESOURCES.filter((resource) => FABRIC_SERIES[resource] !== null);
+		expect(drawn).toHaveLength(9);
+		expect(fabric).toHaveLength(drawn.length);
+		for (const resource of drawn) {
 			const panels = fabric.filter((panel) => panel.title === `Fabric: ${resource}`);
 			expect(panels).toHaveLength(1);
 			const series = seriesOf(defined(panels[0]));
 			expect(series).not.toBeNull();
 			expect(Object.hasOwn(ALL_METRIC_SERIES, series ?? "")).toBe(true);
 		}
+		// The named gap: databend is an aux plane with no metric series emitted yet, so the builder draws nothing for it.
+		expect(FABRIC_SERIES.databend).toBeNull();
+		expect(fabric.some((panel) => panel.title === "Fabric: databend")).toBe(false);
 	});
 });

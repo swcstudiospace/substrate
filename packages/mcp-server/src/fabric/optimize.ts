@@ -242,6 +242,17 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	const databend = rows.get("databend");
+	if (databend?.state === "degraded") {
+		found.push({
+			id: "databend-degraded",
+			resource: "databend",
+			action: "The Databend warehouse answers but its breaker is half-open. Check its endpoint and breaker; authoritative planes keep serving meanwhile.",
+			evidence: `state degraded; source: ${databend.source}`,
+			severity: "attention",
+		});
+	}
+
 	// A2 (SB-9 economics in facts): a scarce plane carrying served load, or any plane
 	// recording failures, is evidence enough for one suggestion per plane.
 	for (const econ of facts.embedding?.economics ?? []) {

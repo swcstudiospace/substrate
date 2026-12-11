@@ -16,6 +16,7 @@ function snapshot(): FabricHealthView {
 		eventBus: { enabled: true },
 		tei: { model: "test-model", observedModel: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
 		anda: { version: null, latencyMs: null, lifecycle: "unconfigured" },
+		databend: { version: "test-version", database: "substrate_warehouse", latencyMs: 12 },
 	embedding: { planes: [], economics: [] },
 		memoryExpiry: { mode: "report", expiredServedInLastBrief: 0 },
 		stateReflect: { lagSeconds: 12, stale: false },
@@ -38,6 +39,7 @@ function snapshot(): FabricHealthView {
 			lightrag: { state: "closed" },
 			tei: { state: "closed" },
 			anda: null,
+			databend: { state: "closed" },
 		},
 	};
 }
@@ -51,6 +53,7 @@ function healthyParts(): FabricHealthParts {
 		lightrag: Promise.resolve(true),
 		tei: Promise.resolve(true),
 		anda: Promise.resolve(null),
+		databend: Promise.resolve(true),
 	};
 }
 
@@ -70,9 +73,10 @@ function sources(overrides: Partial<FabricSources> = {}): FabricSources {
 		config: {
 			endpointPolicy: "enforce",
 			endpointClasses: { greptime: "proxy" },
-			configured: { dragonfly: true, "timescaledb-index": true, greptime: true, lightrag: true, hindsight: true, tei: true, anda: false },
+			configured: { dragonfly: true, "timescaledb-index": true, greptime: true, lightrag: true, hindsight: true, tei: true, anda: false, databend: true },
 			teiEndpoint: "loopback",
 			andaEndpoint: null,
+			databendEndpoint: "loopback",
 			dragonflyRefused: false,
 			corpusEnabled: true,
 			docsSlo: { ...SLO_DEFAULTS },
@@ -96,6 +100,16 @@ describe("gatherFabricFacts", () => {
 		expect(rowOf(facts, "greptime").state).toBe("ok");
 		expect(rowOf(facts, "timescaledb-index").state).toBe("ok");
 		expect(facts.railway).toEqual({ status: "ok", projectedMonthlyUsd: 3, budgetUsd: 50 });
+	});
+
+	test("the warehouse that answers is ok with its detail; one that never answers is unavailable and named", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect(rowOf(facts, "databend")).toMatchObject({ state: "ok", endpointClass: "loopback", source: "probe().databend", detail: { version: "test-version", database: "substrate_warehouse", latencyMs: 12 } });
+		const silent = await gatherFabricFacts(
+			sources({ health: () => ({ ...healthyParts(), databend: never<boolean | null>() }) }),
+			{ deadlineMs: 20 },
+		);
+		expect(rowOf(silent, "databend")).toMatchObject({ state: "unavailable", source: "probe().databend: timeout" });
 	});
 
 	test("a plane that never answers is unavailable with the timeout reason, and the others keep their real state", async () => {

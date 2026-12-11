@@ -37,6 +37,7 @@ export function healthyServices(): Record<ServiceName, ServiceReading> {
 		hindsight: readyService("health().planes.hindsight"),
 		anda: absentService(),
 		tei: readyService("probe().tei"),
+		databend: readyService("probe().databend"),
 	};
 }
 
@@ -49,6 +50,7 @@ export function healthyFacts(overrides: Partial<FabricFacts> = {}): FabricFacts 
 		services: healthyServices(),
 		tei: { endpointClass: "loopback", model: "test-model", observedModel: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
 		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
+		databend: { endpointClass: "loopback", version: "test-version", database: "substrate_warehouse", latencyMs: 12 },
 		cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0 },
 		eventBusEnabled: true,
 		outbox: { parked: 0, oldestAt: null },
@@ -68,6 +70,7 @@ export function unconfiguredFacts(): FabricFacts {
 		hindsight: absentService(),
 		anda: absentService(),
 		tei: absentService(),
+		databend: absentService(),
 	};
 	return {
 		checkedAt: CHECKED_AT,
@@ -76,6 +79,7 @@ export function unconfiguredFacts(): FabricFacts {
 		services,
 		tei: { endpointClass: null, model: null, observedModel: null, modelSource: "none", dimension: null, latencyMs: null },
 		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
+		databend: { endpointClass: null, version: null, database: "substrate_warehouse", latencyMs: null },
 		cache: null,
 		eventBusEnabled: null,
 		outbox: { parked: 0, oldestAt: null },

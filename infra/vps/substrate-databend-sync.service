@@ -1,0 +1,47 @@
+[Unit]
+Description=Agent Substrate Databend warehouse sync: one ETL pass from files, Postgres memory/graph and the Greptime ledger into substrate_warehouse (substrate-databend-sync.timer; staged, opt-in; read-only against every authoritative store)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-mcp.service
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/databend-sync.ts
+
+[Service]
+Type=oneshot
+# `bun scripts/databend-sync.ts --source=all` runs one pass and exits: it walks the
+# skills tree and the repo docs/planning markdown, reads memory_entries/graph_nodes
+# from Postgres (only when SUBSTRATE_PG_URL is set) and agent_events/anchors from
+# Greptime (only when GREPTIME_URL is set), redacts everything, dedupes by
+# content_hash and inserts into the derived Databend warehouse only. Each source
+# fails open on its own; the script exits non-zero only when Databend itself is
+# unreachable. A failed batch lands in the DLQ under the state directory below.
+# Staged, not installed; the timer is substrate-databend-sync.timer.
+EnvironmentFile=-/etc/substrate/substrate.env
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/databend-sync.ts --source=all
+
+StateDirectory=substrate/databend-sync
+StateDirectoryMode=0700
+Environment=SUBSTRATE_DATABEND_DLQ_PATH=/var/lib/substrate/databend-sync/dlq.jsonl
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-databend-sync
+
+Slice=substrate.slice
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=512M
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/substrate/databend-sync
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -147,6 +147,37 @@ export function teiFromEnv(env: Record<string, string | undefined> = process.env
 	};
 }
 
+/** Default per-request timeout of the Databend warehouse client, ms (`SUBSTRATE_DATABEND_TIMEOUT_MS`). */
+export const DEFAULT_DATABEND_TIMEOUT_MS = 4000;
+/** Default warehouse database (`SUBSTRATE_DATABEND_DB`): the ADR 0016 shared contract name. */
+export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
+
+/**
+ * The Databend derived-warehouse reach (ADR 0016). `DATABEND_URL` names the HTTP query endpoint;
+ * `DATABEND_USER` (default `root`) and `DATABEND_PASSWORD` (may be empty on loopback) go out as Basic
+ * auth and are never logged or reported. `database` is `SUBSTRATE_DATABEND_DB`.
+ */
+export interface DatabendConfig {
+	url: string;
+	user: string;
+	password?: string;
+	database: string;
+	timeoutMs: number;
+}
+
+/** The Databend warehouse reach, or null when `DATABEND_URL` is unset. A bad number falls back to its default, never a crash. */
+export function databendFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig | null {
+	const url = env.DATABEND_URL?.trim().replace(/\/+$/, "");
+	if (!url) return null;
+	return {
+		url,
+		user: env.DATABEND_USER?.trim() || "root",
+		password: env.DATABEND_PASSWORD ?? "",
+		database: env.SUBSTRATE_DATABEND_DB?.trim() || DEFAULT_DATABEND_DATABASE,
+		timeoutMs: boundedInt(env.SUBSTRATE_DATABEND_TIMEOUT_MS, DEFAULT_DATABEND_TIMEOUT_MS, 100, 120_000),
+	};
+}
+
 /** Default per-request timeout of the Anda client, ms (`SUBSTRATE_ANDA_TIMEOUT_MS`). */
 export const DEFAULT_ANDA_TIMEOUT_MS = 4000;
 
@@ -411,6 +442,8 @@ export interface SubstrateConfig {
 	lightragQueryModeRejected: boolean;
 	/** The TEI reach, or null when `TEI_URL` is unset (`teiFromEnv`). Null makes every embed answer `not-configured`. */
 	tei: TeiConfig | null;
+	/** The Databend warehouse reach, or null when `DATABEND_URL` is unset (`databendFromEnv`). Null makes every warehouse call answer `not-configured` and sends nothing. */
+	databend: DatabendConfig | null;
 	/** The Anda brain reach, or null when neither Anda URL is set (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
 	anda: AndaConfig | null;
 	/** `SUBSTRATE_EMBED_CACHE` and its TTL: the Dragonfly cache of embeddings, off by default. */
@@ -1255,6 +1288,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		docsBackendRejected: docsBackendPick.rejected,
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
+		databend: databendFromEnv(env),
 		anda: andaFromEnv(env),
 		embedCache: embedCacheFromEnv(env),
 		railwayHosting: railwayHostingFromEnv(env),
@@ -2044,6 +2078,8 @@ export interface DbEndpointSettings {
 	classes: Partial<Record<DbPlane, EndpointClass>>;
 	/** The class of `TEI_URL` (phase 64), present only when it is set. Held apart: TEI is not a database plane. */
 	tei?: EndpointClass;
+	/** The class of `DATABEND_URL` (ADR 0016), present only when it is set. Held apart: the warehouse is not a database plane. */
+	databend?: EndpointClass;
 	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
 }
@@ -2112,6 +2148,17 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 		if (policy === "enforce" && andaClass === "direct") {
 			throw new ConfigError(
 				`${chosenAndaUrl.variable} is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; ` +
+					"point it at a loopback forwarder, or list its host:port in SUBSTRATE_DB_PROXY_ALLOW",
+			);
+		}
+	}
+	const databendUrl = env.DATABEND_URL?.trim();
+	if (databendUrl) {
+		const databendClass = classifyEndpoint("databend", databendUrl, allow);
+		result.databend = databendClass;
+		if (policy === "enforce" && databendClass === "direct") {
+			throw new ConfigError(
+				"DATABEND_URL is a direct endpoint, which SUBSTRATE_DB_ENDPOINT_POLICY=enforce refuses; " +
 					"point it at a loopback forwarder, or list its host:port in SUBSTRATE_DB_PROXY_ALLOW",
 			);
 		}
