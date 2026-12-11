@@ -42,3 +42,10 @@
 - Outstanding GSD phases 46/61/66/67/68/71/74/78: unchanged operator-gated live proofs remain gated. Warehouse coverage now provides a databend→authoritative reconciliation read (counts + newest ingested_at per table) usable by phase 78 cross-layer work; no phase verdict changed.
 - Off-host backup of the Databend volume: runbook procedure written, not yet scheduled (operator decision; derived data is rebuildable by resync).
 - Root password on Databend: empty on loopback-only bind; must set before any non-loopback exposure (runbook).
+
+## Ship evidence (appended after PR)
+
+- PR: https://github.com/swcstudiospace/substrate/pull/333 (base main; branch also carries Wave H 487995ee, since merged to main as PR #330 — merge conflict resolved by union in gather.ts/status.ts). Mergeable: MERGEABLE.
+- CI on 3b161a1477: GREEN — run 48712235015 (Typecheck ✓, Lint ✓, Tests ✓, Python ✓, Repo locks ✓). First CI run had 11 fails, all this PR's new units/registry/ratchet/redaction items; fixed in 3b161a14 (sandbox drop-ins measured 5.8<=6.0 and 4.7<=5.0, env-registry rows, cast-free parses, scrub renames) and re-verified locally before push.
+- Code Review: NOT obtained (no score claimed). Muse leg quota-exhausted until 2026-12-14; Qwen leg E2BIG in CI and backend-empty locally; OpenRouter omp leg E2BIG in CI; Codex local 401; Greptile repo unconnected. Evidence posted on PR #333 (comment 7609806383). Orchestrator did not merge: gate requires recorded 5/5 + green CI, and today's HITL chose Qwen/OpenRouter review over the STATE quota-window green-CI-only note; operator may merge manually under that note or after a review leg runs.
+- Trackers: Linear SPE-47693 + nodes SPE-47700..47706 linked to PR #333 and moved In Review; Notion graph Task row PR fields set (PR State Open, Checks Blocked—review legs infra); v1.12 Notion page created. Sub-issues close on merge, not before.
