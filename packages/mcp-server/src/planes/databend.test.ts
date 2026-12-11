@@ -7,9 +7,12 @@ import { describe, expect, test } from "bun:test";
 import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
 import type { DatabendConfig } from "../config.ts";
 import {
+	SEARCH_KIND_ORDER,
 	WH_TABLES,
+	WH_VIEWS,
 	buildCoverageSql,
 	buildSearchSql,
+	buildViewCountSql,
 	clampSearchLimit,
 	createDatabendClient,
 	databendOp,
@@ -183,6 +186,23 @@ describe("search escaping and bounds", () => {
 		expect(sql).toContain("LIMIT 5");
 	});
 
+	test("buildSearchSql ranks by kind priority then recency", () => {
+		const sql = buildSearchSql("needle", 5);
+		expect(SEARCH_KIND_ORDER).toEqual(["memory", "resource", "doc", "event"]);
+		const orderBy = sql.slice(sql.indexOf("ORDER BY"));
+		expect(orderBy).toContain("CASE kind WHEN 'memory' THEN 0 WHEN 'resource' THEN 1 WHEN 'doc' THEN 2 WHEN 'event' THEN 3 ELSE 4 END");
+		expect(orderBy).toContain("updated_at DESC");
+		expect(orderBy.indexOf("CASE kind")).toBeLessThan(orderBy.indexOf("updated_at DESC"));
+	});
+
+	test("buildSearchSql surface filter touches only the surface-carrying branches", () => {
+		const sql = buildSearchSql("needle", 5, undefined, { surface: "claude-code" });
+		expect(sql.split("surface = 'claude-code'").length - 1).toBe(2);
+		expect(buildSearchSql("needle", 5)).not.toContain("surface =");
+		const escaped = buildSearchSql("needle", 5, undefined, { surface: "a'b" });
+		expect(escaped).toContain("surface = 'a\\'b'");
+	});
+
 	test("search parses hits onto the WarehouseHit shape, and an empty term sends nothing", async () => {
 		const hit = queryResponse(
 			["kind", "id", "title", "snippet", "source", "content_hash", "updated_at"],
@@ -209,6 +229,12 @@ describe("coverage", () => {
 		expect(sql).toContain("max(ingested_at)");
 	});
 
+	test("buildViewCountSql counts one view by name", () => {
+		expect(WH_VIEWS).toHaveLength(5);
+		expect(buildViewCountSql("wh_v_steering")).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_v_steering");
+		expect(buildViewCountSql("wh_v_loop_coverage", "other_db")).toContain("other_db.wh_v_loop_coverage");
+	});
+
 	test("coverage parses string counts to numbers, stringifies timestamps, and totals the rows", async () => {
 		const fake = fakeDatabend([
 			queryResponse(["table_name", "rows", "newest_ingested_at"], [
@@ -224,6 +250,13 @@ describe("coverage", () => {
 				tables: [
 					{ table: "wh_events", rows: 12, newestIngestedAt: "2026-01-01 00:00:00" },
 					{ table: "wh_docs", rows: 3, newestIngestedAt: null },
+				],
+				views: [
+					{ table: "wh_v_memory_recent", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_graph_open_leases", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_steering", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_loop_coverage", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_formation_health", rows: 0, newestIngestedAt: null },
 				],
 				totalRows: 15,
 			},

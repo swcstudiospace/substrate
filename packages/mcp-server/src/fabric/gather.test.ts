@@ -80,6 +80,7 @@ function sources(overrides: Partial<FabricSources> = {}): FabricSources {
 			dragonflyRefused: false,
 			corpusEnabled: true,
 			docsSlo: { ...SLO_DEFAULTS },
+			databendFreshnessS: 86400,
 		},
 		...overrides,
 	};
@@ -775,5 +776,35 @@ describe("the shared-context source (H56)", () => {
 		const facts = await gatherFabricFacts(sources({ sharedContextKeys: async () => { throw new Error("boom"); } }));
 		expect("sharedContext" in facts).toBe(false);
 		expect(rowOf(facts, "dragonfly").state).toBe("ok");
+	});
+});
+
+describe("the warehouse coverage source (D2)", () => {
+	test("the newest ingested stamp ages against checkedAt, with the total carried through", async () => {
+		const facts = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T00:00:00.000Z", totalRows: 4321 }) }));
+		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 4321, thresholdS: 86400 });
+	});
+
+	test("the config view's freshness bound is carried into facts.warehouse.thresholdS", async () => {
+		const base = sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T23:59:00.000Z", totalRows: 7 }) });
+		const facts = await gatherFabricFacts({ ...base, config: { ...base.config, databendFreshnessS: 60 } });
+		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T23:59:00.000Z", lagSeconds: 60, totalRows: 7, thresholdS: 60 });
+	});
+
+	test("an absent source keeps today's facts exactly: no warehouse key", async () => {
+		const facts = await gatherFabricFacts(sources());
+		expect("warehouse" in facts).toBe(false);
+	});
+
+	test("a null answer (unconfigured) and a thrown read are silent", async () => {
+		const unconfigured = await gatherFabricFacts(sources({ warehouseCoverage: async () => null }));
+		expect("warehouse" in unconfigured).toBe(false);
+		const broken = await gatherFabricFacts(sources({ warehouseCoverage: async () => { throw new Error("boom"); } }));
+		expect("warehouse" in broken).toBe(false);
+	});
+
+	test("no ingested rows yet reads lag null inside a present warehouse reading", async () => {
+		const facts = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: null, totalRows: 0 }) }));
+		expect(facts.warehouse).toEqual({ newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400 });
 	});
 });

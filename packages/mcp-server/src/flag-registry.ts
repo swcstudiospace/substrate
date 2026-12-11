@@ -849,6 +849,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_DATABEND_TIMEOUT_MS", kind: "number", plane: "warehouse", default: "4000", allowed: "100..120000 ms (clamped)", unset: "4000 ms per request", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{ name: "SUBSTRATE_DATABEND_SYNC_MAX_FILES", kind: "number", plane: "warehouse", default: "500", allowed: "1..200000 (integer; a non-integer or out-of-range value falls back)", unset: "500 doc files per sync run; the run's --limit can only lower the count further", readBy: "scripts/databend-sync.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{ name: "SUBSTRATE_DATABEND_DLQ_PATH", kind: "string", plane: "warehouse", default: "/tmp/substrate-databend-dlq.jsonl", allowed: "path of the sync dead-letter JSONL file", unset: "/tmp/substrate-databend-dlq.jsonl", readBy: "scripts/databend-sync.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
+	{ name: "SUBSTRATE_DATABEND_FRESHNESS_S", kind: "number", plane: "warehouse", default: "86400", allowed: "whole seconds 60..2592000 (clamped; an unparseable value falls back to 86400)", unset: "86400 s (one day): warehouse ingests older than this read stale in the fabric (warehouse-stale suggestion, warehouse-freshness check)", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/databend-warehouse.md" },
 	{
 		name: "SUBSTRATE_ANDA",
 		kind: "mode",

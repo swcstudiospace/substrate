@@ -55,7 +55,7 @@ async function connect(
 	greptime: unknown,
 	surface: Surface | null = "omp",
 	env: Record<string, string> = {},
-	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
+	deps: { cache?: ReadThroughCache; lightragFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; databendFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; planning?: { fs: PlanningFs; presence: null } } = {},
 ) {
 	const config = loadConfig(env);
 	const authority = createTestLiveSessionAuthority();
@@ -1582,5 +1582,35 @@ describe("docs_lightrag_query runs through the LightRAG plane client and its bre
 			{ query: "how do the planes relate?", mode: "mix", top_k: 10, only_need_context: true },
 			{ query: "an explicit mode question", mode: "local", top_k: 3, only_need_context: true },
 		]);
+	});
+});
+
+describe("warehouse_search surface filter (G4)", () => {
+	test("the surface option reaches the warehouse query; omitting it searches unfiltered", async () => {
+		const sqls: string[] = [];
+		const databendFetch = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const raw: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+			const sql: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "sql") : undefined;
+			sqls.push(typeof sql === "string" ? sql : "");
+			const names = ["kind", "id", "title", "snippet", "source", "content_hash", "updated_at"];
+			return Response.json({
+				state: "Succeeded",
+				schema: names.map((name) => ({ name, type: "String" })),
+				data: [["memory", "m1", "needle title", "needle snippet", "omp", "hash1", "2026-10-20T00:00:00.000Z"]],
+				error: null,
+			});
+		};
+		const { client } = await connect(ledger().greptime, "omp", { DATABEND_URL: "http://127.0.0.1:18000" }, { databendFetch });
+		const filtered = await call(client, "warehouse_search", { query: "needle", surface: "omp", limit: 5 });
+		expect(filtered.isError).toBe(false);
+		expect(filtered.json()).toMatchObject({ state: "ok", hits: [{ id: "m1" }] });
+		expect(sqls).toHaveLength(1);
+		expect(sqls[0]).toContain("needle");
+		expect(sqls[0]).toContain("omp");
+		const unfiltered = await call(client, "warehouse_search", { query: "needle" });
+		expect(unfiltered.json()).toMatchObject({ state: "ok" });
+		expect(sqls).toHaveLength(2);
+		expect(sqls[1]).toContain("needle");
+		expect(sqls[1]).not.toContain("'omp'");
 	});
 });

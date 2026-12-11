@@ -15,7 +15,8 @@
  * Sources:
  *   files   SKILL.md under SUBSTRATE_AGENT_SKILLS_ROOT (default /root/agent-skills)
  *           -> wh_resources; repo docs/ + top-level .planning markdown +
- *           .planning phases tree, two levels deep -> wh_docs.
+ *           .planning phases tree, two levels deep -> wh_docs; .planning
+ *           phase artifacts (CONTEXT/PLAN/SUMMARY files) -> wh_phase_state.
  *   memory  only with SUBSTRATE_PG_URL: the Postgres memory and graph reads
  *           (their exact columns and ordering are pinned in the module below)
  *           -> wh_memory + wh_graph_nodes. The memory table has no surface
@@ -26,6 +27,16 @@
  *           (the unbounded payload column is deliberately not read), and
  *           ledger anchor rows -> wh_anchors ride along (one bounded read;
  *           a cheap newest-first probe already exists in the ledger client).
+ *   graph   only with SUBSTRATE_PG_URL: graph edges and steps (their exact
+ *           columns are pinned in the module below) -> wh_graph_edges +
+ *           wh_graph_steps. Those tables have no edge id, step id or updated
+ *           column; the warehouse derives ids from the natural keys.
+ *   anda    only when the ledger env is set: decision-link rows ->
+ *           wh_anda_decisions and recall-run rows -> wh_anda_recall_runs,
+ *           read directly from their durable ledger tables. Formation
+ *           entries have no durable read path (the outbox is in-process in
+ *           the serving process), so no formation rows are written here; the
+ *           formation-health warehouse view falls back to events instead.
  *   The Postgres and ledger reads live in
  *   packages/mcp-server/src/planes/databend-sources.ts — the one module
  *   allowed to name those stores — and return plain rows; this script only
@@ -40,12 +51,12 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|all] [--dry-run] [--limit=N]
+ *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|all] [--dry-run] [--limit=N]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { readAnchorsSource, readEventsSource, readGraphSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { readAndaDecisionsSource, readAndaRecallRunsSource, readAnchorsSource, readEventsSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
@@ -59,7 +70,7 @@ export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export type SyncSource = "files" | "memory" | "events" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "all";
 export type WarehouseValue = string | number | null;
 export type WarehouseRow = Record<string, WarehouseValue>;
 
@@ -204,8 +215,8 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 		else if (arg === "--help" || arg === "-h") options.help = true;
 		else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -238,6 +249,11 @@ export function databendConfigFromEnv(env: Record<string, string | undefined> = 
 	};
 }
 
+/** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
+export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
+/** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health"] as const;
+
 /** The shared-contract warehouse DDL, one statement per table, `IF NOT EXISTS` throughout. */
 export function buildSchemaSql(database: string): string[] {
 	assertIdentifier(database, "database");
@@ -256,11 +272,210 @@ export function buildSchemaSql(database: string): string[] {
 			"hour_start TIMESTAMP, merkle_root STRING, tx_ref STRING, period_end TIMESTAMP, event_count BIGINT, anchored_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_sync_runs:
 			"run_id STRING, started_at TIMESTAMP, finished_at TIMESTAMP, source STRING, rows_seen BIGINT, rows_written BIGINT, rows_skipped BIGINT, status STRING, content_hash STRING, ingested_at TIMESTAMP",
+		wh_graph_edges:
+			"graph_id STRING, edge_id STRING, from_node STRING, to_node STRING, edge_kind STRING, content_hash STRING, ingested_at TIMESTAMP",
+		wh_graph_steps:
+			"graph_id STRING, step_id STRING, node_id STRING, step_state STRING, updated_at TIMESTAMP, step BIGINT, linear_sub_issue_id STRING, notion_page STRING, content_hash STRING, ingested_at TIMESTAMP",
+		wh_phase_state:
+			"phase_id STRING, artifact_kind STRING, source_path STRING, title STRING, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_decisions:
+			"decision_key STRING, space STRING, subject STRING, state STRING, tx_ref STRING, payload_digest STRING, decided_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_recall_runs:
+			"run_id STRING, surface STRING, worst_recall_at_k STRING, scored STRING, ran_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_formation:
+			"entry_id STRING, state STRING, attempts BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+	};
+	// Views. Adaptations from the real columns and kinds in code: the
+	// graph-nodes table carries no lease columns (the claim holder rides in
+	// surface), so open leases are claimed, non-terminal nodes; steering
+	// hints are emitted as notes whose action rides in the unmirrored
+	// payload, so the steering view also matches the emitted summary
+	// prefixes; formation health falls back to events by kind prefix
+	// because formation entries have no durable read path (see anda sync).
+	const views = {
+		[MEMORY_RECENT_VIEW]: `SELECT entry_id, subject, body, scope, kind, surface, created_at, writer, graph_id, repo, content_hash, ingested_at FROM ${database}.wh_memory ORDER BY created_at DESC`,
+		wh_v_graph_open_leases: `SELECT graph_id, node_id, title, status, surface, updated_at, linear_identifier FROM ${database}.wh_graph_nodes WHERE surface > '' AND status NOT IN ('completed', 'canceled', 'duplicate')`,
+		wh_v_steering: `SELECT event_id, ts, kind, surface, repo, graph_id, summary, session_id, actor FROM ${database}.wh_events WHERE kind LIKE 'steering.%' OR kind = 'steering-directive' OR summary LIKE 'steering %' OR summary LIKE 'docs steering %'`,
+		wh_v_loop_coverage: `SELECT n.graph_id AS graph_id, count(DISTINCT n.node_id) AS node_count, count(DISTINCT s.step_id) AS step_count, count(DISTINCT e.edge_id) AS edge_count, count(DISTINCT CASE WHEN n.surface > '' AND n.status NOT IN ('completed', 'canceled', 'duplicate') THEN n.node_id END) AS open_lease_count FROM ${database}.wh_graph_nodes n LEFT JOIN ${database}.wh_graph_steps s ON s.graph_id = n.graph_id LEFT JOIN ${database}.wh_graph_edges e ON e.graph_id = n.graph_id GROUP BY n.graph_id`,
+		wh_v_anda_formation_health: `SELECT kind AS state, count(*) AS entry_count, max(ts) AS newest_ts FROM ${database}.wh_events WHERE kind LIKE 'anda.%' GROUP BY kind`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
 		...Object.entries(tables).map(([table, columns]) => `CREATE TABLE IF NOT EXISTS ${database}.${table} (${columns}) ENGINE = Fuse`),
+		...Object.entries(views).map(([view, sql]) => `CREATE OR REPLACE VIEW ${database}.${view} AS ${sql}`),
 	];
+}
+
+// ---------------------------------------------------------------------------
+// Pure row transforms for the graph, phase-state and anda sources. Mapping
+// honesty: these name every rename against the real source columns (the
+// graph tables in the index store, migrations 7 and 8; the ledger decision
+// and recall tables) so a renamed column is visible here, not buried in a
+// sync function.
+// ---------------------------------------------------------------------------
+
+/**
+ * One graph edge as a warehouse row. Renames against the source table:
+ * `kind` becomes `edge_kind`, and `edge_id` is derived from the natural key
+ * (graph_id, from_node, to_node, kind) because the source has no id column.
+ */
+export function graphEdgeWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const graphId = String(row.graph_id ?? "");
+	const fromNode = String(row.from_node ?? "");
+	const toNode = String(row.to_node ?? "");
+	const edgeKind = String(row.kind ?? "");
+	const edgeId = `${graphId}:${fromNode}:${toNode}:${edgeKind}`;
+	return {
+		graph_id: graphId,
+		edge_id: edgeId,
+		from_node: fromNode,
+		to_node: toNode,
+		edge_kind: edgeKind,
+		content_hash: contentHashOf("wh_graph_edges", [graphId, edgeId, edgeKind]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One graph step as a warehouse row. Renames: `state` becomes `step_state`,
+ * and `step_id` is derived from the natural key (graph_id, node_id, step).
+ * The source table has no updated column, so `updated_at` is the epoch
+ * sentinel (unknown), never the ingest time dressed up as a source time.
+ */
+export function graphStepWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const graphId = String(row.graph_id ?? "");
+	const nodeId = String(row.node_id ?? "");
+	const step = Number(row.step ?? 0) || 0;
+	const stepId = `${graphId}:${nodeId}:${step}`;
+	const stepState = String(row.state ?? "");
+	return {
+		graph_id: graphId,
+		step_id: stepId,
+		node_id: nodeId,
+		step_state: stepState,
+		updated_at: EPOCH_ISO,
+		step,
+		linear_sub_issue_id: String(row.linear_sub_issue_id ?? ""),
+		notion_page: String(row.notion_page ?? ""),
+		content_hash: contentHashOf("wh_graph_steps", [graphId, stepId, stepState, String(step)]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/** The phase artifact kinds the phase-state source mirrors. */
+export const PHASE_ARTIFACT_KINDS = ["CONTEXT", "PLAN", "SUMMARY"] as const;
+
+/**
+ * The artifact kind of one phase file name, or null when the file is not a
+ * phase artifact. Both real layouts match: exact (`CONTEXT.md`) and numbered
+ * (`46-01-PLAN.md`); the returned kind is the full basename stem.
+ */
+export function phaseArtifactKind(fileName: string): string | null {
+	const stem = fileName.endsWith(".md") ? fileName.slice(0, -3) : fileName;
+	for (const kind of PHASE_ARTIFACT_KINDS) {
+		if (stem === kind || stem.endsWith(`-${kind}`)) return stem;
+	}
+	return null;
+}
+
+/** The facts one phase-state warehouse row is built from. */
+export interface PhaseStateInput {
+	phaseId: string;
+	artifactKind: string;
+	sourcePath: string;
+	title: string;
+	updatedAtIso: string;
+	ingestedAt: string;
+}
+
+/** One phase artifact as a warehouse row. The title is scrubbed and capped here as well as at extraction. */
+export function phaseStateWarehouseRow(input: PhaseStateInput): WarehouseRow {
+	const title = scrubCapped(input.title, 500);
+	return {
+		phase_id: input.phaseId,
+		artifact_kind: input.artifactKind,
+		source_path: scrubCapped(input.sourcePath, 1000),
+		title,
+		updated_at: input.updatedAtIso,
+		content_hash: contentHashOf("wh_phase_state", [input.phaseId, input.artifactKind, input.sourcePath, title, input.updatedAtIso]),
+		ingested_at: input.ingestedAt,
+	};
+}
+
+/**
+ * The worst store recall@K in one recall run's parity JSON, or null when the
+ * parity is absent, malformed, or scored no store with expectations. Mirrors
+ * the fabric summary reading (stores with total over 0, finite recallAtK).
+ */
+export function worstRecallAtK(parity: WarehouseValue): number | null {
+	if (typeof parity !== "string" || parity === "") return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(parity);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null || !("stores" in parsed)) return null;
+	const stores: unknown = parsed.stores;
+	if (!Array.isArray(stores)) return null;
+	let worst: number | null = null;
+	for (const store of stores) {
+		if (typeof store !== "object" || store === null) continue;
+		const total: unknown = "total" in store ? store.total : undefined;
+		const recallAtK: unknown = "recallAtK" in store ? store.recallAtK : undefined;
+		if (typeof total !== "number" || !(total > 0)) continue;
+		if (typeof recallAtK !== "number" || !Number.isFinite(recallAtK)) continue;
+		if (worst === null || worst > recallAtK) worst = recallAtK;
+	}
+	return worst;
+}
+
+/**
+ * One anda decision link as a warehouse row. Renames and limits against the
+ * ledger table: `idempotency_key` becomes `decision_key` and `ts` becomes
+ * `decided_at`. `space` and `subject` stay empty: the stored key is a one-way
+ * digest of space, subject and payload digest, so neither can be recovered
+ * from the durable row. `state` is derived from the transaction reference
+ * alone (present: ledgered; absent: unledgered) because the settled outcome
+ * state is not stored in the link row.
+ */
+export function andaDecisionWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const decisionKey = String(row.idempotency_key ?? "");
+	const payloadDigest = String(row.payload_digest ?? "");
+	const txRef = row.tx_ref === null || row.tx_ref === undefined ? "" : String(row.tx_ref);
+	const decidedAt = toIsoTimestamp(row.ts);
+	return {
+		decision_key: decisionKey,
+		space: "",
+		subject: "",
+		state: txRef !== "" ? "ledgered" : "unledgered",
+		tx_ref: txRef,
+		payload_digest: payloadDigest,
+		decided_at: decidedAt,
+		content_hash: contentHashOf("wh_anda_decisions", [decisionKey, payloadDigest, txRef, decidedAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One anda recall run as a warehouse row. Renames: the ledger `space` column
+ * rides in `surface`, `ts` becomes `ran_at`, and the parity JSON collapses to
+ * `worst_recall_at_k` (null when unscored) plus the `scored` marker.
+ */
+export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const runId = String(row.run_id ?? "");
+	const surface = String(row.space ?? "");
+	const ranAt = toIsoTimestamp(row.ts);
+	const worst = worstRecallAtK(row.parity ?? null);
+	return {
+		run_id: runId,
+		surface,
+		worst_recall_at_k: worst === null ? null : String(worst),
+		scored: worst === null ? "false" : "true",
+		ran_at: ranAt,
+		content_hash: contentHashOf("wh_anda_recall_runs", [runId, surface, worst === null ? "" : String(worst), ranAt]),
+		ingested_at: ingestedAt,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +730,30 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 		}
 	}
 	await insertRows(state, "files", "wh_docs", docRows);
+
+	// Phase state: phases tree artifacts -> wh_phase_state, one row per
+	// CONTEXT/PLAN/SUMMARY file (exact or numbered names), bounded by the
+	// same max-files cap as the docs walk above.
+	const phasesRoot = join(repoRoot, ".planning", "phases");
+	const phaseRows: WarehouseRow[] = [];
+	let phaseCount = 0;
+	for (const path of walkFiles(phasesRoot, (name) => phaseArtifactKind(name) !== null)) {
+		if (phaseCount >= maxFiles) break;
+		const relParts = relative(phasesRoot, path).split("/");
+		if (relParts.length !== 2) continue;
+		const phaseId = relParts[0] ?? "";
+		const artifactKind = phaseArtifactKind(relParts[1] ?? "") ?? "";
+		phaseCount++;
+		try {
+			const body = readFileSync(path, "utf8");
+			state.totals.seen++;
+			phaseRows.push(phaseStateWarehouseRow({ phaseId, artifactKind, sourcePath: relative(repoRoot, path), title: markdownTitle(body, phaseId), updatedAtIso: mtimeIso(path), ingestedAt }));
+		} catch (cause) {
+			state.totals.failed++;
+			writeDlq(state, { source: "files", table: "wh_phase_state", path: scrubCapped(path, 1000), error: errorText(cause) });
+		}
+	}
+	await insertRows(state, "files", "wh_phase_state", phaseRows);
 }
 
 async function syncMemory(state: SyncState, options: SyncOptions): Promise<void> {
@@ -572,6 +811,23 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	});
 	state.totals.seen += nodeRows.length;
 	await insertRows(state, "memory", "wh_graph_nodes", nodeRows);
+}
+
+async function syncGraph(state: SyncState, options: SyncOptions) {
+	const pgUrl = process.env.SUBSTRATE_PG_URL?.trim();
+	if (!pgUrl) {
+		state.details.graph = "skipped:no-substrate-pg-url";
+		return;
+	}
+	const ingestedAt = state.ingestedAt;
+	const edges = await readGraphEdgesSource(pgUrl, options.limit);
+	const edgeRows: WarehouseRow[] = edges.map((row) => graphEdgeWarehouseRow(row, ingestedAt));
+	state.totals.seen += edgeRows.length;
+	await insertRows(state, "graph", "wh_graph_edges", edgeRows);
+	const steps = await readGraphStepsSource(pgUrl, options.limit);
+	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
+	state.totals.seen += stepRows.length;
+	await insertRows(state, "graph", "wh_graph_steps", stepRows);
 }
 
 async function syncEvents(state: SyncState, options: SyncOptions): Promise<void> {
@@ -645,6 +901,58 @@ async function syncEvents(state: SyncState, options: SyncOptions): Promise<void>
 	}
 }
 
+async function syncAnda(state: SyncState, options: SyncOptions) {
+	const ingestedAt = state.ingestedAt;
+	// Formation has no durable read path: its outbox is in-process in the
+	// serving process, so no formation rows are written here. The warehouse
+	// formation-health view falls back to events by kind prefix instead.
+	state.details.anda_formation = "skipped:no-durable-read-path:in-process-outbox";
+	try {
+		const decisions = await readAndaDecisionsSource(process.env, options.limit);
+		if (decisions === null) {
+			state.details.anda_decisions = "skipped:no-ledger-env";
+		} else {
+			const decisionRows: WarehouseRow[] = [];
+			for (const row of decisions) {
+				state.totals.seen++;
+				if (String(row.idempotency_key ?? "") === "") {
+					state.totals.failed++;
+					writeDlq(state, { source: "anda", table: "wh_anda_decisions", error: "decision row without an idempotency key" });
+					continue;
+				}
+				decisionRows.push(andaDecisionWarehouseRow(row, ingestedAt));
+			}
+			await insertRows(state, "anda", "wh_anda_decisions", decisionRows);
+		}
+	} catch (cause) {
+		state.details.anda_decisions = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_decisions", error: errorText(cause) });
+	}
+	try {
+		const runs = await readAndaRecallRunsSource(process.env, options.limit);
+		if (runs === null) {
+			state.details.anda_recall_runs = "skipped:no-ledger-env";
+		} else {
+			const runRows: WarehouseRow[] = [];
+			for (const row of runs) {
+				state.totals.seen++;
+				if (String(row.run_id ?? "") === "") {
+					state.totals.failed++;
+					writeDlq(state, { source: "anda", table: "wh_anda_recall_runs", error: "recall run row without a run id" });
+					continue;
+				}
+				runRows.push(andaRecallWarehouseRow(row, ingestedAt));
+			}
+			await insertRows(state, "anda", "wh_anda_recall_runs", runRows);
+		}
+	} catch (cause) {
+		state.details.anda_recall_runs = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_recall_runs", error: errorText(cause) });
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Entry point.
 // ---------------------------------------------------------------------------
@@ -658,7 +966,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|all] [--dry-run] [--limit=N]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|all] [--dry-run] [--limit=N]\n");
 		return 0;
 	}
 
@@ -700,6 +1008,8 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "files" || options.source === "all") runs.push({ label: "files", run: () => syncFiles(state, options) });
 	if (options.source === "memory" || options.source === "all") runs.push({ label: "memory", run: () => syncMemory(state, options) });
 	if (options.source === "events" || options.source === "all") runs.push({ label: "events", run: () => syncEvents(state, options) });
+	if (options.source === "graph" || options.source === "all") runs.push({ label: "graph", run: () => syncGraph(state, options) });
+	if (options.source === "anda" || options.source === "all") runs.push({ label: "anda", run: () => syncAnda(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

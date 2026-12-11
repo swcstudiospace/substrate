@@ -253,6 +253,18 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 		});
 	}
 
+	// D2: a configured warehouse whose newest ingest is older than the freshness bound in facts.warehouse.thresholdS (from SUBSTRATE_DATABEND_FRESHNESS_S via the config view) is stale; absent or unconfigured fires nothing. The warehouse stays derived either way, so this is advice to re-sync, never a block.
+	const warehouse = facts.warehouse;
+	if (warehouse !== undefined && warehouse.lagSeconds !== null && warehouse.lagSeconds > warehouse.thresholdS) {
+		found.push({
+			id: "warehouse-stale",
+			resource: "databend",
+			action: "The warehouse's newest ingest is past the freshness bound. Re-run the warehouse sync; authoritative planes keep serving meanwhile.",
+			evidence: `warehouse lag ${warehouse.lagSeconds}s exceeds threshold ${warehouse.thresholdS}s; newest ingested_at ${warehouse.newestIngestedAt ?? "unknown"}; ${warehouse.totalRows} row(s)`,
+			severity: "attention",
+		});
+	}
+
 	// A2 (SB-9 economics in facts): a scarce plane carrying served load, or any plane
 	// recording failures, is evidence enough for one suggestion per plane.
 	for (const econ of facts.embedding?.economics ?? []) {

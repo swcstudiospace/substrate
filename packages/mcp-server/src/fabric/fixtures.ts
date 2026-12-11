@@ -51,6 +51,7 @@ export function healthyFacts(overrides: Partial<FabricFacts> = {}): FabricFacts 
 		tei: { endpointClass: "loopback", model: "test-model", observedModel: "test-model", modelSource: "pinned", dimension: 384, latencyMs: 12 },
 		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
 		databend: { endpointClass: "loopback", version: "test-version", database: "substrate_warehouse", latencyMs: 12 },
+		warehouse: { newestIngestedAt: CHECKED_AT, lagSeconds: 60, totalRows: 1234, thresholdS: 86400 },
 		cache: { mode: "on", hits: 90, misses: 10, errors: 0, bypasses: 0 },
 		eventBusEnabled: true,
 		outbox: { parked: 0, oldestAt: null },

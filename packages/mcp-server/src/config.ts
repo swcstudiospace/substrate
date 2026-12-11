@@ -149,6 +149,8 @@ export function teiFromEnv(env: Record<string, string | undefined> = process.env
 
 /** Default per-request timeout of the Databend warehouse client, ms (`SUBSTRATE_DATABEND_TIMEOUT_MS`). */
 export const DEFAULT_DATABEND_TIMEOUT_MS = 4000;
+/** Default warehouse freshness bound, s (`SUBSTRATE_DATABEND_FRESHNESS_S`): ingests older than this read stale in the fabric. */
+export const DEFAULT_DATABEND_FRESHNESS_S = 86400;
 /** Default warehouse database (`SUBSTRATE_DATABEND_DB`): the ADR 0016 shared contract name. */
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
 
@@ -444,6 +446,8 @@ export interface SubstrateConfig {
 	tei: TeiConfig | null;
 	/** The Databend warehouse reach, or null when `DATABEND_URL` is unset (`databendFromEnv`). Null makes every warehouse call answer `not-configured` and sends nothing. */
 	databend: DatabendConfig | null;
+	/** Warehouse freshness bound, s (`SUBSTRATE_DATABEND_FRESHNESS_S`, clamped 60..2592000, default 86400): the fabric's warehouse-stale bound. Read even while the warehouse is unconfigured, so the bound is in the config view whenever the fabric is. */
+	databendFreshnessS: number;
 	/** The Anda brain reach, or null when neither Anda URL is set (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
 	anda: AndaConfig | null;
 	/** `SUBSTRATE_EMBED_CACHE` and its TTL: the Dragonfly cache of embeddings, off by default. */
@@ -1289,6 +1293,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		lightragQueryModeRejected: resolveLightragQueryMode(env).rejected,
 		tei: teiFromEnv(env),
 		databend: databendFromEnv(env),
+		databendFreshnessS: boundedInt(env.SUBSTRATE_DATABEND_FRESHNESS_S, DEFAULT_DATABEND_FRESHNESS_S, 60, 2_592_000),
 		anda: andaFromEnv(env),
 		embedCache: embedCacheFromEnv(env),
 		railwayHosting: railwayHostingFromEnv(env),
