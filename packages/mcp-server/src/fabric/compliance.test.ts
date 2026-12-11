@@ -52,10 +52,20 @@ describe("buildFabricCompliance", () => {
 		expect(check(unconfiguredFacts(), "tei-endpoint-private").status).toBe("NOT_APPLICABLE");
 	});
 
+	test("a Databend URL that is neither loopback nor an allowed proxy fails the warehouse endpoint check; loopback and proxy pass; unset is not applicable", () => {
+		const direct = check(healthyFacts({ databend: { endpointClass: "direct", version: "v", database: "substrate_warehouse", latencyMs: 1 } }), "databend-endpoint-private");
+		expect(direct.status).toBe("FAIL");
+		expect(direct.evidence).not.toContain("http");
+		expect(check(healthyFacts(), "databend-endpoint-private")).toMatchObject({ status: "PASS", evidence: "databend endpoint is loopback" });
+		const proxied = healthyFacts({ databend: { endpointClass: "proxy", version: null, database: "substrate_warehouse", latencyMs: null } });
+		expect(check(proxied, "databend-endpoint-private").status).toBe("PASS");
+		expect(check(unconfiguredFacts(), "databend-endpoint-private").status).toBe("NOT_APPLICABLE");
+	});
+
 	test("an unconfigured resource is never a pass: every resource check is not applicable", () => {
 		const { checks } = report(unconfiguredFacts());
 		const resourceChecks = checks.filter((candidate) => candidate.id.startsWith("resource-state."));
-		expect(resourceChecks).toHaveLength(9);
+		expect(resourceChecks).toHaveLength(10);
 		for (const candidate of resourceChecks) expect(candidate.status).toBe("NOT_APPLICABLE");
 	});
 

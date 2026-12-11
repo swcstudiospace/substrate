@@ -305,6 +305,16 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_DOCS_SLO_INGEST_DOCS_PER_S` | number | 0.2 | above 0 (documents per second) | 0.2: an ingest request that sent documents and averaged below it degrades the corpus row; a request that sent none is not judged; an invalid value is the default too. See `docs/corpus-eval.md` | corpus/src/slo.ts | yes |
 | `SUBSTRATE_DOCS_EVAL_REPO` | string | swcstudiospace/agent-substrate | owner/name | swcstudiospace/agent-substrate: the repository name `scripts/docs-eval.ts --live` and the canary expect this checkout's docs to be ingested under. See `docs/corpus-eval.md` | scripts/docs-eval.ts | yes |
 
+## Warehouse (Databend derived warehouse)
+
+| Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `DATABEND_URL` | string | none | Databend HTTP query base URL, loopback or a host:port in SUBSTRATE_DB_PROXY_ALLOW; trailing slashes trimmed | the warehouse is unconfigured: every warehouse call answers not-configured, nothing is sent and the databend fabric row is unconfigured; a direct URL refuses boot under SUBSTRATE_DB_ENDPOINT_POLICY=enforce. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+| `DATABEND_USER` | string | root | Databend HTTP basic-auth user | root. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+| `DATABEND_PASSWORD` | secret-ref | none | Databend HTTP basic-auth password, sent as Basic auth and never logged or reported | an empty password (the loopback root default); queries authenticate as root with an empty password. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_DATABEND_DB` | string | substrate_warehouse | warehouse database identifier (a plain name of letters, digits and underscores) | substrate_warehouse. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_DATABEND_TIMEOUT_MS` | number | 4000 | 100..120000 ms (clamped) | 4000 ms per request. See `docs/runbooks/databend-warehouse.md` | mcp-server/config.ts | yes |
+
 ## Admission budgets and circuit breakers
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |

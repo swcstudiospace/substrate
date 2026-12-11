@@ -89,13 +89,14 @@ export async function gatherFabricFacts(
 	const skillsProposedSource = sources.skillsProposed;
 	// H56: the shared-context key count rides the same deadline; absent source keeps facts.sharedContext undefined.
 	const sharedContextKeysSource = sources.sharedContextKeys;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead] = await Promise.all([
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
 		within(() => parts.lightrag, deadlineMs),
 		within(() => parts.tei, deadlineMs),
 		within(() => parts.anda, deadlineMs),
+		within(() => parts.databend, deadlineMs),
 		within<FabricCostView>(() => sources.railwayCost(), deadlineMs),
 		sources.config.corpusEnabled ? within<CorpusSourceReading>(() => sources.corpus(), deadlineMs) : Promise.resolve(null),
 		probeSource !== undefined ? within<DragonflyReadinessVerdict | null>(() => probeSource(), deadlineMs) : Promise.resolve(null),
@@ -193,6 +194,14 @@ export async function gatherFabricFacts(
 			degraded: snapshot.anda.lifecycle === "degraded",
 			source: andaRead.ok ? "probe().anda" : `probe().anda: ${andaRead.reason}`,
 		},
+		databend: {
+			configured: config.configured.databend,
+			held: false,
+			answered: databendRead.ok ? databendRead.value : null,
+			breaker: breakerOf(breakers.databend),
+			degraded: false,
+			source: databendRead.ok ? "probe().databend" : `probe().databend: ${databendRead.reason}`,
+		},
 	};
 
 	const railway: FabricFacts["railway"] = costRead.ok
@@ -213,6 +222,7 @@ export async function gatherFabricFacts(
 		services,
 		tei: { endpointClass: config.teiEndpoint, ...snapshot.tei },
 		anda: { endpointClass: config.andaEndpoint, ...snapshot.anda },
+		databend: { endpointClass: config.databendEndpoint, ...snapshot.databend },
 		cache: {
 			mode: cache.mode,
 			hits: cache.hits,

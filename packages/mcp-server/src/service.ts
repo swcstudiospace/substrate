@@ -205,6 +205,7 @@ import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, p
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
+import { createDatabendClient, databendOp, type DatabendClient } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { NexusPort } from "./anda/port.ts";
@@ -1729,6 +1730,10 @@ export class Substrate {
 	private readonly andaFetch: FetchLike;
 	/** The Anda client: null-configured (and sending nothing) unless an Anda URL is set and `SUBSTRATE_ANDA` is not off. */
 	private readonly andaClient: NexusPort & { snapshot(): AndaSnapshot };
+	/** Databend fetch, gated on the warehouse plane's own breaker. Tests inject the fake underneath; production uses the global fetch. */
+	private readonly databendFetch: FetchLike;
+	/** The Databend warehouse client (ADR 0016): null-configured without `DATABEND_URL`, when every call answers `not-configured` and sends nothing. */
+	private readonly databendClient: DatabendClient;
 	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
 	private readonly andaWiring: AndaWiring | null;
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
@@ -1909,6 +1914,7 @@ export class Substrate {
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
 			andaFetch?: FetchLike;
+			databendFetch?: FetchLike;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
 			/** Tests inject the corpus manifest, the LightRAG bulk plane, the root clock, the anchor verifier and the clock an ingest request is timed with; production builds them from the index, `config.lightrag` and the devnet reads, and times with `performance.now`. */
@@ -2038,6 +2044,8 @@ export class Substrate {
 			});
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
 		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
+		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
+		this.databendClient = createDatabendClient(config.databend, { fetch: this.databendFetch });
 		// Shadow and enforce both construct a live client; off (or no Anda URL) keeps the null-configured
 		// client, which sends nothing at all. A per-feature mode on its own constructs it too: the Wave B
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
@@ -10187,6 +10195,8 @@ export class Substrate {
 			planes[plane] = { ok: ok[plane], breaker: breakers[plane], lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
 		}
 		const eventsWritable = this.eventsWritableOf(greptimeReading);
+		const databendBreaker = this.planes.gate("databend").breaker?.snapshot() ?? null;
+		const databendSeen = this.databendClient.snapshot();
 		return {
 			index,
 			greptime,
@@ -10205,6 +10215,14 @@ export class Substrate {
 			eventBus: this.eventBusHealth(),
 			eventBuffer: this.eventBufferHealth(),
 			planes,
+			databend: {
+				configured: this.config.databend !== null,
+				ok: this.config.databend === null ? null : databendSeen.version !== null,
+				breaker: databendBreaker,
+				lastErrorAt: databendBreaker?.lastErrorAt ?? null,
+				version: databendSeen.version,
+				latencyMs: databendSeen.latencyMs,
+			},
 			capacity: { index: capacity, ledger: ledgerCapacity },
 			jobs: { ledger: ledgerJobs.ledger, ledgerReason: ledgerJobs.reason, ...(indexArchive !== null ? { index: indexArchive } : {}) },
 			// The last completed scheduled reconcile, in memory (phase 78): the verdict an operator reads instead of grepping the journal.
@@ -10397,6 +10415,76 @@ export class Substrate {
 	}
 
 	/**
+	 * The Databend warehouse status (ADR 0016): the probe's version and latency plus best-effort coverage
+	 * counts. Read-only and fail-open: unconfigured and down are typed answers, never a throw, and the
+	 * authoritative planes are untouched either way.
+	 */
+	async warehouseStatus() {
+		try {
+			const snapshot = this.databendClient.snapshot();
+			if (!this.databendClient.configured) {
+				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], totalRows: 0 };
+			}
+			const probe = await this.databendClient.probe(HEALTH_PROBE_MS);
+			if (!probe.ok) {
+				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], totalRows: 0 };
+			}
+			const coverage = await this.databendClient.coverage();
+			if (!coverage.ok) {
+				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], totalRows: 0 };
+			}
+			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, totalRows: coverage.coverage.totalRows };
+		} catch {
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], totalRows: 0 };
+		}
+	}
+
+	/**
+	 * A text search of the derived warehouse (ADR 0016). Read-only and fail-open: unconfigured answers
+	 * `unconfigured` with no hits, a down warehouse answers `unavailable` with the closed reason, and
+	 * neither throws. The limit defaults to 10 in the client and is clamped there to 1..50.
+	 */
+	async warehouseSearch(args: { readonly query: string; readonly limit?: number }) {
+		const rawQuery: unknown = args?.query;
+		const query = typeof rawQuery === "string" ? rawQuery : "";
+		const rawLimit: unknown = args?.limit;
+		const limit = typeof rawLimit === "number" ? rawLimit : undefined;
+		try {
+			if (!this.databendClient.configured) return { state: "unconfigured", query, hits: [] };
+			if (query.trim() === "") return { state: "ok", query, hits: [] };
+			const answer = await this.databendClient.search(query, limit);
+			if (!answer.ok) {
+				if (answer.reason === "not-configured") return { state: "unconfigured", query, hits: [] };
+				return { state: "unavailable", reason: answer.reason, query, hits: [] };
+			}
+			return { state: "ok", query, hits: answer.hits };
+		} catch {
+			return { state: "unavailable", reason: "unavailable", query, hits: [] };
+		}
+	}
+
+	/**
+	 * The warehouse coverage reading (ADR 0016): per-table row counts and newest ingested stamps.
+	 * Read-only and fail-open, like `warehouseSearch`.
+	 */
+	async warehouseCoverage() {
+		try {
+			const database = this.databendClient.snapshot().database;
+			if (!this.databendClient.configured) {
+				return { state: "unconfigured", configured: false, database, tables: [], totalRows: 0 };
+			}
+			const answer = await this.databendClient.coverage();
+			if (!answer.ok) {
+				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], totalRows: 0 };
+				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], totalRows: 0 };
+			}
+			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, totalRows: answer.coverage.totalRows };
+		} catch {
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], totalRows: 0 };
+		}
+	}
+
+	/**
 	 * The fabric's read-only view of this process (phase 51, SOTA-07). It reads through the existing health, the
 	 * Railway cost report and the retain outbox, adds no probe, and carries presence and endpoint classes only:
 	 * no URL, host or credential is in the view.
@@ -10424,6 +10512,7 @@ export class Substrate {
 					lightrag: probes.lightrag,
 					anda: this.andaProbe(FABRIC_HEALTH_WINDOW_MS),
 					tei: this.teiProbe(FABRIC_HEALTH_WINDOW_MS),
+					databend: this.databendProbe(FABRIC_HEALTH_WINDOW_MS),
 				};
 			},
 			snapshot: () => {
@@ -10464,6 +10553,7 @@ export class Substrate {
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, observedModel: seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
 					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
+					databend: this.databendClient.snapshot(),
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
 					// C14: the last cached STATE-freshness reading (lag + stale only).
@@ -10502,7 +10592,7 @@ export class Substrate {
 					// G47: counts from the last corpus neardup comparison; null until one runs.
 					lastNeardup: this.lastNeardup,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
-					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null },
+					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null, databend: this.planes.gate("databend").breaker?.snapshot() ?? null },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
 					memoryExpiry: { mode: this.config.memoryExpiry, expiredServedInLastBrief: this.lastExpiredMemoryLines },
 				};
@@ -10589,9 +10679,11 @@ export class Substrate {
 					lightrag: this.config.lightrag !== null,
 					anda: this.config.anda !== null && this.config.anda.mode !== "off",
 					tei: this.config.tei !== null,
+					databend: this.config.databend !== null,
 				},
 				teiEndpoint: dbEndpoints.tei ?? null,
 				andaEndpoint: dbEndpoints.anda ?? null,
+				databendEndpoint: dbEndpoints.databend ?? null,
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },
@@ -10652,6 +10744,31 @@ export class Substrate {
 			() => false,
 		);
 		this.andaProbeShare = { at: now, probe };
+		return probe;
+	}
+
+	/** The field behind `databendProbe`: the last probe and when it started. */
+	private databendProbeShare: { at: number; probe: Promise<boolean | null> } | null = null;
+
+	/**
+	 * Whether the Databend warehouse answers its version probe: `null` when it is not configured, which sends
+	 * nothing. The fabric's calls inside one window share one probe, mirroring `teiProbe`.
+	 */
+	private databendProbe(windowMs: number) {
+		if (this.config.databend === null) return Promise.resolve(null);
+		const now = Date.now();
+		const share = this.databendProbeShare;
+		if (share !== null) {
+			const age = now - share.at;
+			if (age >= 0) {
+				if (windowMs > age) return share.probe;
+			}
+		}
+		const probe = this.databendClient.probe(HEALTH_PROBE_MS).then(
+			(answer) => answer.ok,
+			() => false,
+		);
+		this.databendProbeShare = { at: now, probe };
 		return probe;
 	}
 
@@ -10917,6 +11034,8 @@ export interface SubstrateHealth {
 	/** Phase 76: the ledger event buffer and its dead-letter store. Present whether or not a ledger is configured. */
 	eventBuffer: EventBufferHealth;
 	planes: Record<PlaneName, PlaneHealth>;
+	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
+	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
 	capacity: { index: IndexCapacity | null; ledger: LedgerCapacity | null };
 	/** Scheduled-job health (uplift-3 N6): `ledger` is `null` with `ledgerReason` set when the ledger is unconfigured, unreachable or still being read. */
 	jobs: { ledger: LedgerJobsHealth | null; ledgerReason: string | null; index?: IndexArchiveHealth };

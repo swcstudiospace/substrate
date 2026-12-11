@@ -255,6 +255,7 @@ The live write proof and the first live cost read are operator-gated, and each i
 ## Unified resource fabric (Phase 51)
 
 The `fabric_status`, `fabric_optimize` and `fabric_compliance` MCP tools give one read-only view of nine resources: Dragonfly, the TimescaleDB index, GreptimeDB, LightRAG, Hindsight, Anda (the cognitive graph memory plane), TEI (the embedding service, phase 64), the Tailscale proxy layer and the corpus (the docs plane's freshness, ingest throughput and golden-set recall against their objectives, see [`corpus-eval.md`](corpus-eval.md)). They read the same bounded health probes `/healthz` uses (shared within a short window), the Railway cost report and the Hindsight retain outbox, and add no probe of their own, except the `tei` row's one bounded `GET /health` and `GET /info` pair and the `anda` row's one bounded health read, which `/healthz` never makes. The `lightrag` row reads the LightRAG `GET /health` probe, its circuit-breaker state and whether `LIGHTRAG_URL` is configured; it is `unconfigured` when LightRAG is not configured and never `ok` without a true probe answer. The LightRAG row carries no endpoint class (`not-applicable`). The `tei` row is `unconfigured` without `TEI_URL`; configured, it carries the endpoint class of `TEI_URL` (loopback, proxy or direct), its breaker state and a `detail` of the model, dimension and last latency the client has seen (never the URL or the key), and it is `ok` only when `/health` answered and `/info` named the pinned model. The `fabric_compliance` check `tei-endpoint-private` fails a direct TEI URL.
+As of v1.12 (phase 107) the fabric reports ten resources: Databend is the tenth, inserted after TEI (see the Databend derived warehouse section below).
 
 - **Endpoint class.** The Tailscale dimension is the phase-48 class of each data-plane endpoint: `loopback`, `proxy` or `direct`. It is derived from `SUBSTRATE_DB_PROXY_ALLOW` and the data-plane URL variables (`GREPTIME_URL`, `SUBSTRATE_PG_URL`, `DRAGONFLY_URL`), and never printed. There is no separate Tailscale probe.
 - **State.** Each row is `ok`, `degraded`, `unavailable` or `unconfigured`. A resource nothing configures is `unconfigured`, never `ok`. A configured resource that gives no answer within 1.5 seconds is `unavailable`, and its row names the reason.
@@ -366,3 +367,24 @@ The manifest has a Merkle root: an RFC 6962 tree, built with the ledger package'
 ## Fail-open budget (unchanged)
 
 A substrate outage never blocks a prompt. `fetchBrief` returns `""` within 1.5 s. Every cache miss and every Dragonfly, Hindsight or LightRAG error falls through to the next source or to an empty result with a logged reason. Writes to Greptime and Timescale are the only calls allowed to fail closed, and only for the caller that asked for durability.
+
+## Databend derived warehouse (phase 107, aux plane)
+
+Databend v1.2.881 is a **derived warehouse only** (ADR [0016](adr/0016-databend-derived-warehouse.md); runbook [databend-warehouse](runbooks/databend-warehouse.md)). It holds a rebuildable copy of substrate data in database `substrate_warehouse` so cross-plane questions are one SQL read instead of fan-out. No authoritative store changes role: GreptimeDB stays the ledger, TimescaleDB stays the index/coordination store, Dragonfly stays cache-only, Hindsight and LightRAG keep their planes. Replacing GreptimeDB or TimescaleDB with Databend was rejected (HITL).
+
+| Table | Source of truth | Content |
+|---|---|---|
+| `wh_events` | GreptimeDB ledger | `event_id, ts, kind, surface, repo, graph_id, summary, payload` |
+| `wh_memory` | Index / Hindsight | `entry_id, subject, body, scope, kind, surface, created_at` |
+| `wh_graph_nodes` | TimescaleDB index | `graph_id, node_id, title, status, surface, updated_at` |
+| `wh_resources` | Fabric resources | `resource_kind, resource_id, name, body, source_path, updated_at` |
+| `wh_docs` | LightRAG docs plane | `dataset, doc_id, title, body, source_path, commit, updated_at` |
+| `wh_anchors` | Ledger anchors | `hour_start, merkle_root, tx_ref` |
+| `wh_sync_runs` | The sync itself | `run_id, started_at, finished_at, source, rows_seen, rows_written, rows_skipped, status` |
+
+Every table also carries `content_hash STRING` and `ingested_at TIMESTAMP`. The sync redacts first, dedupes by `content_hash` (v1), records one `wh_sync_runs` row per run, and writes nothing back to a source store. No transaction spans sources; `ingested_at` and `wh_sync_runs` state freshness honestly.
+
+- **Env (by name only):** `DATABEND_URL` (unset means `databendFromEnv()` answers null — the plane constructs nothing), `DATABEND_USER` (default `root`), `DATABEND_PASSWORD` (may be empty on loopback), `SUBSTRATE_DATABEND_DB` (default `substrate_warehouse`), `SUBSTRATE_DATABEND_TIMEOUT_MS`. Credentials and URLs are never logged.
+- **Fail-open:** the aux fabric plane `databend` (inserted after `tei`, detail `FabricDatabendDetail{version, database, latencyMs}`) and the read-only tools `warehouse_status`, `warehouse_search`, `warehouse_coverage` degrade to the authoritative planes on any client error (`not-configured|breaker-open|timeout|unavailable|bad-response|auth`). Rollback is unset `DATABEND_URL` plus a restart: zero truth loss.
+- **Live estate:** image `datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8`, loopback only `127.0.0.1:18000` to 8000 (HTTP query API `POST /v1/query/`), `127.0.0.1:13307` to 3307, `127.0.0.1:18080` to 8080, volume `databend-data`, memory cap 3 GiB. Set a root password before any exposure beyond loopback.
+- **Rebuild:** drop database `substrate_warehouse` and re-sync from the authoritative stores — procedure in [databend-warehouse](runbooks/databend-warehouse.md) section 7 (backup is a convenience; rebuild is the recovery of record).

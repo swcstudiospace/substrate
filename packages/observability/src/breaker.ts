@@ -30,10 +30,10 @@ export type PlaneName = (typeof PLANES)[number];
 
 /**
  * Planes that have a gate and a breaker but are not one of the six reported planes: no `/healthz` row, no SLO and no
- * metric series label. The embedding service (phase 64) is the first and the Anda brain the second; their state is
- * read through the fabric.
+ * metric series label. The embedding service (phase 64) is the first, the Anda brain the second and the Databend
+ * derived warehouse (ADR 0016) the third; their state is read through the fabric.
  */
-export const AUX_PLANES = ["tei", "anda"] as const;
+export const AUX_PLANES = ["tei", "anda", "databend"] as const;
 export type AuxPlaneName = (typeof AUX_PLANES)[number];
 /** Every plane that can have a gate. */
 export type GatePlaneName = PlaneName | AuxPlaneName;

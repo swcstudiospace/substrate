@@ -86,6 +86,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	fabric_status: GLOBAL("read-only status of the data-plane resources; no repository content"),
 	fabric_compliance: GLOBAL("read-only compliance checks of the data plane; no repository content"),
 	fabric_optimize: GLOBAL("read-only capacity suggestions; no repository content"),
+	warehouse_status: GLOBAL("read-only status of the derived Databend warehouse; no repository content"),
+	warehouse_search: GLOBAL("read-only text search of the derived Databend warehouse; no repository content"),
+	warehouse_coverage: GLOBAL("read-only coverage counts of the derived Databend warehouse; no repository content"),
 	docs_rag_state: GLOBAL("the RAG state machine snapshot; it names no repository"),
 };
 

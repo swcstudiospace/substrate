@@ -3489,9 +3489,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	server.registerTool(
 		"fabric_status",
 		{
-			title: "Status of the nine fabric resources",
+			title: "Status of the ten fabric resources",
 			description:
-				"One row per resource: Dragonfly, the TimescaleDB index, GreptimeDB, lightrag, LightRAG, Hindsight, TEI (the embedding service), the Tailscale proxy layer and the corpus. " +
+				"One row per resource: Dragonfly, the TimescaleDB index, GreptimeDB, lightrag, LightRAG, Hindsight, TEI (the embedding service), the Databend warehouse, the Tailscale proxy layer and the corpus. " +
 				"Each row has its endpoint class (loopback, proxy, direct, unset or not-applicable), a state (ok, degraded, unavailable " +
 				"or unconfigured) and a fixed phrase naming its source. A resource that is not configured is unconfigured, never ok. The corpus row carries " +
 				"the docs plane's three objectives (freshness, golden-set recall at 5, ingest throughput) as readings against their thresholds. " +
@@ -3535,6 +3535,60 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const suggestions = buildFabricSuggestions(status, facts);
 			return json(buildFabricCompliance({ facts, status, suggestions }));
 		},
+	);
+
+	/**
+	 * The warehouse reads (ADR 0016): the derived Databend copy behind fail-open typed answers. Unconfigured
+	 * and down are states in the reply, never tool errors, and the authoritative planes are untouched.
+	 */
+	server.registerTool(
+		"warehouse_status",
+		{
+			title: "Status of the Databend warehouse",
+			description:
+				"The derived Databend warehouse's probe version and latency plus best-effort per-table coverage " +
+				"counts. Unconfigured answers state unconfigured; a warehouse that does not answer state unavailable " +
+				"with the closed reason. The warehouse is a derived copy only: authoritative stores are unchanged. " +
+				"A read: it changes nothing.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => json(await substrate.warehouseStatus()),
+	);
+
+	server.registerTool(
+		"warehouse_search",
+		{
+			title: "Text search of the Databend warehouse",
+			description:
+				"A text search over the derived warehouse's memory, resource, doc and event tables, newest first. " +
+				"`limit` defaults to 10 and is clamped to 1..50. Unconfigured answers state unconfigured with no " +
+				"hits; a warehouse that does not answer state unavailable with the closed reason. A read: it changes nothing.",
+			inputSchema: {
+				query: z.string().describe("The text to search the warehouse tables for."),
+				limit: z.number().optional().describe("The most hits to return, 1..50 after clamping; omitted is 10."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async ({ query, limit }) => {
+			const args: { query: string; limit?: number } = { query };
+			if (typeof limit === "number") args.limit = limit;
+			return json(await substrate.warehouseSearch(args));
+		},
+	);
+
+	server.registerTool(
+		"warehouse_coverage",
+		{
+			title: "Coverage of the Databend warehouse",
+			description:
+				"Per-table row counts and newest ingested stamps for every warehouse table, with the total. " +
+				"Unconfigured answers state unconfigured; a warehouse that does not answer state unavailable. " +
+				"A read: it changes nothing.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => json(await substrate.warehouseCoverage()),
 	);
 
 	/**

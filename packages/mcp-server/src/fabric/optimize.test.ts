@@ -30,9 +30,11 @@ function absentFacts(): FabricFacts {
 			hindsight: absent,
 			anda: absent,
 			tei: absent,
+			databend: absent,
 		},
 		tei: { endpointClass: null, model: null, observedModel: null, modelSource: "none", dimension: null, latencyMs: null },
 		anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" },
+		databend: { endpointClass: null, version: null, database: "substrate_warehouse", latencyMs: null },
 		eventBusEnabled: null,
 		railway: { status: "unconfigured", projectedMonthlyUsd: null, budgetUsd: null },
 	});
@@ -60,6 +62,18 @@ describe("buildFabricSuggestions", () => {
 
 	test("nothing configured emits nothing, because no rule has evidence", () => {
 		expect(suggest(absentFacts())).toEqual([]);
+	});
+
+	test("a degraded warehouse is one attention suggestion that names its source", () => {
+		expect(suggest(withService("databend", { breaker: "half-open" }))).toEqual([
+			{
+				id: "databend-degraded",
+				resource: "databend",
+				action: expect.stringContaining("breaker is half-open"),
+				evidence: "state degraded; source: probe().databend",
+				severity: "attention",
+			},
+		]);
 	});
 
 	test("the same facts give the same suggestions in the same order", () => {

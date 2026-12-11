@@ -1158,7 +1158,7 @@ describe("append-mode enforcement", () => {
 	test("healthz separates reachability from writability", async () => {
 		// The state a monitor has to see: `ping` succeeds while every append is refused.
 		const { greptime } = ledger(false);
-		const closed = (plane: "greptime" | "index" | "cache" | "hindsight" | "lightrag" | "lightrag") =>
+		const closed = (plane: "greptime" | "index" | "cache" | "hindsight" | "lightrag" | "databend") =>
 			({ plane, state: "closed" as const, failures: 0, openedAt: null, lastErrorAt: null, lastError: null });
 		expect(await substrateWith(greptime).health()).toEqual({
 			index: false,
@@ -1196,6 +1196,7 @@ describe("append-mode enforcement", () => {
 				hindsight: { ok: null, breaker: closed("hindsight"), lastErrorAt: null },
 				lightrag: { ok: null, breaker: closed("lightrag"), lastErrorAt: null },
 			},
+			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
 			capacity: { index: null, ledger: null },
 			// The stub has no `anchorCoverage`: the jobs row is null with the reason, never a throw.
 			jobs: { ledger: null, ledgerReason: expect.stringContaining("anchorCoverage") },

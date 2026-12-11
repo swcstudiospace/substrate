@@ -1,0 +1,22 @@
+[Unit]
+Description=Run the Databend warehouse sync every 15 minutes (substrate-databend-sync.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Every 15 minutes on the quarter hour, plus a randomized delay of up to 2 minutes
+# so the sync does not land exactly on the other quarter-hour substrate timers.
+# The unit is a oneshot, so systemd does not start a second sync while one is still
+# running. Persistent=true (which applies to OnCalendar timers) runs a sync missed
+# while the host was down at the next boot.
+#
+# Staged, not installed: copying this file, the environment file and
+# `systemctl enable --now substrate-databend-sync.timer` are operator steps.
+# The sync needs DATABEND_URL in /etc/substrate/substrate.env (SUBSTRATE_PG_URL
+# and GREPTIME_URL are optional: without them those sources are skipped, not failed).
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=120
+Unit=substrate-databend-sync.service
+
+[Install]
+WantedBy=timers.target

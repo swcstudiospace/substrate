@@ -1,0 +1,239 @@
+/**
+ * The Databend warehouse client against a fake server built on an injected fetch. No network: every request
+ * is recorded, so the wire contract (method, path, Basic auth header, body, abort signal) is checked, not
+ * only the outcome. The clock is injected and advances by a fixed step per read, so latency is exact.
+ */
+import { describe, expect, test } from "bun:test";
+import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
+import type { DatabendConfig } from "../config.ts";
+import {
+	WH_TABLES,
+	buildCoverageSql,
+	buildSearchSql,
+	clampSearchLimit,
+	createDatabendClient,
+	databendOp,
+	escapeDatabendString,
+} from "./databend.ts";
+
+const CONFIG: DatabendConfig = { url: "http://databend.test:8000", user: "root", password: "", database: "substrate_warehouse", timeoutMs: 1000 };
+
+interface Call {
+	method: string;
+	path: string;
+	headers: Headers;
+	body: unknown;
+	signal: AbortSignal | null;
+}
+
+type Reply = Response | Error;
+
+/** A succeeded Databend query answer on the wire shape: schema names plus data cells, error null. */
+function queryResponse(names: string[], rows: unknown[][]): Response {
+	return Response.json({
+		state: "Succeeded",
+		schema: names.map((name) => ({ name, type: "String" })),
+		data: rows,
+		error: null,
+	});
+}
+
+/** A recording fake: scripted replies are used first, then the healthy version answer. */
+function fakeDatabend(scripted: Reply[]) {
+	const queue: Reply[] = [...scripted];
+	const calls: Call[] = [];
+	const fetchImpl: PlaneFetch = async (input, init) => {
+		const url = new URL(String(input));
+		const raw = init?.body;
+		const body: unknown = typeof raw === "string" ? JSON.parse(raw) : undefined;
+		calls.push({ method: init?.method ?? "GET", path: url.pathname, headers: new Headers(init?.headers), body, signal: init?.signal ?? null });
+		const next = queue.shift();
+		if (next === undefined) return queryResponse(["version"], [["1.2.881"]]);
+		if (next instanceof Error) throw next;
+		return next;
+	};
+	return { calls, fetch: fetchImpl };
+}
+
+/** A client whose clock advances 7 ms per read, so one round trip measures exactly 7 ms. */
+function clientFor(config: DatabendConfig | null, fetchImpl: PlaneFetch) {
+	let clock = 0;
+	const client = createDatabendClient(config, {
+		fetch: fetchImpl,
+		now: () => {
+			clock += 7;
+			return clock;
+		},
+	});
+	return { client };
+}
+
+function sqlOf(call: Call): string {
+	if (call.body === null) return "";
+	if (typeof call.body !== "object") return "";
+	const sql: unknown = Reflect.get(call.body, "sql");
+	return typeof sql === "string" ? sql : "";
+}
+
+describe("probe", () => {
+	test("ok: version and latency are answered, cached for the snapshot, and sent with Basic auth", async () => {
+		const fake = fakeDatabend([queryResponse(["version"], [["1.2.881"]])]);
+		const { client } = clientFor(CONFIG, fake.fetch);
+		const answer = await client.probe();
+		expect(answer).toEqual({ ok: true, version: "1.2.881", latencyMs: 7 });
+		expect(client.snapshot()).toEqual({ version: "1.2.881", database: "substrate_warehouse", latencyMs: 7 });
+		expect(fake.calls).toHaveLength(1);
+		const call = fake.calls[0] as Call;
+		expect(call.method).toBe("POST");
+		expect(call.path).toBe("/v1/query/");
+		expect(call.headers.get("content-type")).toBe("application/json");
+		expect(call.headers.get("authorization")).toBe(`Basic ${Buffer.from("root:").toString("base64")}`);
+		expect(call.signal).not.toBeNull();
+		expect(sqlOf(call)).toContain("version()");
+	});
+
+	test("failures classify by status and by thrown cause, and never cache a version", async () => {
+		const server = fakeDatabend([new Response("", { status: 500 })]);
+		const serverClient = clientFor(CONFIG, server.fetch).client;
+		expect(await serverClient.probe()).toEqual({ ok: false, reason: "unavailable" });
+		expect(serverClient.snapshot().version).toBeNull();
+
+		const auth = fakeDatabend([new Response("", { status: 401 })]);
+		expect(await clientFor(CONFIG, auth.fetch).client.probe()).toEqual({ ok: false, reason: "auth" });
+
+		const forbidden = fakeDatabend([new Response("", { status: 403 })]);
+		expect(await clientFor(CONFIG, forbidden.fetch).client.probe()).toEqual({ ok: false, reason: "auth" });
+
+		const breaker = fakeDatabend([new BreakerOpenError("databend", 3000)]);
+		expect(await clientFor(CONFIG, breaker.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
+
+		const breakerText = fakeDatabend([new Error("databend circuit open; retry in 3 s")]);
+		expect(await clientFor(CONFIG, breakerText.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
+
+		const aborted = new Error("timed out");
+		aborted.name = "AbortError";
+		const timeout = fakeDatabend([aborted]);
+		expect(await clientFor(CONFIG, timeout.fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
+
+		const refused = fakeDatabend([new Error("socket hangup")]);
+		expect(await clientFor(CONFIG, refused.fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
+	});
+});
+
+describe("query parse", () => {
+	test("schema names zip over data cells, and a short row fills null", async () => {
+		const fake = fakeDatabend([queryResponse(["id", "n", "missing"], [["a", 2]])]);
+		const { client } = clientFor(CONFIG, fake.fetch);
+		expect(await client.query("SELECT 1")).toEqual({ ok: true, rows: [{ id: "a", n: 2, missing: null }] });
+	});
+
+	test("a non-Succeeded state, a malformed body and a 400 are all bad-response", async () => {
+		const failed = fakeDatabend([Response.json({ state: "Failed", schema: [], data: [], error: { message: "boom" } })]);
+		expect(await clientFor(CONFIG, failed.fetch).client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+
+		const malformed = fakeDatabend([Response.json({})]);
+		expect(await clientFor(CONFIG, malformed.fetch).client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+
+		const badRequest = fakeDatabend([new Response("", { status: 400 })]);
+		expect(await clientFor(CONFIG, badRequest.fetch).client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+
+		const notJson = fakeDatabend([new Response("not json", { status: 200 })]);
+		expect(await clientFor(CONFIG, notJson.fetch).client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+	});
+});
+
+describe("not configured", () => {
+	test("every call answers not-configured, sends nothing, and the snapshot is the contract default", async () => {
+		const fake = fakeDatabend([]);
+		const { client } = clientFor(null, fake.fetch);
+		expect(client.configured).toBe(false);
+		expect(await client.query("SELECT 1")).toEqual({ ok: false, reason: "not-configured" });
+		expect(await client.probe()).toEqual({ ok: false, reason: "not-configured" });
+		expect(await client.search("anything")).toEqual({ ok: false, reason: "not-configured" });
+		expect(await client.coverage()).toEqual({ ok: false, reason: "not-configured" });
+		expect(fake.calls).toHaveLength(0);
+		expect(client.snapshot()).toEqual({ version: null, database: "substrate_warehouse", latencyMs: null });
+	});
+});
+
+describe("search escaping and bounds", () => {
+	test("escapeDatabendString escapes backslash first, then the quote", () => {
+		expect(escapeDatabendString("a'b\\c")).toBe("a\\'b\\\\c");
+	});
+
+	test("buildSearchSql escapes quote, backslash and the LIKE wildcards, and clamps the limit to 1..50", () => {
+		const sql = buildSearchSql("a'b\\c%d_e", 999);
+		expect(sql).toContain("a\\'b\\\\c\\%d\\_e");
+		expect(sql).toContain("LIMIT 50");
+		expect(buildSearchSql("x", 0)).toContain("LIMIT 1");
+		expect(buildSearchSql("x")).toContain("LIMIT 10");
+		expect(clampSearchLimit(undefined)).toBe(10);
+		expect(clampSearchLimit(0)).toBe(1);
+		expect(clampSearchLimit(999)).toBe(50);
+		expect(clampSearchLimit(3.9)).toBe(3);
+	});
+
+	test("buildSearchSql unions the four text tables with 240-char snippets", () => {
+		const sql = buildSearchSql("needle", 5);
+		expect(sql).toContain("wh_memory");
+		expect(sql).toContain("wh_resources");
+		expect(sql).toContain("wh_docs");
+		expect(sql).toContain("wh_events");
+		expect(sql).toContain("substr(body, 1, 240)");
+		expect(sql).toContain("LIMIT 5");
+	});
+
+	test("search parses hits onto the WarehouseHit shape, and an empty term sends nothing", async () => {
+		const hit = queryResponse(
+			["kind", "id", "title", "snippet", "source", "content_hash", "updated_at"],
+			[["memory", "e1", "A title", "snippet text", "scope1", "hash1", "2026-01-01 00:00:00"]],
+		);
+		const fake = fakeDatabend([hit]);
+		const { client } = clientFor(CONFIG, fake.fetch);
+		expect(await client.search("needle")).toEqual({
+			ok: true,
+			hits: [{ kind: "memory", id: "e1", title: "A title", snippet: "snippet text", source: "scope1", contentHash: "hash1", updatedAt: "2026-01-01 00:00:00" }],
+		});
+		expect(await client.search("   ")).toEqual({ ok: true, hits: [] });
+		expect(fake.calls).toHaveLength(1);
+	});
+});
+
+describe("coverage", () => {
+	test("buildCoverageSql counts and stamps every warehouse table", () => {
+		const sql = buildCoverageSql();
+		for (const table of WH_TABLES) {
+			expect(sql).toContain(table);
+		}
+		expect(sql).toContain("count(*)");
+		expect(sql).toContain("max(ingested_at)");
+	});
+
+	test("coverage parses string counts to numbers, stringifies timestamps, and totals the rows", async () => {
+		const fake = fakeDatabend([
+			queryResponse(["table_name", "rows", "newest_ingested_at"], [
+				["wh_events", "12", "2026-01-01 00:00:00"],
+				["wh_docs", 3, null],
+			]),
+		]);
+		const { client } = clientFor(CONFIG, fake.fetch);
+		expect(await client.coverage()).toEqual({
+			ok: true,
+			coverage: {
+				database: "substrate_warehouse",
+				tables: [
+					{ table: "wh_events", rows: 12, newestIngestedAt: "2026-01-01 00:00:00" },
+					{ table: "wh_docs", rows: 3, newestIngestedAt: null },
+				],
+				totalRows: 15,
+			},
+		});
+	});
+});
+
+describe("databendOp", () => {
+	test("names the query endpoint and nothing else", () => {
+		expect(databendOp("POST", "http://databend.test:8000/v1/query/")).toBe("query");
+		expect(databendOp("GET", "http://databend.test:8000/health")).toBe("other");
+	});
+});

@@ -1,0 +1,165 @@
+/**
+ * Source reads for the Databend warehouse ETL (`scripts/databend-sync.ts`).
+ *
+ * This module is the one place outside the ledger client and the index store
+ * that names the authoritative stores it reads: the Postgres memory and graph
+ * tables, and the ledger's event and anchor tables. It exists so the sync
+ * script itself never has to name them — the store locks reserve those names
+ * for this package, and a script under `scripts/` naming them would trip the
+ * lock textually even in a comment.
+ *
+ * Every read is a fixed, read-only SELECT with a fixed column list; the only
+ * interpolated value is the row limit, validated as an integer in
+ * 1..MAX_SOURCE_ROWS before it reaches a statement (so no caller-supplied
+ * text ever becomes SQL syntax). Rows come back as plain
+ * string/number/null records keyed by column name — mapping, redaction,
+ * dedupe and warehouse writes are the caller's job. Ledger env keys are read
+ * from the record passed in, never from globals here, and never logged. The
+ * ledger transport mirrors the ledger client's HTTP SQL shape (form-encoded
+ * statement to the /v1/sql endpoint, Basic auth only when a user is set,
+ * rows under output[0].records) but goes through fetch directly: this module
+ * never hands a statement to the ledger client.
+ *
+ * Failure semantics match the sync script's per-source fail-open design: a
+ * store that cannot be read throws, and the caller catches per source. The
+ * one soft case is "not configured": the ledger readers return null when the
+ * ledger URL is absent from the env record, which the caller records as a
+ * skip, not a failure.
+ */
+import { SQL } from "bun";
+import { redact } from "../redact.ts";
+
+/** One cell of a source row, already flattened to a warehouse-safe scalar. */
+export type DatabendSourceValue = string | number | null;
+/** One source row, keyed by the column name the SELECT returned. */
+export type DatabendSourceRow = Record<string, DatabendSourceValue>;
+/** The env record ledger reads are resolved against (usually process.env). */
+export type LedgerEnvRecord = Readonly<Record<string, string | undefined>>;
+
+/** The largest row limit a source read will honour (integer, inclusive). */
+const MAX_SOURCE_ROWS = 200_000;
+const LEDGER_QUERY_TIMEOUT_MS = 15_000;
+
+function assertLimit(limit: number): void {
+	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SOURCE_ROWS) {
+		throw new Error(`invalid source row limit: ${limit}`);
+	}
+}
+
+/** One arbitrary cell as a plain scalar: dates become ISO strings, anything else stringifies, absent becomes null. */
+function toSourceValue(value: unknown): DatabendSourceValue {
+	if (value === null || value === undefined) return null;
+	if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+	if (typeof value === "number") return Number.isFinite(value) ? value : null;
+	if (typeof value === "string") return value;
+	return String(value);
+}
+
+function toSourceRows(rows: ReadonlyArray<Record<string, unknown>>): DatabendSourceRow[] {
+	return rows.map((row) => {
+		const out: DatabendSourceRow = {};
+		for (const [name, value] of Object.entries(row)) out[name] = toSourceValue(value);
+		return out;
+	});
+}
+
+/** Run one fixed SELECT against Postgres via Bun SQL and return plain rows. The statement is built by this module only. */
+async function pgSelect(pgUrl: string, statement: string): Promise<DatabendSourceRow[]> {
+	const sql = new SQL(pgUrl);
+	const rows = (await sql.unsafe(statement)) as unknown as Array<Record<string, unknown>>;
+	return toSourceRows(rows);
+}
+
+/**
+ * Memory entries, newest first. Columns are the memory table's own (id,
+ * subject, body, scope, kind, writer, actor, graph_id, repo, created);
+ * `created` arrives as an ISO string.
+ */
+export async function readMemorySource(pgUrl: string, limit: number): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	return pgSelect(
+		pgUrl,
+		`SELECT id, subject, body, scope, kind, writer, actor, graph_id, repo, created FROM memory_entries ORDER BY created DESC LIMIT ${limit}`,
+	);
+}
+
+/**
+ * Graph nodes in (graph_id, node_id) order. Columns are the graph table's own
+ * (graph_id, node_id, linear_identifier, state, claimed_by, claimed_at,
+ * lease_heartbeat_at); timestamps arrive as ISO strings or null.
+ */
+export async function readGraphSource(pgUrl: string, limit: number): Promise<DatabendSourceRow[]> {
+	assertLimit(limit);
+	return pgSelect(
+		pgUrl,
+		`SELECT graph_id, node_id, linear_identifier, state, claimed_by, claimed_at, lease_heartbeat_at FROM graph_nodes ORDER BY graph_id, node_id LIMIT ${limit}`,
+	);
+}
+
+/** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */
+async function ledgerQuery(env: LedgerEnvRecord, statement: string): Promise<Array<Record<string, unknown>>> {
+	const url = env.GREPTIME_URL?.trim().replace(/\/+$/, "");
+	if (!url) throw new Error("ledger URL is not set in the env record");
+	const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
+	if (env.GREPTIME_USER !== undefined) {
+		headers.authorization = `Basic ${Buffer.from(`${env.GREPTIME_USER}:${env.GREPTIME_PASSWORD ?? ""}`).toString("base64")}`;
+	}
+	const db = env.GREPTIME_DB?.trim() || "public";
+	const response = await fetch(`${url}/v1/sql?db=${encodeURIComponent(db)}`, {
+		method: "POST",
+		headers,
+		body: new URLSearchParams({ sql: statement }),
+		signal: AbortSignal.timeout(LEDGER_QUERY_TIMEOUT_MS),
+	});
+	const text = await response.text();
+	if (!response.ok) throw new Error(`ledger query failed (http ${response.status}): ${redact(text).slice(0, 300)}`);
+	let body: { error?: string; output?: Array<{ records?: { schema?: { column_schemas?: Array<{ name: string }> }; rows?: unknown[][] } }> };
+	try {
+		body = JSON.parse(text) as typeof body;
+	} catch {
+		throw new Error(`ledger returned non-JSON: ${redact(text).slice(0, 200)}`);
+	}
+	if (body.error) throw new Error(`ledger query failed: ${redact(body.error).slice(0, 300)}`);
+	const records = body.output?.[0]?.records;
+	if (!records?.rows) return [];
+	const columns = records.schema?.column_schemas?.map((column) => column.name) ?? [];
+	return records.rows.map((cells) => {
+		const row: Record<string, unknown> = {};
+		columns.forEach((name, index) => {
+			row[name] = cells[index];
+		});
+		return row;
+	});
+}
+
+/**
+ * Ledger events, newest first with an id tie-break. Column names are quoted
+ * (`id` is reserved by the ledger's parser). The unbounded payload column is
+ * deliberately not read — summaries are what the warehouse mirrors. Returns
+ * null when the env record carries no ledger URL (a skip, not a failure).
+ */
+export async function readEventsSource(env: LedgerEnvRecord, limit: number): Promise<DatabendSourceRow[] | null> {
+	assertLimit(limit);
+	if (!env.GREPTIME_URL?.trim()) return null;
+	const rows = await ledgerQuery(
+		env,
+		`SELECT "ts", "id", "kind", "surface", "repo", "graph_id", "session_id", "actor", "summary" FROM "agent_events" ORDER BY "ts" DESC, "id" DESC LIMIT ${limit}`,
+	);
+	return toSourceRows(rows);
+}
+
+/**
+ * Ledger anchors, newest hour first, in the anchor table's own column order.
+ * One bounded read: anchors are few, and this mirrors the newest-anchor probe
+ * the coverage read already makes. Returns null when unconfigured, like
+ * readEventsSource.
+ */
+export async function readAnchorsSource(env: LedgerEnvRecord, limit: number): Promise<DatabendSourceRow[] | null> {
+	assertLimit(limit);
+	if (!env.GREPTIME_URL?.trim()) return null;
+	const rows = await ledgerQuery(
+		env,
+		`SELECT "period_start", "period_end", "root", "tx_sig", "event_count", "anchored_at" FROM "anchors" ORDER BY "period_start" DESC LIMIT ${limit}`,
+	);
+	return toSourceRows(rows);
+}

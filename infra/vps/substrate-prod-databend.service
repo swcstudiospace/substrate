@@ -1,0 +1,53 @@
+# substrate-prod-databend.service — STAGED ONLY (TEXT ONLY, do NOT systemctl install).
+#
+# Install/restart is OPERATOR-GATED: staging means this file exists in the repo;
+# installing means the operator copies it to /etc/systemd/system and restarts.
+# No systemctl command was run for this unit.
+#
+# LIVE-PARITY note: the Databend container is ALREADY running detached (started
+# by hand with plain `docker run`, outside systemd) with arguments identical to
+# the ExecStart below — same image digest, same loopback ports, same memory cap,
+# same databend-data volume. This unit exists so that parity survives a host or
+# daemon restart: a detached container with --restart unless-stopped comes back
+# with the daemon, but only this unit pins the shape in the repo where the
+# doctor's release invariant can see it, and only once the operator installs it
+# (after stopping/removing the detached container — ExecStartPre does the rm -f)
+# does systemd own its lifecycle. Until then the detached container is the live
+# one and this file is its staged twin. Do not run both at once.
+#
+# Shape parity: infra/vps/substrate-prod-dragonfly.service invariants (release
+# WorkingDirectory, EnvironmentFile, Slice, SyslogIdentifier), with the live
+# container's own numbers: 3221225472 bytes (3 GiB) memory and memory-swap
+# (swap equal to memory = no swap), loopback-only ports 18000->8000 (HTTP query
+# API), 13307->3307 (MySQL wire), 18080->8080, volume databend-data:/var/lib/databend,
+# image pinned by digest datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+# (Databend v1.2.881). The health-cmd is the HTTP query API the sync script and
+# the warehouse plane use: POST /v1/query/ as root with an empty password,
+# SELECT 1; curl -f fails the check on any non-2xx answer.
+[Unit]
+Description=Agent Substrate — prod Databend warehouse service (substrate-prod-databend)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=docker.service network-online.target
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# The doctor's release invariant (scripts/doctor-units.ts + doctor-runtime.ts): every substrate unit
+# declares the release working directory, its env file and its slice, even though a container launch
+# needs none of them. The env file is referenced, never read by this repo.
+WorkingDirectory=/opt/agent-substrate/current
+EnvironmentFile=/etc/substrate/substrate.env
+ExecStartPre=-/usr/bin/docker rm -f substrate-prod-databend
+ExecStart=/usr/bin/docker run --name substrate-prod-databend --restart unless-stopped --memory 3221225472 --memory-swap 3221225472 --health-cmd "curl -sf -u root: -X POST -H 'Content-Type: application/json' -d '{\"sql\":\"SELECT 1\"}' http://127.0.0.1:8000/v1/query/" --health-interval 10s --health-retries 5 -p 127.0.0.1:18000:8000 -p 127.0.0.1:13307:3307 -p 127.0.0.1:18080:8080 -v databend-data:/var/lib/databend datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+ExecStop=/usr/bin/docker stop substrate-prod-databend
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+StandardOutput=journal
+Slice=substrate.slice
+StandardError=journal
+SyslogIdentifier=substrate-prod-databend
+
+[Install]
+WantedBy=multi-user.target

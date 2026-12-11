@@ -113,6 +113,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"fabric_status",
 	"fabric_optimize",
 	"fabric_compliance",
+	// ADR 0016: warehouse reads over the derived Databend copy. Inspection only, like the fabric reads.
+	"warehouse_status",
+	"warehouse_search",
+	"warehouse_coverage",
 	// Phase 52 (SOTA-08): planning reads. An index or a presence listing is inspection only: both reads write nothing, and a failed
 	// read answers typed, so a planning outage must not refuse the turn. Writes come from the server's planning observer, not a read.
 	"planning_status",

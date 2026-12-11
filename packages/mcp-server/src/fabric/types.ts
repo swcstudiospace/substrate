@@ -21,6 +21,7 @@ export const FABRIC_RESOURCES = [
 	"hindsight",
 	"anda",
 	"tei",
+	"databend",
 	"tailscale-proxy",
 	"corpus",
 ] as const;
@@ -77,6 +78,13 @@ export interface FabricAndaDetail {
 	lifecycle: NexusState;
 }
 
+/** The Databend warehouse's reading (ADR 0016): the server version the probe last named, the warehouse database and the last latency the client saw. Never a URL or a key. */
+export interface FabricDatabendDetail {
+	version: string | null;
+	database: string;
+	latencyMs: number | null;
+}
+
 /** One objective of the corpus row: the reading (`null` while nobody has measured it) against the threshold it is judged by. */
 export interface SloLine {
 	reading: number | null;
@@ -98,8 +106,8 @@ export interface FabricResourceStatus {
 	/** A fixed phrase naming where the reading came from. Never an error text. */
 	source: string;
 	checkedAt: string;
-	/** Present on the `tei` and `anda` rows (only when configured) and on the `corpus` row. */
-	detail?: FabricTeiDetail | CorpusDetail | FabricAndaDetail;
+	/** Present on the `tei`, `anda` and `databend` rows (only when configured) and on the `corpus` row. */
+	detail?: FabricTeiDetail | CorpusDetail | FabricAndaDetail | FabricDatabendDetail;
 }
 
 export interface FabricStatus {
@@ -170,6 +178,8 @@ export interface FabricFacts {
 	tei: { endpointClass: EndpointClass | null } & FabricTeiDetail;
 	/** The Anda nexus: the class of its URL (null when unset) and what the client has seen. */
 	anda: { endpointClass: EndpointClass | null } & FabricAndaDetail;
+	/** The Databend warehouse: the class of `DATABEND_URL` (null when unset) and what the client has seen. */
+	databend: { endpointClass: EndpointClass | null } & FabricDatabendDetail;
 	cache: { mode: "off" | "on" | "degraded"; hits: number; misses: number; errors: number; bypasses: number; stale?: number; wouldServeStale?: number; refreshes?: number; coalesced?: number } | null;
 	eventBusEnabled: boolean | null;
 	/** The Hindsight retain outbox: retains parked for delivery. */
@@ -262,6 +272,8 @@ export interface FabricHealthView {
 	tei: FabricTeiDetail;
 	/** What the Anda client has seen. */
 	anda: FabricAndaDetail;
+	/** What the Databend warehouse client has seen (ADR 0016). */
+	databend: FabricDatabendDetail;
 	/** Both embedding planes' standing and economics (SB-9): per-plane state, accounting and the declared cost rows. */
 	embedding: { planes: EmbedPlaneSnapshot[]; economics: PlaneEconomicsRow[] };
 	/** B9: the memory-expiry mode and expired-tagged lines in the last composed brief. */
@@ -290,7 +302,7 @@ export interface FabricHealthView {
 	lastNeardup: { compared: number; pairs: number; truncated: boolean } | null;
 	/** G49: reduced stamp of the last verifyGraph in this process (real-clock ms + ok/trusted); null until one runs. In-memory only: a restart resets it. */
 	anchorVerify: { atMs: number; ok: boolean; trusted: boolean } | null;
-	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda", { readonly state: "closed" | "open" | "half-open" } | null>;
+	breakers: Record<"greptime" | "index" | "cache" | "hindsight" | "lightrag" | "tei" | "anda" | "databend", { readonly state: "closed" | "open" | "half-open" } | null>;
 }
 
 /**
@@ -308,6 +320,8 @@ export interface FabricHealthParts {
 	tei: Promise<boolean | null>;
 	/** `null` when Anda is not configured or off; otherwise whether it answered. */
 	anda: Promise<boolean | null>;
+	/** `null` when the warehouse is not configured; otherwise whether it answered. */
+	databend: Promise<boolean | null>;
 }
 
 /** The structural view of the Railway cost report that the fabric reads. */
@@ -326,6 +340,8 @@ export interface FabricConfigView {
 	teiEndpoint: EndpointClass | null;
 	/** The class of the Anda URL; null when it is unset. */
 	andaEndpoint: EndpointClass | null;
+	/** The class of `DATABEND_URL`; null when it is unset. */
+	databendEndpoint: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
 	/** `SUBSTRATE_CORPUS=on`. */
