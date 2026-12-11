@@ -161,6 +161,28 @@ describe("C14: state-reflect freshness check", () => {
 	});
 });
 
+describe("D2: warehouse freshness check", () => {
+	test("within the bound passes (on it too), past it fails naming lag and bound, absent or unread is never a pass", () => {
+		expect(check(healthyFacts(), "warehouse-freshness")).toMatchObject({ status: "PASS", evidence: expect.stringContaining("60s") });
+		expect(check(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 3, thresholdS: 86400 } }), "warehouse-freshness").status).toBe("PASS");
+		const stale = check(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-19T00:00:00.000Z", lagSeconds: 86401, totalRows: 3, thresholdS: 86400 } }), "warehouse-freshness");
+		expect(stale.status).toBe("FAIL");
+		expect(stale.evidence).toContain("86401s");
+		expect(stale.evidence).toContain("86400s");
+		const absentWarehouse = healthyFacts();
+		delete absentWarehouse.warehouse;
+		expect(check(absentWarehouse, "warehouse-freshness").status).toBe("NOT_APPLICABLE");
+		expect(check(unconfiguredFacts(), "warehouse-freshness").status).toBe("NOT_APPLICABLE");
+		expect(check(healthyFacts({ warehouse: { newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400 } }), "warehouse-freshness").status).toBe("NOT_APPLICABLE");
+	});
+
+	test("a non-default bound from the config view flips the same lag between pass and fail (D2)", () => {
+		const lag = { newestIngestedAt: "2026-10-20T23:58:00.000Z", lagSeconds: 120, totalRows: 3 };
+		expect(check(healthyFacts({ warehouse: { ...lag, thresholdS: 60 } }), "warehouse-freshness")).toMatchObject({ status: "FAIL", evidence: expect.stringContaining("threshold 60s") });
+		expect(check(healthyFacts({ warehouse: { ...lag, thresholdS: 86400 } }), "warehouse-freshness").status).toBe("PASS");
+	});
+});
+
 describe("E22: greptime ingest-lag check", () => {
 	test("a p95 within the budget passes, past it fails, and the evidence names the p95 and the sample", () => {
 		const pass = check(healthyFacts({ ingestLag: { p95Ms: 1200, sample: 50 } }), "greptime-ingest-lag");

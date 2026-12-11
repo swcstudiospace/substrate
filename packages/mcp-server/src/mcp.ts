@@ -3562,17 +3562,19 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Text search of the Databend warehouse",
 			description:
 				"A text search over the derived warehouse's memory, resource, doc and event tables, newest first. " +
-				"`limit` defaults to 10 and is clamped to 1..50. Unconfigured answers state unconfigured with no " +
+				"`limit` defaults to 10 and is clamped to 1..50; `surface` restricts hits to one surface when set. Unconfigured answers state unconfigured with no " +
 				"hits; a warehouse that does not answer state unavailable with the closed reason. A read: it changes nothing.",
 			inputSchema: {
 				query: z.string().describe("The text to search the warehouse tables for."),
 				limit: z.number().optional().describe("The most hits to return, 1..50 after clamping; omitted is 10."),
+				surface: z.string().optional().describe("Restrict hits to rows from this surface (for example `omp`); omitted searches every surface."),
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ query, limit }) => {
-			const args: { query: string; limit?: number } = { query };
+		async ({ query, limit, surface }) => {
+			const args: { query: string; limit?: number; surface?: string } = { query };
 			if (typeof limit === "number") args.limit = limit;
+			if (typeof surface === "string") args.surface = surface;
 			return json(await substrate.warehouseSearch(args));
 		},
 	);

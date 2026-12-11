@@ -10444,15 +10444,17 @@ export class Substrate {
 	 * `unconfigured` with no hits, a down warehouse answers `unavailable` with the closed reason, and
 	 * neither throws. The limit defaults to 10 in the client and is clamped there to 1..50.
 	 */
-	async warehouseSearch(args: { readonly query: string; readonly limit?: number }) {
+	async warehouseSearch(args: { readonly query: string; readonly limit?: number; readonly surface?: string }) {
 		const rawQuery: unknown = args?.query;
 		const query = typeof rawQuery === "string" ? rawQuery : "";
 		const rawLimit: unknown = args?.limit;
 		const limit = typeof rawLimit === "number" ? rawLimit : undefined;
+		const rawSurface: unknown = args?.surface;
+		const surface = typeof rawSurface === "string" && rawSurface.trim() !== "" ? rawSurface : undefined;
 		try {
 			if (!this.databendClient.configured) return { state: "unconfigured", query, hits: [] };
 			if (query.trim() === "") return { state: "ok", query, hits: [] };
-			const answer = await this.databendClient.search(query, limit);
+			const answer = surface !== undefined ? await this.databendClient.search(query, limit, { surface }) : await this.databendClient.search(query, limit);
 			if (!answer.ok) {
 				if (answer.reason === "not-configured") return { state: "unconfigured", query, hits: [] };
 				return { state: "unavailable", reason: answer.reason, query, hits: [] };
@@ -10668,6 +10670,24 @@ export class Substrate {
 				};
 				return { quarantined: s.quarantined, tombstoned: s.tombstoned, active: s.active, changeAgeS: ageS(s.newestChangeAt), ingestAgeS: ageS(s.lastIngestAt) };
 			},
+			// D2: warehouse coverage summary for the fabric freshness reading; unconfigured or unavailable is no reading, never a fabricated zero. The newest stamp is the max ingested_at over the coverage tables.
+			warehouseCoverage: async () => {
+				if (!this.databendClient.configured) return null;
+				const coverage = await this.warehouseCoverage();
+				if (coverage.state !== "ok") return null;
+				let newestIngestedAt: string | null = null;
+				let newestMs = Number.NaN;
+				for (const table of coverage.tables) {
+					if (table.newestIngestedAt === null) continue;
+					const ms = Date.parse(table.newestIngestedAt);
+					if (!Number.isFinite(ms)) continue;
+					if (!Number.isFinite(newestMs) || ms > newestMs) {
+						newestMs = ms;
+						newestIngestedAt = table.newestIngestedAt;
+					}
+				}
+				return { newestIngestedAt, totalRows: coverage.totalRows };
+			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,
 				endpointClasses: { ...dbEndpoints.classes },
@@ -10687,6 +10707,7 @@ export class Substrate {
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },
+				databendFreshnessS: this.config.databendFreshnessS,
 			},
 		};
 	}

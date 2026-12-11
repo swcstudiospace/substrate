@@ -44,6 +44,7 @@ export function buildFabricCompliance(input: {
 		ingestLagCheck(facts),
 		teiPlaneParityCheck(facts),
 		leaseHeartbeatCheck(facts),
+		warehouseFreshnessCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -106,6 +107,23 @@ function stateReflectCheck(facts: FabricFacts): FabricCheck {
 	if (reflect === undefined || reflect.lagSeconds === null) return { id, status: "NOT_APPLICABLE", evidence: "no STATE-reflect reading" };
 	if (reflect.stale) return { id, status: "FAIL", evidence: `STATE reflect lag ${reflect.lagSeconds}s is stale` };
 	return { id, status: "PASS", evidence: `STATE reflect lag ${reflect.lagSeconds}s within threshold` };
+}
+
+/**
+ * D2: warehouse freshness by name. PASS when the newest warehouse ingest is within the bound in
+ * facts.warehouse.thresholdS (from SUBSTRATE_DATABEND_FRESHNESS_S via the config view); FAIL past it;
+ * NOT_APPLICABLE when the warehouse is unconfigured/absent or has no ingested rows yet —
+ * an unconfigured warehouse is never a pass.
+ */
+function warehouseFreshnessCheck(facts: FabricFacts): FabricCheck {
+	const id = "warehouse-freshness";
+	const warehouse = facts.warehouse;
+	if (warehouse === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no warehouse coverage reading (unconfigured or unread)" };
+	if (warehouse.lagSeconds === null) return { id, status: "NOT_APPLICABLE", evidence: "warehouse has no ingested rows yet" };
+	if (warehouse.lagSeconds > warehouse.thresholdS) {
+		return { id, status: "FAIL", evidence: `warehouse lag ${warehouse.lagSeconds}s exceeds threshold ${warehouse.thresholdS}s` };
+	}
+	return { id, status: "PASS", evidence: `warehouse lag ${warehouse.lagSeconds}s within threshold ${warehouse.thresholdS}s` };
 }
 
 /** E22: the ingest-lag budget — the same window as greptime.ts's INGEST_LAG_MS hour-closure constant, restated here so this builder stays pure. */

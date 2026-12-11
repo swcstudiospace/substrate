@@ -7,9 +7,10 @@
  * zero-score answer instead of an exception or a fabricated value. In particular a failed probe is never
  * reported as "not known": absence of an answer is `known: null`, never a claimed negative.
  *
- * F14 is REPORT ONLY. {@link reconcilePairs} describes drift between the index, hindsight and anda stores
- * (and the two cache generations); this module deliberately contains no repair, resync, backfill or
- * write-back functions of any kind. Acting on a report is entirely the caller's decision.
+ * F14 is REPORT ONLY. {@link reconcilePairs} describes drift between the index, hindsight and anda stores,
+ * the warehouse anda-decision count and the ledger-link count (warehouse-anda, A3), and the two cache
+ * generations; this module deliberately contains no repair, resync, backfill or write-back functions of
+ * any kind. Acting on a report is entirely the caller's decision.
  */
 import type { NexusPort, NexusResult } from "./port.ts";
 
@@ -160,7 +161,7 @@ export async function probeFirst(
 /* ------------------------------------------------------- F14: reconciliation reporting (report only) */
 
 /** The store pairs reconciliation compares, in report order. Closed. */
-export const RECONCILE_PAIRS = ["index-hindsight", "index-anda", "hindsight-anda"] as const;
+export const RECONCILE_PAIRS = ["index-hindsight", "index-anda", "hindsight-anda", "warehouse-anda"] as const;
 export type ReconcilePairName = (typeof RECONCILE_PAIRS)[number];
 
 /** How one pair relates: aligned, or drifted in count, in digest, or in both. Closed. */
@@ -173,11 +174,15 @@ export interface StoreSnapshot {
 	digest: string;
 }
 
-/** Everything one reconciliation pass compares: the three stores plus the two cache generations. */
+/** Everything one reconciliation pass compares: the three stores, the warehouse anda-decision coverage and the two cache generations. */
 export interface ReconcileInput {
 	index: StoreSnapshot;
 	hindsight: StoreSnapshot;
 	anda: StoreSnapshot;
+	/** Warehouse anda-decision rows counted from warehouse coverage (A3); absent or invalid reads as unknown. */
+	warehouseDecisions?: number;
+	/** Ledger decision-link rows (the andaDecisions withTxRef count); absent or invalid reads as unknown. */
+	ledgerLinks?: number;
 	cacheGenerations: { memory: number; anda: number };
 }
 
@@ -231,9 +236,22 @@ function pairState(
 	return { pair, state, leftCount, rightCount };
 }
 
+/** A count-only pair (warehouse-anda, A3): coverage counts carry no digest, so only counts are compared; an unknown count reads null and drifts the count side, exactly as pairState reads an invalid count. */
+function countPairState(
+	pair: ReconcilePairName,
+	leftRaw: number | undefined,
+	rightRaw: number | undefined,
+): ReconcilePairReport {
+	const leftCount = validCount(leftRaw);
+	const rightCount = validCount(rightRaw);
+	const state: ReconcileState = leftCount !== null && leftCount === rightCount ? "in-sync" : "count-drift";
+	return { pair, state, leftCount, rightCount };
+}
+
 /**
- * Compare the index, hindsight and anda snapshots pairwise (index-hindsight, index-anda, hindsight-anda)
- * and the memory / anda cache generations, and report the drift. Digest equality is exact string equality
+ * Compare the index, hindsight and anda snapshots pairwise (index-hindsight, index-anda, hindsight-anda),
+ * the warehouse anda-decision count against the ledger-link count (warehouse-anda, A3), and the memory /
+ * anda cache generations, and report the drift. Digest equality is exact string equality
  * of two valid lowercase 64-hex digests; an invalid digest can never be equal, so it always counts toward
  * digest drift. REPORT ONLY: this function reads its input and returns a description; nothing is repaired.
  */
@@ -242,6 +260,7 @@ export function reconcilePairs(input: ReconcileInput): ReconcileReport {
 		pairState("index-hindsight", input?.index, input?.hindsight),
 		pairState("index-anda", input?.index, input?.anda),
 		pairState("hindsight-anda", input?.hindsight, input?.anda),
+		countPairState("warehouse-anda", input?.warehouseDecisions, input?.ledgerLinks),
 	];
 	const memory = validCount(input?.cacheGenerations?.memory);
 	const anda = validCount(input?.cacheGenerations?.anda);

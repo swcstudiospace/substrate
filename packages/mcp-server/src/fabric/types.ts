@@ -71,7 +71,7 @@ export interface FabricTeiDetail {
 	latencyMs: number | null;
 }
 
-/** The Anda nexus's reading: its version, the last latency the client saw and its lifecycle state. Never a URL or a key. */
+/** The Anda nexus's reading: its version, the last latency the client saw and its lifecycle state — the Nexus FSM state (`NexusState`) the client snapshot carries (A1). Never a URL or a key. */
 export interface FabricAndaDetail {
 	version: string | null;
 	latencyMs: number | null;
@@ -194,6 +194,8 @@ export interface FabricFacts {
 	memoryExpiry?: { mode: string; expiredServedInLastBrief: number };
 	/** C14: STATE-reflect lag reading (seconds + stale verdict). Absent: no freshness check. */
 	stateReflect?: { lagSeconds: number | null; stale: boolean };
+	/** D2: warehouse coverage freshness (newest ingested stamp, its lag against checkedAt, total rows, and the bound that lag is judged by). Absent when the warehouse is unconfigured or unread: no freshness rule fires. */
+	warehouse?: { newestIngestedAt: string | null; lagSeconds: number | null; totalRows: number; thresholdS: number };
 	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
 	deadLetterDepth?: number;
 	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
@@ -348,6 +350,8 @@ export interface FabricConfigView {
 	corpusEnabled: boolean;
 	/** The docs plane's three objectives. */
 	docsSlo: SloThresholds;
+	/** D2: the warehouse freshness bound in seconds (`SUBSTRATE_DATABEND_FRESHNESS_S`); gather carries it into facts.warehouse.thresholdS. */
+	databendFreshnessS: number;
 }
 
 export interface FabricSources {
@@ -395,5 +399,7 @@ export interface FabricSources {
 	skillsProposed?(): Promise<number | null>;
 	/** H56: shared-context key count from a capped scan. Absent keeps today's facts exactly; `null` likewise. */
 	sharedContextKeys?(): Promise<{ count: number; truncated: boolean } | null>;
+	/** D2: warehouse coverage summary (newest ingested stamp + total rows); gather computes the lag against checkedAt. Absent keeps facts.warehouse undefined; `null` (unconfigured or unavailable) likewise. */
+	warehouseCoverage?(): Promise<{ newestIngestedAt: string | null; totalRows: number } | null>;
 	config: FabricConfigView;
 }

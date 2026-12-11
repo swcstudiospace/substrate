@@ -1,17 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
 import {
+	MEMORY_RECENT_VIEW,
+	WH_VIEWS,
+	andaDecisionWarehouseRow,
+	andaRecallWarehouseRow,
 	buildInsertSql,
 	buildInsertSqlBatches,
 	buildSchemaSql,
 	contentHashOf,
 	databendConfigFromEnv,
 	escapeSqlString,
+	graphEdgeWarehouseRow,
+	graphStepWarehouseRow,
 	parseSyncArgs,
+	phaseArtifactKind,
+	phaseStateWarehouseRow,
 	scrubCapped,
 	scrubWithCount,
 	shouldInsert,
 	toIsoTimestamp,
+	worstRecallAtK,
 } from "./databend-sync.ts";
 
 describe("escapeSqlString", () => {
@@ -102,17 +111,27 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database and all seven warehouse tables idempotently", () => {
+	test("creates the database, all thirteen warehouse tables and five views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(8);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs"]) {
+		expect(statements.length).toBe(19);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
+		}
+		expect(WH_VIEWS).toHaveLength(5);
+		expect(WH_VIEWS).toContain(MEMORY_RECENT_VIEW);
+		for (const view of WH_VIEWS) {
+			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
 		}
 		const joined = statements.join("\n");
 		expect(joined).toContain("content_hash STRING");
 		expect(joined).toContain("ingested_at TIMESTAMP");
 		expect(joined).toContain("rows_seen BIGINT");
+		expect(joined).toContain("edge_kind STRING");
+		expect(joined).toContain("worst_recall_at_k STRING");
+		expect(joined).toContain("kind LIKE 'steering.%'");
+		expect(joined).toContain("kind LIKE 'anda.%'");
+		expect(joined).toContain("count(DISTINCT s.step_id) AS step_count");
 		expect(joined).not.toMatch(/\b(DROP|DELETE|TRUNCATE)\b/);
 	});
 
@@ -173,6 +192,11 @@ describe("parseSyncArgs", () => {
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
+	test("parses the graph and anda sources", () => {
+		expect(parseSyncArgs(["--source=graph"]).source).toBe("graph");
+		expect(parseSyncArgs(["--source", "anda"]).source).toBe("anda");
+	});
+
 	test("rejects unknown sources, bad limits and unknown flags", () => {
 		for (const bad of [["--source=bogus"], ["--source"], ["--limit=0"], ["--limit=-1"], ["--limit=abc"], ["--limit=200001"], ["--nope"]]) {
 			expect(() => parseSyncArgs(bad)).toThrow();
@@ -205,5 +229,59 @@ describe("databendConfigFromEnv", () => {
 		expect(config).toMatchObject({ user: "reader", password: "hunter2", database: "wh2", timeoutMs: 4500 });
 		expect(databendConfigFromEnv({ DATABEND_URL: "http://db:8000", SUBSTRATE_DATABEND_DB: "db;evil" })?.database).toBe("substrate_warehouse");
 		expect(databendConfigFromEnv({ DATABEND_URL: "http://db:8000", SUBSTRATE_DATABEND_TIMEOUT_MS: "nope" })?.timeoutMs).toBeGreaterThan(0);
+	});
+});
+
+describe("graph warehouse rows", () => {
+	test("graphEdgeWarehouseRow renames kind and derives the edge id", () => {
+		const row = graphEdgeWarehouseRow({ graph_id: "g1", from_node: "n1", to_node: "n2", kind: "blocks" }, "2026-01-01T00:00:00.000Z");
+		expect(row).toMatchObject({ graph_id: "g1", edge_id: "g1:n1:n2:blocks", from_node: "n1", to_node: "n2", edge_kind: "blocks", ingested_at: "2026-01-01T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("graphStepWarehouseRow renames state, derives the step id and marks updated unknown", () => {
+		const row = graphStepWarehouseRow({ graph_id: "g1", node_id: "n1", step: 2, state: "started", linear_sub_issue_id: "sub-9", notion_page: null }, "2026-01-01T00:00:00.000Z");
+		expect(row).toMatchObject({ graph_id: "g1", step_id: "g1:n1:2", node_id: "n1", step_state: "started", updated_at: "1970-01-01T00:00:00.000Z", step: 2, linear_sub_issue_id: "sub-9", notion_page: "" });
+	});
+});
+
+describe("phase state rows", () => {
+	test("phaseArtifactKind matches exact and numbered phase files only", () => {
+		expect(phaseArtifactKind("CONTEXT.md")).toBe("CONTEXT");
+		expect(phaseArtifactKind("46-01-PLAN.md")).toBe("46-01-PLAN");
+		expect(phaseArtifactKind("SUMMARY.md")).toBe("SUMMARY");
+		expect(phaseArtifactKind("README.md")).toBeNull();
+		expect(phaseArtifactKind("01-CONTEXT.txt")).toBeNull();
+	});
+
+	test("phaseStateWarehouseRow scrubs the title and hashes its parts", () => {
+		const decoy = `ghp_${"B".repeat(36)}`;
+		const row = phaseStateWarehouseRow({ phaseId: "07-warehouse", artifactKind: "PLAN", sourcePath: ".planning/phases/07-warehouse/PLAN.md", title: `Plan ${decoy} title`, updatedAtIso: "2026-01-02T00:00:00.000Z", ingestedAt: "2026-01-03T00:00:00.000Z" });
+		expect(String(row.title)).not.toContain(decoy);
+		expect(row).toMatchObject({ phase_id: "07-warehouse", artifact_kind: "PLAN", source_path: ".planning/phases/07-warehouse/PLAN.md", updated_at: "2026-01-02T00:00:00.000Z", ingested_at: "2026-01-03T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("anda warehouse rows", () => {
+	test("andaDecisionWarehouseRow derives state from the transaction reference", () => {
+		const ledgered = andaDecisionWarehouseRow({ idempotency_key: "key-1", payload_digest: "dig-1", tx_ref: "tx-9", ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(ledgered).toMatchObject({ decision_key: "key-1", space: "", subject: "", state: "ledgered", tx_ref: "tx-9", payload_digest: "dig-1", decided_at: "2026-01-01T00:00:00.000Z" });
+		const recorded = andaDecisionWarehouseRow({ idempotency_key: "key-2", payload_digest: "dig-2", tx_ref: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(recorded).toMatchObject({ decision_key: "key-2", state: "unledgered", tx_ref: "" });
+	});
+
+	test("worstRecallAtK reads the worst scored store and nulls unscored parity", () => {
+		expect(worstRecallAtK(JSON.stringify({ stores: [{ total: 3, recallAtK: 0.8 }, { total: 2, recallAtK: 0.5 }, { total: 0, recallAtK: 0.1 }] }))).toBe(0.5);
+		expect(worstRecallAtK(null)).toBeNull();
+		expect(worstRecallAtK("not json")).toBeNull();
+		expect(worstRecallAtK(JSON.stringify({ stores: [{ total: 0, recallAtK: 0.9 }] }))).toBeNull();
+	});
+
+	test("andaRecallWarehouseRow maps space to surface and collapses parity", () => {
+		const scored = andaRecallWarehouseRow({ run_id: "run-1", space: "sub-claude-code", parity: JSON.stringify({ stores: [{ total: 1, recallAtK: 0.75 }] }), ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(scored).toMatchObject({ run_id: "run-1", surface: "sub-claude-code", worst_recall_at_k: "0.75", scored: "true", ran_at: "2026-01-01T00:00:00.000Z" });
+		const unscored = andaRecallWarehouseRow({ run_id: "run-2", space: "sub-x", parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(unscored).toMatchObject({ run_id: "run-2", worst_recall_at_k: null, scored: "false" });
 	});
 });

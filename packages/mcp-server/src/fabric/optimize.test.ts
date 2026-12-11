@@ -76,6 +76,28 @@ describe("buildFabricSuggestions", () => {
 		]);
 	});
 
+	test("a stale warehouse is one attention suggestion naming lag, bound and newest ingest (D2)", () => {
+		const stale = healthyFacts({ warehouse: { newestIngestedAt: "2026-10-19T00:00:00.000Z", lagSeconds: 172_800, totalRows: 99, thresholdS: 86400 } });
+		expect(suggest(stale)).toEqual([
+			{
+				id: "warehouse-stale",
+				resource: "databend",
+				action: expect.stringContaining("Re-run the warehouse sync"),
+				evidence: "warehouse lag 172800s exceeds threshold 86400s; newest ingested_at 2026-10-19T00:00:00.000Z; 99 row(s)",
+				severity: "attention",
+			},
+		]);
+	});
+
+	test("a fresh warehouse, a lag exactly on the bound, an unread lag and an absent warehouse fire nothing (D2)", () => {
+		expect(ids(healthyFacts())).toEqual([]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 1, thresholdS: 86400 } }))).toEqual([]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400 } }))).toEqual([]);
+		const absentWarehouse = healthyFacts();
+		delete absentWarehouse.warehouse;
+		expect(ids(absentWarehouse)).toEqual([]);
+	});
+
 	test("the same facts give the same suggestions in the same order", () => {
 		const facts = healthyFacts({
 			endpoints: { greptime: "direct", postgres: "direct", dragonfly: "proxy" },

@@ -80,6 +80,21 @@ describe("the corpus row (phase 70)", () => {
 	});
 });
 
+describe("the anda row detail (A1)", () => {
+	test("a configured anda carries its Nexus FSM lifecycle state in the detail", () => {
+		const services = healthyServices();
+		services.anda = { configured: true, held: false, answered: true, breaker: "closed", degraded: false, source: "probe().anda" };
+		const ready = healthyFacts({ services, anda: { endpointClass: "loopback", version: "test-version", latencyMs: 9, lifecycle: "ready" } });
+		expect(rowOf(ready, "anda")).toMatchObject({ state: "ok", detail: { version: "test-version", latencyMs: 9, lifecycle: "ready" } });
+		const degraded = healthyFacts({ services, anda: { endpointClass: "loopback", version: "test-version", latencyMs: 9, lifecycle: "degraded" } });
+		expect(rowOf(degraded, "anda").detail).toMatchObject({ lifecycle: "degraded" });
+	});
+
+	test("an unconfigured anda carries no detail", () => {
+		expect(rowOf(healthyFacts(), "anda").detail).toBeUndefined();
+	});
+});
+
 describe("buildFabricStatus", () => {
 	test("reports exactly the ten resources, in report order, databend after tei, the corpus last", () => {
 		const status = buildFabricStatus(healthyFacts());

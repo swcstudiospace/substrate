@@ -37,8 +37,16 @@ export interface DatabendRow {
 }
 
 /** The warehouse tables of the ADR 0016 contract, in coverage-report order. */
-export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs"] as const;
+export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation"] as const;
 export type WhTable = (typeof WH_TABLES)[number];
+
+/**
+ * The warehouse views of the ADR 0016 contract, in coverage-report order. Views carry no
+ * `ingested_at` of their own, so coverage counts rows only (newest stays null) and a view
+ * that cannot be counted fails soft to 0 rather than failing the tables' reading.
+ */
+export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health"] as const;
+export type WhView = (typeof WH_VIEWS)[number];
 
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */
 export interface WarehouseHit {
@@ -51,6 +59,11 @@ export interface WarehouseHit {
 	updatedAt: string | null;
 }
 
+/** Optional search refinements. `surface` filters only the tables that carry a surface column. */
+export interface WarehouseSearchOptions {
+	surface?: string;
+}
+
 /** Per-table warehouse coverage: a row count and the newest `ingested_at`, stringified. */
 export interface WarehouseTableCoverage {
 	table: string;
@@ -58,10 +71,11 @@ export interface WarehouseTableCoverage {
 	newestIngestedAt: string | null;
 }
 
-/** The warehouse coverage reading: per-table counts and the total. */
+/** The warehouse coverage reading: per-table counts, per-view counts and the table total. */
 export interface WarehouseCoverage {
 	database: string;
 	tables: WarehouseTableCoverage[];
+	views: WarehouseTableCoverage[];
 	totalRows: number;
 }
 
@@ -80,6 +94,8 @@ export type DatabendProbeResult = { ok: true; version: string | null; latencyMs:
 export type DatabendSearchResult = { ok: true; hits: WarehouseHit[] } | { ok: false; reason: DatabendReason };
 /** The settled coverage answer. */
 export type DatabendCoverageResult = { ok: true; coverage: WarehouseCoverage } | { ok: false; reason: DatabendReason };
+/** The search worker's promise type, inferred so the client interface cannot drift from it. */
+export type SearchWorkerResult = typeof searchWorker extends (state: DatabendState, text: string, limit?: number, opts?: WarehouseSearchOptions) => infer R ? R : never;
 
 export interface DatabendClient {
 	/** Whether `DATABEND_URL` is set. When false every call answers `not-configured` and sends nothing. */
@@ -89,7 +105,7 @@ export interface DatabendClient {
 	/** `SELECT version()`; on success the version and latency are cached for `snapshot()`. */
 	probe(timeoutMs?: number): ReturnType<typeof probeWorker>;
 	/** A text search over the memory, resource, doc and event tables; the limit is clamped to 1..50. */
-	search(text: string, limit?: number): ReturnType<typeof searchWorker>;
+	search(text: string, limit?: number, opts?: WarehouseSearchOptions): SearchWorkerResult;
 	/** Per-table row counts and newest `ingested_at` over every warehouse table. */
 	coverage(): ReturnType<typeof coverageWorker>;
 	snapshot(): DatabendSnapshot;
@@ -140,20 +156,29 @@ export function clampSearchLimit(limit: number | undefined): number {
 	return Math.min(MAX_SEARCH_LIMIT, Math.max(1, Math.floor(limit)));
 }
 
+/** Search-hit kind priority, best first: memory outranks resources, docs, then events. */
+export const SEARCH_KIND_ORDER = ["memory", "resource", "doc", "event"] as const;
+
 /**
  * The warehouse search SQL: one UNION ALL over `wh_memory`, `wh_resources`, `wh_docs` and `wh_events`,
- * `substr(body, 1, 240)` snippets, ordered newest first and bounded by the clamped limit. Pure.
+ * `substr(body, 1, 240)` snippets, bounded by the clamped limit. Ranking is deterministic: kind
+ * priority ({@link SEARCH_KIND_ORDER}) first, then newest first. `opts.surface`, when set, filters
+ * only the branches whose table carries a surface column (`wh_memory`, `wh_events`); the resource
+ * and doc branches have no surface column and stay unfiltered. Pure.
  */
-export function buildSearchSql(text: string, limit?: number, database?: string): string {
+export function buildSearchSql(text: string, limit?: number, database?: string, opts?: WarehouseSearchOptions): string {
 	const db = databaseName(database);
 	const pattern = `%${escapeLikeTerm(text)}%`;
+	const surface = opts?.surface;
+	const surfaceFilter = surface ? ` AND surface = '${escapeDatabendString(surface)}'` : "";
 	const branches = [
-		`SELECT 'memory' AS kind, entry_id AS id, subject AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, scope AS source, content_hash, created_at AS updated_at FROM ${db}.wh_memory WHERE body LIKE '${pattern}' OR subject LIKE '${pattern}'`,
+		`SELECT 'memory' AS kind, entry_id AS id, subject AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, scope AS source, content_hash, created_at AS updated_at FROM ${db}.wh_memory WHERE (body LIKE '${pattern}' OR subject LIKE '${pattern}')${surfaceFilter}`,
 		`SELECT 'resource' AS kind, resource_id AS id, name AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_resources WHERE body LIKE '${pattern}'`,
 		`SELECT 'doc' AS kind, doc_id AS id, title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_docs WHERE body LIKE '${pattern}' OR title LIKE '${pattern}'`,
-		`SELECT 'event' AS kind, event_id AS id, summary AS title, substr(payload, 1, ${SNIPPET_CHARS}) AS snippet, repo AS source, content_hash, ts AS updated_at FROM ${db}.wh_events WHERE payload LIKE '${pattern}' OR summary LIKE '${pattern}'`,
+		`SELECT 'event' AS kind, event_id AS id, summary AS title, substr(payload, 1, ${SNIPPET_CHARS}) AS snippet, repo AS source, content_hash, ts AS updated_at FROM ${db}.wh_events WHERE (payload LIKE '${pattern}' OR summary LIKE '${pattern}')${surfaceFilter}`,
 	];
-	return `SELECT * FROM (${branches.join(" UNION ALL ")}) ORDER BY updated_at DESC LIMIT ${clampSearchLimit(limit)}`;
+	const kindCases = SEARCH_KIND_ORDER.map((kind, index) => `WHEN '${kind}' THEN ${index}`).join(" ");
+	return `SELECT * FROM (${branches.join(" UNION ALL ")}) ORDER BY CASE kind ${kindCases} ELSE ${SEARCH_KIND_ORDER.length} END, updated_at DESC LIMIT ${clampSearchLimit(limit)}`;
 }
 
 /** The coverage SQL: per warehouse table, `count(*)` and `max(ingested_at)` over one UNION ALL. Pure. */
@@ -161,6 +186,11 @@ export function buildCoverageSql(database?: string): string {
 	const db = databaseName(database);
 	const branches = WH_TABLES.map((table) => `SELECT '${table}' AS table_name, count(*) AS rows, max(ingested_at) AS newest_ingested_at FROM ${db}.${table}`);
 	return branches.join(" UNION ALL ");
+}
+
+/** One view's row-count SQL for coverage. Views carry no `ingested_at`, so counts only. Pure. */
+export function buildViewCountSql(view: WhView, database?: string): string {
+	return `SELECT count(*) AS rows FROM ${databaseName(database)}.${view}`;
 }
 
 function errorName(cause: unknown): string {
@@ -336,10 +366,10 @@ async function probeWorker(state: DatabendState, timeoutMs?: number) {
 	return { ok: true as const, version, latencyMs: sent.latencyMs };
 }
 
-async function searchWorker(state: DatabendState, text: string, limit?: number) {
+async function searchWorker(state: DatabendState, text: string, limit?: number, opts?: WarehouseSearchOptions) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
 	if (text.trim() === "") return { ok: true as const, hits: [] as WarehouseHit[] };
-	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database), state.config.timeoutMs);
+	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database, opts), state.config.timeoutMs);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const hits: WarehouseHit[] = sent.rows.map((row) => ({
 		kind: textOf(row.kind),
@@ -362,8 +392,16 @@ async function coverageWorker(state: DatabendState) {
 		rows: countOf(row.rows),
 		newestIngestedAt: timestampOf(row.newest_ingested_at),
 	}));
+	// Views fail soft one by one: a view that cannot be counted reads 0 rows and never
+	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
+	const views: WarehouseTableCoverage[] = [];
+	for (const view of WH_VIEWS) {
+		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs);
+		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
+		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
+	}
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
-	return { ok: true as const, coverage: { database: state.database, tables, totalRows } };
+	return { ok: true as const, coverage: { database: state.database, tables, views, totalRows } };
 }
 
 /**
@@ -382,7 +420,7 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		configured: config !== null,
 		query: (sql, timeoutMs) => queryWorker(state, sql, timeoutMs),
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
-		search: (text, limit) => searchWorker(state, text, limit),
+		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
 		coverage: () => coverageWorker(state),
 		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
 	};

@@ -102,6 +102,27 @@ export async function readGraphSource(pgUrl: string, limit: number): Promise<Dat
 	);
 }
 
+/**
+ * Graph edges in (graph_id, from_node, to_node, kind) order. Columns are the
+ * graph table's own (index-store migration 7: graph_id, from_node, to_node,
+ * kind) — there is no edge id column; the warehouse derives one.
+ */
+export async function readGraphEdgesSource(pgUrl: string, limit: number) {
+	assertLimit(limit);
+	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind FROM graph_edges ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit}`);
+}
+
+/**
+ * Graph steps in (graph_id, node_id, step) order. Columns are the graph
+ * table's own (index-store migration 8: graph_id, node_id, step integer,
+ * linear_sub_issue_id, notion_page, state) — no step id and no updated
+ * column; the warehouse derives the id and marks updated_at unknown.
+ */
+export async function readGraphStepsSource(pgUrl: string, limit: number) {
+	assertLimit(limit);
+	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit}`);
+}
+
 /** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */
 async function ledgerQuery(env: LedgerEnvRecord, statement: string): Promise<Array<Record<string, unknown>>> {
 	const url = env.GREPTIME_URL?.trim().replace(/\/+$/, "");
@@ -172,6 +193,51 @@ export async function readAnchorsSource(env: LedgerEnvRecord, limit: number): Pr
 	const rows = await ledgerQuery(
 		env,
 		`SELECT "period_start", "period_end", "root", "tx_sig", "event_count", "anchored_at" FROM "anchors" ORDER BY "period_start" DESC LIMIT ${limit}`,
+	);
+	return toSourceRows(rows);
+}
+
+/**
+ * Anda decision links, newest first — a DIRECT durable read. The wiring's
+ * ledger deps record each settled decision into the ledger's decision-link
+ * table (greptime insertAndaDecisionLink; read back here with the same
+ * column list as recentAndaDecisions). The nexus port itself has no list or
+ * get endpoint for decisions (observe/recall/forget/probe only), so this
+ * ledger table is the durable sink. Columns: idempotency_key (the decision
+ * key digest), payload_digest, memo, tx_ref, ts. Space and subject are not
+ * stored — the key is a one-way digest of them — so the warehouse cannot
+ * recover them. Returns null when unconfigured, like readEventsSource.
+ */
+export async function readAndaDecisionsSource(env: LedgerEnvRecord, limit: number) {
+	assertLimit(limit);
+	if (!env.GREPTIME_URL?.trim()) return null;
+	const rows = await ledgerQuery(
+		env,
+		`SELECT "idempotency_key", "payload_digest", "memo", "tx_ref", "ts" FROM "anda_decision_links" ORDER BY "ts" DESC LIMIT ${limit}`,
+	);
+	return toSourceRows(rows);
+}
+
+/**
+ * Anda composed-recall runs, newest first — also DIRECT: the recall composer's
+ * persistRun sink is wired to the ledger's recall-runs table (greptime
+ * insertAndaRecallRun; read back here with the same column list as
+ * recentAndaRecallRuns). Columns: run_id, query_hash, space, state,
+ * hit_count, sources_used, cache, nexus, parity (JSON or null), ts. Returns
+ * null when unconfigured, like readEventsSource.
+ *
+ * Formation has deliberately NO reader here: the formation outbox is a pure
+ * in-process queue in the serving process (anda/formation.ts) with no durable
+ * store and no read endpoint, so a separate sync process cannot list its
+ * queued or dead-lettered entries. The warehouse formation-health view falls
+ * back to events instead; the sync records the skip explicitly.
+ */
+export async function readAndaRecallRunsSource(env: LedgerEnvRecord, limit: number) {
+	assertLimit(limit);
+	if (!env.GREPTIME_URL?.trim()) return null;
+	const rows = await ledgerQuery(
+		env,
+		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
 }

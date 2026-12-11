@@ -195,6 +195,8 @@ function reconcileInput(overrides: Partial<ReconcileInput> = {}): ReconcileInput
 		index: { count: 10, digest: DIGEST_A },
 		hindsight: { count: 10, digest: DIGEST_A },
 		anda: { count: 10, digest: DIGEST_A },
+		warehouseDecisions: 10,
+		ledgerLinks: 10,
 		cacheGenerations: { memory: 3, anda: 3 },
 		...overrides,
 	};
@@ -203,8 +205,8 @@ function reconcileInput(overrides: Partial<ReconcileInput> = {}): ReconcileInput
 describe("reconcilePairs (F14, report only)", () => {
 	test("aligned stores and generations report in-sync in the fixed pair order", () => {
 		const report = reconcilePairs(reconcileInput());
-		expect(report.pairs.map((pair) => pair.pair)).toEqual(["index-hindsight", "index-anda", "hindsight-anda"]);
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "in-sync", "in-sync"]);
+		expect(report.pairs.map((pair) => pair.pair)).toEqual(["index-hindsight", "index-anda", "hindsight-anda", "warehouse-anda"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "in-sync", "in-sync", "in-sync"]);
 		expect(report.pairs[0]).toEqual({ pair: "index-hindsight", state: "in-sync", leftCount: 10, rightCount: 10 });
 		expect(report.cacheGenerations).toEqual({ memory: 3, anda: 3 });
 		expect(report.cacheDrifted).toBe(false);
@@ -213,7 +215,7 @@ describe("reconcilePairs (F14, report only)", () => {
 
 	test("a differing count with equal digests is count-drift on that store's pairs only", () => {
 		const report = reconcilePairs(reconcileInput({ hindsight: { count: 9, digest: DIGEST_A } }));
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["count-drift", "in-sync", "count-drift"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["count-drift", "in-sync", "count-drift", "in-sync"]);
 		expect(report.pairs[0]?.leftCount).toBe(10);
 		expect(report.pairs[0]?.rightCount).toBe(9);
 		expect(report.drifted).toBe(true);
@@ -221,13 +223,13 @@ describe("reconcilePairs (F14, report only)", () => {
 
 	test("a differing digest with equal counts is digest-drift", () => {
 		const report = reconcilePairs(reconcileInput({ anda: { count: 10, digest: DIGEST_B } }));
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "digest-drift", "digest-drift"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "digest-drift", "digest-drift", "in-sync"]);
 		expect(report.drifted).toBe(true);
 	});
 
 	test("a differing count and digest is both-drift", () => {
 		const report = reconcilePairs(reconcileInput({ anda: { count: 4, digest: DIGEST_B } }));
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "both-drift", "both-drift"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["in-sync", "both-drift", "both-drift", "in-sync"]);
 		expect(report.drifted).toBe(true);
 	});
 
@@ -237,15 +239,15 @@ describe("reconcilePairs (F14, report only)", () => {
 			reconcileInput({ index: { count: 10, digest: upper }, anda: { count: 10, digest: upper } }),
 		);
 		// index-anda holds the same string on both sides, but uppercase is not a valid 64-hex digest.
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["digest-drift", "digest-drift", "digest-drift"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["digest-drift", "digest-drift", "digest-drift", "in-sync"]);
 		const truncated = reconcilePairs(reconcileInput({ anda: { count: 10, digest: "abc" } }));
-		expect(truncated.pairs.map((pair) => pair.state)).toEqual(["in-sync", "digest-drift", "digest-drift"]);
+		expect(truncated.pairs.map((pair) => pair.state)).toEqual(["in-sync", "digest-drift", "digest-drift", "in-sync"]);
 	});
 
 	test("an invalid count reads as null and drifts the count side", () => {
 		const report = reconcilePairs(reconcileInput({ index: { count: -1, digest: DIGEST_A } }));
 		expect(report.pairs[0]?.leftCount).toBeNull();
-		expect(report.pairs.map((pair) => pair.state)).toEqual(["count-drift", "count-drift", "in-sync"]);
+		expect(report.pairs.map((pair) => pair.state)).toEqual(["count-drift", "count-drift", "in-sync", "in-sync"]);
 		expect(report.drifted).toBe(true);
 	});
 
@@ -255,6 +257,27 @@ describe("reconcilePairs (F14, report only)", () => {
 		expect(report.cacheGenerations).toEqual({ memory: 3, anda: 4 });
 		expect(report.cacheDrifted).toBe(true);
 		expect(report.drifted).toBe(true);
+	});
+
+	test("the warehouse-anda pair compares warehouse decision rows against ledger links, count only (A3)", () => {
+		const aligned = reconcilePairs(reconcileInput());
+		expect(aligned.pairs[3]).toEqual({ pair: "warehouse-anda", state: "in-sync", leftCount: 10, rightCount: 10 });
+		const drifted = reconcilePairs(reconcileInput({ warehouseDecisions: 7 }));
+		expect(drifted.pairs[3]).toEqual({ pair: "warehouse-anda", state: "count-drift", leftCount: 7, rightCount: 10 });
+		expect(drifted.pairs.slice(0, 3).every((pair) => pair.state === "in-sync")).toBe(true);
+		expect(drifted.drifted).toBe(true);
+	});
+
+	test("a missing or invalid warehouse-anda count reads as null and drifts, never throws (A3)", () => {
+		const withoutWarehouse = reconcileInput();
+		delete withoutWarehouse.warehouseDecisions;
+		delete withoutWarehouse.ledgerLinks;
+		const missing = reconcilePairs(withoutWarehouse);
+		expect(missing.pairs[3]).toEqual({ pair: "warehouse-anda", state: "count-drift", leftCount: null, rightCount: null });
+		expect(missing.drifted).toBe(true);
+		const invalid = reconcilePairs(reconcileInput({ ledgerLinks: -1 }));
+		expect(invalid.pairs[3]?.rightCount).toBeNull();
+		expect(invalid.pairs[3]?.state).toBe("count-drift");
 	});
 });
 

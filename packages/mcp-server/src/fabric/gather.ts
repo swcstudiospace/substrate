@@ -89,7 +89,9 @@ export async function gatherFabricFacts(
 	const skillsProposedSource = sources.skillsProposed;
 	// H56: the shared-context key count rides the same deadline; absent source keeps facts.sharedContext undefined.
 	const sharedContextKeysSource = sources.sharedContextKeys;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead] = await Promise.all([
+	// D2: warehouse coverage rides the same deadline; absent source keeps facts.warehouse undefined.
+	const warehouseCoverageSource = sources.warehouseCoverage;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -115,6 +117,7 @@ export async function gatherFabricFacts(
 		andaDecisionsSource !== undefined ? within(() => andaDecisionsSource(), deadlineMs) : Promise.resolve(null),
 		skillsProposedSource !== undefined ? within(() => skillsProposedSource(), deadlineMs) : Promise.resolve(null),
 		sharedContextKeysSource !== undefined ? within(() => sharedContextKeysSource(), deadlineMs) : Promise.resolve(null),
+		warehouseCoverageSource !== undefined ? within(() => warehouseCoverageSource(), deadlineMs) : Promise.resolve(null),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -214,6 +217,9 @@ export async function gatherFabricFacts(
 	const anchorVerify = anchorVerifyStamp === null || anchorVerifyAgeMs === null ? null : { ageHours: Number.isFinite(anchorVerifyAgeMs) ? Math.max(0, anchorVerifyAgeMs / 3_600_000) : 0, ok: anchorVerifyStamp.ok, trusted: anchorVerifyStamp.trusted };
 	// H53: the last write probe's age against checkedAt. No probe yet (lastProbeAt null) stays absent, keeping writeUnread semantics; a future stamp clamps to zero.
 	const greptimeWriteProbe = greptime === null || greptime.lastProbeAt === null ? null : (() => { const ageMs = Date.parse(checkedAt) - greptime.lastProbeAt; return { ok: greptime.lastProbeOk, ageSeconds: Number.isFinite(ageMs) ? Math.max(0, Math.floor(ageMs / 1000)) : null }; })();
+	// D2: warehouse lag is checkedAt minus the newest ingested stamp; an absent, null, timed-out or unparseable reading stays absent (lag null only inside a present reading). A future stamp clamps to zero.
+	const warehouseCoverage = warehouseCoverageRead?.ok ? warehouseCoverageRead.value : null;
+	const warehouse = warehouseCoverage === null ? null : (() => { const newestMs = warehouseCoverage.newestIngestedAt === null ? Number.NaN : Date.parse(warehouseCoverage.newestIngestedAt); const lagMs = Number.isFinite(newestMs) ? Date.parse(checkedAt) - newestMs : Number.NaN; return { newestIngestedAt: warehouseCoverage.newestIngestedAt, lagSeconds: Number.isFinite(lagMs) ? Math.max(0, Math.floor(lagMs / 1000)) : null, totalRows: warehouseCoverage.totalRows, thresholdS: config.databendFreshnessS }; })();
 
 	return {
 		checkedAt,
@@ -248,6 +254,7 @@ export async function gatherFabricFacts(
 		embedding: snapshot.embedding,
 		memoryExpiry: snapshot.memoryExpiry,
 		stateReflect: snapshot.stateReflect,
+		...(warehouse !== null ? { warehouse } : {}),
 		deadLetterDepth: snapshot.deadLetterDepth,
 		eventBuffer: snapshot.eventBuffer,
 		deadLetterEvicted: snapshot.deadLetterEvicted,

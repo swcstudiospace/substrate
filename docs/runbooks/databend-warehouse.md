@@ -187,3 +187,101 @@ Disk guard:
 - **Breaker open:** repeated plane failures open the circuit breaker (`breaker-open` error kind, with a retry-after). The substrate falls back to the authoritative planes while it is open; wait for the half-open probe rather than restarting the server to force it closed.
 - **Auth errors:** `DATABEND_PASSWORD` by name only; a wrong or rotated password answers the closed `auth` kind. Fix the env file (0600), restart, and never paste the value into a log, event, or ticket.
 - **DLQ / skipped rows:** rows the sync cannot redact, validate, or dedupe safely are counted in `wh_sync_runs.rows_skipped` with `status` naming the run; repair is a re-sync from the authoritative source after the cause is fixed, never a hand-edit inside the warehouse. If skipped rows persist across runs, treat the affected table as a sync gap (section 5), not as truth.
+
+## 11. v1.13 additions (Phase 108: Databend & Anda enhancements)
+
+Phase 108 (ADR [0017](../adr/0017-databend-anda-warehouse-enhancements.md);
+plan `.planning/phases/108-databend-anda-enhancements/PLAN.md`; Linear
+SPE-47816, waves SPE-47817..SPE-47821) extends the warehouse. Everything in
+sections 1-10 still holds; this section adds to it. Column projections below
+are **confirm at join** — the code lanes confirm the actual columns/kinds
+against the synced sources and may adapt projections; the table, view,
+flag, and option **names** in this section are the contract and do not
+change without a CONTEXT+ADR update.
+
+### 11.1 New tables
+
+Every new table carries `content_hash STRING` and `ingested_at TIMESTAMP`
+and dedupes by `content_hash`, exactly like the v1.12 tables:
+
+| Table | Source of truth | Notes |
+|---|---|---|
+| `wh_graph_edges` | TimescaleDB index (`graph_edges`) | edges beside `wh_graph_nodes` (D1) |
+| `wh_graph_steps` | TimescaleDB index (`graph_steps`) | step history beside nodes/edges (D2) |
+| `wh_phase_state` | planning/phase state, read-only | current phase state per graph (D3) |
+| `wh_anda_decisions` | Anda, **direct read-only source** | via the Anda plane client only (A1) |
+| `wh_anda_recall_runs` | Anda, direct read-only source | query text redacted or hashed, redactor first (A2) |
+| `wh_anda_formation` | Anda, direct read-only source | formations in the synced scope (A3) |
+
+### 11.2 New views
+
+Views are created by the sync after their source tables land, and are
+derived twice over (a cheaper read, never new truth):
+
+| View | Reads |
+|---|---|
+| `wh_v_memory_recent` | newest `wh_memory` rows, bounded (D4) |
+| `wh_v_graph_open_leases` | nodes with a live, unexpired claim (D4) |
+| `wh_v_steering` | current steering state from synced steering rows (G1) |
+| `wh_v_loop_coverage` | per-loop warehouse-vs-source coverage; names gaps (G2) |
+| `wh_v_anda_formation_health` | per-formation latest state, age, anchored-or-not (A3) |
+
+### 11.3 Anda direct read-only contract + fallback honesty rule
+
+- **Read-only, always.** The Anda leg reads through the existing Anda plane
+  client (`planes/anda.ts`). No lane calls an Anda write endpoint or
+  mutates nexus state; there is no Anda write path in the sync, published
+  or otherwise (ADR 0017, rejected alternatives).
+- **Anda unconfigured or down is a labelled state, not a failure of the
+  sync as a whole:** the three `wh_anda_*` tables sync zero rows for that
+  run and `wh_sync_runs` records the honest status. Other sources still
+  sync. Never fabricate a success row.
+- **Fallback honesty (A4):** when Anda is unavailable, Anda-derived reads
+  degrade to the warehouse tables/views and are labelled
+  derived-from-warehouse with their `ingested_at` — in answer text and in
+  the fabric row. A warehouse answer is never presented as a live Anda
+  answer. If a read ever claims "live Anda" while served from
+  `substrate_warehouse`, that is the bug to file, not a cosmetic issue.
+
+### 11.4 Freshness flag
+
+`SUBSTRATE_DATABEND_FRESHNESS_S` (D5; registry row owned by Lane 2 — listed
+in the code lanes' reports) bounds how old a table's newest `ingested_at`
+may be before `warehouse_status` / `warehouse_coverage` / the fabric
+`databend` row report that table **stale** (per table, never a blanket ok).
+Unset keeps the v1.12 behaviour (freshness stated by `ingested_at` alone).
+Before this flag is read in production config, its registry row must exist;
+unset or invalid must never crash boot.
+
+### 11.5 Surface filter
+
+`warehouse_search` accepts opts `{surface}` (G3). When set, hits are
+restricted to rows whose `surface` column equals the value (tables with no
+surface column follow the documented-at-join rule in CONTEXT.md G3). Unset
+is byte-identical to the v1.12 unfiltered search. The value passes through
+the existing pure escaping builders only — never raw-interpolated into SQL.
+
+### 11.6 Rebuild including the new tables
+
+Section 7's procedure is unchanged in shape and now covers the full estate:
+drop **only** `substrate_warehouse`, re-run the sync (dry-run first), and
+confirm all **13 tables** (`wh_events`, `wh_memory`, `wh_graph_nodes`,
+`wh_resources`, `wh_docs`, `wh_anchors`, `wh_sync_runs`, `wh_graph_edges`,
+`wh_graph_steps`, `wh_phase_state`, `wh_anda_decisions`,
+`wh_anda_recall_runs`, `wh_anda_formation`) plus the **five views**
+(`wh_v_memory_recent`, `wh_v_graph_open_leases`, `wh_v_steering`,
+`wh_v_loop_coverage`, `wh_v_anda_formation_health`) are recreated. The Anda
+leg of a rebuild is read-only; with Anda down the rebuild still succeeds
+with the three `wh_anda_*` tables empty and honestly labelled (section
+11.3), and a later sync fills them. Finish with section 5's coverage check
+extended to the new tables and compare against source counts; a zero-row
+table with a non-empty source is a sync gap (and the G4 reconcile pair
+should name it), not an empty truth.
+
+**Status of this section:** docs landed with Phase 108 planning; live
+container proof (sync + view SELECTs + rebuild drill against
+`127.0.0.1:18000`) is run later by the orchestrator (`container-proof` HITL)
+— until that record exists, treat v1.13 live behaviour as pending proof,
+not passed. Rollback is unchanged: unset `DATABEND_URL`, restart
+`substrate-mcp` (section 8); zero truth loss, Anda included, because
+nothing authoritative was ever written to the warehouse.

@@ -388,3 +388,35 @@ Every table also carries `content_hash STRING` and `ingested_at TIMESTAMP`. The 
 - **Fail-open:** the aux fabric plane `databend` (inserted after `tei`, detail `FabricDatabendDetail{version, database, latencyMs}`) and the read-only tools `warehouse_status`, `warehouse_search`, `warehouse_coverage` degrade to the authoritative planes on any client error (`not-configured|breaker-open|timeout|unavailable|bad-response|auth`). Rollback is unset `DATABEND_URL` plus a restart: zero truth loss.
 - **Live estate:** image `datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8`, loopback only `127.0.0.1:18000` to 8000 (HTTP query API `POST /v1/query/`), `127.0.0.1:13307` to 3307, `127.0.0.1:18080` to 8080, volume `databend-data`, memory cap 3 GiB. Set a root password before any exposure beyond loopback.
 - **Rebuild:** drop database `substrate_warehouse` and re-sync from the authoritative stores — procedure in [databend-warehouse](runbooks/databend-warehouse.md) section 7 (backup is a convenience; rebuild is the recovery of record).
+
+## Databend & Anda enhancements (v1.13, phase 108)
+
+v1.13 (Phase 108, ADR [0017](adr/0017-databend-anda-warehouse-enhancements.md); runbook [databend-warehouse](runbooks/databend-warehouse.md) section 11; plan `.planning/phases/108-databend-anda-enhancements/PLAN.md`; Linear SPE-47816, waves W1-W5 SPE-47817..SPE-47821) extends the derived warehouse above. Authoritative roles are unchanged — the ledger, index, cache, memory, docs, TEI and Anda planes keep their owners — and the warehouse stays derived, fail-open, and rebuildable. Table/view **names** below are the contract; exact column projections are confirm-at-join (the code lanes confirm actuals against the synced sources).
+
+**New tables** (each also `content_hash STRING` + `ingested_at TIMESTAMP`, dedupe by `content_hash`, one `wh_sync_runs` row per run, redactor first):
+
+| Table | Source of truth | Content |
+|---|---|---|
+| `wh_graph_edges` | TimescaleDB index | graph edges beside `wh_graph_nodes` (D1) |
+| `wh_graph_steps` | TimescaleDB index | graph steps / attempt history (D2) |
+| `wh_phase_state` | planning/phase state (read-only) | current phase state per graph (D3) |
+| `wh_anda_decisions` | Anda — direct **read-only** source via the Anda plane client | synced Anda decisions (A1) |
+| `wh_anda_recall_runs` | Anda — direct read-only source | recall runs; query text redacted/hashed (A2) |
+| `wh_anda_formation` | Anda — direct read-only source | synced formation records (A3) |
+
+**New views** (created by the sync after their source tables land; derived reads, no new truth):
+
+| View | Over |
+|---|---|
+| `wh_v_memory_recent` | `wh_memory` (newest rows, bounded) (D4) |
+| `wh_v_graph_open_leases` | live-claimed graph nodes (D4) |
+| `wh_v_steering` | synced steering state (G1) |
+| `wh_v_loop_coverage` | per-loop warehouse-vs-source coverage, naming gaps (G2) |
+| `wh_v_anda_formation_health` | `wh_anda_formation` (latest state, age, anchored-or-not) (A3) |
+
+- **Anda contract (A1-A4):** Anda is a direct sync source on the **read side only** — no Anda writes, no nexus mutations, reads through the existing Anda plane client. When Anda is unconfigured or unavailable, the `wh_anda_*` tables sync zero rows for that run (honest `wh_sync_runs` status) and Anda-derived reads fall back to the warehouse **labelled derived-from-warehouse with `ingested_at`** — never presented as live Anda (fallback honesty rule, ADR 0017).
+- **Freshness (D5):** `SUBSTRATE_DATABEND_FRESHNESS_S` bounds how old a table's newest `ingested_at` may be before `warehouse_status` / `warehouse_coverage` / the fabric `databend` row report that table `stale`. Unset keeps the v1.12 behaviour. (Flag-registry row: Lane 2 owns registry-adjacent files; the read is listed for it, not edited by code lanes.)
+- **Surface filter (G3):** `warehouse_search` opts `{surface}` restricts hits to one surface; unset is the v1.12 unfiltered search.
+- **Fabric + reconcile (G4):** the `databend` fabric row reports the full 13-table + 5-view estate (counts, newest `ingested_at`, freshness) and is `unconfigured` — never `ok` — with `DATABEND_URL` unset; a report-only reconcile pair names warehouse-vs-source count drift per table and writes nothing.
+- **Rebuild:** drop `substrate_warehouse` and re-sync all sources including the read-only Anda leg recreates all 13 tables and 5 views (runbook section 11.6); with Anda down the three `wh_anda_*` tables come back empty and labelled. Rollback unchanged: unset `DATABEND_URL` — zero truth loss.
+- **Proof status:** live container proof is run later by the orchestrator against the live loopback container (`container-proof` HITL); until recorded, v1.13 live behaviour is pending proof, not passed. No deploy ships with this phase.
