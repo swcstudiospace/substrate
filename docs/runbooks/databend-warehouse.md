@@ -285,3 +285,13 @@ container proof (sync + view SELECTs + rebuild drill against
 not passed. Rollback is unchanged: unset `DATABEND_URL`, restart
 `substrate-mcp` (section 8); zero truth loss, Anda included, because
 nothing authoritative was ever written to the warehouse.
+
+### 11.7 Deploy proof (2026-12-12)
+
+`substrate-mcp` was deployed at `release-20261212-7d25c561` with `DATABEND_URL=http://127.0.0.1:18000` set in `/etc/substrate/substrate.env` (env file backed up before the edit; deploy via `infra/vps/deploy-release.sh`, preflight pass, atomic `current` swap, health-checked). Observed live afterwards:
+
+- `/healthz` → `databend: {configured:true, ok:true, version:"Databend Query v1.2.881…", latencyMs:58, breaker closed}`.
+- MCP `fabric_status` → databend row `state:"ok"`, `endpointClass:"loopback"`, detail `{version, database:"substrate_warehouse", latencyMs:74}`.
+- MCP `warehouse_status` → `state:"ok"`, latencyMs 19; `fabric_compliance` → `databend-endpoint-private` PASS, `resource-state.databend` PASS, `warehouse-freshness` PASS (lag 184s within 86400s).
+
+Section 11's "pending proof" status is superseded by this record for the deployed server. Rollback: `deploy-release.sh rollback` (previous release) plus restoring the env backup, or simply unset `DATABEND_URL` and restart (plane reads `unconfigured`, zero truth loss).
