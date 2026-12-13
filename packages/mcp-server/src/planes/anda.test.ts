@@ -50,7 +50,7 @@ describe("not configured", () => {
 		expect(await anda.maintain(SPACE, "daydream")).toEqual({ ok: false, reason: "not-configured" });
 		expect(await anda.exportDigest(SPACE)).toEqual({ ok: false, reason: "not-configured" });
 		expect(fake.requests).toHaveLength(0);
-		expect(anda.snapshot()).toEqual({ version: null, lastLatencyMs: null, lifecycle: "unconfigured" });
+		expect(anda.snapshot()).toEqual({ version: null, lastLatencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } });
 	});
 });
 
@@ -348,5 +348,39 @@ describe("api key handling", () => {
 		expect(fake.requests.length).toBeGreaterThan(0);
 		expect(fake.requests.every((request) => request.authed)).toBe(true);
 		expect(JSON.stringify([health, receipt, recall, anda.snapshot(), fake.requests])).not.toContain(KEY);
+	});
+});
+
+describe("operation outcome counts", () => {
+	test("a fresh snapshot counts nothing, in the closed terminal vocabulary", () => {
+		const anda = clientOver(new AndaFake());
+		expect(anda.snapshot().operations).toEqual({ success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 });
+	});
+
+	test("settled operations count by outcome; pre-flight refusals count nothing", async () => {
+		const fake = new AndaFake();
+		const anda = provisionedClient(fake);
+		await anda.observe({ space: SPACE, text: "counted observation", actor: "a", idempotencyKey: "op-1" });
+		expect(anda.snapshot().operations).toMatchObject({ success: 1, empty: 0, error: 0 });
+		expect(await anda.observe({ space: SPACE, text: "", actor: "a", idempotencyKey: "op-2" })).toEqual({ ok: false, reason: "input-refused" });
+		expect(anda.snapshot().operations).toMatchObject({ success: 1, empty: 0, error: 0 });
+		const emptyRecall = await anda.recall({ space: SPACE, query: "zzznomatchterm" });
+		expect(emptyRecall.ok).toBe(true);
+		expect(anda.snapshot().operations).toMatchObject({ success: 1, empty: 2, error: 0 });
+	});
+
+	test("a server refusal and a transport failure both land on error", async () => {
+		const fake = new AndaFake();
+		const anda = clientOver(fake);
+		expect(await anda.recall({ space: "sub-ghost", query: "x" })).toEqual({ ok: false, reason: "space-refused" });
+		expect(anda.snapshot().operations).toMatchObject({ error: 2 });
+		const timeoutFetch: PlaneFetch = async () => {
+			const error = new Error("timed out");
+			error.name = "TimeoutError";
+			throw error;
+		};
+		const slow = createAndaClient({ url: "http://anda.test:8080", timeoutMs: 5_000 }, { fetch: timeoutFetch });
+		expect(await slow.recall({ space: SPACE, query: "x" })).toEqual({ ok: false, reason: "timeout" });
+		expect(slow.snapshot().operations).toMatchObject({ error: 2, success: 0 });
 	});
 });

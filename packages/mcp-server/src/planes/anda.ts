@@ -33,7 +33,7 @@
  * is never logged, returned, or part of a result.
  */
 import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
-import { transitionNexus, type NexusState } from "../anda/fsm.ts";
+import { OPERATION_STATES, transitionNexus, transitionOperation, type NexusState, type OperationEvent, type OperationState } from "../anda/fsm.ts";
 import {
 	SETTLEMENT_SCOPES,
 	type AttentionItem,
@@ -69,11 +69,14 @@ export interface AndaClientConfig {
 	timeoutMs: number;
 }
 
-/** What the client has seen, for status surfaces. Names and numbers only. */
+/** What the client has seen, for status surfaces. Names and numbers only. `operations` counts terminal
+ * operation-machine outcomes (accepted transitions only) by the closed `OperationState` vocabulary:
+ * the map is bounded to the terminal states and never grows a new key. */
 export interface AndaSnapshot {
 	version: string | null;
 	lastLatencyMs: number | null;
 	lifecycle: NexusState;
+	operations: { [state: string]: number };
 }
 
 /** The bounded operation label for one Anda request: a fixed table, never the path itself. */
@@ -210,6 +213,22 @@ function changesOf(op: KipOperationResult): Record<string, unknown>[] | null {
 }
 
 /**
+ * The operation-machine event one settled KIP operation lands on: a failure fails (a timeout stays a
+ * timeout), a dry run's `no_effect` and an empty result settle as `no_results`, a settled operation in a
+ * partial batch degrades, and anything else succeeds. Pure; counting lives in the client.
+ */
+function operationEventFor(op: KipOperationResult, batchStatus: string): OperationEvent {
+	const failure = opFailure(op);
+	if (failure !== null) return failure === "timeout" ? "timeout" : "fail";
+	if (op.status === "no_effect") return "no_results";
+	if (Array.isArray(op.result) && op.result.length === 0) return "no_results";
+	const record = asRecord(op.result);
+	if (record !== null && Array.isArray(record.hits) && record.hits.length === 0) return "no_results";
+	if (batchStatus === "partial") return "degrade";
+	return "succeed";
+}
+
+/**
  * The client. With no config every call answers `not-configured` and sends nothing. Never rejects.
  */
 export function createAndaClient(
@@ -222,6 +241,29 @@ export function createAndaClient(
 	let lifecycle: NexusState =
 		config === null ? "unconfigured" : transitionNexus("unconfigured", "configure").state;
 	let nextId = 1;
+	// Terminal operation outcomes, counted only on accepted operation-machine transitions. The map is
+	// bounded by construction to the closed OPERATION_STATES terminal subset (idle/loading never count,
+	// so no new key can ever appear and the map cannot grow without bound).
+	const operationCounts: { [state: string]: number } = {};
+	for (const state of OPERATION_STATES) {
+		if (state !== "idle" && state !== "loading") operationCounts[state] = 0;
+	}
+	const operationTerminalStates: readonly OperationState[] = OPERATION_STATES.filter((state) => state !== "idle" && state !== "loading");
+
+	/** Count one operation's terminal outcome: idle --start--> loading --event--> terminal, accepted steps only. */
+	function recordOperation(event: OperationEvent): void {
+		const started = transitionOperation("idle", "start");
+		if (!started.accepted) return;
+		const landed = transitionOperation(started.state, event);
+		if (!landed.accepted) return;
+		if (!operationTerminalStates.includes(landed.state)) return;
+		operationCounts[landed.state] = (operationCounts[landed.state] ?? 0) + 1;
+	}
+
+	/** Count an envelope-level failure once per operation it carried (none of them settled). */
+	function recordOperationFailure(event: "fail" | "timeout", count: number): void {
+		for (let index = 0; index !== count; index++) recordOperation(event);
+	}
 
 	/** The configured base as a directory URL, so `new URL(path, base)` keeps any base path; null when unusable. */
 	const base = ((): string | null => {
@@ -363,12 +405,20 @@ export function createAndaClient(
 		const request: KipExecuteRequest = { jsonrpc: "2.0", id: nextId, method: "execute_kip", params: envelope };
 		nextId += 1;
 		const sent = await sendKip(request, opts.timeoutMs);
-		if (!sent.ok) return sent;
+		if (!sent.ok) {
+			recordOperationFailure(sent.reason === "timeout" ? "timeout" : "fail", operations.length);
+			return sent;
+		}
 		const { response } = sent;
 		if (response.results.length === 0 && response.error !== undefined) {
+			recordOperationFailure("fail", operations.length);
 			return { ok: false, reason: mapError(response.error) };
 		}
-		if (response.status === "outcome_unknown") return { ok: false, reason: "bad-response" };
+		if (response.status === "outcome_unknown") {
+			recordOperationFailure("fail", operations.length);
+			return { ok: false, reason: "bad-response" };
+		}
+		for (const op of response.results) recordOperation(operationEventFor(op, response.status));
 		return { ok: true, value: response.results };
 	}
 
@@ -765,6 +815,6 @@ export function createAndaClient(
 		attention,
 		maintain,
 		exportDigest,
-		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle }),
+		snapshot: (): AndaSnapshot => ({ version, lastLatencyMs, lifecycle, operations: { ...operationCounts } }),
 	};
 }

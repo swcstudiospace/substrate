@@ -1,0 +1,20 @@
+[Unit]
+Description=Nightly Databend warehouse backup at 03:17 UTC (substrate-databend-backup.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Once a day at 03:17 UTC plus a randomized delay of up to 5 minutes, so the
+# backup does not land exactly on the other nightly substrate timers. The unit
+# is a oneshot and the container it launches is --rm, so systemd does not start
+# a second backup while one is still running. Persistent=true (which applies to
+# OnCalendar timers) runs a backup missed while the host was down at the next boot.
+#
+# Staged, not installed: copying this file, the environment file and
+# `systemctl enable --now substrate-databend-backup.timer` are operator steps.
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=substrate-databend-backup.service
+
+[Install]
+WantedBy=timers.target

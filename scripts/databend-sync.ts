@@ -32,15 +32,25 @@
  *           wh_graph_steps. Those tables have no edge id, step id or updated
  *           column; the warehouse derives ids from the natural keys.
  *   anda    only when the ledger env is set: decision-link rows ->
- *           wh_anda_decisions and recall-run rows -> wh_anda_recall_runs,
- *           read directly from their durable ledger tables. Formation
- *           entries have no durable read path (the outbox is in-process in
- *           the serving process), so no formation rows are written here; the
- *           formation-health warehouse view falls back to events instead.
+ *           wh_anda_decisions, recall-run rows -> wh_anda_recall_runs and
+ *           settlement notes -> wh_anda_settlements, read directly from
+ *           their durable ledger tables. Formation entries have no durable
+ *           read path (the outbox is in-process in the serving process), so
+ *           no formation rows are written here; the formation-health
+ *           warehouse view falls back to events instead.
+ *   hindsight only when the Hindsight env is set: bank inventory rows ->
+ *           wh_hindsight_bank_stats, read through the plane's own inventory
+ *           functions in the sources module.
+ *   files also mirrors the registered tool catalog (parsed from the server
+ *           module) -> wh_resources with resource_kind "tool".
  *   The Postgres and ledger reads live in
  *   packages/mcp-server/src/planes/databend-sources.ts — the one module
  *   allowed to name those stores — and return plain rows; this script only
  *   maps, redacts, dedupes and inserts into the warehouse.
+ *
+ * Prune: --prune-older-than-days=N counts, per event-ish warehouse table,
+ * the rows ingested before the cutoff and prints them in the summary;
+ * the delete itself runs only with --apply as well.
  *
  * Dedupe: before inserting into a table, its existing content_hash values are
  * loaded once (LIMIT 200000) into a Set; rows whose hash is already present (or
@@ -51,12 +61,12 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|all] [--dry-run] [--limit=N]
+ *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { readAndaDecisionsSource, readAndaRecallRunsSource, readAnchorsSource, readEventsSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { readAndaDecisionsSource, readAndaRecallRunsSource, readAndaSettlementsSource, readAnchorsSource, readEventsSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
@@ -70,15 +80,17 @@ export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "all";
 export type WarehouseValue = string | number | null;
-export type WarehouseRow = Record<string, WarehouseValue>;
+export type WarehouseRow = { [column: string]: WarehouseValue };
 
 export interface SyncOptions {
 	source: SyncSource;
 	dryRun: boolean;
 	limit: number;
 	help: boolean;
+	pruneOlderThanDays: number | null;
+	apply: boolean;
 }
 
 export interface DatabendConfig {
@@ -208,22 +220,30 @@ export function toIsoTimestamp(value: unknown): string {
 }
 
 export function parseSyncArgs(argv: readonly string[]): SyncOptions {
-	const options: SyncOptions = { source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false };
-	for (let i = 0; i < argv.length; i++) {
+	const options: SyncOptions = { source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
+	for (let i = 0; i !== argv.length; i++) {
 		const arg = argv[i] as string;
 		if (arg === "--dry-run") options.dryRun = true;
+		else if (arg === "--apply") options.apply = true;
 		else if (arg === "--help" || arg === "-h") options.help = true;
 		else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
-			if (!Number.isInteger(limit) || limit < 1 || limit > DEDUPE_LIMIT) {
+			if (!Number.isInteger(limit) || !(limit >= 1) || limit > DEDUPE_LIMIT) {
 				throw new Error(`invalid --limit ${JSON.stringify(value ?? "")}: expected an integer in 1..${DEDUPE_LIMIT}`);
 			}
 			options.limit = limit;
+		} else if (arg === "--prune-older-than-days" || arg.startsWith("--prune-older-than-days=")) {
+			const value = arg === "--prune-older-than-days" ? argv[++i] : arg.slice("--prune-older-than-days=".length);
+			const days = Number(value);
+			if (!Number.isInteger(days) || !(days >= 1) || days > 36500) {
+				throw new Error(`invalid --prune-older-than-days ${JSON.stringify(value ?? "")}: expected an integer in 1..36500`);
+			}
+			options.pruneOlderThanDays = days;
 		} else throw new Error(`unknown argument ${JSON.stringify(arg)}`);
 	}
 	return options;
@@ -252,7 +272,7 @@ export function databendConfigFromEnv(env: Record<string, string | undefined> = 
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend"] as const;
 
 /** The shared-contract warehouse DDL, one statement per table, `IF NOT EXISTS` throughout. */
 export function buildSchemaSql(database: string): string[] {
@@ -284,6 +304,10 @@ export function buildSchemaSql(database: string): string[] {
 			"run_id STRING, surface STRING, worst_recall_at_k STRING, scored STRING, ran_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_formation:
 			"entry_id STRING, state STRING, attempts BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_settlements:
+			"scope STRING, formed BIGINT, settled_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_hindsight_bank_stats:
+			"bank_name STRING, memories BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 	};
 	// Views. Adaptations from the real columns and kinds in code: the
 	// graph-nodes table carries no lease columns (the claim holder rides in
@@ -292,12 +316,28 @@ export function buildSchemaSql(database: string): string[] {
 	// payload, so the steering view also matches the emitted summary
 	// prefixes; formation health falls back to events by kind prefix
 	// because formation entries have no durable read path (see anda sync).
+	// Anchor coverage is per-anchor rows carrying lag_hours against now()
+	// (the newest anchor's lag is the minimum lag_hours row); resource
+	// usage falls back to counts by kind prefix because no stable resource
+	// id rides in the mirrored summary text (skill names ride in the
+	// unmirrored payload), so prefix counts are the honest rollup; graph
+	// blocked reads the real edge kinds (requires and gated_by written
+	// from the waiting node, blocks written from the blocker, mirroring
+	// the drift dependencies reading) and fires where the dependency has
+	// no completed or canceled step row; error burn is the per-hour
+	// warning count; the recall trend casts the stored worst-recall string
+	// per scored run day.
 	const views = {
 		[MEMORY_RECENT_VIEW]: `SELECT entry_id, subject, body, scope, kind, surface, created_at, writer, graph_id, repo, content_hash, ingested_at FROM ${database}.wh_memory ORDER BY created_at DESC`,
 		wh_v_graph_open_leases: `SELECT graph_id, node_id, title, status, surface, updated_at, linear_identifier FROM ${database}.wh_graph_nodes WHERE surface > '' AND status NOT IN ('completed', 'canceled', 'duplicate')`,
 		wh_v_steering: `SELECT event_id, ts, kind, surface, repo, graph_id, summary, session_id, actor FROM ${database}.wh_events WHERE kind LIKE 'steering.%' OR kind = 'steering-directive' OR summary LIKE 'steering %' OR summary LIKE 'docs steering %'`,
 		wh_v_loop_coverage: `SELECT n.graph_id AS graph_id, count(DISTINCT n.node_id) AS node_count, count(DISTINCT s.step_id) AS step_count, count(DISTINCT e.edge_id) AS edge_count, count(DISTINCT CASE WHEN n.surface > '' AND n.status NOT IN ('completed', 'canceled', 'duplicate') THEN n.node_id END) AS open_lease_count FROM ${database}.wh_graph_nodes n LEFT JOIN ${database}.wh_graph_steps s ON s.graph_id = n.graph_id LEFT JOIN ${database}.wh_graph_edges e ON e.graph_id = n.graph_id GROUP BY n.graph_id`,
 		wh_v_anda_formation_health: `SELECT kind AS state, count(*) AS entry_count, max(ts) AS newest_ts FROM ${database}.wh_events WHERE kind LIKE 'anda.%' GROUP BY kind`,
+		wh_v_anchor_coverage: `SELECT hour_start, merkle_root, tx_ref, period_end, event_count, anchored_at, datediff('hour', hour_start, now()) AS lag_hours FROM ${database}.wh_anchors`,
+		wh_v_resource_usage: `SELECT split_part(kind, '.', 1) AS resource_prefix, count(*) AS event_count, max(ts) AS newest_ts FROM ${database}.wh_events GROUP BY resource_prefix`,
+		wh_v_graph_blocked: `SELECT graph_id, waiting_node, dependency_node, edge_kind FROM (SELECT graph_id, from_node AS waiting_node, to_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind IN ('requires', 'gated_by') UNION ALL SELECT graph_id, to_node AS waiting_node, from_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind = 'blocks') AS direct_edges WHERE NOT EXISTS (SELECT 1 FROM ${database}.wh_graph_steps s WHERE s.graph_id = direct_edges.graph_id AND s.node_id = direct_edges.dependency_node AND s.step_state IN ('completed', 'canceled'))`,
+		wh_v_error_burn: `SELECT date_trunc('hour', ts) AS hour_bucket, count(*) AS warning_count FROM ${database}.wh_events WHERE kind = 'warning' GROUP BY hour_bucket`,
+		wh_v_anda_recall_trend: `SELECT date_trunc('day', ran_at) AS day, min(CAST(worst_recall_at_k AS DOUBLE)) AS min_worst_recall_at_k, avg(CAST(worst_recall_at_k AS DOUBLE)) AS avg_worst_recall_at_k, count(*) AS scored_run_count FROM ${database}.wh_anda_recall_runs WHERE scored = 'true' GROUP BY day`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
@@ -475,6 +515,102 @@ export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): W
 		ran_at: ranAt,
 		content_hash: contentHashOf("wh_anda_recall_runs", [runId, surface, worst === null ? "" : String(worst), ranAt]),
 		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One Anda settlement note as a warehouse row. The sources reader already filtered the note and
+ * normalized its payload (scope is the settled space, formed is formedSinceLast, ts is the event
+ * timestamp); this transform only renames ts to settled_at and hashes the row for dedupe.
+ */
+export function andaSettlementWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const scope = String(row.scope ?? "") || "unknown";
+	const formed = Number(row.formed ?? 0) || 0;
+	const settledAt = toIsoTimestamp(row.ts);
+	return {
+		scope,
+		formed,
+		settled_at: settledAt,
+		content_hash: contentHashOf("wh_anda_settlements", [scope, String(formed), settledAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One Hindsight bank stat as a warehouse row. The sources reader maps the plane inventory fields
+ * (memories is the bank summary fact_count, null when the summary names none; updated_at is the
+ * last write instant or null, which lands here as the epoch sentinel for unknown, never the
+ * ingest time dressed up as a source time).
+ */
+export function hindsightBankStatsWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const bankName = String(row.bank_name ?? "");
+	const memoriesRaw = row.memories;
+	const memories = memoriesRaw === null || memoriesRaw === undefined ? null : Number(memoriesRaw) || 0;
+	const updatedAt = toIsoTimestamp(row.updated_at);
+	return {
+		bank_name: bankName,
+		memories,
+		updated_at: updatedAt,
+		content_hash: contentHashOf("wh_hindsight_bank_stats", [bankName, memories === null ? "" : String(memories), updatedAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * The MCP tool catalog as a plain scan of the server module's registrations: one entry per
+ * registerTool name (first registration wins), with the tool's own description when it follows the
+ * name as a simple string literal (first literal only, escapes collapsed, capped at 200 chars) and
+ * an empty description otherwise. Deliberately a text scan with no parsing: a description written
+ * any other way (a variable, a template) simply yields the empty fallback.
+ */
+export function parseToolCatalog(text: string) {
+	const tools: { name: string; description: string }[] = [];
+	const seen: { [name: string]: true } = {};
+	const registration = /registerTool\(\s*(["'])([A-Za-z0-9_-]+)\1/g;
+	let match: RegExpExecArray | null = registration.exec(text);
+	while (match !== null) {
+		const current = match;
+		match = registration.exec(text);
+		const name = current[2] as string;
+		if (seen[name] === true) continue;
+		const rest = text.slice(current.index);
+		const nextAt = rest.indexOf("registerTool(", 1);
+		const windowText = nextAt === -1 ? rest : rest.slice(0, nextAt);
+		let description = "";
+		const descAt = /description\s*:\s*/.exec(windowText);
+		if (descAt !== null) {
+			const valueText = windowText.slice(descAt.index + descAt[0].length);
+			const literal = /^"((?:[^"\\]|\\.)*)"|^'((?:[^'\\]|\\.)*)'/.exec(valueText);
+			if (literal !== null) description = (literal[1] ?? literal[2] ?? "").replace(/\\(.)/g, "$1");
+		}
+		seen[name] = true;
+		tools.push({ name, description: description.slice(0, 200) });
+	}
+	return tools;
+}
+
+/**
+ * The event-ish warehouse tables prune may age out, by ingested_at. Anchors, resources and docs are
+ * deliberately excluded: anchors are the coverage record itself, and resources/docs are the
+ * catalog the warehouse exists to serve — pruning them by ingest age would delete the reference
+ * data while keeping the events that describe it.
+ */
+export const PRUNE_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state"] as const;
+
+/**
+ * The count and delete statements that prune one table of rows ingested more than `days` days ago:
+ * rows with ingested_at before now() minus the interval. The `count` statement is a plain SELECT
+ * and works on any Databend build; the `delete` statement is the lightweight Fuse delete and is
+ * issued only on an explicit apply — if a build rejects it, the caller DLQs that table and moves
+ * on, so the count path still reports what would go.
+ */
+export function buildPruneSql(table: string, days: number) {
+	if (!Number.isInteger(days) || !(days >= 1)) throw new Error(`invalid prune days: ${days}`);
+	const target = qualifiedTable(table);
+	const cutoff = `now() - INTERVAL ${days} DAY`;
+	return {
+		count: `SELECT count(*) AS c FROM ${target} WHERE ingested_at < ${cutoff}`,
+		delete: `DELETE FROM ${target} WHERE ingested_at < ${cutoff}`,
 	};
 }
 
@@ -691,6 +827,32 @@ async function syncFiles(state: SyncState, options: SyncOptions): Promise<void> 
 		}
 	}
 	await insertRows(state, "files", "wh_resources", skillRows);
+
+	// Tool catalog: every registered tool in the server module -> wh_resources (resource_kind
+	// "tool"), parsed by the pure scan above. The description is the registration's own first
+	// string literal, capped at 200 chars there and scrubbed here like every other body.
+	try {
+		const mcpPath = join(repoRoot, "packages/mcp-server/src/mcp.ts");
+		const catalog = parseToolCatalog(readFileSync(mcpPath, "utf8")).slice(0, options.limit);
+		const toolRows: WarehouseRow[] = catalog.map((tool) => {
+			const body = scrubCapped(tool.description === "" ? tool.name : tool.description, 200);
+			return {
+				resource_kind: "tool",
+				resource_id: scrubCapped(tool.name, 500),
+				name: scrubCapped(tool.name, 500),
+				body,
+				source_path: "packages/mcp-server/src/mcp.ts",
+				updated_at: mtimeIso(mcpPath),
+				content_hash: contentHashOf("wh_resources", ["tool", tool.name, body]),
+				ingested_at: ingestedAt,
+			};
+		});
+		state.totals.seen += toolRows.length;
+		await insertRows(state, "files", "wh_resources", toolRows);
+	} catch (cause) {
+		state.totals.failed++;
+		writeDlq(state, { source: "files", table: "wh_resources", path: "packages/mcp-server/src/mcp.ts", error: errorText(cause) });
+	}
 
 	// Docs: repo docs/, top-level .planning markdown, .planning phases tree two levels deep -> wh_docs.
 	const maxFiles = Math.min(options.limit, boundedEnvInt(process.env.SUBSTRATE_DATABEND_SYNC_MAX_FILES, DEFAULT_MAX_FILES, 1, DEDUPE_LIMIT));
@@ -951,6 +1113,72 @@ async function syncAnda(state: SyncState, options: SyncOptions) {
 		state.totals.failed++;
 		writeDlq(state, { source: "anda", table: "wh_anda_recall_runs", error: errorText(cause) });
 	}
+	try {
+		const settlements = await readAndaSettlementsSource(process.env, options.limit);
+		if (settlements === null) {
+			state.details.anda_settlements = "skipped:no-ledger-env";
+		} else {
+			const settlementRows: WarehouseRow[] = settlements.map((row) => andaSettlementWarehouseRow(row, ingestedAt));
+			state.totals.seen += settlementRows.length;
+			await insertRows(state, "anda", "wh_anda_settlements", settlementRows);
+		}
+	} catch (cause) {
+		state.details.anda_settlements = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_settlements", error: errorText(cause) });
+	}
+}
+
+async function syncHindsight(state: SyncState, options: SyncOptions) {
+	try {
+		const banks = await readHindsightBankStatsSource(process.env, options.limit);
+		if (banks === null) {
+			state.details.hindsight_bank_stats = "skipped:no-hindsight-env-or-list-failed";
+			return;
+		}
+		const bankRows: WarehouseRow[] = banks.map((row) => hindsightBankStatsWarehouseRow(row, state.ingestedAt));
+		state.totals.seen += bankRows.length;
+		await insertRows(state, "hindsight", "wh_hindsight_bank_stats", bankRows);
+	} catch (cause) {
+		state.details.hindsight_bank_stats = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "hindsight", table: "wh_hindsight_bank_stats", error: errorText(cause) });
+	}
+}
+
+/**
+ * Prune old warehouse rows when --prune-older-than-days was given: count, per prune table, the rows
+ * ingested before the cutoff, and delete them only when --apply was also given. Counts are reads, so
+ * they run without --apply; the stronger --dry-run still makes no Databend call at all (its counts
+ * would be invented, so the prune summary stays empty there). A table whose count or delete fails
+ * is DLQ'd and counted failed; the run continues with the next table and never throws across sync.
+ */
+async function runPrune(state: SyncState, options: SyncOptions) {
+	const counts: { [table: string]: number | null } = {};
+	const days = options.pruneOlderThanDays;
+	if (days === null || state.config === null || state.dryRun) return counts;
+	for (const table of PRUNE_TABLES) {
+		const sql = buildPruneSql(`${state.config.database}.${table}`, days);
+		try {
+			const rows = await queryDatabend(state.config, sql.count);
+			const cell: unknown = rows[0]?.c;
+			counts[table] = typeof cell === "number" && Number.isFinite(cell) ? cell : typeof cell === "string" && cell.trim() !== "" && Number.isFinite(Number(cell)) ? Number(cell) : null;
+		} catch (cause) {
+			counts[table] = null;
+			state.totals.failed++;
+			writeDlq(state, { source: "prune", table, error: errorText(cause) });
+			continue;
+		}
+		if (options.apply) {
+			try {
+				await queryDatabend(state.config, sql.delete);
+			} catch (cause) {
+				state.totals.failed++;
+				writeDlq(state, { source: "prune", table, error: errorText(cause) });
+			}
+		}
+	}
+	return counts;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,7 +1194,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|all] [--dry-run] [--limit=N]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
@@ -981,8 +1209,9 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		existingByTable: new Map(),
 	};
 	const startedAt = state.ingestedAt;
+	let pruneCounts: { [table: string]: number | null } = {};
 	const printSummary = (): void => {
-		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun })}\n`);
+		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
 	};
 
 	// The one hard failure: Databend unreachable (or unconfigured) in a real run.
@@ -1010,6 +1239,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "events" || options.source === "all") runs.push({ label: "events", run: () => syncEvents(state, options) });
 	if (options.source === "graph" || options.source === "all") runs.push({ label: "graph", run: () => syncGraph(state, options) });
 	if (options.source === "anda" || options.source === "all") runs.push({ label: "anda", run: () => syncAnda(state, options) });
+	if (options.source === "hindsight" || options.source === "all") runs.push({ label: "hindsight", run: () => syncHindsight(state, options) });
 	for (const { label, run } of runs) {
 		try {
 			await run();
@@ -1019,6 +1249,8 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 			writeDlq(state, { source: label, error: errorText(cause) });
 		}
 	}
+
+	if (options.pruneOlderThanDays !== null) pruneCounts = await runPrune(state, options);
 
 	const finishedAt = new Date().toISOString();
 	if (!options.dryRun && state.config !== null) {

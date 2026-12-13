@@ -43,6 +43,8 @@ export const DRAGONFLY_HEADROOM_WARN = 0.6;
 export const ANCHOR_VERIFY_STALE_HOURS = 24;
 /** H53: the ledger write-probe cadence defaults to 60s (config ledger.writeProbeS); five missed cadences make the last ok verdict stale. */
 export const GREPTIME_PROBE_STALE_SECONDS = 300;
+/** F16: the worst scored Anda recall@K the warehouse holds below this is worth a suggestion; at or above it is not. */
+export const WAREHOUSE_RECALL_FLOOR = 0.5;
 
 const RESOURCE_RANK: readonly string[] = [...FABRIC_RESOURCES, "railway"];
 const SEVERITY_RANK: Readonly<Record<FabricSeverity, number>> = { attention: 0, info: 1 };
@@ -261,6 +263,18 @@ export function buildFabricSuggestions(status: FabricStatus, facts: FabricFacts)
 			resource: "databend",
 			action: "The warehouse's newest ingest is past the freshness bound. Re-run the warehouse sync; authoritative planes keep serving meanwhile.",
 			evidence: `warehouse lag ${warehouse.lagSeconds}s exceeds threshold ${warehouse.thresholdS}s; newest ingested_at ${warehouse.newestIngestedAt ?? "unknown"}; ${warehouse.totalRows} row(s)`,
+			severity: "attention",
+		});
+	}
+
+	// F16: the worst scored Anda recall@K mirrored in the warehouse below the floor is evidence the
+	// recall path regressed; absent warehouse or an unscored reading (null) fires nothing.
+	if (warehouse !== undefined && warehouse.andaRecallWorst !== null && WAREHOUSE_RECALL_FLOOR > warehouse.andaRecallWorst) {
+		found.push({
+			id: "warehouse-recall-drop",
+			resource: "databend",
+			action: "The worst scored Anda recall@K in the warehouse is below the floor. Check the Anda recall path and re-run the warehouse sync; authoritative planes keep serving meanwhile.",
+			evidence: `warehouse andaRecallWorst ${warehouse.andaRecallWorst} is below floor ${WAREHOUSE_RECALL_FLOOR}`,
 			severity: "attention",
 		});
 	}

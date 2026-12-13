@@ -73,6 +73,7 @@ import { runWorktree } from "./worktree/command.ts";
 import { requestTimeoutMs, substrateUrl, worktreeDeps } from "./worktree/deps.ts";
 import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
+import { runWarehouse } from "./warehouse.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
@@ -878,6 +879,17 @@ switch (command) {
 		break;
 	case "plugins":
 		process.exit(runPlugins(rest, defaultPluginsDeps()));
+		break;
+	case "warehouse":
+		process.exit(
+			await runWarehouse(rest, {
+				env: process.env,
+				fetch: fetch,
+				now: () => Date.now(),
+				out: (text) => process.stdout.write(text),
+				err: (text) => process.stderr.write(text),
+			}),
+		);
 		break;
 	default:
 		process.stdout.write(

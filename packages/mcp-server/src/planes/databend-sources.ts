@@ -28,6 +28,7 @@
  */
 import { SQL } from "bun";
 import { redact } from "../redact.ts";
+import { bankStats, hindsightFromEnv, listBanks } from "./hindsight.ts";
 
 /** One cell of a source row, already flattened to a warehouse-safe scalar. */
 export type DatabendSourceValue = string | number | null;
@@ -240,4 +241,94 @@ export async function readAndaRecallRunsSource(env: LedgerEnvRecord, limit: numb
 		`SELECT "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "ts" FROM "anda_recall_runs" ORDER BY "ts" DESC LIMIT ${limit}`,
 	);
 	return toSourceRows(rows);
+}
+
+/** The settlement scopes a settlement payload may carry (mirrors SETTLEMENT_SCOPES in anda/port.ts). */
+const SETTLEMENT_SCOPE_NAMES: { [scope: string]: true } = { daydream: true, quick: true, full: true };
+
+/**
+ * One Anda settlement note's warehouse facts from its ledger payload, or null when the payload is not
+ * a settlement note. The payload arrives as a JSON string (the ledger stores it that way) or already
+ * parsed; parsing is by narrowing only — no casts — and anything malformed is skipped, never guessed.
+ * A payload carrying an `action` must name `anda.settlement`; a payload without one is accepted only
+ * when it has the exact settlement shape formation.ts writes (a string `space`, a known `scope`, and a
+ * finite non-negative `formedSinceLast` count), because the settlement event's `action` rides outside
+ * the stored payload in one of the two shapes formation can emit. The returned `scope` is the payload's
+ * `space` (the settled space; "unknown" when absent) and `formed` is `formedSinceLast` — the payload's
+ * own `scope` enum (daydream/quick/full) is validated but not returned: the warehouse table's scope
+ * column names the settled space, per the F5 mapping.
+ */
+export function andaSettlementFromPayload(payload: unknown): { scope: string; formed: number } | null {
+	let parsed: unknown = payload;
+	if (typeof payload === "string") {
+		try {
+			parsed = JSON.parse(payload);
+		} catch {
+			return null;
+		}
+	}
+	if (!isRecordRow(parsed)) return null;
+	const formed = parsed.formedSinceLast;
+	if (typeof formed !== "number" || !Number.isFinite(formed) || !(formed >= 0)) return null;
+	if (parsed.action !== undefined) {
+		if (parsed.action !== "anda.settlement") return null;
+	} else {
+		const scopeOk = typeof parsed.scope === "string" && SETTLEMENT_SCOPE_NAMES[parsed.scope] === true;
+		const shapeOk = typeof parsed.space === "string" && scopeOk;
+		if (!shapeOk) return null;
+	}
+	const space = typeof parsed.space === "string" && parsed.space.trim() !== "" ? parsed.space : "unknown";
+	return { scope: space, formed };
+}
+
+/**
+ * Anda settlement notes, newest first — a DIRECT durable read of the ledger's note events. Only
+ * `kind = 'note'` rows are read (bounded by the caller limit, newest first); the settlement filter
+ * itself runs in this module over the parsed payload (see andaSettlementFromPayload), so a note that
+ * is not a settlement, or whose payload is malformed, never reaches the warehouse. Rows come back as
+ * {scope, formed, ts} plain scalars: scope is the settled space, formed is formedSinceLast, ts is the
+ * event timestamp. Returns null when unconfigured, like readEventsSource.
+ */
+export async function readAndaSettlementsSource(env: LedgerEnvRecord, limit: number) {
+	assertLimit(limit);
+	if (!env.GREPTIME_URL?.trim()) return null;
+	const rows = await ledgerQuery(
+		env,
+		`SELECT "ts", "payload" FROM "agent_events" WHERE "kind" = 'note' ORDER BY "ts" DESC LIMIT ${limit}`,
+	);
+	const out: DatabendSourceRow[] = [];
+	for (const row of rows) {
+		const settlement = andaSettlementFromPayload(row.payload);
+		if (settlement === null) continue;
+		out.push({ scope: settlement.scope, formed: settlement.formed, ts: toSourceValue(row.ts) });
+	}
+	return out;
+}
+
+/**
+ * Hindsight bank stats, in the inventory's bank order — a DIRECT read through the Hindsight plane's
+ * own inventory functions (listBanks + bankStats), configured from this env record's HINDSIGHT_URL /
+ * HINDSIGHT_API_KEY via the plane's single env reader. Mapping against the real return fields:
+ * bankStats carries no memory count (pending/failed operations and last write only), so `memories`
+ * is the list summary's `fact_count` (null when the summary names none) and `updated_at` prefers
+ * bankStats' last_write_at, falling back to the summary's. A bank whose stats read fails still rows
+ * from its summary. Returns null when Hindsight is unconfigured or the bank list fails — a skip the
+ * caller counts, never a throw across the sync. At most `limit` banks are read.
+ */
+export async function readHindsightBankStatsSource(env: LedgerEnvRecord, limit: number) {
+	assertLimit(limit);
+	const config = hindsightFromEnv({ ...env });
+	if (config === null) return null;
+	const listed = await listBanks(config);
+	if (!listed.ok) return null;
+	const rows: DatabendSourceRow[] = [];
+	for (const bank of listed.value.banks.slice(0, limit)) {
+		const stats = await bankStats(config, bank.bank_id);
+		rows.push({
+			bank_name: bank.bank_id,
+			memories: bank.fact_count,
+			updated_at: stats.ok && stats.value.last_write_at !== null ? stats.value.last_write_at : bank.last_write_at,
+		});
+	}
+	return rows;
 }

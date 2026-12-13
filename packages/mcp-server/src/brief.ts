@@ -130,6 +130,16 @@ export interface BriefOptions {
 	 * faulty: no section, exactly today's text.
 	 */
 	hindsightBanks?: () => unknown;
+	/**
+	 * Warehouse coverage (F2). When present the brief gains a `warehouse` section of one derived
+	 * line after the recall section (or at that same late position without one), read through the
+	 * injected reader bounded by `WAREHOUSE_BRIEF_CAP_MS`. Absent: no warehouse call, exactly
+	 * today's text. The caller passes this only under `enforce`; a failed or late read omits the
+	 * section and reports `absent` through `noteWarehouse`, never a claim.
+	 */
+	warehouse?: WarehouseReader;
+	/** Receives `included` when the warehouse section was composed and `absent` when its read answered nothing, so the caller can count it and keep an unsectioned compose out of the cache. */
+	noteWarehouse?: (result: "included" | "absent") => void;
 }
 
 /**
@@ -332,6 +342,69 @@ export function formatAndaSnapshot(snap: AndaBriefSnapshot): string[] {
 	}
 }
 
+
+/** Warehouse coverage snapshot the brief renders (F2). Counts and stamps only; never a URL or a credential. */
+export interface WarehouseBriefSnapshot {
+	database: string;
+	/** How many warehouse tables the coverage reading returned. */
+	tables: number;
+	totalRows: number;
+	newestIngestedAt: string | null;
+	/** Docs stale by more than 7 days against the newest doc stamp. */
+	docsStale: number;
+}
+
+/** The warehouse reader: the caller's coverage read, injected so the brief never imports a plane. */
+const warehouseSnapshotPromise = Promise.resolve(null as WarehouseBriefSnapshot | null);
+export type WarehouseReader = () => typeof warehouseSnapshotPromise;
+
+/** The brief's wait for its warehouse read in `enforce`: outside the brief budget, and never longer than this. Not an env knob. */
+export const WAREHOUSE_BRIEF_CAP_MS = 3000;
+
+function warehouseField(value: unknown, key: string): unknown {
+	return value !== null && typeof value === "object" && key in value ? Reflect.get(value, key) : undefined;
+}
+
+function warehouseCount(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+/** The injected snapshot, shape-checked, or null: a misshapen or partial answer is no section, never a claim. */
+export function validateWarehouseSnapshot(value: unknown): WarehouseBriefSnapshot | null {
+	const database = warehouseField(value, "database");
+	const tables = warehouseCount(warehouseField(value, "tables"));
+	const totalRows = warehouseCount(warehouseField(value, "totalRows"));
+	const docsStale = warehouseCount(warehouseField(value, "docsStale"));
+	const newest = warehouseField(value, "newestIngestedAt");
+	if (typeof database !== "string" || database === "" || tables === null || totalRows === null || docsStale === null) return null;
+	if (newest !== null && typeof newest !== "string") return null;
+	return { database, tables, totalRows, newestIngestedAt: newest === "" ? null : newest, docsStale };
+}
+
+/**
+ * The warehouse read, bounded by `capMs`: at the cap a read still running is replaced by no answer,
+ * and a read that throws is no answer. A cap already spent starts no read. The timer is cleared as
+ * soon as the read settles. The underlying promise is not cancelled — the warehouse client's own
+ * per-request timeout bounds it — but nobody waits for it any more.
+ */
+export async function readWarehouseSnapshot(read: WarehouseReader, capMs: number) {
+	if (0 >= capMs) return null;
+	let timer = setTimeout(() => {}, 0);
+	const atCap = Promise.withResolvers();
+	timer = setTimeout(() => atCap.resolve(null), capMs);
+	timer.unref?.();
+	const settled = Promise.resolve().then(read).then((snap) => validateWarehouseSnapshot(snap)).catch(() => null);
+	const winner = await Promise.race([settled, atCap.promise]).finally(() => clearTimeout(timer));
+	return validateWarehouseSnapshot(winner);
+}
+
+/** The `warehouse` section's one line: coverage counts, the newest ingest and its lag, and the stale-docs count. */
+export function formatWarehouseSnapshot(snap: WarehouseBriefSnapshot, nowMs: number): string[] {
+	const newestMs = snap.newestIngestedAt === null ? Number.NaN : Date.parse(snap.newestIngestedAt);
+	const lag = Number.isFinite(newestMs) ? freshnessAge(Math.max(0, nowMs - newestMs)) : "unknown";
+	const line = `Warehouse (derived): ${snap.database} — ${snap.tables} tables, ${snap.totalRows} rows, newest ingested ${snap.newestIngestedAt ?? "unknown"}, lag ${lag}, ${snap.docsStale} docs stale (over 7d)`;
+	return ["", line];
+}
 /**
  * A3: the heading's dragonfly-gate line(s) from a sync reader over the last
  * cached DG-1a verdict. Only a non-ok state with a bounded reason phrase
@@ -767,6 +840,20 @@ export async function composeBriefSections(
 		const recalled = await recallRead;
 		if (recalled !== null && snapshotState(recalled, now(), options.recall?.ttlS ?? 0) === "fresh") {
 			sections.push(recallSection(recalled, now()));
+		}
+	}
+	// F2: the warehouse line, from a coverage read the caller injected; the brief never reaches
+	// a plane. It sits right after the recall section (or at that same late position when there
+	// is none), before the empty check for the same reason recall does, and a failed or late
+	// read simply omits it. The caller passes the reader only under `enforce`.
+	if (options.warehouse !== undefined) {
+		const snap = await readWarehouseSnapshot(options.warehouse, WAREHOUSE_BRIEF_CAP_MS);
+		if (snap !== null) {
+			const lines = formatWarehouseSnapshot(snap, now());
+			section("warehouse", lines, lines.map((text) => ({ text })));
+			options.noteWarehouse?.("included");
+		} else {
+			options.noteWarehouse?.("absent");
 		}
 	}
 	options.noteSubjects?.(

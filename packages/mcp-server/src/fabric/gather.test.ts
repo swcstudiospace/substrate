@@ -782,13 +782,13 @@ describe("the shared-context source (H56)", () => {
 describe("the warehouse coverage source (D2)", () => {
 	test("the newest ingested stamp ages against checkedAt, with the total carried through", async () => {
 		const facts = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T00:00:00.000Z", totalRows: 4321 }) }));
-		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 4321, thresholdS: 86400 });
+		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 4321, thresholdS: 86400, andaRecallWorst: null });
 	});
 
 	test("the config view's freshness bound is carried into facts.warehouse.thresholdS", async () => {
 		const base = sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T23:59:00.000Z", totalRows: 7 }) });
 		const facts = await gatherFabricFacts({ ...base, config: { ...base.config, databendFreshnessS: 60 } });
-		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T23:59:00.000Z", lagSeconds: 60, totalRows: 7, thresholdS: 60 });
+		expect(facts.warehouse).toEqual({ newestIngestedAt: "2026-10-20T23:59:00.000Z", lagSeconds: 60, totalRows: 7, thresholdS: 60, andaRecallWorst: null });
 	});
 
 	test("an absent source keeps today's facts exactly: no warehouse key", async () => {
@@ -805,6 +805,13 @@ describe("the warehouse coverage source (D2)", () => {
 
 	test("no ingested rows yet reads lag null inside a present warehouse reading", async () => {
 		const facts = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: null, totalRows: 0 }) }));
-		expect(facts.warehouse).toEqual({ newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400 });
+		expect(facts.warehouse).toEqual({ newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400, andaRecallWorst: null });
+	});
+
+	test("the worst scored recall rides along; a non-finite reading reads null", async () => {
+		const facts = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T00:00:00.000Z", totalRows: 9, andaRecallWorst: 0.42 }) }));
+		expect(facts.warehouse?.andaRecallWorst).toBe(0.42);
+		const broken = await gatherFabricFacts(sources({ warehouseCoverage: async () => ({ newestIngestedAt: "2026-10-20T00:00:00.000Z", totalRows: 9, andaRecallWorst: Number.NaN }) }));
+		expect(broken.warehouse?.andaRecallWorst).toBeNull();
 	});
 });

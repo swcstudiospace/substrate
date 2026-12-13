@@ -1,19 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
+import { andaSettlementFromPayload } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
 	MEMORY_RECENT_VIEW,
+	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
 	andaRecallWarehouseRow,
+	andaSettlementWarehouseRow,
 	buildInsertSql,
 	buildInsertSqlBatches,
+	buildPruneSql,
 	buildSchemaSql,
 	contentHashOf,
 	databendConfigFromEnv,
 	escapeSqlString,
 	graphEdgeWarehouseRow,
 	graphStepWarehouseRow,
+	hindsightBankStatsWarehouseRow,
 	parseSyncArgs,
+	parseToolCatalog,
 	phaseArtifactKind,
 	phaseStateWarehouseRow,
 	scrubCapped,
@@ -111,14 +117,14 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all thirteen warehouse tables and five views idempotently", () => {
+	test("creates the database, all fifteen warehouse tables and ten views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(19);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation"]) {
+		expect(statements.length).toBe(26);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(5);
+		expect(WH_VIEWS).toHaveLength(10);
 		expect(WH_VIEWS).toContain(MEMORY_RECENT_VIEW);
 		for (const view of WH_VIEWS) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
@@ -132,6 +138,13 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("kind LIKE 'steering.%'");
 		expect(joined).toContain("kind LIKE 'anda.%'");
 		expect(joined).toContain("count(DISTINCT s.step_id) AS step_count");
+		expect(joined).toContain("datediff('hour', hour_start, now()) AS lag_hours");
+		expect(joined).toContain("split_part(kind, '.', 1) AS resource_prefix");
+		expect(joined).toContain("edge_kind IN ('requires', 'gated_by')");
+		expect(joined).toContain("s.step_state IN ('completed', 'canceled')");
+		expect(joined).toContain("date_trunc('hour', ts) AS hour_bucket");
+		expect(joined).toContain("date_trunc('day', ran_at) AS day");
+		expect(joined).toContain("min_worst_recall_at_k");
 		expect(joined).not.toMatch(/\b(DROP|DELETE|TRUNCATE)\b/);
 	});
 
@@ -182,23 +195,29 @@ describe("toIsoTimestamp", () => {
 });
 
 describe("parseSyncArgs", () => {
-	test("defaults to files, live, limit 500", () => {
-		expect(parseSyncArgs([])).toEqual({ source: "files", dryRun: false, limit: 500, help: false });
+	test("defaults to files, live, limit 500, prune off", () => {
+		expect(parseSyncArgs([])).toEqual({ source: "files", dryRun: false, limit: 500, help: false, pruneOlderThanDays: null, apply: false });
 	});
 
 	test("parses = and space forms for --source and --limit, plus --dry-run", () => {
-		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ source: "memory", dryRun: true, limit: 7, help: false });
-		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ source: "events", dryRun: false, limit: 9, help: false });
+		expect(parseSyncArgs(["--source=memory", "--dry-run", "--limit=7"])).toEqual({ source: "memory", dryRun: true, limit: 7, help: false, pruneOlderThanDays: null, apply: false });
+		expect(parseSyncArgs(["--source", "events", "--limit", "9"])).toEqual({ source: "events", dryRun: false, limit: 9, help: false, pruneOlderThanDays: null, apply: false });
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
-	test("parses the graph and anda sources", () => {
+	test("parses the graph, anda and hindsight sources", () => {
 		expect(parseSyncArgs(["--source=graph"]).source).toBe("graph");
 		expect(parseSyncArgs(["--source", "anda"]).source).toBe("anda");
+		expect(parseSyncArgs(["--source=hindsight"]).source).toBe("hindsight");
+	});
+
+	test("parses prune days in = and space forms, with --apply", () => {
+		expect(parseSyncArgs(["--prune-older-than-days=30"])).toMatchObject({ pruneOlderThanDays: 30, apply: false });
+		expect(parseSyncArgs(["--prune-older-than-days", "7", "--apply"])).toMatchObject({ pruneOlderThanDays: 7, apply: true });
 	});
 
 	test("rejects unknown sources, bad limits and unknown flags", () => {
-		for (const bad of [["--source=bogus"], ["--source"], ["--limit=0"], ["--limit=-1"], ["--limit=abc"], ["--limit=200001"], ["--nope"]]) {
+		for (const bad of [["--source=bogus"], ["--source"], ["--limit=0"], ["--limit=-1"], ["--limit=abc"], ["--limit=200001"], ["--prune-older-than-days=0"], ["--prune-older-than-days=abc"], ["--prune-older-than-days"], ["--nope"]]) {
 			expect(() => parseSyncArgs(bad)).toThrow();
 		}
 	});
@@ -283,5 +302,99 @@ describe("anda warehouse rows", () => {
 		expect(scored).toMatchObject({ run_id: "run-1", surface: "sub-claude-code", worst_recall_at_k: "0.75", scored: "true", ran_at: "2026-01-01T00:00:00.000Z" });
 		const unscored = andaRecallWarehouseRow({ run_id: "run-2", space: "sub-x", parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
 		expect(unscored).toMatchObject({ run_id: "run-2", worst_recall_at_k: null, scored: "false" });
+	});
+});
+
+describe("anda settlements (F5)", () => {
+	test("andaSettlementFromPayload reads the action shape and the payload-only shape", () => {
+		expect(
+			andaSettlementFromPayload(JSON.stringify({ action: "anda.settlement", space: "sub-shared", scope: "quick", formedSinceLast: 42 })),
+		).toEqual({ scope: "sub-shared", formed: 42 });
+		expect(andaSettlementFromPayload({ space: "sub-x", scope: "full", formedSinceLast: 3 })).toEqual({ scope: "sub-x", formed: 3 });
+		expect(andaSettlementFromPayload({ action: "anda.settlement", formedSinceLast: 0 })).toEqual({ scope: "unknown", formed: 0 });
+	});
+
+	test("andaSettlementFromPayload skips other actions and malformed payloads", () => {
+		expect(andaSettlementFromPayload(JSON.stringify({ action: "docs.search", space: "sub-x", scope: "quick", formedSinceLast: 1 }))).toBeNull();
+		expect(andaSettlementFromPayload("not json")).toBeNull();
+		expect(andaSettlementFromPayload(null)).toBeNull();
+		expect(andaSettlementFromPayload({ action: "anda.settlement", space: "sub-x", formedSinceLast: -1 })).toBeNull();
+		expect(andaSettlementFromPayload({ space: "sub-x", scope: "deep", formedSinceLast: 1 })).toBeNull();
+		expect(andaSettlementFromPayload({ space: "sub-x", scope: "quick" })).toBeNull();
+	});
+
+	test("andaSettlementWarehouseRow renames ts and hashes for dedupe", () => {
+		const row = andaSettlementWarehouseRow({ scope: "sub-shared", formed: 42, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ scope: "sub-shared", formed: 42, settled_at: "2026-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("hindsight bank stats rows (F6)", () => {
+	test("hindsightBankStatsWarehouseRow carries count and last write; unknowns stay honest", () => {
+		const row = hindsightBankStatsWarehouseRow({ bank_name: "sub-claude-code", memories: 123, updated_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ bank_name: "sub-claude-code", memories: 123, updated_at: "2026-01-01T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+		const unknown = hindsightBankStatsWarehouseRow({ bank_name: "sub-x", memories: null, updated_at: null }, "2026-01-02T00:00:00.000Z");
+		expect(unknown).toMatchObject({ bank_name: "sub-x", memories: null, updated_at: "1970-01-01T00:00:00.000Z" });
+	});
+});
+
+describe("prune (F11)", () => {
+	test("buildPruneSql builds the count and delete for one cutoff", () => {
+		const sql = buildPruneSql("substrate_warehouse.wh_events", 30);
+		expect(sql.count.startsWith("SELECT count(*) AS c FROM substrate_warehouse.wh_events WHERE ingested_at ")).toBe(true);
+		expect(sql.delete.startsWith("DELETE FROM substrate_warehouse.wh_events WHERE ingested_at ")).toBe(true);
+		expect(sql.count).toContain("now() - INTERVAL 30 DAY");
+		expect(sql.delete).toContain("now() - INTERVAL 30 DAY");
+	});
+
+	test("buildPruneSql refuses bad tables and bad day counts", () => {
+		expect(() => buildPruneSql("wh_events; DROP TABLE x", 30)).toThrow();
+		expect(() => buildPruneSql("wh_events", 0)).toThrow();
+		expect(() => buildPruneSql("wh_events", 1.5)).toThrow();
+	});
+
+	test("the prune table list is the event-ish tables only", () => {
+		expect(PRUNE_TABLES).toEqual(["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state"]);
+		expect(PRUNE_TABLES).not.toContain("wh_anchors");
+		expect(PRUNE_TABLES).not.toContain("wh_resources");
+		expect(PRUNE_TABLES).not.toContain("wh_docs");
+	});
+});
+
+describe("tool catalog scan (F17)", () => {
+	test("parseToolCatalog reads names and first-literal descriptions, first registration wins", () => {
+		const text = [
+			"server.registerTool(",
+			'  "alpha_tool",',
+			"  {",
+			'    title: "Alpha",',
+			"    description:",
+			'      "The alpha tool does things. " +',
+			'      "More alpha detail follows here.",',
+			"    inputSchema: {},",
+			"  },",
+			");",
+			'server.registerTool("beta_tool", { description: "Beta description", inputSchema: {} });',
+			"server.registerTool(",
+			'  "gamma_tool",',
+			"  { description: GAMMA_DESC, inputSchema: {} },",
+			");",
+			'server.registerTool("alpha_tool", { description: "duplicate registration", inputSchema: {} });',
+		].join("\n");
+		expect(parseToolCatalog(text)).toEqual([
+			{ name: "alpha_tool", description: "The alpha tool does things. " },
+			{ name: "beta_tool", description: "Beta description" },
+			{ name: "gamma_tool", description: "" },
+		]);
+	});
+
+	test("parseToolCatalog caps descriptions at 200 chars and finds none in empty text", () => {
+		expect(parseToolCatalog("")).toEqual([]);
+		const long = "x".repeat(300);
+		const catalog = parseToolCatalog(`server.registerTool("delta_tool", { description: "${long}", inputSchema: {} });`);
+		expect(catalog).toHaveLength(1);
+		expect(catalog[0]?.description).toHaveLength(200);
 	});
 });

@@ -84,10 +84,11 @@ describe("the anda row detail (A1)", () => {
 	test("a configured anda carries its Nexus FSM lifecycle state in the detail", () => {
 		const services = healthyServices();
 		services.anda = { configured: true, held: false, answered: true, breaker: "closed", degraded: false, source: "probe().anda" };
-		const ready = healthyFacts({ services, anda: { endpointClass: "loopback", version: "test-version", latencyMs: 9, lifecycle: "ready" } });
-		expect(rowOf(ready, "anda")).toMatchObject({ state: "ok", detail: { version: "test-version", latencyMs: 9, lifecycle: "ready" } });
+		const ready = healthyFacts({ services, anda: { endpointClass: "loopback", version: "test-version", latencyMs: 9, lifecycle: "ready", operations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 } } });
+		expect(rowOf(ready, "anda")).toMatchObject({ state: "ok", detail: { version: "test-version", latencyMs: 9, lifecycle: "ready", operations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 } } });
 		const degraded = healthyFacts({ services, anda: { endpointClass: "loopback", version: "test-version", latencyMs: 9, lifecycle: "degraded" } });
 		expect(rowOf(degraded, "anda").detail).toMatchObject({ lifecycle: "degraded" });
+		expect(rowOf(degraded, "anda").detail).not.toHaveProperty("operations");
 	});
 
 	test("an unconfigured anda carries no detail", () => {

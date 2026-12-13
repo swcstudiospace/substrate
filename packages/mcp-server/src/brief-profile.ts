@@ -52,6 +52,8 @@ export const BRIEF_SECTION_PRIORITY = {
 	actions: 5,
 	others: 6,
 	recall: 7,
+	// Warehouse derived line (F2, SUBSTRATE_WAREHOUSE_BRIEF=enforce): one short line, as droppable as recall.
+	warehouse: 7,
 	// Phase 67: appended live by `SUBSTRATE_BRIEF_SESSIONS`, never cached. A queued directive is as urgent as a warning.
 	steering: 2,
 	sessions: 8,
@@ -77,6 +79,7 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	actions: "actions",
 	others: "graphs",
 	recall: "recalled",
+	warehouse: "warehouse",
 	steering: "steering",
 	sessions: "sessions",
 	worktrees: "worktrees",

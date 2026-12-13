@@ -71,11 +71,12 @@ export interface FabricTeiDetail {
 	latencyMs: number | null;
 }
 
-/** The Anda nexus's reading: its version, the last latency the client saw and its lifecycle state — the Nexus FSM state (`NexusState`) the client snapshot carries (A1). Never a URL or a key. */
+/** The Anda nexus's reading: its version, the last latency the client saw, its lifecycle state — the Nexus FSM state (`NexusState`) the client snapshot carries (A1) — and, when the client has counted any, its terminal operation-machine outcomes by closed `OperationState` name. Never a URL or a key. */
 export interface FabricAndaDetail {
 	version: string | null;
 	latencyMs: number | null;
 	lifecycle: NexusState;
+	operations?: { [state: string]: number };
 }
 
 /** The Databend warehouse's reading (ADR 0016): the server version the probe last named, the warehouse database and the last latency the client saw. Never a URL or a key. */
@@ -195,7 +196,7 @@ export interface FabricFacts {
 	/** C14: STATE-reflect lag reading (seconds + stale verdict). Absent: no freshness check. */
 	stateReflect?: { lagSeconds: number | null; stale: boolean };
 	/** D2: warehouse coverage freshness (newest ingested stamp, its lag against checkedAt, total rows, and the bound that lag is judged by). Absent when the warehouse is unconfigured or unread: no freshness rule fires. */
-	warehouse?: { newestIngestedAt: string | null; lagSeconds: number | null; totalRows: number; thresholdS: number };
+	warehouse?: { newestIngestedAt: string | null; lagSeconds: number | null; totalRows: number; thresholdS: number; andaRecallWorst: number | null };
 	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
 	deadLetterDepth?: number;
 	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
@@ -353,6 +354,13 @@ export interface FabricConfigView {
 	/** D2: the warehouse freshness bound in seconds (`SUBSTRATE_DATABEND_FRESHNESS_S`); gather carries it into facts.warehouse.thresholdS. */
 	databendFreshnessS: number;
 }
+/** D2/F16: what the warehouse coverage source answers with: the newest ingested stamp, total rows, and the worst scored Anda recall@K the warehouse holds (`andaRecallWorst`, null when no scored run is mirrored yet). */
+export interface WarehouseCoverageReading {
+	newestIngestedAt: string | null;
+	totalRows: number;
+	andaRecallWorst?: number | null;
+}
+
 
 export interface FabricSources {
 	now(): string;
@@ -399,7 +407,8 @@ export interface FabricSources {
 	skillsProposed?(): Promise<number | null>;
 	/** H56: shared-context key count from a capped scan. Absent keeps today's facts exactly; `null` likewise. */
 	sharedContextKeys?(): Promise<{ count: number; truncated: boolean } | null>;
-	/** D2: warehouse coverage summary (newest ingested stamp + total rows); gather computes the lag against checkedAt. Absent keeps facts.warehouse undefined; `null` (unconfigured or unavailable) likewise. */
-	warehouseCoverage?(): Promise<{ newestIngestedAt: string | null; totalRows: number } | null>;
+	/** D2/F16: warehouse coverage summary (newest ingested stamp + total rows + worst scored Anda recall@K); gather computes the lag against checkedAt. Absent keeps facts.warehouse undefined; `null` (unconfigured or unavailable) likewise. */
+	warehouseCoverage?(): Promise<
+		WarehouseCoverageReading | null>;
 	config: FabricConfigView;
 }
