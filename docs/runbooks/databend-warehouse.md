@@ -490,3 +490,9 @@ unchanged and now two-deep: unset `DATABEND_URL` and restart (plane
 reads `unconfigured`, zero truth loss, §8), and/or set
 `SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` to
 `off` (F2/F3 bytes revert to v1.13 exactly).
+
+### 12.10 Deploy + backup install proof (2026-12-13)
+
+`substrate-mcp` deployed at `release-20261213-59e8761a` (v1.14, PR #339), then re-deployed at `release-20261213-6da06b08` (PR #343) via `deploy-release.sh` (preflight pass, atomic `current` swap, NRestarts=0). Observed live on the final release: MCP `fabric_status` databend `state:"ok"` (loopback, v1.2.881, 43ms) and anda `state:"ok"` with `detail.operations` present (F4 counters live); `/healthz` databend ok=true; CLI `warehouse status` from the release tree ok. F2/F3 flags remain default-off (no env change in this deploy).
+
+Backup units installed live from the merged tree (service + timer + measured `30-sandbox.conf` drop-in): first pass failed on systemd specifier expansion of the tarball date format (`%Y%m%d…`); fixed by escaping to `%%Y%%m%%dT%%H%%M%%S` (PR #341, live-verified: `databend-20261213T045851.tar.gz`, 2.3M, exit 0). Timer armed daily 03:17; retention keeps newest 3 in `/var/lib/substrate/databend-backup/`. This supersedes §12's pending-proof status for the deployed server and the backup install.
