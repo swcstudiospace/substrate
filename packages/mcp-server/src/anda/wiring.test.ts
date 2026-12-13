@@ -3,10 +3,13 @@
  * formation drain and Feature B's deferred-send decisions — against a stub NexusPort and an in-memory
  * evidence store. No network, no ledger, no chain.
  */
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
 import type { NexusPort, NexusResult, ObserveReceipt, RecallOutput } from "./port.ts";
-import { AndaWiring, salienceFromReceipt, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
+import { ANDA_FORMATION_DEAD_FALLBACK_PATH, AndaWiring, formationDeadLetterPath, salienceFromReceipt, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
 
 function stubPort(overrides: Partial<{ observe: (text: string) => ObserveReceipt; recallHits: RecallOutput["hits"] }> = {}): NexusPort & { observed: string[] } {
 	const observed: string[] = [];
@@ -275,5 +278,47 @@ describe("AndaWiring F13 probe-first gate", () => {
 		expect(outcome).not.toBeNull();
 		expect(calls.recall).toBe(1);
 		expect(instance.stats().probeGate).toEqual({ checks: 1, skips: 0 });
+	});
+});
+
+describe("formation dead-letter sink (v1.15 W2)", () => {
+	test("the sink path is the env override trimmed, else the StateDirectory fallback", () => {
+		expect(formationDeadLetterPath({})).toBe(ANDA_FORMATION_DEAD_FALLBACK_PATH);
+		expect(formationDeadLetterPath({ SUBSTRATE_ANDA_FORMATION_DEAD_PATH: "   " })).toBe(ANDA_FORMATION_DEAD_FALLBACK_PATH);
+		expect(formationDeadLetterPath({ SUBSTRATE_ANDA_FORMATION_DEAD_PATH: "  /tmp/dead.jsonl  " })).toBe("/tmp/dead.jsonl");
+	});
+
+	test("a newly dead-lettered formation appends exactly one JSONL line; later drains append nothing", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "anda-formation-dead-"));
+		const path = join(dir, "dead.jsonl");
+		const previous = process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH;
+		process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH = path;
+		try {
+			const port = stubPort();
+			port.observe = async () => ({ ok: false, reason: "unavailable" }) as NexusResult<ObserveReceipt>;
+			const instance = new AndaWiring({
+				port,
+				globalMode: "shadow",
+				recallMode: "off",
+				ledgerMode: "off",
+				ledgerThreshold: 0.5,
+				rpcUrl: "https://api.devnet.solana.com",
+				store: null,
+				now: () => 1_700_000_000_000,
+			});
+			instance.noteWrite({ id: "m-dead", surface: "muse", text: "A fact that never forms.", accepted: true });
+			for (let drain = 0; drain < 5; drain++) await instance.drainFormation();
+			expect(instance.stats().outboxDeadLettered).toBe(1);
+			const lines = readFileSync(path, "utf8").trim().split("\n");
+			expect(lines).toHaveLength(1);
+			const row = JSON.parse(lines[0] ?? "") as { id: string; surface: string; text: string; attempts: number; deadLetteredAt: string };
+			expect(row).toEqual({ id: "m-dead", surface: "muse", text: "A fact that never forms.", attempts: 5, deadLetteredAt: "2023-11-14T22:13:20.000Z" });
+			await instance.drainFormation();
+			expect(readFileSync(path, "utf8").trim().split("\n")).toHaveLength(1);
+		} finally {
+			if (previous === undefined) delete process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH;
+			else process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

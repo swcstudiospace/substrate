@@ -10338,6 +10338,8 @@ export class Substrate {
 		const eventsWritable = this.eventsWritableOf(greptimeReading);
 		const databendBreaker = this.planes.gate("databend").breaker?.snapshot() ?? null;
 		const databendSeen = this.databendClient.snapshot();
+		const andaBreaker = this.planes.gate("anda").breaker?.snapshot() ?? null;
+		const andaSeen = this.andaClient.snapshot();
 		return {
 			index,
 			greptime,
@@ -10363,6 +10365,16 @@ export class Substrate {
 				lastErrorAt: databendBreaker?.lastErrorAt ?? null,
 				version: databendSeen.version,
 				latencyMs: databendSeen.latencyMs,
+			},
+			anda: {
+				configured: this.andaClient.configured,
+				ok: this.andaClient.configured ? andaSeen.version !== null : null,
+				breaker: andaBreaker,
+				lastErrorAt: andaBreaker?.lastErrorAt ?? null,
+				version: andaSeen.version,
+				latencyMs: andaSeen.lastLatencyMs,
+				lifecycle: andaSeen.lifecycle,
+				operations: { ...andaSeen.operations },
 			},
 			capacity: { index: capacity, ledger: ledgerCapacity },
 			jobs: { ledger: ledgerJobs.ledger, ledgerReason: ledgerJobs.reason, ...(indexArchive !== null ? { index: indexArchive } : {}) },
@@ -10564,19 +10576,19 @@ export class Substrate {
 		try {
 			const snapshot = this.databendClient.snapshot();
 			if (!this.databendClient.configured) {
-				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], docsStale: 0, totalRows: 0 };
+				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 			}
 			const probe = await this.databendClient.probe(HEALTH_PROBE_MS);
 			if (!probe.ok) {
-				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], docsStale: 0, totalRows: 0 };
+				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 			}
 			const coverage = await this.databendClient.coverage();
 			if (!coverage.ok) {
-				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], docsStale: 0, totalRows: 0 };
+				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 			}
-			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, docsStale: coverage.coverage.docsStale, totalRows: coverage.coverage.totalRows };
+			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, docsStale: coverage.coverage.docsStale, docsProvenanceMissing: coverage.coverage.docsProvenanceMissing, totalRows: coverage.coverage.totalRows };
 		} catch {
-			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], docsStale: 0, totalRows: 0 };
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 		}
 	}
 
@@ -10617,17 +10629,17 @@ export class Substrate {
 		try {
 			const database = this.databendClient.snapshot().database;
 			if (!this.databendClient.configured) {
-				return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
+				return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 			}
 			const answer = await this.databendClient.coverage();
 			if (!answer.ok) {
-				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
-				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
+				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
+				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 			}
 			const andaRecallWorst = await this.andaRecallWorst(answer.coverage.database);
-			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, views: answer.coverage.views, docsStale: answer.coverage.docsStale, andaRecallWorst, totalRows: answer.coverage.totalRows };
+			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, views: answer.coverage.views, docsStale: answer.coverage.docsStale, docsProvenanceMissing: answer.coverage.docsProvenanceMissing, andaRecallWorst, totalRows: answer.coverage.totalRows };
 		} catch {
-			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 		}
 	}
 
@@ -10719,7 +10731,7 @@ export class Substrate {
 					})(),
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, observedModel: seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
-					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle, operations: andaSeen.operations },
+					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle, operations: { ...andaSeen.operations } },
 					databend: this.databendClient.snapshot(),
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
@@ -11222,6 +11234,8 @@ export interface SubstrateHealth {
 	planes: Record<PlaneName, PlaneHealth>;
 	/** The Databend warehouse's cached part (ADR 0016): configured or not, the last probe's version and latency, and its breaker. Health never probes it; `ok` is null until a probe has answered. */
 	databend: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null };
+	/** The Anda nexus's cached part (v1.15 W2), mirroring the `databend` sibling entry: configured or not, the last probe's version and latency, the nexus lifecycle (FSM state), and a copy of the client snapshot's terminal operation-outcome counts — zero-filled when unconfigured, exactly as `AndaSnapshot` returns them. Health never probes it; `ok` is null until a probe has answered. */
+	anda: { configured: boolean; ok: boolean | null; breaker: BreakerSnapshot | null; lastErrorAt: number | null; version: string | null; latencyMs: number | null; lifecycle: AndaSnapshot["lifecycle"]; operations: { [state: string]: number } };
 	capacity: { index: IndexCapacity | null; ledger: LedgerCapacity | null };
 	/** Scheduled-job health (uplift-3 N6): `ledger` is `null` with `ledgerReason` set when the ledger is unconfigured, unreachable or still being read. */
 	jobs: { ledger: LedgerJobsHealth | null; ledgerReason: string | null; index?: IndexArchiveHealth };

@@ -1,0 +1,52 @@
+[Unit]
+Description=Agent Substrate Databend warehouse prune: delete warehouse rows ingested more than 90 days ago, weekly (substrate-databend-prune.timer; staged, opt-in; the warehouse is derived, so pruned rows are re-derivable from the authoritative stores)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/databend-sync.ts
+
+[Service]
+Type=oneshot
+# `bun scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply`
+# runs one pass whose purpose here is the prune: in databend-sync.ts main(), the
+# prune step runs unconditionally after the source runs whenever
+# --prune-older-than-days is given (it is not gated on the source), and --apply
+# is what turns its per-table counts into the lightweight Fuse deletes.
+# --source=files --limit=1 keeps the incidental sync pass to the smallest
+# possible footprint (one deduped files batch plus one wh_sync_runs row); the
+# prune itself is the same either way. Per PRUNE_TABLES it ages out only the
+# event-ish tables by ingested_at; anchors, resources and docs are never pruned.
+# A failed count or delete lands in the DLQ under the state directory below and
+# the run continues with the next table; the script exits non-zero only when
+# Databend itself is unreachable. Staged, not installed; the timer is
+# substrate-databend-prune.timer.
+EnvironmentFile=-/etc/substrate/substrate.env
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply
+
+StateDirectory=substrate/databend-retention
+StateDirectoryMode=0700
+Environment=SUBSTRATE_DATABEND_DLQ_PATH=/var/lib/substrate/databend-retention/dlq.jsonl
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-databend-prune
+
+Slice=substrate.slice
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=512M
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/substrate/databend-retention
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

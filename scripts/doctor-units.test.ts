@@ -282,6 +282,7 @@ describe("repo units", () => {
 			"substrate-corpus-watch.service",
 			"substrate-cross-layer-reconcile.service",
 			"substrate-databend-backup.service",
+			"substrate-databend-prune.service",
 			"substrate-databend-sync.service",
 			"substrate-dispatcher.service",
 			"substrate-docs-canary.service",
@@ -452,6 +453,15 @@ describe("repo units", () => {
 		expect(databendBackup?.execStart).toContain("datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8");
 		expect(databendBackup?.execStart).toContain("databend-data:/data:ro");
 		expect(databendBackup?.environment.get("SUBSTRATE_DATABEND_BACKUP_DIR")).toBe("/var/lib/substrate/databend-backup");
+		// The Databend prune (W3) is the databend-sync shape again: shared env on the pinned
+		// release, oneshot, and the prune wired on the unit itself (--prune-older-than-days=90
+		// --apply, with the incidental files pass held to one row), DLQ under its own state dir.
+		const databendPrune = units.find((unit) => unit.name === "substrate-databend-prune.service");
+		expect(databendPrune?.workingDirectory).toBe(RELEASE_CURRENT);
+		expect(databendPrune?.environmentFiles).toEqual([SHARED_ENV_FILE]);
+		expect(databendPrune?.restart).toBeNull();
+		expect(databendPrune?.execStart).toContain("scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply");
+		expect(databendPrune?.environment.get("SUBSTRATE_DATABEND_DLQ_PATH")).toBe("/var/lib/substrate/databend-retention/dlq.jsonl");
 	});
 
 	test("the dry-run command reports no findings and does not claim it wrote anything", () => {

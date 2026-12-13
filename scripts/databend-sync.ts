@@ -34,13 +34,19 @@
  *   anda    only when the ledger env is set: decision-link rows ->
  *           wh_anda_decisions, recall-run rows -> wh_anda_recall_runs and
  *           settlement notes -> wh_anda_settlements, read directly from
- *           their durable ledger tables. Formation entries have no durable
- *           read path (the outbox is in-process in the serving process), so
- *           no formation rows are written here; the formation-health
- *           warehouse view falls back to events instead.
+ *           their durable ledger tables. Live formation entries have no
+ *           durable read path (the outbox is in-process), so no live
+ *           formation rows are written here; the formation-health
+ *           warehouse view falls back to events instead. Two anda-adjacent
+ *           reads ride along: relation episodes from the relations bank ->
+ *           wh_anda_relations, and formation dead letters from their durable
+ *           JSONL sink (identity/count only, never the text) ->
+ *           wh_anda_formation_dead. Both are part of this source.
  *   hindsight only when the Hindsight env is set: bank inventory rows ->
  *           wh_hindsight_bank_stats, read through the plane's own inventory
  *           functions in the sources module.
+ *   cache     only when the cache env is set: a bounded SCAN counts distinct
+ *           keys per class under `substrate:*` -> wh_cache_snapshot.
  *   files also mirrors the registered tool catalog (parsed from the server
  *           module) -> wh_resources with resource_kind "tool".
  *   The Postgres and ledger reads live in
@@ -61,12 +67,12 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { readAndaDecisionsSource, readAndaRecallRunsSource, readAndaSettlementsSource, readAnchorsSource, readEventsSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { readAndaDecisionsSource, readAndaFormationDeadSource, readAndaRecallRunsSource, readAndaRelationsSource, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readEventsSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
@@ -80,7 +86,7 @@ export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "all";
+export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "all";
 export type WarehouseValue = string | number | null;
 export type WarehouseRow = { [column: string]: WarehouseValue };
 
@@ -228,8 +234,8 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 		else if (arg === "--help" || arg === "-h") options.help = true;
 		else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
-			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "all") options.source = value;
-			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|all`);
+			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "all") options.source = value;
+			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|all`);
 		} else if (arg === "--limit" || arg.startsWith("--limit=")) {
 			const value = arg === "--limit" ? argv[++i] : arg.slice("--limit=".length);
 			const limit = Number(value);
@@ -272,14 +278,14 @@ export function databendConfigFromEnv(env: Record<string, string | undefined> = 
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources"] as const;
 
 /** The shared-contract warehouse DDL, one statement per table, `IF NOT EXISTS` throughout. */
 export function buildSchemaSql(database: string): string[] {
 	assertIdentifier(database, "database");
 	const tables: Record<string, string> = {
 		wh_events:
-			"event_id STRING, ts TIMESTAMP, kind STRING, surface STRING, repo STRING, graph_id STRING, summary STRING, payload STRING, session_id STRING, actor STRING, content_hash STRING, ingested_at TIMESTAMP",
+			"event_id STRING, ts TIMESTAMP, kind STRING, surface STRING, repo STRING, graph_id STRING, summary STRING, payload STRING, session_id STRING, actor STRING, hash STRING, prev STRING, content_hash STRING, ingested_at TIMESTAMP",
 		wh_memory:
 			"entry_id STRING, subject STRING, body STRING, scope STRING, kind STRING, surface STRING, created_at TIMESTAMP, writer STRING, graph_id STRING, repo STRING, content_hash STRING, ingested_at TIMESTAMP",
 		wh_graph_nodes:
@@ -301,13 +307,19 @@ export function buildSchemaSql(database: string): string[] {
 		wh_anda_decisions:
 			"decision_key STRING, space STRING, subject STRING, state STRING, tx_ref STRING, payload_digest STRING, decided_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_recall_runs:
-			"run_id STRING, surface STRING, worst_recall_at_k STRING, scored STRING, ran_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+			"run_id STRING, surface STRING, worst_recall_at_k STRING, scored STRING, sources_used STRING, ran_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_formation:
 			"entry_id STRING, state STRING, attempts BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_anda_settlements:
 			"scope STRING, formed BIGINT, settled_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 		wh_hindsight_bank_stats:
 			"bank_name STRING, memories BIGINT, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_cache_snapshot:
+			"key_class STRING, key_count BIGINT, sampled_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_relations:
+			"document_id STRING, relation_kind STRING, from_path STRING, to_path STRING, updated_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
+		wh_anda_formation_dead:
+			"entry_id STRING, surface STRING, attempts BIGINT, dead_lettered_at TIMESTAMP, content_hash STRING, ingested_at TIMESTAMP",
 	};
 	// Views. Adaptations from the real columns and kinds in code: the
 	// graph-nodes table carries no lease columns (the claim holder rides in
@@ -327,6 +339,24 @@ export function buildSchemaSql(database: string): string[] {
 	// no completed or canceled step row; error burn is the per-hour
 	// warning count; the recall trend casts the stored worst-recall string
 	// per scored run day.
+	// W1 additions: the ledger chain flags, per session ordered by (ts, event_id),
+	// every row whose prev is not the previous row's hash (the genesis row expects
+	// the empty prev, coalesced from lag's null); lease turnover reads the REAL
+	// emit shapes in service.ts — claims are kind 'claim' (a steal is kind
+	// 'warning' with summary 'took over …'), renewals and heartbeats emit nothing,
+	// and a release is kind 'note' with summary 'released …' (a forced release is
+	// kind 'warning', 'forced the lease off …'), so there are no 'graph.%' lease
+	// kinds to match; the docs provenance gap names the missing commit/source_path
+	// per doc; the anchor-event gap is one summary row over wh_anchors (anchored
+	// hours, first/last anchor, lag to now); the hindsight trend takes each bank's
+	// last memories value per ingested day (arg_max); and sync lag reuses the
+	// coverage UNION ALL shape over every table.
+	// The recall-sources view groups by the exact stored sources_used value:
+	// the ledger stores it comma-joined (sourcesUsed.join(",")), so one group
+	// is one exact source-set spelling per day, not one row per source.
+	const syncLagSql = Object.keys(tables)
+		.map((table) => `SELECT '${table}' AS table_name, count(*) AS rows, max(ingested_at) AS newest_ingested_at, datediff('hour', max(ingested_at), now()) AS lag_hours FROM ${database}.${table}`)
+		.join(" UNION ALL ");
 	const views = {
 		[MEMORY_RECENT_VIEW]: `SELECT entry_id, subject, body, scope, kind, surface, created_at, writer, graph_id, repo, content_hash, ingested_at FROM ${database}.wh_memory ORDER BY created_at DESC`,
 		wh_v_graph_open_leases: `SELECT graph_id, node_id, title, status, surface, updated_at, linear_identifier FROM ${database}.wh_graph_nodes WHERE surface > '' AND status NOT IN ('completed', 'canceled', 'duplicate')`,
@@ -338,10 +368,25 @@ export function buildSchemaSql(database: string): string[] {
 		wh_v_graph_blocked: `SELECT graph_id, waiting_node, dependency_node, edge_kind FROM (SELECT graph_id, from_node AS waiting_node, to_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind IN ('requires', 'gated_by') UNION ALL SELECT graph_id, to_node AS waiting_node, from_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind = 'blocks') AS direct_edges WHERE NOT EXISTS (SELECT 1 FROM ${database}.wh_graph_steps s WHERE s.graph_id = direct_edges.graph_id AND s.node_id = direct_edges.dependency_node AND s.step_state IN ('completed', 'canceled'))`,
 		wh_v_error_burn: `SELECT date_trunc('hour', ts) AS hour_bucket, count(*) AS warning_count FROM ${database}.wh_events WHERE kind = 'warning' GROUP BY hour_bucket`,
 		wh_v_anda_recall_trend: `SELECT date_trunc('day', ran_at) AS day, min(CAST(worst_recall_at_k AS DOUBLE)) AS min_worst_recall_at_k, avg(CAST(worst_recall_at_k AS DOUBLE)) AS avg_worst_recall_at_k, count(*) AS scored_run_count FROM ${database}.wh_anda_recall_runs WHERE scored = 'true' GROUP BY day`,
+		wh_v_ledger_chain: `SELECT session_id, ts, event_id, hash, prev, expected_prev FROM (SELECT session_id, ts, event_id, hash, prev, coalesce(lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id), '') AS expected_prev FROM ${database}.wh_events WHERE hash <> '') AS chained WHERE prev <> expected_prev`,
+		wh_v_sync_lag: syncLagSql,
+		wh_v_lease_turnover: `SELECT graph_id, date_trunc('hour', ts) AS hour_bucket, count(CASE WHEN kind = 'claim' THEN 1 END) AS claim_count, count(CASE WHEN summary LIKE 'took over %' THEN 1 END) AS steal_count, count(CASE WHEN summary LIKE 'released %' THEN 1 END) AS release_count, count(CASE WHEN summary LIKE 'forced the lease off %' THEN 1 END) AS forced_release_count, count(*) AS turnover_count FROM ${database}.wh_events WHERE graph_id <> '' AND (kind = 'claim' OR summary LIKE 'took over %' OR summary LIKE 'released %' OR summary LIKE 'forced the lease off %') GROUP BY graph_id, hour_bucket`,
+		wh_v_docs_provenance_gap: `SELECT doc_id, source_path, CASE WHEN commit = '' AND source_path = '' THEN 'missing-commit-and-source-path' WHEN commit = '' THEN 'missing-commit' ELSE 'missing-source-path' END AS reason FROM ${database}.wh_docs WHERE commit = '' OR source_path = ''`,
+		wh_v_anchor_event_gap: `SELECT count(*) AS anchored_hours, min(hour_start) AS first_anchor, max(hour_start) AS last_anchor, datediff('hour', max(hour_start), now()) AS lag_hours FROM ${database}.wh_anchors`,
+		wh_v_hindsight_bank_trend: `SELECT bank_name, date_trunc('day', ingested_at) AS day, arg_max(memories, ingested_at) AS memories FROM ${database}.wh_hindsight_bank_stats GROUP BY bank_name, day`,
+		wh_v_anda_recall_sources: `SELECT date_trunc('day', ran_at) AS day, sources_used, count(*) AS run_count FROM ${database}.wh_anda_recall_runs GROUP BY day, sources_used`,
 	};
 	return [
 		`CREATE DATABASE IF NOT EXISTS ${database}`,
 		...Object.entries(tables).map(([table, columns]) => `CREATE TABLE IF NOT EXISTS ${database}.${table} (${columns}) ENGINE = Fuse`),
+		// Existing-table migrations: the ledger chain columns on wh_events
+		// and sources_used on wh_anda_recall_runs. Fresh tables already carry
+		// them, and IF NOT EXISTS makes these a no-op there. Placed after the
+		// tables and before the views, so no view reads a table missing a
+		// column it names.
+		`ALTER TABLE ${database}.wh_events ADD COLUMN IF NOT EXISTS hash STRING`,
+		`ALTER TABLE ${database}.wh_events ADD COLUMN IF NOT EXISTS prev STRING`,
+		`ALTER TABLE ${database}.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING`,
 		...Object.entries(views).map(([view, sql]) => `CREATE OR REPLACE VIEW ${database}.${view} AS ${sql}`),
 	];
 }
@@ -501,6 +546,8 @@ export function andaDecisionWarehouseRow(row: WarehouseRow, ingestedAt: string):
  * One anda recall run as a warehouse row. Renames: the ledger `space` column
  * rides in `surface`, `ts` becomes `ran_at`, and the parity JSON collapses to
  * `worst_recall_at_k` (null when unscored) plus the `scored` marker.
+ * `sources_used` rides along verbatim (the ledger stores the used sources
+ * comma-joined), so the sources view can group by the exact stored value.
  */
 export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
 	const runId = String(row.run_id ?? "");
@@ -512,6 +559,7 @@ export function andaRecallWarehouseRow(row: WarehouseRow, ingestedAt: string): W
 		surface,
 		worst_recall_at_k: worst === null ? null : String(worst),
 		scored: worst === null ? "false" : "true",
+		sources_used: String(row.sources_used ?? ""),
 		ran_at: ranAt,
 		content_hash: contentHashOf("wh_anda_recall_runs", [runId, surface, worst === null ? "" : String(worst), ranAt]),
 		ingested_at: ingestedAt,
@@ -537,6 +585,51 @@ export function andaSettlementWarehouseRow(row: WarehouseRow, ingestedAt: string
 }
 
 /**
+ * One Anda relation episode as a warehouse row. The sources reader already
+ * mapped the relations-bank document (document_id, relation_kind,
+ * from_path, to_path, updated_at); this transform scrubs the two path
+ * fields (free-text provenance), normalises the timestamp, and hashes the
+ * edge facts for dedupe.
+ */
+export function andaRelationWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const documentId = String(row.document_id ?? "");
+	const relationKind = String(row.relation_kind ?? "");
+	const fromPath = scrubCapped(String(row.from_path ?? ""));
+	const toPath = scrubCapped(String(row.to_path ?? ""));
+	const updatedAt = toIsoTimestamp(row.updated_at);
+	return {
+		document_id: documentId,
+		relation_kind: relationKind,
+		from_path: fromPath,
+		to_path: toPath,
+		updated_at: updatedAt,
+		content_hash: contentHashOf("wh_anda_relations", [documentId, relationKind, fromPath, toPath]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One formation dead letter as a warehouse row. Identity/count only: the
+ * sink line's text is sensitive and unbounded, so it is never carried here
+ * (the sources reader drops it; a text field on the input row is ignored).
+ */
+export function andaFormationDeadWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const entryId = String(row.entry_id ?? "");
+	const surface = String(row.surface ?? "");
+	const rawAttempts = Number(row.attempts ?? 0);
+	const attempts = Number.isFinite(rawAttempts) && rawAttempts > 0 ? Math.floor(rawAttempts) : 0;
+	const deadLetteredAt = toIsoTimestamp(row.dead_lettered_at);
+	return {
+		entry_id: entryId,
+		surface,
+		attempts,
+		dead_lettered_at: deadLetteredAt,
+		content_hash: contentHashOf("wh_anda_formation_dead", [entryId, surface, String(attempts), deadLetteredAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
  * One Hindsight bank stat as a warehouse row. The sources reader maps the plane inventory fields
  * (memories is the bank summary fact_count, null when the summary names none; updated_at is the
  * last write instant or null, which lands here as the epoch sentinel for unknown, never the
@@ -552,6 +645,56 @@ export function hindsightBankStatsWarehouseRow(row: WarehouseRow, ingestedAt: st
 		memories,
 		updated_at: updatedAt,
 		content_hash: contentHashOf("wh_hindsight_bank_stats", [bankName, memories === null ? "" : String(memories), updatedAt]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One ledger event as a warehouse row. The session hash chain rides along:
+ * `hash`/`prev` from the source row, empty when absent (a pre-chain row, or a
+ * genesis prev). The payload is never read from the ledger, so it lands null.
+ * The content hash keeps its original parts (event id, ts, kind, summary), so
+ * rows already mirrored are not re-inserted by the new columns.
+ */
+export function eventWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const eventId = String(row.id ?? "");
+	const ts = toIsoTimestamp(row.ts);
+	const kind = String(row.kind ?? "");
+	const summary = scrubCapped(String(row.summary ?? ""));
+	return {
+		event_id: eventId,
+		ts,
+		kind,
+		surface: String(row.surface ?? ""),
+		repo: String(row.repo ?? ""),
+		graph_id: String(row.graph_id ?? ""),
+		summary,
+		payload: null,
+		session_id: String(row.session_id ?? ""),
+		actor: String(row.actor ?? ""),
+		hash: String(row.hash ?? ""),
+		prev: String(row.prev ?? ""),
+		content_hash: contentHashOf("wh_events", [eventId, ts, kind, summary]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One cache key-class snapshot row. The sources reader already counted the
+ * class (`{key_class, key_count, sampled_at}`); this transform normalises the
+ * count to a non-negative integer and the sample instant to ISO, and hashes
+ * the three facts for dedupe (a resample at a new instant is a new row).
+ */
+export function cacheSnapshotWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const keyClass = String(row.key_class ?? "");
+	const rawCount = Number(row.key_count ?? 0);
+	const keyCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+	const sampledAt = toIsoTimestamp(row.sampled_at);
+	return {
+		key_class: keyClass,
+		key_count: keyCount,
+		sampled_at: sampledAt,
+		content_hash: contentHashOf("wh_cache_snapshot", [keyClass, String(keyCount), sampledAt]),
 		ingested_at: ingestedAt,
 	};
 }
@@ -594,8 +737,10 @@ export function parseToolCatalog(text: string) {
  * deliberately excluded: anchors are the coverage record itself, and resources/docs are the
  * catalog the warehouse exists to serve — pruning them by ingest age would delete the reference
  * data while keeping the events that describe it.
+ * Cache snapshots are per-sync observations, not catalog, so they prune like events.
+ * Formation dead letters are audit, so wh_anda_formation_dead is excluded too.
  */
-export const PRUNE_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state"] as const;
+export const PRUNE_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot"] as const;
 
 /**
  * The count and delete statements that prune one table of rows ingested more than `days` days ago:
@@ -1011,22 +1156,7 @@ async function syncEvents(state: SyncState, options: SyncOptions): Promise<void>
 			writeDlq(state, { source: "events", table: "wh_events", error: "ledger event row without an id" });
 			continue;
 		}
-		const ts = toIsoTimestamp(row.ts);
-		const summary = scrubCapped(String(row.summary ?? ""));
-		eventRows.push({
-			event_id: eventId,
-			ts,
-			kind: String(row.kind ?? ""),
-			surface: String(row.surface ?? ""),
-			repo: String(row.repo ?? ""),
-			graph_id: String(row.graph_id ?? ""),
-			summary,
-			payload: null,
-			session_id: String(row.session_id ?? ""),
-			actor: String(row.actor ?? ""),
-			content_hash: contentHashOf("wh_events", [eventId, ts, String(row.kind ?? ""), summary]),
-			ingested_at: ingestedAt,
-		});
+		eventRows.push(eventWarehouseRow(row, ingestedAt));
 	}
 	await insertRows(state, "events", "wh_events", eventRows);
 
@@ -1065,10 +1195,12 @@ async function syncEvents(state: SyncState, options: SyncOptions): Promise<void>
 
 async function syncAnda(state: SyncState, options: SyncOptions) {
 	const ingestedAt = state.ingestedAt;
-	// Formation has no durable read path: its outbox is in-process in the
-	// serving process, so no formation rows are written here. The warehouse
-	// formation-health view falls back to events by kind prefix instead.
-	state.details.anda_formation = "skipped:no-durable-read-path:in-process-outbox";
+	// Live formation entries still have no durable read path (the outbox is
+	// in-process in the serving process), so no live formation rows are
+	// written here and the formation-health view falls back to events by
+	// kind prefix. Dead letters DO have a durable sink now and are mirrored
+	// below as wh_anda_formation_dead (identity/count only, never text).
+	state.details.anda_formation = "skipped:no-durable-read-path-for-live-queue:dead-letters-mirrored-below";
 	try {
 		const decisions = await readAndaDecisionsSource(process.env, options.limit);
 		if (decisions === null) {
@@ -1127,6 +1259,35 @@ async function syncAnda(state: SyncState, options: SyncOptions) {
 		state.totals.failed++;
 		writeDlq(state, { source: "anda", table: "wh_anda_settlements", error: errorText(cause) });
 	}
+	try {
+		const relations = await readAndaRelationsSource(process.env, options.limit);
+		if (relations === null) {
+			state.details.anda_relations = "skipped:no-hindsight-env-or-list-failed";
+		} else {
+			const relationRows: WarehouseRow[] = relations.map((row) => andaRelationWarehouseRow(row, ingestedAt));
+			state.totals.seen += relationRows.length;
+			await insertRows(state, "anda", "wh_anda_relations", relationRows);
+		}
+	} catch (cause) {
+		state.details.anda_relations = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_relations", error: errorText(cause) });
+	}
+	try {
+		const dead = await readAndaFormationDeadSource(process.env);
+		if (dead === null) {
+			state.details.anda_formation_dead = "skipped:no-dead-file-or-unreadable";
+		} else {
+			if (dead.malformed > 0) state.details.anda_formation_dead = `malformed:${dead.malformed}`;
+			const deadRows: WarehouseRow[] = dead.rows.map((row) => andaFormationDeadWarehouseRow(row, ingestedAt));
+			state.totals.seen += deadRows.length;
+			await insertRows(state, "anda", "wh_anda_formation_dead", deadRows);
+		}
+	} catch (cause) {
+		state.details.anda_formation_dead = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_formation_dead", error: errorText(cause) });
+	}
 }
 
 async function syncHindsight(state: SyncState, options: SyncOptions) {
@@ -1143,6 +1304,30 @@ async function syncHindsight(state: SyncState, options: SyncOptions) {
 		state.details.hindsight_bank_stats = `failed:${errorText(cause)}`;
 		state.totals.failed++;
 		writeDlq(state, { source: "hindsight", table: "wh_hindsight_bank_stats", error: errorText(cause) });
+	}
+}
+
+/**
+ * Cache snapshot: per-class key counts from one bounded SCAN (the reader in
+ * databend-sources.ts owns the scan bounds and the cache env read, and is
+ * fail-soft: null means no cache env or a failed scan, recorded as a skip).
+ * The catch is belt-and-braces for anything the reader still throws: counted,
+ * DLQ'd, never across the sync.
+ */
+async function syncCache(state: SyncState) {
+	try {
+		const snapshot = await readCacheSnapshotSource(process.env);
+		if (snapshot === null) {
+			state.details.cache = "skipped:no-cache-env-or-scan-failed";
+			return;
+		}
+		const cacheRows: WarehouseRow[] = snapshot.map((row) => cacheSnapshotWarehouseRow(row, state.ingestedAt));
+		state.totals.seen += cacheRows.length;
+		await insertRows(state, "cache", "wh_cache_snapshot", cacheRows);
+	} catch (cause) {
+		state.details.cache = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "cache", table: "wh_cache_snapshot", error: errorText(cause) });
 	}
 }
 
@@ -1194,7 +1379,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
@@ -1240,6 +1425,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	if (options.source === "graph" || options.source === "all") runs.push({ label: "graph", run: () => syncGraph(state, options) });
 	if (options.source === "anda" || options.source === "all") runs.push({ label: "anda", run: () => syncAnda(state, options) });
 	if (options.source === "hindsight" || options.source === "all") runs.push({ label: "hindsight", run: () => syncHindsight(state, options) });
+	if (options.source === "cache" || options.source === "all") runs.push({ label: "cache", run: () => syncCache(state) });
 	for (const { label, run } of runs) {
 		try {
 			await run();

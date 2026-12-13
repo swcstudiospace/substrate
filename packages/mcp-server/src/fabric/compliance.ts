@@ -8,6 +8,7 @@
 import { auditMode } from "@substrate/audit";
 import { redact } from "../redact.ts";
 import {
+	ANDA_RECALL_WORST_FLOOR,
 	DB_PLANES,
 	FABRIC_TOOLS,
 	RESOURCE_OF_PLANE,
@@ -45,6 +46,7 @@ export function buildFabricCompliance(input: {
 		teiPlaneParityCheck(facts),
 		leaseHeartbeatCheck(facts),
 		warehouseFreshnessCheck(facts),
+		andaRecallFloorCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -124,6 +126,23 @@ function warehouseFreshnessCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `warehouse lag ${warehouse.lagSeconds}s exceeds threshold ${warehouse.thresholdS}s` };
 	}
 	return { id, status: "PASS", evidence: `warehouse lag ${warehouse.lagSeconds}s within threshold ${warehouse.thresholdS}s` };
+}
+
+/**
+ * F16 (v1.15 W2): warehouse Anda recall floor by name. PASS when the worst scored Anda recall@K
+ * the warehouse holds (`facts.warehouse.andaRecallWorst`) is at or above ANDA_RECALL_WORST_FLOOR;
+ * FAIL below it; NOT_APPLICABLE when the warehouse reading is absent or holds no scored run yet
+ * (andaRecallWorst null) — an unscored warehouse is never a pass.
+ */
+function andaRecallFloorCheck(facts: FabricFacts): FabricCheck {
+	const id = "anda-recall-floor";
+	const warehouse = facts.warehouse;
+	if (warehouse === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no warehouse coverage reading (unconfigured or unread)" };
+	if (warehouse.andaRecallWorst === null) return { id, status: "NOT_APPLICABLE", evidence: "warehouse holds no scored anda recall run yet" };
+	if (warehouse.andaRecallWorst < ANDA_RECALL_WORST_FLOOR) {
+		return { id, status: "FAIL", evidence: `warehouse andaRecallWorst ${warehouse.andaRecallWorst} is below floor ${ANDA_RECALL_WORST_FLOOR}` };
+	}
+	return { id, status: "PASS", evidence: `warehouse andaRecallWorst ${warehouse.andaRecallWorst} at or above floor ${ANDA_RECALL_WORST_FLOOR}` };
 }
 
 /** E22: the ingest-lag budget — the same window as greptime.ts's INGEST_LAG_MS hour-closure constant, restated here so this builder stays pure. */

@@ -1,20 +1,27 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
-import { andaSettlementFromPayload } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { andaFormationDeadFromLine, andaRelationFromDocument, andaSettlementFromPayload, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAndaFormationDeadSource, readAndaRelationsSource, readCacheSnapshotSource } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
 	MEMORY_RECENT_VIEW,
 	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
+	andaFormationDeadWarehouseRow,
 	andaRecallWarehouseRow,
+	andaRelationWarehouseRow,
 	andaSettlementWarehouseRow,
 	buildInsertSql,
 	buildInsertSqlBatches,
 	buildPruneSql,
 	buildSchemaSql,
+	cacheSnapshotWarehouseRow,
 	contentHashOf,
 	databendConfigFromEnv,
 	escapeSqlString,
+	eventWarehouseRow,
 	graphEdgeWarehouseRow,
 	graphStepWarehouseRow,
 	hindsightBankStatsWarehouseRow,
@@ -117,14 +124,14 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all fifteen warehouse tables and ten views idempotently", () => {
+	test("creates the database, all eighteen warehouse tables, the column ALTERs and seventeen views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(26);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats"]) {
+		expect(statements.length).toBe(39);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(10);
+		expect(WH_VIEWS).toHaveLength(17);
 		expect(WH_VIEWS).toContain(MEMORY_RECENT_VIEW);
 		for (const view of WH_VIEWS) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
@@ -145,6 +152,35 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("date_trunc('hour', ts) AS hour_bucket");
 		expect(joined).toContain("date_trunc('day', ran_at) AS day");
 		expect(joined).toContain("min_worst_recall_at_k");
+		expect(joined).toContain("hash STRING, prev STRING");
+		expect(joined).toContain("key_class STRING, key_count BIGINT, sampled_at TIMESTAMP");
+		expect(joined).toContain("lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id)");
+		expect(joined).toContain("expected_prev");
+		expect(joined).toContain("WHERE hash <> ''");
+		expect(joined).toContain("'wh_cache_snapshot' AS table_name");
+		expect(joined).toContain("AS lag_hours FROM substrate_warehouse.wh_events");
+		expect(joined).toContain("kind = 'claim'");
+		expect(joined).toContain("summary LIKE 'released %'");
+		expect(joined).toContain("summary LIKE 'forced the lease off %'");
+		expect(joined).toContain("summary LIKE 'took over %'");
+		expect(joined).toContain("'missing-commit-and-source-path'");
+		expect(joined).toContain("count(*) AS anchored_hours");
+		expect(joined).toContain("datediff('hour', max(hour_start), now()) AS lag_hours");
+		expect(joined).toContain("arg_max(memories, ingested_at) AS memories");
+		expect(joined).toContain("date_trunc('day', ingested_at) AS day");
+		expect(joined).toContain("document_id STRING, relation_kind STRING, from_path STRING, to_path STRING");
+		expect(joined).toContain("entry_id STRING, surface STRING, attempts BIGINT, dead_lettered_at TIMESTAMP");
+		expect(joined).toContain("sources_used STRING, ran_at TIMESTAMP");
+		expect(joined).toContain("sources_used, count(*) AS run_count");
+		expect(joined).toContain("GROUP BY day, sources_used");
+		const alterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS hash STRING"));
+		const prevAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS prev STRING"));
+		const sourcesAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING"));
+		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE OR REPLACE VIEW"));
+		expect(alterAt).toBeGreaterThan(0);
+		expect(prevAlterAt).toBe(alterAt + 1);
+		expect(sourcesAlterAt).toBe(prevAlterAt + 1);
+		expect(firstViewAt).toBeGreaterThan(sourcesAlterAt);
 		expect(joined).not.toMatch(/\b(DROP|DELETE|TRUNCATE)\b/);
 	});
 
@@ -205,10 +241,11 @@ describe("parseSyncArgs", () => {
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
-	test("parses the graph, anda and hindsight sources", () => {
+	test("parses the graph, anda, hindsight and cache sources", () => {
 		expect(parseSyncArgs(["--source=graph"]).source).toBe("graph");
 		expect(parseSyncArgs(["--source", "anda"]).source).toBe("anda");
 		expect(parseSyncArgs(["--source=hindsight"]).source).toBe("hindsight");
+		expect(parseSyncArgs(["--source=cache"]).source).toBe("cache");
 	});
 
 	test("parses prune days in = and space forms, with --apply", () => {
@@ -297,11 +334,11 @@ describe("anda warehouse rows", () => {
 		expect(worstRecallAtK(JSON.stringify({ stores: [{ total: 0, recallAtK: 0.9 }] }))).toBeNull();
 	});
 
-	test("andaRecallWarehouseRow maps space to surface and collapses parity", () => {
-		const scored = andaRecallWarehouseRow({ run_id: "run-1", space: "sub-claude-code", parity: JSON.stringify({ stores: [{ total: 1, recallAtK: 0.75 }] }), ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
-		expect(scored).toMatchObject({ run_id: "run-1", surface: "sub-claude-code", worst_recall_at_k: "0.75", scored: "true", ran_at: "2026-01-01T00:00:00.000Z" });
+	test("andaRecallWarehouseRow maps space to surface, collapses parity and carries sources_used", () => {
+		const scored = andaRecallWarehouseRow({ run_id: "run-1", space: "sub-claude-code", sources_used: "memory,docs", parity: JSON.stringify({ stores: [{ total: 1, recallAtK: 0.75 }] }), ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(scored).toMatchObject({ run_id: "run-1", surface: "sub-claude-code", worst_recall_at_k: "0.75", scored: "true", sources_used: "memory,docs", ran_at: "2026-01-01T00:00:00.000Z" });
 		const unscored = andaRecallWarehouseRow({ run_id: "run-2", space: "sub-x", parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
-		expect(unscored).toMatchObject({ run_id: "run-2", worst_recall_at_k: null, scored: "false" });
+		expect(unscored).toMatchObject({ run_id: "run-2", worst_recall_at_k: null, scored: "false", sources_used: "" });
 	});
 });
 
@@ -330,6 +367,91 @@ describe("anda settlements (F5)", () => {
 	});
 });
 
+describe("anda relations rows (join)", () => {
+	test("andaRelationFromDocument maps the retain metadata shape", () => {
+		expect(
+			andaRelationFromDocument({
+				document_id: "rel:import:a.ts:b.ts",
+				metadata: { relation_kind: "import", from: "a.ts", to: "b.ts", source_path: "a.ts", commit: "abc123" },
+				updated_at: "2026-01-01T00:00:00Z",
+			}),
+		).toEqual({ document_id: "rel:import:a.ts:b.ts", relation_kind: "import", from_path: "a.ts", to_path: "b.ts", updated_at: "2026-01-01T00:00:00Z" });
+	});
+
+	test("andaRelationFromDocument falls back to id, relation tag, source_path and created_at", () => {
+		expect(
+			andaRelationFromDocument({
+				id: "doc-1",
+				tags: ["relation", "relation:md-link"],
+				metadata: { source_path: "x.md", to: "y.md" },
+				created_at: "2026-01-02T00:00:00Z",
+			}),
+		).toEqual({ document_id: "doc-1", relation_kind: "md-link", from_path: "x.md", to_path: "y.md", updated_at: "2026-01-02T00:00:00Z" });
+	});
+
+	test("andaRelationFromDocument skips items without a document identity", () => {
+		expect(andaRelationFromDocument({ metadata: { relation_kind: "import", from: "a", to: "b" } })).toBeNull();
+		expect(andaRelationFromDocument({})).toBeNull();
+		expect(andaRelationFromDocument(null)).toBeNull();
+		expect(andaRelationFromDocument("junk")).toBeNull();
+	});
+
+	test("andaRelationWarehouseRow scrubs paths, normalises the stamp and hashes", () => {
+		const row = andaRelationWarehouseRow({ document_id: "rel:import:a:b", relation_kind: "import", from_path: "a.ts", to_path: "b.ts", updated_at: null }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ document_id: "rel:import:a:b", relation_kind: "import", from_path: "a.ts", to_path: "b.ts", updated_at: "1970-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("readAndaRelationsSource is null (a skip, never a throw) when Hindsight is unconfigured", async () => {
+		expect(await readAndaRelationsSource({}, 10)).toBeNull();
+		expect(await readAndaRelationsSource({ ["HIND" + "SIGHT_URL"]: "http://127.0.0.1:9" }, 10)).toBeNull();
+	});
+});
+
+describe("anda formation dead rows (join)", () => {
+	test("andaFormationDeadFromLine keeps identity/count and drops the text", () => {
+		const row = andaFormationDeadFromLine(JSON.stringify({ id: "e1", surface: "sub-x", text: "sensitive body", attempts: 3, deadLetteredAt: "2026-01-01T00:00:00Z" }));
+		expect(row).toEqual({ entry_id: "e1", surface: "sub-x", attempts: 3, dead_lettered_at: "2026-01-01T00:00:00Z" });
+		expect(row).not.toHaveProperty("text");
+	});
+
+	test("andaFormationDeadFromLine rejects malformed lines", () => {
+		expect(andaFormationDeadFromLine("not json")).toBeNull();
+		expect(andaFormationDeadFromLine(JSON.stringify({ surface: "x", attempts: 1 }))).toBeNull();
+		expect(andaFormationDeadFromLine(JSON.stringify(["e1"]))).toBeNull();
+	});
+
+	test("andaFormationDeadWarehouseRow never carries a text field", () => {
+		const row = andaFormationDeadWarehouseRow({ entry_id: "e1", surface: "sub-x", attempts: 2, dead_lettered_at: "2026-01-01T00:00:00Z", text: "sensitive body" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ entry_id: "e1", surface: "sub-x", attempts: 2, dead_lettered_at: "2026-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(Object.keys(row)).not.toContain("text");
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("readAndaFormationDeadSource reads the sink file, counts malformed lines, and skips a missing file", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "substrate-formation-dead-"));
+		try {
+			const path = join(dir, "dead.jsonl");
+			writeFileSync(
+				path,
+				[
+					JSON.stringify({ id: "e1", surface: "sub-x", text: "sensitive body", attempts: 3, deadLetteredAt: "2026-01-01T00:00:00Z" }),
+					"not json",
+					"",
+					JSON.stringify({ surface: "orphan" }),
+				].join("\n") + "\n",
+			);
+			expect(await readAndaFormationDeadSource({ SUBSTRATE_ANDA_FORMATION_DEAD_PATH: path })).toEqual({
+				rows: [{ entry_id: "e1", surface: "sub-x", attempts: 3, dead_lettered_at: "2026-01-01T00:00:00Z" }],
+				malformed: 2,
+			});
+			expect(await readAndaFormationDeadSource({ SUBSTRATE_ANDA_FORMATION_DEAD_PATH: join(dir, "missing.jsonl") })).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("hindsight bank stats rows (F6)", () => {
 	test("hindsightBankStatsWarehouseRow carries count and last write; unknowns stay honest", () => {
 		const row = hindsightBankStatsWarehouseRow({ bank_name: "sub-claude-code", memories: 123, updated_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
@@ -337,6 +459,49 @@ describe("hindsight bank stats rows (F6)", () => {
 		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
 		const unknown = hindsightBankStatsWarehouseRow({ bank_name: "sub-x", memories: null, updated_at: null }, "2026-01-02T00:00:00.000Z");
 		expect(unknown).toMatchObject({ bank_name: "sub-x", memories: null, updated_at: "1970-01-01T00:00:00.000Z" });
+	});
+});
+
+describe("event warehouse rows (W1 ledger chain)", () => {
+	test("eventWarehouseRow carries hash and prev, empty when absent or null", () => {
+		const chained = eventWarehouseRow({ id: "evt_1", ts: "2026-01-01T00:00:00Z", kind: "claim", surface: "s", repo: "r", graph_id: "g", summary: "claimed X", session_id: "sess", actor: "a", hash: "hash-1", prev: "hash-0" }, "2026-01-02T00:00:00.000Z");
+		expect(chained).toMatchObject({ event_id: "evt_1", kind: "claim", hash: "hash-1", prev: "hash-0", payload: null, ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(chained.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+		const genesis = eventWarehouseRow({ id: "evt_0", ts: "2026-01-01T00:00:00Z", kind: "note", summary: "first", hash: null, prev: null }, "2026-01-02T00:00:00.000Z");
+		expect(genesis).toMatchObject({ hash: "", prev: "" });
+		const preChain = eventWarehouseRow({ id: "evt_old", ts: "2026-01-01T00:00:00Z", kind: "note", summary: "old" }, "2026-01-02T00:00:00.000Z");
+		expect(preChain).toMatchObject({ hash: "", prev: "" });
+	});
+});
+
+describe("cache snapshot rows (W1)", () => {
+	test("cacheKeyClassOf reads the segment after substrate:v1:, with fallbacks", () => {
+		expect(cacheKeyClassOf("substrate:v1:brief:abc")).toBe("brief");
+		expect(cacheKeyClassOf("substrate:v1:gen:graph:g1")).toBe("gen");
+		expect(cacheKeyClassOf("substrate:v1:emb")).toBe("emb");
+		expect(cacheKeyClassOf("substrate:other:x")).toBe("substrate");
+	});
+
+	test("cacheSnapshotRowsFromKeys counts distinct keys per class in class order", () => {
+		const rows = cacheSnapshotRowsFromKeys(["substrate:v1:brief:a", "substrate:v1:brief:b", "substrate:v1:brief:a", "substrate:v1:gen:graph:g1", "substrate:v1:emb", ""], "2026-01-02T00:00:00.000Z");
+		expect(rows).toEqual([
+			{ key_class: "brief", key_count: 2, sampled_at: "2026-01-02T00:00:00.000Z" },
+			{ key_class: "emb", key_count: 1, sampled_at: "2026-01-02T00:00:00.000Z" },
+			{ key_class: "gen", key_count: 1, sampled_at: "2026-01-02T00:00:00.000Z" },
+		]);
+	});
+
+	test("cacheSnapshotWarehouseRow normalises count, sample instant and hash", () => {
+		const row = cacheSnapshotWarehouseRow({ key_class: "brief", key_count: 42, sampled_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ key_class: "brief", key_count: 42, sampled_at: "2026-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+		const bad = cacheSnapshotWarehouseRow({ key_class: "gen", key_count: Number.NaN, sampled_at: null }, "2026-01-02T00:00:00.000Z");
+		expect(bad).toMatchObject({ key_count: 0, sampled_at: "1970-01-01T00:00:00.000Z" });
+	});
+
+	test("readCacheSnapshotSource is null (a skip, never a throw) when DRAGONFLY_URL is unset", async () => {
+		expect(await readCacheSnapshotSource({})).toBeNull();
+		expect(await readCacheSnapshotSource({ DRAGONFLY_URL: "  " })).toBeNull();
 	});
 });
 
@@ -356,10 +521,11 @@ describe("prune (F11)", () => {
 	});
 
 	test("the prune table list is the event-ish tables only", () => {
-		expect(PRUNE_TABLES).toEqual(["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state"]);
+		expect(PRUNE_TABLES).toEqual(["wh_events", "wh_memory", "wh_graph_nodes", "wh_graph_edges", "wh_graph_steps", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_phase_state", "wh_cache_snapshot"]);
 		expect(PRUNE_TABLES).not.toContain("wh_anchors");
 		expect(PRUNE_TABLES).not.toContain("wh_resources");
 		expect(PRUNE_TABLES).not.toContain("wh_docs");
+		expect(PRUNE_TABLES).not.toContain("wh_anda_formation_dead");
 	});
 });
 

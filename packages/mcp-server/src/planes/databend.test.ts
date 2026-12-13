@@ -14,6 +14,7 @@ import {
 	WH_VIEWS,
 	buildCoverageSql,
 	buildDocsStaleSql,
+	buildDocsProvenanceGapSql,
 	buildSearchSql,
 	buildViewCountSql,
 	clampSearchLimit,
@@ -190,12 +191,14 @@ describe("search escaping and bounds", () => {
 		expect(sql).toContain("LIMIT 5");
 	});
 
-	test("buildSearchSql ranks by kind priority then recency", () => {
+	test("buildSearchSql ranks title matches first, then kind priority, then recency", () => {
 		const sql = buildSearchSql("needle", 5);
 		expect(SEARCH_KIND_ORDER).toEqual(["memory", "resource", "doc", "event"]);
 		const orderBy = sql.slice(sql.indexOf("ORDER BY"));
+		expect(orderBy).toContain("CASE WHEN title LIKE '%needle%' THEN 0 ELSE 1 END");
 		expect(orderBy).toContain("CASE kind WHEN 'memory' THEN 0 WHEN 'resource' THEN 1 WHEN 'doc' THEN 2 WHEN 'event' THEN 3 ELSE 4 END");
 		expect(orderBy).toContain("updated_at DESC");
+		expect(orderBy.indexOf("title LIKE")).toBeLessThan(orderBy.indexOf("CASE kind"));
 		expect(orderBy.indexOf("CASE kind")).toBeLessThan(orderBy.indexOf("updated_at DESC"));
 	});
 
@@ -264,7 +267,7 @@ describe("coverage", () => {
 	});
 
 	test("buildViewCountSql counts one view by name", () => {
-		expect(WH_VIEWS).toHaveLength(10);
+		expect(WH_VIEWS).toHaveLength(17);
 		expect(buildViewCountSql("wh_v_steering")).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_v_steering");
 		expect(buildViewCountSql("wh_v_loop_coverage", "other_db")).toContain("other_db.wh_v_loop_coverage");
 	});
@@ -296,8 +299,16 @@ describe("coverage", () => {
 					{ table: "wh_v_graph_blocked", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_error_burn", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_anda_recall_trend", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_ledger_chain", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_sync_lag", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_lease_turnover", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_docs_provenance_gap", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anchor_event_gap", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_hindsight_bank_trend", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_recall_sources", rows: 0, newestIngestedAt: null },
 				],
 				docsStale: 0,
+				docsProvenanceMissing: 0,
 				totalRows: 15,
 			},
 		});
@@ -311,6 +322,12 @@ describe("coverage", () => {
 		expect(buildDocsStaleSql("other_db")).toContain("other_db.wh_docs");
 	});
 
+	test("buildDocsProvenanceGapSql counts docs missing commit or source path", () => {
+		const sql = buildDocsProvenanceGapSql();
+		expect(sql).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_docs WHERE commit = '' OR source_path = ''");
+		expect(buildDocsProvenanceGapSql("other_db")).toContain("other_db.wh_docs");
+	});
+
 	test("buildAndaRecallWorstSql reads the newest scored run's worst column", () => {
 		const sql = buildAndaRecallWorstSql();
 		expect(sql).toContain("substrate_warehouse.wh_anda_recall_runs");
@@ -321,17 +338,24 @@ describe("coverage", () => {
 		expect(buildAndaRecallWorstSql("other_db")).toContain("other_db.wh_anda_recall_runs");
 	});
 
-	test("coverage folds the stale-docs count in, and a failed stale count reads 0", async () => {
+	test("coverage folds the stale-docs and provenance-gap counts in, and failed counts read 0", async () => {
 		const mkTables = (): Response => queryResponse(["table_name", "rows", "newest_ingested_at"], [["wh_docs", "9", "2026-01-08 00:00:00"]]);
 		const mkView = (): Response => queryResponse(["rows"], [[0]]);
-		const stale = fakeDatabend([mkTables(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), queryResponse(["rows"], [["4"]])]);
-		const ok = await clientFor(CONFIG, stale.fetch).client.coverage();
+		const viewReplies = Array.from({ length: WH_VIEWS.length }, () => mkView());
+		const folded = fakeDatabend([mkTables(), ...viewReplies, queryResponse(["rows"], [["4"]]), queryResponse(["rows"], [["7"]])]);
+		const ok = await clientFor(CONFIG, folded.fetch).client.coverage();
 		expect(ok.ok).toBe(true);
-		if (ok.ok) expect(ok.coverage.docsStale).toBe(4);
-		const broken = fakeDatabend([mkTables(), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down")]);
+		if (ok.ok) {
+			expect(ok.coverage.docsStale).toBe(4);
+			expect(ok.coverage.docsProvenanceMissing).toBe(7);
+		}
+		const broken = fakeDatabend([mkTables(), ...Array.from({ length: WH_VIEWS.length + 2 }, () => new Error("down"))]);
 		const soft = await clientFor(CONFIG, broken.fetch).client.coverage();
 		expect(soft.ok).toBe(true);
-		if (soft.ok) expect(soft.coverage.docsStale).toBe(0);
+		if (soft.ok) {
+			expect(soft.coverage.docsStale).toBe(0);
+			expect(soft.coverage.docsProvenanceMissing).toBe(0);
+		}
 	});
 });
 

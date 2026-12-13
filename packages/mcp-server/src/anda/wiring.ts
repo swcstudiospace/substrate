@@ -29,6 +29,7 @@
  * never the memory path it rides on.
  */
 import { createHash } from "node:crypto";
+import { appendFile } from "node:fs/promises";
 import type { AndaMode } from "../config.ts";
 import type { AndaRecallRunRow, GreptimeClient } from "../greptime.ts";
 import { createFormationOutbox, type DrainResult, type EnqueueResult, type FormationEntry, type FormationMemory, type FormationOutbox } from "./formation.ts";
@@ -113,6 +114,22 @@ export function salienceFromReceipt(receipt: ObserveReceipt): number {
 }
 
 const DECISION_STATES: readonly DecisionState[] = ["below-threshold", "ledgered", "replayed", "ledger-failed", "error"];
+
+/**
+ * Durable formation dead-letter sink (v1.15 W2): the formation outbox keeps its dead letters in
+ * memory only, so a restart loses them and no warehouse source can read them. Newly dead-lettered
+ * entries are appended here as JSONL (one `{id, surface, text, attempts, deadLetteredAt}` object
+ * per line) for the Databend sync's `wh_anda_formation` source to read. Path precedent:
+ * `SUBSTRATE_LEDGER_DEAD_LETTER_PATH` / `SUBSTRATE_RETAIN_OUTBOX_PATH` in `../config.ts`.
+ * NOTE: `SUBSTRATE_ANDA_FORMATION_DEAD_PATH` needs a flag-registry row (orchestrator-owned).
+ */
+export const ANDA_FORMATION_DEAD_FALLBACK_PATH = "/var/lib/substrate/anda-formation-dead.jsonl";
+
+/** The formation dead-letter sink path: `SUBSTRATE_ANDA_FORMATION_DEAD_PATH` (trimmed) when set, else the StateDirectory fallback. */
+export function formationDeadLetterPath(env: Record<string, string | undefined> = process.env): string {
+	const path = env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH?.trim();
+	return path ? path : ANDA_FORMATION_DEAD_FALLBACK_PATH;
+}
 
 /** Wrap a port so observe receipts and recall hits are captured as they pass; every method delegates. */
 function wrapPort(
@@ -307,6 +324,7 @@ export class AndaWiring {
 		const zero: DrainResult = { sent: 0, failed: 0, deadLettered: 0, remaining: this.#outbox.size() };
 		if (!this.formationActive || this.#outbox.size() === 0) return { drain: zero, decisions: [] };
 		const queuedBefore = this.#outbox.pending();
+		const deadBefore = new Set(this.#outbox.deadLetters().map((entry) => entry.id));
 		const port = wrapPort(this.#deps.port, {
 			onObserve: (idempotencyKey, receipt) => {
 				if (idempotencyKey.startsWith("formation:")) this.#receipts.set(idempotencyKey.slice("formation:".length), receipt);
@@ -320,6 +338,8 @@ export class AndaWiring {
 			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
 			return { drain: { sent: 0, failed: queuedBefore.length, deadLettered: 0, remaining: this.#outbox.size() }, decisions: [] };
 		}
+		const newDead = this.#outbox.deadLetters().filter((entry) => !deadBefore.has(entry.id));
+		if (newDead.length > 0) await this.#appendDeadLetters(newDead);
 		const decisions: DecisionOutcome[] = [];
 		if (this.ledgerActive && drain.sent > 0) {
 			const stillQueued = new Set(this.#outbox.pending().map((entry) => entry.id));
@@ -367,6 +387,24 @@ export class AndaWiring {
 			for (const entry of queuedBefore) this.#receipts.delete(entry.id);
 		}
 		return { drain, decisions };
+	}
+
+	/**
+	 * Append newly dead-lettered formations to the durable JSONL sink (see {@link formationDeadLetterPath}):
+	 * one `{id, surface, text, attempts, deadLetteredAt}` object per line, for the warehouse sync's
+	 * formation source to read. An entry dead-letters once per outbox lifetime, so each line is written
+	 * once here; a restart re-queues nothing, so the sink holds at most one line per entry id per process.
+	 * Fail-soft like every effect in this module: a sink failure counts as a persist failure (visible in
+	 * `stats()`) and never breaks the drain or the write path it rides on.
+	 */
+	async #appendDeadLetters(entries: readonly FormationEntry[]): Promise<void> {
+		const at = new Date(this.#now()).toISOString();
+		const lines = entries.map((entry) => JSON.stringify({ id: entry.id, surface: entry.surface, text: entry.text, attempts: entry.attempts, deadLetteredAt: at }));
+		try {
+			await appendFile(formationDeadLetterPath(), `${lines.join("\n")}\n`, "utf8");
+		} catch {
+			this.#persistFailures += 1;
+		}
 	}
 
 	/** Decide one formed write into the ledger. The deps are the wiring's; the module's gates rule. */

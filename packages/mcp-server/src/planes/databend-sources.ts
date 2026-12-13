@@ -26,9 +26,10 @@
  * ledger URL is absent from the env record, which the caller records as a
  * skip, not a failure.
  */
-import { SQL } from "bun";
+import { readFile } from "node:fs/promises";
+import { RedisClient, SQL } from "bun";
 import { redact } from "../redact.ts";
-import { bankStats, hindsightFromEnv, listBanks } from "./hindsight.ts";
+import { bankForSurface, bankStats, hindsightFromEnv, listBanks, RELATION_BANK_SURFACE } from "./hindsight.ts";
 
 /** One cell of a source row, already flattened to a warehouse-safe scalar. */
 export type DatabendSourceValue = string | number | null;
@@ -177,9 +178,108 @@ export async function readEventsSource(env: LedgerEnvRecord, limit: number): Pro
 	if (!env.GREPTIME_URL?.trim()) return null;
 	const rows = await ledgerQuery(
 		env,
-		`SELECT "ts", "id", "kind", "surface", "repo", "graph_id", "session_id", "actor", "summary" FROM "agent_events" ORDER BY "ts" DESC, "id" DESC LIMIT ${limit}`,
+		`SELECT "ts", "id", "kind", "surface", "repo", "graph_id", "session_id", "actor", "summary", "hash", "prev" FROM "agent_events" ORDER BY "ts" DESC, "id" DESC LIMIT ${limit}`,
 	);
-	return toSourceRows(rows);
+	// The session hash chain rides along (EVENT_COLUMNS in greptime.ts:
+	// hash, prev, quoted like every column here). Absent or null — a
+	// pre-chain row, or a session's genesis event whose prev is null —
+	// maps to the empty string the warehouse columns carry.
+	return toSourceRows(rows).map((row) => ({
+		...row,
+		hash: row.hash === null || row.hash === undefined ? "" : String(row.hash),
+		prev: row.prev === null || row.prev === undefined ? "" : String(row.prev),
+	}));
+}
+
+/** The widest one cache snapshot scan: at most this many distinct keys are counted. */
+export const CACHE_SNAPSHOT_MAX_KEYS = 2_000;
+const CACHE_SCAN_MATCH = "substrate:*";
+const CACHE_SCAN_COUNT = 500;
+const CACHE_SCAN_MAX_ROUNDS = 1_000;
+const CACHE_CONNECT_TIMEOUT_MS = 5_000;
+
+/**
+ * The key class of one cache key: the segment after `substrate:v1:` up to
+ * the next `:` (the rest of the key when there is none, so
+ * `substrate:v1:emb` is class `emb`). A key outside that prefix falls back
+ * to its whole first segment (`substrate:other:x` is class `substrate`).
+ */
+export function cacheKeyClassOf(key: string): string {
+	const prefix = "substrate:v1:";
+	if (key.startsWith(prefix)) {
+		const head = key.slice(prefix.length).split(":", 1)[0] ?? "";
+		return head === "" ? "substrate:v1" : head;
+	}
+	const head = key.split(":", 1)[0] ?? "";
+	return head === "" ? key : head;
+}
+
+/**
+ * Per-class counts over a scanned key list, one `{key_class, key_count,
+ * sampled_at}` row per class in class order. Keys are deduplicated first
+ * (a SCAN may repeat a key while the table rehashes), so the counts are
+ * distinct-key counts.
+ */
+export function cacheSnapshotRowsFromKeys(keys: Iterable<string>, sampledAt: string): DatabendSourceRow[] {
+	const counts = new Map<string, number>();
+	for (const key of new Set(keys)) {
+		if (typeof key !== "string" || key === "") continue;
+		const keyClass = cacheKeyClassOf(key);
+		counts.set(keyClass, (counts.get(keyClass) ?? 0) + 1);
+	}
+	return [...counts.entries()]
+		.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+		.map(([keyClass, keyCount]) => ({ key_class: keyClass, key_count: keyCount, sampled_at: sampledAt }));
+}
+
+/**
+ * Cache key-class snapshot: a bounded SCAN over the Dragonfly cache
+ * (`DRAGONFLY_URL` from this env record, read here and nowhere else in the
+ * sync path), counting distinct keys per class under `substrate:*`.
+ * Bounds: at most `maxKeys` distinct keys (default {@link CACHE_SNAPSHOT_MAX_KEYS},
+ * clamped to it), COUNT 500 a page, and a hard round cap so a sparse match
+ * cannot loop forever. Fail-soft like the Hindsight reader: an unset URL or
+ * any scan error returns null — a skip the caller counts, never a throw
+ * across the sync.
+ */
+export async function readCacheSnapshotSource(env: LedgerEnvRecord, maxKeys = CACHE_SNAPSHOT_MAX_KEYS): Promise<DatabendSourceRow[] | null> {
+	const url = env.DRAGONFLY_URL?.trim();
+	if (!url) return null;
+	const cap = Number.isInteger(maxKeys) && maxKeys >= 1 ? Math.min(maxKeys, CACHE_SNAPSHOT_MAX_KEYS) : CACHE_SNAPSHOT_MAX_KEYS;
+	const sampledAt = new Date().toISOString();
+	let client: RedisClient | null = null;
+	try {
+		client = new RedisClient(url, {
+			connectionTimeout: CACHE_CONNECT_TIMEOUT_MS,
+			idleTimeout: 0,
+			autoReconnect: false,
+			maxRetries: 0,
+			enableOfflineQueue: false,
+		});
+		await client.connect();
+		const seen = new Set<string>();
+		let cursor = "0";
+		let rounds = 0;
+		do {
+			const [next, page] = await client.scan(cursor, "MATCH", CACHE_SCAN_MATCH, "COUNT", CACHE_SCAN_COUNT);
+			cursor = String(next);
+			if (Array.isArray(page)) {
+				for (const key of page) {
+					if (typeof key === "string") seen.add(key);
+				}
+			}
+			rounds++;
+		} while (cursor !== "0" && seen.size < cap && rounds < CACHE_SCAN_MAX_ROUNDS);
+		return cacheSnapshotRowsFromKeys([...seen].slice(0, cap), sampledAt);
+	} catch {
+		return null;
+	} finally {
+		try {
+			client?.close();
+		} catch {
+			// The socket is already gone.
+		}
+	}
 }
 
 /**
@@ -331,4 +431,152 @@ export async function readHindsightBankStatsSource(env: LedgerEnvRecord, limit: 
 		});
 	}
 	return rows;
+}
+
+/** One relations-bank page request's own bound, mirroring the Hindsight plane's per-request timeout. */
+const RELATIONS_QUERY_TIMEOUT_MS = 4_000;
+const RELATIONS_PAGE_SIZE = 100;
+
+/**
+ * One relations-bank document as warehouse source facts, or null when the
+ * item carries no document identity. Mapping against the real retain shape
+ * (planes/relations.ts toRetainItems): the episode's `document_id` is
+ * `rel:{kind}:{from}:{to}` and its metadata is `{relation_kind, from, to,
+ * source_path, commit}`; the list item's own `id` is the fallback identity
+ * when no `document_id` rides along. `relation_kind` falls back to the
+ * `relation:<kind>` tag, `from_path` to metadata.source_path (the writer
+ * sets both to the same path), and `updated_at` prefers the item's
+ * updated_at, then created_at, then the same fields inside metadata.
+ */
+export function andaRelationFromDocument(item: unknown): DatabendSourceRow | null {
+	if (!isRecordRow(item)) return null;
+	const metadata = isRecordRow(item.metadata) ? item.metadata : {};
+	const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+	const documentId = textOf(item.document_id) || textOf(item.id);
+	if (documentId === "") return null;
+	let relationKind = textOf(metadata.relation_kind);
+	if (relationKind === "" && Array.isArray(item.tags)) {
+		for (const tag of item.tags) {
+			if (typeof tag === "string" && tag.startsWith("relation:")) {
+				relationKind = tag.slice("relation:".length);
+				break;
+			}
+		}
+	}
+	const updatedAt = textOf(item.updated_at) || textOf(item.created_at) || textOf(metadata.updated_at) || textOf(metadata.created_at);
+	return {
+		document_id: documentId,
+		relation_kind: relationKind,
+		from_path: textOf(metadata.from) || textOf(metadata.source_path),
+		to_path: textOf(metadata.to),
+		updated_at: updatedAt === "" ? null : updatedAt,
+	};
+}
+
+/**
+ * Anda relation episodes from the relations bank — a raw HTTP documents-list
+ * read, because planes/hindsight.ts has no listing method (the shape mirrors
+ * consistency-run.ts listBankDocuments): GET
+ * `{url}/v1/default/banks/{bank}/documents?limit&offset` with Bearer auth and
+ * a 4s per-request timeout, paged by offset against the body's `total`.
+ * The bank is `bankForSurface(config, RELATION_BANK_SURFACE)`. At most
+ * `limit` documents are examined. Fail-soft like the other readers: any
+ * error, non-200, or malformed body returns null — a skip the caller
+ * counts, never a throw across the sync.
+ */
+export async function readAndaRelationsSource(env: LedgerEnvRecord, limit: number): Promise<DatabendSourceRow[] | null> {
+	assertLimit(limit);
+	const config = hindsightFromEnv({ ...env });
+	if (config === null) return null;
+	const bank = bankForSurface(config, RELATION_BANK_SURFACE);
+	try {
+		const rows: DatabendSourceRow[] = [];
+		let examined = 0;
+		let offset = 0;
+		while (examined < limit) {
+			const pageSize = Math.min(RELATIONS_PAGE_SIZE, limit - examined);
+			const response = await fetch(`${config.url}/v1/default/banks/${encodeURIComponent(bank)}/documents?limit=${pageSize}&offset=${offset}`, {
+				method: "GET",
+				headers: { authorization: `Bearer ${config.apiKey}` },
+				signal: AbortSignal.timeout(RELATIONS_QUERY_TIMEOUT_MS),
+			});
+			if (!response.ok) return null;
+			const body: unknown = await response.json().catch(() => null);
+			if (!isRecordRow(body) || !Array.isArray(body.items)) return null;
+			if (body.items.length === 0) break;
+			for (const item of body.items) {
+				examined++;
+				const row = andaRelationFromDocument(item);
+				if (row !== null) rows.push(row);
+			}
+			offset += body.items.length;
+			const total = typeof body.total === "number" && Number.isFinite(body.total) ? body.total : null;
+			if (total !== null && offset >= total) break;
+		}
+		return rows;
+	} catch {
+		return null;
+	}
+}
+
+/** The formation dead-letter sink's fallback path (mirrors formationDeadLetterPath in anda/wiring.ts). */
+const ANDA_FORMATION_DEAD_FALLBACK_PATH = "/var/lib/substrate/anda-formation-dead.jsonl";
+/** The most dead-letter lines one read parses (the newest lines; the sink appends). */
+const MAX_FORMATION_DEAD_LINES = 10_000;
+
+/**
+ * One formation dead-letter line as warehouse source facts, or null when the
+ * line is not a usable dead-letter record. The sink line is
+ * `{id, surface, text, attempts, deadLetteredAt}`; `text` is deliberately
+ * NOT returned — it is sensitive and unbounded, and the warehouse keeps
+ * identity/count only. Lines without a string id are malformed here.
+ */
+export function andaFormationDeadFromLine(line: string): DatabendSourceRow | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecordRow(parsed)) return null;
+	const entryId = typeof parsed.id === "string" ? parsed.id : "";
+	if (entryId === "") return null;
+	const attemptsRaw = parsed.attempts;
+	const attempts = typeof attemptsRaw === "number" && Number.isFinite(attemptsRaw) && attemptsRaw > 0 ? Math.floor(attemptsRaw) : 0;
+	return {
+		entry_id: entryId,
+		surface: typeof parsed.surface === "string" ? parsed.surface : "",
+		attempts,
+		dead_lettered_at: typeof parsed.deadLetteredAt === "string" ? parsed.deadLetteredAt : null,
+	};
+}
+
+/**
+ * Formation dead letters from the durable JSONL sink the wiring appends to
+ * (Lane 2): the path is this env record's SUBSTRATE_ANDA_FORMATION_DEAD_PATH
+ * when set, else the StateDirectory fallback — resolved here, inside this
+ * module, mirroring formationDeadLetterPath in anda/wiring.ts. Bounded to
+ * the newest {@link MAX_FORMATION_DEAD_LINES} lines; blank lines are ignored
+ * and malformed lines are skipped but counted. Returns null when the file
+ * cannot be read (missing or unreadable) — a skip the caller counts, never
+ * a throw across the sync.
+ */
+export async function readAndaFormationDeadSource(env: LedgerEnvRecord): Promise<{ rows: DatabendSourceRow[]; malformed: number } | null> {
+	const path = env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH?.trim() || ANDA_FORMATION_DEAD_FALLBACK_PATH;
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch {
+		return null;
+	}
+	const lines = text.split("\n").slice(-MAX_FORMATION_DEAD_LINES);
+	const rows: DatabendSourceRow[] = [];
+	let malformed = 0;
+	for (const line of lines) {
+		if (line.trim() === "") continue;
+		const row = andaFormationDeadFromLine(line);
+		if (row === null) malformed++;
+		else rows.push(row);
+	}
+	return { rows, malformed };
 }

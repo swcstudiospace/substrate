@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateSurfaces, main, surfacesFromClients, tokenEnvForSurface, type FetchFn } from "./warehouse-parity-eval.ts";
+import { andaOperationsFromFabric, evaluateSurfaces, KIND_PROBE, main, surfacesFromClients, tokenEnvForSurface, type FetchFn } from "./warehouse-parity-eval.ts";
 
 interface RecordedCall {
 	url: string;
@@ -34,10 +34,10 @@ function fakeFetch(recorded: RecordedCall[], down = false): FetchFn {
 			return new Response(JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? 1, result: { serverInfo: { name: "substrate", version: "1" } } }), { status: 200 });
 		}
 		if (parsed.method === "notifications/initialized") return new Response(null, { status: 202 });
-		if (params.name === "fabric_status") return rpcReply({ resources: [{ resource: "databend", state: "ok" }, { resource: "greptime", state: "ok" }] });
+		if (params.name === "fabric_status") return rpcReply({ resources: [{ resource: "databend", state: "ok" }, { resource: "anda", state: "ok", detail: { operations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 } } }, { resource: "greptime", state: "ok" }] });
 		if (params.name === "warehouse_search") {
 			const query = args.query;
-			const hits = query === "substrate" ? [{ kind: "memory" }, { kind: "event" }] : query === "memory" ? [{ kind: "memory" }] : [];
+			const hits = args.kind === "memory" ? [{ kind: "memory" }] : query === "substrate" ? [{ kind: "memory" }, { kind: "event" }] : query === "memory" ? [{ kind: "memory" }] : [];
 			return rpcReply({ state: "ok", query, hits });
 		}
 		return new Response("{}", { status: 400 });
@@ -62,7 +62,7 @@ describe("surfacesFromClients", () => {
 });
 
 describe("evaluateSurfaces", () => {
-	test("a tokened surface records fabric state and per-query first kind and count, under its own bearer", async () => {
+	test("a tokened surface records fabric state, Anda operations, the kind probe and per-query first kind and count, under its own bearer", async () => {
 		const recorded: RecordedCall[] = [];
 		const records = await evaluateSurfaces(["omp", "cursor"], "http://127.0.0.1:7410", { SUBSTRATE_TOKEN_OMP: "tok-omp-value" }, { fetchFn: fakeFetch(recorded) });
 		expect(records).toHaveLength(2);
@@ -74,7 +74,11 @@ describe("evaluateSurfaces", () => {
 				memory: { firstKind: "memory", count: 1 },
 				graph: { firstKind: null, count: 0 },
 			},
+			andaOperations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 },
+			warehouseKindProbe: { query: "memory", kind: "memory", firstKind: "memory", count: 1 },
 		});
+		expect(KIND_PROBE).toEqual({ query: "memory", kind: "memory" });
+		expect(recorded.some((call) => call.tool === "warehouse_search" && call.arguments.kind === "memory")).toBe(true);
 		expect(records[1]).toEqual({ surface: "cursor", skipped: true, reason: "missing-token-env", tokenEnv: "SUBSTRATE_TOKEN_CURSOR" });
 		// Every recorded call carried omp's bearer, every search carried omp's filter, and cursor was never called.
 		expect(recorded.length).toBeGreaterThan(0);
@@ -91,6 +95,23 @@ describe("evaluateSurfaces", () => {
 		expect(records[0]?.fabricState).toBeNull();
 		expect(records[0]?.errors).toEqual(["initialize: unreachable"]);
 		expect(records[0]?.hitsByQuery?.graph).toEqual({ firstKind: null, count: 0 });
+		expect(records[0]?.andaOperations).toBeNull();
+		expect(records[0]?.warehouseKindProbe).toBeNull();
+	});
+});
+
+describe("andaOperationsFromFabric", () => {
+	test("reads the numeric operation counts off the anda row's detail", () => {
+		const fabric = { resources: [{ resource: "databend", state: "ok" }, { resource: "anda", state: "ok", detail: { operations: { success: 3, error: 2, junk: "x" } } }] };
+		expect(andaOperationsFromFabric(fabric)).toEqual({ success: 3, error: 2 });
+	});
+
+	test("no anda row, no detail, or no numeric entry names null", () => {
+		expect(andaOperationsFromFabric({ resources: [{ resource: "databend", state: "ok" }] })).toBeNull();
+		expect(andaOperationsFromFabric({ resources: [{ resource: "anda", state: "degraded" }] })).toBeNull();
+		expect(andaOperationsFromFabric({ resources: [{ resource: "anda", detail: { operations: { success: "x" } } }] })).toBeNull();
+		expect(andaOperationsFromFabric(null)).toBeNull();
+		expect(andaOperationsFromFabric({})).toBeNull();
 	});
 });
 
