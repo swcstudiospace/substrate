@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { andaOperationsFromFabric, evaluateSurfaces, KIND_PROBE, main, surfacesFromClients, tokenEnvForSurface, type FetchFn } from "./warehouse-parity-eval.ts";
+import { andaOperationsFromFabric, countIdentityOverlap, evaluateSurfaces, hitIdentities, hitIdentity, KIND_PROBE, main, reconcileWarehouseCounts, surfacesFromClients, tokenEnvForSurface, type FetchFn } from "./warehouse-parity-eval.ts";
 
 interface RecordedCall {
 	url: string;
@@ -21,7 +21,7 @@ function rpcReply(payload: unknown): Response {
 	return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-/** A fake MCP door: initialize answers, fabric reads ok, searches hit by query (substrate two, memory one, graph none). */
+/** A fake MCP door: initialize answers, fabric and warehouse_status read ok, searches hit by query/kind (substrate two, memory one, graph none, doc one), and the anda/hindsight/lightrag legs answer canned hits. */
 function fakeFetch(recorded: RecordedCall[], down = false): FetchFn {
 	return async (input: string, init?: RequestInit) => {
 		const raw = typeof init?.body === "string" ? init.body : "{}";
@@ -35,9 +35,13 @@ function fakeFetch(recorded: RecordedCall[], down = false): FetchFn {
 		}
 		if (parsed.method === "notifications/initialized") return new Response(null, { status: 202 });
 		if (params.name === "fabric_status") return rpcReply({ resources: [{ resource: "databend", state: "ok" }, { resource: "anda", state: "ok", detail: { operations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 } } }, { resource: "greptime", state: "ok" }] });
+		if (params.name === "warehouse_status") return rpcReply({ state: "ok", configured: true, database: "substrate_warehouse", version: "1", latencyMs: 3, tables: [{ table: "wh_graph_nodes", rows: 4, newestIngestedAt: null }, { table: "wh_memory", rows: 9, newestIngestedAt: null }, { table: "wh_docs", rows: 2, newestIngestedAt: null }], docsStale: 0, docsProvenanceMissing: 0, totalRows: 15 });
+		if (params.name === "memory_search") return rpcReply({ entries: [], derived: [{ bank: "anda", id: "shared-concept", text: "anda text", derived: true, tags: [] }, { bank: "hindsight", id: "other-id", text: "other text", derived: true, tags: [] }], degraded: false, notice: "n" });
+		if (params.name === "memory_recall") return rpcReply({ results: [{ bank: "b1", id: "shared-concept", text: "h text", derived: true, tags: [] }, { bank: "b1", id: "h-only", text: "h2 text", derived: true, tags: [] }], degraded: false, notice: "n" });
+		if (params.name === "docs_lightrag_query") return rpcReply({ backend: "lightrag", chunks: [{ title: "shared-concept", content: "c", sourceUrl: "s", score: 1 }, { title: "lr-only", content: "c2", sourceUrl: "s2", score: 1 }], graph: { entities: 0, relations: 0 }, state: {} });
 		if (params.name === "warehouse_search") {
 			const query = args.query;
-			const hits = args.kind === "memory" ? [{ kind: "memory" }] : query === "substrate" ? [{ kind: "memory" }, { kind: "event" }] : query === "memory" ? [{ kind: "memory" }] : [];
+			const hits = args.kind === "doc" ? [{ kind: "doc" }] : args.kind !== undefined ? [{ kind: "memory" }] : query === "substrate" ? [{ kind: "memory" }, { kind: "event" }] : query === "memory" ? [{ kind: "memory" }] : [];
 			return rpcReply({ state: "ok", query, hits });
 		}
 		return new Response("{}", { status: 400 });
@@ -76,9 +80,18 @@ describe("evaluateSurfaces", () => {
 			},
 			andaOperations: { success: 3, empty: 1, error: 2, degraded: 0, cancelled: 0 },
 			warehouseKindProbe: { query: "memory", kind: "memory", firstKind: "memory", count: 1 },
+			warehouseReconciliation: { statusPresent: true, counts: { graph: 0, memory: 1, docs: 1 }, match: true },
+			andaHindsightAgreement: { andaHits: 1, hindsightHits: 2, overlap: 1 },
+			andaLightragOverlap: { andaHits: 1, lightragHits: 2, overlap: 1 },
 		});
 		expect(KIND_PROBE).toEqual({ query: "memory", kind: "memory" });
 		expect(recorded.some((call) => call.tool === "warehouse_search" && call.arguments.kind === "memory")).toBe(true);
+		expect(recorded.some((call) => call.tool === "warehouse_status")).toBe(true);
+		expect(recorded.some((call) => call.tool === "warehouse_search" && call.arguments.kind === "doc")).toBe(true);
+		expect(recorded.some((call) => call.tool === "warehouse_search" && call.arguments.kind === "graph")).toBe(true);
+		expect(recorded.some((call) => call.tool === "memory_search" && call.arguments.query === "memory" && call.arguments.limit === 5)).toBe(true);
+		expect(recorded.some((call) => call.tool === "memory_recall" && call.arguments.query === "memory")).toBe(true);
+		expect(recorded.some((call) => call.tool === "docs_lightrag_query" && call.arguments.question === "memory" && call.arguments.mode === "hybrid")).toBe(true);
 		expect(records[1]).toEqual({ surface: "cursor", skipped: true, reason: "missing-token-env", tokenEnv: "SUBSTRATE_TOKEN_CURSOR" });
 		// Every recorded call carried omp's bearer, every search carried omp's filter, and cursor was never called.
 		expect(recorded.length).toBeGreaterThan(0);
@@ -97,6 +110,9 @@ describe("evaluateSurfaces", () => {
 		expect(records[0]?.hitsByQuery?.graph).toEqual({ firstKind: null, count: 0 });
 		expect(records[0]?.andaOperations).toBeNull();
 		expect(records[0]?.warehouseKindProbe).toBeNull();
+		expect(records[0]?.warehouseReconciliation).toEqual({ statusPresent: false, counts: { graph: null, memory: null, docs: null }, match: null });
+		expect(records[0]?.andaHindsightAgreement).toBeNull();
+		expect(records[0]?.andaLightragOverlap).toBeNull();
 	});
 });
 
@@ -112,6 +128,40 @@ describe("andaOperationsFromFabric", () => {
 		expect(andaOperationsFromFabric({ resources: [{ resource: "anda", detail: { operations: { success: "x" } } }] })).toBeNull();
 		expect(andaOperationsFromFabric(null)).toBeNull();
 		expect(andaOperationsFromFabric({})).toBeNull();
+	});
+});
+
+describe("hitIdentity / hitIdentities / countIdentityOverlap (NX-3/NX-8)", () => {
+	test("identity is title else id, and identities cap at five", () => {
+		expect(hitIdentity({ title: "T", id: "i" })).toBe("T");
+		expect(hitIdentity({ id: "i" })).toBe("i");
+		expect(hitIdentity({ title: "", id: "i" })).toBe("i");
+		expect(hitIdentity({})).toBeNull();
+		expect(hitIdentity(null)).toBeNull();
+		expect(hitIdentities([{ id: "a" }, { title: "b" }, {}, { id: "c" }, { id: "d" }, { id: "e" }, { id: "f" }])).toEqual(["a", "b", "c", "d"]);
+	});
+
+	test("overlap counts the other leg's identities present in the anda set, exact match", () => {
+		expect(countIdentityOverlap(["a", "b"], ["b", "c", "a", "a"])).toBe(3);
+		expect(countIdentityOverlap([], ["a"])).toBe(0);
+		expect(countIdentityOverlap(["a"], [])).toBe(0);
+	});
+});
+
+describe("reconcileWarehouseCounts (WH-4)", () => {
+	const status = { tables: [{ table: "wh_graph_nodes", rows: 4 }, { table: "wh_memory", rows: 9 }, { table: "wh_docs", rows: 2 }] };
+
+	test("matches when every comparable sampled count is at most its table total (equality not expected)", () => {
+		expect(reconcileWarehouseCounts(status, { graph: 0, memory: 9, docs: 1 })).toEqual({ statusPresent: true, counts: { graph: 0, memory: 9, docs: 1 }, match: true });
+	});
+
+	test("does not match when a sampled count exceeds its table total", () => {
+		expect(reconcileWarehouseCounts(status, { graph: null, memory: 10, docs: null }).match).toBe(false);
+	});
+
+	test("match is null when no pair compares, and statusPresent is false when unread", () => {
+		expect(reconcileWarehouseCounts(null, { graph: 0, memory: null, docs: null })).toEqual({ statusPresent: false, counts: { graph: 0, memory: null, docs: null }, match: null });
+		expect(reconcileWarehouseCounts({ nope: 1 }, { graph: 0, memory: 1, docs: 1 }).match).toBeNull();
 	});
 });
 

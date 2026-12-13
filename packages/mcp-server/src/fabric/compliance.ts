@@ -8,6 +8,7 @@
 import { auditMode } from "@substrate/audit";
 import { redact } from "../redact.ts";
 import {
+	ANDA_ERROR_BUDGET_MAX,
 	ANDA_RECALL_WORST_FLOOR,
 	DB_PLANES,
 	FABRIC_TOOLS,
@@ -47,6 +48,8 @@ export function buildFabricCompliance(input: {
 		leaseHeartbeatCheck(facts),
 		warehouseFreshnessCheck(facts),
 		andaRecallFloorCheck(facts),
+		warehouseShadowParityCheck(facts),
+		andaOperationsBudgetCheck(facts),
 	];
 	const counts: Record<FabricCheckStatus, number> = { PASS: 0, FAIL: 0, NOT_APPLICABLE: 0 };
 	for (const check of checks) counts[check.status] += 1;
@@ -143,6 +146,37 @@ function andaRecallFloorCheck(facts: FabricFacts): FabricCheck {
 		return { id, status: "FAIL", evidence: `warehouse andaRecallWorst ${warehouse.andaRecallWorst} is below floor ${ANDA_RECALL_WORST_FLOOR}` };
 	}
 	return { id, status: "PASS", evidence: `warehouse andaRecallWorst ${warehouse.andaRecallWorst} at or above floor ${ANDA_RECALL_WORST_FLOOR}` };
+}
+
+/**
+ * NX: warehouse shadow parity by name. PASS when F2/F3 shadow counts are present (shadow activity ran);
+ * NOT_APPLICABLE when the reading is absent or no shadow activity is counted (flags off). No FAIL branch:
+ * no fact distinguishes warehouse disagreement from ordinary unavailability, so the unavailable counts are
+ * named in the PASS evidence rather than failing on them.
+ */
+function warehouseShadowParityCheck(facts: FabricFacts): FabricCheck {
+	const id = "warehouse-shadow-parity";
+	const shadow = facts.warehouseShadow;
+	if (shadow === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no warehouse shadow reading" };
+	if (shadow.briefShadow + shadow.mergeShadow === 0) return { id, status: "NOT_APPLICABLE", evidence: "no warehouse shadow activity (F2/F3 shadow counts are zero)" };
+	return { id, status: "PASS", evidence: `brief shadow ${shadow.briefShadow}, included ${shadow.briefIncluded}, unavailable ${shadow.briefUnavailable}; merge shadow ${shadow.mergeShadow}, merged ${shadow.mergeMerged}, would-add hits ${shadow.mergeWouldAddHits}` };
+}
+
+/**
+ * NX: Anda operations budget by name. The error+degraded share of all recorded terminal operations
+ * must be at or below ANDA_ERROR_BUDGET_MAX; NOT_APPLICABLE when no operations reading exists or none
+ * has been recorded — an unrecorded budget is never a pass.
+ */
+function andaOperationsBudgetCheck(facts: FabricFacts): FabricCheck {
+	const id = "anda-operations-budget";
+	const operations = facts.anda.operations;
+	if (operations === undefined) return { id, status: "NOT_APPLICABLE", evidence: "no anda operations reading" };
+	const total = Object.values(operations).reduce((sum, count) => sum + (Number.isFinite(count) && count > 0 ? count : 0), 0);
+	if (total === 0) return { id, status: "NOT_APPLICABLE", evidence: "no anda operations recorded" };
+	const errors = (operations.error ?? 0) + (operations.degraded ?? 0);
+	const rate = errors / total;
+	if (rate > ANDA_ERROR_BUDGET_MAX) return { id, status: "FAIL", evidence: `anda error+degraded ${errors}/${total} (${rate.toFixed(3)}) over budget ${ANDA_ERROR_BUDGET_MAX}` };
+	return { id, status: "PASS", evidence: `anda error+degraded ${errors}/${total} (${rate.toFixed(3)}) within budget ${ANDA_ERROR_BUDGET_MAX}` };
 }
 
 /** E22: the ingest-lag budget — the same window as greptime.ts's INGEST_LAG_MS hour-closure constant, restated here so this builder stays pure. */

@@ -2238,11 +2238,12 @@ describe("opt-in ttl (uplift-2 R5)", () => {
 		expect(ttlOf("WITH( append_mode = 'true' )")).toBeNull();
 	});
 
-	test("sends no ALTER when SUBSTRATE_LEDGER_TTL is unset, whatever the tables carry", async () => {
+	const LATENCY_ALTER = `ALTER TABLE "anda_recall_runs" ADD COLUMN IF NOT EXISTS "latency_ms" BIGINT`;
+	test("sends no TTL ALTER when SUBSTRATE_LEDGER_TTL is unset, whatever the tables carry (the latency column ALTER always runs)", async () => {
 		const { sql } = liveTtl({ agent_events: "7d" });
 		const { warnings } = await new GreptimeClient(config).migrate();
 		expect(warnings).toEqual([]);
-		expect(sql.some((s) => /^ALTER/i.test(s))).toBe(false);
+		expect(sql.filter((s) => s.startsWith("ALTER"))).toEqual([LATENCY_ALTER]);
 	});
 
 	test("ALTERs exactly the tables whose live ttl differs, and only those", async () => {
@@ -2250,7 +2251,7 @@ describe("opt-in ttl (uplift-2 R5)", () => {
 		const client = new GreptimeClient(config, { ledger: loadLedgerSettings({ SUBSTRATE_LEDGER_TTL: "180d" }) });
 		const { warnings } = await client.migrate();
 		expect(warnings).toEqual([]);
-		expect(sql.filter((s) => s.startsWith("ALTER"))).toEqual([`ALTER TABLE "agent_events" SET 'ttl'='180d'`]);
+		expect(sql.filter((s) => s.startsWith("ALTER"))).toEqual([LATENCY_ALTER, `ALTER TABLE "agent_events" SET 'ttl'='180d'`]);
 	});
 
 	test("a failed ALTER is a boot warning naming the live value, not a refusal to serve", async () => {
@@ -2258,7 +2259,7 @@ describe("opt-in ttl (uplift-2 R5)", () => {
 		const base = globalThis.fetch;
 		globalThis.fetch = (async (url: string, init: RequestInit) => {
 			const statement = new URLSearchParams(String(init.body)).get("sql") ?? "";
-			if (statement.startsWith("ALTER")) {
+			if (statement.includes("SET 'ttl'")) {
 				sql.push(statement);
 				return new Response(JSON.stringify({ error: "permission denied" }), { status: 200 });
 			}
@@ -2271,6 +2272,7 @@ describe("opt-in ttl (uplift-2 R5)", () => {
 			expect(warning).toContain("SUBSTRATE_LEDGER_TTL=180d was not applied");
 			expect(warning).toContain("live ttl unset");
 		}
+		expect(sql.filter((s) => s.startsWith("ALTER"))).toEqual([LATENCY_ALTER, `ALTER TABLE "agent_events" SET 'ttl'='180d'`, `ALTER TABLE "event_ingest" SET 'ttl'='180d'`]);
 	});
 
 	test("an unreadable table is a warning and is not altered blind", async () => {
@@ -2279,7 +2281,7 @@ describe("opt-in ttl (uplift-2 R5)", () => {
 		);
 		const client = new GreptimeClient(config, { ledger: loadLedgerSettings({ SUBSTRATE_LEDGER_TTL: "180d" }) });
 		const { warnings } = await client.migrate();
-		expect(sql.some((s) => s.startsWith("ALTER"))).toBe(false);
+		expect(sql.filter((s) => s.startsWith("ALTER"))).toEqual([LATENCY_ALTER]);
 		expect(warnings.filter((warning) => warning.includes("could not read its ttl"))).toHaveLength(2);
 	});
 

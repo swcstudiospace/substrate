@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
 import type { NexusPort, NexusResult, ObserveReceipt, RecallOutput } from "./port.ts";
-import { ANDA_FORMATION_DEAD_FALLBACK_PATH, AndaWiring, formationDeadLetterPath, salienceFromReceipt, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
+import { ANDA_FORMATION_DEAD_FALLBACK_PATH, ANDA_FORMATION_QUEUE_FALLBACK_PATH, ANDA_SALIENCE_FALLBACK_PATH, AndaWiring, formationDeadLetterPath, formationQueueJournalPath, salienceFromReceipt, salienceJournalPath, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
 
 function stubPort(overrides: Partial<{ observe: (text: string) => ObserveReceipt; recallHits: RecallOutput["hits"] }> = {}): NexusPort & { observed: string[] } {
 	const observed: string[] = [];
@@ -118,6 +118,8 @@ describe("AndaWiring.composeForSearch", () => {
 		expect(store.runs).toHaveLength(1);
 		expect(store.runs[0]?.space).toBe("sub-muse");
 		expect(store.runs[0]?.parity).not.toBeNull();
+		expect(typeof store.runs[0]?.latencyMs).toBe("number");
+		expect(store.runs[0]?.latencyMs ?? -1).toBeGreaterThanOrEqual(0);
 		const parity = JSON.parse(store.runs[0]?.parity ?? "null") as { stores: { store: string; recallAtK: number }[] } | null;
 		expect(parity?.stores.map((row) => row.store).sort()).toEqual(["anda", "hindsight", "lightrag"]);
 		expect(instance.stats().lastRun?.hitCount).toBe(outcome?.composed.hits.length);
@@ -318,6 +320,97 @@ describe("formation dead-letter sink (v1.15 W2)", () => {
 		} finally {
 			if (previous === undefined) delete process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH;
 			else process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+function setJournalEnv(queue: string, salience: string, dead: string) {
+	const previous = {
+		q: process.env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH,
+		s: process.env.SUBSTRATE_ANDA_SALIENCE_PATH,
+		d: process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH,
+	};
+	process.env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH = queue;
+	process.env.SUBSTRATE_ANDA_SALIENCE_PATH = salience;
+	process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH = dead;
+	return () => {
+		if (previous.q === undefined) delete process.env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH;
+		else process.env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH = previous.q;
+		if (previous.s === undefined) delete process.env.SUBSTRATE_ANDA_SALIENCE_PATH;
+		else process.env.SUBSTRATE_ANDA_SALIENCE_PATH = previous.s;
+		if (previous.d === undefined) delete process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH;
+		else process.env.SUBSTRATE_ANDA_FORMATION_DEAD_PATH = previous.d;
+	};
+}
+
+describe("NX journals (queue + salience)", () => {
+	test("journal paths are the env overrides trimmed, else the StateDirectory fallbacks", () => {
+		expect(formationQueueJournalPath({})).toBe(ANDA_FORMATION_QUEUE_FALLBACK_PATH);
+		expect(formationQueueJournalPath({ SUBSTRATE_ANDA_FORMATION_QUEUE_PATH: "  " })).toBe(ANDA_FORMATION_QUEUE_FALLBACK_PATH);
+		expect(formationQueueJournalPath({ SUBSTRATE_ANDA_FORMATION_QUEUE_PATH: " /tmp/q.jsonl " })).toBe("/tmp/q.jsonl");
+		expect(salienceJournalPath({})).toBe(ANDA_SALIENCE_FALLBACK_PATH);
+		expect(salienceJournalPath({ SUBSTRATE_ANDA_SALIENCE_PATH: " /tmp/s.jsonl " })).toBe("/tmp/s.jsonl");
+	});
+
+	test("enqueue, replay and drain resolution journal per entry, and the formed write journals its salience", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "anda-nx-journal-"));
+		const queuePath = join(dir, "queue.jsonl");
+		const saliencePath = join(dir, "salience.jsonl");
+		const restore = setJournalEnv(queuePath, saliencePath, join(dir, "dead.jsonl"));
+		try {
+			const { instance } = wiring();
+			const memory = { id: "m1", surface: "muse", text: "A formed fact.", accepted: true };
+			expect(instance.noteWrite(memory)?.status).toBe("queued");
+			expect(instance.noteWrite(memory)?.status).toBe("replayed");
+			const outcome = await instance.drainFormation();
+			expect(outcome.drain.sent).toBe(1);
+			const queueRows = readFileSync(queuePath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { id: string; surface: string; action: string; at: string });
+			expect(queueRows.map((row) => row.action).sort()).toEqual(["enqueued", "replayed", "resolved"]);
+			for (const row of queueRows) {
+				expect(row.id).toBe("m1");
+				expect(row.surface).toBe("muse");
+				expect(row.at).toBe("2023-11-14T22:13:20.000Z");
+			}
+			const salienceRows = readFileSync(saliencePath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+			expect(salienceRows).toEqual([{ id: "m1", surface: "muse", salience: 0.5, space: "sub-muse", at: "2023-11-14T22:13:20.000Z" }]);
+		} finally {
+			restore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a dead-lettered entry journals `dead` once, and a journal failure never breaks noteWrite or drain", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "anda-nx-dead-"));
+		const queuePath = join(dir, "queue.jsonl");
+		const restore = setJournalEnv(queuePath, join(dir, "salience.jsonl"), join(dir, "dead.jsonl"));
+		try {
+			const port = stubPort();
+			port.observe = async () => ({ ok: false, reason: "unavailable" }) as never;
+			const instance = new AndaWiring({ port, globalMode: "shadow", recallMode: "off", ledgerMode: "off", ledgerThreshold: 0.5, rpcUrl: "https://api.devnet.solana.com", store: null, now: () => 1_700_000_000_000 });
+			instance.noteWrite({ id: "m-dead", surface: "muse", text: "Never forms.", accepted: true });
+			for (let drain = 0; drain !== 5; drain++) await instance.drainFormation();
+			expect(instance.stats().outboxDeadLettered).toBe(1);
+			const rows = readFileSync(queuePath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { id: string; action: string });
+			expect(rows.filter((row) => row.action === "dead")).toHaveLength(1);
+			expect(rows.find((row) => row.action === "dead")?.id).toBe("m-dead");
+		} finally {
+			restore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a journal sink failure counts persist failures and never breaks noteWrite or drain", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "anda-nx-failsoft-"));
+		const restore = setJournalEnv(join(dir, "missing", "queue.jsonl"), join(dir, "missing", "salience.jsonl"), join(dir, "missing", "dead.jsonl"));
+		try {
+			const { instance } = wiring();
+			expect(instance.noteWrite({ id: "m1", surface: "muse", text: "A formed fact.", accepted: true })?.status).toBe("queued");
+			const outcome = await instance.drainFormation();
+			expect(outcome.drain.sent).toBe(1);
+			expect(instance.stats().persistFailures).toBeGreaterThan(0);
+		} finally {
+			restore();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

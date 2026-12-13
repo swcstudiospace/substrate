@@ -54,6 +54,8 @@ import {
 	MEMORY_GENERATION_KEY,
 	RECALL_GENERATION_KEY,
 	createReadThroughCache,
+	WAREHOUSE_GEN_KEY,
+	warehouseCacheKey,
 	earliestRefreshAt,
 	forgetMarkTtlS,
 	graphGenerationKey,
@@ -1848,6 +1850,8 @@ export class Substrate {
 	private lastAnchorVerify: { atMs: number; ok: boolean; trusted: boolean } | null = null;
 	/** E25: provenance counts of the last successful LightRAG query; the fabric reads them synchronously, no new I/O. */
 	private lastLightragProvenance: LightragRecallProvenance | null = null;
+	/** NX: F2/F3 warehouse shadow outcome counters, read synchronously by the fabric snapshot; counts only. */
+	private readonly warehouseShadowCounts = { briefShadow: 0, briefIncluded: 0, briefUnavailable: 0, mergeShadow: 0, mergeMerged: 0, mergeWouldAddHits: 0 };
 	/** G47: counts from the last corpus neardup comparison; the fabric reads them synchronously, no new I/O. */
 	private lastNeardup: { compared: number; pairs: number; truncated: boolean } | null = null;
 	/** Latest `planning_hash` carried by a `docs.planning` note; null until one is emitted. Feeds the brief's docs section. */
@@ -2707,6 +2711,8 @@ export class Substrate {
 				if (warehouseMode === "shadow" && this.databendClient.configured) {
 					try {
 						const snap = await readWarehouseSnapshot(() => this.warehouseBriefSnapshot(), WAREHOUSE_BRIEF_CAP_MS);
+						if (snap === null) this.warehouseShadowCounts.briefUnavailable += 1;
+						else this.warehouseShadowCounts.briefShadow += 1;
 						this.observer.warehouseBrief?.({ result: snap === null ? "unavailable" : "shadow" });
 					} catch (cause) {
 						process.stderr.write(`[substrate] brief: warehouse metric unavailable — ${redact(String(cause)).slice(0, 200)}\n`);
@@ -3138,6 +3144,8 @@ export class Substrate {
 			warehouse: () => this.warehouseBriefSnapshot(),
 			noteWarehouse: (result: "included" | "absent") => {
 				if (result === "absent") onAbsent();
+				if (result === "included") this.warehouseShadowCounts.briefIncluded += 1;
+				else this.warehouseShadowCounts.briefUnavailable += 1;
 				try {
 					this.observer.warehouseBrief?.({ result: result === "included" ? "included" : "unavailable" });
 				} catch (cause) {
@@ -3157,7 +3165,7 @@ export class Substrate {
 			for (const table of coverage.tables) {
 				if (table.newestIngestedAt !== null && (newest === null || table.newestIngestedAt > newest)) newest = table.newestIngestedAt;
 			}
-			const snapshot: WarehouseBriefSnapshot = { database: coverage.database, tables: coverage.tables.length, totalRows: coverage.totalRows, newestIngestedAt: newest, docsStale: coverage.docsStale };
+			const snapshot: WarehouseBriefSnapshot = { database: coverage.database, tables: coverage.tables.length, totalRows: coverage.totalRows, newestIngestedAt: newest, docsStale: coverage.docsStale, docsProvenanceMissing: coverage.docsProvenanceMissing };
 			return snapshot;
 		} catch {
 			return null;
@@ -4030,6 +4038,12 @@ export class Substrate {
 					...(hit.source === "" ? {} : { scope: hit.source }),
 					...(hit.updatedAt === null ? {} : { asOf: hit.updatedAt }),
 				});
+			}
+			if (mode === "shadow") {
+				this.warehouseShadowCounts.mergeShadow += 1;
+				this.warehouseShadowCounts.mergeWouldAddHits += additions.length;
+			} else {
+				this.warehouseShadowCounts.mergeMerged += 1;
 			}
 			try {
 				this.observer.warehouseMemoryMerge?.({ result: mode === "shadow" ? "shadow" : "merged", count: additions.length });
@@ -10568,6 +10582,51 @@ export class Substrate {
 	}
 
 	/**
+	 * WH-2: the warehouse read cache key for one operation and its args: the warehouse generation
+	 * (missing reads "0"), the operation and a sha256 slice of the canonical args, through the cache
+	 * module's warehouseCacheKey. Fail-soft: any cache read failure only changes the generation.
+	 */
+	private async warehouseCacheKeyFor(op: string, args: object) {
+		const argsHash = createHash("sha256").update(canonicalJson(args)).digest("hex").slice(0, 32);
+		let gen = "0";
+		try {
+			const redis = this.cache.redisClient();
+			if (redis !== null) {
+				const raw = await redis.get(WAREHOUSE_GEN_KEY);
+				if (raw !== null && raw.trim() !== "") gen = raw.trim();
+			}
+		} catch {
+			gen = "0";
+		}
+		return warehouseCacheKey(gen, op, argsHash);
+	}
+
+	/** WH-2: one cached warehouse reply by key, or null on miss, off cache or any failure. Never throws. */
+	private async warehouseCacheGet(key: string) {
+		try {
+			const redis = this.cache.redisClient();
+			if (redis === null) return null;
+			const raw = await redis.get(key);
+			if (raw === null) return null;
+			const parsed: unknown = JSON.parse(raw);
+			return parsed !== null && typeof parsed === "object" && "state" in parsed ? parsed : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** WH-2: store one warehouse reply under its key for the warehouse class TTL (300 s), fail-open. */
+	private async warehouseCacheSet(key: string, value: object) {
+		try {
+			const redis = this.cache.redisClient();
+			if (redis === null) return;
+			await redis.set(key, JSON.stringify(value), 300);
+		} catch {
+			return;
+		}
+	}
+
+	/**
 	 * The Databend warehouse status (ADR 0016): the probe's version and latency plus best-effort coverage
 	 * counts. Read-only and fail-open: unconfigured and down are typed answers, never a throw, and the
 	 * authoritative planes are untouched either way.
@@ -10578,6 +10637,9 @@ export class Substrate {
 			if (!this.databendClient.configured) {
 				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 			}
+			const statusCacheKey = await this.warehouseCacheKeyFor("status", { database: snapshot.database });
+			const statusHit = await this.warehouseCacheGet(statusCacheKey);
+			if (statusHit !== null) return statusHit as never;
 			const probe = await this.databendClient.probe(HEALTH_PROBE_MS);
 			if (!probe.ok) {
 				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
@@ -10586,7 +10648,9 @@ export class Substrate {
 			if (!coverage.ok) {
 				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 			}
-			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, docsStale: coverage.coverage.docsStale, docsProvenanceMissing: coverage.coverage.docsProvenanceMissing, totalRows: coverage.coverage.totalRows };
+			const reply = { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, docsStale: coverage.coverage.docsStale, docsProvenanceMissing: coverage.coverage.docsProvenanceMissing, totalRows: coverage.coverage.totalRows };
+			await this.warehouseCacheSet(statusCacheKey, reply);
+			return reply;
 		} catch {
 			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], docsStale: 0, docsProvenanceMissing: 0, totalRows: 0 };
 		}
@@ -10609,13 +10673,18 @@ export class Substrate {
 		try {
 			if (!this.databendClient.configured) return { state: "unconfigured", query, hits: [] };
 			if (query.trim() === "") return { state: "ok", query, hits: [] };
+			const searchCacheKey = await this.warehouseCacheKeyFor("search", { query, limit: limit ?? null, surface: surface ?? null, kind: kind ?? null });
+			const searchHit = await this.warehouseCacheGet(searchCacheKey);
+			if (searchHit !== null) return searchHit as never;
 			const opts = { ...(surface !== undefined ? { surface } : {}), ...(kind !== undefined ? { kind } : {}) };
 			const answer = surface === undefined && kind === undefined ? await this.databendClient.search(query, limit) : await this.databendClient.search(query, limit, opts);
 			if (!answer.ok) {
 				if (answer.reason === "not-configured") return { state: "unconfigured", query, hits: [] };
 				return { state: "unavailable", reason: answer.reason, query, hits: [] };
 			}
-			return { state: "ok", query, hits: answer.hits };
+			const reply = { state: "ok", query, hits: answer.hits };
+			await this.warehouseCacheSet(searchCacheKey, reply);
+			return reply;
 		} catch {
 			return { state: "unavailable", reason: "unavailable", query, hits: [] };
 		}
@@ -10631,13 +10700,18 @@ export class Substrate {
 			if (!this.databendClient.configured) {
 				return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 			}
+			const coverageCacheKey = await this.warehouseCacheKeyFor("coverage", { database: this.databendClient.snapshot().database });
+			const coverageHit = await this.warehouseCacheGet(coverageCacheKey);
+			if (coverageHit !== null) return coverageHit as never;
 			const answer = await this.databendClient.coverage();
 			if (!answer.ok) {
 				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 			}
 			const andaRecallWorst = await this.andaRecallWorst(answer.coverage.database);
-			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, views: answer.coverage.views, docsStale: answer.coverage.docsStale, docsProvenanceMissing: answer.coverage.docsProvenanceMissing, andaRecallWorst, totalRows: answer.coverage.totalRows };
+			const reply = { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, views: answer.coverage.views, docsStale: answer.coverage.docsStale, docsProvenanceMissing: answer.coverage.docsProvenanceMissing, andaRecallWorst, totalRows: answer.coverage.totalRows };
+			await this.warehouseCacheSet(coverageCacheKey, reply);
+			return reply;
 		} catch {
 			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], views: [], docsStale: 0, docsProvenanceMissing: 0, andaRecallWorst: null, totalRows: 0 };
 		}
@@ -10760,6 +10834,7 @@ export class Substrate {
 									probeGate: andaStats.probeGate,
 									lastRunState: andaStats.lastRun?.state ?? null,
 								},
+					warehouseShadow: { ...this.warehouseShadowCounts },
 					// E25: the last successful LightRAG query's recall provenance; null until one succeeds.
 					recallProvenance: this.lastLightragProvenance,
 					// F35: Hindsight bank operation backlog; null when the inventory is off or its probe has not answered ok.

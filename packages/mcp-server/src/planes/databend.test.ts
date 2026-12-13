@@ -267,7 +267,7 @@ describe("coverage", () => {
 	});
 
 	test("buildViewCountSql counts one view by name", () => {
-		expect(WH_VIEWS).toHaveLength(17);
+		expect(WH_VIEWS).toHaveLength(29);
 		expect(buildViewCountSql("wh_v_steering")).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_v_steering");
 		expect(buildViewCountSql("wh_v_loop_coverage", "other_db")).toContain("other_db.wh_v_loop_coverage");
 	});
@@ -306,6 +306,18 @@ describe("coverage", () => {
 					{ table: "wh_v_anchor_event_gap", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_hindsight_bank_trend", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_anda_recall_sources", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_sessions", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_decisions_daily", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_swarm_handoffs", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_sync_dlq_trend", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_graph_progress", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_resource_stale", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_corpus_lag", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anchor_trend", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_handoff_formation", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_settlement_lag", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_nexus_trend", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_recall_perf", rows: 0, newestIngestedAt: null },
 				],
 				docsStale: 0,
 				docsProvenanceMissing: 0,

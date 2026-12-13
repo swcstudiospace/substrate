@@ -3,15 +3,18 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
-import { andaFormationDeadFromLine, andaRelationFromDocument, andaSettlementFromPayload, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAndaFormationDeadSource, readAndaRelationsSource, readCacheSnapshotSource } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { andaFormationDeadFromLine, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
-	MEMORY_RECENT_VIEW,
 	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
 	andaFormationDeadWarehouseRow,
+	andaFormationQueueWarehouseRow,
+	andaFsmSnapshotWarehouseRow,
+	andaFsmTransitionWarehouseRow,
 	andaRecallWarehouseRow,
 	andaRelationWarehouseRow,
+	andaSalienceWarehouseRow,
 	andaSettlementWarehouseRow,
 	buildInsertSql,
 	buildInsertSqlBatches,
@@ -25,6 +28,7 @@ import {
 	graphEdgeWarehouseRow,
 	graphStepWarehouseRow,
 	hindsightBankStatsWarehouseRow,
+	syncDlqWarehouseRow,
 	parseSyncArgs,
 	parseToolCatalog,
 	phaseArtifactKind,
@@ -124,15 +128,14 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all eighteen warehouse tables, the column ALTERs and seventeen views idempotently", () => {
+	test("creates the database, all twenty-three warehouse tables, the column ALTERs and twenty-nine views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(39);
-		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead"]) {
+		expect(statements.length).toBe(58);
+		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(17);
-		expect(WH_VIEWS).toContain(MEMORY_RECENT_VIEW);
+		expect(WH_VIEWS).toHaveLength(29);
 		for (const view of WH_VIEWS) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
 		}
@@ -170,17 +173,48 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("date_trunc('day', ingested_at) AS day");
 		expect(joined).toContain("document_id STRING, relation_kind STRING, from_path STRING, to_path STRING");
 		expect(joined).toContain("entry_id STRING, surface STRING, attempts BIGINT, dead_lettered_at TIMESTAMP");
-		expect(joined).toContain("sources_used STRING, ran_at TIMESTAMP");
+		expect(joined).toContain("sources_used STRING");
+		expect(joined).toContain("ran_at TIMESTAMP");
+		expect(joined).toContain("latency_ms BIGINT");
+		expect(joined).toContain("hit_count BIGINT");
 		expect(joined).toContain("sources_used, count(*) AS run_count");
 		expect(joined).toContain("GROUP BY day, sources_used");
+		expect(joined).toContain("source STRING, table_name STRING, path STRING, error STRING, failed_at TIMESTAMP");
+		expect(joined).toContain("entry_id STRING, surface STRING, salience DOUBLE, space STRING, observed_at TIMESTAMP");
+		expect(joined).toContain("entry_id STRING, surface STRING, action STRING, at TIMESTAMP");
+		expect(joined).toContain("from_state STRING, to_state STRING, reason STRING, at TIMESTAMP");
+		expect(joined).toContain("lifecycle STRING, successes BIGINT, empty BIGINT, errors BIGINT, degraded BIGINT, cancelled BIGINT, sampled_at TIMESTAMP");
+		expect(joined).toContain("hit_count BIGINT, latency_ms BIGINT");
+		expect(joined).toContain("kind IN ('session.start', 'session.end')");
+		expect(joined).toContain("duration_seconds");
+		expect(joined).toContain("tx_present_rate");
+		expect(joined).toContain("kind = 'handoff'");
+		expect(joined).toContain("wh_sync_dlq GROUP BY day, source");
+		expect(joined).toContain("step_state IN ('completed', 'canceled', 'cancelled', 'done')");
+		expect(joined).toContain("blocked_count");
+		expect(joined).toContain("datediff('day', updated_at, now()) > 90");
+		expect(joined).toContain("array_agg(resource_id) AS sample_ids");
+		expect(joined).toContain("FROM substrate_warehouse.wh_docs GROUP BY dataset");
+		expect(joined).toContain("sum(event_count) AS ingested_event_count");
+		expect(joined).toContain("LEFT JOIN substrate_warehouse.wh_anda_formation f ON f.entry_id = h.graph_id");
+		expect(joined).toContain("AS backlog");
+		expect(joined).toContain("FROM substrate_warehouse.wh_anda_fsm_snapshots GROUP BY day, lifecycle");
+		expect(joined).toContain("coalesce(avg(latency_ms), 0) AS avg_latency_ms");
+		expect(joined).toContain("coalesce(avg(hit_count), 0) AS avg_hit_count");
+		expect(joined).toContain("ADD COLUMN IF NOT EXISTS latency_ms BIGINT");
+		expect(joined).toContain("ADD COLUMN IF NOT EXISTS hit_count BIGINT");
 		const alterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS hash STRING"));
 		const prevAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS prev STRING"));
 		const sourcesAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS sources_used STRING"));
+		const latencyAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS latency_ms BIGINT"));
+		const hitAlterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_anda_recall_runs ADD COLUMN IF NOT EXISTS hit_count BIGINT"));
 		const firstViewAt = statements.findIndex((sql) => sql.startsWith("CREATE OR REPLACE VIEW"));
 		expect(alterAt).toBeGreaterThan(0);
 		expect(prevAlterAt).toBe(alterAt + 1);
 		expect(sourcesAlterAt).toBe(prevAlterAt + 1);
-		expect(firstViewAt).toBeGreaterThan(sourcesAlterAt);
+		expect(latencyAlterAt).toBe(sourcesAlterAt + 1);
+		expect(hitAlterAt).toBe(latencyAlterAt + 1);
+		expect(firstViewAt).toBeGreaterThan(hitAlterAt);
 		expect(joined).not.toMatch(/\b(DROP|DELETE|TRUNCATE)\b/);
 	});
 
@@ -241,11 +275,13 @@ describe("parseSyncArgs", () => {
 		expect(parseSyncArgs(["--source=all", "--help"]).help).toBe(true);
 	});
 
-	test("parses the graph, anda, hindsight and cache sources", () => {
+	test("parses the graph, anda, hindsight, cache and dlq sources", () => {
 		expect(parseSyncArgs(["--source=graph"]).source).toBe("graph");
 		expect(parseSyncArgs(["--source", "anda"]).source).toBe("anda");
 		expect(parseSyncArgs(["--source=hindsight"]).source).toBe("hindsight");
 		expect(parseSyncArgs(["--source=cache"]).source).toBe("cache");
+		expect(parseSyncArgs(["--source=dlq"]).source).toBe("dlq");
+		expect(parseSyncArgs(["--source", "dlq"]).source).toBe("dlq");
 	});
 
 	test("parses prune days in = and space forms, with --apply", () => {
@@ -339,6 +375,15 @@ describe("anda warehouse rows", () => {
 		expect(scored).toMatchObject({ run_id: "run-1", surface: "sub-claude-code", worst_recall_at_k: "0.75", scored: "true", sources_used: "memory,docs", ran_at: "2026-01-01T00:00:00.000Z" });
 		const unscored = andaRecallWarehouseRow({ run_id: "run-2", space: "sub-x", parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
 		expect(unscored).toMatchObject({ run_id: "run-2", worst_recall_at_k: null, scored: "false", sources_used: "" });
+	});
+
+	test("andaRecallWarehouseRow carries hit_count and latency_ms null-safe", () => {
+		const withFacts = andaRecallWarehouseRow({ run_id: "run-3", space: "sub-x", hit_count: 7, latency_ms: 42.9, parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(withFacts).toMatchObject({ hit_count: 7, latency_ms: 42 });
+		const absent = andaRecallWarehouseRow({ run_id: "run-4", space: "sub-x", parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(absent).toMatchObject({ hit_count: null, latency_ms: null });
+		const garbage = andaRecallWarehouseRow({ run_id: "run-5", space: "sub-x", hit_count: "nope", latency_ms: -3, parity: null, ts: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(garbage).toMatchObject({ hit_count: null, latency_ms: null });
 	});
 });
 
@@ -526,6 +571,8 @@ describe("prune (F11)", () => {
 		expect(PRUNE_TABLES).not.toContain("wh_resources");
 		expect(PRUNE_TABLES).not.toContain("wh_docs");
 		expect(PRUNE_TABLES).not.toContain("wh_anda_formation_dead");
+		// The DLQ mirror is an audit trail, excluded from prune like the dead letters.
+		expect(PRUNE_TABLES).not.toContain("wh_sync_dlq");
 	});
 });
 
@@ -562,5 +609,106 @@ describe("tool catalog scan (F17)", () => {
 		const catalog = parseToolCatalog(`server.registerTool("delta_tool", { description: "${long}", inputSchema: {} });`);
 		expect(catalog).toHaveLength(1);
 		expect(catalog[0]?.description).toHaveLength(200);
+	});
+});
+
+describe("WH-1 journal rows (salience, formation queue, FSM transitions)", () => {
+	test("andaSalienceFromLine maps the journal line and rejects malformed ones", () => {
+		expect(andaSalienceFromLine(JSON.stringify({ id: "s1", surface: "sub-x", salience: 0.75, space: "sub-x", at: "2026-01-01T00:00:00Z" }))).toEqual({ entry_id: "s1", surface: "sub-x", salience: 0.75, space: "sub-x", observed_at: "2026-01-01T00:00:00Z" });
+		expect(andaSalienceFromLine(JSON.stringify({ id: "s1", salience: "high" }))).toBeNull();
+		expect(andaSalienceFromLine(JSON.stringify({ surface: "sub-x", salience: 1 }))).toBeNull();
+		expect(andaSalienceFromLine("not json")).toBeNull();
+		const row = andaSalienceWarehouseRow({ entry_id: "s1", surface: "sub-x", salience: 0.75, space: "sub-x", observed_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ entry_id: "s1", salience: 0.75, space: "sub-x", observed_at: "2026-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("andaFormationQueueFromLine and andaFsmTransitionFromLine map their lines", () => {
+		expect(andaFormationQueueFromLine(JSON.stringify({ id: "q1", surface: "sub-x", action: "ingest", at: "2026-01-01T00:00:00Z" }))).toEqual({ entry_id: "q1", surface: "sub-x", action: "ingest", at: "2026-01-01T00:00:00Z" });
+		expect(andaFormationQueueFromLine(JSON.stringify({ surface: "sub-x" }))).toBeNull();
+		expect(andaFsmTransitionFromLine(JSON.stringify({ from: "ready", to: "degraded", reason: "probe failed", at: "2026-01-01T00:00:00Z" }))).toEqual({ from_state: "ready", to_state: "degraded", reason: "probe failed", at: "2026-01-01T00:00:00Z" });
+		expect(andaFsmTransitionFromLine(JSON.stringify({ from: "ready", reason: "x" }))).toBeNull();
+		const queueRow = andaFormationQueueWarehouseRow({ entry_id: "q1", surface: "sub-x", action: "ingest", at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(queueRow).toMatchObject({ entry_id: "q1", action: "ingest", at: "2026-01-01T00:00:00.000Z" });
+		const transitionRow = andaFsmTransitionWarehouseRow({ from_state: "ready", to_state: "degraded", reason: "probe failed", at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(transitionRow).toMatchObject({ from_state: "ready", to_state: "degraded", at: "2026-01-01T00:00:00.000Z" });
+		expect(String(transitionRow.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("the journal readers read their files, count malformed lines, and skip missing files", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "substrate-journals-"));
+		try {
+			const saliencePath = join(dir, "salience.jsonl");
+			writeFileSync(saliencePath, [JSON.stringify({ id: "s1", surface: "sub-x", salience: 2, space: "sub-x", at: "2026-01-01T00:00:00Z" }), "not json", ""].join("\n") + "\n");
+			expect(await readSalienceJournalSource({ SUBSTRATE_ANDA_SALIENCE_PATH: saliencePath })).toEqual({ rows: [{ entry_id: "s1", surface: "sub-x", salience: 2, space: "sub-x", observed_at: "2026-01-01T00:00:00Z" }], malformed: 1 });
+			expect(await readSalienceJournalSource({ SUBSTRATE_ANDA_SALIENCE_PATH: join(dir, "missing.jsonl") })).toBeNull();
+			const queuePath = join(dir, "queue.jsonl");
+			writeFileSync(queuePath, JSON.stringify({ id: "q1", surface: "sub-x", action: "ingest", at: "2026-01-01T00:00:00Z" }) + "\n");
+			expect(await readFormationQueueJournalSource({ SUBSTRATE_ANDA_FORMATION_QUEUE_PATH: queuePath })).toEqual({ rows: [{ entry_id: "q1", surface: "sub-x", action: "ingest", at: "2026-01-01T00:00:00Z" }], malformed: 0 });
+			const fsmPath = join(dir, "fsm.jsonl");
+			writeFileSync(fsmPath, [JSON.stringify({ from: "connecting", to: "ready", reason: "probe ok", at: "2026-01-01T00:00:00Z" }), "{}"].join("\n") + "\n");
+			expect(await readFsmTransitionJournalSource({ SUBSTRATE_ANDA_FSM_TRANSITION_PATH: fsmPath })).toEqual({ rows: [{ from_state: "connecting", to_state: "ready", reason: "probe ok", at: "2026-01-01T00:00:00Z" }], malformed: 1 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("WH-1 sync DLQ mirror", () => {
+	test("syncDlqFromLine adapts the writeDlq entry shape and rejects malformed lines", () => {
+		expect(syncDlqFromLine(JSON.stringify({ ts: "2026-01-01T00:00:00Z", source: "anda", table: "wh_anda_decisions", rows: 3, error: "boom" }), "/tmp/dlq.jsonl")).toEqual({ source: "anda", table_name: "wh_anda_decisions", path: "/tmp/dlq.jsonl", error: "boom", failed_at: "2026-01-01T00:00:00Z" });
+		expect(syncDlqFromLine("not json", "/tmp/dlq.jsonl")).toBeNull();
+		expect(syncDlqFromLine(JSON.stringify({ rows: 1 }), "/tmp/dlq.jsonl")).toBeNull();
+		const row = syncDlqWarehouseRow({ source: "anda", table_name: "wh_anda_decisions", path: "/tmp/dlq.jsonl", error: "boom", failed_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ source: "anda", table_name: "wh_anda_decisions", error: "boom", failed_at: "2026-01-01T00:00:00.000Z", ingested_at: "2026-01-02T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("readDlqSource reads every prefixed file, counts malformed lines, and skips a missing dir", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "substrate-dlq-"));
+		try {
+			writeFileSync(join(dir, "substrate-databend-dlq.jsonl"), [JSON.stringify({ ts: "2026-01-01T00:00:00Z", source: "anda", table: "wh_anda_decisions", error: "boom" }), "not json"].join("\n") + "\n");
+			writeFileSync(join(dir, "substrate-databend-dlq.jsonl.1"), JSON.stringify({ ts: "2026-01-01T01:00:00Z", source: "cache", error: "down" }) + "\n");
+			writeFileSync(join(dir, "unrelated.txt"), JSON.stringify({ source: "nope", error: "ignored" }) + "\n");
+			const read = await readDlqSource(dir, "substrate-databend-dlq.jsonl");
+			expect(read?.malformed).toBe(1);
+			expect(read?.rows.map((row) => row.source).sort()).toEqual(["anda", "cache"]);
+			expect(await readDlqSource(join(dir, "missing-dir"), "substrate-databend-dlq.jsonl")).toBeNull();
+			expect(await readDlqSource(dir, "no-such-prefix")).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("WH-1 Anda FSM snapshot", () => {
+	test("andaFsmSnapshotFromHealth reads the anda block, the fabric nesting, and nulls lifecycle-less bodies", () => {
+		expect(andaFsmSnapshotFromHealth({ anda: { lifecycle: "ready", operations: { success: 3, empty: 1, error: 2, degraded: 1, cancelled: 0 } } }, "2026-01-02T00:00:00.000Z")).toEqual({ lifecycle: "ready", successes: 3, empty: 1, errors: 2, degraded: 1, cancelled: 0, sampled_at: "2026-01-02T00:00:00.000Z" });
+		expect(andaFsmSnapshotFromHealth({ fabric: { anda: { lifecycle: "degraded", operations: { success: 1 } } } }, "2026-01-02T00:00:00.000Z")).toMatchObject({ lifecycle: "degraded", successes: 1, errors: 0 });
+		expect(andaFsmSnapshotFromHealth({ anda: { operations: { success: 1 } } }, "2026-01-02T00:00:00.000Z")).toBeNull();
+		expect(andaFsmSnapshotFromHealth("junk", "2026-01-02T00:00:00.000Z")).toBeNull();
+		expect(andaFsmSnapshotFromHealth(null, "2026-01-02T00:00:00.000Z")).toBeNull();
+	});
+
+	test("readAndaFsmSnapshotSource rows one snapshot and nulls every failure mode", async () => {
+		const okFetch = (async () => new Response(JSON.stringify({ anda: { lifecycle: "ready", operations: { success: 3, empty: 1, error: 0, degraded: 2, cancelled: 0 } } }), { status: 200 })) as unknown as typeof fetch;
+		const rows = await readAndaFsmSnapshotSource(okFetch);
+		expect(rows).toHaveLength(1);
+		expect(rows?.[0]).toMatchObject({ lifecycle: "ready", successes: 3, empty: 1, errors: 0, degraded: 2, cancelled: 0 });
+		expect(typeof rows?.[0]?.sampled_at).toBe("string");
+		const downFetch = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+		expect(await readAndaFsmSnapshotSource(downFetch)).toBeNull();
+		const badFetch = (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch;
+		expect(await readAndaFsmSnapshotSource(badFetch)).toBeNull();
+	});
+
+	test("andaFsmSnapshotWarehouseRow clamps counts and hashes the sample", () => {
+		const row = andaFsmSnapshotWarehouseRow({ lifecycle: "ready", successes: 3.9, empty: "x", errors: -1, degraded: 2, cancelled: 0, sampled_at: "2026-01-01T00:00:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ lifecycle: "ready", successes: 3, empty: 0, errors: 0, degraded: 2, cancelled: 0, sampled_at: "2026-01-01T00:00:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("bumpWarehouseGeneration is skipped without a cache env and never throws", async () => {
+		expect(await bumpWarehouseGeneration({})).toBe("skipped:no-cache-env");
 	});
 });

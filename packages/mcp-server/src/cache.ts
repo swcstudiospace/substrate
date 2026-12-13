@@ -59,6 +59,10 @@ export const CACHE_TTL = {
 	emb: 604_800,
 	// E2 (phase 82): the shared lane's `context` TTL. `output` (60 s) and `recall` (600 s) govern their own writes through `SHARED_KIND_TTL` (`fabric/shared-context.ts`); every shared write carries its kind's TTL, this is only the class ceiling.
 	shared: 300,
+	// WH-2 (v1.16): the warehouse read class ceiling (5 min). Service reads of warehouse
+	// answers carry their own generation (`WAREHOUSE_GEN_KEY`, bumped by the sync at a
+	// successful non-dry-run end), so an entry never outlives a sync by more than this.
+	warehouse: 300,
 } as const;
 
 export type CacheClass = keyof typeof CACHE_TTL;
@@ -75,7 +79,7 @@ export type DragonflyGateMode = "off" | "enforce";
  * request classes plus the two that are not a cached answer (`budget` buckets,
  * `gen` counters).
  */
-export const CACHE_CLASSES = ["brief", "memory-search", "graph-view", "brief-snapshot", "recall-snapshot", "docs-search", "emb", "shared", "budget", "gen"] as const;
+export const CACHE_CLASSES = ["brief", "memory-search", "graph-view", "brief-snapshot", "recall-snapshot", "docs-search", "emb", "shared", "budget", "gen", "warehouse"] as const;
 export type CacheKeyClass = (typeof CACHE_CLASSES)[number];
 
 /** The class a `substrate:v1:` key belongs to, or null for anything else. Reads the key name only. */
@@ -112,6 +116,24 @@ export function graphGenerationKey(graphId: string): string {
  * at once; the pins are also part of the key.
  */
 export const DOCS_GENERATION_KEY = `${CACHE_PREFIX}:gen:docs`;
+
+/**
+ * WH-2 (v1.16): bumped by the Databend sync at the successful end of every non-dry-run
+ * run, so a warehouse answer cached just before a sync refreshes instead of serving
+ * pre-sync rows until its TTL. The sync bumps it through the sources module
+ * (`bumpWarehouseGeneration`); service reads pin it into their keys.
+ */
+export const WAREHOUSE_GEN_KEY = `${CACHE_PREFIX}:gen:warehouse`;
+
+/**
+ * One warehouse read key for a generation, an operation name and an args hash.
+ * Each segment is clamped (colons become dashes) so a caller-supplied value
+ * can never forge extra key segments or a different class.
+ */
+export function warehouseCacheKey(gen: string, op: string, argsHash: string): string {
+	const seg = (value: string): string => value.trim().replaceAll(":", "-");
+	return `${CACHE_PREFIX}:warehouse:${seg(gen)}:${seg(op)}:${seg(argsHash)}`;
+}
 
 /**
  * When memory was last forgotten, in epoch ms, deployment-wide (not per repo). A plain value set with a TTL, not a
@@ -1440,6 +1462,10 @@ function shapeOk(klass: CacheClass, value: unknown): boolean {
 		if ("entries" in value && Array.isArray(value.entries)) return true;
 		// Recall replies cache under the same class semantics (D26-06a).
 		return "results" in value && Array.isArray(value.results);
+	}
+	if (klass === "warehouse") {
+		// WH-2: warehouse answers are structured JSON payloads (coverage/search rows); any non-null object round-trips the envelope.
+		return value !== null && typeof value === "object";
 	}
 	if (value === null) return true;
 	if (!value || typeof value !== "object") return false;

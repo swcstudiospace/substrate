@@ -6,7 +6,8 @@
  * injected fetch; the index is a stub. No network.
  */
 import { describe, expect, test } from "bun:test";
-import { ReadThroughCache } from "./cache.ts";
+import { formatWarehouseSnapshot } from "./brief.ts";
+import { ReadThroughCache, WAREHOUSE_GEN_KEY } from "./cache.ts";
 import { loadConfig } from "./config.ts";
 import { Substrate, type SubstrateObserver } from "./service.ts";
 
@@ -63,7 +64,7 @@ const ENTRY = {
 	needs_reverification: false,
 };
 
-function world(env: { [key: string]: string }) {
+function world(env: { [key: string]: string }, cacheOverride?: ReadThroughCache) {
 	const fake = fakeDatabend();
 	const briefSamples: string[] = [];
 	const mergeSamples: { result: string; count: number }[] = [];
@@ -77,7 +78,7 @@ function world(env: { [key: string]: string }) {
 		memoryForBrief: async () => [],
 		searchMemory: async () => [ENTRY],
 	};
-	const cache = new ReadThroughCache({ redis: null, enabled: false, log: () => {} });
+	const cache = cacheOverride ?? new ReadThroughCache({ redis: null, enabled: false, log: () => {} });
 	const substrate = new Substrate(
 		loadConfig({ DATABEND_URL: "http://databend.test:8000", ...env }),
 		{
@@ -188,5 +189,68 @@ describe("fabric snapshot anda detail", () => {
 		const w = world({});
 		const snapshot = w.substrate.fabricSources().snapshot();
 		expect(snapshot.anda.operations).toEqual({ success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 });
+	});
+});
+
+function fakeRedis() {
+	const store = new Map();
+	let failing = false;
+	return {
+		store,
+		setFailing(value: boolean) {
+			failing = value;
+		},
+		get: async (key: string) => {
+			if (failing) throw new Error("redis down");
+			return store.get(key) ?? null;
+		},
+		set: async (key: string, value: string) => {
+			if (failing) throw new Error("redis down");
+			store.set(key, value);
+		},
+		incr: async () => 1,
+	};
+}
+
+describe("warehouse read cache (WH-2)", () => {
+	test("a second identical search hits the cache; a generation bump misses again", async () => {
+		const redis = fakeRedis();
+		const w = world({}, new ReadThroughCache({ redis, enabled: true, log: () => {} }));
+		const searches = () => w.fake.calls.filter((sql) => sql.includes("LIKE")).length;
+		const first = await w.substrate.warehouseSearch({ query: "needle" });
+		expect(first.state).toBe("ok");
+		expect(searches()).toBe(1);
+		const second = await w.substrate.warehouseSearch({ query: "needle" });
+		expect(second).toEqual(first);
+		expect(searches()).toBe(1);
+		redis.store.set(WAREHOUSE_GEN_KEY, "1");
+		await w.substrate.warehouseSearch({ query: "needle" });
+		expect(searches()).toBe(2);
+	});
+
+	test("a failing cache never throws and never changes the reply; every search reaches the plane", async () => {
+		const redis = fakeRedis();
+		redis.setFailing(true);
+		const w = world({}, new ReadThroughCache({ redis, enabled: true, log: () => {} }));
+		const searches = () => w.fake.calls.filter((sql) => sql.includes("LIKE")).length;
+		const first = await w.substrate.warehouseSearch({ query: "needle" });
+		const second = await w.substrate.warehouseSearch({ query: "needle" });
+		expect(first.state).toBe("ok");
+		expect(second).toEqual(first);
+		expect(searches()).toBe(2);
+	});
+
+	test("the brief warehouse line names missing docs provenance only when the count is positive (WH-10)", () => {
+		const base = { database: "substrate_warehouse", tables: 2, totalRows: 14, newestIngestedAt: "2026-01-08T00:00:00.000Z", docsStale: 2 };
+		const at = Date.parse("2026-01-09T00:00:00.000Z");
+		expect(formatWarehouseSnapshot({ ...base, docsProvenanceMissing: 7 }, at)).toContain("Warehouse docs provenance missing: 7");
+		expect(formatWarehouseSnapshot({ ...base, docsProvenanceMissing: 0 }, at).join("\n")).not.toContain("Warehouse docs provenance missing");
+	});
+
+	test("a shadow brief counts into the fabric snapshot warehouseShadow counters", async () => {
+		const w = world({ SUBSTRATE_WAREHOUSE_BRIEF: "shadow" });
+		await w.substrate.brief(REQUEST);
+		const snapshot = w.substrate.fabricSources().snapshot();
+		expect(snapshot.warehouseShadow?.briefShadow).toBe(1);
 	});
 });

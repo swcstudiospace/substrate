@@ -586,6 +586,7 @@ export interface AndaRecallRunRow {
 	nexus: string;
 	/** The F20 parity summary for this run as JSON, or null when no comparison was scored. */
 	parity: string | null;
+	latencyMs?: number | null;
 }
 
 /** One row of `graph_chain_leaves`: an event's place in its (graph, session) chain for one hour (D73-02). */
@@ -1126,10 +1127,16 @@ export class GreptimeClient {
 		}
 		try {
 			await this.sql(
-				`CREATE TABLE IF NOT EXISTS "anda_recall_runs" ("ts" TIMESTAMP TIME INDEX, "run_id" STRING, "query_hash" STRING, "space" STRING, "state" STRING, "hit_count" BIGINT, "sources_used" STRING, "cache" STRING, "nexus" STRING, "parity" STRING) WITH ('append_mode' = 'true')`,
+				`CREATE TABLE IF NOT EXISTS "anda_recall_runs" ("ts" TIMESTAMP TIME INDEX, "run_id" STRING, "query_hash" STRING, "space" STRING, "state" STRING, "hit_count" BIGINT, "sources_used" STRING, "cache" STRING, "nexus" STRING, "parity" STRING, "latency_ms" BIGINT) WITH ('append_mode' = 'true')`,
 			);
 		} catch (cause) {
 			warnings.push(`anda_recall_runs not created in append_mode: ${String(cause)}`);
+		}
+		// NX-7: existing anda_recall_runs tables predating latency_ms. One exact hardcoded statement via send(), bypassing assertAppendOnly like alterTtl; IF NOT EXISTS is a no-op on fresh tables.
+		try {
+			await this.send(`ALTER TABLE "anda_recall_runs" ADD COLUMN IF NOT EXISTS "latency_ms" BIGINT`, this.timeoutMs, "alter");
+		} catch (cause) {
+			warnings.push(`anda_recall_runs latency_ms column not added: ${String(cause)}`);
 		}
 
 		await this.sql(`
@@ -2015,9 +2022,9 @@ export class GreptimeClient {
 	async insertAndaRecallRun(row: AndaRecallRunRow): Promise<void> {
 		const v = (value: string | number | null): string => this.q(value);
 		await this.sql(
-			`INSERT INTO "anda_recall_runs" ("ts", "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity") VALUES (` +
+			`INSERT INTO "anda_recall_runs" ("ts", "run_id", "query_hash", "space", "state", "hit_count", "sources_used", "cache", "nexus", "parity", "latency_ms") VALUES (` +
 				`${v(row.at)}, ${v(row.run_id)}, ${v(row.query_hash)}, ${v(row.space)}, ${v(row.state)}, ${v(row.hit_count)}, ` +
-				`${v(row.sources_used)}, ${v(row.cache)}, ${v(row.nexus)}, ${v(row.parity)})`,
+				`${v(row.sources_used)}, ${v(row.cache)}, ${v(row.nexus)}, ${v(row.parity)}, ${v(row.latencyMs ?? null)})`,
 		);
 	}
 
