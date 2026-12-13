@@ -1,6 +1,6 @@
 # Phase 111 SUMMARY — Cohesive Databend + Anda specializations (v1.16, 20 features)
 
-**Status:** Implemented + live-proven pre-PR (schema live via split ALTERs, sync clean, views populated, parity v3 recorded). PR/CI/post-merge steps pending at write time — see STATE.md § v1.16 for the final record.
+**Status:** Shipped — PR #347 merged `71d466d2`, deployed `release-20261213-71d466d2`; fabric/healthz proofs green, prod Greptime latency_ms landed, journals live and mirrored, gen bumped in Dragonfly. Record: STATE.md v1.16 deploy record + runbook §14.10.
 **Linear:** parent SPE-48201; W1 SPE-48202, W2 SPE-48203, W3 SPE-48204, W4 SPE-48205.
 **Notion:** https://app.notion.com/p/435bc1a0c7ae814e8d9fdc9131c3df34
 **ADR:** docs/adr/0020-databend-anda-cohesion-v116.md · Runbook §14 · Plan: PLAN.md in this dir.
