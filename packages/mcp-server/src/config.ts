@@ -180,6 +180,25 @@ export function databendFromEnv(env: Record<string, string | undefined> = proces
 	};
 }
 
+/** How far a warehouse feature may go: `off` never calls the warehouse, `shadow` calls and only reports, `enforce` lets its answers count. */
+export type WarehouseFeatureMode = "off" | "shadow" | "enforce";
+
+/** A warehouse feature mode from an env value: `shadow` or `enforce` (case- and space-insensitive); anything else is `off`, so a typo never switches a feature on (the `SUBSTRATE_ANDA` rule, per feature). */
+function warehouseFeatureMode(raw: string | undefined): WarehouseFeatureMode {
+	const value = raw?.trim().toLowerCase() ?? "";
+	return value === "shadow" || value === "enforce" ? value : "off";
+}
+
+/** `SUBSTRATE_WAREHOUSE_BRIEF` (F2): the warehouse line in the brief, default `off` (no warehouse call, byte-identical brief). */
+export function warehouseBriefFromEnv(env: typeof process.env = process.env): WarehouseFeatureMode {
+	return warehouseFeatureMode(env.SUBSTRATE_WAREHOUSE_BRIEF);
+}
+
+/** `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` (F3): warehouse hits merged into `memory_search`, default `off` (no warehouse call, unchanged reply). */
+export function warehouseMemoryMergeFromEnv(env: typeof process.env = process.env): WarehouseFeatureMode {
+	return warehouseFeatureMode(env.SUBSTRATE_WAREHOUSE_MEMORY_MERGE);
+}
+
 /** Default per-request timeout of the Anda client, ms (`SUBSTRATE_ANDA_TIMEOUT_MS`). */
 export const DEFAULT_ANDA_TIMEOUT_MS = 4000;
 
@@ -448,6 +467,10 @@ export interface SubstrateConfig {
 	databend: DatabendConfig | null;
 	/** Warehouse freshness bound, s (`SUBSTRATE_DATABEND_FRESHNESS_S`, clamped 60..2592000, default 86400): the fabric's warehouse-stale bound. Read even while the warehouse is unconfigured, so the bound is in the config view whenever the fabric is. */
 	databendFreshnessS: number;
+	/** Warehouse brief (F2, `SUBSTRATE_WAREHOUSE_BRIEF`): `off` (the default) never calls the warehouse from a brief and the text is byte-identical; `shadow` composes and counts only; `enforce` serves the derived warehouse line, fail-open. */
+	warehouseBrief: WarehouseFeatureMode;
+	/** Warehouse memory merge (F3, `SUBSTRATE_WAREHOUSE_MEMORY_MERGE`): `off` (the default) leaves `memory_search` unchanged; `shadow` runs the warehouse search and counts would-add hits only; `enforce` merges up to 5 deduped warehouse hits, fail-open. */
+	warehouseMemoryMerge: WarehouseFeatureMode;
 	/** The Anda brain reach, or null when neither Anda URL is set (`andaFromEnv`). Null, or a mode of off, means the brain is never called. */
 	anda: AndaConfig | null;
 	/** `SUBSTRATE_EMBED_CACHE` and its TTL: the Dragonfly cache of embeddings, off by default. */
@@ -1294,6 +1317,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		tei: teiFromEnv(env),
 		databend: databendFromEnv(env),
 		databendFreshnessS: boundedInt(env.SUBSTRATE_DATABEND_FRESHNESS_S, DEFAULT_DATABEND_FRESHNESS_S, 60, 2_592_000),
+		warehouseBrief: warehouseBriefFromEnv(env),
+		warehouseMemoryMerge: warehouseMemoryMergeFromEnv(env),
 		anda: andaFromEnv(env),
 		embedCache: embedCacheFromEnv(env),
 		railwayHosting: railwayHostingFromEnv(env),

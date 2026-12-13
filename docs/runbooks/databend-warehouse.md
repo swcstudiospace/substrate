@@ -303,3 +303,190 @@ The staged units are installed on this host: `substrate-prod-databend.service`, 
 ### 11.9 Root password (bootstrap env, 2026-12-13)
 
 Databend `root` is a built-in config user: `ALTER USER root IDENTIFIED BY …` is refused (error 2218, "Can not alter built-in user `root`"). Set the password through the image bootstrap instead: put `QUERY_DEFAULT_USER=root` and `QUERY_DEFAULT_PASSWORD=<secret>` in `/etc/substrate/substrate.env` (0600, backed up before editing; the value is never printed, committed, or stored in the warehouse volume as plaintext — the bootstrap derives a double-SHA1 `auth_string` into the container's generated `query.toml` at each start). The unit passes both names through with `docker --env QUERY_DEFAULT_USER --env QUERY_DEFAULT_PASSWORD` (names only in the unit file), and its health-cmd authenticates with the same env var inside the container. Set `DATABEND_PASSWORD` to the same value so `substrate-mcp` and the sync service authenticate. Restart order: `systemctl restart substrate-prod-databend`, verify the new password SELECTs and empty/wrong passwords get HTTP 401, then `systemctl restart substrate-mcp` and re-check `fabric_status` (databend `ok`) and `/healthz`. Rotation = change both env values (backup first) and repeat the two restarts. Rollback: remove both `QUERY_DEFAULT_*` lines, restore empty `DATABEND_PASSWORD` from backup, restart both services (bootstrap falls back to no-password root).
+## 12. v1.14 additions (Phase 109: Databend & Anda features)
+
+Phase 109 (ADR [0018](../adr/0018-databend-anda-features-v114.md);
+plan `.planning/phases/109-databend-anda-features/PLAN.md`; Linear
+SPE-47878, waves SPE-47879..SPE-47883) extends the warehouse with
+eighteen features (F1–F18). Everything in sections 1–11 still holds;
+this section adds to it. Table, view, flag, option, CLI and unit
+**names** in this section are the contract; exact column projections,
+CLI subcommand spelling beyond `substrate warehouse`, and prune scope
+are **confirm-at-join** — the code lanes confirm the actuals against the
+synced sources and may adapt projections, and this runbook is corrected
+in the same wave where they do.
+
+### 12.1 New tables (F1, F4)
+
+Every new table carries `content_hash STRING` and `ingested_at TIMESTAMP`
+and dedupes by `content_hash`, exactly like the v1.12/v1.13 tables:
+
+| Table | Source of truth | Notes |
+|---|---|---|
+| `wh_hindsight_bank_stats` | Hindsight, read-only via its plane client | per-bank stats for the configured banks (F1) |
+| `wh_anda_settlements` | Anda, direct read-only source via its plane client | Anda settlement records in the synced scope (F4) |
+
+Either source unconfigured/down ⇒ its table syncs zero rows for that run
+and `wh_sync_runs` records the honest status; other sources still sync.
+Never fabricate a success row (the §11.3 honesty rule, extended).
+
+### 12.2 New views (F5–F9)
+
+Views are created by the sync after their source tables land, and are
+derived twice over (a cheaper read, never new truth):
+
+| View | Reads |
+|---|---|
+| `wh_v_anda_recall_trend` | per-window Anda recall runs/hits trend over `wh_anda_recall_runs` (F5) |
+| `wh_v_anchor_coverage` | anchor hours present vs expected over `wh_anchors`; names missing hours (F6) |
+| `wh_v_error_burn` | error/failure counts per window over the synced error rows (F7) |
+| `wh_v_resource_usage` | per-kind counts/newest update over `wh_resources` (F8) |
+| `wh_v_graph_blocked` | graphs whose synced state says blocked (F9) |
+
+Exact projections are confirm-at-join (CONTEXT.md F5–F9); the view names
+do not change without a CONTEXT+ADR update. Empty source table ⇒ empty
+view, not an error.
+
+### 12.3 Warehouse read flags (F2, F3, F17) — default off, shadow first
+
+Two warehouse-plane flags, mode `off|shadow|enforce`, **default `off`**:
+
+| Flag | Effect under `enforce` |
+|---|---|
+| `SUBSTRATE_WAREHOUSE_BRIEF` | the brief gains a warehouse-derived section (F2) |
+| `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` | `memory_search` merges warehouse-only hits (F3) |
+
+- **`off` (default, and unset/invalid):** served bytes are byte-identical
+  to v1.13. This is the rollback position for F2/F3: unset the flag (or
+  any invalid value, which names the variable at boot and falls back to
+  `off`) and restart — no flush, no migration.
+- **`shadow`:** the warehouse read runs and the would-include /
+  would-merge counters move (F17); served bytes do not change. Run
+  shadow for a few days and read the counters before considering
+  `enforce`.
+- **`enforce`:** warehouse lines are served once (deduped against
+  authoritative hits by entry id), each labelled derived-from-warehouse
+  with its `ingested_at` — in brief/search text, never presented as an
+  authoritative-plane answer. Any warehouse error degrades fail-open to
+  today's answer.
+
+Registry rows for both flags are owned by the registry lane
+(`flag-registry.ts` + `.env.example`); unset or invalid must never crash
+boot and never change a byte. Setting either flag to `enforce` in
+production is an operator decision taken on shadow evidence, not a lane
+decision (ADR 0018 operator gates).
+
+### 12.4 Search `kind` + coverage `docsStale` (F10, F11)
+
+`warehouse_search` opts are now
+`{surface?: string, kind?: "memory"|"event"|"resource"|"doc"}` (F10).
+`kind` restricts hits to its warehouse table family (`wh_memory`,
+`wh_events`, `wh_resources`, `wh_docs`); both opts unset is
+byte-identical to the v1.13 `{surface}` search. An unknown `kind` is
+refused by the tool schema; values pass through the pure escaping
+builders only.
+
+The coverage answer gains optional `docsStale?: number` (F11): the
+count of `wh_docs` rows older than the D5 freshness bound
+(`SUBSTRATE_DATABEND_FRESHNESS_S`; fallback behaviour when the flag is
+unset is confirm-at-join). The field is absent when it cannot be
+computed honestly — never a fabricated zero — and pre-F11 callers
+ignoring it see no shape break.
+
+### 12.5 CLI: `substrate warehouse` (F13)
+
+Operator surface under `substrate warehouse` (spelling confirm-at-join;
+semantics are the contract, per §4's note):
+
+```bash
+substrate warehouse sync --dry-run   # reads sources, writes nothing
+substrate warehouse sync             # one wh_sync_runs row per real run
+substrate warehouse status           # per-table counts + freshness verdicts
+substrate warehouse coverage         # §5 counts (+ docsStale when computable)
+substrate warehouse prune --dry-run  # F14: list candidates, delete nothing
+substrate warehouse prune            # delete only the listed derived artefacts
+```
+
+The CLI delegates to the databend plane client — there is no second SQL
+path. Errors name variables, never values; an unconfigured plane answers
+fail-open with the plane's closed reason labels, exactly as the MCP
+tools do.
+
+### 12.6 Prune procedure (F14)
+
+Prune is the first relief path for warehouse weight (ahead of §9's manual
+tarball cleanup and §7's drop-and-rebuild):
+
+1. `substrate warehouse prune --dry-run` — lists candidates (old backup
+   tarballs and/or unreachable derived rows; exact scope confirm-at-join)
+   and deletes nothing.
+2. Confirm the list contains no live table and no volume content.
+3. `substrate warehouse prune` — deletes only the listed artefacts and
+   reports counts.
+
+Guard rails: never prune `databend-data` or live tables without a fresh
+§6/§12.7 backup; if the procedure cannot prove that precondition it
+refuses (confirm-at-join: refusal shape) rather than deleting. Source
+stores are never touched — counts before/after are the proof.
+
+### 12.7 Backup units (F12) — staged in-wave, installed live post-merge
+
+`substrate-databend-backup.service` + `substrate-databend-backup.timer`
+(staged under the infra units tree, confirm-at-join) automate §6: tar the
+`databend-data` volume, record the sha256, keep the tarball off-box
+rules from §6. The service touches the volume only; credentials appear
+by env-var name only, never in the unit or its output.
+
+**Install posture (HITL):** code lanes stage the units and verify them
+(`systemd-analyze verify` clean); only the orchestrator installs them
+live, **post-merge** — `daemon-reload`, enable the timer, one manual
+pass, digest recorded in STATE.md. Until that install record exists F12
+is `pending post-merge install`, not passed. Manual §6 remains valid
+whether or not the timer is installed.
+
+### 12.8 Parity procedure (F15)
+
+Warehouse↔source parity, report-only, run after any sync you intend to
+trust (and as the post-merge fabric re-proof in PLAN.md W5):
+
+1. Per table: compare the warehouse count against the source count and
+   the newest `ingested_at` against the last sync time (§5 query,
+   extended to all 15 tables — §12.9).
+2. Spot-check `content_hash` on a few ids per table against the source.
+3. Where the v1.13 G4 reconcile pair covers the table, it is the engine;
+   gaps it does not cover are named by the direct queries above
+   (confirm-at-join).
+
+Expected on a clean sync: every table `match`. A deliberately partial
+sync must be named as drift (table + both counts) — a parity run that
+reports full match on an unchecked table is itself a finding. The
+procedure writes nothing to any source store or to the warehouse;
+repair is always a re-sync (§4), never a hand-edit.
+
+### 12.9 Rebuild including the v1.14 estate (F18)
+
+Section 7/§11.6's procedure is unchanged in shape and now covers the
+full estate: drop **only** `substrate_warehouse`, re-run the sync
+(dry-run first) so all **15 tables** (`wh_events`, `wh_memory`,
+`wh_graph_nodes`, `wh_resources`, `wh_docs`, `wh_anchors`, `wh_sync_runs`,
+`wh_graph_edges`, `wh_graph_steps`, `wh_phase_state`, `wh_anda_decisions`,
+`wh_anda_recall_runs`, `wh_anda_formation`, `wh_hindsight_bank_stats`,
+`wh_anda_settlements`) plus all **10 views** (the five §11.2 views and
+`wh_v_anda_recall_trend`, `wh_v_anchor_coverage`, `wh_v_error_burn`,
+`wh_v_resource_usage`, `wh_v_graph_blocked`) are recreated. The Anda and
+Hindsight legs are read-only; with either source down the rebuild still
+succeeds with its tables empty and honestly labelled, and a later sync
+fills them. Finish with §5's coverage check extended to the new tables
+(`docsStale` included when computable) and the §12.8 parity run; a
+zero-row table with a non-empty source is a sync gap, not an empty truth.
+
+**Status of this section:** docs landed with Phase 109 planning; the
+live install of the backup units and the container proof (sync + view
+SELECTs + rebuild drill + parity run + fabric re-proof against
+`127.0.0.1:18000`) are the orchestrator's post-merge steps (§12.7,
+PLAN.md ship gate) — until those records exist, treat v1.14 live
+behaviour as pending post-merge proof, not passed. Rollback is
+unchanged and now two-deep: unset `DATABEND_URL` and restart (plane
+reads `unconfigured`, zero truth loss, §8), and/or set
+`SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` to
+`off` (F2/F3 bytes revert to v1.13 exactly).

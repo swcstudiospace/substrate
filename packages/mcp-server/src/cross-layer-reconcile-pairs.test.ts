@@ -27,6 +27,7 @@ import {
 	applyCacheIndexRepair,
 	planCacheIndexRepair,
 	reconcileCacheIndex,
+	reconcileDatabendIndex,
 	reconcileIndexLedger,
 	runPairReconcile,
 } from "./cross-layer-reconcile-pairs.ts";
@@ -445,7 +446,7 @@ describe("the scheduled comparison", () => {
 	test("both pairs clean on a consistent graph, with zero writes across every fake", async () => {
 		const spy = new WriteSpy();
 		const nodes = [node("n1", 2)];
-		const { indexLedger, cacheIndex } = await runPairReconcile(
+		const { indexLedger, cacheIndex, databendIndex } = await runPairReconcile(
 			GRAPH,
 			deps({
 				ledger: new FakeLedger(["e1"]),
@@ -456,7 +457,83 @@ describe("the scheduled comparison", () => {
 		);
 		expect(indexLedger.verdict).toBe("clean");
 		expect(cacheIndex.verdict).toBe("clean");
+		expect(databendIndex.state).toBe("unknown");
 		expect(spy.writes).toEqual([]);
+	});
+});
+
+/** An index whose memory read fails but whose nodes read answers: one side unknown, the other still counted. */
+class ThrowingMemoryIndex implements PairIndex {
+	graphMemory = async () => {
+		throw new Error("index down");
+	};
+	async graphNodes() {
+		return [node("n1", 1)];
+	}
+}
+
+/** An index whose memory page is truncated: its row count is a partial page, never a total. */
+class TruncatedMemoryIndex implements PairIndex {
+	async graphMemory() {
+		return { rows: [memoryRow("m1", "e1")], truncated: true };
+	}
+	async graphNodes() {
+		return [node("n1", 1)];
+	}
+}
+
+describe("index to databend warehouse: counts only, and it never throws", () => {
+	test("aligned counts are in-sync with per-side counts, and write nothing", async () => {
+		const spy = new WriteSpy();
+		const report = await reconcileDatabendIndex(
+			GRAPH,
+			{ index: new FakeIndex([memoryRow("m1", "e1"), memoryRow("m2", "e2")], [node("n1", 1)], spy) },
+			{ warehouseTables: { wh_memory: 2, wh_graph_nodes: 1 } },
+		);
+		expect(report).toEqual({
+			pair: "databend-index",
+			graphId: GRAPH,
+			state: "in-sync",
+			counts: { indexMemoryEntries: 2, indexGraphNodes: 1, warehouseMemoryEntries: 2, warehouseGraphNodes: 1 },
+		});
+		expect(spy.writes).toEqual([]);
+	});
+
+	test("drifted warehouse counts are count-drift", async () => {
+		const spy = new WriteSpy();
+		const report = await reconcileDatabendIndex(
+			GRAPH,
+			{ index: new FakeIndex([memoryRow("m1", "e1")], [node("n1", 1)], spy) },
+			{ warehouseTables: { wh_memory: 7, wh_graph_nodes: 1 } },
+		);
+		expect(report.state).toBe("count-drift");
+		expect(report.counts.warehouseMemoryEntries).toBe(7);
+		expect(report.counts.indexMemoryEntries).toBe(1);
+	});
+
+	test("missing warehouse counts are unknown with nulls, and invalid counts read null", async () => {
+		const spy = new WriteSpy();
+		const index = new FakeIndex([memoryRow("m1", "e1")], [node("n1", 1)], spy);
+		const missing = await reconcileDatabendIndex(GRAPH, { index });
+		expect(missing.state).toBe("unknown");
+		expect(missing.counts).toEqual({ indexMemoryEntries: 1, indexGraphNodes: 1, warehouseMemoryEntries: null, warehouseGraphNodes: null });
+		const invalid = await reconcileDatabendIndex(GRAPH, { index }, { warehouseTables: { wh_memory: -1, wh_graph_nodes: 1.5 } });
+		expect(invalid.state).toBe("unknown");
+		expect(invalid.counts.warehouseMemoryEntries).toBeNull();
+		expect(invalid.counts.warehouseGraphNodes).toBeNull();
+	});
+
+	test("an index read that fails counts null on that side and still never throws", async () => {
+		const report = await reconcileDatabendIndex(GRAPH, { index: new ThrowingMemoryIndex() }, { warehouseTables: { wh_memory: 4, wh_graph_nodes: 1 } });
+		expect(report.state).toBe("unknown");
+		expect(report.counts.indexMemoryEntries).toBeNull();
+		expect(report.counts.indexGraphNodes).toBe(1);
+	});
+
+	test("a truncated index read is unknown, not a partial total", async () => {
+		const report = await reconcileDatabendIndex(GRAPH, { index: new TruncatedMemoryIndex() }, { warehouseTables: { wh_memory: 1, wh_graph_nodes: 1 } });
+		expect(report.state).toBe("unknown");
+		expect(report.counts.indexMemoryEntries).toBeNull();
 	});
 });
 

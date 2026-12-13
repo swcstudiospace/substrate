@@ -420,3 +420,35 @@ v1.13 (Phase 108, ADR [0017](adr/0017-databend-anda-warehouse-enhancements.md); 
 - **Fabric + reconcile (G4):** the `databend` fabric row reports the full 13-table + 5-view estate (counts, newest `ingested_at`, freshness) and is `unconfigured` — never `ok` — with `DATABEND_URL` unset; a report-only reconcile pair names warehouse-vs-source count drift per table and writes nothing.
 - **Rebuild:** drop `substrate_warehouse` and re-sync all sources including the read-only Anda leg recreates all 13 tables and 5 views (runbook section 11.6); with Anda down the three `wh_anda_*` tables come back empty and labelled. Rollback unchanged: unset `DATABEND_URL` — zero truth loss.
 - **Proof status:** live container proof is run later by the orchestrator against the live loopback container (`container-proof` HITL); until recorded, v1.13 live behaviour is pending proof, not passed. No deploy ships with this phase.
+
+## Databend & Anda features (v1.14, phase 109)
+
+v1.14 (Phase 109, ADR [0018](adr/0018-databend-anda-features-v114.md); runbook [databend-warehouse](runbooks/databend-warehouse.md) section 12; plan `.planning/phases/109-databend-anda-features/PLAN.md`; Linear SPE-47878, waves W1-W5 SPE-47879..SPE-47883; predecessors SPE-47693, SPE-47816) adds eighteen features (F1-F18) over the v1.13 derived warehouse above. Authoritative roles are unchanged — the ledger, index, cache, memory, docs, TEI, Hindsight and Anda planes keep their owners — and the warehouse stays derived, fail-open, and rebuildable. Table/view **names** below are the contract; exact column projections are confirm-at-join (the code lanes confirm actuals against the synced sources).
+
+**New tables** (each also `content_hash STRING` + `ingested_at TIMESTAMP`, dedupe by `content_hash`, one `wh_sync_runs` row per run, redactor first):
+
+| Table | Source of truth | Content |
+|---|---|---|
+| `wh_hindsight_bank_stats` | Hindsight — read-only via its plane client | per-bank stats for the configured banks (F1) |
+| `wh_anda_settlements` | Anda — direct **read-only** source via its plane client | synced Anda settlement records (F4) |
+
+The warehouse grows to **15 tables**. Either new source unconfigured/down ⇒ its table syncs zero rows for that run (honest `wh_sync_runs` status) and reads from it are labelled derived-from-warehouse with `ingested_at` — never presented as a live source answer (ADR 0017 A4 honesty, extended).
+
+**New views** (created by the sync after their source tables land; derived reads, no new truth) — the warehouse grows to **10 views**:
+
+| View | Over |
+|---|---|
+| `wh_v_anda_recall_trend` | `wh_anda_recall_runs` (per-window runs/hits trend) (F5) |
+| `wh_v_anchor_coverage` | `wh_anchors` (hours present vs expected; names missing hours) (F6) |
+| `wh_v_error_burn` | synced error rows (per-window error counts) (F7) |
+| `wh_v_resource_usage` | `wh_resources` (per-kind counts, newest update) (F8) |
+| `wh_v_graph_blocked` | synced graph/phase state (graphs marked blocked) (F9) |
+
+- **Warehouse read flags (F2/F3/F17):** `SUBSTRATE_WAREHOUSE_BRIEF` (brief warehouse section) and `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` (`memory_search` warehouse merge) are warehouse-plane flags, mode `off|shadow|enforce`, **default `off`** — v1.14 ships byte-identical to v1.13. `shadow` runs the warehouse read and counts would-includes (F17) without changing served bytes; `enforce` serves warehouse lines deduped and labelled derived-from-warehouse + `ingested_at`, degrading fail-open to today's answers on any warehouse error. Registry rows are owned by the registry lane (`flag-registry.ts` + `.env.example`); unset/invalid ⇒ `off`, never a crash. `enforce` in production is an operator decision on shadow evidence (ADR 0018).
+- **Search `kind` (F10):** `warehouse_search` opts are `{surface?: string, kind?: "memory"|"event"|"resource"|"doc"}`; `kind` names the warehouse table family (`wh_memory`, `wh_events`, `wh_resources`, `wh_docs`). Both unset is byte-identical to the v1.13 `{surface}` search.
+- **Coverage `docsStale` (F11):** the coverage answer gains optional `docsStale?: number` (stale `wh_docs` count under the D5 freshness bound `SUBSTRATE_DATABEND_FRESHNESS_S`; fallback when unset is confirm-at-join). Additive: absent when not honestly computable, never a fabricated zero.
+- **Fabric (F16):** the `databend` fabric row reports the full 15-table + 10-view estate (counts, newest `ingested_at`, per-table freshness) and is `unconfigured` — never `ok` — with `DATABEND_URL` unset.
+- **Operator surface (F13/F14/F15):** `substrate warehouse` CLI (`sync` incl. `--dry-run`, `status`, `coverage`, `prune`) delegating to the databend plane client; prune is dry-run-first and deletes only listed derived artefacts (never live tables or the volume without a fresh backup); the parity procedure (§12.8) compares per-table counts/newest-ingest/spot hashes warehouse-vs-source, report-only.
+- **Backup (F12):** `substrate-databend-backup.service` / `.timer` are staged in-wave and **installed live post-merge by the orchestrator** (HITL) — until that install record exists, F12 is pending, not passed. Manual runbook §6 backup remains valid meanwhile.
+- **Rebuild:** drop `substrate_warehouse` and re-sync all sources (Anda and Hindsight legs read-only) recreates all 15 tables and 10 views (runbook section 12.9); with a source down its tables come back empty and labelled. Rollback unchanged and two-deep: unset `DATABEND_URL` (zero truth loss) and/or set both warehouse flags to `off` (F2/F3 bytes revert to v1.13 exactly).
+- **Proof status:** the backup-unit install and live container proof (sync + view SELECTs + rebuild drill + parity run + fabric re-proof) are the orchestrator's post-merge steps; until recorded, v1.14 live behaviour is pending post-merge proof, not passed. No deploy ships with this phase.

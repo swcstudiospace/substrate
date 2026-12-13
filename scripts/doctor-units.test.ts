@@ -281,6 +281,7 @@ describe("repo units", () => {
 			"substrate-corpus-sync.service",
 			"substrate-corpus-watch.service",
 			"substrate-cross-layer-reconcile.service",
+			"substrate-databend-backup.service",
 			"substrate-databend-sync.service",
 			"substrate-dispatcher.service",
 			"substrate-docs-canary.service",
@@ -441,6 +442,16 @@ describe("repo units", () => {
 		expect(host?.workingDirectory).toBe(RELEASE_CURRENT);
 		expect(host?.environmentFiles).toEqual([deliveredTo("substrate-host")]);
 		expect(deliveredTo("substrate-host")).toBe("/etc/substrate/substrate-host.env");
+		// The Databend backup (F12) is the databend-sync shape: shared env on the pinned
+		// release, oneshot, and the archive directory declared on the unit so the sandbox
+		// writable-path coverage sees the exact state path it mounts at /backup.
+		const databendBackup = units.find((unit) => unit.name === "substrate-databend-backup.service");
+		expect(databendBackup?.workingDirectory).toBe(RELEASE_CURRENT);
+		expect(databendBackup?.environmentFiles).toEqual([SHARED_ENV_FILE]);
+		expect(databendBackup?.restart).toBeNull();
+		expect(databendBackup?.execStart).toContain("datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8");
+		expect(databendBackup?.execStart).toContain("databend-data:/data:ro");
+		expect(databendBackup?.environment.get("SUBSTRATE_DATABEND_BACKUP_DIR")).toBe("/var/lib/substrate/databend-backup");
 	});
 
 	test("the dry-run command reports no findings and does not claim it wrote anything", () => {

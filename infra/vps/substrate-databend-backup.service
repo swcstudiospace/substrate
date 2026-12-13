@@ -1,0 +1,45 @@
+[Unit]
+Description=Agent Substrate Databend warehouse nightly backup: gzipped tarball of the databend-data volume into the state directory (substrate-databend-backup.timer; staged, opt-in; the warehouse is derived, so rebuild from the authoritative stores is the recovery of record)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target substrate-prod-databend.service docker.service
+Wants=network-online.target docker.service
+ConditionPathExists=/usr/bin/docker
+
+[Service]
+Type=oneshot
+Slice=substrate.slice
+MemoryMax=512M
+CPUQuota=25%
+Nice=15
+IOSchedulingClass=idle
+TasksMax=256
+UMask=0077
+TimeoutStartSec=1800
+# One pass: the pinned Databend image tarballs the databend-data volume read-only
+# into the state directory and keeps the three newest archives. Measured 2026-12-13:
+# /usr/bin/tar and /usr/bin/gzip exist in datafuselabs/databend@sha256:847b20b0cfba...,
+# and --entrypoint sh is required because the image entrypoint starts the server
+# and ignores these arguments. Nothing here stops or restarts the live warehouse
+# container; the backup is a convenience copy (docs/runbooks/databend-warehouse.md
+# section 6), never the recovery of record. Staged, not installed; the timer is
+# substrate-databend-backup.timer.
+EnvironmentFile=-/etc/substrate/substrate.env
+WorkingDirectory=/opt/agent-substrate/current
+Environment=SUBSTRATE_DATABEND_BACKUP_DIR=/var/lib/substrate/databend-backup
+ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "tar czf /backup/databend-$$(date +%Y%m%dT%H%M%S).tar.gz -C /data . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
+StateDirectory=substrate/databend-backup
+StateDirectoryMode=0700
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-databend-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/substrate/databend-backup
+ProtectHome=false
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -125,12 +125,12 @@ function databendRow(facts: FabricFacts, checkedAt: string): FabricResourceStatu
 	return { ...row, detail: { version, database, latencyMs } };
 }
 
-/** The Anda nexus's row: its class is its URL's, and a configured one carries the version, the latency and the lifecycle the client saw. */
+/** The Anda nexus's row: its class is its URL's, and a configured one carries the version, the latency, the lifecycle and any counted operation outcomes the client saw. */
 function andaRow(facts: FabricFacts, checkedAt: string): FabricResourceStatus {
 	const row = serviceRow("anda", facts.anda.endpointClass ?? "unset", facts.services.anda, checkedAt);
 	if (!facts.services.anda.configured) return row;
-	const { version, latencyMs, lifecycle } = facts.anda;
-	return { ...row, detail: { version, latencyMs, lifecycle } };
+	const { version, latencyMs, lifecycle, operations } = facts.anda;
+	return { ...row, detail: { version, latencyMs, lifecycle, ...(operations !== undefined ? { operations } : {}) } };
 }
 
 function serviceRow(

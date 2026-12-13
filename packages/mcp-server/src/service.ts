@@ -34,7 +34,7 @@ import {
 } from "@substrate/observability";
 import { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
-import { composeBriefSections, type BriefOptions, type BriefRequest, type BriefSource } from "./brief.ts";
+import { composeBriefSections, readWarehouseSnapshot, WAREHOUSE_BRIEF_CAP_MS, type BriefOptions, type BriefRequest, type BriefSource, type WarehouseBriefSnapshot } from "./brief.ts";
 import {
 	briefStateLine,
 	decodeSections,
@@ -205,7 +205,7 @@ import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, p
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
-import { createDatabendClient, databendOp, type DatabendClient } from "./planes/databend.ts";
+import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import type { NexusPort } from "./anda/port.ts";
@@ -1078,6 +1078,10 @@ export interface SubstrateObserver {
 	corpusGolden?(sample: { recall5: number }): void;
 	/** One brief's use of the recall snapshot (uplift-4 S5), recorded when `SUBSTRATE_BRIEF_RECALL` is not `off`. `surface` is bounded to the surface list. */
 	briefRecall?(sample: { surface: string; result: BriefRecallResult }): void;
+	/** One brief's warehouse line (F2, `SUBSTRATE_WAREHOUSE_BRIEF`): `shadow` composed and counted without serving, `included` served under enforce, `unavailable` when the read answered nothing. Actorless, like the substrate.warehouse.brief counter it feeds. */
+	warehouseBrief?(sample: { result: "shadow" | "included" | "unavailable" }): void;
+	/** One memory search's warehouse merge (F3, `SUBSTRATE_WAREHOUSE_MEMORY_MERGE`): deduped would-add hits counted under shadow, merged hits served under enforce. */
+	warehouseMemoryMerge?(sample: { result: "shadow" | "merged" | "unavailable"; count: number }): void;
 	/** One recall prefetch attempt (uplift-4 S5). `surface` is bounded to the surface list. */
 	recallPrefetch?(sample: { surface: string; result: RecallPrefetchResult }): void;
 	/** The retain outbox's state (uplift-4 S5): size, oldest parked entry's age and durability, read in-process. */
@@ -2659,14 +2663,21 @@ export class Substrate {
 			const recallOptions = recallRead === null || !recallActive ? {} : this.recallBriefOptions(request, recallRepo, () => {
 				recallCut = true;
 			});
+			// F2: with the warehouse brief `off` none of this runs and every key and text is today's.
+			const warehouseMode = this.config.warehouseBrief;
+			// Set when a compose's warehouse read answered nothing: that brief is served without the line, so it is not stored.
+			let warehouseCut = false;
+			const warehouseOptions = this.warehouseBriefOptions(() => {
+				warehouseCut = true;
+			});
 			// A brief no caller asked for, the preloader's, reports no recall metric.
 			const noteRecall = (served: readonly BriefSection[] | null, detail: BriefDetail): Promise<void> =>
 				observed ? this.noteBriefRecall(request, recallRead, served, detail) : Promise.resolve();
 			// One compose, parameterised by where it reports its lease note and failed sources, so a
 			// background refresh never touches this call's `failed` (S4) and every caller gets the
 			// brief as sections (S1).
-			const compose = (into: Array<number | null>, lost: BriefSource[]): Promise<BriefSection[]> =>
-				composeBriefSections(
+			const compose = async (into: (number | null)[], lost: BriefSource[]) => {
+				const sections = await composeBriefSections(
 					request,
 					{ index: this.index, greptime: this.greptime },
 					(at) => {
@@ -2679,6 +2690,7 @@ export class Substrate {
 						...this.briefOptions,
 						granted: this.memoryGrant(request.surface),
 						...recallOptions,
+						...warehouseOptions,
 						...this.freshnessBriefOptions(request),
 						...this.driftBriefOptions(),
 						...this.docsBriefOptions(),
@@ -2691,6 +2703,17 @@ export class Substrate {
 						...(recallOptions.recall === undefined ? {} : { recall: { ...recallOptions.recall, capMs: Math.max(0, started + BRIEF_RECALL_CAP_MS - performance.now()) } }),
 					},
 				);
+				// F2 shadow: compose the warehouse reading and count it, but serve exactly today's sections.
+				if (warehouseMode === "shadow" && this.databendClient.configured) {
+					try {
+						const snap = await readWarehouseSnapshot(() => this.warehouseBriefSnapshot(), WAREHOUSE_BRIEF_CAP_MS);
+						this.observer.warehouseBrief?.({ result: snap === null ? "unavailable" : "shadow" });
+					} catch (cause) {
+						process.stderr.write(`[substrate] brief: warehouse metric unavailable — ${redact(String(cause)).slice(0, 200)}\n`);
+					}
+				}
+				return sections;
+			};
 			// The last-good snapshot: the rendered text, its sections (so it can be served compact and
 			// as stale-while-revalidate), when it was composed and when it stops being true.
 			// Sections go into the snapshot only when they would decode again: a value `decodeSections` rejects
@@ -2699,7 +2722,7 @@ export class Substrate {
 				const decodable = decodeSections(encodeSections(sections)) !== null;
 				// Without sections the fallback cannot strip recall later, so the text saved then is rendered
 				// without it: the stored snapshot never carries derived recall.
-				const saved = decodable ? text : renderFullBrief(sections.filter((section) => section.id !== "recall"));
+				const saved = decodable ? text : renderFullBrief(sections.filter((section) => section.id !== "recall" && section.id !== "warehouse"));
 				this.lastExpiredMemoryLines = saved.split(" — expired").length - 1;
 				return this.cache.put(
 					"brief-snapshot",
@@ -2723,6 +2746,8 @@ export class Substrate {
 				...recallKey(recallActive ? recallMode : "off", recallActive ? this.recallBankOf(request.surface) : null),
 				// Only an enforcing, active recall shows the scope's lines, so only that brief gets the scope's key part.
 				...recallScopeKey(recallActive && recallMode === "enforce" ? this.config.contextualRecall.recallScope : "off"),
+				// The warehouse mode changes the rendered text under enforce, so it is in every key the text lives under. Empty otherwise, so those keys stand.
+				...(warehouseMode === "enforce" ? { warehouseBrief: "enforce" as const } : {}),
 			};
 			// Phase 67: the live session sections start now, with the brief, so they share its deadline instead of beginning after it.
 			// Empty at once with `SUBSTRATE_BRIEF_SESSIONS` off. Never rejects.
@@ -2751,7 +2776,7 @@ export class Substrate {
 					...(recallMode === "enforce" ? [RECALL_GENERATION_KEY] : []),
 				],
 				refreshAt: () => noted.at(-1) ?? null,
-				store: (value: string) => failed.length === 0 && !recallCut && decodeSections(value) !== null,
+				store: (value: string) => failed.length === 0 && !recallCut && !warehouseCut && decodeSections(value) !== null,
 				load: async () => {
 					loaded = true;
 					liveSections = await compose(noted, failed);
@@ -2787,7 +2812,7 @@ export class Substrate {
 										load: async () => encodeSections(await compose(refreshNoted, refreshFailed)),
 										refreshAt: () => refreshNoted.at(-1) ?? null,
 										// The same rule as the foreground write: a value `decodeSections` would reject is not stored, so the stale one is kept.
-										store: (value: string) => refreshFailed.length === 0 && !recallCut && decodeSections(value) !== null,
+										store: (value: string) => refreshFailed.length === 0 && !recallCut && !warehouseCut && decodeSections(value) !== null,
 										stored: async (value: string) => {
 											const fresh = decodeSections(value);
 											if (fresh !== null) await keep(renderFullBrief(fresh), fresh, refreshNoted.at(-1) ?? null);
@@ -2824,7 +2849,7 @@ export class Substrate {
 			const live = extra.length === 0 ? composed : renderFullBrief(served);
 			const profileSurface = bearerSurface ?? request.surface;
 			if (failed.length === 0) {
-				if (loaded && !recallCut) {
+				if (loaded && !recallCut && !warehouseCut) {
 					await keep(composed, sections, noted.at(-1) ?? null);
 				}
 				const detail = this.servedBrief(live, served, "complete", failed, null, requestedProfile, profileSurface, staleAgeS);
@@ -2845,7 +2870,7 @@ export class Substrate {
 			// A snapshot is served because a live source is down: it never carries derived recall, whose age is
 			// bounded only for a brief composed live. The sections are filtered and the text re-rendered from them.
 			const stored = parseSections(snapshot.sections);
-			const snapshotSections = stored === null ? null : stored.filter((section) => section.id !== "recall");
+			const snapshotSections = stored === null ? null : stored.filter((section) => section.id !== "recall" && section.id !== "warehouse");
 			const snapshotText =
 				stored !== null && snapshotSections !== null && snapshotSections.length !== stored.length
 					? `_(substrate brief snapshot from ${snapshot.at}; live sources degraded: ${failed.join(", ")})_\n${renderFullBrief(snapshotSections)}`
@@ -3100,6 +3125,43 @@ export class Substrate {
 				return hindsight === null ? health : { ...health, relationsBank: bankForSurface(hindsight, RELATION_BANK_SURFACE) };
 			},
 		};
+	}
+
+	/**
+	 * The compose options the warehouse brief adds (F2): the coverage read only in `enforce` (the
+	 * shadow text is exactly today's; shadow composes and counts in the compose wrapper). `onAbsent`
+	 * runs when the read answered nothing, so that compose is not stored. A metric never fails the brief.
+	 */
+	private warehouseBriefOptions(onAbsent: () => void) {
+		if (this.config.warehouseBrief !== "enforce" || !this.databendClient.configured) return {};
+		return {
+			warehouse: () => this.warehouseBriefSnapshot(),
+			noteWarehouse: (result: "included" | "absent") => {
+				if (result === "absent") onAbsent();
+				try {
+					this.observer.warehouseBrief?.({ result: result === "included" ? "included" : "unavailable" });
+				} catch (cause) {
+					process.stderr.write(`[substrate] brief: warehouse metric unavailable — ${redact(String(cause)).slice(0, 200)}\n`);
+				}
+			},
+		};
+	}
+
+	/** The warehouse coverage reading as a brief snapshot, or null when the warehouse answers nothing. Fail-open: never throws. */
+	private async warehouseBriefSnapshot() {
+		try {
+			const answer = await this.databendClient.coverage();
+			if (!answer.ok) return null;
+			const coverage = answer.coverage;
+			let newest: string | null = null;
+			for (const table of coverage.tables) {
+				if (table.newestIngestedAt !== null && (newest === null || table.newestIngestedAt > newest)) newest = table.newestIngestedAt;
+			}
+			const snapshot: WarehouseBriefSnapshot = { database: coverage.database, tables: coverage.tables.length, totalRows: coverage.totalRows, newestIngestedAt: newest, docsStale: coverage.docsStale };
+			return snapshot;
+		} catch {
+			return null;
+		}
 	}
 
 
@@ -3830,6 +3892,8 @@ export class Substrate {
 				repo: callerRepo,
 				shape: "merged-v3",
 				...this.expiryKey(includeExpired),
+				// F3: the warehouse merge mode changes the reply, so it is in the key when not off. Empty under off, so those keys stand.
+				...(this.config.warehouseMemoryMerge === "off" ? {} : { warehouseMemoryMerge: this.config.warehouseMemoryMerge }),
 			},
 			// The merged search holds a Hindsight recall, so under `narrow` it lists the recall generation too.
 			generations: this.memoryGenerations(true),
@@ -3838,12 +3902,16 @@ export class Substrate {
 			// must not sit in the cache: the next search re-probes the plane.
 			store: (merged) => !merged.degraded,
 			load: async () => {
+				// F3: the warehouse leg starts with the others, in parallel, under the warehouse client's own timeout; off starts nothing.
+				const warehouseRead = this.config.warehouseMemoryMerge === "off" ? null : this.warehouseMemoryHits(query, limit);
 				const [entries, recall] = await Promise.all([
 					this.index ? this.index.searchMemory(query, scope, limit, includeSuperseded, read) : Promise.resolve([]),
 					this.recallUncounted({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo),
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
-				return this.andaRecallHook(merged, { query, entries, recall, surface, ...(limit !== undefined ? { limit } : {}) });
+				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, ...(limit !== undefined ? { limit } : {}) });
+				if (warehouseRead === null) return withAnda;
+				return this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
 			},
 		});
 		if (ledger.graphLinked !== true && ledger.causal !== true) return merged;
@@ -3897,6 +3965,79 @@ export class Substrate {
 			}
 			if (extra.length === 0) return merged;
 			return { ...merged, derived: [...merged.derived, ...extra] };
+		} catch {
+			return merged;
+		}
+	}
+
+	/** F3 leg: one warehouse memory search (kind-filtered), fail-open to no hits. Never throws. */
+	private async warehouseMemoryHits(query: string, limit: number | undefined) {
+		try {
+			if (!this.databendClient.configured || query.trim() === "") return [];
+			const answer = await this.databendClient.search(query, limit, { kind: "memory" });
+			return answer.ok ? answer.hits : [];
+		} catch {
+			return [];
+		}
+	}
+
+	/**
+	 * Warehouse memory merge (F3) over a `memory_search` already answered. In shadow the deduped
+	 * would-add hits are counted and discarded; in enforce up to 5 join the derived hits, tagged
+	 * with their warehouse provenance, deduped by id, content hash and normalized text against
+	 * everything already served, and kept to the caller's visibility and requested scope. Never
+	 * throws: a warehouse answer must not fail a search.
+	 */
+	private warehouseMemoryHook(merged: MergedMemoryResults, hits: WarehouseHit[], context: { scope: string | undefined; surface: string; repo: string | null }) {
+		const mode = this.config.warehouseMemoryMerge;
+		if (mode === "off") return merged;
+		try {
+			const seenIds: string[] = [];
+			const seenHashes: string[] = [];
+			const seenTexts: string[] = [];
+			for (const entry of merged.entries) {
+				seenIds.push(entry.id);
+				if (entry.entry_hash) seenHashes.push(entry.entry_hash);
+				seenTexts.push(normalizeRecallText(entry.text));
+			}
+			for (const hit of merged.derived) {
+				seenIds.push(hit.id);
+				if (hit.entry_id) seenIds.push(hit.entry_id);
+				seenTexts.push(normalizeRecallText(hit.text));
+				for (const tag of hit.tags) {
+					if (tag.startsWith("contentHash:")) seenHashes.push(tag.slice("contentHash:".length));
+				}
+			}
+			const additions: DerivedMemoryHit[] = [];
+			for (const hit of hits) {
+				const text = hit.snippet !== "" ? hit.snippet : hit.title;
+				if (text === "") continue;
+				if (hit.id !== "" && seenIds.includes(hit.id)) continue;
+				if (hit.contentHash !== "" && seenHashes.includes(hit.contentHash)) continue;
+				const key = normalizeRecallText(text);
+				if (seenTexts.includes(key)) continue;
+				if (context.scope !== undefined && hit.source !== context.scope) continue;
+				if (!visibleToCaller(hit.source === "" ? undefined : hit.source, undefined, { surface: context.surface, repo: context.repo, granted: this.memoryGrant(context.surface) })) continue;
+				if (hit.id !== "") seenIds.push(hit.id);
+				if (hit.contentHash !== "") seenHashes.push(hit.contentHash);
+				seenTexts.push(key);
+				additions.push({
+					bank: "warehouse",
+					id: hit.id,
+					text,
+					derived: true,
+					tags: ["warehouse:wh_memory", ...(hit.contentHash === "" ? [] : [`contentHash:${hit.contentHash}`])],
+					...(hit.source === "" ? {} : { scope: hit.source }),
+					...(hit.updatedAt === null ? {} : { asOf: hit.updatedAt }),
+				});
+			}
+			try {
+				this.observer.warehouseMemoryMerge?.({ result: mode === "shadow" ? "shadow" : "merged", count: additions.length });
+			} catch (cause) {
+				process.stderr.write(`[substrate] memory search: warehouse merge metric unavailable — ${redact(String(cause)).slice(0, 200)}\n`);
+			}
+			if (mode === "shadow" || additions.length === 0) return merged;
+			return { ...merged, derived: [...merged.derived, ...additions.slice(0, 5)] };
 		} catch {
 			return merged;
 		}
@@ -10423,19 +10564,19 @@ export class Substrate {
 		try {
 			const snapshot = this.databendClient.snapshot();
 			if (!this.databendClient.configured) {
-				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], totalRows: 0 };
+				return { state: "unconfigured", configured: false, database: snapshot.database, version: null, latencyMs: null, tables: [], docsStale: 0, totalRows: 0 };
 			}
 			const probe = await this.databendClient.probe(HEALTH_PROBE_MS);
 			if (!probe.ok) {
-				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], totalRows: 0 };
+				return { state: "unavailable", configured: true, reason: probe.reason, database: snapshot.database, version: snapshot.version, latencyMs: snapshot.latencyMs, tables: [], docsStale: 0, totalRows: 0 };
 			}
 			const coverage = await this.databendClient.coverage();
 			if (!coverage.ok) {
-				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], totalRows: 0 };
+				return { state: "ok", configured: true, database: snapshot.database, version: probe.version, latencyMs: probe.latencyMs, tables: [], docsStale: 0, totalRows: 0 };
 			}
-			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, totalRows: coverage.coverage.totalRows };
+			return { state: "ok", configured: true, database: coverage.coverage.database, version: probe.version, latencyMs: probe.latencyMs, tables: coverage.coverage.tables, docsStale: coverage.coverage.docsStale, totalRows: coverage.coverage.totalRows };
 		} catch {
-			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], totalRows: 0 };
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, version: null, latencyMs: null, tables: [], docsStale: 0, totalRows: 0 };
 		}
 	}
 
@@ -10444,17 +10585,20 @@ export class Substrate {
 	 * `unconfigured` with no hits, a down warehouse answers `unavailable` with the closed reason, and
 	 * neither throws. The limit defaults to 10 in the client and is clamped there to 1..50.
 	 */
-	async warehouseSearch(args: { readonly query: string; readonly limit?: number; readonly surface?: string }) {
+	async warehouseSearch(args: { readonly query: string; readonly limit?: number; readonly surface?: string; readonly kind?: string }) {
 		const rawQuery: unknown = args?.query;
 		const query = typeof rawQuery === "string" ? rawQuery : "";
 		const rawLimit: unknown = args?.limit;
 		const limit = typeof rawLimit === "number" ? rawLimit : undefined;
 		const rawSurface: unknown = args?.surface;
 		const surface = typeof rawSurface === "string" && rawSurface.trim() !== "" ? rawSurface : undefined;
+		const rawKind: unknown = args?.kind;
+		const kind = clampWarehouseHitKind(typeof rawKind === "string" ? rawKind : undefined);
 		try {
 			if (!this.databendClient.configured) return { state: "unconfigured", query, hits: [] };
 			if (query.trim() === "") return { state: "ok", query, hits: [] };
-			const answer = surface !== undefined ? await this.databendClient.search(query, limit, { surface }) : await this.databendClient.search(query, limit);
+			const opts = { ...(surface !== undefined ? { surface } : {}), ...(kind !== undefined ? { kind } : {}) };
+			const answer = surface === undefined && kind === undefined ? await this.databendClient.search(query, limit) : await this.databendClient.search(query, limit, opts);
 			if (!answer.ok) {
 				if (answer.reason === "not-configured") return { state: "unconfigured", query, hits: [] };
 				return { state: "unavailable", reason: answer.reason, query, hits: [] };
@@ -10473,16 +10617,37 @@ export class Substrate {
 		try {
 			const database = this.databendClient.snapshot().database;
 			if (!this.databendClient.configured) {
-				return { state: "unconfigured", configured: false, database, tables: [], totalRows: 0 };
+				return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
 			}
 			const answer = await this.databendClient.coverage();
 			if (!answer.ok) {
-				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], totalRows: 0 };
-				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], totalRows: 0 };
+				if (answer.reason === "not-configured") return { state: "unconfigured", configured: false, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
+				return { state: "unavailable", configured: true, reason: answer.reason, database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
 			}
-			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, totalRows: answer.coverage.totalRows };
+			const andaRecallWorst = await this.andaRecallWorst(answer.coverage.database);
+			return { state: "ok", configured: true, database: answer.coverage.database, tables: answer.coverage.tables, views: answer.coverage.views, docsStale: answer.coverage.docsStale, andaRecallWorst, totalRows: answer.coverage.totalRows };
 		} catch {
-			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], totalRows: 0 };
+			return { state: "unavailable", configured: this.databendClient.configured, reason: "unavailable", database: this.databendClient.snapshot().database, tables: [], views: [], docsStale: 0, andaRecallWorst: null, totalRows: 0 };
+		}
+	}
+
+	/**
+	 * The newest scored Anda recall run's worst recall@K from the warehouse, or null when no
+	 * scored run is mirrored yet or the reading cannot be made. Fail-open: never throws.
+	 */
+	private async andaRecallWorst(database: string) {
+		try {
+			const answer = await this.databendClient.query(buildAndaRecallWorstSql(database));
+			if (!answer.ok) return null;
+			const raw: unknown = answer.rows[0]?.worst;
+			if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+			if (typeof raw === "string" && raw.trim() !== "") {
+				const parsed = Number(raw);
+				return Number.isFinite(parsed) ? parsed : null;
+			}
+			return null;
+		} catch {
+			return null;
 		}
 	}
 
@@ -10686,7 +10851,7 @@ export class Substrate {
 						newestIngestedAt = table.newestIngestedAt;
 					}
 				}
-				return { newestIngestedAt, totalRows: coverage.totalRows };
+				return { newestIngestedAt, totalRows: coverage.totalRows, andaRecallWorst: coverage.andaRecallWorst };
 			},
 			config: {
 				endpointPolicy: dbEndpoints.policy,

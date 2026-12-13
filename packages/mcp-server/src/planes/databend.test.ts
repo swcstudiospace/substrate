@@ -8,12 +8,16 @@ import { BreakerOpenError, type PlaneFetch } from "@substrate/observability";
 import type { DatabendConfig } from "../config.ts";
 import {
 	SEARCH_KIND_ORDER,
+	WAREHOUSE_HIT_KINDS,
 	WH_TABLES,
+	buildAndaRecallWorstSql,
 	WH_VIEWS,
 	buildCoverageSql,
+	buildDocsStaleSql,
 	buildSearchSql,
 	buildViewCountSql,
 	clampSearchLimit,
+	clampWarehouseHitKind,
 	createDatabendClient,
 	databendOp,
 	escapeDatabendString,
@@ -203,6 +207,36 @@ describe("search escaping and bounds", () => {
 		expect(escaped).toContain("surface = 'a\\'b'");
 	});
 
+	test("buildSearchSql kind filter keeps only that branch, and an unknown kind is ignored", () => {
+		expect(WAREHOUSE_HIT_KINDS).toEqual(["memory", "event", "resource", "doc"]);
+		const doc = buildSearchSql("needle", 5, undefined, { kind: "doc" });
+		expect(doc).toContain("wh_docs");
+		expect(doc).not.toContain("wh_memory");
+		expect(doc).not.toContain("wh_resources");
+		expect(doc).not.toContain("wh_events");
+		expect(doc).not.toContain("UNION ALL");
+		const memory = buildSearchSql("needle", 5, undefined, { kind: "memory", surface: "omp" });
+		expect(memory).toContain("wh_memory");
+		expect(memory).toContain("surface = 'omp'");
+		expect(memory).not.toContain("wh_docs");
+		const junk = buildSearchSql("needle", 5, undefined, { kind: "bogus" as never });
+		expect(junk).toContain("wh_memory");
+		expect(junk).toContain("wh_docs");
+		expect(clampWarehouseHitKind("event")).toBe("event");
+		expect(clampWarehouseHitKind("bogus")).toBeUndefined();
+		expect(clampWarehouseHitKind(undefined)).toBeUndefined();
+	});
+
+	test("search with a kind sends only that branch", async () => {
+		const fake = fakeDatabend([queryResponse(["kind", "id", "title", "snippet", "source", "content_hash", "updated_at"], [["doc", "d1", "T", "S", "p", "h", null]])]);
+		const { client } = clientFor(CONFIG, fake.fetch);
+		const answer = await client.search("needle", 5, { kind: "doc" });
+		expect(answer.ok).toBe(true);
+		const sql = sqlOf(fake.calls[0] as Call);
+		expect(sql).toContain("wh_docs");
+		expect(sql).not.toContain("wh_memory");
+	});
+
 	test("search parses hits onto the WarehouseHit shape, and an empty term sends nothing", async () => {
 		const hit = queryResponse(
 			["kind", "id", "title", "snippet", "source", "content_hash", "updated_at"],
@@ -230,7 +264,7 @@ describe("coverage", () => {
 	});
 
 	test("buildViewCountSql counts one view by name", () => {
-		expect(WH_VIEWS).toHaveLength(5);
+		expect(WH_VIEWS).toHaveLength(10);
 		expect(buildViewCountSql("wh_v_steering")).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_v_steering");
 		expect(buildViewCountSql("wh_v_loop_coverage", "other_db")).toContain("other_db.wh_v_loop_coverage");
 	});
@@ -257,10 +291,47 @@ describe("coverage", () => {
 					{ table: "wh_v_steering", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_loop_coverage", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_anda_formation_health", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anchor_coverage", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_resource_usage", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_graph_blocked", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_error_burn", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_anda_recall_trend", rows: 0, newestIngestedAt: null },
 				],
+				docsStale: 0,
 				totalRows: 15,
 			},
 		});
+	});
+
+	test("buildDocsStaleSql counts docs older than the newest doc stamp minus 7 days", () => {
+		const sql = buildDocsStaleSql();
+		expect(sql).toContain("substrate_warehouse.wh_docs");
+		expect(sql).toContain("coalesce(updated_at, ingested_at)");
+		expect(sql).toContain("INTERVAL 7 DAY");
+		expect(buildDocsStaleSql("other_db")).toContain("other_db.wh_docs");
+	});
+
+	test("buildAndaRecallWorstSql reads the newest scored run's worst column", () => {
+		const sql = buildAndaRecallWorstSql();
+		expect(sql).toContain("substrate_warehouse.wh_anda_recall_runs");
+		expect(sql).toContain("CAST(worst_recall_at_k AS DOUBLE) AS worst");
+		expect(sql).toContain("scored = 'true'");
+		expect(sql).toContain("ORDER BY ran_at DESC");
+		expect(sql).toContain("LIMIT 1");
+		expect(buildAndaRecallWorstSql("other_db")).toContain("other_db.wh_anda_recall_runs");
+	});
+
+	test("coverage folds the stale-docs count in, and a failed stale count reads 0", async () => {
+		const mkTables = (): Response => queryResponse(["table_name", "rows", "newest_ingested_at"], [["wh_docs", "9", "2026-01-08 00:00:00"]]);
+		const mkView = (): Response => queryResponse(["rows"], [[0]]);
+		const stale = fakeDatabend([mkTables(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), mkView(), queryResponse(["rows"], [["4"]])]);
+		const ok = await clientFor(CONFIG, stale.fetch).client.coverage();
+		expect(ok.ok).toBe(true);
+		if (ok.ok) expect(ok.coverage.docsStale).toBe(4);
+		const broken = fakeDatabend([mkTables(), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down"), new Error("down")]);
+		const soft = await clientFor(CONFIG, broken.fetch).client.coverage();
+		expect(soft.ok).toBe(true);
+		if (soft.ok) expect(soft.coverage.docsStale).toBe(0);
 	});
 });
 

@@ -45,7 +45,7 @@ export type WhTable = (typeof WH_TABLES)[number];
  * `ingested_at` of their own, so coverage counts rows only (newest stays null) and a view
  * that cannot be counted fails soft to 0 rather than failing the tables' reading.
  */
-export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health"] as const;
+export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend"] as const;
 export type WhView = (typeof WH_VIEWS)[number];
 
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */
@@ -59,9 +59,19 @@ export interface WarehouseHit {
 	updatedAt: string | null;
 }
 
-/** Optional search refinements. `surface` filters only the tables that carry a surface column. */
+/** The warehouse search hit kinds, the closed set a `kind` filter may name. */
+export const WAREHOUSE_HIT_KINDS = ["memory", "event", "resource", "doc"] as const;
+export type WarehouseHitKind = (typeof WAREHOUSE_HIT_KINDS)[number];
+
+/** Optional search refinements. `surface` filters only the tables that carry a surface column; `kind` restricts the search to one table's branch. */
 export interface WarehouseSearchOptions {
 	surface?: string;
+	kind?: WarehouseHitKind;
+}
+
+/** A runtime `kind` value clamped to the closed set: anything else (an untyped caller passing junk) is no filter, the way `clampSearchLimit` treats a bad limit. */
+export function clampWarehouseHitKind(kind: WarehouseHitKind | string | undefined): WarehouseHitKind | undefined {
+	return (WAREHOUSE_HIT_KINDS as readonly string[]).includes(kind ?? "") ? (kind as WarehouseHitKind) : undefined;
 }
 
 /** Per-table warehouse coverage: a row count and the newest `ingested_at`, stringified. */
@@ -76,6 +86,8 @@ export interface WarehouseCoverage {
 	database: string;
 	tables: WarehouseTableCoverage[];
 	views: WarehouseTableCoverage[];
+	/** Docs whose updated stamp (ingested fallback) is older than the newest doc stamp minus 7 days; 0 when that count could not be read. */
+	docsStale: number;
 	totalRows: number;
 }
 
@@ -163,20 +175,23 @@ export const SEARCH_KIND_ORDER = ["memory", "resource", "doc", "event"] as const
  * The warehouse search SQL: one UNION ALL over `wh_memory`, `wh_resources`, `wh_docs` and `wh_events`,
  * `substr(body, 1, 240)` snippets, bounded by the clamped limit. Ranking is deterministic: kind
  * priority ({@link SEARCH_KIND_ORDER}) first, then newest first. `opts.surface`, when set, filters
- * only the branches whose table carries a surface column (`wh_memory`, `wh_events`); the resource
- * and doc branches have no surface column and stay unfiltered. Pure.
+ * only the branches whose table carries a surface column (the memory and event tables); the resource
+ * and doc branches have no surface column and stay unfiltered. `opts.kind`, when it clamps to a
+ * known hit kind, keeps only that kind's branch; an unknown kind is ignored. Pure.
  */
 export function buildSearchSql(text: string, limit?: number, database?: string, opts?: WarehouseSearchOptions): string {
 	const db = databaseName(database);
 	const pattern = `%${escapeLikeTerm(text)}%`;
 	const surface = opts?.surface;
 	const surfaceFilter = surface ? ` AND surface = '${escapeDatabendString(surface)}'` : "";
-	const branches = [
-		`SELECT 'memory' AS kind, entry_id AS id, subject AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, scope AS source, content_hash, created_at AS updated_at FROM ${db}.wh_memory WHERE (body LIKE '${pattern}' OR subject LIKE '${pattern}')${surfaceFilter}`,
-		`SELECT 'resource' AS kind, resource_id AS id, name AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_resources WHERE body LIKE '${pattern}'`,
-		`SELECT 'doc' AS kind, doc_id AS id, title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_docs WHERE body LIKE '${pattern}' OR title LIKE '${pattern}'`,
-		`SELECT 'event' AS kind, event_id AS id, summary AS title, substr(payload, 1, ${SNIPPET_CHARS}) AS snippet, repo AS source, content_hash, ts AS updated_at FROM ${db}.wh_events WHERE (payload LIKE '${pattern}' OR summary LIKE '${pattern}')${surfaceFilter}`,
-	];
+	const branchesByKind = {
+		memory: `SELECT 'memory' AS kind, entry_id AS id, subject AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, scope AS source, content_hash, created_at AS updated_at FROM ${db}.wh_memory WHERE (body LIKE '${pattern}' OR subject LIKE '${pattern}')${surfaceFilter}`,
+		resource: `SELECT 'resource' AS kind, resource_id AS id, name AS title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_resources WHERE body LIKE '${pattern}'`,
+		doc: `SELECT 'doc' AS kind, doc_id AS id, title, substr(body, 1, ${SNIPPET_CHARS}) AS snippet, source_path AS source, content_hash, updated_at FROM ${db}.wh_docs WHERE body LIKE '${pattern}' OR title LIKE '${pattern}'`,
+		event: `SELECT 'event' AS kind, event_id AS id, summary AS title, substr(payload, 1, ${SNIPPET_CHARS}) AS snippet, repo AS source, content_hash, ts AS updated_at FROM ${db}.wh_events WHERE (payload LIKE '${pattern}' OR summary LIKE '${pattern}')${surfaceFilter}`,
+	};
+	const onlyKind = clampWarehouseHitKind(opts?.kind);
+	const branches = SEARCH_KIND_ORDER.filter((kind) => onlyKind === undefined || kind === onlyKind).map((kind) => branchesByKind[kind]);
 	const kindCases = SEARCH_KIND_ORDER.map((kind, index) => `WHEN '${kind}' THEN ${index}`).join(" ");
 	return `SELECT * FROM (${branches.join(" UNION ALL ")}) ORDER BY CASE kind ${kindCases} ELSE ${SEARCH_KIND_ORDER.length} END, updated_at DESC LIMIT ${clampSearchLimit(limit)}`;
 }
@@ -191,6 +206,18 @@ export function buildCoverageSql(database?: string): string {
 /** One view's row-count SQL for coverage. Views carry no `ingested_at`, so counts only. Pure. */
 export function buildViewCountSql(view: WhView, database?: string): string {
 	return `SELECT count(*) AS rows FROM ${databaseName(database)}.${view}`;
+}
+
+/** The stale-docs count SQL for coverage: docs whose updated stamp (ingested fallback) is older than the newest doc stamp minus 7 days. Pure. */
+export function buildDocsStaleSql(database?: string): string {
+	const db = databaseName(database);
+	return `SELECT count(*) AS rows FROM ${db}.wh_docs WHERE NOT coalesce(updated_at, ingested_at) >= (SELECT max(coalesce(updated_at, ingested_at)) FROM ${db}.wh_docs) - INTERVAL 7 DAY`;
+}
+
+/** The newest scored Anda recall run's worst recall@K: the latest scored run row's worst column, cast from its stored string. Pure. */
+export function buildAndaRecallWorstSql(database?: string): string {
+	const db = databaseName(database);
+	return `SELECT CAST(worst_recall_at_k AS DOUBLE) AS worst FROM ${db}.wh_anda_recall_runs WHERE scored = 'true' ORDER BY ran_at DESC LIMIT 1`;
 }
 
 function errorName(cause: unknown): string {
@@ -400,8 +427,12 @@ async function coverageWorker(state: DatabendState) {
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
+	// The stale-docs count fails soft like the views: unreadable reads 0 and never fails coverage.
+	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs);
+	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
+	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
-	return { ok: true as const, coverage: { database: state.database, tables, views, totalRows } };
+	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, totalRows } };
 }
 
 /**

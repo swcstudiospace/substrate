@@ -77,7 +77,7 @@ describe("buildFabricSuggestions", () => {
 	});
 
 	test("a stale warehouse is one attention suggestion naming lag, bound and newest ingest (D2)", () => {
-		const stale = healthyFacts({ warehouse: { newestIngestedAt: "2026-10-19T00:00:00.000Z", lagSeconds: 172_800, totalRows: 99, thresholdS: 86400 } });
+		const stale = healthyFacts({ warehouse: { newestIngestedAt: "2026-10-19T00:00:00.000Z", lagSeconds: 172_800, totalRows: 99, thresholdS: 86400, andaRecallWorst: null } });
 		expect(suggest(stale)).toEqual([
 			{
 				id: "warehouse-stale",
@@ -91,11 +91,26 @@ describe("buildFabricSuggestions", () => {
 
 	test("a fresh warehouse, a lag exactly on the bound, an unread lag and an absent warehouse fire nothing (D2)", () => {
 		expect(ids(healthyFacts())).toEqual([]);
-		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 1, thresholdS: 86400 } }))).toEqual([]);
-		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400 } }))).toEqual([]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-20T00:00:00.000Z", lagSeconds: 86400, totalRows: 1, thresholdS: 86400, andaRecallWorst: null } }))).toEqual([]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: null, lagSeconds: null, totalRows: 0, thresholdS: 86400, andaRecallWorst: null } }))).toEqual([]);
 		const absentWarehouse = healthyFacts();
 		delete absentWarehouse.warehouse;
 		expect(ids(absentWarehouse)).toEqual([]);
+	});
+
+	test("a warehouse worst recall below the floor is one attention suggestion; at the floor fires nothing (F16)", () => {
+		const dropped = healthyFacts({ warehouse: { newestIngestedAt: "2026-10-21T00:00:00.000Z", lagSeconds: 60, totalRows: 5, thresholdS: 86400, andaRecallWorst: 0.42 } });
+		expect(suggest(dropped)).toEqual([
+			{
+				id: "warehouse-recall-drop",
+				resource: "databend",
+				action: expect.stringContaining("worst scored Anda recall@K in the warehouse is below the floor"),
+				evidence: "warehouse andaRecallWorst 0.42 is below floor 0.5",
+				severity: "attention",
+			},
+		]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-21T00:00:00.000Z", lagSeconds: 60, totalRows: 5, thresholdS: 86400, andaRecallWorst: 0.5 } }))).toEqual([]);
+		expect(ids(healthyFacts({ warehouse: { newestIngestedAt: "2026-10-21T00:00:00.000Z", lagSeconds: 60, totalRows: 5, thresholdS: 86400, andaRecallWorst: null } }))).toEqual([]);
 	});
 
 	test("the same facts give the same suggestions in the same order", () => {

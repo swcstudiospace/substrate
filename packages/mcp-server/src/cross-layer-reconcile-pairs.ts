@@ -8,6 +8,12 @@
  *     index, each at the same `lease_epoch` (the node's CAS token, bumped on every change of holder). A cached node the index
  *     lacks, an index node a present entry lacks, or a version that differs is drift. An absent entry under one surface says
  *     nothing about another surface's entry, so every surface is read.
+ *   - index -> databend warehouse, report only (`databend-index`): one graph's index counts — in-force memory rows and graph
+ *     nodes, from the same `PairIndex` reads the other pairs use — against warehouse coverage counts the caller passes in
+ *     (`wh_memory` / `wh_graph_nodes`). No warehouse client is built and nothing is repaired: a missing, invalid or truncated
+ *     count reads `unknown`, and differing complete counts read `count-drift`. Its state words (`in-sync` / `count-drift` /
+ *     `unknown`) mirror the count-only pair in `anda/reliability.ts`, not this module's verdicts, so it stands beside
+ *     `PairReport` rather than in it.
  *
  * Read-only. The comparisons take read ports only; a clean run and a dirty run both write nothing. A layer that cannot be read
  * makes its pair `unavailable` with no drift claim: a breaker that is open is reported as `breaker-open`, never as a mismatch.
@@ -169,6 +175,42 @@ export interface IndexLedgerReport extends PairReportBase<IndexLedgerMismatch> {
 export interface CacheIndexReport extends PairReportBase<CacheIndexMismatch> {
 	pair: "cache-index";
 	counts: CacheIndexCounts;
+}
+
+/** The warehouse coverage table whose rows the index's in-force memory entries are counted against. */
+export const WAREHOUSE_MEMORY_TABLE = "wh_memory";
+/** The warehouse coverage table whose rows the index's graph nodes are counted against. */
+export const WAREHOUSE_GRAPH_NODES_TABLE = "wh_graph_nodes";
+
+/** How the index counts and the warehouse coverage counts relate. `unknown` is a missing, invalid or truncated count, never a drift claim. */
+export type DatabendIndexState = "in-sync" | "count-drift" | "unknown";
+
+/** The four counts one `databend-index` report compares. A count is null when it could not be read as a total. */
+export interface DatabendIndexCounts {
+	/** In-force memory rows the index holds for the graph, or null when the read failed or was truncated. */
+	indexMemoryEntries: number | null;
+	/** Graph nodes the index holds for the graph (none when the index holds no graph row for it). */
+	indexGraphNodes: number | null;
+	/** `wh_memory` rows in the warehouse coverage the caller passed in. */
+	warehouseMemoryEntries: number | null;
+	/** `wh_graph_nodes` rows in the warehouse coverage the caller passed in. */
+	warehouseGraphNodes: number | null;
+}
+
+/** The caller-supplied side of the `databend-index` pair: warehouse coverage counts by table name, as `warehouse_coverage` reports them. */
+export interface DatabendIndexInput {
+	warehouseTables?: { [table: string]: number };
+}
+
+/**
+ * One `databend-index` report. Report only: producing it reads the index and changes nothing anywhere.
+ * It is not a `PairReport`: this pair has no verdict or mismatches, only the count relation.
+ */
+export interface DatabendIndexReport {
+	pair: "databend-index";
+	graphId: string;
+	state: DatabendIndexState;
+	counts: DatabendIndexCounts;
 }
 
 export type PairReport = IndexLedgerReport | CacheIndexReport;
@@ -365,11 +407,59 @@ export async function reconcileCacheIndex(graphId: string, deps: Pick<PairDeps, 
 	}
 }
 
-/** Both pairs for one graph. Read-only: it is the scheduled comparison, and it never repairs. */
-export async function runPairReconcile(graphId: string, deps: PairDeps, options: PairOptions): Promise<{ indexLedger: IndexLedgerReport; cacheIndex: CacheIndexReport }> {
+// ---------------------------------------------------------------------------
+// index -> databend warehouse (report only, counts only)
+// ---------------------------------------------------------------------------
+
+/** A coverage count is usable only as a non-negative safe integer; anything else reads as null (`unknown`). */
+function databendCount(value: number | undefined): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Compare one graph's index counts with warehouse coverage counts passed in: in-force memory rows against `wh_memory`,
+ * graph nodes against `wh_graph_nodes`. The index side reuses the `PairIndex` reads the other pairs use — no warehouse
+ * client is built here; the caller supplies coverage counts (for example from `warehouse_coverage`). A truncated index
+ * read is not a total, so its count is null. This pair never throws and never repairs: any unreadable count makes the
+ * state `unknown` with that count null, and differing complete counts read `count-drift`.
+ */
+export async function reconcileDatabendIndex(graphId: string, deps: Pick<PairDeps, "index">, input?: DatabendIndexInput): Promise<DatabendIndexReport> {
+	let indexMemoryEntries: number | null = null;
+	try {
+		const memory = await deps.index.graphMemory(graphId, PAIR_INDEX_ROWS);
+		indexMemoryEntries = memory.truncated ? null : memory.rows.length;
+	} catch {
+		indexMemoryEntries = null;
+	}
+	let indexGraphNodes: number | null = null;
+	try {
+		indexGraphNodes = (await deps.index.graphNodes(graphId))?.length ?? 0;
+	} catch {
+		indexGraphNodes = null;
+	}
+	const warehouseMemoryEntries = databendCount(input?.warehouseTables?.[WAREHOUSE_MEMORY_TABLE]);
+	const warehouseGraphNodes = databendCount(input?.warehouseTables?.[WAREHOUSE_GRAPH_NODES_TABLE]);
+	const counts: DatabendIndexCounts = { indexMemoryEntries, indexGraphNodes, warehouseMemoryEntries, warehouseGraphNodes };
+	const state: DatabendIndexState =
+		indexMemoryEntries === null || indexGraphNodes === null || warehouseMemoryEntries === null || warehouseGraphNodes === null
+			? "unknown"
+			: indexMemoryEntries === warehouseMemoryEntries && indexGraphNodes === warehouseGraphNodes
+				? "in-sync"
+				: "count-drift";
+	return { pair: "databend-index", graphId, state, counts };
+}
+
+/** All three pairs for one graph. Read-only: it is the scheduled comparison, and it never repairs. The warehouse side of `databendIndex` is `unknown` until the caller passes coverage counts in `input`. */
+export async function runPairReconcile(
+	graphId: string,
+	deps: PairDeps,
+	options: PairOptions,
+	input?: DatabendIndexInput,
+): Promise<{ indexLedger: IndexLedgerReport; cacheIndex: CacheIndexReport; databendIndex: DatabendIndexReport }> {
 	return {
 		indexLedger: await reconcileIndexLedger(graphId, deps, options),
 		cacheIndex: await reconcileCacheIndex(graphId, deps),
+		databendIndex: await reconcileDatabendIndex(graphId, deps, input),
 	};
 }
 
