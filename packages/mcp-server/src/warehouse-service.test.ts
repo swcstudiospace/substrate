@@ -182,3 +182,11 @@ describe("warehouse coverage andaRecallWorst", () => {
 		expect(fabric?.totalRows).toBe(14);
 	});
 });
+
+describe("fabric snapshot anda detail", () => {
+	test("snapshot().anda carries operations, not just version/latency/lifecycle", () => {
+		const w = world({});
+		const snapshot = w.substrate.fabricSources().snapshot();
+		expect(snapshot.anda.operations).toEqual({ success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 });
+	});
+});
