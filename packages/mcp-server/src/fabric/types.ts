@@ -361,6 +361,15 @@ export interface WarehouseCoverageReading {
 	andaRecallWorst?: number | null;
 }
 
+/**
+ * F16: the warehouse Anda recall floor (v1.15 W2). The worst scored Anda recall@K the warehouse
+ * holds (`andaRecallWorst` on {@link FabricFacts.warehouse}) at or above this passes the
+ * `anda-recall-floor` compliance check; below it fails; no scored run yet is not applicable.
+ * Same gauge value as `WAREHOUSE_RECALL_FLOOR` in `./optimize.ts`, restated here beside the
+ * `andaRecallWorst` reading it judges so the compliance builder stays pure over types.
+ */
+export const ANDA_RECALL_WORST_FLOOR = 0.5;
+
 
 export interface FabricSources {
 	now(): string;

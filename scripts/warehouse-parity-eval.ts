@@ -4,8 +4,10 @@
  * session over `/mcp` (`initialize`, then `tools/call`, the docs-smoke transport) reads
  * `fabric_status` and runs `warehouse_search` for each fixed query with that surface's filter,
  * recording `{surface, fabricState, hitsByQuery}` — the Databend row's state and, per query, the
- * first hit's kind and the hit count. It is evidence, not a gate: a completed run exits 0 whatever
- * the hits say, and a surface that does not answer records the failure instead of failing the run.
+ * first hit's kind and the hit count — plus, per surface, the Anda nexus row's counted
+ * `detail.operations` (or null) and one kind-filtered probe (a `kind=memory` search, or null).
+ * It is evidence, not a gate: a completed run exits 0 whatever the hits say, and a surface
+ * that does not answer records the failure instead of failing the run.
  *
  * environment variable, SUBSTRATE_TOKEN_<SURFACE> (the surface uppercased, `-` becomes
  * `_`), read by name and never printed; neither is the base URL. A surface with no such
@@ -18,6 +20,8 @@ import { join } from "node:path";
 
 /** The fixed parity queries, run against the warehouse with each surface's filter. */
 export const PARITY_QUERIES = ["substrate", "memory", "graph"] as const;
+/** The one kind-filtered probe per surface: a memory-only search under the surface's filter. */
+export const KIND_PROBE = { query: "memory", kind: "memory" } as const;
 /** Generous per-request ceiling, so a hung surface is a recorded failure and not a hang. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** The clients manifest this eval reads its surface names from, relative to the repo root. */
@@ -58,8 +62,42 @@ export interface SurfaceParity {
 	fabricState?: string | null;
 	/** Per fixed query: the first warehouse hit's kind (null when none) and the hit count. */
 	hitsByQuery?: Record<string, { firstKind: string | null; count: number }>;
+	/** The Anda fabric row's counted operation outcomes by state name, or null when no such row or reading answered. */
+	andaOperations?: Record<string, number> | null;
+	/** The kind-filtered probe's reading, or null when that search produced no reading. */
+	warehouseKindProbe?: WarehouseKindProbe | null;
 	/** Closed failure phrases per call, names and statuses only. */
 	errors?: string[];
+}
+
+/** One kind-filtered warehouse search reading: the probe's query and kind, the first hit's kind and the hit count. */
+export interface WarehouseKindProbe {
+	query: string;
+	kind: string;
+	firstKind: string | null;
+	count: number;
+}
+
+/**
+ * The Anda row's counted operation outcomes from a fabric_status reading: the
+ * finite numeric entries of the anda row's `detail.operations`, or null when no
+ * anda row, no detail, or no numeric entry answered. Pure.
+ */
+export function andaOperationsFromFabric(fabric: unknown): Record<string, number> | null {
+	const resources = recordOf(fabric)?.resources;
+	if (!Array.isArray(resources)) return null;
+	for (const row of resources) {
+		const record = recordOf(row);
+		if (record?.resource !== "anda") continue;
+		const operations = recordOf(recordOf(record.detail)?.operations);
+		if (operations === null) return null;
+		const counts: Record<string, number> = {};
+		for (const [state, value] of Object.entries(operations)) {
+			if (typeof value === "number" && Number.isFinite(value)) counts[state] = value;
+		}
+		return Object.keys(counts).length > 0 ? counts : null;
+	}
+	return null;
 }
 
 interface Attempt {
@@ -127,12 +165,14 @@ function failureOf(what: string, attempt: Attempt): string {
 	return attempt.status === null ? `${what}: unreachable` : attempt.status !== 200 ? `${what}: http-${attempt.status}` : `${what}: malformed`;
 }
 
-/** Probe one tokened surface: fabric state, then one warehouse search per fixed query under its filter. */
+/** Probe one tokened surface: fabric state and Anda operations, then one warehouse search per fixed query under its filter, then the kind-filtered probe. */
 async function probeSurface(surface: string, token: string, base: string, fetchFn: FetchFn, timeoutMs: number): Promise<SurfaceParity> {
 	const errors: string[] = [];
 	const hitsByQuery: Record<string, { firstKind: string | null; count: number }> = {};
 	for (const query of PARITY_QUERIES) hitsByQuery[query] = { firstKind: null, count: 0 };
 	let fabricState: string | null = null;
+	let andaOperations: Record<string, number> | null = null;
+	let warehouseKindProbe: WarehouseKindProbe | null = null;
 	let nextId = 1;
 	const callTool = async (name: string, args: { [key: string]: unknown }) => {
 		// A stateless door drops this notification; a sessionful one needs it. Ignored either way.
@@ -148,7 +188,7 @@ async function probeSurface(surface: string, token: string, base: string, fetchF
 	);
 	if (init.status !== 200) {
 		errors.push(failureOf("initialize", init));
-		return { surface, fabricState, hitsByQuery, errors };
+		return { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe, errors };
 	}
 	const fabricAttempt = await callTool("fabric_status", {});
 	const fabric = toolValue(fabricAttempt);
@@ -164,6 +204,7 @@ async function probeSurface(surface: string, token: string, base: string, fetchF
 			}
 		}
 		if (fabricState === null) errors.push("fabric_status: no-databend-row");
+		andaOperations = andaOperationsFromFabric(fabric);
 	}
 	for (const query of PARITY_QUERIES) {
 		const attempt = await callTool("warehouse_search", { query, surface });
@@ -176,7 +217,16 @@ async function probeSurface(surface: string, token: string, base: string, fetchF
 		const firstKind = recordOf(hits[0])?.kind;
 		hitsByQuery[query] = { firstKind: typeof firstKind === "string" ? firstKind : null, count: hits.length };
 	}
-	const record: SurfaceParity = { surface, fabricState, hitsByQuery };
+	const kindAttempt = await callTool("warehouse_search", { query: KIND_PROBE.query, surface, kind: KIND_PROBE.kind });
+	const kindValue = toolValue(kindAttempt);
+	const kindHits = kindValue !== null && Array.isArray(kindValue.hits) ? kindValue.hits : null;
+	if (kindHits === null) {
+		errors.push(failureOf(`warehouse_search(${KIND_PROBE.query},kind=${KIND_PROBE.kind})`, kindAttempt));
+	} else {
+		const firstKind = recordOf(kindHits[0])?.kind;
+		warehouseKindProbe = { query: KIND_PROBE.query, kind: KIND_PROBE.kind, firstKind: typeof firstKind === "string" ? firstKind : null, count: kindHits.length };
+	}
+	const record: SurfaceParity = { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe };
 	if (errors.length > 0) record.errors = errors;
 	return record;
 }

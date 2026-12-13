@@ -1158,7 +1158,7 @@ describe("append-mode enforcement", () => {
 	test("healthz separates reachability from writability", async () => {
 		// The state a monitor has to see: `ping` succeeds while every append is refused.
 		const { greptime } = ledger(false);
-		const closed = (plane: "greptime" | "index" | "cache" | "hindsight" | "lightrag" | "databend") =>
+		const closed = (plane: "greptime" | "index" | "cache" | "hindsight" | "lightrag" | "databend" | "anda") =>
 			({ plane, state: "closed" as const, failures: 0, openedAt: null, lastErrorAt: null, lastError: null });
 		expect(await substrateWith(greptime).health()).toEqual({
 			index: false,
@@ -1197,6 +1197,7 @@ describe("append-mode enforcement", () => {
 				lightrag: { ok: null, breaker: closed("lightrag"), lastErrorAt: null },
 			},
 			databend: { configured: false, ok: null, breaker: closed("databend"), lastErrorAt: null, version: null, latencyMs: null },
+			anda: { configured: false, ok: null, breaker: closed("anda"), lastErrorAt: null, version: null, latencyMs: null, lifecycle: "unconfigured", operations: { success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 } },
 			capacity: { index: null, ledger: null },
 			// The stub has no `anchorCoverage`: the jobs row is null with the reason, never a throw.
 			jobs: { ledger: null, ledgerReason: expect.stringContaining("anchorCoverage") },
@@ -1204,6 +1205,16 @@ describe("append-mode enforcement", () => {
 			// Phase 100 (F1): no planning checkouts and no completed pass reads unknown.
 			stateFreshness: { lagSeconds: null, stale: false, reason: expect.stringContaining("unknown") },
 		});
+	});
+
+	test("healthz anda operations is a copy of the client snapshot counts, zero-filled while unconfigured", async () => {
+		const { greptime } = ledger(false);
+		const substrate = substrateWith(greptime);
+		const first = await substrate.health();
+		expect(first.anda).toMatchObject({ configured: false, ok: null, lifecycle: "unconfigured" });
+		first.anda.operations.success = 99;
+		const second = await substrate.health();
+		expect(second.anda.operations).toEqual({ success: 0, empty: 0, error: 0, degraded: 0, cancelled: 0 });
 	});
 
 	test("healthz probes LightRAG GET /health when it is configured: ok, a refused key reads down, and an unconfigured plane stays null", async () => {

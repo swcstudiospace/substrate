@@ -452,3 +452,41 @@ The warehouse grows to **15 tables**. Either new source unconfigured/down ⇒ it
 - **Backup (F12):** `substrate-databend-backup.service` / `.timer` are staged in-wave and **installed live post-merge by the orchestrator** (HITL) — until that install record exists, F12 is pending, not passed. Manual runbook §6 backup remains valid meanwhile.
 - **Rebuild:** drop `substrate_warehouse` and re-sync all sources (Anda and Hindsight legs read-only) recreates all 15 tables and 10 views (runbook section 12.9); with a source down its tables come back empty and labelled. Rollback unchanged and two-deep: unset `DATABEND_URL` (zero truth loss) and/or set both warehouse flags to `off` (F2/F3 bytes revert to v1.13 exactly).
 - **Proof status:** the backup-unit install and live container proof (sync + view SELECTs + rebuild drill + parity run + fabric re-proof) are the orchestrator's post-merge steps; until recorded, v1.14 live behaviour is pending post-merge proof, not passed. No deploy ships with this phase.
+
+## Databend & Anda specializations (v1.15, phase 110)
+
+v1.15 (Phase 110, ADR [0019](adr/0019-databend-anda-specializations-v115.md); runbook [databend-warehouse](runbooks/databend-warehouse.md) section 13; plan `.planning/phases/110-databend-anda-specializations/PLAN.md`; Linear SPE-48021, waves W1-W4 SPE-48022..SPE-48025; predecessors SPE-47693, SPE-47816, SPE-47878) adds twenty features (WH-1..WH-10 warehouse, NX-1..NX-10 nexus) over the v1.14 derived warehouse above. Authoritative roles are unchanged — the ledger, index, cache, memory, docs, TEI, Hindsight and Anda planes keep their owners — and the warehouse stays derived, fail-open, and rebuildable. Table/view **names** below are the contract; exact column projections are confirm-at-join (the code lanes confirm actuals against the synced sources).
+
+**New tables** (each also `content_hash STRING` + `ingested_at TIMESTAMP`, dedupe by `content_hash`, one `wh_sync_runs` row per run, redactor first):
+
+| Table | Source of truth | Content |
+|---|---|---|
+| `wh_cache_snapshot` | read-through cache — read-only via its existing bounded reads | metadata-shaped cache snapshot (classes/generations/counts; never cached bodies) (WH-7) |
+| `wh_anda_fsm_snapshots` | Anda — direct **read-only** source via its plane client | FSM state per session/formation at sync time (NX-1) |
+| `wh_anda_formation_dead` | Anda — direct read-only source, **conditional** | dead formations; lands only if a durable sink is found at join, otherwise not created (NX-2) |
+
+The warehouse grows to **17 tables** (18 if `wh_anda_formation_dead` lands). Either new source unconfigured/down ⇒ its table syncs zero rows for that run (honest `wh_sync_runs` status) and reads from it are labelled derived-from-warehouse with `ingested_at` — never presented as a live source answer (ADR 0017 A4 honesty, extended to the nexus estate as NX-8).
+
+**New views** (created by the sync after their source tables land; derived reads, no new truth) — the warehouse grows to **20 views**:
+
+| View | Over |
+|---|---|
+| `wh_v_ledger_chain` | `wh_events` (hash/`prev` chain integrity; names breaks/dupes/gaps) (WH-1) |
+| `wh_v_sync_lag` | all tables + `wh_sync_runs` (per-table lag; never-synced named) (WH-2) |
+| `wh_v_lease_turnover` | `wh_graph_nodes` + `wh_graph_steps` (claims/releases/completions per window) (WH-3) |
+| `wh_v_docs_provenance_gap` | `wh_docs` (rows missing `source_path`/`commit`) (WH-4) |
+| `wh_v_anchor_event_gap` | `wh_events` vs `wh_anchors` (hours present on one side only) (WH-5) |
+| `wh_v_hindsight_bank_trend` | `wh_hindsight_bank_stats` (per-bank trend) (WH-6) |
+| `wh_v_anda_sessions` | synced Anda estate (per-session roll-up; unknown state labelled) (NX-3) |
+| `wh_v_anda_decisions_daily` | `wh_anda_decisions` (per-day decision counts) (NX-4) |
+| `wh_v_anda_recall_sources` | `wh_anda_recall_runs` (recall provenance by source; no raw query text) (NX-5) |
+| `wh_v_swarm_handoffs` | `wh_events` (index-shaped handoff rows; packet bodies never copied) (NX-6) |
+
+- **Coverage `docsProvenanceMissing` (WH-4):** the coverage answer gains optional `docsProvenanceMissing?: number` beside v1.14's `docsStale` (rows in `wh_docs` missing provenance). Additive and honest: absent when not honestly computable, never a fabricated zero; pre-v1.15 callers see no shape break.
+- **Hindsight repoint (NX-7):** `HINDSIGHT_URL` is repointed to the loopback Hindsight (`:8888`) post-merge by the orchestrator (W4) — a data-source change, not a code change. The Hindsight legs read the env var by name through `planes/hindsight.ts`, assume neither endpoint, and fail soft either way (honest zero rows + labelled fallback when the endpoint is wrong/down). No endpoint literal in code or SQL; rollback is restoring the env backup + restart.
+- **Snapshot sources (WH-1/WH-7/NX-1):** the chain view, the cache snapshot table and the FSM snapshot table are the wave's three snapshot mirrors — each a rebuildable derived copy, never a truth path. The ledger keeps the chain's authority, the cache keeps serving from Dragonfly, and the nexus keeps its own storage/governance (ADR 0015).
+- **Operator surface (WH-8/WH-9/WH-10):** `substrate-databend-prune.service` / `.timer` stage the F14 prune on a 90d retention cutoff (dry-run-first, fresh-backup precondition) and are **installed live post-merge** (W4 first pass recorded); `scripts/databend-restore-drill.ts` mechanizes the §6 restore as a digest-checked scratch-database drill with a verdict line; the parity procedure extends to all 17/18 tables + 20 views, report-only.
+- **Fabric (NX-9):** the `databend` row reports the full 17/18-table + 20-view estate (counts, newest `ingested_at`, per-table freshness) and is `unconfigured` — never `ok` — with `DATABEND_URL` unset.
+- **F2/F3 unchanged:** `SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` keep mode `off|shadow|enforce`, default `off` — v1.15 ships no warehouse-backed byte change, and enforce-by-default stays rejected (ADR 0019).
+- **Rebuild:** drop `substrate_warehouse` and re-sync all sources (Anda, Hindsight and cache legs read-only) recreates all 17/18 tables and 20 views (runbook section 13.10); with a source down its tables come back empty and labelled. Rollback unchanged: unset `DATABEND_URL` (zero truth loss).
+- **Proof status:** the deploy, Hindsight repoint proof, prune-timer install + first pass, restore-drill run and estate re-proof are the orchestrator's post-merge W4 steps; until recorded, v1.15 live behaviour is pending post-merge proof, not passed. No in-wave deploy, install, or repoint.

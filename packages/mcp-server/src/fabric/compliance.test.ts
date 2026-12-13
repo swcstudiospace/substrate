@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { healthyFacts, unconfiguredFacts } from "./fixtures.ts";
+import { CHECKED_AT, healthyFacts, unconfiguredFacts } from "./fixtures.ts";
 import { buildFabricCompliance } from "./compliance.ts";
 import { buildFabricSuggestions } from "./optimize.ts";
 import { buildFabricStatus } from "./status.ts";
@@ -180,6 +180,28 @@ describe("D2: warehouse freshness check", () => {
 		const lag = { newestIngestedAt: "2026-10-20T23:58:00.000Z", lagSeconds: 120, totalRows: 3, andaRecallWorst: null };
 		expect(check(healthyFacts({ warehouse: { ...lag, thresholdS: 60 } }), "warehouse-freshness")).toMatchObject({ status: "FAIL", evidence: expect.stringContaining("threshold 60s") });
 		expect(check(healthyFacts({ warehouse: { ...lag, thresholdS: 86400 } }), "warehouse-freshness").status).toBe("PASS");
+	});
+});
+
+describe("F16: anda recall floor check", () => {
+	const withWorst = (andaRecallWorst: number | null) =>
+		healthyFacts({ warehouse: { newestIngestedAt: CHECKED_AT, lagSeconds: 60, totalRows: 3, thresholdS: 86400, andaRecallWorst } });
+
+	test("at or above the floor passes, below it fails naming the reading and the floor", () => {
+		expect(check(withWorst(0.5), "anda-recall-floor")).toMatchObject({ status: "PASS", evidence: expect.stringContaining("0.5") });
+		expect(check(withWorst(0.9), "anda-recall-floor").status).toBe("PASS");
+		const below = check(withWorst(0.42), "anda-recall-floor");
+		expect(below.status).toBe("FAIL");
+		expect(below.evidence).toContain("0.42");
+		expect(below.evidence).toContain("floor 0.5");
+	});
+
+	test("no scored run, an absent warehouse reading or no warehouse at all is not applicable, never a pass", () => {
+		expect(check(withWorst(null), "anda-recall-floor")).toMatchObject({ status: "NOT_APPLICABLE", evidence: expect.stringContaining("no scored") });
+		const absentWarehouse = healthyFacts();
+		delete absentWarehouse.warehouse;
+		expect(check(absentWarehouse, "anda-recall-floor").status).toBe("NOT_APPLICABLE");
+		expect(check(unconfiguredFacts(), "anda-recall-floor").status).toBe("NOT_APPLICABLE");
 	});
 });
 

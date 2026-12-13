@@ -496,3 +496,192 @@ reads `unconfigured`, zero truth loss, §8), and/or set
 `substrate-mcp` deployed at `release-20261213-59e8761a` (v1.14, PR #339), then re-deployed at `release-20261213-6da06b08` (PR #343) via `deploy-release.sh` (preflight pass, atomic `current` swap, NRestarts=0). Observed live on the final release: MCP `fabric_status` databend `state:"ok"` (loopback, v1.2.881, 43ms) and anda `state:"ok"` with `detail.operations` present (F4 counters live); `/healthz` databend ok=true; CLI `warehouse status` from the release tree ok. F2/F3 flags remain default-off (no env change in this deploy).
 
 Backup units installed live from the merged tree (service + timer + measured `30-sandbox.conf` drop-in): first pass failed on systemd specifier expansion of the tarball date format (`%Y%m%d…`); fixed by escaping to `%%Y%%m%%dT%%H%%M%%S` (PR #341, live-verified: `databend-20261213T045851.tar.gz`, 2.3M, exit 0). Timer armed daily 03:17; retention keeps newest 3 in `/var/lib/substrate/databend-backup/`. This supersedes §12's pending-proof status for the deployed server and the backup install.
+
+## 13. v1.15 additions (Phase 110: Databend & Anda specializations)
+
+Phase 110 (ADR [0019](../adr/0019-databend-anda-specializations-v115.md);
+plan `.planning/phases/110-databend-anda-specializations/PLAN.md`; Linear
+SPE-48021, waves SPE-48022..SPE-48025) adds twenty features (WH-1..WH-10,
+NX-1..NX-10) over the v1.14 warehouse. Everything in sections 1-12 still
+holds; this section adds to it. Table, view, coverage-field, unit and
+script **names** are the contract; exact column projections are
+confirm-at-join (the code lanes confirm actuals against the synced
+sources; `wh_anda_formation_dead` lands only if a durable Anda sink is
+found at join — otherwise its recorded absence is the outcome, §13.6). The
+warehouse grows to **17 tables + 20 views** (18 tables if
+`wh_anda_formation_dead` lands). F2/F3 flags are unchanged this wave:
+`off|shadow|enforce`, default `off`.
+
+### 13.1 New tables
+
+Every new table carries `content_hash STRING` and `ingested_at TIMESTAMP`
+and dedupes by `content_hash`, exactly like the v1.12-v1.14 tables:
+
+| Table | Source of truth | Notes |
+|---|---|---|
+| `wh_cache_snapshot` | read-through cache, read-only via its existing bounded reads | metadata-shaped snapshot (classes/generations/counts) — never cached bodies or secret-shaped keys (WH-7) |
+| `wh_anda_fsm_snapshots` | Anda, direct read-only source via its plane client | FSM state per session/formation at sync time (NX-1) |
+| `wh_anda_formation_dead` | Anda, direct read-only source — **conditional** | only if a durable read-side sink is found at join (confirm-at-join); otherwise not created and the negative finding is recorded (NX-2) |
+
+Either source unconfigured/down ⇒ its table syncs zero rows for that run
+and `wh_sync_runs` records the honest status; other sources still sync.
+Never fabricate a success row (the §11.3 honesty rule, extended).
+
+### 13.2 New views
+
+Views are created by the sync after their source tables land, and are
+derived twice over (a cheaper read, never new truth):
+
+| View | Reads |
+|---|---|
+| `wh_v_ledger_chain` | `wh_events` hash/`prev` chain — names broken links, duplicate ids, ingest-order gaps; empty on a clean sync (WH-1) |
+| `wh_v_sync_lag` | per-table newest `ingested_at` vs last `wh_sync_runs` finish; never-synced tables named, never a fabricated zero lag (WH-2) |
+| `wh_v_lease_turnover` | claims/releases/completions over `wh_graph_nodes` + `wh_graph_steps` per window (WH-3) |
+| `wh_v_docs_provenance_gap` | `wh_docs` rows missing `source_path` or `commit` (WH-4) |
+| `wh_v_anchor_event_gap` | hours in `wh_events` with no `wh_anchors` row, and the reverse (WH-5) |
+| `wh_v_hindsight_bank_trend` | per-bank trend over `wh_hindsight_bank_stats` (WH-6) |
+| `wh_v_anda_sessions` | per-session roll-up over the synced Anda estate; unknown FSM state labelled `unknown` (NX-3) |
+| `wh_v_anda_decisions_daily` | per-day counts over `wh_anda_decisions` (NX-4) |
+| `wh_v_anda_recall_sources` | recall runs by source/bank over `wh_anda_recall_runs`; query text redacted/hashed, never raw (NX-5) |
+| `wh_v_swarm_handoffs` | index-shaped handoff rows over `wh_events` (id/surface/graph/timestamps) — packet bodies never copied (NX-6) |
+
+Coverage (WH-4): the coverage answer gains optional
+`docsProvenanceMissing?: number` beside v1.14's `docsStale` — the count of
+`wh_docs` rows without provenance under the same honesty rule: absent when
+it cannot be computed, never a fabricated zero; pre-v1.15 callers see no
+shape break. Fabric (NX-9): the `databend` row reports the full
+17/18-table + 20-view estate and stays `unconfigured` with `DATABEND_URL`
+unset.
+
+### 13.3 Chain view procedure (WH-1)
+
+```sql
+SELECT count(*) FROM substrate_warehouse.wh_v_ledger_chain;
+```
+
+Expected on a clean sync: `0` (chain intact in the warehouse copy). Any
+row returned names a broken link, duplicate id, or ingest-order gap by
+`event_id`. The ledger (GreptimeDB) remains the chain's authority — this
+view is a derived check over a derived copy: repair is always a re-sync
+from the ledger (§4), never a hand-edit inside the warehouse, and a
+warehouse chain break never rewrites ledger truth.
+
+### 13.4 Cache snapshots (WH-7)
+
+`wh_cache_snapshot` is synced from the read-through cache's existing
+bounded reads (no new cache command). Rows are metadata-shaped only:
+cache class/generation and entry counts with the standard
+`content_hash`/`ingested_at`. Cached bodies, values, and any
+secret-shaped key material never enter the warehouse — the redactor runs
+first and the WH-7 redaction fixture is the regression guard. Cache
+unconfigured/down ⇒ zero rows + honest `wh_sync_runs` status; the sync
+and every other table are unaffected.
+
+### 13.5 Hindsight repoint note (NX-7) — loopback :8888, post-merge, fail-soft either way
+
+The `HINDSIGHT_URL` repoint to the loopback Hindsight (`:8888`) is an
+**orchestrator post-merge step** (W4/SPE-48025): back up
+`/etc/substrate/substrate.env`, repoint by env-var name (value never
+printed or committed), restart `substrate-mcp`, then prove it — fabric
+`hindsight` row `ok` against the loopback endpoint and the Hindsight
+warehouse legs (`wh_hindsight_bank_stats`, `wh_v_hindsight_bank_trend`)
+syncing rows after the restart. In-wave obligation: the legs read
+`HINDSIGHT_URL` by name through `planes/hindsight.ts`, assume neither
+endpoint, hardcode none in code or SQL, and fail soft before and after the
+move — a wrong/down endpoint is honest zero rows + labelled fallback,
+never a crash and never a fabricated success. Rollback: restore the env
+backup and restart.
+
+### 13.6 FSM snapshots (NX-1, NX-2)
+
+`wh_anda_fsm_snapshots` mirrors Anda FSM state (per session/formation at
+sync time) read-only through the Anda plane client. Anda unconfigured/down
+⇒ zero rows + honest status, and Anda-derived reads fall back labelled
+derived-from-warehouse with `ingested_at` (§11.3/NX-8) — never presented as
+live Anda. `wh_anda_formation_dead` is conditional (NX-2): it lands only
+if a durable read-side sink for dead formations is found at join; if not,
+the table is not created, no Anda write path is invented to fill it, and
+the negative finding is recorded in the phase SUMMARY instead.
+
+### 13.7 Prune timer 90d (WH-8) — staged in-wave, installed live post-merge
+
+`substrate-databend-prune.service` + `substrate-databend-prune.timer`
+(staged under the infra units tree, confirm-at-join) automate §12.6 with a
+**90-day retention cutoff**: candidates are derived artefacts older than
+the cutoff (old backup tarballs / unreachable derived rows; exact set
+confirm-at-join), dry-run-first, deleting only listed artefacts, with
+§12.6's fresh-backup precondition intact — if it cannot prove the
+precondition it refuses rather than deleting.
+
+**Install posture (HITL):** code lanes stage the units and verify them
+(`systemd-analyze verify` clean); only the orchestrator installs them
+live, **post-merge** (W4) — daemon-reload, enable the timer, one manual
+pass, listing/digest recorded in STATE.md. Until that install record
+exists WH-8 is `pending post-merge install`, not passed. Manual §12.6
+prune remains valid whether or not the timer is installed.
+
+### 13.8 Restore drill (WH-9)
+
+`scripts/databend-restore-drill.ts` mechanizes §6 as a repeatable proof,
+run by the orchestrator post-merge (W4) against the live
+`127.0.0.1:18000`:
+
+1. Verify the backup tarball's sha256 against the digest recorded at
+   backup time. Mismatch ⇒ the drill fails loudly; restore is refused
+   (§6 rule) and the recovery path is rebuild (§7), not the tarball.
+2. Restore into a **scratch database the script creates** — never over
+   the live `substrate_warehouse` — then drop the scratch database.
+3. Compare per-table counts (and spot `content_hash` where §13.9 covers
+   it) between the restored copy and the live warehouse; print a verdict
+   line.
+
+The script reads/writes only through the databend plane client (no second
+SQL path, store-lock clean) and touches no source store. Its verdict line
+is recorded in STATE.md; until the W4 run exists, WH-9 live behaviour is
+pending post-merge proof, not passed.
+
+### 13.9 Parity extension (WH-10)
+
+§12.8's procedure now covers the full v1.15 estate, run after any sync you
+intend to trust (and as the W4 post-merge re-proof):
+
+1. Per table: warehouse count vs source count, newest `ingested_at` vs
+   last sync time (§5 query extended to all 17/18 tables — §13.1/§13.2).
+2. Every one of the 20 views (§13.2): SELECT runs and returns the expected
+   shape (empty-on-clean where the view is gap-shaped); a view that
+   cannot be checked is named, never reported as matching.
+3. Spot-check `content_hash` on a few ids per table against the source.
+
+Expected on a clean sync: every table/view `match`. A deliberately
+partial sync must be named as drift (table + both counts) — a parity run
+that reports full match on an unchecked table or view is itself a
+finding. Report-only, always: repair is a re-sync (§4), never a hand-edit.
+
+### 13.10 Rebuild including the v1.15 estate (NX-10)
+
+Section 7/§12.9's procedure is unchanged in shape and now covers the full
+estate: drop **only** `substrate_warehouse`, re-run the sync (dry-run
+first) so all **17 tables** (`wh_events`, `wh_memory`, `wh_graph_nodes`,
+`wh_resources`, `wh_docs`, `wh_anchors`, `wh_sync_runs`, `wh_graph_edges`,
+`wh_graph_steps`, `wh_phase_state`, `wh_anda_decisions`,
+`wh_anda_recall_runs`, `wh_anda_formation`, `wh_hindsight_bank_stats`,
+`wh_anda_settlements`, `wh_cache_snapshot`, `wh_anda_fsm_snapshots` — plus
+`wh_anda_formation_dead` if it landed, §13.6) and all **20 views** (the ten
+§11.2/§12.2 views and the ten §13.2 views) are recreated. The Anda,
+Hindsight and cache legs are read-only; with a source down the rebuild
+still succeeds with its tables empty and honestly labelled, and a later
+sync fills them. Finish with §5's coverage check extended to the new
+tables (`docsStale` and `docsProvenanceMissing` included when computable),
+the §13.9 parity run, and the §13.8 restore drill where a backup exists;
+a zero-row table with a non-empty source is a sync gap, not an empty truth.
+
+**Status of this section:** docs landed with Phase 110 planning; the
+deploy, the `HINDSIGHT_URL` loopback repoint proof, the prune-timer
+install + first pass, the restore-drill run and the estate re-proof
+(sync + view SELECTs + parity run + fabric rows) are the orchestrator's
+post-merge W4 steps (PLAN.md ship gate) — until those records exist, treat
+v1.15 live behaviour as pending post-merge proof, not passed. Rollback is
+unchanged and multi-deep: unset `DATABEND_URL` and restart (plane reads
+`unconfigured`, zero truth loss, §8); F2/F3 flags stay `off` (no byte
+depends on them this wave); the Hindsight repoint rolls back by restoring
+the env backup + restart (§13.5).

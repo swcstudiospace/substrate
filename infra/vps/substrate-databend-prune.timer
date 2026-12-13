@@ -1,0 +1,21 @@
+[Unit]
+Description=Run the Databend warehouse prune weekly, Mondays 04:17 UTC (substrate-databend-prune.service; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+
+[Timer]
+# Once a week, Monday 04:17 UTC plus a randomized delay of up to 10 minutes, so
+# the prune does not land exactly on the other early-Monday substrate timers.
+# The unit is a oneshot, so systemd does not start a second prune while one is
+# still running. Persistent=true (which applies to OnCalendar timers) runs a
+# prune missed while the host was down at the next boot.
+#
+# Staged, not installed: copying this file, the environment file and
+# `systemctl enable --now substrate-databend-prune.timer` are operator steps.
+# The prune needs DATABEND_URL in /etc/substrate/substrate.env.
+OnCalendar=Mon *-*-* 04:17:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=substrate-databend-prune.service
+
+[Install]
+WantedBy=timers.target

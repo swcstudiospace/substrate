@@ -37,7 +37,7 @@ export interface DatabendRow {
 }
 
 /** The warehouse tables of the ADR 0016 contract, in coverage-report order. */
-export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation"] as const;
+export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead"] as const;
 export type WhTable = (typeof WH_TABLES)[number];
 
 /**
@@ -45,7 +45,7 @@ export type WhTable = (typeof WH_TABLES)[number];
  * `ingested_at` of their own, so coverage counts rows only (newest stays null) and a view
  * that cannot be counted fails soft to 0 rather than failing the tables' reading.
  */
-export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend"] as const;
+export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources"] as const;
 export type WhView = (typeof WH_VIEWS)[number];
 
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */
@@ -88,6 +88,8 @@ export interface WarehouseCoverage {
 	views: WarehouseTableCoverage[];
 	/** Docs whose updated stamp (ingested fallback) is older than the newest doc stamp minus 7 days; 0 when that count could not be read. */
 	docsStale: number;
+	/** Docs missing a commit or a source path (the provenance gap); 0 when that count could not be read. */
+	docsProvenanceMissing: number;
 	totalRows: number;
 }
 
@@ -173,8 +175,9 @@ export const SEARCH_KIND_ORDER = ["memory", "resource", "doc", "event"] as const
 
 /**
  * The warehouse search SQL: one UNION ALL over `wh_memory`, `wh_resources`, `wh_docs` and `wh_events`,
- * `substr(body, 1, 240)` snippets, bounded by the clamped limit. Ranking is deterministic: kind
- * priority ({@link SEARCH_KIND_ORDER}) first, then newest first. `opts.surface`, when set, filters
+ * `substr(body, 1, 240)` snippets, bounded by the clamped limit. Ranking is deterministic: a title
+ * match (the unified `title` column — subject, name, doc title or summary per branch) first, then
+ * kind priority ({@link SEARCH_KIND_ORDER}), then newest first. `opts.surface`, when set, filters
  * only the branches whose table carries a surface column (the memory and event tables); the resource
  * and doc branches have no surface column and stay unfiltered. `opts.kind`, when it clamps to a
  * known hit kind, keeps only that kind's branch; an unknown kind is ignored. Pure.
@@ -193,7 +196,7 @@ export function buildSearchSql(text: string, limit?: number, database?: string, 
 	const onlyKind = clampWarehouseHitKind(opts?.kind);
 	const branches = SEARCH_KIND_ORDER.filter((kind) => onlyKind === undefined || kind === onlyKind).map((kind) => branchesByKind[kind]);
 	const kindCases = SEARCH_KIND_ORDER.map((kind, index) => `WHEN '${kind}' THEN ${index}`).join(" ");
-	return `SELECT * FROM (${branches.join(" UNION ALL ")}) ORDER BY CASE kind ${kindCases} ELSE ${SEARCH_KIND_ORDER.length} END, updated_at DESC LIMIT ${clampSearchLimit(limit)}`;
+	return `SELECT * FROM (${branches.join(" UNION ALL ")}) ORDER BY CASE WHEN title LIKE '${pattern}' THEN 0 ELSE 1 END, CASE kind ${kindCases} ELSE ${SEARCH_KIND_ORDER.length} END, updated_at DESC LIMIT ${clampSearchLimit(limit)}`;
 }
 
 /** The coverage SQL: per warehouse table, `count(*)` and `max(ingested_at)` over one UNION ALL. Pure. */
@@ -212,6 +215,12 @@ export function buildViewCountSql(view: WhView, database?: string): string {
 export function buildDocsStaleSql(database?: string): string {
 	const db = databaseName(database);
 	return `SELECT count(*) AS rows FROM ${db}.wh_docs WHERE NOT coalesce(updated_at, ingested_at) >= (SELECT max(coalesce(updated_at, ingested_at)) FROM ${db}.wh_docs) - INTERVAL 7 DAY`;
+}
+
+/** The docs provenance-gap count SQL for coverage: docs with no commit or no source path. Pure. */
+export function buildDocsProvenanceGapSql(database?: string): string {
+	const db = databaseName(database);
+	return `SELECT count(*) AS rows FROM ${db}.wh_docs WHERE commit = '' OR source_path = ''`;
 }
 
 /** The newest scored Anda recall run's worst recall@K: the latest scored run row's worst column, cast from its stored string. Pure. */
@@ -427,12 +436,15 @@ async function coverageWorker(state: DatabendState) {
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
-	// The stale-docs count fails soft like the views: unreadable reads 0 and never fails coverage.
+	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
 	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs);
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
+	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs);
+	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
+	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
-	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, totalRows } };
+	return { ok: true as const, coverage: { database: state.database, tables, views, docsStale, docsProvenanceMissing, totalRows } };
 }
 
 /**
