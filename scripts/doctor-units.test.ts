@@ -461,7 +461,7 @@ describe("repo units", () => {
 		expect(databendPrune?.environmentFiles).toEqual([SHARED_ENV_FILE]);
 		expect(databendPrune?.restart).toBeNull();
 		expect(databendPrune?.execStart).toContain("scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply");
-		expect(databendPrune?.environment.get("SUBSTRATE_DATABEND_DLQ_PATH")).toBe("/var/lib/substrate/databend-prune/dlq.jsonl");
+		expect(databendPrune?.environment.get("SUBSTRATE_DATABEND_DLQ_PATH")).toBe("/var/lib/substrate/databend-retention/dlq.jsonl");
 	});
 
 	test("the dry-run command reports no findings and does not claim it wrote anything", () => {

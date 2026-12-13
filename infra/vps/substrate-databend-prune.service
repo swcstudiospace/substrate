@@ -24,9 +24,9 @@ EnvironmentFile=-/etc/substrate/substrate.env
 WorkingDirectory=/opt/agent-substrate/current
 ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply
 
-StateDirectory=substrate/databend-prune
+StateDirectory=substrate/databend-retention
 StateDirectoryMode=0700
-Environment=SUBSTRATE_DATABEND_DLQ_PATH=/var/lib/substrate/databend-prune/dlq.jsonl
+Environment=SUBSTRATE_DATABEND_DLQ_PATH=/var/lib/substrate/databend-retention/dlq.jsonl
 
 StandardOutput=journal
 StandardError=journal
@@ -42,7 +42,7 @@ TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/substrate/databend-prune
+ReadWritePaths=/var/lib/substrate/databend-retention
 ProtectHome=false
 ProtectKernelTunables=true
 ProtectControlGroups=true
