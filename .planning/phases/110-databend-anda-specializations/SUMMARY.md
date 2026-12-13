@@ -1,6 +1,6 @@
 # Phase 110 SUMMARY — Databend warehouse + Anda Cognitive Nexus specializations (v1.15, 20 features)
 
-**Status:** Implemented + live-proven pre-PR (schema live, drill match, parity v2). PR/CI/post-merge steps pending at write time — see STATE.md § v1.15 for the final record.
+**Status:** Shipped — PR #345 merged `622eb7e6`, deployed `release-20261213-622eb7e6`, main CI green; Hindsight repointed to loopback (fabric hindsight ok) and prune timer installed live with clean first pass. Record: STATE.md v1.15 deploy record + runbook §13.11.
 **Linear:** parent SPE-48021; W1 SPE-48022, W2 SPE-48023, W3 SPE-48024, W4 SPE-48025 (all In Review at write time).
 **Notion:** https://app.notion.com/p/435bc1a0c7ae81e48509c2ca55fa30ea
 **ADR:** docs/adr/0019-databend-anda-specializations-v115.md · Runbook §13 (docs/runbooks/databend-warehouse.md) · Plan: PLAN.md in this dir.
