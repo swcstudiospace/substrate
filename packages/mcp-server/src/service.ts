@@ -10719,7 +10719,7 @@ export class Substrate {
 					})(),
 					// The pin, else the model an embed learned, else the one `/info` last named: setup can read it before any embedder exists.
 					tei: { model: seen.model ?? seen.observedModel, observedModel: seen.observedModel, modelSource: seen.modelSource, dimension: seen.dim, latencyMs: seen.lastLatencyMs },
-					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle },
+					anda: { version: andaSeen.version, latencyMs: andaSeen.lastLatencyMs, lifecycle: andaSeen.lifecycle, operations: andaSeen.operations },
 					databend: this.databendClient.snapshot(),
 					// SB-9: both planes' numbers and their economics rows, beside the chosen plane's row above.
 					embedding: { planes, economics: planeEconomicsRows(planes) },
