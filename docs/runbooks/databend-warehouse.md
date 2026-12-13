@@ -795,3 +795,24 @@ Unset `DATABEND_URL`, restart `substrate-mcp` (§8): zero truth loss, Anda inclu
 ### 14.9 Proof status
 
 The W4 ship gate (score enforced when Code Actions runs; quota/infra fallback merges on green CI, recorded, never faked), deploy, fabric proof (full 23+29 estate row; compliance rows live), live sync and live journal proofs (all three journals read end-to-end, cache class serving + generation bump, WH_VIEWS parity line) are the orchestrator's post-merge steps, recorded in STATE.md when run. Until then, v1.16 live behaviour is pending post-merge proof, not passed.
+
+### 14.10 Deploy + proof record (2026-12-13)
+
+`substrate-mcp` deployed at `release-20261213-71d466d2` (v1.16, PR #347 merged
+`71d466d2`; PR CI green on `310629e3`). The Code Actions review attempt
+completed=failure (quota still exhausted on 2026-12-13, no score claimed) and
+the merge proceeded under the locked score-or-quota-fallback policy. Schema
+final count is **58 statements** (23 tables + 5 ALTER statements + 29 views):
+the combined `latency_ms`+`hit_count` ALTER was rejected live by Databend and
+split into two statements — the new DLQ mirror recorded both failures, which
+is the mirror working as designed. Observed live after deploy: Greptime
+`anda_recall_runs` carries `latency_ms` (boot migrate ALTER, DESCRIBE-verified
+on prod); all three journals (`anda-formation-queue.jsonl`,
+`anda-salience.jsonl`, `anda-fsm-transitions.jsonl`) are written by the deployed
+wiring and read by sync (post-deploy sync all `failed=0`,
+`warehouse_gen: bumped`; Dragonfly `substrate:v1:gen:warehouse` reads 3);
+fabric databend/anda/hindsight `ok`, anda `lifecycle: ready` with live
+`operations`. Parity v3 recorded 41/41 surfaces with
+`warehouseReconciliation.match=true`; the agreement/fusion probes recorded
+honest nulls where the anda leg returned zero hits. This supersedes §14.9's
+pending-proof status for the deployed server. F2/F3 remain default-off.
