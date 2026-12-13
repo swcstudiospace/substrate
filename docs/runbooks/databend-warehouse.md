@@ -295,3 +295,7 @@ nothing authoritative was ever written to the warehouse.
 - MCP `warehouse_status` → `state:"ok"`, latencyMs 19; `fabric_compliance` → `databend-endpoint-private` PASS, `resource-state.databend` PASS, `warehouse-freshness` PASS (lag 184s within 86400s).
 
 Section 11's "pending proof" status is superseded by this record for the deployed server. Rollback: `deploy-release.sh rollback` (previous release) plus restoring the env backup, or simply unset `DATABEND_URL` and restart (plane reads `unconfigured`, zero truth loss).
+
+### 11.8 Units installed (2026-12-13)
+
+The staged units are installed on this host: `substrate-prod-databend.service`, `substrate-databend-sync.service`, `substrate-databend-sync.timer`, plus both `30-sandbox.conf` drop-ins (the repo `.example` files installed verbatim), all under `/etc/systemd/system/`; `systemd-analyze verify` clean. `enable --now substrate-prod-databend` replaced the detached container with the systemd-managed one (identical image/volumes/ports; data verified intact — wh_events count unchanged across the swap, docker health healthy). `enable --now substrate-databend-sync.timer` arms the 15-minute sync; a manual `systemctl start substrate-databend-sync.service` pass under the sandbox exited 0 (`seen=2902 written=789 failed=0`). Post-install, MCP `fabric_status` still reads databend `state:"ok"` (loopback, 51ms) and `/healthz` `databend.ok=true`. To uninstall: `systemctl disable --now substrate-databend-sync.timer substrate-prod-databend` (the `databend-data` volume is untouched either way).
