@@ -225,6 +225,8 @@ export interface FabricFacts {
 	andaHealth?: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null; probeGate: { checks: number; skips: number }; lastRunState: string | null };
 	/** F38: recent composed-recall runs summarized (counts + mean worst-store recall@K). Absent: no recall-parity rule fires. */
 	andaRecallRuns?: { runs: number; scored: number; meanRecallAtK: number | null };
+	/** F2/F3 warehouse shadow counters (brief shadow/included/unavailable, merge shadow/merged and would-add hits). Absent: no warehouse-shadow-parity check. */
+	warehouseShadow?: { briefShadow: number; briefIncluded: number; briefUnavailable: number; mergeShadow: number; mergeMerged: number; mergeWouldAddHits: number };
 	/** F39: event-bus publish failures and subscription drops. Absent: no bus-drops rule fires. */
 	busHealth?: { publishFailures: number; subscriptionDrops: number };
 	/** F39: held nodes whose requires/blocks predecessor is not completed. Absent: no rule fires. */
@@ -293,6 +295,8 @@ export interface FabricHealthView {
 	hindsightOps: { failed: number; pending: number; banksWithFailures: number; oldestLastWriteAgeSeconds: number | null } | null;
 	/** F37: Anda persist/decision failure counts and the last parity reading; null when the wiring is absent. */
 	andaHealth: { persistFailures: number; ledgerFailed: number; parityQueries: number; worstRecallAtK: number | null; probeGate: { checks: number; skips: number }; lastRunState: string | null } | null;
+	/** F2/F3 warehouse shadow counters; null or absent when no warehouse feature has run. */
+	warehouseShadow?: { briefShadow: number; briefIncluded: number; briefUnavailable: number; mergeShadow: number; mergeMerged: number; mergeWouldAddHits: number } | null;
 	/** F40: corpus files graphed as drifted in this process; null when the corpus is off. */
 	corpusDrifted: number | null;
 	/** G41: events parked in the event buffer awaiting retry (pending + oldest parked time). */
@@ -369,6 +373,14 @@ export interface WarehouseCoverageReading {
  * `andaRecallWorst` reading it judges so the compliance builder stays pure over types.
  */
 export const ANDA_RECALL_WORST_FLOOR = 0.5;
+
+/**
+ * NX compliance: the Anda operations error budget. The share of terminal
+ * operations in `error` or `degraded` (`facts.anda.operations`) at or below
+ * this passes the `anda-operations-budget` check; above it fails. No recorded
+ * operations is not applicable, never a pass.
+ */
+export const ANDA_ERROR_BUDGET_MAX = 0.05;
 
 
 export interface FabricSources {

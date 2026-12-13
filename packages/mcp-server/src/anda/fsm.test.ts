@@ -13,8 +13,13 @@ import {
 	type NexusState,
 	type OperationEvent,
 	type OperationState,
+	ANDA_FSM_TRANSITION_FALLBACK_PATH,
+	fsmTransitionJournalPath,
 } from "./fsm.ts";
 import { SHARED_SPACE, spaceForSurface } from "./port.ts";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 describe("transitionNexus", () => {
 	const accepted: ReadonlyArray<readonly [NexusState, NexusEvent, NexusState]> = [
@@ -175,5 +180,50 @@ describe("spaceForSurface", () => {
 	test("the shared space is the surface named shared", () => {
 		expect(SHARED_SPACE).toBe("sub-shared");
 		expect(spaceForSurface("shared")).toBe(SHARED_SPACE);
+	});
+});
+
+describe("transitionNexus journal (NX-4)", () => {
+	test("actual state changes append one line each; same-state and rejected events append nothing", async () => {
+		expect(fsmTransitionJournalPath({})).toBe(ANDA_FSM_TRANSITION_FALLBACK_PATH);
+		expect(fsmTransitionJournalPath({ SUBSTRATE_ANDA_FSM_TRANSITION_PATH: " /tmp/fsm.jsonl " })).toBe("/tmp/fsm.jsonl");
+		const dir = mkdtempSync(join(tmpdir(), "anda-fsm-journal-"));
+		const path = join(dir, "transitions.jsonl");
+		const previous = process.env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH;
+		process.env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH = path;
+		try {
+			expect(transitionNexus("unconfigured", "configure").state).toBe("connecting");
+			expect(transitionNexus("connecting", "connect_ok").state).toBe("ready");
+			let rows: { from: string; to: string; reason: string; at: string }[] = [];
+			// The journal append is fire-and-forget, so poll the file until the expected lines land (10ms steps, bounded at 2s) instead of asserting after a fixed wait.
+			for (let attempt = 0; attempt !== 200; attempt++) {
+				await Bun.sleep(10);
+				try {
+					const text = readFileSync(path, "utf8").trim();
+					rows = text === "" ? [] : text.split("\n").map((line) => JSON.parse(line));
+				} catch {
+					rows = [];
+				}
+				if (rows.length === 2) break;
+			}
+			expect(rows.map((row) => ({ from: row.from, to: row.to, reason: row.reason }))).toEqual([
+				{ from: "unconfigured", to: "connecting", reason: "configure" },
+				{ from: "connecting", to: "ready", reason: "connect_ok" },
+			]);
+			for (const row of rows) expect(typeof row.at).toBe("string");
+			// Settle window: a same-state or rejected event must append nothing, so give any erroneous append 50ms to land before asserting the count is unchanged.
+			expect(transitionNexus("ready", "probe_ok").state).toBe("ready");
+			expect(transitionNexus("ready", "configure").accepted).toBe(false);
+			await Bun.sleep(50);
+			const settled = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { from: string; to: string; reason: string; at: string });
+			expect(settled.map((row) => ({ from: row.from, to: row.to, reason: row.reason }))).toEqual([
+				{ from: "unconfigured", to: "connecting", reason: "configure" },
+				{ from: "connecting", to: "ready", reason: "connect_ok" },
+			]);
+		} finally {
+			if (previous === undefined) delete process.env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH;
+			else process.env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

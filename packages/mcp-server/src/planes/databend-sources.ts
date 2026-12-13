@@ -26,8 +26,10 @@
  * ledger URL is absent from the env record, which the caller records as a
  * skip, not a failure.
  */
-import { readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { RedisClient, SQL } from "bun";
+import { WAREHOUSE_GEN_KEY } from "../cache.ts";
 import { redact } from "../redact.ts";
 import { bankForSurface, bankStats, hindsightFromEnv, listBanks, RELATION_BANK_SURFACE } from "./hindsight.ts";
 
@@ -579,4 +581,298 @@ export async function readAndaFormationDeadSource(env: LedgerEnvRecord): Promise
 		else rows.push(row);
 	}
 	return { rows, malformed };
+}
+
+/** The most journal lines one read parses (the newest lines; the writers append). */
+const MAX_JOURNAL_LINES = 10_000;
+
+/**
+ * One bounded journal read shared by the three Anda journal readers: the
+ * newest {@link MAX_JOURNAL_LINES} lines of one append-only JSONL file,
+ * blank lines ignored, malformed lines skipped but counted. Null when the
+ * file cannot be read (missing or unreadable).
+ */
+async function readJournalSource(path: string, fromLine: (line: string) => DatabendSourceRow | null) {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch {
+		return null;
+	}
+	const lines = text.split("\n").slice(-MAX_JOURNAL_LINES);
+	const rows: DatabendSourceRow[] = [];
+	let malformed = 0;
+	for (const line of lines) {
+		if (line.trim() === "") continue;
+		const row = fromLine(line);
+		if (row === null) malformed++;
+		else rows.push(row);
+	}
+	return { rows, malformed };
+}
+
+/** The salience journal fallback path (Lane 2 appends here; see the v1.16 journal contracts). */
+const ANDA_SALIENCE_FALLBACK_PATH = "/var/lib/substrate/anda-salience.jsonl";
+/** The formation queue journal fallback path (Lane 2 appends here). */
+const ANDA_FORMATION_QUEUE_FALLBACK_PATH = "/var/lib/substrate/anda-formation-queue.jsonl";
+/** The FSM transition journal fallback path (Lane 2 appends here). */
+const ANDA_FSM_TRANSITION_FALLBACK_PATH = "/var/lib/substrate/anda-fsm-transitions.jsonl";
+
+/**
+ * One salience journal line as warehouse source facts, or null when the line
+ * is not a usable salience record. The journal line is
+ * `{id, surface, salience, space, at}`; `salience` must be a finite number
+ * and `id` a non-empty string.
+ */
+export function andaSalienceFromLine(line: string): DatabendSourceRow | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecordRow(parsed)) return null;
+	const entryId = typeof parsed.id === "string" ? parsed.id : "";
+	if (entryId === "") return null;
+	const salience = parsed.salience;
+	if (typeof salience !== "number" || !Number.isFinite(salience)) return null;
+	return {
+		entry_id: entryId,
+		surface: typeof parsed.surface === "string" ? parsed.surface : "",
+		salience,
+		space: typeof parsed.space === "string" ? parsed.space : "",
+		observed_at: typeof parsed.at === "string" ? parsed.at : null,
+	};
+}
+
+/**
+ * One formation queue journal line as warehouse source facts, or null when
+ * the line is not a usable record. The journal line is
+ * `{id, surface, action, at}`.
+ */
+export function andaFormationQueueFromLine(line: string): DatabendSourceRow | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecordRow(parsed)) return null;
+	const entryId = typeof parsed.id === "string" ? parsed.id : "";
+	if (entryId === "") return null;
+	return {
+		entry_id: entryId,
+		surface: typeof parsed.surface === "string" ? parsed.surface : "",
+		action: typeof parsed.action === "string" ? parsed.action : "",
+		at: typeof parsed.at === "string" ? parsed.at : null,
+	};
+}
+
+/**
+ * One FSM transition journal line as warehouse source facts, or null when
+ * the line is not a usable record. The journal line is
+ * `{from, to, reason, at}`; both states must be non-empty strings.
+ */
+export function andaFsmTransitionFromLine(line: string): DatabendSourceRow | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecordRow(parsed)) return null;
+	const fromState = typeof parsed.from === "string" ? parsed.from : "";
+	const toState = typeof parsed.to === "string" ? parsed.to : "";
+	if (fromState === "" || toState === "") return null;
+	return {
+		from_state: fromState,
+		to_state: toState,
+		reason: typeof parsed.reason === "string" ? parsed.reason : "",
+		at: typeof parsed.at === "string" ? parsed.at : null,
+	};
+}
+
+/**
+ * Anda salience journal: the path is this env record's
+ * SUBSTRATE_ANDA_SALIENCE_PATH when set, else the StateDirectory fallback.
+ * Fail-soft like the formation dead-letter reader: null when unreadable.
+ */
+export async function readSalienceJournalSource(env: LedgerEnvRecord) {
+	const path = env.SUBSTRATE_ANDA_SALIENCE_PATH?.trim() || ANDA_SALIENCE_FALLBACK_PATH;
+	return readJournalSource(path, andaSalienceFromLine);
+}
+
+/**
+ * Anda formation queue journal: SUBSTRATE_ANDA_FORMATION_QUEUE_PATH or the
+ * StateDirectory fallback. Fail-soft: null when unreadable.
+ */
+export async function readFormationQueueJournalSource(env: LedgerEnvRecord) {
+	const path = env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH?.trim() || ANDA_FORMATION_QUEUE_FALLBACK_PATH;
+	return readJournalSource(path, andaFormationQueueFromLine);
+}
+
+/**
+ * Anda FSM transition journal: SUBSTRATE_ANDA_FSM_TRANSITION_PATH or the
+ * StateDirectory fallback. Fail-soft: null when unreadable.
+ */
+export async function readFsmTransitionJournalSource(env: LedgerEnvRecord) {
+	const path = env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH?.trim() || ANDA_FSM_TRANSITION_FALLBACK_PATH;
+	return readJournalSource(path, andaFsmTransitionFromLine);
+}
+
+/** The most DLQ lines one read parses across all DLQ files (the newest lines). */
+const MAX_DLQ_LINES = 10_000;
+
+/**
+ * One sync DLQ line as warehouse source facts, or null when the line is not
+ * a usable DLQ entry. The sync script's writeDlq appends
+ * `{ts, source, table?, rows?, error}`; `table_name` accepts either the
+ * `table_name` or the `table` spelling, `failed_at` is the entry `ts`, and
+ * `path` is the DLQ file the line was read from (entries carry none). A line
+ * with neither a source nor an error is malformed here.
+ */
+export function syncDlqFromLine(line: string, path: string): DatabendSourceRow | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (!isRecordRow(parsed)) return null;
+	const source = typeof parsed.source === "string" ? parsed.source : "";
+	const error = typeof parsed.error === "string" ? parsed.error : "";
+	if (source === "" && error === "") return null;
+	const tableName = typeof parsed.table_name === "string" ? parsed.table_name : typeof parsed.table === "string" ? parsed.table : "";
+	const failedAt = typeof parsed.ts === "string" ? parsed.ts : typeof parsed.failed_at === "string" ? parsed.failed_at : null;
+	return { source, table_name: tableName, path, error, failed_at: failedAt };
+}
+
+/**
+ * Sync DLQ entries from every DLQ file in one directory: files whose name
+ * starts with `baseName` (the sync script derives both from the dirname and
+ * basename of its DLQ path, so this module never resolves the DLQ location
+ * itself), oldest file first by mtime, newest {@link MAX_DLQ_LINES} lines
+ * across all of them kept, malformed lines skipped but counted. Null when
+ * the directory cannot be listed or holds no DLQ file.
+ */
+export async function readDlqSource(dir: string, baseName: string) {
+	let names: string[];
+	try {
+		names = await readdir(dir);
+	} catch {
+		return null;
+	}
+	const stamped: { path: string; mtimeMs: number }[] = [];
+	for (const name of names) {
+		if (!name.startsWith(baseName)) continue;
+		const path = join(dir, name);
+		try {
+			const info = await stat(path);
+			if (info.isFile()) stamped.push({ path, mtimeMs: info.mtimeMs });
+		} catch {
+			// A vanished entry is simply not read.
+		}
+	}
+	if (stamped.length === 0) return null;
+	stamped.sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path));
+	const lines: { line: string; path: string }[] = [];
+	for (const file of stamped) {
+		let text: string;
+		try {
+			text = await readFile(file.path, "utf8");
+		} catch {
+			continue;
+		}
+		for (const line of text.split("\n")) lines.push({ line, path: file.path });
+	}
+	const rows: DatabendSourceRow[] = [];
+	let malformed = 0;
+	for (const entry of lines.slice(-MAX_DLQ_LINES)) {
+		if (entry.line.trim() === "") continue;
+		const row = syncDlqFromLine(entry.line, entry.path);
+		if (row === null) malformed++;
+		else rows.push(row);
+	}
+	return { rows, malformed };
+}
+
+/** The Anda FSM snapshot source: the serving process health endpoint on loopback. */
+const ANDA_HEALTHZ_URL = "http://127.0.0.1:7410/healthz";
+const ANDA_HEALTHZ_TIMEOUT_MS = 4_000;
+
+/** One cumulative operation-outcome count: a finite positive number floored, else 0. */
+function operationCountOf(record: { [key: string]: unknown }, key: string): number {
+	const value = record[key];
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/**
+ * One Anda FSM snapshot row from a health body, or null when the body
+ * carries no Anda lifecycle. The Anda block is read from `anda`, or
+ * `fabric.anda`, or the body itself; its `lifecycle` is the Nexus FSM state
+ * and `operations` holds the cumulative terminal outcome counts by
+ * OperationState name (success, empty, error, degraded, cancelled), missing
+ * or malformed counts reading 0.
+ */
+export function andaFsmSnapshotFromHealth(body: unknown, sampledAt: string): DatabendSourceRow | null {
+	if (!isRecordRow(body)) return null;
+	const fabric = isRecordRow(body.fabric) ? body.fabric : null;
+	const anda = isRecordRow(body.anda) ? body.anda : fabric !== null && isRecordRow(fabric.anda) ? fabric.anda : body;
+	const lifecycle = typeof anda.lifecycle === "string" ? anda.lifecycle : "";
+	if (lifecycle === "") return null;
+	const operations = isRecordRow(anda.operations) ? anda.operations : {};
+	return {
+		lifecycle,
+		successes: operationCountOf(operations, "success"),
+		empty: operationCountOf(operations, "empty"),
+		errors: operationCountOf(operations, "error"),
+		degraded: operationCountOf(operations, "degraded"),
+		cancelled: operationCountOf(operations, "cancelled"),
+		sampled_at: sampledAt,
+	};
+}
+
+/**
+ * One Anda FSM snapshot row per sync, from the serving process health
+ * endpoint (loopback, 4 s timeout). Fail-soft: any error, non-200, malformed
+ * body, or a body with no Anda lifecycle returns null — a skip the caller
+ * counts, never a throw across the sync. The fetch and URL are parameters
+ * only so tests can inject a fake (`fetch` is the global default).
+ */
+export async function readAndaFsmSnapshotSource(fetchImpl: typeof fetch = fetch, url = ANDA_HEALTHZ_URL) {
+	try {
+		const response = await fetchImpl(url, { method: "GET", signal: AbortSignal.timeout(ANDA_HEALTHZ_TIMEOUT_MS) });
+		if (!response.ok) return null;
+		const body: unknown = await response.json().catch(() => null);
+		const row = andaFsmSnapshotFromHealth(body, new Date().toISOString());
+		return row === null ? null : [row];
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Bump the warehouse generation counter ({@link WAREHOUSE_GEN_KEY}) so cached
+ * warehouse answers refresh after a sync. Fail-soft by contract: the verdict
+ * string is `bumped`, `skipped:no-cache-env` (no cache URL in this env
+ * record) or `skipped:incr-failed`; this never throws and never blocks a sync.
+ */
+export async function bumpWarehouseGeneration(env: LedgerEnvRecord) {
+	const url = env.DRAGONFLY_URL?.trim();
+	if (!url) return "skipped:no-cache-env";
+	let client: RedisClient | null = null;
+	try {
+		client = new RedisClient(url, { connectionTimeout: CACHE_CONNECT_TIMEOUT_MS, idleTimeout: 0, autoReconnect: false, maxRetries: 0, enableOfflineQueue: false });
+		await client.connect();
+		await client.incr(WAREHOUSE_GEN_KEY);
+		return "bumped";
+	} catch {
+		return "skipped:incr-failed";
+	} finally {
+		try {
+			client?.close();
+		} catch {
+			// The socket is already gone.
+		}
+	}
 }

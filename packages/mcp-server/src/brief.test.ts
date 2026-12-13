@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chainBriefTrace, composeBrief, freshnessHeaderLines, hindsightBankLines, isBriefTraceId, MAX_BRIEF_TRACE_PAST, mintBriefTraceId, toDate } from "./brief.ts";
+import { chainBriefTrace, composeBrief, freshnessHeaderLines, hindsightBankLines, isBriefTraceId, MAX_BRIEF_TRACE_PAST, mintBriefTraceId, toDate, validateWarehouseSnapshot } from "./brief.ts";
 
 describe("toDate", () => {
 	test("reads a Greptime millisecond epoch, which arrives as an integer", () => {
@@ -469,6 +469,19 @@ describe("freshness header (phase 93)", () => {
 			"ingest-lag-ms: 3600000",
 			"Freshness: the graph is 1h behind, within budget (as of 2026-11-29T09:00:00.000Z).",
 		]);
+	});
+});
+
+describe("warehouse snapshot (WH-10)", () => {
+	const base = { database: "substrate_warehouse", tables: 2, totalRows: 14, newestIngestedAt: "2026-01-08 00:00:00", docsStale: 2 };
+
+	test("carries docsProvenanceMissing when the reading provides it", () => {
+		expect(validateWarehouseSnapshot({ ...base, docsProvenanceMissing: 7 })).toEqual({ ...base, docsProvenanceMissing: 7 });
+	});
+
+	test("defaults docsProvenanceMissing to 0 when the reading lacks it", () => {
+		expect(validateWarehouseSnapshot(base)).toEqual({ ...base, docsProvenanceMissing: 0 });
+		expect(validateWarehouseSnapshot({ ...base, docsProvenanceMissing: "x" })?.docsProvenanceMissing).toBe(0);
 	});
 });
 

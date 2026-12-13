@@ -352,6 +352,8 @@ export interface WarehouseBriefSnapshot {
 	newestIngestedAt: string | null;
 	/** Docs stale by more than 7 days against the newest doc stamp. */
 	docsStale: number;
+	/** Docs missing a commit or a source path (the provenance gap, WH-10). */
+	docsProvenanceMissing: number;
 }
 
 /** The warehouse reader: the caller's coverage read, injected so the brief never imports a plane. */
@@ -375,10 +377,13 @@ export function validateWarehouseSnapshot(value: unknown): WarehouseBriefSnapsho
 	const tables = warehouseCount(warehouseField(value, "tables"));
 	const totalRows = warehouseCount(warehouseField(value, "totalRows"));
 	const docsStale = warehouseCount(warehouseField(value, "docsStale"));
+	// WH-10: the provenance-gap count defaults to 0 when the reading lacks it (a path
+	// with no docs coverage), so a snapshot built before the field existed still validates.
+	const docsProvenanceMissing = warehouseCount(warehouseField(value, "docsProvenanceMissing")) ?? 0;
 	const newest = warehouseField(value, "newestIngestedAt");
 	if (typeof database !== "string" || database === "" || tables === null || totalRows === null || docsStale === null) return null;
 	if (newest !== null && typeof newest !== "string") return null;
-	return { database, tables, totalRows, newestIngestedAt: newest === "" ? null : newest, docsStale };
+	return { database, tables, totalRows, newestIngestedAt: newest === "" ? null : newest, docsStale, docsProvenanceMissing };
 }
 
 /**
@@ -403,7 +408,9 @@ export function formatWarehouseSnapshot(snap: WarehouseBriefSnapshot, nowMs: num
 	const newestMs = snap.newestIngestedAt === null ? Number.NaN : Date.parse(snap.newestIngestedAt);
 	const lag = Number.isFinite(newestMs) ? freshnessAge(Math.max(0, nowMs - newestMs)) : "unknown";
 	const line = `Warehouse (derived): ${snap.database} — ${snap.tables} tables, ${snap.totalRows} rows, newest ingested ${snap.newestIngestedAt ?? "unknown"}, lag ${lag}, ${snap.docsStale} docs stale (over 7d)`;
-	return ["", line];
+	const lines = ["", line];
+	if (snap.docsProvenanceMissing > 0) lines.push(`Warehouse docs provenance missing: ${snap.docsProvenanceMissing}`);
+	return lines;
 }
 /**
  * A3: the heading's dragonfly-gate line(s) from a sync reader over the last

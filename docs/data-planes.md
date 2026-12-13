@@ -490,3 +490,47 @@ The warehouse grows to **17 tables** (18 if `wh_anda_formation_dead` lands). Eit
 - **F2/F3 unchanged:** `SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` keep mode `off|shadow|enforce`, default `off` — v1.15 ships no warehouse-backed byte change, and enforce-by-default stays rejected (ADR 0019).
 - **Rebuild:** drop `substrate_warehouse` and re-sync all sources (Anda, Hindsight and cache legs read-only) recreates all 17/18 tables and 20 views (runbook section 13.10); with a source down its tables come back empty and labelled. Rollback unchanged: unset `DATABEND_URL` (zero truth loss).
 - **Proof status:** the deploy, Hindsight repoint proof, prune-timer install + first pass, restore-drill run and estate re-proof are the orchestrator's post-merge W4 steps; until recorded, v1.15 live behaviour is pending post-merge proof, not passed. No in-wave deploy, install, or repoint.
+
+## Databend & Anda cohesion (v1.16, phase 111)
+
+v1.16 (Phase 111, ADR [0020](adr/0020-databend-anda-cohesion-v116.md); runbook [databend-warehouse](runbooks/databend-warehouse.md) section 14; plan `.planning/phases/111-databend-anda-cohesion/PLAN.md`; Linear SPE-48201, waves W1-W4 SPE-48202..SPE-48205; predecessors SPE-47693, SPE-47816, SPE-47878, SPE-48021) adds twenty features (WH-1..WH-10 warehouse, NX-1..NX-10 nexus) as cohesive cross-resource specializations over the v1.15 estate above. Authoritative roles are unchanged — the ledger, index, cache, memory, docs, TEI, Greptime, Hindsight and Anda planes keep their owners — and the warehouse stays derived, fail-open, and rebuildable. Table/view **names** below are the contract; exact column projections are confirm-at-join (the emit kinds `session`/`handoff`/`step_state`/`nexus` and the `latency_ms` ALTER feasibility included). Schema totals: **23 tables + 4 ALTERs + 29 views = 57 statements**.
+
+**New tables** (each also `content_hash STRING` + `ingested_at TIMESTAMP`, dedupe by `content_hash`, one `wh_sync_runs` row per run, redactor-first):
+
+| Table | Source of truth | Content |
+|---|---|---|
+| `wh_sync_dlq` | source DLQ — read-only | failed sync items from the source DLQ (WH-5) |
+| `wh_anda_formation_queue` | formation-queue journal — read-only (§14.2) | queued formations `{id,surface,action,at}` (NX-1) |
+| `wh_anda_salience` | salience journal — read-only (§14.2) | salience scores `{id,surface,salience,space,at}` (NX-2) |
+| `wh_anda_fsm_transitions` | FSM-transitions journal — read-only (§14.2) | FSM transitions `{from,to,reason,at}` (NX-4) |
+
+`wh_anda_fsm_snapshots` (v1.15) is **extended** by NX-4's healthz-loopback sampling, not recreated. Either a journal absent or a source down ⇒ its table syncs zero rows for that run (honest `wh_sync_runs` status) and reads from it are labelled derived-from-warehouse with `ingested_at` — never presented as a live source answer (ADR 0017 A4 honesty, extended to the journal legs).
+
+**New views** (created by the sync after their source tables land; derived reads, no new truth):
+
+| View | Over |
+|---|---|
+| `wh_v_anda_sessions` | synced Anda estate (per-session roll-up) (WH-1 — v1.15 gap, built here) |
+| `wh_v_anda_decisions_daily` | `wh_anda_decisions` (per-day counts) (WH-1 — v1.15 gap, built here) |
+| `wh_v_swarm_handoffs` | `wh_events` (index-shaped handoffs; packet bodies never copied) (WH-1 — v1.15 gap, built here) |
+| `wh_v_sync_dlq_trend` | `wh_sync_dlq` + `wh_sync_runs` (failures per source/window) (WH-5) |
+| `wh_v_graph_progress` | `wh_graph_nodes` + `wh_graph_steps` (done/total, open leases, blocked) (WH-6) |
+| `wh_v_resource_stale` | `wh_resources` (resources past the freshness bound, with age) (WH-7) |
+| `wh_v_corpus_lag` | corpus tables' newest `ingested_at` (corpus lag + stale flag) (WH-8) |
+| `wh_v_anchor_trend` | `wh_anchors` (anchors per window) (WH-9) |
+| `wh_v_handoff_formation` | `wh_v_swarm_handoffs` × `wh_anda_formation_queue` (NX-6) |
+| `wh_v_anda_recall_perf` | `wh_anda_recall_runs.latency_ms`, measured rows only (NX-7) |
+| `wh_v_anda_settlement_lag` | `wh_anda_settlements` (settlement lag + stale flag) (NX-9) |
+| `wh_v_anda_nexus_trend` | `wh_anda_decisions` + `wh_anda_recall_runs` + `wh_anda_settlements` (NX-10) |
+
+- **WH_VIEWS parity (WH-1):** every sync compares the spec'd view set against the built view set and names any spec-only view — the v1.15 spec'd-never-built gap (the three WH-1 views above) cannot recur silently.
+- **Journals (NX-1/NX-2/NX-4):** formation queue `$SUBSTRATE_ANDA_FORMATION_QUEUE_PATH` else `/var/lib/substrate/anda-formation-queue.jsonl`; salience `$SUBSTRATE_ANDA_SALIENCE_PATH` else `/var/lib/substrate/anda-salience.jsonl`; FSM transitions `$SUBSTRATE_ANDA_FSM_TRANSITION_PATH` else `/var/lib/substrate/anda-fsm-transitions.jsonl`. All read-only, append-only side files; env override is the contract, defaults are fallbacks. FSM snapshots sample loopback `/healthz` only.
+- **Cache class `warehouse` (WH-2):** Dragonfly class `"warehouse"`, TTL 300, generation key `substrate:v1:gen:warehouse`, helper `warehouseCacheKey(gen,op,argsHash)` exported from `cache.ts`; the sync bumps the generation fail-soft; serving is fail-open (cache down ⇒ uncached, labelled). No new cache infrastructure.
+- **Compliance (WH-3/NX-5):** `warehouse-shadow-parity` proves F2/F3 shadow bytes against their sources as gate evidence — **no flip**: both flags stay default `off`. `anda-operations-budget` compares the Anda operations error ratio against gauge `ANDA_ERROR_BUDGET_MAX=0.05` (`fabric/types.ts`); Anda down ⇒ `unavailable`, never a pass.
+- **Parity probes v3 (WH-4/NX-3/NX-8):** `warehouseReconciliation`, `andaHindsightAgreement`, `andaLightragOverlap` emit parity-v3 fields (match state, both counts, verdict) or honest `unavailable`.
+- **Recall latency (NX-7):** `latency_ms` ALTERs on Greptime + warehouse `anda_recall_runs` (the named pair of the 4-ALTER total; feasibility confirm-at-join — an infeasible ALTER lands no fake column).
+- **Brief `docsProvenanceMissing` (WH-10):** `WarehouseBriefSnapshot.docsProvenanceMissing` + its brief line, counted from `wh_v_docs_provenance_gap`; additive, absent when not honestly computable.
+- **Fabric:** the `databend` row reports the full 23-table + 29-view estate (counts, newest `ingested_at`, per-table freshness) and is `unconfigured` — never `ok` — with `DATABEND_URL` unset.
+- **F2/F3 unchanged:** `SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` keep mode `off|shadow|enforce`, default `off` — v1.16 is gate-only compliance, no warehouse-backed byte change, no flip (ADR 0020).
+- **Rebuild:** drop `substrate_warehouse` and re-sync all sources (Anda, Hindsight, cache and journal legs read-only) recreates all 23 tables, 4 ALTERs and 29 views (runbook section 14.7); with a source or journal down its tables come back empty and labelled. Rollback unchanged: unset `DATABEND_URL` (zero truth loss); the journal side files' removal is optional.
+- **Proof status:** the ship gate (Code Actions score enforced when it runs; quota/infra fallback on green CI, recorded, never faked), deploy, fabric proof and live sync/journal proofs are the orchestrator's post-merge W4 steps; until recorded, v1.16 live behaviour is pending post-merge proof, not passed. No in-wave deploy or flip.

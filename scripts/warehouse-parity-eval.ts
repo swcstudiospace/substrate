@@ -6,6 +6,10 @@
  * recording `{surface, fabricState, hitsByQuery}` — the Databend row's state and, per query, the
  * first hit's kind and the hit count — plus, per surface, the Anda nexus row's counted
  * `detail.operations` (or null) and one kind-filtered probe (a `kind=memory` search, or null).
+ * Plus three v3 probes per probed surface, all backward additions (skipped surfaces unchanged): WH-4
+ * `warehouseReconciliation` (`warehouse_status` per-table totals vs sampled per-kind `warehouse_search`
+ * counts), NX-3 `andaHindsightAgreement` and NX-8 `andaLightragOverlap` (the anda leg's hits vs the
+ * hindsight / LightRAG legs' hits for the same query, identities capped — see the helpers below).
  * It is evidence, not a gate: a completed run exits 0 whatever the hits say, and a surface
  * that does not answer records the failure instead of failing the run.
  *
@@ -22,6 +26,11 @@ import { join } from "node:path";
 export const PARITY_QUERIES = ["substrate", "memory", "graph"] as const;
 /** The one kind-filtered probe per surface: a memory-only search under the surface's filter. */
 export const KIND_PROBE = { query: "memory", kind: "memory" } as const;
+/** Cap on identities taken from one overlap leg's hits; the anda leg's `memory_search` limit matches it. */
+export const OVERLAP_CAP = 5;
+/** LightRAG probe mode: the plane's default (`DEFAULT_QUERY_MODE` in planes/lightrag.ts). The script
+ * copies the value — standalone scripts do not import the server plane. */
+export const LIGHTRAG_PROBE_MODE = "hybrid";
 /** Generous per-request ceiling, so a hung surface is a recorded failure and not a hang. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** The clients manifest this eval reads its surface names from, relative to the repo root. */
@@ -66,6 +75,12 @@ export interface SurfaceParity {
 	andaOperations?: Record<string, number> | null;
 	/** The kind-filtered probe's reading, or null when that search produced no reading. */
 	warehouseKindProbe?: WarehouseKindProbe | null;
+	/** WH-4 reconciliation: `warehouse_status` presence, sampled per-kind search counts (null per kind when unread) and the comparable-pair verdict (null when no pair compares). Always present on a probed surface. */
+	warehouseReconciliation?: WarehouseReconciliation;
+	/** NX-3: anda vs hindsight hit counts and identity overlap for the probe query, or null when either leg produced no reading. */
+	andaHindsightAgreement?: AndaHindsightAgreement | null;
+	/** NX-8: anda vs LightRAG hit counts and identity overlap for the probe query, or null when either leg produced no reading. */
+	andaLightragOverlap?: AndaLightragOverlap | null;
 	/** Closed failure phrases per call, names and statuses only. */
 	errors?: string[];
 }
@@ -76,6 +91,27 @@ export interface WarehouseKindProbe {
 	kind: string;
 	firstKind: string | null;
 	count: number;
+}
+
+/** WH-4 reconciliation reading: whether a `warehouse_status` reply answered, the sampled per-kind `warehouse_search` counts (null per kind when that search produced no reading), and whether every comparable sampled count is at most its status table total (null when no kind has both numbers). */
+export interface WarehouseReconciliation {
+	statusPresent: boolean;
+	counts: { graph: number | null; memory: number | null; docs: number | null };
+	match: boolean | null;
+}
+
+/** NX-3 agreement reading: anda and hindsight hit counts (identities within the cap) and their identity overlap. */
+export interface AndaHindsightAgreement {
+	andaHits: number;
+	hindsightHits: number;
+	overlap: number;
+}
+
+/** NX-8 overlap reading: anda and LightRAG hit counts (identities within the cap) and their identity overlap. */
+export interface AndaLightragOverlap {
+	andaHits: number;
+	lightragHits: number;
+	overlap: number;
 }
 
 /**
@@ -98,6 +134,83 @@ export function andaOperationsFromFabric(fabric: unknown): Record<string, number
 		return Object.keys(counts).length > 0 ? counts : null;
 	}
 	return null;
+}
+
+/**
+ * One hit's identity for the NX-3/NX-8 overlap probes: its `title` when it carries a non-empty
+ * one (LightRAG chunks), else its `id` (memory derived/recall hits), else null. Exact string
+ * match thereafter — no normalization, so an overlap is evidence of the same string, never of
+ * a fuzzy match. Pure.
+ */
+export function hitIdentity(hit: unknown): string | null {
+	const record = recordOf(hit);
+	if (record === null) return null;
+	if (typeof record.title === "string" && record.title !== "") return record.title;
+	return typeof record.id === "string" && record.id !== "" ? record.id : null;
+}
+
+/** The identities of the first `cap` hits that carry one, in reply order. Pure. */
+export function hitIdentities(hits: readonly unknown[], cap: number = OVERLAP_CAP): string[] {
+	const identities: string[] = [];
+	for (const hit of hits.slice(0, cap)) {
+		const identity = hitIdentity(hit);
+		if (identity !== null) identities.push(identity);
+	}
+	return identities;
+}
+
+/** How many of `other`'s identities appear in `anda`'s identity set, exact string match. */
+export function countIdentityOverlap(anda: readonly string[], other: readonly string[]): number {
+	const known = new Set(anda);
+	return other.filter((identity) => known.has(identity)).length;
+}
+
+/** The WH-4 sampled kinds: report label, wire `kind` filter sent to `warehouse_search`, and the
+ * `warehouse_status` table the sample compares against (`reconcileWarehouseCounts`). The wire kinds
+ * are the plane's closed set (memory/event/resource/doc): the report's `docs` rides wire kind `doc`,
+ * and `graph` has no search branch today, so its sampled count is the graph-kind hits in the reply —
+ * 0 while no branch exists, counted client-side so the number stays honest either way. */
+const RECONCILIATION_SAMPLES = [
+	{ label: "graph", wireKind: "graph", table: "wh_graph_nodes" },
+	{ label: "memory", wireKind: "memory", table: "wh_memory" },
+	{ label: "docs", wireKind: "doc", table: "wh_docs" },
+] as const;
+
+/**
+ * WH-4 reconciliation semantics, from the actual reply shapes: `warehouse_status` carries per-table
+ * totals (`tables: [{table, rows, newestIngestedAt}]`, the coverage reading) and the sampled counts
+ * are `warehouse_search` hits for the probe query, counted per wire kind by the caller. Search is
+ * capped and ranked (its limit), status is the table total, so equality is NOT expected — `match`
+ * is true exactly when every kind with both numbers present satisfies sampledCount at most
+ * tableTotal, false when any comparable kind exceeds its total, and null when no kind has both
+ * numbers. `statusPresent` is true when a `warehouse_status` reply parsed at all, even if its
+ * `tables` carried no usable per-table count. Pure.
+ */
+export function reconcileWarehouseCounts(status: unknown, sampled: WarehouseReconciliation["counts"]): WarehouseReconciliation {
+	const statusPresent = recordOf(status) !== null;
+	const totals: { [table: string]: number } = {};
+	const tables = recordOf(status)?.tables;
+	if (Array.isArray(tables)) {
+		for (const row of tables) {
+			const record = recordOf(row);
+			const table = record?.table;
+			const rows = record?.rows;
+			if (typeof table === "string" && typeof rows === "number" && Number.isFinite(rows) && rows >= 0) totals[table] = rows;
+		}
+	}
+	const comparable: [number, number][] = [];
+	for (const sample of RECONCILIATION_SAMPLES) {
+		const count = sampled[sample.label];
+		const total = totals[sample.table];
+		if (count !== null && total !== undefined) comparable.push([count, total]);
+	}
+	const match = comparable.length === 0 ? null : comparable.every(([count, total]) => total - count >= 0);
+	return { statusPresent, counts: sampled, match };
+}
+
+/** The WH-4 reading for a surface whose session never answered: no status, no samples, no verdict. */
+function unreadWarehouseReconciliation(): WarehouseReconciliation {
+	return { statusPresent: false, counts: { graph: null, memory: null, docs: null }, match: null };
 }
 
 interface Attempt {
@@ -165,7 +278,7 @@ function failureOf(what: string, attempt: Attempt): string {
 	return attempt.status === null ? `${what}: unreachable` : attempt.status !== 200 ? `${what}: http-${attempt.status}` : `${what}: malformed`;
 }
 
-/** Probe one tokened surface: fabric state and Anda operations, then one warehouse search per fixed query under its filter, then the kind-filtered probe. */
+/** Probe one tokened surface: fabric state and Anda operations, then one warehouse search per fixed query under its filter, then the kind-filtered probe, then WH-4 reconciliation and the NX-3/NX-8 anda overlap probes. */
 async function probeSurface(surface: string, token: string, base: string, fetchFn: FetchFn, timeoutMs: number): Promise<SurfaceParity> {
 	const errors: string[] = [];
 	const hitsByQuery: Record<string, { firstKind: string | null; count: number }> = {};
@@ -188,7 +301,7 @@ async function probeSurface(surface: string, token: string, base: string, fetchF
 	);
 	if (init.status !== 200) {
 		errors.push(failureOf("initialize", init));
-		return { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe, errors };
+		return { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe, warehouseReconciliation: unreadWarehouseReconciliation(), andaHindsightAgreement: null, andaLightragOverlap: null, errors };
 	}
 	const fabricAttempt = await callTool("fabric_status", {});
 	const fabric = toolValue(fabricAttempt);
@@ -226,7 +339,61 @@ async function probeSurface(surface: string, token: string, base: string, fetchF
 		const firstKind = recordOf(kindHits[0])?.kind;
 		warehouseKindProbe = { query: KIND_PROBE.query, kind: KIND_PROBE.kind, firstKind: typeof firstKind === "string" ? firstKind : null, count: kindHits.length };
 	}
-	const record: SurfaceParity = { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe };
+	// WH-4: warehouse_status per-table totals vs sampled warehouse_search counts per kind (same probe
+	// query as the kind probe; counted client-side per wire kind — see RECONCILIATION_SAMPLES).
+	const statusAttempt = await callTool("warehouse_status", {});
+	const statusValue = toolValue(statusAttempt);
+	if (statusValue === null) errors.push(failureOf("warehouse_status", statusAttempt));
+	const sampledCounts: WarehouseReconciliation["counts"] = { graph: null, memory: null, docs: null };
+	for (const sample of RECONCILIATION_SAMPLES) {
+		const attempt = await callTool("warehouse_search", { query: KIND_PROBE.query, surface, kind: sample.wireKind });
+		const value = toolValue(attempt);
+		const hits = value !== null && Array.isArray(value.hits) ? value.hits : null;
+		if (hits === null) {
+			errors.push(failureOf(`warehouse_search(${KIND_PROBE.query},kind=${sample.wireKind})`, attempt));
+			continue;
+		}
+		sampledCounts[sample.label] = hits.filter((hit) => recordOf(hit)?.kind === sample.wireKind).length;
+	}
+	const warehouseReconciliation = reconcileWarehouseCounts(statusValue, sampledCounts);
+	// NX-3/NX-8 shared anda leg: one memory_search for the probe query; the anda hits are the derived
+	// hits it serves under bank "anda" (the composed recall hook's extra hits, identity title else id,
+	// capped at OVERLAP_CAP). When this leg is unread both overlap readings stay null and only the
+	// memory_search failure is named.
+	const andaAttempt = await callTool("memory_search", { query: KIND_PROBE.query, limit: OVERLAP_CAP });
+	const andaValue = toolValue(andaAttempt);
+	const andaDerived = andaValue !== null && Array.isArray(andaValue.derived) ? andaValue.derived : null;
+	let andaIdentities: string[] | null = null;
+	if (andaDerived === null) {
+		errors.push(failureOf(`memory_search(${KIND_PROBE.query})`, andaAttempt));
+	} else {
+		andaIdentities = hitIdentities(andaDerived.filter((hit) => recordOf(hit)?.bank === "anda"));
+	}
+	// NX-3: the hindsight leg is memory_recall for the same query; overlap counts its identities
+	// present in the anda identity set (exact string match, hitIdentity).
+	const hindsightAttempt = await callTool("memory_recall", { query: KIND_PROBE.query });
+	const hindsightValue = toolValue(hindsightAttempt);
+	const hindsightResults = hindsightValue !== null && Array.isArray(hindsightValue.results) ? hindsightValue.results : null;
+	let andaHindsightAgreement: AndaHindsightAgreement | null = null;
+	if (hindsightResults === null) {
+		errors.push(failureOf(`memory_recall(${KIND_PROBE.query})`, hindsightAttempt));
+	} else if (andaIdentities !== null) {
+		const hindsightIdentities = hitIdentities(hindsightResults);
+		andaHindsightAgreement = { andaHits: andaIdentities.length, hindsightHits: hindsightIdentities.length, overlap: countIdentityOverlap(andaIdentities, hindsightIdentities) };
+	}
+	// NX-8: the LightRAG leg is docs_lightrag_query for the same query at the plane's default mode;
+	// overlap counts its chunk identities (title else id) present in the anda identity set.
+	const lightragAttempt = await callTool("docs_lightrag_query", { question: KIND_PROBE.query, mode: LIGHTRAG_PROBE_MODE });
+	const lightragValue = toolValue(lightragAttempt);
+	const lightragChunks = lightragValue !== null && Array.isArray(lightragValue.chunks) ? lightragValue.chunks : null;
+	let andaLightragOverlap: AndaLightragOverlap | null = null;
+	if (lightragChunks === null) {
+		errors.push(failureOf(`docs_lightrag_query(${KIND_PROBE.query})`, lightragAttempt));
+	} else if (andaIdentities !== null) {
+		const lightragIdentities = hitIdentities(lightragChunks);
+		andaLightragOverlap = { andaHits: andaIdentities.length, lightragHits: lightragIdentities.length, overlap: countIdentityOverlap(andaIdentities, lightragIdentities) };
+	}
+	const record: SurfaceParity = { surface, fabricState, hitsByQuery, andaOperations, warehouseKindProbe, warehouseReconciliation, andaHindsightAgreement, andaLightragOverlap };
 	if (errors.length > 0) record.errors = errors;
 	return record;
 }

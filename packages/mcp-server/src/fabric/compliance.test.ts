@@ -268,3 +268,29 @@ describe("H52: TEI model drift check", () => {
 		expect(check(withTei({ modelSource: "observed", observedModel: "elsewhere" }), "tei-model-drift").status).toBe("NOT_APPLICABLE");
 	});
 });
+
+describe("NX: warehouse shadow parity check", () => {
+	test("shadow activity passes naming the counts; no reading or zero shadow counts are not applicable", () => {
+		expect(check(healthyFacts(), "warehouse-shadow-parity")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no warehouse shadow reading" });
+		const zero = { briefShadow: 0, briefIncluded: 0, briefUnavailable: 0, mergeShadow: 0, mergeMerged: 0, mergeWouldAddHits: 0 };
+		expect(check(healthyFacts({ warehouseShadow: zero }), "warehouse-shadow-parity").status).toBe("NOT_APPLICABLE");
+		const active = { briefShadow: 3, briefIncluded: 1, briefUnavailable: 1, mergeShadow: 2, mergeMerged: 0, mergeWouldAddHits: 5 };
+		expect(check(healthyFacts({ warehouseShadow: active }), "warehouse-shadow-parity")).toMatchObject({
+			status: "PASS",
+			evidence: "brief shadow 3, included 1, unavailable 1; merge shadow 2, merged 0, would-add hits 5",
+		});
+	});
+});
+
+describe("NX: anda operations budget check", () => {
+	const withOps = (operations: { [state: string]: number } | undefined) =>
+		healthyFacts({ anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "ready", ...(operations !== undefined ? { operations } : {}) } });
+
+	test("within budget passes, over budget fails, and no reading or no operations is not applicable", () => {
+		expect(check(withOps(undefined), "anda-operations-budget")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no anda operations reading" });
+		expect(check(withOps({ success: 100, error: 0, degraded: 0 }), "anda-operations-budget")).toMatchObject({ status: "PASS", evidence: "anda error+degraded 0/100 (0.000) within budget 0.05" });
+		expect(check(withOps({ success: 95, error: 5, degraded: 0 }), "anda-operations-budget").status).toBe("PASS");
+		expect(check(withOps({ success: 90, error: 10, degraded: 0 }), "anda-operations-budget")).toMatchObject({ status: "FAIL", evidence: "anda error+degraded 10/100 (0.100) over budget 0.05" });
+		expect(check(withOps({ success: 0, error: 0, degraded: 0 }), "anda-operations-budget")).toMatchObject({ status: "NOT_APPLICABLE", evidence: "no anda operations recorded" });
+	});
+});

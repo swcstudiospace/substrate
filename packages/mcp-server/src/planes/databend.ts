@@ -37,7 +37,7 @@ export interface DatabendRow {
 }
 
 /** The warehouse tables of the ADR 0016 contract, in coverage-report order. */
-export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead"] as const;
+export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots"] as const;
 export type WhTable = (typeof WH_TABLES)[number];
 
 /**
@@ -45,7 +45,7 @@ export type WhTable = (typeof WH_TABLES)[number];
  * `ingested_at` of their own, so coverage counts rows only (newest stays null) and a view
  * that cannot be counted fails soft to 0 rather than failing the tables' reading.
  */
-export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources"] as const;
+export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf"] as const;
 export type WhView = (typeof WH_VIEWS)[number];
 
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */

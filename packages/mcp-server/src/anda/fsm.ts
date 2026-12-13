@@ -11,6 +11,7 @@
  * operation machine tracks one operation at a time (an observe, a recall, a maintenance run) from idle through
  * loading to exactly one terminal outcome.
  */
+import { appendFileSync } from "node:fs";
 
 /** The lifecycle states of the nexus connection. Closed: callers and status surfaces switch on it. */
 export const NEXUS_STATES = ["unconfigured", "connecting", "ready", "degraded", "failed"] as const;
@@ -75,6 +76,15 @@ export interface NexusTransition {
 	accepted: boolean;
 }
 
+/** FSM transition journal fallback (NX-4): one `{from, to, reason, at}` object per actual state change. */
+export const ANDA_FSM_TRANSITION_FALLBACK_PATH = "/var/lib/substrate/anda-fsm-transitions.jsonl";
+
+/** The FSM transition journal path: `SUBSTRATE_ANDA_FSM_TRANSITION_PATH` (trimmed) when set, else the StateDirectory fallback. */
+export function fsmTransitionJournalPath(env = process.env): string {
+	const path = env.SUBSTRATE_ANDA_FSM_TRANSITION_PATH?.trim();
+	return path ? path : ANDA_FSM_TRANSITION_FALLBACK_PATH;
+}
+
 /**
  * One lifecycle step. An accepted event returns its next state with `accepted: true`; any other event — including
  * one outside {@link NEXUS_EVENTS} — returns `state` unchanged with `accepted: false`. Never throws.
@@ -82,6 +92,13 @@ export interface NexusTransition {
 export function transitionNexus(state: NexusState, event: NexusEvent): NexusTransition {
 	const row: Readonly<Partial<Record<NexusEvent, NexusState>>> | undefined = NEXUS_TRANSITIONS[state];
 	const next: NexusState | undefined = row?.[event];
+	if (next !== undefined && next !== state) {
+		try {
+			appendFileSync(fsmTransitionJournalPath(), `${JSON.stringify({ from: state, to: next, reason: event, at: new Date().toISOString() })}\n`, "utf8");
+		} catch {
+			// NX-4: journal IO must never break a transition (the wiring appenders' fail-soft pattern).
+		}
+	}
 	return next !== undefined ? { state: next, accepted: true } : { state, accepted: false };
 }
 

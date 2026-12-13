@@ -264,6 +264,7 @@ export async function gatherFabricFacts(
 		...(leaseRead?.ok && leaseRead.value !== null ? { leaseHealth: { expiredHeld: leaseRead.value } } : {}),
 		...(snapshot.andaMirrorDead !== null ? { andaMirror: { deadLettered: snapshot.andaMirrorDead } } : {}),
 		...(snapshot.andaHealth !== null ? { andaHealth: snapshot.andaHealth } : {}),
+		...(snapshot.warehouseShadow != null ? { warehouseShadow: snapshot.warehouseShadow } : {}),
 		...(snapshot.hindsightOps !== null ? { hindsightOps: snapshot.hindsightOps } : {}),
 		...(ingestLagRead?.ok && ingestLagRead.value !== null ? { ingestLag: ingestLagRead.value } : {}),
 		...(realmLeaseRead?.ok && realmLeaseRead.value !== null ? { realmLeases: realmLeaseRead.value } : {}),

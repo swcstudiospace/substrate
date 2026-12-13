@@ -718,3 +718,80 @@ proven on the same schema pre-merge: fresh tarball
 `databend-20261213T065204.tar.gz` restored into scratch with per-table counts
 `match=true`. This supersedes §13's pending-proof status for the deployed
 server and the prune install. F2/F3 flags remain default-off (no env change).
+
+## 14. v1.16 additions (Phase 111: Databend & Anda cohesion)
+
+v1.16 adds twenty features (WH-1..WH-10 warehouse, NX-1..NX-10 nexus) over the v1.15 estate (ADR 0020; plan `.planning/phases/111-databend-anda-cohesion/PLAN.md`). Schema totals: **23 tables + 4 ALTERs + 29 views = 57 statements**. F2/F3 stay default-off (gate-only compliance, no flip). Every live check below is `pending post-merge proof` until the W4 records exist — nothing in this section claims a live result.
+
+### 14.1 New tables, views and ALTERs
+
+| Artefact | Kind | Source / over | Feature |
+|---|---|---|---|
+| `wh_sync_dlq` | table | source DLQ (existing sync DLQ artefact, read-only) | WH-5 |
+| `wh_anda_formation_queue` | table | formation-queue journal (§14.2) | NX-1 |
+| `wh_anda_salience` | table | salience journal (§14.2) | NX-2 |
+| `wh_anda_fsm_transitions` | table | FSM-transitions journal (§14.2) | NX-4 |
+| `wh_anda_fsm_snapshots` | table (extended) | healthz loopback sampling + v1.15 snapshots | NX-4 |
+| `wh_v_anda_sessions` | view | synced Anda estate | WH-1 (v1.15 gap, built here) |
+| `wh_v_anda_decisions_daily` | view | `wh_anda_decisions` | WH-1 (v1.15 gap, built here) |
+| `wh_v_swarm_handoffs` | view | `wh_events` handoff kinds (index-shaped only) | WH-1 (v1.15 gap, built here) |
+| WH_VIEWS parity | sync check | spec'd view set vs built view set | WH-1 |
+| `wh_v_sync_dlq_trend` | view | `wh_sync_dlq` + `wh_sync_runs` | WH-5 |
+| `wh_v_graph_progress` | view | `wh_graph_nodes` + `wh_graph_steps` | WH-6 |
+| `wh_v_resource_stale` | view | `wh_resources` (+ freshness bound) | WH-7 |
+| `wh_v_corpus_lag` | view | corpus tables' newest `ingested_at` | WH-8 |
+| `wh_v_anchor_trend` | view | `wh_anchors` | WH-9 |
+| `wh_v_handoff_formation` | view | `wh_v_swarm_handoffs` × `wh_anda_formation_queue` | NX-6 |
+| `latency_ms` ALTERs | ALTER ×2 named | Greptime `anda_recall_runs` + warehouse `wh_anda_recall_runs` | NX-7 |
+| `wh_v_anda_recall_perf` | view | `wh_anda_recall_runs.latency_ms` (measured rows only) | NX-7 |
+| `wh_v_anda_settlement_lag` | view | `wh_anda_settlements` | NX-9 |
+| `wh_v_anda_nexus_trend` | view | `wh_anda_decisions` + `wh_anda_recall_runs` + `wh_anda_settlements` | NX-10 |
+
+Each table also carries `content_hash STRING` + `ingested_at TIMESTAMP`, dedupes by `content_hash`, is recorded per run in `wh_sync_runs`, and is synced redactor-first. The 4-ALTER total: the NX-7 `latency_ms` pair is named above; remaining ALTER targets are confirm-at-join against the synced schema. If an ALTER proves infeasible, SUMMARY records the negative finding — never a fake column.
+
+### 14.2 Journal paths and envs (NX-1, NX-2, NX-4)
+
+The three journals are producer-owned, append-only side files. The sync only reads them; no lane writes, truncates, or rotates them. A missing journal is an honest zero-row leg (fail-soft); malformed lines are skipped-and-counted in the sync log.
+
+| Journal | Env override | Default path | Line shape | Warehouse table |
+|---|---|---|---|---|
+| Formation queue | `SUBSTRATE_ANDA_FORMATION_QUEUE_PATH` | `/var/lib/substrate/anda-formation-queue.jsonl` | `{id,surface,action,at}` | `wh_anda_formation_queue` |
+| Salience | `SUBSTRATE_ANDA_SALIENCE_PATH` | `/var/lib/substrate/anda-salience.jsonl` | `{id,surface,salience,space,at}` | `wh_anda_salience` |
+| FSM transitions | `SUBSTRATE_ANDA_FSM_TRANSITION_PATH` | `/var/lib/substrate/anda-fsm-transitions.jsonl` | `{from,to,reason,at}` | `wh_anda_fsm_transitions` |
+
+FSM snapshots (`wh_anda_fsm_snapshots`, NX-4) are sampled only from the loopback `/healthz` surface — a non-loopback healthz is refused, never sampled.
+
+### 14.3 Cache class `warehouse` (WH-2)
+
+Dragonfly class `"warehouse"`: **TTL 300**, generation key **`substrate:v1:gen:warehouse`**, key helper `warehouseCacheKey(gen,op,argsHash)` exported from `cache.ts`. After a successful write run the sync bumps the generation fail-soft (a failed bump is logged; the sync still succeeds). Serving is fail-open: cache down/unconfigured ⇒ the underlying read runs uncached and labelled, byte-identical. No new cache infrastructure.
+
+### 14.4 Compliance checks (WH-3, NX-5)
+
+- **`warehouse-shadow-parity`** — compares F2/F3 shadow-mode warehouse bytes against their source answers (both counts + verdict). Evidence for a future operator decision only: `SUBSTRATE_WAREHOUSE_BRIEF` / `SUBSTRATE_WAREHOUSE_MEMORY_MERGE` stay `off|shadow|enforce`, **default `off`**; flags off ⇒ honest not-applicable, never a fabricated pass.
+- **`anda-operations-budget`** — gauge **`ANDA_ERROR_BUDGET_MAX=0.05`** in `fabric/types.ts`; compares the live Anda operations error ratio against it. Anda down ⇒ `unavailable`, never a pass.
+
+### 14.5 Parity probes — v3 fields (WH-4, NX-3, NX-8)
+
+All three probes emit parity **v3** fields (per-resource/surface match state, both counts, agreement/overlap verdict) or honest `unavailable` when a side is down — never a fabricated match:
+
+- **`warehouseReconciliation`** (WH-4) — every table in the 23-table estate once, warehouse vs source-plane counts/freshness.
+- **`andaHindsightAgreement`** (NX-3) — Anda recall/settlement surfaces vs Hindsight bank surfaces.
+- **`andaLightragOverlap`** (NX-8) — Anda recall vs LightRAG evidence, both denominators reported.
+
+Plus **WH_VIEWS parity** (WH-1) in every sync: spec'd view set vs built view set, zero spec-only views allowed (the v1.15 gap class).
+
+### 14.6 Brief field (WH-10)
+
+`WarehouseBriefSnapshot.docsProvenanceMissing` (optional) carries the `wh_v_docs_provenance_gap` count into the brief, rendered as its brief line when present. Absent when not honestly computable — never a fabricated zero; pre-v1.16 brief consumers see no shape break.
+
+### 14.7 Rebuild including the v1.16 estate
+
+Drop `substrate_warehouse` and re-sync all sources (Anda/Hindsight legs read-only through their plane clients; cache leg read-only; journal legs read-only from their env-named files) recreates all **23 tables + 29 views** and re-applies the 4 ALTERs in the same run (§7 shape). With a source or journal down, its tables come back empty and labelled in `wh_sync_runs`. The journal files themselves are outside the warehouse: a rebuild never touches them.
+
+### 14.8 Rollback (unchanged)
+
+Unset `DATABEND_URL`, restart `substrate-mcp` (§8): zero truth loss, Anda included, because nothing authoritative was ever written to the warehouse. F2/F3 rollback is likewise unchanged: both flags `off`, bytes revert exactly. The journal files are append-only side files — **removal is optional** and never required for rollback; leaving them in place is harmless (the sync simply stops reading them with the plane unconfigured).
+
+### 14.9 Proof status
+
+The W4 ship gate (score enforced when Code Actions runs; quota/infra fallback merges on green CI, recorded, never faked), deploy, fabric proof (full 23+29 estate row; compliance rows live), live sync and live journal proofs (all three journals read end-to-end, cache class serving + generation bump, WH_VIEWS parity line) are the orchestrator's post-merge steps, recorded in STATE.md when run. Until then, v1.16 live behaviour is pending post-merge proof, not passed.

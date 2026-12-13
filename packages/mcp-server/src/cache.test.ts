@@ -24,6 +24,8 @@ import {
 	CONNECT_TIMEOUT_MS,
 	GRAPHS_GENERATION_KEY,
 	MEMORY_GENERATION_KEY,
+	WAREHOUSE_GEN_KEY,
+	warehouseCacheKey,
 	ReadThroughCache,
 	bunRedis,
 	cacheKey,
@@ -2239,6 +2241,17 @@ describe("classOf (uplift-4 S4)", () => {
 		expect(classOf("substrate:v1:unknown:abc")).toBeNull();
 		expect(classOf("other:v1:brief:abc")).toBeNull();
 		expect(classOf("substrate:v1:__proto__:abc")).toBeNull();
+		expect(classOf("substrate:v1:warehouse:3:coverage:abc")).toBe("warehouse");
+		expect(classOf(warehouseCacheKey("3", "coverage", "abc"))).toBe("warehouse");
+	});
+
+	test("the warehouse class carries the 300s ceiling, its gen key and its key builder", () => {
+		expect(CACHE_CLASSES as readonly string[]).toContain("warehouse");
+		expect(CACHE_TTL.warehouse).toBe(300);
+		expect(WAREHOUSE_GEN_KEY).toBe("substrate:v1:gen:warehouse");
+		expect(classOf(WAREHOUSE_GEN_KEY)).toBe("gen");
+		expect(warehouseCacheKey("3", "coverage", "abc")).toBe("substrate:v1:warehouse:3:coverage:abc");
+		expect(warehouseCacheKey("3", "a:b", "abc")).toBe("substrate:v1:warehouse:3:a-b:abc");
 	});
 });
 

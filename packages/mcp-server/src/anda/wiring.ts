@@ -131,6 +131,27 @@ export function formationDeadLetterPath(env: Record<string, string | undefined> 
 	return path ? path : ANDA_FORMATION_DEAD_FALLBACK_PATH;
 }
 
+/** Formation queue journal fallback (NX-1): every enqueue settlement and drain resolution, one `{id, surface, action, at}` object per line. */
+export const ANDA_FORMATION_QUEUE_FALLBACK_PATH = "/var/lib/substrate/anda-formation-queue.jsonl";
+
+/** The formation queue journal path: `SUBSTRATE_ANDA_FORMATION_QUEUE_PATH` (trimmed) when set, else the StateDirectory fallback. */
+export function formationQueueJournalPath(env: Record<string, string | undefined> = process.env): string {
+	const path = env.SUBSTRATE_ANDA_FORMATION_QUEUE_PATH?.trim();
+	return path ? path : ANDA_FORMATION_QUEUE_FALLBACK_PATH;
+}
+
+/** The closed actions the formation queue journal records: an enqueue settlement, or a drain resolution. */
+export type FormationQueueAction = "enqueued" | "replayed" | "full" | "resolved" | "dead";
+
+/** Salience journal fallback (NX-2): one `{id, surface, salience, space, at}` object per formed write decided. */
+export const ANDA_SALIENCE_FALLBACK_PATH = "/var/lib/substrate/anda-salience.jsonl";
+
+/** The salience journal path: `SUBSTRATE_ANDA_SALIENCE_PATH` (trimmed) when set, else the StateDirectory fallback. */
+export function salienceJournalPath(env: Record<string, string | undefined> = process.env): string {
+	const path = env.SUBSTRATE_ANDA_SALIENCE_PATH?.trim();
+	return path ? path : ANDA_SALIENCE_FALLBACK_PATH;
+}
+
 /** Wrap a port so observe receipts and recall hits are captured as they pass; every method delegates. */
 function wrapPort(
 	port: NexusPort,
@@ -241,6 +262,7 @@ export class AndaWiring {
 				return true;
 			},
 		});
+		const composeStartedAtMs = performance.now();
 		let composed: ComposedRecall;
 		try {
 			composed = await composeRecall(
@@ -293,6 +315,7 @@ export class AndaWiring {
 					cache: composed.cache,
 					nexus: composed.nexus,
 					parity: parity === null ? null : JSON.stringify(parity),
+					latencyMs: Math.max(0, Math.round(performance.now() - composeStartedAtMs)),
 				};
 				try {
 					await this.#deps.store.insertAndaRecallRun(row);
@@ -312,7 +335,20 @@ export class AndaWiring {
 	 */
 	noteWrite(memory: FormationMemory): EnqueueResult | null {
 		if (!this.formationActive) return null;
-		return this.#outbox.enqueue(memory);
+		const result = this.#outbox.enqueue(memory);
+		// NX-1: journal the settled actions (queued/replayed/full) per entry; fire-and-forget, never breaks the write path.
+		const at = new Date(this.#now()).toISOString();
+		if (result.status === "queued" || result.status === "replayed") {
+			void this.#appendJournalLine(formationQueueJournalPath(), {
+				id: result.entry.id,
+				surface: result.entry.surface,
+				action: result.status === "queued" ? "enqueued" : "replayed",
+				at,
+			});
+		} else if (result.status === "full") {
+			void this.#appendJournalLine(formationQueueJournalPath(), { id: memory.id, surface: memory.surface, action: "full", at });
+		}
+		return result;
 	}
 
 	/**
@@ -340,6 +376,19 @@ export class AndaWiring {
 		}
 		const newDead = this.#outbox.deadLetters().filter((entry) => !deadBefore.has(entry.id));
 		if (newDead.length > 0) await this.#appendDeadLetters(newDead);
+		// NX-1: journal drain outcomes per entry — `dead` for newly dead-lettered, `resolved` for entries the nexus formed.
+		{
+			const at = new Date(this.#now()).toISOString();
+			const journalPath = formationQueueJournalPath();
+			const stillQueuedNow = new Set(this.#outbox.pending().map((entry) => entry.id));
+			const deadNow = new Set(this.#outbox.deadLetters().map((entry) => entry.id));
+			const journalLines = [];
+			for (const entry of newDead) journalLines.push(this.#appendJournalLine(journalPath, { id: entry.id, surface: entry.surface, action: "dead", at }));
+			for (const entry of queuedBefore) {
+				if (!stillQueuedNow.has(entry.id) && !deadNow.has(entry.id)) journalLines.push(this.#appendJournalLine(journalPath, { id: entry.id, surface: entry.surface, action: "resolved", at }));
+			}
+			await Promise.all(journalLines);
+		}
 		const decisions: DecisionOutcome[] = [];
 		if (this.ledgerActive && drain.sent > 0) {
 			const stillQueued = new Set(this.#outbox.pending().map((entry) => entry.id));
@@ -388,6 +437,15 @@ export class AndaWiring {
 		}
 		return { drain, decisions };
 	}
+	/** Append one JSONL journal line (NX-1/NX-2), fail-soft: a failure counts as a persist failure and never breaks the caller. */
+	async #appendJournalLine(path: string, line: object) {
+		try {
+			await appendFile(path, `${JSON.stringify(line)}\n`, "utf8");
+		} catch {
+			this.#persistFailures += 1;
+		}
+	}
+
 
 	/**
 	 * Append newly dead-lettered formations to the durable JSONL sink (see {@link formationDeadLetterPath}):
@@ -447,8 +505,10 @@ export class AndaWiring {
 							);
 						},
 		};
+		const salience = salienceFromReceipt(receipt);
+		await this.#appendJournalLine(salienceJournalPath(), { id: entry.id, surface: entry.surface, salience, space, at: new Date(this.#now()).toISOString() });
 		const outcome = await decideAndLedger(
-			{ space, subject: entry.id, score: salienceFromReceipt(receipt), threshold: this.#deps.ledgerThreshold, payload },
+			{ space, subject: entry.id, score: salience, threshold: this.#deps.ledgerThreshold, payload },
 			deps,
 		);
 		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
