@@ -26,7 +26,7 @@ TimeoutStartSec=1800
 EnvironmentFile=-/etc/substrate/substrate.env
 WorkingDirectory=/opt/agent-substrate/current
 Environment=SUBSTRATE_DATABEND_BACKUP_DIR=/var/lib/substrate/databend-backup
-ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "tar czf /backup/databend-$$(date +%Y%m%dT%H%M%S).tar.gz -C /data . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
+ExecStart=/usr/bin/docker run --rm --entrypoint sh -v databend-data:/data:ro -v ${SUBSTRATE_DATABEND_BACKUP_DIR}:/backup datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8 -c "tar czf /backup/databend-$$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz -C /data . && ls -t /backup/databend-*.tar.gz | tail -n +4 | xargs -r rm -f"
 StateDirectory=substrate/databend-backup
 StateDirectoryMode=0700
 StandardOutput=journal
