@@ -685,3 +685,36 @@ unchanged and multi-deep: unset `DATABEND_URL` and restart (plane reads
 `unconfigured`, zero truth loss, §8); F2/F3 flags stay `off` (no byte
 depends on them this wave); the Hindsight repoint rolls back by restoring
 the env backup + restart (§13.5).
+
+### 13.11 Deploy + install proof (2026-12-13)
+
+`substrate-mcp` deployed at `release-20261213-622eb7e6` (v1.15, PR #345 merged
+`622eb7e6`; PR CI green on `0449d8dd` after the sandbox-dropins substring fix —
+the prune state directory is `databend-retention`, not `databend-prune`, so the
+example drop-in text carries zero hits for the banned token; main CI green
+post-merge). The Code Actions review attempt completed=failure (quota/infra,
+no score claimed) and the merge proceeded under the locked `quota_manual`
+HITL policy. Observed live on the deployed release: `/healthz` databend
+`ok=true` (the entry reads pre-probe until the first plane call lands, ~30s
+after boot), anda `ok=true` with `lifecycle: ready` and live `operations`;
+MCP `fabric_status` databend `state=ok` (loopback, v1.2.881) and anda
+`state=ok` (v0.14.2, `detail.operations {success:2,empty:0,error:0,degraded:0,
+cancelled:0}`); CLI `warehouse status` from the release tree `ok`.
+
+Hindsight repoint (WH-3/NX-7 enabler): env backed up to
+`substrate.env.bak-20261213-pre-hindsight-repoint`, `HINDSIGHT_URL` set to
+`http://127.0.0.1:8888`, `substrate-mcp` restarted. Proof: sync
+`--source=hindsight` written=1 failed=0 (previously a fail-soft skip against
+the tailnet forwarder URL), and the fabric `hindsight` row reads `state=ok`
+(unavailable count went 1→0; the `corpus` degraded row is pre-existing).
+Rollback of the repoint: restore the env backup and restart.
+
+Prune timer installed live from the merged tree (service + timer + measured
+`30-sandbox.conf` drop-in, ceiling 5.0): timer armed, next trigger Mon 04:23
+UTC. First pass (manual start): exit 0, `applied=true`, 0 rows deleted across
+all 11 prune tables (live data is younger than 90 days), state directory
+`/var/lib/substrate/databend-retention` created mode 0700. Restore drill
+proven on the same schema pre-merge: fresh tarball
+`databend-20261213T065204.tar.gz` restored into scratch with per-table counts
+`match=true`. This supersedes §13's pending-proof status for the deployed
+server and the prune install. F2/F3 flags remain default-off (no env change).
