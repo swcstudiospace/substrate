@@ -34,10 +34,10 @@
  *   anda    only when the ledger env is set: decision-link rows ->
  *           wh_anda_decisions, recall-run rows -> wh_anda_recall_runs and
  *           settlement notes -> wh_anda_settlements, read directly from
- *           their durable ledger tables. Live formation entries have no
- *           durable read path (the outbox is in-process), so no live
- *           formation rows are written here; the formation-health
- *           warehouse view falls back to events instead. Two anda-adjacent
+ *           their durable ledger tables. Formation entries are folded
+ *           from the wiring's durable journals (the formation-queue journal
+ *           plus the dead-letter sink) into wh_anda_formation, one
+ *           current-state row per entry. Two anda-adjacent
  *           reads ride along: relation episodes from the relations bank ->
  *           wh_anda_relations, and formation dead letters from their durable
  *           JSONL sink (identity/count only, never the text) ->
@@ -78,7 +78,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaRecallRunsSource, readAndaRelationsSource, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
@@ -343,7 +343,7 @@ export function buildSchemaSql(database: string): string[] {
 	// hints are emitted as notes whose action rides in the unmirrored
 	// payload, so the steering view also matches the emitted summary
 	// prefixes; formation health falls back to events by kind prefix
-	// because formation entries have no durable read path (see anda sync).
+	// because formation entries rode the events fallback until the journal fold (see anda sync).
 	// Anchor coverage is per-anchor rows carrying lag_hours against now()
 	// (the newest anchor's lag is the minimum lag_hours row); resource
 	// usage falls back to counts by kind prefix because no stable resource
@@ -662,6 +662,30 @@ export function andaRelationWarehouseRow(row: WarehouseRow, ingestedAt: string):
 		to_path: toPath,
 		updated_at: updatedAt,
 		content_hash: contentHashOf("wh_anda_relations", [documentId, relationKind, fromPath, toPath]),
+		ingested_at: ingestedAt,
+	};
+}
+
+/**
+ * One current formation entry as a warehouse row. The sources reader folded
+ * the queue journal and the dead-letter sink into the entry's current state
+ * (see andaFormationFromJournals); this transform clamps the attempt count
+ * the way the dead-letter transform does, normalises the timestamp, and
+ * hashes the state facts, so a state change lands as a new row and the
+ * newest row per entry is its current mirror.
+ */
+export function andaFormationWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
+	const entryId = String(row.entry_id ?? "");
+	const state = String(row.state ?? "");
+	const rawAttempts = Number(row.attempts ?? 0);
+	const attempts = Number.isFinite(rawAttempts) && rawAttempts > 0 ? Math.floor(rawAttempts) : 0;
+	const updatedAt = toIsoTimestamp(row.updated_at);
+	return {
+		entry_id: entryId,
+		state,
+		attempts,
+		updated_at: updatedAt,
+		content_hash: contentHashOf("wh_anda_formation", [entryId, state, String(attempts), updatedAt]),
 		ingested_at: ingestedAt,
 	};
 }
@@ -1281,7 +1305,7 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
 	// table's own columns (linear identifier else node id, state, claimed_by,
 	// last lease heartbeat else claim time) — see header.
-	const nodes = await readGraphSource(pgUrl, options.limit);
+	const nodes = await readAllPages((limit, offset) => readGraphSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.node_id ?? "")}`);
 	const nodeRows: WarehouseRow[] = nodes.map((row) => {
 		const graphId = String(row.graph_id ?? "");
 		const nodeId = String(row.node_id ?? "");
@@ -1309,11 +1333,11 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 		return;
 	}
 	const ingestedAt = state.ingestedAt;
-	const edges = await readGraphEdgesSource(pgUrl, options.limit);
+	const edges = await readAllPages((limit, offset) => readGraphEdgesSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.from_node ?? "")}:${String(row.to_node ?? "")}:${String(row.kind ?? "")}`);
 	const edgeRows: WarehouseRow[] = edges.map((row) => graphEdgeWarehouseRow(row, ingestedAt));
 	state.totals.seen += edgeRows.length;
 	await insertRows(state, "graph", "wh_graph_edges", edgeRows);
-	const steps = await readGraphStepsSource(pgUrl, options.limit);
+	const steps = await readAllPages((limit, offset) => readGraphStepsSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.node_id ?? "")}:${String(row.step ?? "")}`);
 	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
@@ -1377,14 +1401,30 @@ async function syncEvents(state: SyncState, options: SyncOptions): Promise<void>
 
 async function syncAnda(state: SyncState, options: SyncOptions) {
 	const ingestedAt = state.ingestedAt;
-	// Live formation entries still have no durable read path (the outbox is
-	// in-process in the serving process), so no live formation rows are
-	// written here and the formation-health view falls back to events by
-	// kind prefix. Dead letters DO have a durable sink now and are mirrored
-	// below as wh_anda_formation_dead (identity/count only, never text), as
-	// are the Lane 2 journal files (salience, formation queue, FSM
-	// transitions) and one FSM snapshot from the serving health endpoint.
-	state.details.anda_formation = "skipped:no-durable-read-path-for-live-queue:dead-letters-mirrored-below";
+	// Formation entries have a durable read path since D5: the wiring
+	// journals every enqueue settlement and drain resolution to the
+	// formation-queue journal and every dead letter to its sink, and the
+	// sources module folds both into one current-state row per entry.
+	// Dead letters are ALSO mirrored below as wh_anda_formation_dead
+	// (identity/count only, never text), as are the Lane 2 journal files
+	// (salience, formation queue, FSM transitions) and one FSM snapshot
+	// from the serving health endpoint.
+	try {
+		const formation = await readAndaFormationSource(process.env);
+		if (formation === null) {
+			state.details.anda_formation = "skipped:no-formation-journals-readable";
+		} else {
+			if (formation.malformed > 0) state.details.anda_formation = `malformed:${formation.malformed}`;
+			const formationRows: WarehouseRow[] = formation.rows.map((row) => andaFormationWarehouseRow(row, ingestedAt));
+			state.totals.seen += formationRows.length;
+			await insertRows(state, "anda", "wh_anda_formation", formationRows);
+			if (formationRows.length === 0) state.details.anda_formation = "verified-empty:formation-journals-readable-no-entries";
+		}
+	} catch (cause) {
+		state.details.anda_formation = `failed:${errorText(cause)}`;
+		state.totals.failed++;
+		writeDlq(state, { source: "anda", table: "wh_anda_formation", error: errorText(cause) });
+	}
 	try {
 		const decisions = await readAndaDecisionsSource(process.env, options.limit);
 		if (decisions === null) {
@@ -1437,6 +1477,7 @@ async function syncAnda(state: SyncState, options: SyncOptions) {
 			const settlementRows: WarehouseRow[] = settlements.map((row) => andaSettlementWarehouseRow(row, ingestedAt));
 			state.totals.seen += settlementRows.length;
 			await insertRows(state, "anda", "wh_anda_settlements", settlementRows);
+			if (settlementRows.length === 0) state.details.anda_settlements = `verified-empty:no-settlement-notes-among-newest-${options.limit}-note-events`;
 		}
 	} catch (cause) {
 		state.details.anda_settlements = `failed:${errorText(cause)}`;
@@ -1451,6 +1492,7 @@ async function syncAnda(state: SyncState, options: SyncOptions) {
 			const relationRows: WarehouseRow[] = relations.map((row) => andaRelationWarehouseRow(row, ingestedAt));
 			state.totals.seen += relationRows.length;
 			await insertRows(state, "anda", "wh_anda_relations", relationRows);
+			if (relationRows.length === 0) state.details.anda_relations = "verified-empty:relations-bank-returned-no-documents";
 		}
 	} catch (cause) {
 		state.details.anda_relations = `failed:${errorText(cause)}`;
@@ -1543,6 +1585,7 @@ async function syncHindsight(state: SyncState, options: SyncOptions) {
 		const bankRows: WarehouseRow[] = banks.map((row) => hindsightBankStatsWarehouseRow(row, state.ingestedAt));
 		state.totals.seen += bankRows.length;
 		await insertRows(state, "hindsight", "wh_hindsight_bank_stats", bankRows);
+		if (bankRows.length === 0) state.details.hindsight_bank_stats = "verified-empty:hindsight-listed-no-banks";
 	} catch (cause) {
 		state.details.hindsight_bank_stats = `failed:${errorText(cause)}`;
 		state.totals.failed++;
