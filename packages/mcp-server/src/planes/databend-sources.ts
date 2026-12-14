@@ -9,8 +9,8 @@
  * lock textually even in a comment.
  *
  * Every read is a fixed, read-only SELECT with a fixed column list; the only
- * interpolated value is the row limit, validated as an integer in
- * 1..MAX_SOURCE_ROWS before it reaches a statement (so no caller-supplied
+ * interpolated values are the row limit and the page offset, validated as
+ * integers before they reach a statement (so no caller-supplied
  * text ever becomes SQL syntax). Rows come back as plain
  * string/number/null records keyed by column name — mapping, redaction,
  * dedupe and warehouse writes are the caller's job. Ledger env keys are read
@@ -47,6 +47,35 @@ const LEDGER_QUERY_TIMEOUT_MS = 15_000;
 function assertLimit(limit: number): void {
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SOURCE_ROWS) {
 		throw new Error(`invalid source row limit: ${limit}`);
+	}
+}
+
+function assertOffset(offset: number): void {
+	if (!Number.isSafeInteger(offset) || offset < 0) {
+		throw new Error(`invalid source row offset: ${offset}`);
+	}
+}
+
+/**
+ * Read a whole source through a bounded page reader: pages of `pageSize`
+ * rows at increasing offsets until a short page (fewer rows than requested,
+ * an empty page included) ends the scan. Rows are deduped by `keyOf`, first
+ * occurrence wins, so a row that shifts across a page boundary while the
+ * scan runs is mirrored once, never twice. Page order is preserved.
+ */
+export async function readAllPages<T>(fetchPage: (limit: number, offset: number) => Promise<readonly T[]>, pageSize: number, keyOf: (row: T) => string): Promise<T[]> {
+	assertLimit(pageSize);
+	const seen = new Set<string>();
+	const out: T[] = [];
+	for (let offset = 0; ; offset += pageSize) {
+		const page = await fetchPage(pageSize, offset);
+		for (const row of page) {
+			const key = keyOf(row);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push(row);
+		}
+		if (page.length < pageSize) return out;
 	}
 }
 
@@ -98,11 +127,12 @@ export async function readMemorySource(pgUrl: string, limit: number): Promise<Da
  * (graph_id, node_id, linear_identifier, state, claimed_by, claimed_at,
  * lease_heartbeat_at); timestamps arrive as ISO strings or null.
  */
-export async function readGraphSource(pgUrl: string, limit: number): Promise<DatabendSourceRow[]> {
+export async function readGraphSource(pgUrl: string, limit: number, offset = 0): Promise<DatabendSourceRow[]> {
 	assertLimit(limit);
+	assertOffset(offset);
 	return pgSelect(
 		pgUrl,
-		`SELECT graph_id, node_id, linear_identifier, state, claimed_by, claimed_at, lease_heartbeat_at FROM graph_nodes ORDER BY graph_id, node_id LIMIT ${limit}`,
+		`SELECT graph_id, node_id, linear_identifier, state, claimed_by, claimed_at, lease_heartbeat_at FROM graph_nodes ORDER BY graph_id, node_id LIMIT ${limit} OFFSET ${offset}`,
 	);
 }
 
@@ -111,9 +141,10 @@ export async function readGraphSource(pgUrl: string, limit: number): Promise<Dat
  * graph table's own (index-store migration 7: graph_id, from_node, to_node,
  * kind) — there is no edge id column; the warehouse derives one.
  */
-export async function readGraphEdgesSource(pgUrl: string, limit: number) {
+export async function readGraphEdgesSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
-	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind FROM graph_edges ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit}`);
+	assertOffset(offset);
+	return pgSelect(pgUrl, `SELECT graph_id, from_node, to_node, kind FROM graph_edges ORDER BY graph_id, from_node, to_node, kind LIMIT ${limit} OFFSET ${offset}`);
 }
 
 /**
@@ -122,9 +153,10 @@ export async function readGraphEdgesSource(pgUrl: string, limit: number) {
  * linear_sub_issue_id, notion_page, state) — no step id and no updated
  * column; the warehouse derives the id and marks updated_at unknown.
  */
-export async function readGraphStepsSource(pgUrl: string, limit: number) {
+export async function readGraphStepsSource(pgUrl: string, limit: number, offset = 0) {
 	assertLimit(limit);
-	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit}`);
+	assertOffset(offset);
+	return pgSelect(pgUrl, `SELECT graph_id, node_id, step, linear_sub_issue_id, notion_page, state FROM graph_steps ORDER BY graph_id, node_id, step LIMIT ${limit} OFFSET ${offset}`);
 }
 
 /** One ledger statement over HTTP, rows back as objects keyed by column name. Errors are redacted and truncated. */

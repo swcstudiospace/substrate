@@ -78,7 +78,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
-import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaRecallRunsSource, readAndaRelationsSource, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
@@ -1281,7 +1281,7 @@ async function syncMemory(state: SyncState, options: SyncOptions): Promise<void>
 	// Graph rows: title/status/surface/updated_at are mapped from the graph
 	// table's own columns (linear identifier else node id, state, claimed_by,
 	// last lease heartbeat else claim time) — see header.
-	const nodes = await readGraphSource(pgUrl, options.limit);
+	const nodes = await readAllPages((limit, offset) => readGraphSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.node_id ?? "")}`);
 	const nodeRows: WarehouseRow[] = nodes.map((row) => {
 		const graphId = String(row.graph_id ?? "");
 		const nodeId = String(row.node_id ?? "");
@@ -1309,11 +1309,11 @@ async function syncGraph(state: SyncState, options: SyncOptions) {
 		return;
 	}
 	const ingestedAt = state.ingestedAt;
-	const edges = await readGraphEdgesSource(pgUrl, options.limit);
+	const edges = await readAllPages((limit, offset) => readGraphEdgesSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.from_node ?? "")}:${String(row.to_node ?? "")}:${String(row.kind ?? "")}`);
 	const edgeRows: WarehouseRow[] = edges.map((row) => graphEdgeWarehouseRow(row, ingestedAt));
 	state.totals.seen += edgeRows.length;
 	await insertRows(state, "graph", "wh_graph_edges", edgeRows);
-	const steps = await readGraphStepsSource(pgUrl, options.limit);
+	const steps = await readAllPages((limit, offset) => readGraphStepsSource(pgUrl, limit, offset), options.limit, (row) => `${String(row.graph_id ?? "")}:${String(row.node_id ?? "")}:${String(row.step ?? "")}`);
 	const stepRows: WarehouseRow[] = steps.map((row) => graphStepWarehouseRow(row, ingestedAt));
 	state.totals.seen += stepRows.length;
 	await insertRows(state, "graph", "wh_graph_steps", stepRows);
