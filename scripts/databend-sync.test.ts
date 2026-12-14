@@ -3,13 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REDACTED } from "../packages/mcp-server/src/redact.ts";
-import { andaFormationDeadFromLine, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { andaFormationDeadFromLine, andaFormationFromJournals, andaFormationQueueFromLine, andaFsmSnapshotFromHealth, andaFsmTransitionFromLine, andaRelationFromDocument, andaSalienceFromLine, andaSettlementFromPayload, bumpWarehouseGeneration, cacheKeyClassOf, cacheSnapshotRowsFromKeys, readAllPages, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRelationsSource, readCacheSnapshotSource, readDlqSource, readFsmTransitionJournalSource, readFormationQueueJournalSource, readSalienceJournalSource, syncDlqFromLine } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import {
 	PRUNE_TABLES,
 	WH_VIEWS,
 	andaDecisionWarehouseRow,
 	andaFormationDeadWarehouseRow,
 	andaFormationQueueWarehouseRow,
+	andaFormationWarehouseRow,
 	andaFsmSnapshotWarehouseRow,
 	andaFsmTransitionWarehouseRow,
 	andaRecallWarehouseRow,
@@ -39,6 +40,8 @@ import {
 	toIsoTimestamp,
 	worstRecallAtK,
 } from "./databend-sync.ts";
+import { WAREHOUSE_TABLES, WAREHOUSE_VIEWS } from "../packages/cli/src/warehouse.ts";
+import { WH_TABLES, WH_VIEWS as PLANE_WH_VIEWS } from "../packages/mcp-server/src/planes/databend.ts";
 
 describe("escapeSqlString", () => {
 	test("escapes backslashes and single quotes", () => {
@@ -710,5 +713,110 @@ describe("WH-1 Anda FSM snapshot", () => {
 
 	test("bumpWarehouseGeneration is skipped without a cache env and never throws", async () => {
 		expect(await bumpWarehouseGeneration({})).toBe("skipped:no-cache-env");
+	});
+});
+
+describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 formation fold", () => {
+	test("D1: plane and CLI coverage lists equal the sync DDL estate", () => {
+		const ddlText = buildSchemaSql("substrate_warehouse").join("\n");
+		const namesOf = (pattern: RegExp): Set<string> => {
+			const names = new Set<string>();
+			for (const match of ddlText.matchAll(pattern)) {
+				if (match[1] !== undefined) names.add(match[1]);
+			}
+			return names;
+		};
+		const tables = namesOf(/CREATE TABLE IF NOT EXISTS \w+\.(\w+)/g);
+		const views = namesOf(/CREATE OR REPLACE VIEW \w+\.(\w+)/g);
+		expect(tables.size).toBe(23);
+		expect(views.size).toBe(29);
+		expect([...WH_TABLES].sort() as string[]).toEqual([...tables].sort());
+		expect([...WAREHOUSE_TABLES].sort() as string[]).toEqual([...tables].sort());
+		expect([...PLANE_WH_VIEWS].sort() as string[]).toEqual([...views].sort());
+		expect([...WH_VIEWS].sort() as string[]).toEqual([...views].sort());
+		expect([...WAREHOUSE_VIEWS].sort() as string[]).toEqual([...views].sort());
+	});
+
+	test("D2: readAllPages walks to a short page, terminates on an exact multiple, and dedupes overlaps", async () => {
+		const rows = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}` }));
+		const calls: Array<[number, number]> = [];
+		const fetchPage = async (limit: number, offset: number) => {
+			calls.push([limit, offset]);
+			return rows.slice(offset, offset + limit);
+		};
+		const all = await readAllPages(fetchPage, 5, (row) => row.id);
+		expect(all.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+		expect(calls).toEqual([
+			[5, 0],
+			[5, 5],
+			[5, 10],
+		]);
+		const ten = rows.slice(0, 10);
+		const offsets: number[] = [];
+		const allTen = await readAllPages(
+			async (limit: number, offset: number) => {
+				offsets.push(offset);
+				return ten.slice(offset, offset + limit);
+			},
+			5,
+			(row) => row.id,
+		);
+		expect(allTen).toHaveLength(10);
+		expect(offsets).toEqual([0, 5, 10]);
+		const overlapping = async (limit: number, offset: number) => rows.slice(offset === 0 ? 0 : offset - 1, (offset === 0 ? 0 : offset - 1) + limit);
+		const deduped = await readAllPages(overlapping, 5, (row) => row.id);
+		expect(deduped.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+		expect(await readAllPages(async () => [], 5, (row: { id: string }) => row.id)).toEqual([]);
+		let threw = false;
+		try {
+			await readAllPages(fetchPage, 0, (row) => row.id);
+		} catch {
+			threw = true;
+		}
+		expect(threw).toBe(true);
+	});
+
+	test("D5: andaFormationFromJournals folds the latest action per entry and dead-letter attempts", () => {
+		const queue = [
+			{ entry_id: "e1", surface: "s", action: "enqueued", at: "2026-01-01T00:00:00Z" },
+			{ entry_id: "e2", surface: "s", action: "enqueued", at: "2026-01-01T00:01:00Z" },
+			{ entry_id: "e1", surface: "s", action: "resolved", at: "2026-01-01T00:02:00Z" },
+			{ entry_id: "e3", surface: "s", action: "full", at: "2026-01-01T00:03:00Z" },
+			{ entry_id: "e4", surface: "s", action: "enqueued", at: "2026-01-01T00:04:00Z" },
+			{ entry_id: "e4", surface: "s", action: "dead", at: "2026-01-01T00:05:00Z" },
+		];
+		const dead = [{ entry_id: "e4", surface: "s", attempts: 5, dead_lettered_at: "2026-01-01T00:05:30Z" }];
+		expect(andaFormationFromJournals(queue, dead)).toEqual([
+			{ entry_id: "e1", surface: "s", state: "formed", attempts: 0, updated_at: "2026-01-01T00:02:00Z" },
+			{ entry_id: "e2", surface: "s", state: "queued", attempts: 0, updated_at: "2026-01-01T00:01:00Z" },
+			{ entry_id: "e3", surface: "s", state: "refused-full", attempts: 0, updated_at: "2026-01-01T00:03:00Z" },
+			{ entry_id: "e4", surface: "s", state: "dead", attempts: 5, updated_at: "2026-01-01T00:05:30Z" },
+		]);
+		expect(andaFormationFromJournals([], [])).toEqual([]);
+	});
+
+	test("D5: readAndaFormationSource folds both journals and nulls when neither is readable", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "formation-source-"));
+		try {
+			const queuePath = join(dir, "queue.jsonl");
+			const deadPath = join(dir, "dead.jsonl");
+			writeFileSync(queuePath, '{"id":"e1","surface":"s","action":"enqueued","at":"2026-01-01T00:00:00Z"}\nnot json\n');
+			writeFileSync(deadPath, '{"id":"e2","surface":"s","text":"never mirrored","attempts":5,"deadLetteredAt":"2026-01-01T00:09:00Z"}\n');
+			const got = await readAndaFormationSource({ SUBSTRATE_ANDA_FORMATION_QUEUE_PATH: queuePath, SUBSTRATE_ANDA_FORMATION_DEAD_PATH: deadPath });
+			expect(got?.malformed).toBe(1);
+			expect(got?.rows).toEqual([
+				{ entry_id: "e1", surface: "s", state: "queued", attempts: 0, updated_at: "2026-01-01T00:00:00Z" },
+				{ entry_id: "e2", surface: "s", state: "dead", attempts: 5, updated_at: "2026-01-01T00:09:00Z" },
+			]);
+			expect(await readAndaFormationSource({ SUBSTRATE_ANDA_FORMATION_QUEUE_PATH: join(dir, "nope.jsonl"), SUBSTRATE_ANDA_FORMATION_DEAD_PATH: join(dir, "nope2.jsonl") })).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("D5: andaFormationWarehouseRow clamps attempts and hashes the state facts", () => {
+		const row = andaFormationWarehouseRow({ entry_id: "e1", state: "formed", attempts: 2.9, updated_at: "2026-01-01T00:02:00Z" }, "2026-01-02T00:00:00.000Z");
+		expect(row).toMatchObject({ entry_id: "e1", state: "formed", attempts: 2, updated_at: "2026-01-01T00:02:00.000Z" });
+		expect(String(row.content_hash)).toMatch(/^[0-9a-f]{64}$/);
 	});
 });

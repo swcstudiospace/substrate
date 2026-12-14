@@ -752,6 +752,73 @@ export async function readFsmTransitionJournalSource(env: LedgerEnvRecord) {
 	return readJournalSource(path, andaFsmTransitionFromLine);
 }
 
+/**
+ * The formation state one queue-journal action settles an entry into:
+ * `enqueued`/`replayed` leave it queued, a drain `resolved` forms it,
+ * `dead` dead-letters it, and `full` is the capacity refusal (the entry
+ * never queued). Actions outside the wiring's closed set name no state.
+ */
+const FORMATION_STATE_BY_ACTION: Readonly<Record<string, string>> = {
+	enqueued: "queued",
+	replayed: "queued",
+	resolved: "formed",
+	dead: "dead",
+	full: "refused-full",
+};
+
+/**
+ * Current formation entries folded from the two durable formation journals:
+ * the queue journal's per-entry actions in file order (the latest action is
+ * the entry's state, its `at` the state's timestamp) and the dead-letter
+ * sink (authoritative for a dead entry's attempt count and timestamp).
+ * Attempts are journaled only at death, so a live or formed entry reports 0
+ * — "not recorded", not "never attempted". One row per entry, in entry-id
+ * order: {entry_id, surface, state, attempts, updated_at}.
+ */
+export function andaFormationFromJournals(queueRows: readonly DatabendSourceRow[], deadRows: readonly DatabendSourceRow[]): DatabendSourceRow[] {
+	const byId = new Map<string, DatabendSourceRow>();
+	for (const row of queueRows) {
+		const entryId = typeof row.entry_id === "string" ? row.entry_id : "";
+		const state = FORMATION_STATE_BY_ACTION[typeof row.action === "string" ? row.action : ""];
+		if (entryId === "" || state === undefined) continue;
+		byId.set(entryId, {
+			entry_id: entryId,
+			surface: typeof row.surface === "string" ? row.surface : "",
+			state,
+			attempts: byId.get(entryId)?.attempts ?? 0,
+			updated_at: row.at ?? null,
+		});
+	}
+	for (const row of deadRows) {
+		const entryId = typeof row.entry_id === "string" ? row.entry_id : "";
+		if (entryId === "") continue;
+		const attemptsRaw = row.attempts;
+		const attempts = typeof attemptsRaw === "number" && Number.isFinite(attemptsRaw) && attemptsRaw > 0 ? Math.floor(attemptsRaw) : 0;
+		byId.set(entryId, {
+			entry_id: entryId,
+			surface: typeof row.surface === "string" ? row.surface : (byId.get(entryId)?.surface ?? ""),
+			state: "dead",
+			attempts,
+			updated_at: row.dead_lettered_at ?? byId.get(entryId)?.updated_at ?? null,
+		});
+	}
+	return [...byId.values()].sort((a, b) => String(a.entry_id).localeCompare(String(b.entry_id)));
+}
+
+/**
+ * The live formation queue's durable read path: the wiring journals every
+ * enqueue settlement and drain resolution to the formation-queue journal
+ * and every dead letter to its sink, so the warehouse no longer needs the
+ * serving process's in-memory outbox. Null when neither journal is readable
+ * (a skip the caller records); malformed lines are counted across both.
+ */
+export async function readAndaFormationSource(env: LedgerEnvRecord): Promise<{ rows: DatabendSourceRow[]; malformed: number } | null> {
+	const queue = await readFormationQueueJournalSource(env);
+	const dead = await readAndaFormationDeadSource(env);
+	if (queue === null && dead === null) return null;
+	return { rows: andaFormationFromJournals(queue?.rows ?? [], dead?.rows ?? []), malformed: (queue?.malformed ?? 0) + (dead?.malformed ?? 0) };
+}
+
 /** The most DLQ lines one read parses across all DLQ files (the newest lines). */
 const MAX_DLQ_LINES = 10_000;
 
