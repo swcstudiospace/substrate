@@ -2033,12 +2033,14 @@ export class Substrate {
 			},
 			{ source: () => this.greptime },
 		);
+		// v1.17: feed every successful period verification into the fabric's archive row (AC-MF5-4).
+		const gatedArchive = archiveGate.flag === "on" && "ports" in archiveGate ? { ...archiveGate, ports: { ...archiveGate.ports, onVerified: (period: string, verifiedAt: string) => this.recordArchiveVerified(period, verifiedAt) } } : archiveGate;
 		// archive-gate:end
 		this.greptime =
 			stores?.greptime !== undefined
 				? stores.greptime
 				: config.greptime
-					? new GreptimeClient(config.greptime, { gate: this.planes.gate("greptime"), ledger: config.ledger, archive: archiveGate })
+					? new GreptimeClient(config.greptime, { gate: this.planes.gate("greptime"), ledger: config.ledger, archive: gatedArchive })
 					: null;
 		this.mirror =
 			stores?.mirror !== undefined
@@ -4784,10 +4786,13 @@ export class Substrate {
 		const plane = await startNatsPlane({ mode: this.natsMode, servers });
 		this.natsPlane = plane;
 		await plane?.probe();
-		if (plane === null || this.fabricOutbox === null) return;
+		if (this.fabricOutbox === null) return;
+		if (plane === null) {
+			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
+		}
 		const relay = new FabricRelay({
 			outbox: this.fabricOutbox,
-			publish: natsPublisher(plane),
+			publish: plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane),
 			intervalMs: NATS_RELAY_INTERVAL_MS,
 			deadlineMs: NATS_RELAY_DRAIN_MS,
 			onError: (cause) => process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`),

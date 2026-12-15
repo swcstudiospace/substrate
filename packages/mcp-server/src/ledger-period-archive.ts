@@ -58,6 +58,8 @@ export interface PeriodArchivePorts {
 	liveHead?: ((period: string) => Promise<string | null>) | undefined;
 	/** Every UTC day that holds live events. Required by the TTL window; an absent port or a rejection refuses. */
 	livePeriods?: (() => Promise<readonly string[]>) | undefined;
+	/** Called after a period verifies successfully, with the period and the verification time (ISO-8601). Optional. */
+	onVerified?: ((period: string, verifiedAt: string) => void) | undefined;
 }
 
 /** A failed period read. `truncated` is a read that reached the row cap: a partial period is never archived. */
@@ -385,6 +387,7 @@ export async function verifyPeriod(
 		const against = await liveHeadRefusal(ports, period, manifest, { manifest, events: decoded });
 		if (against !== null) return { ok: false, refusal: against };
 	}
+	ports.onVerified?.(period, new Date().toISOString());
 	return { ok: true, value: { manifest, events: decoded } };
 }
 

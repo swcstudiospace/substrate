@@ -291,6 +291,24 @@ describe("the outbox relay", () => {
 		expect(await relay.tick()).toBeNull();
 		expect(relay.drained).toBe(false);
 	});
+
+	test("a relay whose publish always fails (NATS unreachable at boot) keeps draining: rows stay pending with attempts recorded, drained stays false", async () => {
+		const store = new MemoryFabricStore();
+		const outbox = new FabricOutbox(store);
+		await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: "lease-13", subject: "fabric.graph.lease", payload: {} }));
+		const relay = new FabricRelay({
+			outbox,
+			publish: async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); },
+			intervalMs: 1_000,
+			deadlineMs: 500,
+			onError: () => undefined,
+		});
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(relay.drained).toBe(false);
+		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: nats-unavailable" });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(store.outboxRows()[0]).toMatchObject({ attempts: 2 });
+	});
 });
 
 describe("the outbox status row", () => {
