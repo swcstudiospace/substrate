@@ -226,7 +226,6 @@ function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent |
 		if (prior !== undefined && byTsThenId(prior, event) >= 0) return event;
 		const priorInSession = lastBySession.get(event.session_id);
 		if (priorInSession !== undefined && event.prev !== priorInSession.hash) return event;
-		if (priorInSession === undefined && event.prev !== null) return event;
 		lastBySession.set(event.session_id, event);
 	}
 	return null;
@@ -380,9 +379,9 @@ export async function verifyPeriod(
 	) {
 		return refused("manifest_mismatch", `the manifest for ${period} disagrees with its events (count, sequence or chain head)`);
 	}
-	// When a live anchor port is wired, the full-set live comparison always runs: a truncated prefix with
-	// recomputed digest/count and unchanged chain head must not pass as canonical.
-	if (options.liveHead === true || (options.liveHead === undefined && ports.liveHead !== undefined)) {
+	// When a live anchor port is explicitly requested, the full-set live comparison runs: a truncated prefix with
+	// recomputed digest/count and unchanged chain head must not pass as canonical. Default is manifest and blob alone.
+	if (options.liveHead === true) {
 		const against = await liveHeadRefusal(ports, period, manifest, { manifest, events: decoded });
 		if (against !== null) return { ok: false, refusal: against };
 	}
@@ -487,7 +486,7 @@ export async function verifyTtlWindow(ports: PeriodArchivePorts, ttlMs: number, 
 
 /** The archived events of `period`, in archive order, returned only after the whole archive re-verifies. */
 export async function restorePeriod(ports: PeriodArchivePorts, period: string): Promise<PeriodArchiveOutcome<readonly SubstrateEvent[]>> {
-	const verified = await verifyPeriod(ports, period);
+	const verified = await verifyPeriod(ports, period, { liveHead: false });
 	if (!verified.ok) return verified;
 	return { ok: true, value: verified.value.events };
 }

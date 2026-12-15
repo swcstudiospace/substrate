@@ -1,19 +1,19 @@
 {
-  "briefHash": "d6be5b5b717dc4cabf3ce3f597761b38b5b248eb1a11a6fb2ecf6c5090153b4a",
+  "briefHash": "242eac36ca9a2ea2009037f530c49aca6bc9622334ba774a53370ebebb446193",
   "verdict": {
-    "briefHash": "d6be5b5b717dc4cabf3ce3f597761b38b5b248eb1a11a6fb2ecf6c5090153b4a",
+    "briefHash": "242eac36ca9a2ea2009037f530c49aca6bc9622334ba774a53370ebebb446193",
     "repo": "swcstudiospace/substrate",
     "pr": 350,
-    "headSha": "6f7e6f8d0abf08cce1337f544c8c90c128676153",
+    "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 2,
+      "openMajors": 5,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,16 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 350,
-        "headSha": "6f7e6f8d0abf08cce1337f544c8c90c128676153",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/ledger-period-archive.ts"
-        },
-        "title": "Period archive trust is beside-blob self-referential plus restore/verify-period bypass the live anchor, and the status row that would make tampering visible is permanently blind because the archive so",
-        "body": "Period archive trust is beside-blob self-referential plus restore/verify-period bypass the live anchor, and the status row that would make tampering visible is permanently blind because the archive source is never wired in production.\n\nChain: 1. Bucket writer drops first K events of a session in a period NDJSON, keeps last event so chain_head unchanged, recomputes blob SHA-256 and rewrites beside-blob manifest sha256/count/seq. 2. verifyPeriod recomputes digest, per-event hashes and manifest count/seq/chain_head and passes because firstChainMismatch exempts first remaining event per session. 3. restorePeriod and verify-period re-verify without live comparison; liveHeadRefusal full-set anchor runs only inside verifyTtlWindow while live rows exist, so after TTL expiry tampering is undetectable and restore silently returns truncated history as canonical. 4. Detection gap: gather.ts reads sources.archiveRead but service.ts fabric sources provide fabricOutbox and natsSnapshot only, never archiveRead, so gatherArchiveRow always returns unknown and /fabric archive is unknown forever, masking stale/tampered archive.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: firstChainMismatch session-first exemption comment admitting prefix deletion not caught alone plus liveHeadRefusal full-set anchor scoped to verifyTtlWindow, and service.ts/gather.ts wiring mismatch where archiveRead is absent in production\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ledger-period-archive.ts:verifyPeriod defaults to live comparison when ports.liveHead is present (options.liveHead===undefined), so runPeriodCommand verify-period and restorePeriod run liveHeadRefusal",
+        "body": "ledger-period-archive.ts:verifyPeriod defaults to live comparison when ports.liveHead is present (options.liveHead===undefined), so runPeriodCommand verify-period and restorePeriod run liveHeadRefusal with full-set readPeriod anchor instead of archive-alone as docs/greptime-ledger.md and ledger-period-archive-live.ts state; after TTL expiry a verify/restore fails forever and restore is not fail-open as claimed.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +42,63 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 350,
-        "headSha": "6f7e6f8d0abf08cce1337f544c8c90c128676153",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
+        "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "service.ts: leaseOutbox/FabricOutbox are built whenever SUBSTRATE_FABRIC_OUTBOX=on and SUBSTRATE_NATS!=off, but startFabricDataplane returns without starting FabricRelay when startNatsPlane returns nu",
+        "body": "service.ts: leaseOutbox/FabricOutbox are built whenever SUBSTRATE_FABRIC_OUTBOX=on and SUBSTRATE_NATS!=off, but startFabricDataplane returns without starting FabricRelay when startNatsPlane returns null on NatsConnectError; lease claim/heartbeat/release/reap/review/expire keep enqueueing into fabric_outbox with no drain, unbounded backlog growth and silent announcement loss, while fabricOutboxLag reports relayDrained=false (unknown) masking the outage.",
+        "disposition": {
+          "status": "open",
+          "round": 1
         },
-        "title": "Broker failure at boot leaves lease announcements enqueuing forever with both monitoring rows at unknown, so outbox backlog growth is indistinguishable from flags off and lease plane keeps serving wit",
-        "body": "Broker failure at boot leaves lease announcements enqueuing forever with both monitoring rows at unknown, so outbox backlog growth is indistinguishable from flags off and lease plane keeps serving with durable announcement loss/delay.\n\nChain: 1. NATS broker unreachable at boot via DDoS, partition or misconfig. 2. startNatsPlane catches NatsConnectError and returns null; startFabricDataplane returns without starting FabricRelay. 3. leaseOutbox/fabricOutbox built purely from SUBSTRATE_FABRIC_OUTBOX and SUBSTRATE_NATS != off keep enqueueing claim/heartbeat/release/reap/review/expire into fabric_outbox in lease transaction. 4. No drain runs, pending count and oldest age grow unbounded, announcements never reach consumers. 5. Monitoring masks: fabricOutboxLag returns pending 0 relayDrained false when relay null mapping to unknown, natsSnapshot null maps to fallback mode off unknown, so outbox unknown and nats unknown not degraded/unavailable; operators cannot alert.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: planes/nats.ts startNatsPlane null-on-connect-failure and FabricRelay drained flag, service.ts flag-only construction of leaseOutbox/fabricOutbox, fabric/status.ts outboxRow requiring relayDrained true for ok/degraded and gather.ts defaulting null natsSnapshot to mode off\" is not driver-verifiable and does not lift the ceiling",
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "service.ts: recordArchiveVerified sets lastArchiveVerified but has no production call site in the diff, so lastArchiveVerified stays null and gatherArchiveRow/archiveRow stay unknown forever; the /fab",
+        "body": "service.ts: recordArchiveVerified sets lastArchiveVerified but has no production call site in the diff, so lastArchiveVerified stays null and gatherArchiveRow/archiveRow stay unknown forever; the /fabric archive row never reports the last verified period, masking a stale or tampered archive.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "fabric/gather.ts: when sources.natsSnapshot() returns null (startNatsPlane null-on-connect-failure for alternate sources) the fallback fabricates mode:\"off\"/breaker:\"closed\" leading to unknown instead",
+        "body": "fabric/gather.ts: when sources.natsSnapshot() returns null (startNatsPlane null-on-connect-failure for alternate sources) the fallback fabricates mode:\"off\"/breaker:\"closed\" leading to unknown instead of the configured shadow/enforce mode with probe failed, misclassifying a broker outage as flag-off.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "9853d51349eec47130d2ac66197389ccef64ddda",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": ".muse-review-artifacts/shadow-1.json: committed generated review artifact for an old head (headSha 6f7e6f8d) should not ship in the PR.",
+        "body": ".muse-review-artifacts/shadow-1.json: committed generated review artifact for an old head (headSha 6f7e6f8d) should not ship in the PR.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -72,8 +115,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "score 2 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -83,7 +126,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -98,7 +141,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -202,17 +245,17 @@
         }
       ]
     },
-    "synthesisAt": 1797371010469,
-    "signature": "24519087010a065152af9975d147868fc6ded0268e0d099ef7208464fcdf90cb"
+    "synthesisAt": 1797371430446,
+    "signature": "5b7f00b8980ad643b5d15285bc9624205f105f015e6d1734e9d31a3af91dcaca"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 2,
+    "openMajors": 5,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -220,13 +263,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 4,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -249,24 +292,25 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
-    "agreed": [
-      "packages/mcp-server/src/service.ts|security|Broker failure at boot leaves lease announcements enqueuing forever with both monitoring rows at unknown, so outbox back"
-    ],
+    "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive trust is beside-blob self-referential plus restore/verify-period bypass the live anchor, and the status r"
+      "|correctness|.muse-review-artifacts/shadow-1.json: committed generated review artifact for an old head (headSha 6f7e6f8d) should not ",
+      "|correctness|fabric/gather.ts: when sources.natsSnapshot() returns null (startNatsPlane null-on-connect-failure for alternate sources",
+      "|correctness|ledger-period-archive.ts:verifyPeriod defaults to live comparison when ports.liveHead is present (options.liveHead===und",
+      "|correctness|service.ts: leaseOutbox/FabricOutbox are built whenever SUBSTRATE_FABRIC_OUTBOX=on and SUBSTRATE_NATS!=off, but startFab",
+      "|correctness|service.ts: recordArchiveVerified sets lastArchiveVerified but has no production call site in the diff, so lastArchiveVe"
     ],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Committed generated review artifact for an old head should not be part of the PR.",
-      "packages/mcp-server/src/fabric/gather.ts|correctness|gatherFabricFacts defaults a null natsSnapshot to {mode:\"off\"}, but the snapshot is null when startNatsPlane returns nul",
-      "packages/mcp-server/src/fabric/status.test.ts|test-quality|No test covers archiveRow/gatherArchiveRow or archiveRead wiring; status.test.ts tests only the outbox and nats rows, so",
-      "packages/mcp-server/src/ledger-period-archive.ts|correctness|firstChainMismatch exempts the first event of each session, and verifyPeriod/restorePeriod/verify-period run without liv",
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is beside-blob self-referential and restore/verify-period bypass the live anchor, while the ",
-      "packages/mcp-server/src/service.ts|correctness|Service fabric sources supply fabricOutbox and natsSnapshot only, never archiveRead, so gatherArchiveRow always receives",
-      "packages/mcp-server/src/service.ts|correctness|startNatsPlane returns null on NatsConnectError and startFabricDataplane starts no FabricRelay, while leaseOutbox/fabric"
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|New generated shadow review artifact records head 6f7e6f8d while PR head is 9853d513. Committed review score JSON should",
+      "packages/mcp-server/src/fabric/gather.ts|correctness|When SUBSTRATE_NATS=off, service natsSnapshot returns null and fabric/gather maps null plus defined to state unavailable",
+      "packages/mcp-server/src/ledger-period-archive-live.ts|correctness|runPeriodCommand calls verifyPeriod(ports, day) with no options while periodPorts and archivePorts supply liveHead, and ",
+      "packages/mcp-server/src/ledger-period-archive.ts|correctness|firstChainMismatch requires the first event of each session to have prev null while its own comment says the first event",
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Attacker-controlled bucket writer truncates early events (keeps chain_head), rewrites manifest sha256/count via export/v",
+      "packages/mcp-server/src/service.ts|correctness|service.lastArchiveVerified is only set by recordArchiveVerified which has no call sites in the diff. The TTL gate, expo"
     ]
   },
   "perLens": [
@@ -279,9 +323,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 5,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -293,10 +337,10 @@
     },
     {
       "lens": "security",
-      "raised": 2,
-      "matched": 1,
-      "precision": 0.5,
-      "recall": 0.125
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
     },
     {
       "lens": "adversary",
@@ -307,7 +351,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-6f7e6f8d0abf",
+    "runId": "ci-swcstudiospace/substrate-350-9853d51349ee",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

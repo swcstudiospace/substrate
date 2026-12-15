@@ -114,7 +114,7 @@ export async function runPeriodCommand(command: PeriodCommand, ports: PeriodArch
 			: `archived ${manifest.period}: ${manifest.count} events, chain_head ${manifest.chain_head}, sha256 ${manifest.sha256}\n`;
 		return { code: 0, stdout, stderr: "" };
 	}
-	const verified = await verifyPeriod(ports, command.day);
+	const verified = await verifyPeriod(ports, command.day, { liveHead: false });
 	if (!verified.ok) return refusalReport(verified.refusal);
 	const manifest = verified.value.manifest;
 	const stdout = command.json
