@@ -259,15 +259,12 @@ export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, 
 	const { read } = input;
 	const unknown: OutboxStatusRow = { ...base, state: "unknown", lag: null, oldestUnpublishedAgeS: null };
 	if (!input.enabled || read === null || read === "failed") return unknown;
+	if (!read.relayDrained) return unknown;
 	if (read.pending === 0) {
-		if (!read.relayDrained) return unknown;
 		return { ...base, state: "ok", lag: 0, oldestUnpublishedAgeS: null };
 	}
 	if (read.oldestCreatedAt === null) return unknown;
 	const ageS = (Date.parse(checkedAt) - Date.parse(read.oldestCreatedAt)) / 1000;
 	if (!Number.isFinite(ageS)) return unknown;
-	const aged: OutboxStatusRow = { ...base, state: ageS > FABRIC_OUTBOX_MAX_AGE_S ? "degraded" : "ok", lag: read.pending, oldestUnpublishedAgeS: Math.max(0, Math.round(ageS)) };
-	// No drained pass since boot with a backlog: the relay is not draining, so the row is degraded, never ok.
-	if (!read.relayDrained) return { ...aged, state: aged.state === "ok" ? "degraded" : aged.state };
-	return aged;
+	return { ...base, state: ageS > FABRIC_OUTBOX_MAX_AGE_S ? "degraded" : "ok", lag: read.pending, oldestUnpublishedAgeS: Math.max(0, Math.round(ageS)) };
 }

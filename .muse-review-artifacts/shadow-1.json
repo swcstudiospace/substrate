@@ -1,10 +1,10 @@
 {
-  "briefHash": "a7ebc549f2243f2f857f79180f387855b3ced50f26d9b1e8f2c40eada0c65e1e",
+  "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
   "verdict": {
-    "briefHash": "a7ebc549f2243f2f857f79180f387855b3ced50f26d9b1e8f2c40eada0c65e1e",
+    "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
     "repo": "swcstudiospace/substrate",
     "pr": 350,
-    "headSha": "42b58b1d3fca099e67713feec3d5d7eb9af0b87f",
+    "headSha": "40ffb09f52467e007ea2250e7ef3abf48e79e7e1",
     "round": 1,
     "score": {
       "score": 4,
@@ -32,7 +32,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.92"
+        "detail": "score 5 confidence 0.95"
       },
       {
         "stage": "claude",
@@ -47,7 +47,7 @@
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "0 introduced advisories (31 at head across 1 lockfile(s))"
+        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
       },
       {
         "stage": "opengrep",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797372167748,
-    "signature": "dfc33768f4eb7a91aacff82d74653e912e7debf94bafbf4b612a0e868594b553"
+    "synthesisAt": 1797377464519,
+    "signature": "085623c80f5fab510c52da31598ab4edd864b33e296a1bd8dbd3c701c0111317"
   },
   "panelScore": {
     "score": 4,
@@ -200,7 +200,7 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "0 introduced advisories (31 at head across 1 lockfile(s))"
+      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
     },
     {
       "stage": "opengrep",
@@ -217,7 +217,7 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/cli/src/ledger.ts|correctness|ledgerRunnerArgs counts positionals as argv tokens not starting with `--`, so flag values (e.g. --day date, --until, --o"
+      "packages/mcp-server/src/fabric/status.ts|correctness|outboxRow returns degraded for a pending backlog with relayDrained false (downgrading ok to degraded), but docs/data-pla"
     ]
   },
   "perLens": [
@@ -258,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-42b58b1d3fca",
+    "runId": "ci-swcstudiospace/substrate-350-40ffb09f5246",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

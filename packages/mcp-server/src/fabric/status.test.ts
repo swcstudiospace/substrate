@@ -40,6 +40,11 @@ describe("the outbox and nats rows (AC-MF5)", () => {
 		expect(outboxRow({ enabled: true, read: null }, AT).state).toBe("unknown");
 	});
 
+	test("(d) a pending backlog whose relay has not drained is unknown, never ok or degraded, whatever its age", () => {
+		expect(outboxRow({ enabled: true, read: { pending: 3, oldestCreatedAt: agoS(10), relayDrained: false } }, AT)).toMatchObject({ state: "unknown", lag: null, oldestUnpublishedAgeS: null });
+		expect(outboxRow({ enabled: true, read: { pending: 3, oldestCreatedAt: agoS(90), relayDrained: false } }, AT)).toMatchObject({ state: "unknown", lag: null, oldestUnpublishedAgeS: null });
+	});
+
 	test("(d) a failed read is unknown: the status never reads a failed count as healthy or as zero", () => {
 		expect(outboxRow({ enabled: true, read: "failed" }, AT)).toMatchObject({ state: "unknown", lag: null, oldestUnpublishedAgeS: null });
 	});
