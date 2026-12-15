@@ -216,7 +216,8 @@ function firstHashMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | 
  * The first event that breaks the hash chain in archive order, or null when the chain holds. An archive is in
  * `(ts, id)` order, so each event must follow its predecessor in that order and, within its session, its `prev`
  * must name the prior event's hash. The first event of a session may reach outside the archive, so its `prev`
- * is unchecked.
+ * is unchecked. A prefix deletion inside a session is therefore not caught here alone; the TTL path's live
+ * full-set anchor (liveHeadRefusal) is the external check that catches it before expiry.
  */
 function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | null {
 	const lastBySession = new Map<string | null, SubstrateEvent>();
@@ -379,7 +380,7 @@ export async function verifyPeriod(
 		return refused("manifest_mismatch", `the manifest for ${period} disagrees with its events (count, sequence or chain head)`);
 	}
 	if (options.liveHead === true) {
-		const against = await liveHeadRefusal(ports, period, manifest);
+		const against = await liveHeadRefusal(ports, period, manifest, { manifest, events: decoded });
 		if (against !== null) return { ok: false, refusal: against };
 	}
 	return { ok: true, value: { manifest, events: decoded } };
@@ -387,9 +388,12 @@ export async function verifyPeriod(
 
 /**
  * The live comparison the TTL path requires: the manifest's chain head must equal the ledger's live head for
- * `period`. An absent port or a rejected read is a refusal, not a pass.
+ * `period`, and the live period's full event set (count and every ordered hash) must equal the archive's.
+ * The full-set check is the external anchor outside the bucket: a bucket writer that deletes a session prefix
+ * and recomputes the manifest's sha256/count cannot pass, because the live ledger still holds the deleted
+ * events and the count/hashes will differ. An absent port or a rejected read is a refusal, not a pass.
  */
-async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manifest: ArchiveManifest): Promise<PeriodArchiveRefusal | null> {
+async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manifest: ArchiveManifest, verified?: VerifiedPeriod): Promise<PeriodArchiveRefusal | null> {
 	if (ports.liveHead === undefined) {
 		return { code: "live_unavailable", message: `no live-head port for ${period}, so its archive cannot be checked against the ledger` };
 	}
@@ -407,6 +411,35 @@ async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manife
 			code: "live_mismatch",
 			message: `the live chain head of ${period} is ${live ?? "absent"}, but its manifest records ${manifest.chain_head}`,
 		};
+	}
+	// External anchor: compare the live event set against the verified archive events when both are available.
+	// This defeats a bucket writer that truncates and re-seals the manifest: the live count and hashes differ.
+	if (verified !== undefined) {
+		try {
+			const liveEvents = await ports.readPeriod(period);
+			const liveSorted = [...liveEvents].sort(byTsThenId);
+			if (liveSorted.length !== verified.events.length || liveSorted.length !== manifest.count) {
+				return {
+					code: "live_mismatch",
+					message: `the live count of ${period} is ${liveSorted.length}, but its manifest records ${manifest.count}`,
+				};
+			}
+			for (let i = 0; i < liveSorted.length; i++) {
+				const archived = verified.events[i];
+				const liveEvent = liveSorted[i];
+				if (archived === undefined || liveEvent === undefined || archived.hash !== liveEvent.hash || archived.id !== liveEvent.id || archived.prev !== liveEvent.prev) {
+					return {
+						code: "live_mismatch",
+						message: `the live events of ${period} do not match its archive at position ${i + 1}: the archive is truncated or rewritten`,
+					};
+				}
+			}
+		} catch (error) {
+			if (error instanceof PeriodReadError) {
+				return { code: "live_unavailable", message: `the live events of ${period} could not be read for the full-set anchor: ${error.message}` };
+			}
+			throw error;
+		}
 	}
 	return null;
 }

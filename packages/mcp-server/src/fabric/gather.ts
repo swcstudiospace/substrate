@@ -58,6 +58,20 @@ export async function gatherOutboxRow(options: {
 	return outboxRow({ enabled: true, read: settled.ok ? settled.value : "failed" }, options.checkedAt);
 }
 
+/**
+ * The archive row's one I/O step (v1.17 MF5). Absent source leaves the row unknown. Otherwise the read rides the
+ * fabric's source deadline: a read that outlasts it, or throws, reads as `failed`. Never throws.
+ */
+export async function gatherArchiveRow(options: {
+	read?: (() => Promise<import("./status.ts").ArchiveRead | null>) | undefined;
+	checkedAt: string;
+	deadlineMs?: number;
+}): Promise<import("./status.ts").ArchiveStatusRow> {
+	if (options.read === undefined) return archiveRow({ read: null }, options.checkedAt);
+	const settled = await within(options.read, options.deadlineMs ?? FABRIC_SOURCE_DEADLINE_MS);
+	return archiveRow({ read: settled.ok ? settled.value : "failed" }, options.checkedAt);
+}
+
 /** The source phrase for one plane: the path read, with the reason it was not read when it was not. */
 function sourceOf(path: string, read: Read<unknown>): string {
 	return read.ok ? `health().${path}` : `health().${path}: ${read.reason}`;
@@ -110,7 +124,8 @@ export async function gatherFabricFacts(
 	const warehouseCoverageSource = sources.warehouseCoverage;
 	// v1.17 MF5: the outbox row rides the same deadline; absent source (flag off) makes the row unknown, with no read.
 	const fabricOutboxSource = sources.fabricOutbox;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead, outboxRelayRead] = await Promise.all([
+	const archiveReadSource = sources.archiveRead;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead, outboxRelayRead, archiveRowResult] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -138,6 +153,7 @@ export async function gatherFabricFacts(
 		sharedContextKeysSource !== undefined ? within(() => sharedContextKeysSource(), deadlineMs) : Promise.resolve(null),
 		warehouseCoverageSource !== undefined ? within(() => warehouseCoverageSource(), deadlineMs) : Promise.resolve(null),
 		gatherOutboxRow({ enabled: fabricOutboxSource !== undefined, read: fabricOutboxSource, checkedAt, deadlineMs }),
+		gatherArchiveRow({ read: archiveReadSource, checkedAt, deadlineMs }),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -264,7 +280,7 @@ export async function gatherFabricFacts(
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
 		nats: natsRow(sources.natsSnapshot?.() ?? { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt),
-		archive: archiveRow({ read: null }, checkedAt),
+		archive: archiveRowResult,
 		railway,
 		corpus: {
 			enabled: config.corpusEnabled,
