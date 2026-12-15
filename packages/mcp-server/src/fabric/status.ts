@@ -107,7 +107,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -241,6 +241,19 @@ export const FABRIC_OUTBOX_MAX_AGE_S = 60;
  *   4. oldest unpublished age over FABRIC_OUTBOX_MAX_AGE_S                                   -> degraded
  *   5. otherwise                                                                             -> ok
  */
+/** Archive reading: last verified ledger period and when it verified. */
+export interface ArchiveRead { period: string; verifiedAt: string }
+export type ArchiveRowState = "unknown" | FabricState;
+export interface ArchiveStatusRow { resource: "archive"; state: ArchiveRowState; lastVerifiedPeriod: string | null; ageS: number | null; source: "ledger_period_archive"; checkedAt: string }
+/** Archive row: unknown until a period has verified; ok with period and age (checkedAt - verifiedAt). */
+export function archiveRow(input: { read: ArchiveRead | "failed" | null }, checkedAt: string): ArchiveStatusRow {
+	const base = { resource: "archive", source: "ledger_period_archive", checkedAt } as const;
+	const unknown: ArchiveStatusRow = { ...base, state: "unknown", lastVerifiedPeriod: null, ageS: null };
+	if (input.read === null || input.read === "failed") return unknown;
+	const ageMs = Date.parse(checkedAt) - Date.parse(input.read.verifiedAt);
+	if (!Number.isFinite(ageMs)) return unknown;
+	return { ...base, state: "ok", lastVerifiedPeriod: input.read.period, ageS: Math.max(0, Math.round(ageMs / 1000)) };
+}
 export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
 	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;
 	const { read } = input;

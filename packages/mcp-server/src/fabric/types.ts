@@ -12,7 +12,7 @@ import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
 import type { NatsStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
-import type { OutboxLagReading, OutboxStatusRow } from "./status.ts";
+import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -122,6 +122,10 @@ export interface FabricStatus {
 	outbox?: OutboxStatusRow;
 	/** The NATS row (v1.17 MF5): `unknown` until a probe has answered. Absent when no plane snapshot was gathered. */
 	nats?: NatsStatusRow;
+	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
+	archive?: ArchiveStatusRow;
+	/** The archive row (v1.17 MF5): last verified period and age, `unknown` until one verifies. Absent when not gathered. */
+	archive?: ArchiveStatusRow;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
