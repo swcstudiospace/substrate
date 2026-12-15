@@ -1,0 +1,454 @@
+/**
+ * The dataplane's transactional outbox (v117 phase 112, MF2).
+ *
+ * A producer that changes state and must announce it on the bus enqueues the
+ * announcement inside the same transaction as the change. `enqueue(tx, …)`
+ * commits or rolls back with that change, so a crash cannot leave the state
+ * written with its announcement lost, nor announce a change that never landed.
+ * A relay then calls `drainOnce`: it claims pending rows with
+ * `FOR UPDATE SKIP LOCKED`, publishes each through the injected `publish` with
+ * its dedupe key as the message id, and marks it published. Rows are never
+ * deleted; a published row keeps its `published_at`.
+ *
+ * Delivery is at least once. A drain whose mark fails rolls the whole batch
+ * back, so the next drain republishes the same messages under the same dedupe
+ * key. Consumers apply each key once (`fabric-consumer.ts`), which is what makes
+ * the redelivery harmless.
+ *
+ * The store is a port with two adapters: `PostgresFabricStore` over Bun SQL (the
+ * index's TimescaleDB, table `fabric_outbox`, migration step 65) and
+ * `MemoryFabricStore` for tests. `publish` is injected; this module imports no
+ * transport.
+ *
+ * A store transaction is not re-entrant: work passed to `transaction` must not
+ * open another transaction on the same store. A drain holds its batch's
+ * transaction while it publishes, so a `publish` that consumes or enqueues must
+ * use its own store handle (a separate connection in production).
+ */
+import type { SQL } from "bun";
+import { redact } from "./redact.ts";
+
+/** An open transaction on one store. Opaque to callers; each adapter accepts only its own. */
+export type FabricTx = object;
+
+/** What a producer enqueues. `payload` must serialise to JSON, as `jsonb` requires. */
+export interface OutboxMessage {
+	dedupeKey: string;
+	subject: string;
+	payload: unknown;
+}
+
+/** A pending row as a store hands it to the relay. The payload stays JSON text until the relay parses it. */
+export interface PendingRow {
+	id: number;
+	dedupeKey: string;
+	subject: string;
+	payloadJson: string;
+	attempts: number;
+}
+
+/** One dead-lettered message: the consumer gave up on `dedupeKey` after `attempts` tries. */
+export interface DeadLetter {
+	consumer: string;
+	dedupeKey: string;
+	attempts: number;
+	error: string;
+	failedAt: number;
+}
+
+/** The storage port both modules use. Millisecond timestamps come from the caller's clock, never from the database. */
+export interface FabricStore {
+	transaction<T>(work: (tx: FabricTx) => Promise<T>): Promise<T>;
+	/** Inserts unless `dedupeKey` is already present. Resolves true when a row was inserted. */
+	insertOutbox(tx: FabricTx, message: StoredMessage): Promise<boolean>;
+	/** Oldest-first pending rows, locked for the transaction and skipping rows another drain holds. */
+	claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]>;
+	markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void>;
+	/** Counts one failed publish and stores its (already redacted) error. The row stays pending. */
+	recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void>;
+	/** Records that `consumer` applied `dedupeKey`. Resolves false when it already had. */
+	claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean>;
+	/** Writes one dead letter per `(consumer, dedupeKey)`; a second write for the same message is a no-op. */
+	writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void>;
+	/** The unpublished row count and the creation time of the oldest one. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
+	pendingLag(): Promise<PendingLag>;
+}
+
+/** The outbox's backlog: unpublished rows, and the creation time (epoch ms) of the oldest, null when none is pending. */
+export interface PendingLag {
+	pending: number;
+	oldestCreatedAt: number | null;
+}
+
+/** An enqueue ready for storage: the payload is already JSON text. */
+export interface StoredMessage {
+	dedupeKey: string;
+	subject: string;
+	payloadJson: string;
+	createdAt: number;
+}
+
+/** Publishes one message. `msgId` is the dedupe key; the bus keeps it to suppress a repeat. */
+export type Publish = (subject: string, payload: unknown, msgId: string) => Promise<void>;
+
+export interface FabricOutboxOptions {
+	/** Epoch milliseconds. Defaults to `Date.now`. */
+	clock?: () => number;
+}
+
+export interface DrainOptions {
+	publish: Publish;
+	/** Rows claimed per drain. Defaults to {@link DEFAULT_DRAIN_BATCH}. */
+	batch?: number;
+	/** The whole drain's budget in milliseconds. Each publish gets what remains; a row not reached stays pending. */
+	deadlineMs: number;
+}
+
+export interface DrainReport {
+	claimed: number;
+	published: number;
+	/** Publishes that threw or ran past the deadline. Each is recorded on its row. */
+	failed: number;
+	/** Claimed rows not attempted because the deadline had passed. They stay pending. */
+	deferred: number;
+}
+
+export const DEFAULT_DRAIN_BATCH = 100;
+
+export class FabricOutbox {
+	private readonly store: FabricStore;
+	private readonly clock: () => number;
+
+	constructor(store: FabricStore, options: FabricOutboxOptions = {}) {
+		this.store = store;
+		this.clock = options.clock ?? Date.now;
+	}
+
+	/** The unpublished backlog, read from the store. Rejects when the store cannot answer. */
+	lag(): Promise<PendingLag> {
+		return this.store.pendingLag();
+	}
+
+	/** Opens a transaction on the outbox's store, for a producer to group its own writes with `enqueue`. */
+	transaction<T>(work: (tx: FabricTx) => Promise<T>): Promise<T> {
+		return this.store.transaction(work);
+	}
+
+	/** Enqueues `message` inside `tx`. Resolves false when `dedupeKey` is already queued, so a retried producer enqueues once. */
+	async enqueue(tx: FabricTx, message: OutboxMessage): Promise<boolean> {
+		if (message.dedupeKey === "" || message.subject === "") throw new TypeError("fabric outbox: dedupeKey and subject must be non-empty");
+		const payloadJson = JSON.stringify(message.payload);
+		if (payloadJson === undefined) throw new TypeError("fabric outbox: payload must be JSON-serializable");
+		return this.store.insertOutbox(tx, {
+			dedupeKey: message.dedupeKey,
+			subject: message.subject,
+			payloadJson,
+			createdAt: this.clock(),
+		});
+	}
+
+	/**
+	 * Publishes one batch of pending rows and marks each published. A publish that throws or outlasts the remaining budget
+	 * is recorded on its row (attempts, last_error) and the drain moves on. The mark is the one step that must not fail
+	 * silently: if it throws, the batch rolls back and the error rejects this call, so the rows publish again next drain.
+	 */
+	async drainOnce(options: DrainOptions): Promise<DrainReport> {
+		const batch = options.batch ?? DEFAULT_DRAIN_BATCH;
+		if (!Number.isInteger(batch) || batch < 1) throw new RangeError("fabric outbox: batch must be a positive integer");
+		const deadline = this.clock() + options.deadlineMs;
+		return this.store.transaction(async (tx) => {
+			const rows = await this.store.claimPending(tx, batch);
+			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, deferred: 0 };
+			for (const row of rows) {
+				const remaining = deadline - this.clock();
+				if (remaining <= 0) {
+					report.deferred++;
+					continue;
+				}
+				try {
+					await withDeadline(options.publish(row.subject, JSON.parse(row.payloadJson), row.dedupeKey), remaining);
+				} catch (cause) {
+					await this.store.recordPublishFailure(tx, row.id, redact(cause instanceof Error ? cause.message : String(cause)));
+					report.failed++;
+					continue;
+				}
+				await this.store.markPublished(tx, row.id, this.clock());
+				report.published++;
+			}
+			return report;
+		});
+	}
+}
+
+/** Rejects `work` once `ms` has passed. The loser is not cancelled; its outcome is ignored, and the consumer's dedupe absorbs a late success. */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+	const { promise, resolve, reject } = Promise.withResolvers<T>();
+	const timer = setTimeout(() => reject(new Error(`publish deadline of ${ms}ms exceeded`)), ms);
+	work.then(
+		(value) => {
+			clearTimeout(timer);
+			resolve(value);
+		},
+		(cause: unknown) => {
+			clearTimeout(timer);
+			reject(cause);
+		},
+	);
+	return promise;
+}
+
+/** One committed row, as the in-memory store reports it. */
+export interface OutboxRecord {
+	id: number;
+	dedupeKey: string;
+	subject: string;
+	payload: unknown;
+	publishedAt: number | null;
+	attempts: number;
+	lastError: string | null;
+}
+
+interface MemoryRow {
+	id: number;
+	dedupeKey: string;
+	subject: string;
+	payloadJson: string;
+	createdAt: number;
+	publishedAt: number | null;
+	attempts: number;
+	lastError: string | null;
+}
+
+interface MemoryState {
+	rows: Map<number, MemoryRow>;
+	idByKey: Map<string, number>;
+	nextId: number;
+	consumed: Map<string, number>;
+	deadLetters: Map<string, DeadLetter>;
+}
+
+class MemoryTx {
+	readonly state: MemoryState;
+
+	constructor(state: MemoryState) {
+		this.state = state;
+	}
+}
+
+function memoryTx(tx: FabricTx): MemoryTx {
+	if (!(tx instanceof MemoryTx)) throw new TypeError("fabric store: transaction does not belong to the in-memory store");
+	return tx;
+}
+
+function memoryRow(state: MemoryState, id: number): MemoryRow {
+	const row = state.rows.get(id);
+	if (!row) throw new Error(`fabric outbox: no row ${id}`);
+	return row;
+}
+
+/**
+ * The in-memory adapter. A transaction works on a copy of the committed state and replaces it only when `work` resolves,
+ * so a throw discards every write in it. Transactions run one at a time, which stands in for the row locks.
+ */
+export class MemoryFabricStore implements FabricStore {
+	private committed: MemoryState = { rows: new Map(), idByKey: new Map(), nextId: 1, consumed: new Map(), deadLetters: new Map() };
+	private queue: Promise<void> = Promise.resolve();
+
+	transaction<T>(work: (tx: FabricTx) => Promise<T>): Promise<T> {
+		const run = this.queue.then(async () => {
+			const staged = structuredClone(this.committed);
+			const result = await work(new MemoryTx(staged));
+			this.committed = staged;
+			return result;
+		});
+		this.queue = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		return run;
+	}
+
+	async insertOutbox(tx: FabricTx, message: StoredMessage): Promise<boolean> {
+		const { state } = memoryTx(tx);
+		if (state.idByKey.has(message.dedupeKey)) return false;
+		const id = state.nextId++;
+		state.rows.set(id, {
+			id,
+			dedupeKey: message.dedupeKey,
+			subject: message.subject,
+			payloadJson: message.payloadJson,
+			createdAt: message.createdAt,
+			publishedAt: null,
+			attempts: 0,
+			lastError: null,
+		});
+		state.idByKey.set(message.dedupeKey, id);
+		return true;
+	}
+
+	async claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]> {
+		const { state } = memoryTx(tx);
+		return [...state.rows.values()]
+			.filter((row) => row.publishedAt === null)
+			.sort((a, b) => a.id - b.id)
+			.slice(0, limit)
+			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
+	}
+
+	async markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void> {
+		memoryRow(memoryTx(tx).state, id).publishedAt = publishedAt;
+	}
+
+	async recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void> {
+		const row = memoryRow(memoryTx(tx).state, id);
+		row.attempts++;
+		row.lastError = error;
+	}
+
+	async claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean> {
+		const { state } = memoryTx(tx);
+		const key = JSON.stringify([consumer, dedupeKey]);
+		if (state.consumed.has(key)) return false;
+		state.consumed.set(key, consumedAt);
+		return true;
+	}
+
+	async writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void> {
+		const { state } = memoryTx(tx);
+		const key = JSON.stringify([letter.consumer, letter.dedupeKey]);
+		if (!state.deadLetters.has(key)) state.deadLetters.set(key, letter);
+	}
+
+	async pendingLag(): Promise<PendingLag> {
+		let pending = 0;
+		let oldestCreatedAt: number | null = null;
+		for (const row of this.committed.rows.values()) {
+			if (row.publishedAt !== null) continue;
+			pending += 1;
+			if (oldestCreatedAt === null || row.createdAt < oldestCreatedAt) oldestCreatedAt = row.createdAt;
+		}
+		return { pending, oldestCreatedAt };
+	}
+
+	/** Committed rows in id order, for tests. Reads the last committed state, never an open transaction's. */
+	outboxRows(): OutboxRecord[] {
+		return [...this.committed.rows.values()]
+			.sort((a, b) => a.id - b.id)
+			.map((row) => ({
+				id: row.id,
+				dedupeKey: row.dedupeKey,
+				subject: row.subject,
+				payload: JSON.parse(row.payloadJson) as unknown,
+				publishedAt: row.publishedAt,
+				attempts: row.attempts,
+				lastError: row.lastError,
+			}));
+	}
+
+	/** Committed dead letters, for tests. */
+	deadLetters(): DeadLetter[] {
+		return [...this.committed.deadLetters.values()];
+	}
+}
+
+class PgTx {
+	readonly sql: SQL;
+
+	constructor(sql: SQL) {
+		this.sql = sql;
+	}
+}
+
+function pgSql(tx: FabricTx): SQL {
+	if (!(tx instanceof PgTx)) throw new TypeError("fabric store: transaction does not belong to the Postgres store");
+	return tx.sql;
+}
+
+/**
+ * Wraps an open Bun SQL transaction as a {@link FabricTx} for {@link PostgresFabricStore}, so a producer that runs its own
+ * statements on that transaction can enqueue in the same commit. The transaction must belong to the database the outbox's
+ * store writes to: `enqueue` writes through this handle, not through the store's connection.
+ */
+export function postgresFabricTx(tx: SQL): FabricTx {
+	return new PgTx(tx);
+}
+
+/** The Postgres adapter over Bun SQL. Tables: `fabric_outbox`, `fabric_consumed`, `fabric_dlq` (migration step 65). */
+export class PostgresFabricStore implements FabricStore {
+	private readonly sql: SQL;
+
+	constructor(sql: SQL) {
+		this.sql = sql;
+	}
+
+	transaction<T>(work: (tx: FabricTx) => Promise<T>): Promise<T> {
+		return this.sql.begin(async (tx: SQL) => work(new PgTx(tx)));
+	}
+
+	async insertOutbox(tx: FabricTx, message: StoredMessage): Promise<boolean> {
+		const rows = await pgSql(tx)`
+			insert into fabric_outbox (dedupe_key, subject, payload, created_at)
+			values (${message.dedupeKey}, ${message.subject}, ${message.payloadJson}::jsonb, ${new Date(message.createdAt)})
+			on conflict (dedupe_key) do nothing
+			returning id`;
+		return rows.length === 1;
+	}
+
+	async claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]> {
+		const rows = (await pgSql(tx)`
+			select id, dedupe_key, subject, payload::text as payload_json, attempts
+			from fabric_outbox
+			where published_at is null
+			order by id
+			limit ${limit}
+			for update skip locked`) as Array<{ id: number | string; dedupe_key: string; subject: string; payload_json: string; attempts: number | string }>;
+		return rows.map((row) => ({
+			id: Number(row.id),
+			dedupeKey: row.dedupe_key,
+			subject: row.subject,
+			payloadJson: row.payload_json,
+			attempts: Number(row.attempts),
+		}));
+	}
+
+	async markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void> {
+		await pgSql(tx)`update fabric_outbox set published_at = ${new Date(publishedAt)} where id = ${id}`;
+	}
+
+	async recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void> {
+		await pgSql(tx)`update fabric_outbox set attempts = attempts + 1, last_error = ${error} where id = ${id}`;
+	}
+
+	async claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean> {
+		const rows = await pgSql(tx)`
+			insert into fabric_consumed (consumer, dedupe_key, consumed_at)
+			values (${consumer}, ${dedupeKey}, ${new Date(consumedAt)})
+			on conflict do nothing
+			returning 1 as claimed`;
+		return rows.length === 1;
+	}
+
+	async writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void> {
+		await pgSql(tx)`
+			insert into fabric_dlq (consumer, dedupe_key, attempts, error, failed_at)
+			values (${letter.consumer}, ${letter.dedupeKey}, ${letter.attempts}, ${letter.error}, ${new Date(letter.failedAt)})
+			on conflict (consumer, dedupe_key) do nothing`;
+	}
+
+	/**
+	 * One statement over the pending rows: the count and the minimum `created_at`, so the oldest age is the true oldest even when
+	 * enqueuer clocks are out of order (an id-order shortcut would understate it). The partial index `fabric_outbox_pending_idx`
+	 * bounds the rows it reads; `created_at` is not in that index, so the minimum reads the heap for each pending row.
+	 * The caller bounds this read with its deadline; a read that outlasts it is reported as failed, but the SQL is NOT cancelled
+	 * on timeout: it runs to completion and its result is discarded.
+	 */
+	async pendingLag(): Promise<PendingLag> {
+		const rows = (await this.sql`
+			select count(*) as pending, min(created_at) as oldest
+			from fabric_outbox
+			where published_at is null`) as Array<{ pending: number | string; oldest: Date | null }>;
+		const row = rows[0];
+		if (row === undefined) throw new Error("pending lag read returned no row");
+		return { pending: Number(row.pending), oldestCreatedAt: row.oldest === null ? null : row.oldest.getTime() };
+	}
+}

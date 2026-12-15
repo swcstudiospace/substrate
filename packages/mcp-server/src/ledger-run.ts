@@ -49,6 +49,7 @@ import {
 	verifyArchive,
 } from "./ledger-archive.ts";
 import type { LedgerCommand, NoteOutcome } from "./ledger-archive.ts";
+import { periodPorts, runPeriodCommand } from "./ledger-period-archive-live.ts";
 import type { EventInput } from "./types.ts";
 import { redact } from "./redact.ts";
 import { Substrate } from "./service.ts";
@@ -99,6 +100,24 @@ if (command.command === "coverage") {
 		process.exit(breached ? 2 : 0);
 	} catch (cause) {
 		process.stderr.write(`[ledger] coverage failed: ${reasonOf(cause)}\n`);
+		process.exit(1);
+	}
+}
+
+// export-period / verify-period: one UTC day through the archive bucket's ports, resolved and refused by periodPorts.
+if (command.command === "export-period" || command.command === "verify-period") {
+	const period = periodPorts(
+		{ bucket: config.fabricDataplane.ledgerArchiveBucket, prefix: config.fabricDataplane.ledgerArchivePrefix },
+		{ source: () => greptime },
+	);
+	if (!period.ok) exitUsage(period.refusal);
+	try {
+		const report = await runPeriodCommand(command, period.ports);
+		process.stdout.write(report.stdout);
+		process.stderr.write(report.stderr);
+		process.exit(report.code);
+	} catch (cause) {
+		process.stderr.write(`[ledger] ${command.command} failed: ${reasonOf(cause)}\n`);
 		process.exit(1);
 	}
 }

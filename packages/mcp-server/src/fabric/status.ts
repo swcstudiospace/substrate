@@ -19,6 +19,7 @@
 import { sloBreaches } from "@substrate/corpus";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
+import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
 import {
 	DB_PLANES,
 	type CorpusDetail,
@@ -106,7 +107,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -163,5 +164,96 @@ export function budgetRow(snapshot: BridgeBudgetSnapshot): BridgeBudgetRow {
 		queueDepth: snapshot.queueDepth,
 		paused: snapshot.indexingPaused,
 		withinWindow: snapshot.withinWindow,
+	};
+}
+
+/** The NATS row's state: `unknown` until a probe has answered, so the row is never `ok` on a guess. */
+export type NatsRowState = "unknown" | FabricState;
+
+/** The NATS JetStream row (v1.17 MF5). Counts and enums only, so no subject, key, URL or error text can reach it. */
+export interface NatsStatusRow {
+	resource: "nats";
+	state: NatsRowState;
+	mode: NatsMode;
+	breaker: NatsSnapshot["breaker"];
+	source: "nats.probe";
+	checkedAt: string;
+}
+
+/**
+ * The NATS row's state, applied in this order. Pure.
+ *   1. mode off, or no probe has run         -> unknown (never ok)
+ *   2. breaker open or half-open              -> degraded
+ *   3. the last probe or call failed          -> unavailable
+ *   4. otherwise (probed, breaker closed)     -> ok
+ */
+export function natsState(snapshot: NatsSnapshot): NatsRowState {
+	if (snapshot.mode === "off" || snapshot.probe === null) return "unknown";
+	if (snapshot.breaker !== "closed") return "degraded";
+	if (snapshot.probe === "failed" || snapshot.lastCall === "failed") return "unavailable";
+	return "ok";
+}
+
+/** The NATS row for a plane snapshot. Pure. */
+export function natsRow(snapshot: NatsSnapshot, checkedAt: string): NatsStatusRow {
+	return { resource: "nats", state: natsState(snapshot), mode: snapshot.mode, breaker: snapshot.breaker, source: "nats.probe", checkedAt };
+}
+
+/**
+ * What one read of `fabric_outbox` found: the unpublished row count, the creation time of the oldest unpublished row, and
+ * whether the relay has reported a drain since boot.
+ */
+export interface OutboxLagReading {
+	pending: number;
+	oldestCreatedAt: string | null;
+	relayDrained: boolean;
+}
+
+/** One outbox read: a reading, or `failed` when the read ran and did not answer. `null` where no read was taken. */
+export type OutboxRead = OutboxLagReading | "failed";
+
+/** The outbox row's state: `unknown` until a read has run and the relay has drained, so the row is never `ok` on a guess. */
+export type OutboxRowState = "unknown" | FabricState;
+
+/** The outbox status row (v1.17 MF5). Counts and times only: no subject, dedupe key, payload or error text. */
+export interface OutboxStatusRow {
+	resource: "outbox";
+	state: OutboxRowState;
+	/** Unpublished rows at the read; `null` when there is no reading. */
+	lag: number | null;
+	/** Whole seconds since the oldest unpublished row was created; `null` when none is pending or the age is unknown. */
+	oldestUnpublishedAgeS: number | null;
+	source: "fabric_outbox";
+	checkedAt: string;
+}
+
+/**
+ * The oldest unpublished row older than this many seconds makes the outbox row degraded: the relay is not keeping up. At or
+ * under it, the row is ok. Above it, degraded, never unavailable: the relay still runs.
+ */
+export const FABRIC_OUTBOX_MAX_AGE_S = 60;
+
+/**
+ * The outbox row, applied in this order. Pure. Every missing piece is unknown, never ok.
+ *   1. flag off, no read taken, the relay has not drained its last pass, or the read failed -> unknown
+ *   2. nothing pending                                                                       -> ok, lag 0
+ *   3. pending, but the oldest row's creation time is unreadable                             -> unknown
+ *   4. oldest unpublished age over FABRIC_OUTBOX_MAX_AGE_S                                   -> degraded
+ *   5. otherwise                                                                             -> ok
+ */
+export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
+	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;
+	const { read } = input;
+	const unknown: OutboxStatusRow = { ...base, state: "unknown", lag: null, oldestUnpublishedAgeS: null };
+	if (!input.enabled || read === null || read === "failed" || !read.relayDrained) return unknown;
+	if (read.pending === 0) return { ...base, state: "ok", lag: 0, oldestUnpublishedAgeS: null };
+	if (read.oldestCreatedAt === null) return unknown;
+	const ageS = (Date.parse(checkedAt) - Date.parse(read.oldestCreatedAt)) / 1000;
+	if (!Number.isFinite(ageS)) return unknown;
+	return {
+		...base,
+		state: ageS > FABRIC_OUTBOX_MAX_AGE_S ? "degraded" : "ok",
+		lag: read.pending,
+		oldestUnpublishedAgeS: Math.max(0, Math.round(ageS)),
 	};
 }

@@ -983,13 +983,19 @@ export class LedgerUsageError extends Error {}
 export type LedgerCommand =
 	| { command: "coverage"; json: boolean }
 	| { command: "archive"; until?: string | undefined; out?: string | undefined; pageSize?: number | undefined; json: boolean }
-	| { command: "verify-archive"; dir: string; day?: string | undefined; json: boolean };
+	| { command: "verify-archive"; dir: string; day?: string | undefined; json: boolean }
+	| { command: "export-period"; day: string; json: boolean }
+	| { command: "verify-period"; day: string; json: boolean };
 
 export const LEDGER_USAGE =
 	"usage: ledger-run.ts coverage [--json]\n" +
 	"       ledger-run.ts archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]\n" +
 	"       ledger-run.ts verify-archive <dir> [--day YYYY-MM-DD] [--json]\n" +
+	"       ledger-run.ts export-period <YYYY-MM-DD> [--json]\n" +
+	"       ledger-run.ts verify-period <YYYY-MM-DD> [--json]\n" +
 	"  --until defaults to yesterday (UTC); --out to SUBSTRATE_LEDGER_ARCHIVE_DIR.\n" +
+	"  export-period and verify-period take one UTC day (a period); both need SUBSTRATE_LEDGER_ARCHIVE_BUCKET.\n" +
+	"  verify-period re-verifies the archive alone; the live comparison runs in the TTL gate, not here.\n" +
 	"  coverage exits 2 above SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS; verify-archive exits 2 on any mismatch.\n";
 
 /**
@@ -1057,6 +1063,13 @@ export function parseLedgerArgs(argv: readonly string[]): LedgerCommand {
 			const dir = positional[0];
 			if (dir === undefined || dir === "" || positional.length > 1) throw new LedgerUsageError("verify-archive needs exactly one directory");
 			return { command, dir, day: day("day"), json };
+		}
+		case "export-period":
+		case "verify-period": {
+			known(["json"]);
+			const period = positional[0];
+			if (period === undefined || positional.length > 1 || !isDay(period)) throw new LedgerUsageError(`${command} needs one UTC day (YYYY-MM-DD)`);
+			return { command, day: period, json };
 		}
 		default:
 			throw new LedgerUsageError(command === undefined ? "a subcommand is required" : `unknown subcommand ${command}`);

@@ -8,6 +8,7 @@
  * the facts, and nothing throws to the caller.
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
+import { outboxRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
 export const FABRIC_SOURCE_DEADLINE_MS = 1500;
@@ -39,6 +40,22 @@ export async function within<T>(work: () => Promise<T>, ms: number): Promise<Rea
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/**
+ * The outbox row's one I/O step (v1.17 MF5). With the flag off, no read runs. Otherwise the read rides the fabric's source
+ * deadline: a read that outlasts it, or throws, reads as `failed`. Never throws.
+ */
+export async function gatherOutboxRow(options: {
+	enabled: boolean;
+	/** Reads `fabric_outbox`. Absent when no store is wired, which leaves the row unknown. */
+	read?: (() => Promise<OutboxLagReading>) | undefined;
+	checkedAt: string;
+	deadlineMs?: number;
+}): Promise<OutboxStatusRow> {
+	if (!options.enabled || options.read === undefined) return outboxRow({ enabled: options.enabled, read: null }, options.checkedAt);
+	const settled = await within(options.read, options.deadlineMs ?? FABRIC_SOURCE_DEADLINE_MS);
+	return outboxRow({ enabled: true, read: settled.ok ? settled.value : "failed" }, options.checkedAt);
 }
 
 /** The source phrase for one plane: the path read, with the reason it was not read when it was not. */
@@ -91,7 +108,9 @@ export async function gatherFabricFacts(
 	const sharedContextKeysSource = sources.sharedContextKeys;
 	// D2: warehouse coverage rides the same deadline; absent source keeps facts.warehouse undefined.
 	const warehouseCoverageSource = sources.warehouseCoverage;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead] = await Promise.all([
+	// v1.17 MF5: the outbox row rides the same deadline; absent source (flag off) makes the row unknown, with no read.
+	const fabricOutboxSource = sources.fabricOutbox;
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead, outboxRelayRead] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -118,6 +137,7 @@ export async function gatherFabricFacts(
 		skillsProposedSource !== undefined ? within(() => skillsProposedSource(), deadlineMs) : Promise.resolve(null),
 		sharedContextKeysSource !== undefined ? within(() => sharedContextKeysSource(), deadlineMs) : Promise.resolve(null),
 		warehouseCoverageSource !== undefined ? within(() => warehouseCoverageSource(), deadlineMs) : Promise.resolve(null),
+		gatherOutboxRow({ enabled: fabricOutboxSource !== undefined, read: fabricOutboxSource, checkedAt, deadlineMs }),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -242,6 +262,7 @@ export async function gatherFabricFacts(
 		},
 		eventBusEnabled: snapshot.eventBus.enabled,
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
+		outboxRelay: outboxRelayRead,
 		railway,
 		corpus: {
 			enabled: config.corpusEnabled,

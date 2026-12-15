@@ -33,6 +33,21 @@ describe("ledgerRunnerArgs", () => {
 		expect(ledgerRunnerArgs(verify.argv, verify.args)).toEqual(["verify-archive", "/mnt/ledger-archive", "--day", "2026-10-12"]);
 	});
 
+	test("maps export-period and verify-period to the runner's argv, the day as given", () => {
+		const exported = split(["export-period", "2020-01-01"]);
+		expect(ledgerRunnerArgs(exported.argv, exported.args)).toEqual(["export-period", "2020-01-01"]);
+
+		const verified = split(["verify-period", "2020-01-01", "--json"]);
+		expect(ledgerRunnerArgs(verified.argv, verified.args)).toEqual(["verify-period", "2020-01-01", "--json"]);
+	});
+
+	test("refuses export-period and verify-period without a day, a flag standing where the day should be", () => {
+		for (const words of [["export-period"], ["verify-period", "--json"]]) {
+			const { argv, args } = split(words);
+			expect({ words, out: ledgerRunnerArgs(argv, args) }).toEqual({ words, out: null });
+		}
+	});
+
 	test("an empty --out — what systemd expands an unset SUBSTRATE_LEDGER_ARCHIVE_DIR to — reaches the runner, which is where it is refused by name", () => {
 		const archive = split(["archive", "--out", ""]);
 		expect(ledgerRunnerArgs(archive.argv, archive.args)).toEqual(["archive", "--out", ""]);

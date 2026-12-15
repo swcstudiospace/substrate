@@ -10,6 +10,7 @@ import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
+import type { OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -115,6 +116,8 @@ export interface FabricStatus {
 	checkedAt: string;
 	resources: FabricResourceStatus[];
 	counts: Record<FabricState, number>;
+	/** The fabric outbox row (v1.17 MF5): `unknown` while its flag is off or the relay has not drained, never `ok` on a guess. Absent when it was not gathered. */
+	outbox?: OutboxStatusRow;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -185,6 +188,8 @@ export interface FabricFacts {
 	eventBusEnabled: boolean | null;
 	/** The Hindsight retain outbox: retains parked for delivery. */
 	outbox: { parked: number; oldestAt: string | null };
+	/** The fabric outbox row (v1.17 MF5), as `gatherOutboxRow` reads it. Absent when the row was not gathered: no `outbox` row is served. */
+	outboxRelay?: OutboxStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -396,6 +401,8 @@ export interface FabricSources {
 	 */
 	corpus(): Promise<CorpusSourceReading>;
 	outbox(): { size: number; oldestAt: string | null };
+	/** The fabric outbox lag (v1.17 MF5). Absent when the outbox flag is off: the served `outbox` row is then unknown. */
+	fabricOutbox?(): Promise<OutboxLagReading>;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */

@@ -15,13 +15,18 @@ import type { Args } from "./args.ts";
 export const LEDGER_USAGE =
 	"usage: substrate ledger coverage [--json]\n" +
 	"       substrate ledger archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]\n" +
-	"       substrate ledger verify-archive <dir> [--day YYYY-MM-DD] [--json]\n";
+	"       substrate ledger verify-archive <dir> [--day YYYY-MM-DD] [--json]\n" +
+	"       substrate ledger export-period <YYYY-MM-DD> [--json]\n" +
+	"       substrate ledger verify-period <YYYY-MM-DD> [--json]\n" +
+	"  verify-period re-verifies the archive alone; the live comparison runs in the TTL gate.\n";
 
-const SUBCOMMANDS = ["coverage", "archive", "verify-archive"] as const;
+const SUBCOMMANDS = ["coverage", "archive", "verify-archive", "export-period", "verify-period"] as const;
 const FLAGS: Record<(typeof SUBCOMMANDS)[number], readonly string[]> = {
 	coverage: ["json"],
 	archive: ["json", "until", "out", "page-size"],
 	"verify-archive": ["json", "day"],
+	"export-period": ["json"],
+	"verify-period": ["json"],
 };
 
 /**
@@ -40,6 +45,11 @@ export function ledgerRunnerArgs(argv: readonly string[], args: Args): string[] 
 		const dir = argv[1];
 		if (dir === undefined || dir.startsWith("--")) return null;
 		out.push(dir);
+	}
+	if (sub === "export-period" || sub === "verify-period") {
+		const period = argv[1];
+		if (period === undefined || period.startsWith("--")) return null;
+		out.push(period);
 	}
 	for (const key of allowed) {
 		const value = args[key];

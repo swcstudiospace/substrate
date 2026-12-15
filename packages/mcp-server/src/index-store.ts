@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { callPlane, type PlaneGate } from "@substrate/observability";
 import type { CandidateEntry } from "./context-matrix-gate.ts";
 import { normalizeIdentifier } from "./event.ts";
+import { type FabricOutbox, type OutboxMessage, postgresFabricTx } from "./fabric-outbox.ts";
 import {
 	TERMINAL_GRAPH_STATUSES,
 	executeSweep,
@@ -262,6 +263,12 @@ export interface IndexStoreOptions {
 	migrationOptIns?: MigrationOptIns;
 	/** Context Matrix candidate writes (`insertContextCandidate`, `acceptContextCandidate`). Absent is off: both return without a query. */
 	contextMatrixWrite?: boolean;
+	/**
+	 * The lease outbox (v117 MF2). With it, each lease change enqueues its `fabric.lease.*` announcement in the same
+	 * transaction as the lease UPDATE, so the two commit or roll back together. It must be built over this store's
+	 * database (`new PostgresFabricStore(sql)`). Absent is off: the lease statements run alone, exactly as before.
+	 */
+	leaseOutbox?: FabricOutbox | null;
 }
 
 /** What `/healthz` reports about the database's size, from `capacity()`. */
@@ -1511,6 +1518,47 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			alter table corpus_documents add column if not exists yield_reason text;
 			alter table corpus_documents add column if not exists yield_audited_at timestamptz`,
 	},
+	// Dataplane foundations (v117 phase 112, MF2 and MF3): the transactional
+	// outbox and the idempotent consumer kit. `fabric_outbox` holds an event
+	// enqueued inside its producer's transaction (`fabric-outbox.ts`) until a
+	// relay publishes it under its dedupe key and marks it published; rows are
+	// never deleted. `fabric_consumed` records which consumer has applied which
+	// dedupe key, and `fabric_dlq` holds one dead-letter row per message a
+	// consumer gave up on (`fabric-consumer.ts`). Additive and idempotent: three
+	// new tables and one partial index, no existing table or column touched.
+	// Nothing writes them until a producer is wired behind its own flag.
+	{
+		version: 65,
+		name: "fabric_outbox_consumer_kit",
+		phase: "expand",
+		down: `drop table if exists fabric_dlq; drop table if exists fabric_consumed; drop table if exists fabric_outbox`,
+		sql: `
+			create table if not exists fabric_outbox (
+				id           bigint generated always as identity primary key,
+				dedupe_key   text not null unique,
+				subject      text not null,
+				payload      jsonb not null,
+				created_at   timestamptz not null default now(),
+				published_at timestamptz,
+				attempts     integer not null default 0,
+				last_error   text
+			);
+			create index if not exists fabric_outbox_pending_idx on fabric_outbox (id) where published_at is null;
+			create table if not exists fabric_consumed (
+				consumer    text not null,
+				dedupe_key  text not null,
+				consumed_at timestamptz not null,
+				primary key (consumer, dedupe_key)
+			);
+			create table if not exists fabric_dlq (
+				consumer   text not null,
+				dedupe_key text not null,
+				attempts   integer not null,
+				error      text not null,
+				failed_at  timestamptz not null,
+				primary key (consumer, dedupe_key)
+			)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1599,6 +1647,8 @@ export class IndexStore implements MemoryStore {
 	readonly migrationOptIns: MigrationOptIns;
 	/** The Context Matrix candidate writes (`insertContextCandidate`, `acceptContextCandidate`). Off by default: both return without a query. */
 	readonly contextMatrixWrite: boolean;
+	/** The lease outbox (v117 MF2); null is off. See {@link IndexStoreOptions.leaseOutbox}. */
+	private readonly leaseOutbox: FabricOutbox | null;
 
 	constructor(connectionString: string, options: IndexStoreOptions = {}) {
 		this.poolSettings = { ...indexPoolSettingsFromEnv(), ...options.pool, applicationName: INDEX_APPLICATION_NAME };
@@ -1608,11 +1658,27 @@ export class IndexStore implements MemoryStore {
 		this.tune = options.tune ?? "off";
 		this.migrationOptIns = options.migrationOptIns ?? MIGRATION_OPT_INS_OFF;
 		this.contextMatrixWrite = options.contextMatrixWrite ?? false;
+		this.leaseOutbox = options.leaseOutbox ?? null;
 	}
 
 	/** One index call under the plane gate. Without a gate it is just `fn()`. */
 	private plane<T>(op: string, fn: () => Promise<T>): Promise<T> {
 		return callPlane(this.gate, op, fn, { isFailure: isStoreFailure });
+	}
+
+	/**
+	 * One lease statement and, when a lease outbox is injected, the announcement for each row it changed. With the outbox the
+	 * statement and its enqueues run in one transaction: the announcement commits exactly when the lease change does, and a
+	 * statement that matches no row (a lost compare-and-swap) enqueues nothing. Without it the statement runs alone, as before.
+	 */
+	private leaseWrite<T>(write: (sql: SQL) => Promise<T[]>, announce: (row: T) => OutboxMessage): Promise<T[]> {
+		const outbox = this.leaseOutbox;
+		if (outbox === null) return write(this.sql);
+		return this.sql.begin(async (tx: SQL) => {
+			const rows = await write(tx);
+			for (const row of rows) await outbox.enqueue(postgresFabricTx(tx), announce(row));
+			return rows;
+		});
 	}
 
 	/**
@@ -2092,8 +2158,9 @@ export class IndexStore implements MemoryStore {
 				return { claimed: false, node, lease: leaseView(leaseSnapshot(node)), decision };
 			}
 
-			const rows =
-				decision.action === "renewed"
+			const rows = await this.leaseWrite(
+				async (sql) =>
+					decision.action === "renewed"
 					? // A renewal proves it is still the holder *and* that the lease has not
 						// lapsed since the decision was taken. Without the second half, a
 						// holder that decided "renewed" a moment before its expiry could land
@@ -2101,7 +2168,7 @@ export class IndexStore implements MemoryStore {
 						// epoch — and every other reader had already been told the node was
 						// free. Matching no row sends the loop back to re-read, where the same
 						// request becomes a `reclaimed` with a fresh id.
-						((await this.sql`
+						((await sql`
 							update graph_nodes set
 								lease_heartbeat_at = now(),
 								lease_expires_at   = now() + make_interval(secs => ${ttl}),
@@ -2114,7 +2181,7 @@ export class IndexStore implements MemoryStore {
 					: // A change of hold is the compare-and-swap: the epoch must be the one
 						// the decision saw, and the lease must be free or lapsed by the
 						// server's own clock.
-						((await this.sql`
+						((await sql`
 							update graph_nodes set
 								lease_id           = ${decision.lease_id},
 								lease_epoch        = ${decision.epoch},
@@ -2130,7 +2197,13 @@ export class IndexStore implements MemoryStore {
 								or coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS}))
 								   <= now()
 							  )
-							returning *`) as GraphNode[]);
+							returning *`) as GraphNode[]),
+				(row) => ({
+					dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:claim`,
+					subject: "fabric.lease.claim",
+					payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: row.claimed_by },
+				}),
+			);
 
 			const updated = rows[0];
 			if (updated) return { claimed: true, node: toNode(updated), lease: holderLeaseView(leaseSnapshot(updated)), decision };
@@ -2182,14 +2255,21 @@ export class IndexStore implements MemoryStore {
 		const decision = decideHeartbeat(leaseSnapshot(observed), request, Date.now());
 		if (!decision.ok) return { ok: false, node: observed, lease: leaseView(leaseSnapshot(observed)), decision };
 
-		const rows = (await this.sql`
+		const rows = await this.leaseWrite(
+			async (sql) => (await sql`
 			update graph_nodes set
 				lease_heartbeat_at = now(),
 				lease_expires_at   = now() + make_interval(secs => ${ttl})
 			where graph_id = ${graphId} and node_id = ${nodeId}
 			  and lease_id = ${leaseId}
 			  and coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) > now()
-			returning *`) as GraphNode[];
+			returning *`) as GraphNode[],
+			(row) => ({
+				dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:heartbeat`,
+				subject: "fabric.lease.heartbeat",
+				payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: row.claimed_by },
+			}),
+		);
 
 		const updated = rows[0];
 		if (updated) return { ok: true, node: toNode(updated), lease: holderLeaseView(leaseSnapshot(updated)), decision };
@@ -2270,7 +2350,8 @@ export class IndexStore implements MemoryStore {
 		const decision = decideHeartbeat(leaseSnapshot(observed), request, Date.now());
 		if (!decision.ok) return { ok: false, node: observed, lease: leaseView(leaseSnapshot(observed)), decision };
 
-		const rows = (await this.sql`
+		const rows = await this.leaseWrite(
+			async (sql) => (await sql`
 			update graph_nodes set
 				state = 'started_review',
 				lease_heartbeat_at = now(),
@@ -2278,7 +2359,13 @@ export class IndexStore implements MemoryStore {
 			where graph_id = ${graphId} and node_id = ${nodeId}
 			  and lease_id = ${leaseId}
 			  and coalesce(lease_expires_at, claimed_at + make_interval(secs => ${DEFAULT_LEASE_TTL_SECONDS})) > now()
-			returning *`) as GraphNode[];
+			returning *`) as GraphNode[],
+			(row) => ({
+				dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:review`,
+				subject: "fabric.lease.review",
+				payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: row.claimed_by },
+			}),
+		);
 
 		const updated = rows[0];
 		if (updated) return { ok: true, node: toNode(updated), lease: holderLeaseView(leaseSnapshot(updated)), decision };
@@ -2334,7 +2421,8 @@ export class IndexStore implements MemoryStore {
 		// second statement would not be fenced: between a release and an unguarded
 		// `setNodeState`, another agent can claim the node that has just been freed,
 		// and the state write would then mark that agent's live node completed.
-		const rows = (await this.sql`
+		const rows = await this.leaseWrite(
+			async (sql) => (await sql`
 			update graph_nodes set
 				claimed_by = null, claimed_at = null, claim_session = null,
 				lease_id = null, lease_expires_at = null, lease_heartbeat_at = null,
@@ -2342,7 +2430,13 @@ export class IndexStore implements MemoryStore {
 			where graph_id = ${graphId} and node_id = ${nodeId}
 			  and lease_epoch = ${decision.observed_epoch}
 			  and (${decision.lease_id ?? null}::text is null or lease_id = ${decision.lease_id ?? null})
-			returning *`) as GraphNode[];
+			returning *`) as GraphNode[],
+			(row) => ({
+				dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:release`,
+				subject: "fabric.lease.release",
+				payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: decision.holder?.surface ?? null },
+			}),
+		);
 
 		const updated = rows[0];
 		if (updated) return { released: true, node: toNode(updated), decision };
@@ -2386,7 +2480,8 @@ export class IndexStore implements MemoryStore {
 		// A heartbeat always moves the expiry, so fencing on it is what makes this
 		// safe, and expiry racing the claim it exists to enable is ruled out the same
 		// way.
-		const rows = (await this.sql`
+		const rows = await this.leaseWrite(
+			async (sql) => (await sql`
 			with expiring as (
 			select graph_id, node_id, linear_issue_id, linear_identifier, notion_page,
 			       claimed_by, claim_session, lease_id, lease_epoch,
@@ -2410,7 +2505,13 @@ export class IndexStore implements MemoryStore {
 				returning n.graph_id, n.node_id
 			)
 			select e.* from expiring e
-			join cleared c on c.graph_id = e.graph_id and c.node_id = e.node_id`) as Array<Record<string, unknown>>;
+			join cleared c on c.graph_id = e.graph_id and c.node_id = e.node_id`) as Array<Record<string, unknown>>,
+			(row) => ({
+				dedupeKey: `lease:${String(row.graph_id)}:${String(row.node_id)}:${Number(row.lease_epoch)}:reap`,
+				subject: "fabric.lease.reap",
+				payload: { graph_id: String(row.graph_id), node_id: String(row.node_id), epoch: Number(row.lease_epoch), holder: row.claimed_by },
+			}),
+		);
 		return rows.map((row) => ({
 			graph_id: String(row.graph_id),
 			node_id: String(row.node_id),
@@ -2436,9 +2537,31 @@ export class IndexStore implements MemoryStore {
 	 * from outside — it would have to wait out a whole TTL.
 	 */
 	async expireLease(graphId: string, nodeId: string): Promise<void> {
-		await this.sql`
+		const outbox = this.leaseOutbox;
+		if (outbox === null) {
+			await this.sql`
 			update graph_nodes set lease_expires_at = now()
 			where graph_id = ${graphId} and node_id = ${nodeId} and claimed_by is not null`;
+			return;
+		}
+		// With the outbox the holder is read under a row lock held to commit, so the announcement names the epoch and holder
+		// this expiry moved, and no claim can land between that read and the update. A node with no holder announces nothing.
+		await this.sql.begin(async (tx: SQL) => {
+			const held = (await tx`
+			select lease_epoch, claimed_by from graph_nodes
+			where graph_id = ${graphId} and node_id = ${nodeId} and claimed_by is not null
+			for update`) as Array<{ lease_epoch: number; claimed_by: Surface }>;
+			await tx`
+			update graph_nodes set lease_expires_at = now()
+			where graph_id = ${graphId} and node_id = ${nodeId} and claimed_by is not null`;
+			for (const row of held) {
+				await outbox.enqueue(postgresFabricTx(tx), {
+					dedupeKey: `lease:${graphId}:${nodeId}:${row.lease_epoch}:expire`,
+					subject: "fabric.lease.expire",
+					payload: { graph_id: graphId, node_id: nodeId, epoch: row.lease_epoch, holder: row.claimed_by },
+				});
+			}
+		});
 	}
 
 	/** Every node in this repo that something holds — the claims a drift scan compares against. */

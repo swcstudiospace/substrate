@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { healthyFacts, healthyServices, unconfiguredFacts } from "./fixtures.ts";
-import { buildFabricStatus } from "./status.ts";
+import { buildFabricStatus, FABRIC_OUTBOX_MAX_AGE_S, natsRow, outboxRow } from "./status.ts";
+import type { NatsSnapshot } from "../planes/nats.ts";
 import { FABRIC_RESOURCES, type FabricFacts, type FabricResourceName, type FabricResourceStatus, type ServiceName } from "./types.ts";
 
 function rowOf(facts: FabricFacts, resource: FabricResourceName): FabricResourceStatus {
@@ -18,6 +19,48 @@ function withService(name: ServiceName, patch: Partial<FabricFacts["services"][S
 function withCorpus(patch: Partial<FabricFacts["corpus"]>): FabricFacts {
 	return healthyFacts({ corpus: { ...healthyFacts().corpus, ...patch } });
 }
+
+/** AC-MF5 (v1.17 phase 112): the outbox and nats rows. Neither may read `ok` without its own evidence. */
+describe("the outbox and nats rows (AC-MF5)", () => {
+	const AT = "2026-12-15T00:00:00.000Z";
+	const agoS = (seconds: number): string => new Date(Date.parse(AT) - seconds * 1000).toISOString();
+
+	test("(c) the served payload carries the outbox row as unknown while the outbox flag is off", () => {
+		const status = buildFabricStatus(healthyFacts({ outboxRelay: outboxRow({ enabled: false, read: null }, AT) }));
+		expect(status.outbox).toMatchObject({ resource: "outbox", state: "unknown", lag: null, oldestUnpublishedAgeS: null, source: "fabric_outbox", checkedAt: AT });
+	});
+
+	test("(c) the served outbox row is the gathered one, not a fresh guess", () => {
+		const gathered = outboxRow({ enabled: true, read: { pending: 4, oldestCreatedAt: agoS(10), relayDrained: true } }, AT);
+		expect(buildFabricStatus(healthyFacts({ outboxRelay: gathered })).outbox).toEqual(gathered);
+	});
+
+	test("(d) the outbox row is unknown, never ok, while the relay has not drained its last pass, even with nothing pending", () => {
+		expect(outboxRow({ enabled: true, read: { pending: 0, oldestCreatedAt: null, relayDrained: false } }, AT).state).toBe("unknown");
+		expect(outboxRow({ enabled: true, read: null }, AT).state).toBe("unknown");
+	});
+
+	test("(d) a failed read is unknown: the status never reads a failed count as healthy or as zero", () => {
+		expect(outboxRow({ enabled: true, read: "failed" }, AT)).toMatchObject({ state: "unknown", lag: null, oldestUnpublishedAgeS: null });
+	});
+
+	test("(d) a drained relay with nothing pending is ok with lag 0", () => {
+		expect(outboxRow({ enabled: true, read: { pending: 0, oldestCreatedAt: null, relayDrained: true } }, AT)).toMatchObject({ state: "ok", lag: 0 });
+	});
+
+	test("the age bound is inclusive: the oldest row at the bound is ok, one second over is degraded", () => {
+		expect(outboxRow({ enabled: true, read: { pending: 2, oldestCreatedAt: agoS(FABRIC_OUTBOX_MAX_AGE_S), relayDrained: true } }, AT)).toMatchObject({ state: "ok", lag: 2, oldestUnpublishedAgeS: FABRIC_OUTBOX_MAX_AGE_S });
+		expect(outboxRow({ enabled: true, read: { pending: 2, oldestCreatedAt: agoS(FABRIC_OUTBOX_MAX_AGE_S + 1), relayDrained: true } }, AT)).toMatchObject({ state: "degraded", lag: 2, oldestUnpublishedAgeS: FABRIC_OUTBOX_MAX_AGE_S + 1 });
+	});
+
+	test("(d) the nats row is unknown while the mode is off, and unknown until a probe has answered", () => {
+		const off: NatsSnapshot = { mode: "off", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 };
+		const unprobed: NatsSnapshot = { mode: "enforce", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 };
+		expect(natsRow(off, AT).state).toBe("unknown");
+		expect(natsRow(unprobed, AT).state).toBe("unknown");
+	});
+});
+
 
 
 describe("the Dragonfly gate probe row (phase 80)", () => {

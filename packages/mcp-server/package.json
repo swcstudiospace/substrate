@@ -6,6 +6,8 @@
   "main": "src/index.ts",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
+    "@nats-io/jetstream": "^3.5.0",
+    "@nats-io/transport-node": "^3.5.0",
     "@substrate/audit": "workspace:*",
     "@substrate/corpus": "workspace:*",
     "@substrate/evidence": "workspace:*",
