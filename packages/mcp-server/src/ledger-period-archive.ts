@@ -435,10 +435,7 @@ async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manife
 				}
 			}
 		} catch (error) {
-			if (error instanceof PeriodReadError) {
-				return { code: "live_unavailable", message: `the live events of ${period} could not be read for the full-set anchor: ${error.message}` };
-			}
-			throw error;
+			return { code: "live_unavailable", message: `the live events of ${period} could not be read for the full-set anchor: ${error instanceof Error ? error.message : String(error)}` };
 		}
 	}
 	return null;

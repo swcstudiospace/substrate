@@ -328,12 +328,14 @@ export class NatsConnectError extends Error {
 	}
 }
 
-/** The FABRIC stream: created on first connect when it is absent, with subjects `fabric.>`. */
+/** The FABRIC stream: created on first connect when it is absent, with subjects fabric.>, bounded by operator-set limits (ADR 0021): a byte cap so an unbounded stream cannot fill the 98%-full root disk. */
+const FABRIC_STREAM_MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
+const FABRIC_STREAM_MAX_BYTES = 1_073_741_824;
 async function ensureFabricStream(jsm: JetStreamManager): Promise<void> {
 	try {
 		await jsm.streams.info(FABRIC_STREAM);
 	} catch {
-		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`] });
+		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`], max_age: FABRIC_STREAM_MAX_AGE_NS, max_bytes: FABRIC_STREAM_MAX_BYTES });
 	}
 }
 

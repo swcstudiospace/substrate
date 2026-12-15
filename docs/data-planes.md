@@ -244,7 +244,7 @@ The NATS plane is the durable event and queue plane. It is off by default, and o
 | Flag | Default | Allowed | Off or unset behavior |
 |---|---|---|---|
 | `SUBSTRATE_NATS` | `off` | `off`, `shadow`, `enforce` | No NATS connection opens, no relay runs, and the `nats` status row reads `unknown`. Any other value fails at boot. |
-| `SUBSTRATE_NATS_URL` | unset | a `nats://` or `tls://` URL with a host | Required while `SUBSTRATE_NATS` is not `off`. Boot fails without a valid one, with a `ConfigError` that names only the variable; the value is never echoed. Ignored while `off`. |
+| `SUBSTRATE_NATS_URL` | unset | a `tls://` URL with a host, or `nats://` with a loopback host only (`localhost`, `127.x.x.x`, `[::1]`) | Required while `SUBSTRATE_NATS` is not `off`. Boot fails without a valid one, with a `ConfigError` that names only the variable; the value is never echoed. Plaintext `nats://` to a non-loopback host is refused at boot. Ignored while `off`. |
 | `SUBSTRATE_FABRIC_OUTBOX` | `off` | `on`, `off` | Producers enqueue only when this is `on` and `SUBSTRATE_NATS` is not `off`. Otherwise nothing is enqueued and writes keep their baseline SQL. |
 
 Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsBreaker` stays in the plane.

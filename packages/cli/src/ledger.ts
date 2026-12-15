@@ -41,15 +41,19 @@ export function ledgerRunnerArgs(argv: readonly string[], args: Args): string[] 
 	const allowed = FLAGS[sub as (typeof SUBCOMMANDS)[number]];
 	for (const key of Object.keys(args)) if (!allowed.includes(key)) return null;
 	const out: string[] = [sub];
+	const positionals = argv.slice(1).filter((word) => !word.startsWith("--"));
 	if (sub === "verify-archive") {
 		const dir = argv[1];
 		if (dir === undefined || dir.startsWith("--")) return null;
+		if (positionals.length !== 1) return null;
 		out.push(dir);
-	}
-	if (sub === "export-period" || sub === "verify-period") {
+	} else if (sub === "export-period" || sub === "verify-period") {
 		const period = argv[1];
 		if (period === undefined || period.startsWith("--")) return null;
+		if (positionals.length !== 1) return null;
 		out.push(period);
+	} else if (positionals.length !== 0) {
+		return null;
 	}
 	for (const key of allowed) {
 		const value = args[key];

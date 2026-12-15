@@ -143,8 +143,10 @@ Rollback is a flag change, not a data operation.
   No credential value appears in code, logs, configuration committed to the
   repository, or tests.
 - TLS is required for every connection that leaves loopback. A plaintext
-  listener is permitted only on `127.0.0.1` or a Unix socket. The current
-  `SUBSTRATE_NATS_URL` check accepts `nats://` with any host and does not enforce this rule.
+  listener is permitted only on `127.0.0.1` or a Unix socket. `config.ts`
+  (`natsUrlFrom`) enforces this rule: plaintext `nats://` is accepted only for
+  loopback hosts (`localhost`, `127.x.x.x`, `[::1]`); every non-loopback host
+  must use `tls://`. A non-loopback `nats://` URL is refused at boot.
 - Subject-level permissions restrict each publisher to its own `fabric.`
   subtree and each consumer to the subjects it reads.
 - Event payloads follow the existing redaction rules of the event hints; a

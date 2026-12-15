@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { healthyFacts, healthyServices, unconfiguredFacts } from "./fixtures.ts";
-import { buildFabricStatus, FABRIC_OUTBOX_MAX_AGE_S, natsRow, outboxRow } from "./status.ts";
+import { buildFabricStatus, FABRIC_OUTBOX_MAX_AGE_S, archiveRow, natsRow, outboxRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
 import { FABRIC_RESOURCES, type FabricFacts, type FabricResourceName, type FabricResourceStatus, type ServiceName } from "./types.ts";
 

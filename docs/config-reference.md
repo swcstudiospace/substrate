@@ -120,7 +120,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_NATS` | mode | off | off \| shadow \| enforce | off: no NATS connection opens, no relay runs, and the nats status row reads unknown | mcp-server/planes/nats.ts | no |
 | `SUBSTRATE_FABRIC_OUTBOX` | toggle | off | on \| off | off: the lease writer enqueues nothing, and no outbox relay runs | mcp-server/service.ts | no |
-| `SUBSTRATE_NATS_URL` | string | unset | nats:// or tls:// URL | required while SUBSTRATE_NATS is shadow or enforce, and boot refuses without it; ignored while SUBSTRATE_NATS is off | mcp-server/config.ts | no |
+| `SUBSTRATE_NATS_URL` | string | unset | nats:// (loopback hosts only) or tls:// URL with a host | required while SUBSTRATE_NATS is shadow or enforce, and boot refuses without it or with a non-loopback nats:// URL; ignored while SUBSTRATE_NATS is off | mcp-server/config.ts | no |
 | `SUBSTRATE_PG_URL` | secret-ref | none | postgres URL | no index: graph, memory and brief sources are unavailable. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_PG_POOL_MAX` | number | 8 | 1..50 (clamped) | 8 | mcp-server/index-store.ts | yes |
 | `SUBSTRATE_PG_CONNECT_TIMEOUT_MS` | number | 2000 | 200..60000 (clamped) | 2000 ms | mcp-server/index-store.ts | yes |
