@@ -212,6 +212,24 @@ function firstHashMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | 
 	return null;
 }
 
+/**
+ * The first event that breaks the hash chain in archive order, or null when the chain holds. An archive is in
+ * `(ts, id)` order, so each event must follow its predecessor in that order and, within its session, its `prev`
+ * must name the prior event's hash. The first event of a session may reach outside the archive, so its `prev`
+ * is unchecked.
+ */
+function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent | null {
+	const lastBySession = new Map<string | null, SubstrateEvent>();
+	for (const [index, event] of events.entries()) {
+		const prior = events[index - 1];
+		if (prior !== undefined && byTsThenId(prior, event) >= 0) return event;
+		const priorInSession = lastBySession.get(event.session_id);
+		if (priorInSession !== undefined && event.prev !== priorInSession.hash) return event;
+		lastBySession.set(event.session_id, event);
+	}
+	return null;
+}
+
 /** Canonical NDJSON: one `canonicalJson` line per event, newline-terminated. */
 function encodeNdjson(events: readonly SubstrateEvent[]): Uint8Array {
 	const text = events.map((event) => canonicalJson(event)).join("\n") + "\n";
@@ -340,6 +358,10 @@ export async function verifyPeriod(
 	const mismatch = firstHashMismatch(decoded);
 	if (mismatch !== null) {
 		return refused("event_hash_mismatch", `event ${mismatch.id} in ${period} does not hash to its stored hash`);
+	}
+	const broken = firstChainMismatch(decoded);
+	if (broken !== null) {
+		return refused("event_hash_mismatch", `event ${broken.id} in ${period} breaks the hash chain or its (ts, id) order`);
 	}
 	const last = decoded[decoded.length - 1];
 	if (

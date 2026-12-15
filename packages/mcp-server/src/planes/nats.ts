@@ -241,7 +241,10 @@ export class NatsPlane {
 			() => this.port.publish({ subject, payload: body, msgId: options.dedupeKey }),
 			this.deadlineMs,
 		);
-		if (result.ok) return { ok: true, outcome: "published" };
+		if (result.ok) {
+			this.published += 1;
+			return { ok: true, outcome: "published" };
+		}
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
 
@@ -309,7 +312,6 @@ export class NatsPlane {
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
-			this.published += 1;
 			return settled;
 		}
 		this.breaker.onFailure();
