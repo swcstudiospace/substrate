@@ -41,7 +41,16 @@ export function ledgerRunnerArgs(argv: readonly string[], args: Args): string[] 
 	const allowed = FLAGS[sub as (typeof SUBCOMMANDS)[number]];
 	for (const key of Object.keys(args)) if (!allowed.includes(key)) return null;
 	const out: string[] = [sub];
-	const positionals = argv.slice(1).filter((word) => !word.startsWith("--"));
+	const rest = argv.slice(1);
+	const positionals: string[] = [];
+	for (let i = 0; i < rest.length; i++) {
+		const word = rest[i]!;
+		if (!word.startsWith("--")) positionals.push(word);
+		else if (word !== "--json") {
+			const next = rest[i + 1];
+			if (next !== undefined && !next.startsWith("--")) i++;
+		}
+	}
 	if (sub === "verify-archive") {
 		const dir = argv[1];
 		if (dir === undefined || dir.startsWith("--")) return null;
