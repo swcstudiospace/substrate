@@ -413,6 +413,8 @@ export interface FabricSources {
 	outbox(): { size: number; oldestAt: string | null };
 	/** The fabric outbox lag (v1.17 MF5). Absent when the outbox flag is off: the served `outbox` row is then unknown. */
 	fabricOutbox?(): Promise<OutboxLagReading>;
+	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
+	archiveRead?(): Promise<ArchiveRead | null>;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */

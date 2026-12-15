@@ -1,22 +1,20 @@
 {
-  "briefHash": "faee50d1bec0249e7c0aac8a38e9f17f4b3d0fc7b9298fb1b35b4213a4171299",
+  "briefHash": "5ef913540f36c5763db8caca6a5af45bd1c61fb45b4c28723af30be89f9d3e1d",
   "verdict": {
-    "briefHash": "faee50d1bec0249e7c0aac8a38e9f17f4b3d0fc7b9298fb1b35b4213a4171299",
+    "briefHash": "5ef913540f36c5763db8caca6a5af45bd1c61fb45b4c28723af30be89f9d3e1d",
     "repo": "swcstudiospace/substrate",
     "pr": 350,
-    "headSha": "df813dccfc5c9cf66aa4164cbbbd5386c71b8466",
+    "headSha": "1722f401434fe0f0f0b4cb7f09cfaaf101b3ee13",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 2.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 1,
       "openNits": 0,
       "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,15 +25,49 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 350,
-        "headSha": "df813dccfc5c9cf66aa4164cbbbd5386c71b8466",
+        "headSha": "1722f401434fe0f0f0b4cb7f09cfaaf101b3ee13",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/fabric/gather.ts: archive is always built as archiveRow({read:null}) and FabricSources has no archive reader, so the served archive row is permanently unknown and can never rep",
+        "body": "packages/mcp-server/src/fabric/gather.ts: archive is always built as archiveRow({read:null}) and FabricSources has no archive reader, so the served archive row is permanently unknown and can never report the last verified period and age required by AC-MF5-4.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "1722f401434fe0f0f0b4cb7f09cfaaf101b3ee13",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/ledger-period-archive.ts: firstChainMismatch exempts the first event of each session and verification checks the blob against the manifest stored beside it, so a bucket writer ",
+        "body": "packages/mcp-server/src/ledger-period-archive.ts: firstChainMismatch exempts the first event of each session and verification checks the blob against the manifest stored beside it, so a bucket writer can truncate a session prefix and reseal sha256/count while keeping chain_head and still pass verifyPeriod/verifyTtlWindow; docs/greptime-ledger.md discloses the manifest is not anchored, leaving silent-loss on restore.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "1722f401434fe0f0f0b4cb7f09cfaaf101b3ee13",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/ledger-period-archive.ts"
         },
-        "title": "Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncates NDJSON at a session boundary and reseals manifest, verification passes due to ",
-        "body": "Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncates NDJSON at a session boundary and reseals manifest, verification passes due to session-first prev exemption + last-event live-head check, then TTL expires live rows and restore returns truncated history as canonical.\n\nChain: 1. Bucket writer deletes first K events of a session run in period NDJSON, keeping last event. 2. Recomputes blob SHA-256, rewrites manifest sha256/count/last_seq, leaves chain_head untouched. 3. verifyPeriod recomputes per-event hashes, firstChainMismatch exempts first remaining event per session, last.hash == manifest.chain_head so passes. 4. verifyTtlWindow live-head comparison passes (unchanged last). 5. applyTtl issues retention ALTER, Greptime expires live rows. 6. restorePeriod returns truncated sequence as canonical history = silent loss.",
+        "title": "Period archive verification is self-referential and its chain check exempts session-first events, allowing silent truncation before TTL expiry. Export writes NDJSON blob and manifest (sha256/count/cha",
+        "body": "Period archive verification is self-referential and its chain check exempts session-first events, allowing silent truncation before TTL expiry. Export writes NDJSON blob and manifest (sha256/count/chain_head) to same bucket/prefix with no external anchor (docs/greptime-ledger.md Known limit). verifyPeriod/verifyTtlWindow recompute blob digest against that manifest, per-event eventHash, and last.hash==manifest.chain_head, while firstChainMismatch leaves each session's first remaining event's prev unchecked. A bucket writer can therefore drop a prefix of a session, reseal sha256+count, keep chain_head (last event) unchanged, pass verification and live-head comparison, then TTL expiry proceeds and restore returns truncated history as canonical.\n\nChain: 1. Attacker with bucket write deletes first K events of a session run in period NDJSON, keeping last event. 2. Recomputes blob SHA-256, rewrites beside-blob manifest sha256/count/last_seq, leaves chain_head untouched. 3. verifyPeriod recomputes hashes, firstChainMismatch exempts first remaining event per session, last.hash==chain_head passes. 4. verifyTtlWindow live-head passes on unchanged last event. 5. Greptime applyTtl ALTER expires live rows. 6. restorePeriod returns truncated sequence as canonical history.",
         "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: docs/greptime-ledger.md Known limit admits manifest not anchored and verification checks blob against beside-blob manifest, plus firstChainMismatch session-first exemption in ledger-period-archive.ts\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
@@ -53,8 +85,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "score 4 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -183,33 +215,31 @@
         }
       ]
     },
-    "synthesisAt": 1797369363367,
-    "signature": "20734bbcb3c586f4b6a54022fa960cd1d5bde6d0a688a7fab51af84681856f68"
+    "synthesisAt": 1797369820529,
+    "signature": "8f3bee8113d0babf5442e56a8f8b094d026abea9e4d4d2e3e14f4351dc61adab"
   },
   "panelScore": {
-    "score": 4,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 4,
-    "openNits": 1,
-    "minorDeduction": 2,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -238,14 +268,14 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncate"
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential and its chain check exempts session-first events, allowing silent trunca",
+      "|correctness|packages/mcp-server/src/fabric/gather.ts: archive is always built as archiveRow({read:null}) and FabricSources has no ar",
+      "|correctness|packages/mcp-server/src/ledger-period-archive.ts: firstChainMismatch exempts the first event of each session and verific"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/fabric/gather.ts|correctness|The MF5 archive status row is never populated: fabric/gather.ts imports archiveRow but never calls it, FabricSources has",
-      "packages/mcp-server/src/fabric/gather.ts|correctness|When the NATS mode is off (or the plane failed to start) the service returns a null snapshot and gather only adds a nats",
-      "packages/mcp-server/src/fabric/types.ts|pattern-consistency|FabricStatus declares archive twice with identical type, and fabric/gather.ts plus fabric/types.ts import unused names (",
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential: manifest lives beside blob in same bucket, firstChainMismatch() exempts",
-      "packages/mcp-server/src/ledger-period-archive.ts|security|firstChainMismatch exempts the first event of each session and the manifest lives beside the blob with no external ancho"
+      "packages/mcp-server/src/fabric/gather.ts|correctness|MF5 archive status row is never populated with a real reading: gatherFabricFacts always builds it from {read:null} and F",
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential (manifest beside blob in same bucket) and firstChainMismatch exempts the",
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Period verification is self-referential: the manifest lives beside the blob in the same bucket and firstChainMismatch ex"
     ]
   },
   "perLens": [
@@ -258,9 +288,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -286,7 +316,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-df813dccfc5c",
+    "runId": "ci-swcstudiospace/substrate-350-1722f401434f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
