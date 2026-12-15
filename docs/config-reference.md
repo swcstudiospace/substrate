@@ -101,6 +101,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` | number | 2 | 0..100000 | 2 hours. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_LEDGER_ARCHIVE_DIR` | path | none | off-box mount | substrate ledger archive refuses by name unless --out is given. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS` | toggle | false | 1 \| true \| yes (case-insensitive; anything else is off) | an archive on the root filesystem is refused. See `docs/greptime-ledger.md` | mcp-server/ledger-run.ts, index-archive.ts | yes |
+| `SUBSTRATE_LEDGER_ARCHIVE_GATE` | toggle | off | on \| off | off: the ledger TTL step runs without a verified-manifest gate | mcp-server/greptime.ts | no |
+| `SUBSTRATE_LEDGER_ARCHIVE_BUCKET` | string | none | S3 bucket name | the archive gate refuses the ledger TTL step while SUBSTRATE_LEDGER_ARCHIVE_GATE=on | mcp-server/config.ts | no |
+| `SUBSTRATE_LEDGER_ARCHIVE_PREFIX` | string | ledger-archive/ | relative S3 key prefix | ledger-archive/ is the archive key prefix | mcp-server/config.ts | no |
 | `SOLANA_RPC_URL` | string | https://api.devnet.solana.com | URL | public devnet | mcp-server/config.ts | yes |
 | `SOLANA_ANCHOR_KEYPAIR` | path | none | keypair file path | the hourly anchor job is not configured | mcp-server/config.ts | yes |
 | `SOLANA_ANCHOR_PUBKEY` | string | none | public key | anchors are not verified against a key | mcp-server/config.ts | yes |
@@ -115,6 +118,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_NATS` | mode | off | off \| shadow \| enforce | off: no NATS connection opens, no relay runs, and the nats status row reads unknown | mcp-server/planes/nats.ts | no |
+| `SUBSTRATE_FABRIC_OUTBOX` | toggle | off | on \| off | off: the lease writer enqueues nothing, and no outbox relay runs | mcp-server/service.ts | no |
+| `SUBSTRATE_NATS_URL` | string | unset | nats:// (loopback hosts only) or tls:// URL with a host | required while SUBSTRATE_NATS is shadow or enforce, and boot refuses without it or with a non-loopback nats:// URL; ignored while SUBSTRATE_NATS is off | mcp-server/config.ts | no |
 | `SUBSTRATE_PG_URL` | secret-ref | none | postgres URL | no index: graph, memory and brief sources are unavailable. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_PG_POOL_MAX` | number | 8 | 1..50 (clamped) | 8 | mcp-server/index-store.ts | yes |
 | `SUBSTRATE_PG_CONNECT_TIMEOUT_MS` | number | 2000 | 200..60000 (clamped) | 2000 ms | mcp-server/index-store.ts | yes |

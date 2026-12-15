@@ -237,6 +237,38 @@ The DragonflyDB URL must name a loopback host or a proxy listed in `SUBSTRATE_DB
 | Hindsight | desk gateway | gateway `HINDSIGHT_URL` | `http://<agent-substrate-forwarder>:8888` |
 | LightRAG | `substrate-mcp` | `LIGHTRAG_URL` | `http://<agent-substrate-forwarder>:80` (the forwarder maps port 80 to the service's port 9621, the LightRAG default; /query, graph endpoints, `/hybrid` once graph modes are enabled; see [lightrag-storage-topology](runbooks/lightrag-storage-topology.md)) |
 
+## NATS event plane and outbox (Phase 112)
+
+The NATS plane is the durable event and queue plane. It is off by default, and off changes no behavior. Dragonfly stays a cache and the wake-up hint channel of `event-bus.ts`; no event is carried by Dragonfly pub/sub or streams.
+
+| Flag | Default | Allowed | Off or unset behavior |
+|---|---|---|---|
+| `SUBSTRATE_NATS` | `off` | `off`, `shadow`, `enforce` | No NATS connection opens, no relay runs, and the `nats` status row reads `unknown`. Any other value fails at boot. |
+| `SUBSTRATE_NATS_URL` | unset | a `tls://` URL with a host, or `nats://` with a loopback host only (`localhost`, `127.x.x.x`, `[::1]`) | Required while `SUBSTRATE_NATS` is not `off`. Boot fails without a valid one, with a `ConfigError` that names only the variable; the value is never echoed. Plaintext `nats://` to a non-loopback host is refused at boot. Ignored while `off`. |
+| `SUBSTRATE_FABRIC_OUTBOX` | `off` | `on`, `off` | Producers enqueue only when this is `on` and `SUBSTRATE_NATS` is not `off`. Otherwise nothing is enqueued and writes keep their baseline SQL. |
+
+Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsBreaker` stays in the plane.
+
+### Outbox
+
+- The outbox is the durable table `fabric_outbox` in the index's TimescaleDB (migration step 65, `fabric_outbox_consumer_kit`). `fabric_consumed` and `fabric_dlq` sit beside it.
+- The relay (`FabricRelay`) publishes pending rows. A row stays pending when its publish fails. A pass sets `drained` to true only when it resolves with zero failed publishes.
+- The served `outbox` status row is `ok` only when all four hold: the relay is running; its last pass succeeded; the pending-lag read completed within the 1500 ms deadline; and the oldest pending age is at most 60 s. Above 60 s the row is `degraded`. Any missing piece or failed read is `unknown`. The row is never `ok` without evidence.
+- The oldest pending age is `min(created_at)` over the pending rows.
+
+### Lease events
+
+- Lease writers announce on `fabric.lease.claim`, `fabric.lease.heartbeat`, `fabric.lease.release`, `fabric.lease.reap`, `fabric.lease.review` and `fabric.lease.expire`.
+- The announcement commits in the same transaction as the lease write. A zero-row or failed write produces no row.
+- Dedupe key: `lease:<graphId>:<nodeId>:<epoch>:<action>`.
+- Payload: `{ graph_id, node_id, epoch, holder }`. `holder` is the surface only; the payload never carries a session or lease id.
+- A heartbeat is announced once per lease epoch and means the holder is alive in that epoch. Expiry timing is not in the event; a consumer that needs it reads the ledger.
+
+### Known limits
+
+- The live NATS and live Postgres tests run only when `SUBSTRATE_TEST_NATS_URL` and `SUBSTRATE_TEST_PG_URL` are set. They did not run in this phase's local verification.
+- The second SQL pool that the outbox block builds is not used for lease writes. This is debt, not behavior.
+
 ## Environment keys
 
 See `.env.example`. `substrate-mcp` reads `GREPTIME_*`, `SUBSTRATE_PG_URL`, `DRAGONFLY_URL`, `SUBSTRATE_CACHE`, `HINDSIGHT_URL`/`HINDSIGHT_API_KEY`, `LIGHTRAG_URL`/`LIGHTRAG_API_KEY` and `ANDA_NEXUS_URL`/`ANDA_BRAIN_URL`, `ANDA_API_KEY`, `SUBSTRATE_ANDA`. The desk gateway holds its own plane keys for its own paths. `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` are removed.

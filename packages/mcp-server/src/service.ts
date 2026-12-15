@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { RedisClient } from "bun";
+import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
 import { acceptsSigner, createRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
 import {
@@ -148,6 +148,7 @@ import {
 import { HindsightInventory, type BankGaugeSample, type InventoryHealth, type InventoryReport } from "./hindsight-inventory.ts";
 import { IndexStore, MIGRATION_STEPS, leaseSnapshot, type GraphBindResult, type IndexCapacity, type MemoryExpiredSample } from "./index-store.ts";
 import { IndexArchiveWatch, evaluateIndexArchiveSlo, type IndexArchiveReading, type IndexArchiveSloResult } from "./index-archive-watch.ts";
+import { archiveGateWiring } from "./ledger-period-archive-live.ts";
 import {
 	buildHandoff,
 	handoffGaps,
@@ -286,6 +287,9 @@ import { capsuleExportEvent, exportCapsule, MAX_CAPSULE_RECORDS, type CapsuleOut
 import { toCapsuleRecord } from "./memory-record.ts";
 import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
+// v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
+import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
+import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
 import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
@@ -1782,6 +1786,12 @@ export class Substrate {
 	// uplift-2 R3 — the Hindsight retain outbox
 	/** Parked transient retain failures, replayed with backoff; durable when `SUBSTRATE_RETAIN_OUTBOX_PATH` is set. */
 	private readonly retainOutbox: RetainOutbox;
+	// v1.17 phase 112 (fabric dataplane): null unless SUBSTRATE_FABRIC_OUTBOX is on and SUBSTRATE_NATS is not off; off builds and opens nothing.
+	private readonly natsMode: NatsMode;
+	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
+	private readonly fabricOutbox: FabricOutbox | null;
+	private natsPlane: NatsPlane | null = null;
+	private fabricRelay: FabricRelay | null = null;
 	/** The interval drain, started on the first parked entry and left unref'd so it never holds the process. */
 	private retainDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** Set while entries were parked under a non-closed breaker; the next live success replays the backlog early. */
@@ -2003,14 +2013,34 @@ export class Substrate {
 									this.observer.memoryExpired?.(sample);
 								},
 							},
+							// fabric-lease-outbox:begin (v117 MF2): lease changes enqueue their fabric.lease.* announcement in the lease
+							// transaction. Built only when the outbox flag is on and the NATS plane is not off (the relay drains it); otherwise
+							// null, which is the baseline. The outbox is built over the same database.
+							leaseOutbox:
+								config.fabricDataplane.fabricOutbox && config.fabricDataplane.nats !== "off"
+									? new FabricOutbox(new PostgresFabricStore(new SQL(config.postgresUrl)))
+									: null,
+							// fabric-lease-outbox:end
 						})
 					: null;
 		this.worktreeSeam = stores?.worktrees;
+		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
+		const archiveGate = archiveGateWiring(
+			{
+				gate: config.fabricDataplane.ledgerArchiveGate,
+				bucket: config.fabricDataplane.ledgerArchiveBucket,
+				prefix: config.fabricDataplane.ledgerArchivePrefix,
+			},
+			{ source: () => this.greptime },
+		);
+		// v1.17: feed every successful period verification into the fabric's archive row (AC-MF5-4).
+		const gatedArchive = archiveGate.flag === "on" && "ports" in archiveGate ? { ...archiveGate, ports: { ...archiveGate.ports, onVerified: (period: string, verifiedAt: string) => this.recordArchiveVerified(period, verifiedAt) } } : archiveGate;
+		// archive-gate:end
 		this.greptime =
 			stores?.greptime !== undefined
 				? stores.greptime
 				: config.greptime
-					? new GreptimeClient(config.greptime, { gate: this.planes.gate("greptime"), ledger: config.ledger })
+					? new GreptimeClient(config.greptime, { gate: this.planes.gate("greptime"), ledger: config.ledger, archive: gatedArchive })
 					: null;
 		this.mirror =
 			stores?.mirror !== undefined
@@ -2252,6 +2282,12 @@ export class Substrate {
 				),
 			);
 		};
+		// v1.17 phase 112: the outbox store is built only when both flags allow it. Nothing queries it here; only the relay drains it.
+		this.natsMode = config.fabricDataplane.nats;
+		this.fabricOutbox =
+			config.fabricDataplane.fabricOutbox && config.fabricDataplane.nats !== "off" && config.postgresUrl
+				? new FabricOutbox(new PostgresFabricStore(new SQL(config.postgresUrl)))
+				: null;
 		this.retainOutbox = new RetainOutbox({
 			path: config.retainOutbox.path,
 			max: config.retainOutbox.max,
@@ -4739,6 +4775,53 @@ export class Substrate {
 			process.stderr.write(`[substrate] steering notice skipped: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			return null;
 		}
+	}
+
+	/**
+	 * v1.17 phase 112: connects the NATS plane and starts the outbox relay. Mode off returns at once and dials nothing. The relay
+	 * starts only when SUBSTRATE_FABRIC_OUTBOX is on as well. A mode other than off with no `servers` rejects: a configuration error.
+	 */
+	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
+		if (this.natsMode === "off") return;
+		const plane = await startNatsPlane({ mode: this.natsMode, servers });
+		this.natsPlane = plane;
+		await plane?.probe();
+		if (this.fabricOutbox === null) return;
+		if (plane === null) {
+			process.stderr.write(`[substrate] fabric dataplane: NATS unreachable, outbox relay started with failing publish so enqueues keep draining and recording failures\n`);
+		}
+		const relay = new FabricRelay({
+			outbox: this.fabricOutbox,
+			publish: plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane),
+			intervalMs: NATS_RELAY_INTERVAL_MS,
+			deadlineMs: NATS_RELAY_DRAIN_MS,
+			onError: (cause) => process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`),
+		});
+		relay.start();
+		this.fabricRelay = relay;
+	}
+
+	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
+	async stopFabricDataplane(): Promise<void> {
+		await this.fabricRelay?.stop();
+		this.fabricRelay = null;
+		await this.natsPlane?.close();
+		this.natsPlane = null;
+	}
+
+	/** v1.17 MF5: the outbox lag the fabric's outbox row reads. With the outbox off or no relay running it reports an undrained relay, so the row is unknown and never ok. */
+	async fabricOutboxLag(): Promise<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }> {
+		const outbox = this.fabricOutbox;
+		const relay = this.fabricRelay;
+		if (outbox === null) return { pending: 0, oldestCreatedAt: null, relayDrained: false };
+		const lag = await outbox.lag();
+		if (relay === null) return { pending: lag.pending, oldestCreatedAt: lag.oldestCreatedAt === null ? null : new Date(lag.oldestCreatedAt).toISOString(), relayDrained: false };
+		return { pending: lag.pending, oldestCreatedAt: lag.oldestCreatedAt === null ? null : new Date(lag.oldestCreatedAt).toISOString(), relayDrained: relay.drained };
+	}
+
+	/** Records a successful archive verification so the fabric's archiveRead reports it. Called with the verified period and its timestamp. */
+	recordArchiveVerified(period: string, verifiedAt: string): void {
+		this.lastArchiveVerified = { period, verifiedAt };
 	}
 
 	/** Start the recall prefetch, the Hindsight inventory, the scheduled reconcile (phase 78) and the cache preloader (phase 47). The first two are no-ops while their flags are off; each timer is unref'd. */
@@ -10746,6 +10829,9 @@ export class Substrate {
 		const { dbEndpoints } = this.config;
 		return {
 			now: () => new Date().toISOString(),
+			fabricOutbox: () => this.fabricOutboxLag(),
+			archiveRead: async () => this.lastArchiveVerified,
+			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });
 				return {

@@ -10,6 +10,9 @@ import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
+import type { NatsStatusRow } from "./status.ts";
+import type { NatsSnapshot } from "../planes/nats.ts";
+import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -115,6 +118,12 @@ export interface FabricStatus {
 	checkedAt: string;
 	resources: FabricResourceStatus[];
 	counts: Record<FabricState, number>;
+	/** The fabric outbox row (v1.17 MF5): `unknown` while its flag is off or the relay has not drained, never `ok` on a guess. Absent when it was not gathered. */
+	outbox?: OutboxStatusRow;
+	/** The NATS row (v1.17 MF5): `unknown` until a probe has answered. Absent when no plane snapshot was gathered. */
+	nats?: NatsStatusRow;
+	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
+	archive?: ArchiveStatusRow;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -185,6 +194,12 @@ export interface FabricFacts {
 	eventBusEnabled: boolean | null;
 	/** The Hindsight retain outbox: retains parked for delivery. */
 	outbox: { parked: number; oldestAt: string | null };
+	/** The fabric outbox row (v1.17 MF5), as `gatherOutboxRow` reads it. Absent when the row was not gathered: no `outbox` row is served. */
+	outboxRelay?: OutboxStatusRow;
+	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
+	nats?: NatsStatusRow;
+	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
+	archive?: ArchiveStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -396,6 +411,12 @@ export interface FabricSources {
 	 */
 	corpus(): Promise<CorpusSourceReading>;
 	outbox(): { size: number; oldestAt: string | null };
+	/** The fabric outbox lag (v1.17 MF5). Absent when the outbox flag is off: the served `outbox` row is then unknown. */
+	fabricOutbox?(): Promise<OutboxLagReading>;
+	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
+	archiveRead?(): Promise<ArchiveRead | null>;
+	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
+	natsSnapshot?(): NatsSnapshot | null;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */

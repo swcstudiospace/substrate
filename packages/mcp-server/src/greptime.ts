@@ -26,6 +26,7 @@ import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observab
 import { DEFAULT_LEDGER_SETTINGS, isGreptimeDuration, type GreptimeConfig, type LedgerSettings } from "./config.ts";
 import { redact, redactKnown } from "./redact.ts";
 import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, type StoredLeaf } from "./event.ts";
+import { type ArchiveGateWiring, type PeriodArchiveOutcome, ttlWindowMs, verifyTtlWindow } from "./ledger-period-archive.ts";
 import type { SubstrateEvent } from "./types.ts";
 import { HOUR_MS, hourEnd, hourIso, hourStart, isClosed } from "@substrate/ledger";
 import { DEFAULT_METRICS_HISTORY_TTL, parseMetricsHistoryTtl } from "./config.ts";
@@ -81,6 +82,8 @@ export interface GreptimeClientOptions {
 	clock?: () => number;
 	/** The ledger's plane gate; null runs every call unwrapped, as before breakers existed. */
 	gate?: PlaneGate | null;
+	/** The archive gate the TTL step runs with (`SUBSTRATE_LEDGER_ARCHIVE_GATE`); absent means off, as before. */
+	archive?: ArchiveGateWiring;
 	/** Chain cache, lookback, write probe and TTL knobs (uplift-2 R5); the defaults when omitted. */
 	ledger?: LedgerSettings;
 	/** The transport every statement is sent through. Absent, each call reads `globalThis.fetch` when it is made, as before. */
@@ -843,6 +846,7 @@ export class GreptimeClient {
 	readonly timeoutMs: number;
 	private readonly clock: () => number;
 	private readonly gate: PlaneGate | null;
+	private readonly archive: ArchiveGateWiring;
 	/** The transport every statement goes through; see {@link GreptimeClientOptions.fetch}. */
 	private readonly fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
 	private readonly ledger: LedgerSettings;
@@ -873,6 +877,7 @@ export class GreptimeClient {
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.clock = options.clock ?? Date.now;
 		this.gate = options.gate ?? null;
+		this.archive = options.archive ?? { flag: "off" };
 		this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 		this.ledger = options.ledger ?? DEFAULT_LEDGER_SETTINGS;
 		this.chainTips = this.ledger.chainCache ? new ChainTipCache(this.ledger.chainCacheMax) : null;
@@ -1219,7 +1224,7 @@ export class GreptimeClient {
 			warnings.push("could not confirm event_ingest is in append_mode");
 		}
 
-		await this.applyTtl(warnings);
+		await this.applyTtl(warnings, this.archive);
 
 		return { warnings };
 	}
@@ -1233,10 +1238,19 @@ export class GreptimeClient {
 	 * table that has none. A matching live value sends nothing, which keeps boot
 	 * idempotent. Every failure is a warning: a retention that could not be
 	 * applied must not stop the ledger from serving.
+	 *
+	 * With `archive` on, the ALTER runs only after every period the TTL would expire
+	 * has verified against its archive manifest and its live head (see
+	 * `verifyTtlWindow`). One refusal leaves every table unaltered and names the
+	 * period ids. With it off, the statements are exactly the ones sent without it.
 	 */
-	private async applyTtl(warnings: string[]): Promise<void> {
+	private async applyTtl(
+		warnings: string[],
+		archive: ArchiveGateWiring = { flag: "off" },
+	): Promise<void> {
 		const wanted = this.ledger.ttl;
 		if (wanted === null) return;
+		let gate: PeriodArchiveOutcome<readonly string[]> | null = null;
 		for (const table of TTL_TABLES) {
 			const rows = await this.sql(`SHOW CREATE TABLE "${table}"`).catch(() => null);
 			if (!rows || rows.length === 0) {
@@ -1249,6 +1263,24 @@ export class GreptimeClient {
 					.join(" "),
 			);
 			if (sameTtl(live, wanted)) continue;
+			if (archive.flag === "on") {
+				if (!("ports" in archive)) {
+					warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${archive.unavailable}`);
+					continue;
+				}
+				let ttlMs: number;
+				try {
+					ttlMs = ttlWindowMs(wanted);
+				} catch (cause) {
+					warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${cause instanceof Error ? cause.message : String(cause)}`);
+					continue;
+				}
+				gate ??= await verifyTtlWindow(archive.ports, ttlMs, new Date());
+				if (!gate.ok) {
+					warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${gate.refusal.message}`);
+					continue;
+				}
+			}
 			try {
 				await this.alterTtl(table, wanted);
 			} catch (cause) {
@@ -2419,6 +2451,22 @@ export class GreptimeClient {
 		if (rows.length === 0) return null;
 		const ms = epochMsAnyUnit(rows[0]?.ts);
 		return Number.isFinite(ms) ? ms : null;
+	}
+
+	/**
+	 * The distinct UTC days (`date_trunc('day', ts)`, ascending) that hold live `agent_events` rows in `[fromMs, toMs)`, as
+	 * raw `day` cells. At most `limit` rows come back, so a caller asks for one more than it allows to tell a full answer
+	 * from a truncated one. Failures throw; the archive gate's live listing turns them into refusals.
+	 */
+	async distinctLiveDays(fromMs: number, toMs: number, limit: number, timeoutMs: number): Promise<Array<Record<string, unknown>>> {
+		if (!Number.isSafeInteger(limit) || limit < 1) throw new GreptimeError("distinct live day limit must be a positive integer");
+		const from = this.q(new Date(fromMs).toISOString());
+		const to = this.q(new Date(toMs).toISOString());
+		return this.sql(
+			`SELECT DISTINCT date_trunc('day', "ts") AS "day" FROM "agent_events" WHERE "ts" >= ${from} AND "ts" < ${to} ORDER BY "day" ASC LIMIT ${limit}`,
+			timeoutMs,
+			"select",
+		);
 	}
 
 	/**

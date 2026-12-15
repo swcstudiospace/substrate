@@ -15,6 +15,7 @@ import { classifyEndpoint, parseProxyAllow, type DbPlane, type EndpointClass, ty
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
 import { normalizeTtlSeconds } from "./lease.ts";
+import { parseNatsMode, type NatsMode } from "./planes/nats.ts";
 import { LEGACY_ENV_KEYS } from "./legacy-env.ts";
 import { LINEAR_API_URL } from "./linear.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
@@ -824,6 +825,8 @@ export interface SubstrateConfig {
 	docsPruneSuperseded: boolean;
 	/** The corpus atlas bulk ingest (v1.7 phase 63): closed unless `SUBSTRATE_CORPUS=on`, with the batching knobs it runs under. */
 	corpus: CorpusSettings;
+	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
+	fabricDataplane: FabricDataplaneSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
 	docsReflect: DocsReflectSettings;
 	/** The scheduled reconcile (Phase 78, D78-7): `SUBSTRATE_RECONCILE_INTERVAL_S` and `SUBSTRATE_RECONCILE_WINDOW_HOURS`. Off by default. */
@@ -1403,6 +1406,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// uplift-2 R6
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
+		fabricDataplane: loadFabricDataplaneSettings(env),
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
 		docsReflect: loadDocsReflectSettings(env),
@@ -1728,6 +1732,73 @@ function clampedIntOr(raw: string | undefined, bounds: { min: number; max: numbe
 	const trimmed = raw?.trim() ?? "";
 	if (!/^\d+$/.test(trimmed)) return bounds.fallback;
 	return Math.min(bounds.max, Math.max(bounds.min, Number(trimmed)));
+}
+
+/** The fabric dataplane switches (v1.17 phase 112). All off by default, and off changes no behavior. */
+export interface FabricDataplaneSettings {
+	/** `SUBSTRATE_NATS`: off, shadow or enforce. Any other value throws at boot. */
+	nats: NatsMode;
+	/** `SUBSTRATE_NATS_URL`: the `nats://` or `tls://` server, or null when unset or not one. Required while `nats` is not off. */
+	natsUrl: string | null;
+	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
+	fabricOutbox: boolean;
+	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
+	ledgerArchiveGate: boolean;
+	/** `SUBSTRATE_LEDGER_ARCHIVE_BUCKET`: the bucket the archive gate reads its manifests and blobs from. Required with the gate; null when unset. */
+	ledgerArchiveBucket: string | null;
+	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`: the key prefix the archive uses in that bucket. */
+	ledgerArchivePrefix: string;
+}
+
+const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
+
+/** A loopback NATS host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
+function isNatsLoopbackHost(hostname: string): boolean {
+	const host = hostname.toLowerCase();
+	return host === "localhost" || host === "[::1]" || host === "::1" || NATS_LOOPBACK_IPV4.test(host);
+}
+
+/**
+ * `SUBSTRATE_NATS_URL` as a `nats://` or `tls://` URL with a host; null when unset, blank or not one. Never echoed.
+ * Plaintext `nats://` is loopback-only (ADR 0021 Security): a non-loopback host must use `tls://`.
+ */
+function natsUrlFrom(raw: string | undefined): string | null {
+	const trimmed = raw?.trim() ?? "";
+	if (trimmed === "") return null;
+	try {
+		const url = new URL(trimmed);
+		if (url.hostname === "" || (url.protocol !== "nats:" && url.protocol !== "tls:")) return null;
+		if (url.protocol === "nats:" && !isNatsLoopbackHost(url.hostname)) return null;
+		return trimmed;
+	} catch {
+		return null;
+	}
+}
+
+/** The fabric dataplane settings. A NATS mode that is not off with no valid `SUBSTRATE_NATS_URL` refuses boot: the message names the variable only. */
+export function loadFabricDataplaneSettings(env: Record<string, string | undefined>): FabricDataplaneSettings {
+	const nats = parseNatsMode(env.SUBSTRATE_NATS);
+	const natsUrl = natsUrlFrom(env.SUBSTRATE_NATS_URL);
+	if (nats !== "off" && natsUrl === null) {
+		throw new ConfigError("SUBSTRATE_NATS_URL is required when SUBSTRATE_NATS is not off, and must be a nats:// or tls:// URL; set it or set SUBSTRATE_NATS=off");
+	}
+	return {
+		nats,
+		natsUrl,
+		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
+		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
+		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
+		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
+	};
+}
+
+/**
+ * The boot seam for the fabric dataplane: `start` is called with the configured server only when `SUBSTRATE_NATS` is not off.
+ * Off never calls `start`, so nothing dials.
+ */
+export async function bootFabricDataplane(settings: FabricDataplaneSettings, start: (servers: string | null) => Promise<void>): Promise<void> {
+	if (settings.nats === "off") return;
+	await start(settings.natsUrl);
 }
 
 export function loadCorpusSettings(env: Record<string, string | undefined>): CorpusSettings {

@@ -947,6 +947,13 @@ run by the operator against the store, with `SUBSTRATE_LEDGER_TTL` unset in
 unsetting stops further deletion but does not restore rows already removed — which
 is what the export step above is for.
 
+**Period archive gate (MF4, phase 112).** Set `SUBSTRATE_LEDGER_ARCHIVE_GATE=on` to gate the ledger TTL step. With the gate off, the TTL step runs without a verified-manifest check, as before. With the gate on, before the step shortens a table's retention, it exports and verifies every UTC day before now minus the TTL window. Any day that is missing its manifest, fails verification, or whose live chain head no longer matches its manifest refuses the whole `ALTER`. This is fail-closed. Restore stays fail-open. A day with no live rows is not a refusal. A live listing that is truncated or fails is a refusal, never an empty list.
+
+- **Bucket and credentials.** `SUBSTRATE_LEDGER_ARCHIVE_BUCKET` names the bucket and is required when the gate is on; when it is unset, the refusal names only that variable. `SUBSTRATE_LEDGER_ARCHIVE_PREFIX` sets the key prefix, default `ledger-archive/`. Credentials come from Bun's standard S3 environment, which `Bun.S3Client` reads itself. Substrate never names or reads credential values.
+- **Layout.** One object set per UTC day. The manifest is `<prefix>archive/<period>/manifest.json` and the blobs are under `<prefix>blobs/`. The manifest records the blob's SHA-256, the event count, the first and last sequence ordinals and the chain head.
+- **Known limit.** The manifest is not anchored. Verification checks the blob against the manifest beside it; nothing outside the bucket fixes the manifest's contents.
+- **Period commands.** `ledger export-period <YYYY-MM-DD> [--json]` and `ledger verify-period <YYYY-MM-DD> [--json]`. A period is one UTC day. `export-period` writes to the bucket with the gate forced on for that command only; it never changes the TTL step. `verify-period` re-verifies the archive alone, from its manifest, blob, events and chain head. It does not run the live comparison. The live comparison runs only inside the TTL gate, because once a TTL has expired the day's live rows are gone and a live comparison would fail forever.
+
 ## Write buffer and dead letters (phase 76)
 
 An event whose `agent_events` write fails is no longer lost by a single failed call. It is parked in the buffer

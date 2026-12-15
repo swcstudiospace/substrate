@@ -30,6 +30,7 @@ import {
 	skillsGovernanceConfigWarnings,
 	sloConfigWarnings,
 	swarmTokenWarnings,
+	bootFabricDataplane,
 } from "./config.ts";
 import type { SubstrateConfig } from "./config.ts";
 import { briefProfileConfigWarnings } from "./brief-profile.ts";
@@ -129,6 +130,9 @@ substrate.startRetrievalSweep();
 // Off, with nothing read, unless SUBSTRATE_PLANNING_STEERING and the audit table opt-in are both on; a failed read is
 // reported and the inbox starts empty, so it never refuses boot.
 await substrate.startSteering();
+
+// v1.17 phase 112: the NATS plane and the outbox relay, only when SUBSTRATE_NATS is not off. Off never calls the seam, so nothing dials.
+await bootFabricDataplane(config.fabricDataplane, (servers) => substrate.startFabricDataplane(servers));
 
 // uplift-4 S6: the durable metrics history, only under SUBSTRATE_METRICS_HISTORY=on.
 // Samples the registry into `metric_samples` through the ledger client; fail-open,
@@ -274,6 +278,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					recallStopped,
 					planningStopped,
 					steeringStopped,
+					substrate.stopFabricDataplane(),
 				]),
 				Bun.sleep(SHUTDOWN_FLUSH_MS),
 			]);
