@@ -124,8 +124,6 @@ export interface FabricStatus {
 	nats?: NatsStatusRow;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
-	/** The archive row (v1.17 MF5): last verified period and age, `unknown` until one verifies. Absent when not gathered. */
-	archive?: ArchiveStatusRow;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -200,6 +198,8 @@ export interface FabricFacts {
 	outboxRelay?: OutboxStatusRow;
 	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
 	nats?: NatsStatusRow;
+	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
+	archive?: ArchiveStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */

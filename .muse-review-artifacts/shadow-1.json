@@ -1,10 +1,10 @@
 {
-  "briefHash": "3b784d594124c49965a905e5238ae5394c40cb31fc748438a44619ab161af17e",
+  "briefHash": "faee50d1bec0249e7c0aac8a38e9f17f4b3d0fc7b9298fb1b35b4213a4171299",
   "verdict": {
-    "briefHash": "3b784d594124c49965a905e5238ae5394c40cb31fc748438a44619ab161af17e",
+    "briefHash": "faee50d1bec0249e7c0aac8a38e9f17f4b3d0fc7b9298fb1b35b4213a4171299",
     "repo": "swcstudiospace/substrate",
     "pr": 350,
-    "headSha": "dfcb7a7f62065be028dfaa028a49c503a7a98027",
+    "headSha": "df813dccfc5c9cf66aa4164cbbbd5386c71b8466",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,16 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 350,
-        "headSha": "dfcb7a7f62065be028dfaa028a49c503a7a98027",
+        "headSha": "df813dccfc5c9cf66aa4164cbbbd5386c71b8466",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/ledger-period-archive.ts"
         },
-        "title": "Verify-then-expire removes the live copy of a period whose archive was truncated at a session boundary. firstChainMismatch() deliberately does not check the first event of each session because its pre",
-        "body": "Verify-then-expire removes the live copy of a period whose archive was truncated at a session boundary. firstChainMismatch() deliberately does not check the first event of each session because its prev may point outside the period, and verification anchors only to the manifest beside the blob. A bucket writer can delete the prefix, reseal count/last_seq/sha256, keep chain_head at the preserved last event so the live-head comparison also passes, and the TTL then expires the live rows leaving the truncated archive as canonical history via restorePeriod().\n\nChain: 1. Attacker with archive-bucket write deletes the first K events of a session's run in the period NDJSON blob, keeping its last event. 2. Recomputes blob SHA-256 and rewrites manifest sha256/count/last_seq, leaving chain_head unchanged; no external anchor contradicts it. 3. verifyPeriod() recomputes per-event hashes (remaining events internally consistent), checks order and in-session prev linkage with the first remaining event per session unchecked by design, and sees last.hash == manifest.chain_head. 4. verifyTtlWindow() passes because liveHead is the unchanged last hash. 5. applyTtl issues the retention ALTER, Greptime expires live rows, and restorePeriod() returns the truncated sequence as canonical history - silent loss.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: docs/greptime-ledger.md admits Known limit the manifest is not anchored and verification checks blob against beside-the-blob manifest, plus firstChainMismatch session-first exemption in ledger-period-archive.ts\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncates NDJSON at a session boundary and reseals manifest, verification passes due to ",
+        "body": "Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncates NDJSON at a session boundary and reseals manifest, verification passes due to session-first prev exemption + last-event live-head check, then TTL expires live rows and restore returns truncated history as canonical.\n\nChain: 1. Bucket writer deletes first K events of a session run in period NDJSON, keeping last event. 2. Recomputes blob SHA-256, rewrites manifest sha256/count/last_seq, leaves chain_head untouched. 3. verifyPeriod recomputes per-event hashes, firstChainMismatch exempts first remaining event per session, last.hash == manifest.chain_head so passes. 4. verifyTtlWindow live-head comparison passes (unchanged last). 5. applyTtl issues retention ALTER, Greptime expires live rows. 6. restorePeriod returns truncated sequence as canonical history = silent loss.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: docs/greptime-ledger.md Known limit admits manifest not anchored and verification checks blob against beside-blob manifest, plus firstChainMismatch session-first exemption in ledger-period-archive.ts\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -53,8 +53,8 @@
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 5 confidence 0.85"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       },
       {
         "stage": "claude",
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1797368966484,
-    "signature": "9115d0eda9c10175ac0aed9638998212355cb8dfb54762ba9242accf9312154e"
+    "synthesisAt": 1797369363367,
+    "signature": "20734bbcb3c586f4b6a54022fa960cd1d5bde6d0a688a7fab51af84681856f68"
   },
   "panelScore": {
     "score": 4,
@@ -203,13 +203,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 3,
-    "openNits": 0,
-    "minorDeduction": 1.5,
+    "openMajors": 0,
+    "openMinors": 4,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -238,13 +238,14 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Verify-then-expire removes the live copy of a period whose archive was truncated at a session boundary. firstChainMismat"
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential and chained with verify-then-expire: attacker with bucket write truncate"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/fabric/gather.ts|runtime|gatherFabricFacts calls sources.natsSnapshot() twice; if the second call returns null (shutdown race), natsRow(null) thr",
-      "packages/mcp-server/src/fabric/status.ts|correctness|The MF5 archive status row is missing: FabricStatus and FabricFacts add only `nats` and `outbox`, with no archive row or",
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Archive verification is self-referential: the manifest lives beside the blob and is not anchored, and firstChainMismatch",
-      "packages/mcp-server/src/ledger-period-archive.ts|security|Unanchored manifest verification combined with session-first prev exemption allows silent truncation of period history f"
+      "packages/mcp-server/src/fabric/gather.ts|correctness|The MF5 archive status row is never populated: fabric/gather.ts imports archiveRow but never calls it, FabricSources has",
+      "packages/mcp-server/src/fabric/gather.ts|correctness|When the NATS mode is off (or the plane failed to start) the service returns a null snapshot and gather only adds a nats",
+      "packages/mcp-server/src/fabric/types.ts|pattern-consistency|FabricStatus declares archive twice with identical type, and fabric/gather.ts plus fabric/types.ts import unused names (",
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Period archive verification is self-referential: manifest lives beside blob in same bucket, firstChainMismatch() exempts",
+      "packages/mcp-server/src/ledger-period-archive.ts|security|firstChainMismatch exempts the first event of each session and the manifest lives beside the blob with no external ancho"
     ]
   },
   "perLens": [
@@ -285,7 +286,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-dfcb7a7f6206",
+    "runId": "ci-swcstudiospace/substrate-350-df813dccfc5c",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

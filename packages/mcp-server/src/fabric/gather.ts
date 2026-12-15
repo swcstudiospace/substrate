@@ -8,7 +8,7 @@
  * the facts, and nothing throws to the caller.
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
-import { archiveRow, natsRow, outboxRow, type ArchiveRead, type ArchiveStatusRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
+import { archiveRow, natsRow, outboxRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
 export const FABRIC_SOURCE_DEADLINE_MS = 1500;
@@ -263,7 +263,8 @@ export async function gatherFabricFacts(
 		eventBusEnabled: snapshot.eventBus.enabled,
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
-		...(() => { const s = sources.natsSnapshot?.(); return s != null ? { nats: natsRow(s, checkedAt) } : {}; })(),
+		nats: natsRow(sources.natsSnapshot?.() ?? { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt),
+		archive: archiveRow({ read: null }, checkedAt),
 		railway,
 		corpus: {
 			enabled: config.corpusEnabled,
