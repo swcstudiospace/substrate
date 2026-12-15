@@ -566,4 +566,42 @@ describe("period archive export and verify", () => {
 		if (outcome.ok) throw new Error("unreachable");
 		expect(outcome.refusal.code).toBe("invalid_period");
 	});
+
+	test("a re-sealed blob with invalid UTF-8 is event_invalid, not a throw", async () => {
+		const { ports, objects } = harness();
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+		const fake = new Uint8Array([0xff, 0xfe, 0xfd, 0x0a]);
+		const digest = await ports.blobs.put(fake);
+		const manifest = await readManifest(objects);
+		manifest.sha256 = digest;
+		await objects.write(manifestKey(PERIOD), enc.encode(canonicalJson(manifest)));
+		const outcome = await verifyPeriod(ports, PERIOD);
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error("unreachable");
+		expect(outcome.refusal.code).toBe("event_invalid");
+		const window = await verifyTtlWindow(ports, TTL_180D, LATER);
+		expect(window.ok).toBe(false);
+		if (window.ok) throw new Error("unreachable");
+		expect(window.refusal.code).toBe("event_invalid");
+	});
+
+	test("an unexpected blob-store failure is blob_unreadable, not a throw", async () => {
+		const { ports } = harness();
+		expect((await exportPeriod(ports, PERIOD)).ok).toBe(true);
+		const failing = {
+			...ports,
+			blobs: {
+				put: (bytes: Uint8Array) => ports.blobs.put(bytes),
+				get: async (): Promise<Uint8Array | null> => {
+					throw new Error("boom");
+				},
+				has: (digest: string) => ports.blobs.has(digest),
+				remove: (digest: string) => ports.blobs.remove(digest),
+			},
+		};
+		const outcome = await verifyPeriod(failing, PERIOD);
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) throw new Error("unreachable");
+		expect(outcome.refusal.code).toBe("blob_unreadable");
+	});
 });

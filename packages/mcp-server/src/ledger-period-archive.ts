@@ -241,7 +241,12 @@ function encodeNdjson(events: readonly SubstrateEvent[]): Uint8Array {
  * a field the schema would strip is a tamper, not a no-op.
  */
 function decodeNdjson(bytes: Uint8Array): SubstrateEvent[] | string {
-	const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	let text: string;
+	try {
+		text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		return "the NDJSON is not valid UTF-8";
+	}
 	if (text.length === 0) return [];
 	if (!text.endsWith("\n")) return "the NDJSON does not end with a newline";
 	const events: SubstrateEvent[] = [];
@@ -343,10 +348,10 @@ export async function verifyPeriod(
 		if (error instanceof BlobStoreError && error.rule === "corrupt") {
 			return refused("blob_corrupt", `the events blob ${manifest.sha256} does not match its digest; restore it from a verified copy`);
 		}
-		if (error instanceof BlobStoreError && error.rule === "io") {
-			return refused("blob_unreadable", `the events blob ${manifest.sha256} could not be read: ${error.message}`);
-		}
-		throw error;
+		return refused(
+			"blob_unreadable",
+			`the events blob ${manifest.sha256} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 	if (bytes === null) return refused("blob_missing", `the events blob ${manifest.sha256} for ${period} is absent`);
 	if (sha256Digest(bytes) !== manifest.sha256) {
