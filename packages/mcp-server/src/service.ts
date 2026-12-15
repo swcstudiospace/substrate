@@ -4782,6 +4782,7 @@ export class Substrate {
 		if (this.natsMode === "off") return;
 		const plane = await startNatsPlane({ mode: this.natsMode, servers });
 		this.natsPlane = plane;
+		await plane?.probe();
 		if (plane === null || this.fabricOutbox === null) return;
 		const relay = new FabricRelay({
 			outbox: this.fabricOutbox,
@@ -10817,6 +10818,7 @@ export class Substrate {
 		return {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
+			natsSnapshot: () => this.natsPlane?.snapshot() ?? null,
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });
 				return {

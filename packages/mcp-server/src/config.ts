@@ -1750,13 +1750,26 @@ export interface FabricDataplaneSettings {
 	ledgerArchivePrefix: string;
 }
 
-/** `SUBSTRATE_NATS_URL` as a `nats://` or `tls://` URL with a host; null when unset, blank or not one. Never echoed. */
+const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
+
+/** A loopback NATS host, by the same rule `db-endpoints.ts` classifies: `localhost`, `[::1]` or a `127.x.x.x` address. */
+function isNatsLoopbackHost(hostname: string): boolean {
+	const host = hostname.toLowerCase();
+	return host === "localhost" || host === "[::1]" || host === "::1" || NATS_LOOPBACK_IPV4.test(host);
+}
+
+/**
+ * `SUBSTRATE_NATS_URL` as a `nats://` or `tls://` URL with a host; null when unset, blank or not one. Never echoed.
+ * Plaintext `nats://` is loopback-only (ADR 0021 Security): a non-loopback host must use `tls://`.
+ */
 function natsUrlFrom(raw: string | undefined): string | null {
 	const trimmed = raw?.trim() ?? "";
 	if (trimmed === "") return null;
 	try {
 		const url = new URL(trimmed);
-		return (url.protocol === "nats:" || url.protocol === "tls:") && url.hostname !== "" ? trimmed : null;
+		if (url.hostname === "" || (url.protocol !== "nats:" && url.protocol !== "tls:")) return null;
+		if (url.protocol === "nats:" && !isNatsLoopbackHost(url.hostname)) return null;
+		return trimmed;
 	} catch {
 		return null;
 	}

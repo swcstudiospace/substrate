@@ -1,0 +1,364 @@
+{
+  "briefHash": "a81452f55f6f7ae3e42b47150e60584ed90a397e548dc95b73a22447c173d395",
+  "verdict": {
+    "briefHash": "a81452f55f6f7ae3e42b47150e60584ed90a397e548dc95b73a22447c173d395",
+    "repo": "swcstudiospace/substrate",
+    "pr": 350,
+    "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+    "round": 1,
+    "score": {
+      "score": 1,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 3,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "planes/nats.ts: NatsPlane.call() does `this.published += 1` on every success and is used by both publish() and pull(), so pull successes are counted as publishes in snapshot().published.",
+        "body": "planes/nats.ts: NatsPlane.call() does `this.published += 1` on every success and is used by both publish() and pull(), so pull successes are counted as publishes in snapshot().published.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "greptime.ts applyTtl(): `ttlWindowMs(wanted)` is called to compute the gate with no try/catch, so a Greptime duration unit not in DURATION_UNIT_MS throws TypeError out of applyTtl instead of becoming ",
+        "body": "greptime.ts applyTtl(): `ttlWindowMs(wanted)` is called to compute the gate with no try/catch, so a Greptime duration unit not in DURATION_UNIT_MS throws TypeError out of applyTtl instead of becoming a fail-closed refusal warning.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ledger-period-archive.ts: firstHashMismatch()/verifyPeriod()/restorePeriod() only recompute each event's hash and compare the last line's hash to manifest.chain_head; prev linkage (event.prev == prior",
+        "body": "ledger-period-archive.ts: firstHashMismatch()/verifyPeriod()/restorePeriod() only recompute each event's hash and compare the last line's hash to manifest.chain_head; prev linkage (event.prev == prior event hash) is never checked, so reordered/rebased events with valid per-event hashes pass restore contrary to 'recomputes the hash chain'.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planes/nats.ts"
+        },
+        "title": "Plaintext NATS with no per-subject permissions lets a network attacker forge trusted lease announcements.",
+        "body": "Plaintext NATS with no per-subject permissions lets a network attacker forge trusted lease announcements.\n\nChain: 1. Config accepts nats:// plaintext to any host and the ADR itself admits TLS is not enforced. 2. connectNatsPort/ensureFabricStream creates FABRIC with subjects fabric.> and no user/subject-level permissions, so any client that can reach the server can publish any fabric.* subject. 3. Lease events carry only {graph_id, node_id, epoch, holder} with no signature or issuer check. 4. A MITM (plaintext) or rogue NATS client publishes fabric.lease.claim/heartbeat/expire/release for a victim graph/node/epoch, causing downstream projectors to extend, revoke or claim fencing state.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"ADR 0021 security section promises TLS and subject-level permissions; docs/adr/0021-nats-jetstream-plane.md admits the URL check accepts nats:// with any host, and planes/nats.ts creates the stream with no permissions\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 350,
+        "headSha": "f99a8a7bbf14f874e36abeecdad061b0669ca749",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/ledger-period-archive.ts"
+        },
+        "title": "Unanchored archive manifest plus bucket write turns the TTL gate into arbitrary ledger deletion.",
+        "body": "Unanchored archive manifest plus bucket write turns the TTL gate into arbitrary ledger deletion.\n\nChain: 1. exportPeriod stores events in a content-addressed blob and a manifest at archive/<period>/manifest.json. 2. verifyPeriod only checks blob sha256 against the manifest beside it and chain_head against the live head; docs state the manifest is not anchored by anything outside the bucket. 3. An attacker with archive-bucket write (compromised Bun S3 env credentials or permissive bucket) rewrites both blob and manifest for a period so hashes and heads agree. 4. verifyTtlWindow then passes and applyTtl shortens retention, expiring the live ledger rows while the attacker blob is the only copy.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"docs/greptime-ledger.md known-limit: 'The manifest is not anchored. Verification checks the blob against the manifest beside it; nothing outside the bucket fixes the manifest's contents', matching verifyPeriod/verifyTtlWindow logic\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "7 parts across 36 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.75"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "0 introduced advisories (31 at head across 1 lockfile(s))"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797367618755,
+    "signature": "62b9029737f2dde28df074de468f99a77b3988673ed004c1e7ab2613b10ae021"
+  },
+  "panelScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "0 introduced advisories (31 at head across 1 lockfile(s))"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/mcp-server/src/ledger-period-archive.ts|security|Unanchored archive manifest plus bucket write turns the TTL gate into arbitrary ledger deletion. Chain: 1. exportPeriod ",
+      "packages/mcp-server/src/planes/nats.ts|security|Plaintext NATS with no per-subject permissions lets a network attacker forge trusted lease announcements. Chain: 1. Conf",
+      "|correctness|greptime.ts applyTtl(): `ttlWindowMs(wanted)` is called to compute the gate with no try/catch, so a Greptime duration un",
+      "|correctness|ledger-period-archive.ts: firstHashMismatch()/verifyPeriod()/restorePeriod() only recompute each event's hash and compar",
+      "|correctness|planes/nats.ts: NatsPlane.call() does `this.published += 1` on every success and is used by both publish() and pull(), s"
+    ],
+    "incumbentOnly": [
+      "packages/mcp-server/src/config.ts|security|natsUrlFrom accepts nats:// with any hostname, allowing plaintext NATS off loopback, contradicting ADR 0021 Security ('T",
+      "packages/mcp-server/src/greptime.ts|correctness|ttlWindowMs throws TypeError on an unknown duration unit; GreptimeClient.applyTtl calls it without try/catch when the ga",
+      "packages/mcp-server/src/ledger-period-archive.ts|correctness|readManifest awaits objects.read without try/catch, so an S3 ArchiveStoreError (io) propagates through verifyPeriod and ",
+      "packages/mcp-server/src/service.ts|correctness|NatsPlane.probe() has no production caller: Substrate.startFabricDataplane starts the relay but never probes, and fabric"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/substrate-350-f99a8a7bbf14",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

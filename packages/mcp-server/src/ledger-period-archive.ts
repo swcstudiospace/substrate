@@ -135,6 +135,7 @@ export const PERIOD_ARCHIVE_REFUSALS = [
 	"manifest_missing",
 	"manifest_invalid",
 	"manifest_mismatch",
+	"manifest_unreadable",
 	"blob_missing",
 	"blob_corrupt",
 	"blob_unreadable",
@@ -275,7 +276,12 @@ export async function exportPeriod(ports: PeriodArchivePorts, period: string): P
 }
 
 async function readManifest(objects: ArchiveObjectStore, period: string): Promise<PeriodArchiveOutcome<ArchiveManifest>> {
-	const raw = await objects.read(manifestKey(period));
+	let raw: Uint8Array | null;
+	try {
+		raw = await objects.read(manifestKey(period));
+	} catch (error) {
+		return refused("manifest_unreadable", `the manifest for ${period} could not be read, so its archive cannot be verified: ${error instanceof Error ? error.message : String(error)}`);
+	}
 	if (raw === null) return refused("manifest_missing", `no manifest for ${period}; the period was never archived`);
 	let json: unknown;
 	try {

@@ -1268,7 +1268,14 @@ export class GreptimeClient {
 					warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${archive.unavailable}`);
 					continue;
 				}
-				gate ??= await verifyTtlWindow(archive.ports, ttlWindowMs(wanted), new Date());
+				let ttlMs: number;
+			try {
+				ttlMs = ttlWindowMs(wanted);
+			} catch (cause) {
+				warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${cause instanceof Error ? cause.message : String(cause)}`);
+				continue;
+			}
+			gate ??= await verifyTtlWindow(archive.ports, ttlMs, new Date());
 				if (!gate.ok) {
 					warnings.push(`${table}: SUBSTRATE_LEDGER_TTL=${wanted} was not applied: ${gate.refusal.message}`);
 					continue;
