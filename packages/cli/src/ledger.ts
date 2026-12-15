@@ -44,7 +44,7 @@ export function ledgerRunnerArgs(argv: readonly string[], args: Args): string[] 
 	const rest = argv.slice(1);
 	const positionals: string[] = [];
 	for (let i = 0; i < rest.length; i++) {
-		const word = rest[i]!;
+		const word = rest[i] ?? "";
 		if (!word.startsWith("--")) positionals.push(word);
 		else if (word !== "--json") {
 			const next = rest[i + 1];
