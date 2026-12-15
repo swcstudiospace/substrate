@@ -1788,6 +1788,7 @@ export class Substrate {
 	private readonly retainOutbox: RetainOutbox;
 	// v1.17 phase 112 (fabric dataplane): null unless SUBSTRATE_FABRIC_OUTBOX is on and SUBSTRATE_NATS is not off; off builds and opens nothing.
 	private readonly natsMode: NatsMode;
+	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	private fabricRelay: FabricRelay | null = null;
@@ -4807,9 +4808,15 @@ export class Substrate {
 	async fabricOutboxLag(): Promise<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }> {
 		const outbox = this.fabricOutbox;
 		const relay = this.fabricRelay;
-		if (outbox === null || relay === null) return { pending: 0, oldestCreatedAt: null, relayDrained: false };
+		if (outbox === null) return { pending: 0, oldestCreatedAt: null, relayDrained: false };
 		const lag = await outbox.lag();
+		if (relay === null) return { pending: lag.pending, oldestCreatedAt: lag.oldestCreatedAt === null ? null : new Date(lag.oldestCreatedAt).toISOString(), relayDrained: false };
 		return { pending: lag.pending, oldestCreatedAt: lag.oldestCreatedAt === null ? null : new Date(lag.oldestCreatedAt).toISOString(), relayDrained: relay.drained };
+	}
+
+	/** Records a successful archive verification so the fabric's archiveRead reports it. Called with the verified period and its timestamp. */
+	recordArchiveVerified(period: string, verifiedAt: string): void {
+		this.lastArchiveVerified = { period, verifiedAt };
 	}
 
 	/** Start the recall prefetch, the Hindsight inventory, the scheduled reconcile (phase 78) and the cache preloader (phase 47). The first two are no-ops while their flags are off; each timer is unref'd. */
@@ -10818,7 +10825,8 @@ export class Substrate {
 		return {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
-			natsSnapshot: () => this.natsPlane?.snapshot() ?? null,
+			archiveRead: async () => this.lastArchiveVerified,
+			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return null; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });
 				return {

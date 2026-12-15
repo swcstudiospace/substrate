@@ -53,6 +53,15 @@ describe("the outbox and nats rows (AC-MF5)", () => {
 		expect(outboxRow({ enabled: true, read: { pending: 2, oldestCreatedAt: agoS(FABRIC_OUTBOX_MAX_AGE_S + 1), relayDrained: true } }, AT)).toMatchObject({ state: "degraded", lag: 2, oldestUnpublishedAgeS: FABRIC_OUTBOX_MAX_AGE_S + 1 });
 	});
 
+	test("(e) the archive row is unknown until a period has verified, and ok with period and age after", () => {
+		const AT2 = AT;
+		const verifiedAt = new Date(Date.parse(AT2) - 3600 * 1000).toISOString();
+		expect(archiveRow({ read: null }, AT2).state).toBe("unknown");
+		expect(archiveRow({ read: "failed" }, AT2).state).toBe("unknown");
+		expect(archiveRow({ read: { period: "2026-12-14", verifiedAt } }, AT2)).toMatchObject({ state: "ok", lastVerifiedPeriod: "2026-12-14", ageS: 3600 });
+		expect(buildFabricStatus(healthyFacts({ archive: archiveRow({ read: { period: "2026-12-14", verifiedAt } }, AT2) })).archive).toMatchObject({ resource: "archive", state: "ok", lastVerifiedPeriod: "2026-12-14" });
+	});
+
 	test("(d) the nats row is unknown while the mode is off, and unknown until a probe has answered", () => {
 		const off: NatsSnapshot = { mode: "off", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 };
 		const unprobed: NatsSnapshot = { mode: "enforce", probe: null, lastCall: null, breaker: "closed", published: 0, failed: 0, skipped: 0 };

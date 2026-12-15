@@ -226,6 +226,7 @@ function firstChainMismatch(events: readonly SubstrateEvent[]): SubstrateEvent |
 		if (prior !== undefined && byTsThenId(prior, event) >= 0) return event;
 		const priorInSession = lastBySession.get(event.session_id);
 		if (priorInSession !== undefined && event.prev !== priorInSession.hash) return event;
+		if (priorInSession === undefined && event.prev !== null) return event;
 		lastBySession.set(event.session_id, event);
 	}
 	return null;
@@ -379,7 +380,9 @@ export async function verifyPeriod(
 	) {
 		return refused("manifest_mismatch", `the manifest for ${period} disagrees with its events (count, sequence or chain head)`);
 	}
-	if (options.liveHead === true) {
+	// When a live anchor port is wired, the full-set live comparison always runs: a truncated prefix with
+	// recomputed digest/count and unchanged chain head must not pass as canonical.
+	if (options.liveHead === true || (options.liveHead === undefined && ports.liveHead !== undefined)) {
 		const against = await liveHeadRefusal(ports, period, manifest, { manifest, events: decoded });
 		if (against !== null) return { ok: false, refusal: against };
 	}

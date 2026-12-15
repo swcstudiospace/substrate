@@ -279,7 +279,7 @@ export async function gatherFabricFacts(
 		eventBusEnabled: snapshot.eventBus.enabled,
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
-		nats: natsRow(sources.natsSnapshot?.() ?? { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt),
+		nats: (() => { const snap = sources.natsSnapshot?.(); if (snap !== null && snap !== undefined) return natsRow(snap, checkedAt); if (sources.natsSnapshot !== undefined) return { resource: "nats" as const, state: "unavailable" as const, mode: "off" as const, breaker: "closed" as const, source: "nats.probe" as const, checkedAt }; return natsRow({ mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt); })(),
 		archive: archiveRowResult,
 		railway,
 		corpus: {
