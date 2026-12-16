@@ -213,7 +213,7 @@ export interface MemoryStore {
 	/**
 	 * Compensation for a write whose receipt was not recorded: remove the row it inserted, restore the predecessor it retired,
 	 * and return its claim to a takeable refused state, so a retry under the same key writes afresh. Returns false when the row
-	 * is already superseded (a later successor owns the identity now, so the entry cannot cleanly come out) or no such row exists. Optional: a store
+	 * is already superseded (a later successor owns the identity now, so the entry cannot cleanly come out). Optional: a store
 	 * without it keeps the row, and the gate then answers denied with the stored wording rather than claiming removal.
 	 */
 	deleteEntry?(entryId: string): Promise<boolean>;

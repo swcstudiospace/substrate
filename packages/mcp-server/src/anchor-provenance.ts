@@ -117,6 +117,7 @@ async function loadHour(ports: AnchorProvenancePorts, periodStartMs: number): Pr
 		if (!Number.isSafeInteger(row.event_count) || row.event_count < 1 || row.event_count > DEFAULT_MAX_LEAVES) return null;
 		if (!SIGNATURE_RE.test(row.tx_sig)) return null;
 		const leaves = await ports.listHourLeafHashes(periodStartMs, row.event_count);
+		if (leaves.length !== row.event_count) return null;
 		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: rootReproduced(leaves, row.root, row.event_count) };
 	} catch {
 		return null;

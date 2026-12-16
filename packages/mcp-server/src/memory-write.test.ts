@@ -191,7 +191,7 @@ export class FakeStore implements MemoryStore {
 			this.rows.delete(key);
 			removed = true;
 		}
-		if (!removed) return false;
+		if (!removed) return true;
 		for (const row of this.rows.values()) {
 			if (row.entry.superseded_by === entryId) {
 				const { superseded_by: _restored, ...restored } = row.entry;
@@ -2160,11 +2160,6 @@ class ReceiptStoreDouble implements MemoryReceiptStore {
 		this.inserts += 1;
 		await this.#answer();
 		return this.adapter.insert(receipt);
-	}
-
-	async delete(bank: string, dedupeKey: string): Promise<void> {
-		await this.#answer();
-		return this.adapter.delete(bank, dedupeKey);
 	}
 
 	async #answer(): Promise<void> {

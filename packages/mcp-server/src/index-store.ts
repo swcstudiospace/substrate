@@ -3035,11 +3035,8 @@ export class IndexStore implements MemoryStore {
 			if (successor.length > 0) return false;
 			const removed = (await tx`
 				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
-			if (removed.length === 0) return false;
+			if (removed.length === 0) return true;
 			await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
-			// A compensated entry must not leave its receipt behind: the join would yield entry_id null
-			// and verifyLinks would refuse every later as_of. Guard on the table existing (opt-in).
-			await tx`delete from memory_receipts where dedupe_key in (select idempotency_key from memory_writes where entry_id = ${entryId}) and to_regclass('memory_receipts') is not null`.catch(() => undefined);
 			await tx`update memory_writes set outcome = 'conflict', entry_id = null where entry_id = ${entryId}`;
 			return true;
 		})) as boolean;

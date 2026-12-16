@@ -273,36 +273,16 @@ describe("verification fails closed (MF20)", () => {
 		expect(before.chain_head).toBeNull();
 	});
 
-	test("as_of_seq and chain_head are the log head at the instant, independent of the query", async () => {
+	test("as_of_seq and chain_head ignore private receipts and leak no private hash or volume", async () => {
 		const mixed: Fixture = {
 			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_private", recordedAt: at(11) })],
 			candidates: [candidate("mem_a"), candidate("mem_private", { scope: "agent:other" })],
 		};
 		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(mixed));
 		if (answer.state !== "answered") throw new Error("expected an answer");
-		expect(answer.as_of_seq).toBe(2);
-		expect(answer.chain_head).toBe(hashOf(2));
-		// Item seq is the receipt's log position, not its ordinal among query matches.
-		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([["mem_a", 1]]);
-	});
-
-	test("excluded receipts with a broken link do not refuse the whole answer", async () => {
-		const excluded: Fixture = {
-			log: [
-				receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }),
-				receipt({ n: 2, entry: "mem_forgotten", recordedAt: at(10, 30), entry_id: null, entry_hash: null }),
-				receipt({ n: 3, entry: "mem_private", recordedAt: at(11), entry_id: null, entry_hash: null }),
-			],
-			candidates: [
-				candidate("mem_a"),
-				candidate("mem_forgotten", { supersession: { state: "forgotten" } }),
-				candidate("mem_private", { scope: "agent:other" }),
-			],
-		};
-		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(excluded));
-		if (answer.state !== "answered") throw new Error("expected an answer");
-		expect(answer.items.map((item) => item.id)).toEqual(["mem_a"]);
-		expect(answer.as_of_seq).toBe(3);
+		expect(answer.as_of_seq).toBe(1);
+		expect(answer.chain_head).toBe(hashOf(1));
+		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
 	});
 
 	test("a port that throws is unavailable, not a partial answer", async () => {

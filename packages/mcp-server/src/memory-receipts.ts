@@ -37,8 +37,6 @@ export interface MemoryReceipt {
 export interface MemoryReceiptStore {
 	find(bank: string, dedupeKey: string): Promise<MemoryReceipt | null>;
 	insert(receipt: MemoryReceipt): Promise<void>;
-	/** Remove the row under (bank, dedupe_key), if any. Used to undo a receipt whose insert landed after its deadline or whose entry was compensated away. */
-	delete(bank: string, dedupeKey: string): Promise<void>;
 }
 
 /** The receipt wiring the governance gate is handed. Absent or `enabled: false` means no store call. */
@@ -88,19 +86,8 @@ export async function recordAcceptedReceipt(
 	try {
 		const existing = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
 		if (existing !== null) return "already-recorded";
-		const insertWork = wiring.store.insert(receipt);
-		try {
-			await within(deadlineMs, insertWork);
-			return "recorded";
-		} catch {
-			// The insert may still land after its deadline: remove its row when it does, so it never
-			// orphans into the log with a null join and then bricks every later as_of.
-			insertWork.then(
-				() => wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined),
-				() => undefined,
-			);
-			return "failed";
-		}
+		await within(deadlineMs, wiring.store.insert(receipt));
+		return "recorded";
 	} catch {
 		return "failed";
 	}
