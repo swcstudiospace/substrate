@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import type { AdmissionPorts } from "./anda/write-admission.ts";
 import { canonicalJson, sha256Hex } from "./event.ts";
 import { grantFor, parseScope } from "./memory-policy.ts";
 import { REDACTED } from "./redact.ts";
@@ -9,6 +10,7 @@ import {
 	governMemoryWrite,
 	IN_FLIGHT_TIMEOUT_MS,
 	type ClaimResult,
+	type GovernanceDeps,
 	type MemoryStore,
 	type NewMemoryEntry,
 	type WriteRecord,
@@ -366,6 +368,92 @@ function write(request: Partial<MemoryWriteRequest> = {}, hashVersion?: "v1" | "
 		},
 	);
 }
+
+/** The same write as `write`, through the gate with the MF24 admission dep, against the same in-memory store. */
+function writeAdmitted(request: Partial<MemoryWriteRequest>, admission: GovernanceDeps["admission"]): Promise<MemoryWriteResult> {
+	return governMemoryWrite(
+		{ scope: "graph:ut-1", kind: "fact", text: "hermes finished n2", writer: "hermes", ...request },
+		{
+			store,
+			isReviewToken: (token) => token === REVIEW_TOKEN,
+			now: () => new Date(store.clock),
+			newId: (prefix) => `${prefix}_${++ids}`,
+			verifySourceEvent: async () => false,
+			...(admission ? { admission } : {}),
+		},
+	);
+}
+
+/** An index that holds nothing near the write, and a TEI door that is down. */
+const NOTHING_NEAR: AdmissionPorts = { candidates: async () => [], embed: async () => ({ ok: false, reason: "unavailable" }) };
+/** An index that holds the same content, so the write is an exact duplicate. */
+const TWIN: AdmissionPorts = { candidates: async () => ["Hermes finished N2."], embed: async () => ({ ok: false, reason: "unavailable" }) };
+/** An index with an unrelated neighbour and a TEI door that is down: the decision cannot be formed. */
+const TEI_DOWN: AdmissionPorts = {
+	candidates: async () => ["an unrelated note about lease turnover"],
+	embed: async () => ({ ok: false, reason: "unavailable" }),
+};
+
+describe("write admission (MF24)", () => {
+	test("with the flag off the reply carries no admission record", async () => {
+		const result = await writeAdmitted({}, undefined);
+		expect(result.outcome).toBe("accepted");
+		expect(result).not.toHaveProperty("admission");
+	});
+
+	test("shadow records the decision it would make, and writes exactly as the flag-off write does", async () => {
+		const off = await writeAdmitted({}, undefined);
+		const offTexts = store.entries().map((entry) => entry.text);
+		store = new FakeStore();
+		const shadow = await writeAdmitted({}, { mode: "shadow", ports: TWIN });
+		expect(shadow.admission?.decision).toBe("reject");
+		expect(shadow.outcome).toBe(off.outcome);
+		expect(shadow.reason).toBe(off.reason);
+		expect(shadow.verified_persisted).toBe(off.verified_persisted);
+		expect(store.entries().map((entry) => entry.text)).toEqual(offTexts);
+	});
+
+	test("enforce refuses a reject as denied, stores nothing, and says why", async () => {
+		const result = await writeAdmitted({}, { mode: "enforce", ports: TWIN });
+		expect(result.outcome).toBe("denied");
+		expect(result.reason).toBe("admission.rejected");
+		expect(result.verified_persisted).toBe(false);
+		expect(result.admission?.decision).toBe("reject");
+		expect(store.entries()).toHaveLength(0);
+	});
+
+	test("a rejected key is released, so the same key is decided again", async () => {
+		const first = await writeAdmitted({ idempotency_key: "k-retry" }, { mode: "enforce", ports: TWIN });
+		expect(first.outcome).toBe("denied");
+		const retry = await writeAdmitted({ idempotency_key: "k-retry" }, { mode: "enforce", ports: NOTHING_NEAR });
+		expect(retry.outcome).toBe("accepted");
+		expect(store.entries()).toHaveLength(1);
+	});
+
+	test("enforce admits a novel write and writes it", async () => {
+		const result = await writeAdmitted({}, { mode: "enforce", ports: NOTHING_NEAR });
+		expect(result.outcome).toBe("accepted");
+		expect(result.admission?.decision).toBe("admit");
+		expect(store.entries()).toHaveLength(1);
+	});
+
+	test("a failed TEI read defers: the write goes ahead, and the record says defer with no score", async () => {
+		const result = await writeAdmitted({}, { mode: "enforce", ports: TEI_DOWN });
+		expect(result.outcome).toBe("accepted");
+		expect(result.admission?.decision).toBe("defer");
+		expect(result.admission?.score).toBeNull();
+		expect(store.entries()).toHaveLength(1);
+	});
+
+	test("a replayed key is answered from its record and is not scored again", async () => {
+		const first = await writeAdmitted({ idempotency_key: "k-replay" }, { mode: "shadow", ports: NOTHING_NEAR });
+		expect(first.outcome).toBe("accepted");
+		const replay = await writeAdmitted({ idempotency_key: "k-replay" }, { mode: "enforce", ports: TWIN });
+		expect(replay.outcome).toBe("accepted");
+		expect(replay).not.toHaveProperty("admission");
+		expect(store.entries()).toHaveLength(1);
+	});
+});
 
 describe("denied — default-deny RBAC", () => {
 	test("an unattributed caller writes nothing", async () => {

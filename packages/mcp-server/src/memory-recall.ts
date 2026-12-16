@@ -18,6 +18,9 @@
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
+// phase-116c:begin
+import { decayFactorOf, type DecayPenalty } from "./recall-decay.ts";
+// phase-116c:end
 import { DEFAULT_RECALL_BUDGET_MS as SHARED_RECALL_BUDGET_MS, MAX_RECALL_BUDGET_MS, MIN_RECALL_BUDGET_MS } from "./recall-snapshot.ts";
 import { redactValue } from "./redact.ts";
 import { SURFACES } from "./types.ts";
@@ -118,6 +121,11 @@ export interface RecallDeps {
 	 * down, no timestamps) score order stands. Never drops, never invents.
 	 */
 	recency?: RecencySignal;
+	/**
+	 * Phase 116 MF26: the utility-driven decay this recall ranks by. Each hit is penalised by its own kind's state and its own created time
+	 * (its metadata); absent, or with no state for a hit's kind, the ranking is the plane's. It reorders hits and never drops one.
+	 */
+	decay?: DecayPenalty;
 }
 
 /**
@@ -376,7 +384,7 @@ export async function recallAcrossBanks(
  * score is the fused one; without it the plane order stands. Every served hit
  * is stamped `asOf` (the freshness anchor) in `derive`.
  */
-function rankedHits(answers: readonly BankAnswer[], nowMs: number, recency?: RecencySignal): DerivedMemoryHit[] {
+function rankedHits(answers: readonly BankAnswer[], nowMs: number, recency?: RecencySignal, decay?: DecayPenalty): DerivedMemoryHit[] {
 	const scored = answers.flatMap((answer) => (answer.failure === undefined ? answer.hits.map((hit) => ({ bank: answer.bank, hit })) : []));
 	const fused =
 		recency === undefined
@@ -386,7 +394,15 @@ function rankedHits(answers: readonly BankAnswer[], nowMs: number, recency?: Rec
 					const boost = age === null ? 0 : recencyBoostForAgeMs(age);
 					return boost === 0 ? item : { bank: item.bank, hit: { ...item.hit, score: (item.hit.score ?? 0) + boost } };
 				});
-	const best = dedupeHits(fused);
+	// Phase 116 MF26: a hit's penalty is its kind's factor at its own created age. Absent state, the list is the same array as before.
+	const decayed =
+		decay === undefined
+			? fused
+			: fused.map((item) => {
+					const factor = decayFactorOf(decay, item.hit.metadata, nowMs);
+					return factor === 1 ? item : { bank: item.bank, hit: { ...item.hit, score: (item.hit.score ?? 0) * factor } };
+				});
+	const best = dedupeHits(decayed);
 	best.sort((left, right) => (right.hit.score ?? 0) - (left.hit.score ?? 0));
 	const asOf = new Date(nowMs).toISOString();
 	return best.map(({ bank, hit }) => derive(bank, hit, asOf));
@@ -467,7 +483,7 @@ export async function recallMemories(
 		failures.push(`${answer.bank}: ${answer.failure.reason}`);
 		if (answer.failure.timedOut) timedOut = true;
 	}
-	const results = attachRelated(rankedHits(answers, Date.now(), deps.recency), deps.relations ?? []);
+	const results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the
@@ -505,9 +521,9 @@ export async function fanOutBriefRecall(
 }
 
 /** The brief's view of bank answers, in the order given: the banks that answered, and their hits, best first. */
-export function briefFanoutOf(answers: readonly BankAnswer[], opts: { nowMs?: number; recency?: RecencySignal } = {}): BriefFanout {
+export function briefFanoutOf(answers: readonly BankAnswer[], opts: { nowMs?: number; recency?: RecencySignal; decay?: DecayPenalty } = {}): BriefFanout {
 	return {
 		answered: answers.filter((answer) => answer.failure === undefined).map((answer) => answer.bank),
-		hits: rankedHits(answers, opts.nowMs ?? Date.now(), opts.recency),
+		hits: rankedHits(answers, opts.nowMs ?? Date.now(), opts.recency, opts.decay),
 	};
 }

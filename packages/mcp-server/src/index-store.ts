@@ -1608,6 +1608,26 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 			)`,
 	},
 	// phase-113a:end
+	// phase-116c:begin
+	// v117 phase 116 (MF26): the utility-driven recall decay's per-kind state. One row per memory kind (`memory_entries.kind`), rewritten from
+	// `recall_feedback` joined to `memory_entries` on the entry id. Additive: one new table with a primary key, and no existing table or column
+	// is touched. Nothing reads or writes it until SUBSTRATE_RECALL_DECAY is on. The index is plain Postgres (ADR 0004), so the aggregate is a
+	// table, not a continuous aggregate.
+	{
+		version: 69,
+		name: "recall_decay_state",
+		phase: "expand",
+		down: `drop table if exists recall_decay_state`,
+		sql: `
+			create table if not exists recall_decay_state (
+				memory_class text primary key,
+				half_life_s  double precision not null check (half_life_s > 0),
+				utility_sum  double precision not null check (utility_sum >= 0),
+				sample_count double precision not null check (sample_count >= 0),
+				refreshed_at timestamptz not null
+			)`,
+	},
+	// phase-116c:end
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1796,6 +1816,36 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 	// phase-113a:end
+
+	// phase-116c:begin
+	/**
+	 * Reads every `recall_decay_state` row (MF26, migration 69): one per memory kind, as the last refresh left it. The recall path
+	 * reads it under its own deadline, so this only runs the statement.
+	 */
+	readRecallDecayRows(): Promise<Array<{ memoryClass: string; halfLifeS: number; utilitySum: number; sampleCount: number; refreshedMs: number }>> {
+		return this.plane("recall.decay.read", async () => {
+			const rows = (await this.sql`select memory_class, half_life_s::float8 as half_life_s, utility_sum::float8 as utility_sum, sample_count::float8 as sample_count, (extract(epoch from refreshed_at) * 1000)::float8 as refreshed_ms from recall_decay_state`) as Array<{ memory_class: string; half_life_s: number; utility_sum: number; sample_count: number; refreshed_ms: number }>;
+			return rows.map((row) => ({ memoryClass: row.memory_class, halfLifeS: row.half_life_s, utilitySum: row.utility_sum, sampleCount: row.sample_count, refreshedMs: row.refreshed_ms }));
+		});
+	}
+
+	/**
+	 * Rewrites `recall_decay_state` (MF26) in one transaction: per listed memory kind, the count of its verdicts and of the positive ones, where a
+	 * verdict counts toward the kind of the entry its `item_key` names (`memory_entries.id`). A kind with no verdict is written with zero counts,
+	 * so its utility is the prior. Upserts only; never deletes.
+	 */
+	refreshRecallDecayState(write: { atMs: number; classes: ReadonlyArray<{ memoryClass: string; halfLifeS: number }>; positiveOutcomes: readonly string[] }): Promise<void> {
+		return this.plane("recall.decay.refresh", () =>
+			this.sql.begin(async (tx: SQL) => {
+				const totals = (await tx`select e.kind as memory_class, count(*)::float8 as sample_count, sum(case when f.outcome in ${this.sql([...write.positiveOutcomes])} then 1 else 0 end)::float8 as utility_sum from recall_feedback f join memory_entries e on e.id = f.item_key group by e.kind`) as Array<{ memory_class: string; sample_count: number; utility_sum: number }>;
+				for (const cls of write.classes) {
+					const total = totals.find((row) => row.memory_class === cls.memoryClass);
+					await tx`insert into recall_decay_state (memory_class, half_life_s, utility_sum, sample_count, refreshed_at) values (${cls.memoryClass}, ${cls.halfLifeS}, ${total?.utility_sum ?? 0}, ${total?.sample_count ?? 0}, ${new Date(write.atMs)}) on conflict (memory_class) do update set half_life_s = excluded.half_life_s, utility_sum = excluded.utility_sum, sample_count = excluded.sample_count, refreshed_at = excluded.refreshed_at`;
+				}
+			}),
+		);
+	}
+	// phase-116c:end
 
 	/**
 	 * The cross-repository operation log over this store's pool (phase 74): the operation and per-repository step state a

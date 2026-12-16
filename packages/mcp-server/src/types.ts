@@ -1,5 +1,7 @@
 /** Shared shapes for the substrate. Mirrors Notion §5.2 and §5.3. */
 
+import type { AdmissionRecord } from "./anda/write-admission.ts";
+
 /**
  * The 30 Agent Swarm agents, A01..A30 in order, one surface each.
  *
@@ -396,6 +398,8 @@ export interface MemoryWriteResult {
 	entry?: MemoryEntry;
 	/** Set when the key had already been spent: this reply is a replay, not a write. */
 	deduplicated?: boolean;
+	/** The write-admission decision (MF24), set in shadow and enforce mode once a new write was scored. */
+	admission?: AdmissionRecord;
 	strategy?: ConflictStrategy;
 	/** The entry a `conflict` collided with, or the one an `lww` write replaced. */
 	conflict_with?: string;

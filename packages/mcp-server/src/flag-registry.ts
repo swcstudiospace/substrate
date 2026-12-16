@@ -411,6 +411,12 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_RECALL_BANDIT", kind: "mode", plane: "cache", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the static source mix is served and no outcome moves the bandit state", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_RECALL_BANDIT_FLOOR", kind: "number", plane: "cache", default: "0.05", allowed: "a number in 0..1", unset: "0.05; under enforce each source keeps at least this share, capped at one fifth for the five sources", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES", kind: "number", plane: "cache", default: "30", allowed: "a non-negative integer", unset: "30 outcomes per intent before the bandit may move its mix; no outcome at all always serves the static mix", readBy: "mcp-server/config.ts", documented: false },
+	// phase-116a: v117 phase 116 (learning loops and cache intelligence). Both are off by default, and off is byte-identical to today.
+	{ name: "SUBSTRATE_CACHE_ADAPTIVE", kind: "toggle", plane: "cache", default: "off", allowed: "on | off (case- and space-insensitive; anything else is off)", unset: "off: every entry keeps its class TTL, no telemetry is read or written, and no entry carries an expiry", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "SUBSTRATE_RECALL_PREFETCH", kind: "toggle", plane: "cache", default: "off", allowed: "on | off (case- and space-insensitive; anything else is off)", unset: "off: no follow-up transition is learned and nothing is published on fabric.learn.prefetch", readBy: "mcp-server/config.ts", documented: false },
+	// phase-116c: v117 phase 116 (MF26 utility-driven recall decay). Off by default; off reads no decay state and ranks as today.
+	{ name: "SUBSTRATE_RECALL_DECAY", kind: "toggle", plane: "index", default: "off", allowed: "on | off (case- and space-insensitive; anything else is off)", unset: "off: memory search ranks by plane score with no utility-driven decay and reads no recall_decay_state", readBy: "mcp-server/config.ts", documented: false },
+	// phase-116c:end
 	{ name: "SUBSTRATE_LEDGER_ARCHIVE_GATE", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: the ledger TTL step runs without a verified-manifest gate", readBy: "mcp-server/greptime.ts", documented: false },
 	{ name: "SUBSTRATE_LEDGER_ARCHIVE_BUCKET", kind: "string", plane: "ledger", default: "none", allowed: "S3 bucket name", unset: "the archive gate refuses the ledger TTL step while SUBSTRATE_LEDGER_ARCHIVE_GATE=on", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_LEDGER_ARCHIVE_PREFIX", kind: "string", plane: "ledger", default: "ledger-archive/", allowed: "relative S3 key prefix", unset: "ledger-archive/ is the archive key prefix", readBy: "mcp-server/config.ts", documented: false },
@@ -940,6 +946,17 @@ export const FLAGS: readonly FlagSpec[] = [
 		readBy: "mcp-server/config.ts",
 		documented: true,
 		doc: "docs/memory-governance.md",
+	},
+	{
+		name: "SUBSTRATE_MEMORY_ADMISSION",
+		kind: "mode",
+		plane: "index",
+		default: "off",
+		allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)",
+		unset: "off: no decision is made and the write path is unchanged; shadow scores each new memory write (novelty x salience x source trust) and records the decision on the reply and in its audit event, changing no write; enforce also refuses a write that scores below the reject threshold as denied (admission.rejected), and writes admit and defer as off does (MF24)",
+		readBy: "mcp-server/config.ts",
+		documented: true,
+		doc: "docs/config-reference.md",
 	},
 	{
 		name: "SUBSTRATE_MEMORY_CONTRADICTIONS",

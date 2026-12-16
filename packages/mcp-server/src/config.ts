@@ -12,6 +12,7 @@ import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type Break
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
 import { classifyEndpoint, parseProxyAllow, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
+import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
 import { normalizeTtlSeconds } from "./lease.ts";
@@ -772,6 +773,16 @@ export interface SubstrateConfig {
 	/** `SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES`: outcomes an intent needs before the bandit may move its mix. Default 30. */
 	recallBanditMinSamples: number;
 	// phase-113a:end
+	// phase-116c:begin
+	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
+	recallDecay: boolean;
+	// phase-116c:end
+	// phase-116a:begin (v117 phase 116, learning loops and cache intelligence; both off by default)
+	/** `SUBSTRATE_CACHE_ADAPTIVE=on`: each adaptive cache class's write cap is learned from its hit and stale telemetry, and each adaptive entry carries its expiry (v117 phase 116, MF22). Off by default. */
+	cacheAdaptive: boolean;
+	/** `SUBSTRATE_RECALL_PREFETCH=on`: a recall's likely follow-up queries are published on `fabric.learn.prefetch` (v117 phase 116, MF23). Off by default. */
+	predictivePrefetch: boolean;
+	// phase-116a:end
 	/** DG-1b (`SUBSTRATE_DRAGONFLY_GATE=off|enforce`, default off: advisory only). Under `enforce` the read-through cache bypasses to its durable read while the last DG-1a verdict is neither `ok` nor `degraded`; `degraded` still serves, `off` never changes behaviour. */
 	dragonflyGate: "off" | "enforce";
 	/** Pattern-based cache preload (phase 47): `SUBSTRATE_CACHE_PRELOAD` (on | off, default off), `_TOP` (1..20, default 3) and `_S` (10..3600, default 300). See `preload.ts`. */
@@ -1015,6 +1026,8 @@ export interface SubstrateConfig {
 	memoryReflect: boolean;
 	/** `SUBSTRATE_MEMORY_CONTRADICTIONS` (off | shadow | enforce, default off): the contradiction pass and the brief's marks (MF11). */
 	memoryContradictions: ContradictionMode;
+	/** `SUBSTRATE_MEMORY_ADMISSION` (off | shadow | enforce, default off): the write-admission score on each new memory write (MF24). */
+	memoryAdmission: WriteAdmissionMode;
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -1390,6 +1403,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		recallBanditFloor: unitIntervalOr(env.SUBSTRATE_RECALL_BANDIT_FLOOR, 0.05),
 		recallBanditMinSamples: nonNegativeOr(env.SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES, 30),
 		// phase-113a:end
+		// phase-116c:begin (v117 phase 116, recall decay; off by default)
+		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-116c:end
+		// phase-116a:begin (v117 phase 116; off by default)
+		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",
+		predictivePrefetch: (env.SUBSTRATE_RECALL_PREFETCH?.trim().toLowerCase() ?? "") === "on",
+		// phase-116a:end
 		dragonflyGate: dragonflyGateOr(env.SUBSTRATE_DRAGONFLY_GATE),
 		cachePreload,
 		// uplift-5 U5-3
@@ -1455,6 +1475,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		...memoryLifecycleFromEnv(env.SUBSTRATE_MEMORY_LIFECYCLE),
 		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
 		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
+		memoryAdmission: parseWriteAdmissionMode(env.SUBSTRATE_MEMORY_ADMISSION),
 		// uplift-5 S5a
 		...skillsGovernanceFromEnv(env.SUBSTRATE_SKILLS_GOVERNANCE),
 		// Phase 72

@@ -26,6 +26,7 @@
  * testable without a Postgres: the SQL is thin, the decisions are not.
  */
 import { randomUUID } from "node:crypto";
+import { type AdmissionPorts, type AdmissionRecord, judgeWrite, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { canonicalJson, normalizeIdentifier, sha256Hex } from "./event.ts";
 import { isLessonWrite, lessonWriteIssue } from "./lesson-content.ts";
 import { classify } from "./memory-classify.ts";
@@ -270,6 +271,11 @@ export interface GovernanceDeps {
 	 * gate hashed before the flag existed. The gate does not read the environment.
 	 */
 	hashVersion?: "v1" | "v2";
+	/**
+	 * `SUBSTRATE_MEMORY_ADMISSION` (MF24) wired to the index and the TEI door. Absent when the mode is off, and then no
+	 * decision is made and the write path is the one it was before the flag.
+	 */
+	admission?: { mode: Exclude<WriteAdmissionMode, "off">; ports: AdmissionPorts };
 }
 
 function defaultId(prefix: string): string {
@@ -449,7 +455,7 @@ export async function governMemoryWrite(
 	request: MemoryWriteRequest,
 	deps: GovernanceDeps,
 ): Promise<MemoryWriteResult> {
-	const cut = { truncated: false };
+	const cut: { truncated: boolean; admission?: AdmissionRecord } = { truncated: false };
 	const result = await decide(request, deps, cut);
 	// Every reply says who the write was attributed to, on every outcome.
 	//
@@ -462,6 +468,7 @@ export async function governMemoryWrite(
 		writer: typeof request.writer === "string" ? request.writer.trim() : "",
 		// Only a write whose text the cap cut carries the cut. Every other reply has no such field.
 		...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
+		...(cut.admission ? { admission: cut.admission } : {}),
 	};
 	return answered;
 }
@@ -469,7 +476,11 @@ export async function governMemoryWrite(
 /** Everything but the attribution, which `governMemoryWrite` stamps on every reply. */
 type Decision = Omit<MemoryWriteResult, "writer">;
 
-async function decide(request: MemoryWriteRequest, deps: GovernanceDeps, cut: { truncated: boolean }): Promise<Decision> {
+async function decide(
+	request: MemoryWriteRequest,
+	deps: GovernanceDeps,
+	cut: { truncated: boolean; admission?: AdmissionRecord },
+): Promise<Decision> {
 	const { store } = deps;
 	const now = deps.now?.() ?? new Date();
 	const newId = deps.newId ?? defaultId;
@@ -806,6 +817,28 @@ async function decide(request: MemoryWriteRequest, deps: GovernanceDeps, cut: { 
 			deduplicated: true,
 			grant: grant.name,
 		};
+	}
+
+	// ── 4b. admission (MF24) ───────────────────────────────────────────────────
+	// After the claim, so a replayed key is answered from its record and is never scored again. Shadow records the
+	// decision and writes as it would without the flag. Enforce refuses a reject, and releases the claim so the key can be
+	// decided again; admit and defer write as they would without the flag.
+	if (deps.admission !== undefined) {
+		const record = await judgeWrite({ text, kind, scope: scope.canonical, trust: request.trust }, deps.admission.ports, deps.admission.mode);
+		cut.admission = record;
+		if (record.mode === "enforce" && record.decision === "reject") {
+			await store.releaseWrite(key, holder).catch(() => undefined);
+			return {
+				outcome: "denied",
+				reason: "admission.rejected",
+				remedy:
+					"The write scores below the admission threshold for its novelty, salience and source trust, so nothing was " +
+					"stored. Restate it with content the index does not already hold, or ask for a higher trust level.",
+				verified_persisted: false,
+				idempotency_key: key,
+				grant: grant.name,
+			};
+		}
 	}
 
 	/**
