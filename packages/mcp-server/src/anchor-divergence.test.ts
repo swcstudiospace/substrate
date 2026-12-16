@@ -226,7 +226,7 @@ function leaves(...hashes: string[]): HourLeaf[] {
 }
 
 function memoTx(memo: string | null): TransactionMemo {
-	return { memo, payer: null, payerSigned: false, err: null, fee: null, slot: null, blockTime: null };
+	return { memo, payer: "signer", payerSigned: true, err: null, fee: null, slot: null, blockTime: null };
 }
 
 interface SourceOptions {
@@ -249,7 +249,7 @@ function sourcesFor(options: SourceOptions): HeadSources {
 		options.onRpc?.();
 		return { transactionMemo: async () => memoTx(options.memo) };
 	};
-	return { greptime, timescale, devnet: { rpcUrl: options.rpcUrl ?? "https://api.devnet.solana.com", rpc, configured: options.configured ?? true } };
+	return { greptime, timescale, devnet: { rpcUrl: options.rpcUrl ?? "https://api.devnet.solana.com", rpc, configured: options.configured ?? true, trustedSigners: new Set(["signer"]) } };
 }
 
 describe("the sweep fails open per hour", () => {

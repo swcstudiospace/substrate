@@ -1,19 +1,19 @@
 {
-  "briefHash": "bb5ba64cbc923cf71ac73f98c5621bb3509d4730a22858634cc53b433a17fab0",
+  "briefHash": "201039007cd5207f18a21d4751a66a5d8358036feefb74f257620cd335bd84b0",
   "verdict": {
-    "briefHash": "bb5ba64cbc923cf71ac73f98c5621bb3509d4730a22858634cc53b433a17fab0",
+    "briefHash": "201039007cd5207f18a21d4751a66a5d8358036feefb74f257620cd335bd84b0",
     "repo": "swcstudiospace/substrate",
     "pr": 351,
-    "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
+    "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
     "round": 1,
     "score": {
-      "score": 0,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 5,
-      "openMinors": 1,
+      "openMajors": 4,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-receipts-store.ts PostgresMemoryReceiptStore and InMemoryMemoryReceiptStore do not implement MemoryReceiptStore.delete despite RECEIPT_DELETE_SQL existing unused, so rec",
-        "body": "packages/mcp-server/src/memory-receipts-store.ts PostgresMemoryReceiptStore and InMemoryMemoryReceiptStore do not implement MemoryReceiptStore.delete despite RECEIPT_DELETE_SQL existing unused, so recordAcceptedReceipt in memory-receipts.ts orphan-cleanup (insertWork.then delete) is a no-op in production and a deadline-landed insert leaves an orphan receipt",
+        "title": "packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-server/src/index-store.ts deleteEntry restores the predecessor with superseded_by=nu",
+        "body": "packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-server/src/index-store.ts deleteEntry restores the predecessor with superseded_by=null; the restored entry then resolves to no successor and is reported unknown, causing spurious supersession-unknown refusals in recallAsOf.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes as_of_seq/chain_head from global visible log before visibleToCaller filtering, leaking private-bank write count and last event_hash to",
-        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes as_of_seq/chain_head from global visible log before visibleToCaller filtering, leaking private-bank write count and last event_hash to any caller (pinned by mixed-bank test expecting global head)",
+        "title": "packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt log and verifies only callerVisible/query-matched receipts, contrary to the hea",
+        "body": "packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt log and verifies only callerVisible/query-matched receipts, contrary to the header's every-visible-receipt claim; callers learn the global private-bank write count and last event hash, and broken receipts outside the query do not refuse.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/index-store.ts deleteEntry returns true when removed.length===0 and returns false without removal when a successor exists, while memory-write.ts still answers denied receipt.fa",
-        "body": "packages/mcp-server/src/index-store.ts deleteEntry returns true when removed.length===0 and returns false without removal when a successor exists, while memory-write.ts still answers denied receipt.failed, leaving the denied entry live-readable but invisible to receipt cuts (fail-closed write not fail-closed read)",
+        "title": "packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite beyond the receipt deadline guarantee.",
+        "body": "packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite beyond the receipt deadline guarantee.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,50 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.test.ts hidden-successor test expects as_of_seq 0/chain_head null but implementation returns visible.at(-1) global seq, so the test/spec and code disagree an",
-        "body": "packages/mcp-server/src/memory-time-travel.test.ts hidden-successor test expects as_of_seq 0/chain_head null but implementation returns visible.at(-1) global seq, so the test/spec and code disagree and the suite cannot pass as shipped",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-5",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/index-store.ts deleteEntry deletes memory_receipts by dedupe_key alone without bank, so a compensated write can delete an unrelated bank's receipt sharing the same key",
-        "body": "packages/mcp-server/src/index-store.ts deleteEntry deletes memory_receipts by dedupe_key alone without bank, so a compensated write can delete an unrelated bank's receipt sharing the same key",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-6",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "38f2d5f9c7d668c356a7578846d72a16ca5fc44b",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/anchor-divergence.ts"
-        },
-        "title": "MF17 anchor provenance verifies inclusion only against the Greptime anchors row plus its hour leaves and never reads the devnet memo; MF19 divergence reads the devnet memo through the tx_sig named by ",
-        "body": "MF17 anchor provenance verifies inclusion only against the Greptime anchors row plus its hour leaves and never reads the devnet memo; MF19 divergence reads the devnet memo through the tx_sig named by that same untrusted row, so a consistently rewritten row whose tx_sig points at an attacker self-sent devnet memo passes both checks. The anchor lookup accepts any syntactically valid tx_sig, and the divergence detector then compares Greptime against the memo that tx_sig names (Timescale unknown/null never blocks agree).\n\nChain: 1) Attacker with Greptime anchor/ledger write rewrites hour-H leaves and the anchors row so root/event_count reproduce the forged set and sets tx_sig to the signature of a devnet self-transfer the attacker sent carrying the forged root as a memo (devnet is permissionless). 2) recallWithAnchorProof/attachAnchorProvenance recomputes merkleRootHex(leaves) against the rewritten row, verifies the Merkle proof and returns anchor verified with the attacker tx without transactionMemo. 3) headReadsFor/devnetHeadRead reads the Greptime row for H, calls transactionMemo(row.tx_sig), parses the same forged root and finds greptime head equal to devnet head; with Timescale head null (unconfigured/supported) or also rewritten this yields status agree and no fabric.alert.ledger enqueue. 4) Live memory_recall therefore serves forged content with an offline-verifying proof, defeating the verifiable-ledger guarantee; alert-only sweep cannot retroactively unmark it after the 24h window.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: anchor-provenance.ts extends loadHour with only HASH/SIGNATURE regex checks and imports no transactionMemo/devnet read, while anchor-divergence.ts devnetHeadRead derives the signature exclusively from greptime.anchorForPeriod(row.tx_sig) (the row under test).\" is not driver-verifiable and does not lift the ceiling",
+        "title": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot repro",
+        "body": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot reproduce the anchored root.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -137,7 +99,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.78"
+        "detail": "score 2 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -147,7 +109,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -162,7 +124,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -266,17 +228,17 @@
         }
       ]
     },
-    "synthesisAt": 1797389260105,
-    "signature": "76262aa4f5e6a3516c6767f85a34ced7d454f559c9b2e35e76dad0f94a0f507f"
+    "synthesisAt": 1797391390072,
+    "signature": "50fe5892e9335ab49411e61b2405dbe074522ee7245edb3752741bdbc697cb9a"
   },
   "panelScore": {
-    "score": 0,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 1,
+    "openMajors": 4,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -284,13 +246,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1.5,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 3,
+    "openMajors": 6,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -319,19 +281,18 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/anchor-divergence.ts|security|MF17 anchor provenance verifies inclusion only against the Greptime anchors row plus its hour leaves and never reads the",
-      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry deletes memory_receipts by dedupe_key alone without bank, so a compen",
-      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry returns true when removed.length===0 and returns false without remova",
-      "|correctness|packages/mcp-server/src/memory-receipts-store.ts PostgresMemoryReceiptStore and InMemoryMemoryReceiptStore do not implem",
-      "|correctness|packages/mcp-server/src/memory-time-travel.test.ts hidden-successor test expects as_of_seq 0/chain_head null but impleme",
-      "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf computes as_of_seq/chain_head from global visible log before vi"
+      "|correctness|packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so ",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt",
+      "|correctness|packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hu",
+      "|correctness|packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-serv"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anchor-provenance.ts|security|A Greptime rewrite that is self-consistent (leaves + anchors row recompute to a new root) is marked anchor:verified by a",
-      "packages/mcp-server/src/index-store.ts|correctness|IndexStore.deleteEntry returns true when removed.length===0, so governMemoryWrite reports the entry was removed even whe",
-      "packages/mcp-server/src/index-store.ts|security|PostgresMemoryReceiptStore exports RECEIPT_DELETE_SQL but implements no delete() method, so the late-landing compensatio",
-      "packages/mcp-server/src/memory-receipts-store.ts|correctness|MemoryReceiptStore.delete is optional and neither PostgresMemoryReceiptStore nor InMemoryMemoryReceiptStore implements i",
-      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf returns as_of_seq and chain_head computed over the unfiltered receipt log while visibleToCaller only filters "
+      "packages/mcp-server/src/memory-time-travel.ts|security|A single orphan, forgotten, or late-landed receipt poisons MF20 history globally: MF21 leaves the receipt row behind, th",
+      "packages/mcp-server/src/memory-time-travel.ts|security|MF20 exposes global receipt-log metadata (as_of_seq, chain_head, seq) computed before caller filtering, combining with h",
+      "packages/mcp-server/src/memory-time-travel.ts|security|`recallAsOf` computes `as_of_seq` and `chain_head` from the full time-visible receipt log before caller visibility is ap",
+      "packages/mcp-server/src/memory-write.ts|security|MF21 receipt compensation can leave a denied entry live, and MF17 recall then vouches for it as anchored while MF20/MF21",
+      "packages/mcp-server/src/service.ts|correctness|`supersessionOf` treats only `superseded_by === undefined` as no supersession, while `deleteEntry` restores a predecesso",
+      "packages/mcp-server/src/service.ts|security|The MF17 devnet read returns only the memo text, discarding the transaction's error, payer and payer-signed fields, and "
     ]
   },
   "perLens": [
@@ -344,7 +305,7 @@
     },
     {
       "lens": "ember",
-      "raised": 5,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -358,9 +319,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -372,7 +333,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-38f2d5f9c7d6",
+    "runId": "ci-swcstudiospace/substrate-351-246e8da2935d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

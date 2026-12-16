@@ -39,6 +39,11 @@ function portsFor(leaves: readonly string[], row: AnchorRow | null): AnchorProve
 	return {
 		readAnchorRow: async (periodStartMs) => (periodStartMs === HOUR_START ? row : null),
 		listHourLeafHashes: async (periodStartMs) => (periodStartMs === HOUR_START ? leaves : []),
+		readDevnetTransaction: async () =>
+			row === null
+				? null
+				: { memo: row.memo, payer: "devnet-signer", payerSigned: true, err: null, fee: null, slot: null, blockTime: null },
+		trustedSigners: new Set(["devnet-signer"]),
 	};
 }
 
@@ -99,7 +104,10 @@ describe("attachAnchorProvenance (MF17)", () => {
 			hourLeaves: async (startMs: number) =>
 				startMs === HOUR_START ? LEAVES.map((hash, i) => ({ event_id: `evt-${i}`, ingested_at: HOUR_START + i, hash })) : [],
 		};
-		const out = await attachAnchorProvenance([itemFor(3)], { ...anchorPortsOver(ledger), deadlineMs: 1_000 });
+		const out = await attachAnchorProvenance([itemFor(3)], {
+			...anchorPortsOver(ledger, async () => ({ memo: anchorRow().memo, payer: "devnet-signer", payerSigned: true, err: null, fee: null, slot: null, blockTime: null }), new Set(["devnet-signer"])),
+			deadlineMs: 1_000,
+		});
 
 		const anchor = anchorOf(out[0]);
 		if (anchor === "pending" || anchor === "failed") throw new Error("item should be anchored");

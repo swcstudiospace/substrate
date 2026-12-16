@@ -37,6 +37,8 @@ export interface MemoryReceipt {
 export interface MemoryReceiptStore {
 	find(bank: string, dedupeKey: string): Promise<MemoryReceipt | null>;
 	insert(receipt: MemoryReceipt): Promise<void>;
+	/** Compensation for a write whose receipt insert missed its deadline yet later landed: delete the row so the log holds no orphan whose left-join yields entry_id null. */
+	delete?(bank: string, dedupeKey: string): Promise<void>;
 }
 
 /** The receipt wiring the governance gate is handed. Absent or `enabled: false` means no store call. */
@@ -83,12 +85,18 @@ export async function recordAcceptedReceipt(
 		anchor_period: null,
 	};
 	const deadlineMs = wiring.deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS;
+	let insertPromise: Promise<void> | null = null;
 	try {
 		const existing = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
 		if (existing !== null) return "already-recorded";
-		await within(deadlineMs, wiring.store.insert(receipt));
+		insertPromise = wiring.store.insert(receipt);
+		await within(deadlineMs, insertPromise);
 		return "recorded";
 	} catch {
+		if (insertPromise !== null) {
+			await within(deadlineMs, insertPromise.catch(() => undefined)).catch(() => undefined);
+			if (wiring.store.delete !== undefined) await within(deadlineMs, wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined)).catch(() => undefined);
+		}
 		return "failed";
 	}
 }

@@ -182,8 +182,12 @@ export class FakeStore implements MemoryStore {
 	}
 
 	async deleteEntry(entryId: string): Promise<boolean> {
+		let hasSuccessor = false;
 		for (const row of this.rows.values()) {
-			if (row.entry.supersedes === entryId) return false;
+			if (row.entry.supersedes === entryId) {
+				hasSuccessor = true;
+				break;
+			}
 		}
 		let removed = false;
 		for (const [key, row] of [...this.rows]) {
@@ -191,11 +195,13 @@ export class FakeStore implements MemoryStore {
 			this.rows.delete(key);
 			removed = true;
 		}
-		if (!removed) return true;
-		for (const row of this.rows.values()) {
-			if (row.entry.superseded_by === entryId) {
-				const { superseded_by: _restored, ...restored } = row.entry;
-				row.entry = restored;
+		if (!removed) return false;
+		if (!hasSuccessor) {
+			for (const row of this.rows.values()) {
+				if (row.entry.superseded_by === entryId) {
+					const { superseded_by: _restored, ...restored } = row.entry;
+					row.entry = restored;
+				}
 			}
 		}
 		for (const record of this.writes.values()) {

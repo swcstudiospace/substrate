@@ -487,6 +487,8 @@ export async function governMemoryWrite(
 			answered.entry !== undefined && answered.deduplicated !== true
 				? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false)
 				: false;
+		// No receipt delete here: recordAcceptedReceipt already removes an orphan only when its insert was attempted, so an
+		// unconditional delete would remove a pre-existing good receipt when the failure happened on the find before any insert.
 		return {
 			...rest,
 			outcome: "denied",

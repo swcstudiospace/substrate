@@ -4412,7 +4412,21 @@ export class Substrate {
 		} finally {
 			clearTimeout(timer);
 		}
-		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
+		const readDevnetTransaction = async (txSig: string): Promise<TransactionMemo | null> => {
+			try {
+				const rpc = this.rpcOverride ?? createRpc({ url: this.config.solana.rpcUrl, timeoutMs: VERIFY_RPC_TIMEOUT_MS, attempts: VERIFY_RPC_ATTEMPTS, backoffMs: VERIFY_RPC_BACKOFF_MS });
+				return (await rpc.transactionMemo(txSig, "finalized")) ?? (await rpc.transactionMemo(txSig, "confirmed"));
+			} catch {
+				return null;
+			}
+		};
+		const trustedSigners = new Set<string>();
+		if (this.config.solana.signerSet != null) {
+			for (const entry of this.config.solana.signerSet) trustedSigners.add(entry.pubkey);
+		} else if (this.config.solana.pubkey !== null) {
+			trustedSigners.add(this.config.solana.pubkey);
+		}
+		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime, this.config.solana.problem === null ? readDevnetTransaction : undefined, trustedSigners), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
 		return {
 			...reply,
 			results: reply.results.map((hit, position) => {
@@ -5894,6 +5908,7 @@ export class Substrate {
 	/** Stops the sweep and closes the Timescale ledger it read through; closed once, since the field is cleared. Shutdown calls it. */
 	async stopLedgerDivergenceSweep(): Promise<void> {
 		this.divergenceSweep?.stop();
+		this.divergenceSweep = null;
 		this.ledgerDivergence = null;
 		const timescale = this.divergenceTimescale;
 		this.divergenceTimescale = null;
