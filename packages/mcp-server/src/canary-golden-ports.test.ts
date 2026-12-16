@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { NexusResult, RecallHit as NexusHit, RecallOutput } from "./anda/port.ts";
 import { type CanaryPlane, type CanaryPlanePort, RECALL_ALERT_SUBJECT } from "./canary-golden.ts";
 import { andaPlanePort, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
+import type { IntentParity } from "./canary-parity.ts";
 import type { GoldenSet } from "./canary-golden-set.ts";
 import type { HindsightResult, RecallHit } from "./planes/hindsight.ts";
 import type { PublishResult } from "./planes/nats.ts";
@@ -142,9 +143,31 @@ describe("runGoldenCanary (MF28)", () => {
 			regressions: [{ query: "deploy window", plane: "anda", missing: ["m1"] }],
 			unavailable: ["hindsight"],
 			alert: "published",
+			parity: [],
 		});
 		expect(published).toHaveLength(1);
 		expect(published[0]).toMatchObject({ subject: RECALL_ALERT_SUBJECT, dedupeKey: "canary-golden:run-1" });
 		expect(published[0]?.payload).toMatchObject({ kind: "canary-golden", run_id: "run-1", regressions: 1, unavailable_planes: ["hindsight"] });
+	});
+});
+
+describe("runGoldenCanary feeds the bandit (MF8)", () => {
+	test("each labelled intent is fed once; an unlabelled row feeds nothing; nothing is fed when the canary is off", async () => {
+		const set: GoldenSet = {
+			surface: "substrate",
+			rows: [
+				{ query: "deploy window", intent: "factual", expected: { anda: ["m1"] } },
+				{ query: "project codename", expected: { anda: ["m2"] } },
+			],
+		};
+		const fed: { intent: string; total: number }[] = [];
+		const onParity = async (feed: IntentParity): Promise<void> => {
+			fed.push({ intent: feed.intent, total: feed.report.totalExpected });
+		};
+		const planes = () => ({ anda: fixed(["m1", "m2"]), hindsight: unavailablePlanePort("off"), lightrag: unavailablePlanePort("off") });
+		await runGoldenCanary({ enabled: true, goldenFile: "/golden.json", load: () => set, planes, alerts: null, deadlineMs: 1000, runId: "run-feed", onParity });
+		expect(fed).toEqual([{ intent: "factual", total: 1 }]);
+		await runGoldenCanary({ enabled: false, goldenFile: "/golden.json", load: () => set, planes, alerts: null, deadlineMs: 1000, runId: "run-off", onParity });
+		expect(fed).toHaveLength(1);
 	});
 });
