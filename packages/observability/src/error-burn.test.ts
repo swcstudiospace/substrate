@@ -3,7 +3,21 @@ import { describe, expect, test } from "bun:test";
 import { MetricRegistry, type MetricSnapshot } from "./metrics.ts";
 import type { PlaneOutcome } from "./breaker.ts";
 import { SubstrateInstruments } from "./instruments.ts";
-import { evaluateErrorBurn, evaluateErrorBurnFromSnapshot, ERROR_BURN_ID } from "./error-burn.ts";
+import { errorBurnRate, evaluateErrorBurn, evaluateErrorBurnFromSnapshot, ERROR_BURN_ID } from "./error-burn.ts";
+
+describe("errorBurnRate", () => {
+	test("is the observed share as a multiple of its ceiling", () => {
+		expect(errorBurnRate(0.02, 0.01)).toBeCloseTo(2, 12);
+		expect(errorBurnRate(0.01)).toBeCloseTo(1, 12);
+		expect(errorBurnRate(0)).toBe(0);
+	});
+	test("has no multiple for a share outside 0..1 or a ceiling that is not positive", () => {
+		expect(errorBurnRate(-0.1)).toBeNull();
+		expect(errorBurnRate(1.5)).toBeNull();
+		expect(errorBurnRate(Number.NaN)).toBeNull();
+		expect(errorBurnRate(0.02, 0)).toBeNull();
+	});
+});
 
 describe("evaluateErrorBurn", () => {
 	test("healthy planes read ok", () => {

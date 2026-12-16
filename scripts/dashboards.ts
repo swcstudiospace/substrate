@@ -298,6 +298,17 @@ function planeItems(): Item[] {
 		{ kind: "chart", series: "plane.p95", title: "Plane call latency p95", note: `Per data plane (${PLANES.join(", ")}); a refused call (breaker open) carries no duration and is not in it.` },
 		{ kind: "chart", series: "docs.search", title: "Docs searches by outcome", note: "hit, empty or degraded searches per step.", stack: true, bars: true },
 		{ kind: "chart", series: "planning.transition", title: "Planning transitions by outcome", note: "One record per detected planning change: applied when the change reached the ledger, refused when it did not.", stack: true, bars: true },
+		// phase-117a:begin (v117 phase 117A, MF27 memory health; text only, since the scorecard has no history series yet)
+		{ kind: "row", title: "Memory health (MF27, off by default)" },
+		{
+			kind: "text",
+			title: "Memory health scorecard per bank",
+			content:
+				"**wh_v_memory_health** (Databend) gives one row per memory bank: staleness in days and the contradiction rate (MF11), read from the warehouse. " +
+				"Hit rate and utility (MF6) and the write rejection rate (MF24) have no per-bank feed in the warehouse, so the view reads them as NULL and the live scorecard reads them from the index store. " +
+				"The scorecard is computed only under SUBSTRATE_MEMORY_HEALTH=on. No chart is drawn, because the scorecard has no durable history series yet.",
+		},
+		// phase-117a:end
 		{ kind: "row", title: "Extended series (needs SUBSTRATE_METRICS_HISTORY_SERIES=extended)" },
 		{
 			kind: "chart",

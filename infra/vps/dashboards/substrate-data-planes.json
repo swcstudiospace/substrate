@@ -1655,6 +1655,34 @@
       },
       "id": 17,
       "panels": [],
+      "title": "Memory health (MF27, off by default)",
+      "type": "row"
+    },
+    {
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "id": 18,
+      "options": {
+        "content": "**wh_v_memory_health** (Databend) gives one row per memory bank: staleness in days and the contradiction rate (MF11), read from the warehouse. Hit rate and utility (MF6) and the write rejection rate (MF24) have no per-bank feed in the warehouse, so the view reads them as NULL and the live scorecard reads them from the index store. The scorecard is computed only under SUBSTRATE_MEMORY_HEALTH=on. No chart is drawn, because the scorecard has no durable history series yet.",
+        "mode": "markdown"
+      },
+      "title": "Memory health scorecard per bank",
+      "type": "text"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 75
+      },
+      "id": 19,
+      "panels": [],
       "title": "Extended series (needs SUBSTRATE_METRICS_HISTORY_SERIES=extended)",
       "type": "row"
     },
@@ -1701,9 +1729,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 67
+        "y": 76
       },
-      "id": 18,
+      "id": 20,
       "options": {
         "legend": {
           "calcs": [],
@@ -1822,9 +1850,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 67
+        "y": 76
       },
-      "id": 19,
+      "id": 21,
       "options": {
         "legend": {
           "calcs": [],
@@ -1929,9 +1957,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 75
+        "y": 84
       },
-      "id": 20,
+      "id": 22,
       "options": {
         "legend": {
           "calcs": [],
@@ -2050,9 +2078,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 75
+        "y": 84
       },
-      "id": 21,
+      "id": 23,
       "options": {
         "legend": {
           "calcs": [],
@@ -2171,9 +2199,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 83
+        "y": 92
       },
-      "id": 22,
+      "id": 24,
       "options": {
         "legend": {
           "calcs": [],
@@ -2292,9 +2320,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 83
+        "y": 92
       },
-      "id": 23,
+      "id": 25,
       "options": {
         "legend": {
           "calcs": [],
@@ -2399,9 +2427,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 91
+        "y": 100
       },
-      "id": 24,
+      "id": 26,
       "options": {
         "legend": {
           "calcs": [],
@@ -2506,9 +2534,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 91
+        "y": 100
       },
-      "id": 25,
+      "id": 27,
       "options": {
         "legend": {
           "calcs": [],
@@ -2613,9 +2641,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 99
+        "y": 108
       },
-      "id": 26,
+      "id": 28,
       "options": {
         "legend": {
           "calcs": [],
@@ -2720,9 +2748,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 99
+        "y": 108
       },
-      "id": 27,
+      "id": 29,
       "options": {
         "legend": {
           "calcs": [],

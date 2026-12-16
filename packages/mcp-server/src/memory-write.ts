@@ -289,6 +289,11 @@ export interface GovernanceDeps {
 	 * The wiring decides the flag and the store; the gate only hands it the accepted reply.
 	 */
 	receipts?: MemoryReceiptWiring;
+	/**
+	 * Subject prefixes whose `fact` writes supersede the standing entry under the same identity, instead of appending beside it
+	 * (the `lww` plan). Absent, nothing changes. Set only by a caller that owns the namespace, such as the lessons writer (MF30).
+	 */
+	supersedingSubjects?: readonly string[];
 }
 
 function defaultId(prefix: string): string {
@@ -917,7 +922,7 @@ async function decide(
 		// A fact with a subject still plans `append`, so a new corpus digest would land with `supersedes: null` and leave the
 		// previous row in force. Sharing a Hindsight document id does not retire the index row. `lww` looks up the standing
 		// entry and `insertEntry` retires it in the same transaction; no `expected_version` is required.
-		if (kind === "fact" && subject !== null && subject.startsWith("corpus-digest:")) {
+		if (kind === "fact" && subject !== null && (subject.startsWith("corpus-digest:") || (deps.supersedingSubjects ?? []).some((prefix) => subject.startsWith(prefix)))) {
 			plan = { ...plan, resolve: "lww" };
 		}
 		// Only a `verified-by-test` claim standing on a source event needs the ledger
