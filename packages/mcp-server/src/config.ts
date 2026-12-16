@@ -6,6 +6,7 @@
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
@@ -885,6 +886,8 @@ export interface SubstrateConfig {
 	fabricDataplane: FabricDataplaneSettings;
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
 	extraPlanes: ExtraPlaneSettings;
+	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
+	recallEnhance: RecallEnhanceSettings;
 	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
@@ -1512,6 +1515,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
+		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		andaCognition: andaCognitionFromEnv(env),
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
@@ -1905,6 +1909,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 		return trimmed;
 	} catch {
 		return null;
+	}
+}
+
+/** The v1.18 recall intelligence settings; a bad `SUBSTRATE_RECALL_HYBRID` refuses boot, naming the variable only. */
+function loadRecallEnhanceSettingsForBoot(env: Record<string, string | undefined>): RecallEnhanceSettings {
+	try {
+		return loadRecallEnhanceSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
 	}
 }
 

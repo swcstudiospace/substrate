@@ -3986,6 +3986,34 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * v1.18 NF10: the entries with these ids that a search by this caller may serve. The same rules as {@link searchMemoryPage}:
+	 * `agent:` rows only for the caller's own surface and repo, `graph:` rows only while their graph is registered, superseded rows
+	 * only when asked for, an optional scope, and the lifetime and repository-scope judgement of {@link IndexStore.servable}.
+	 * Order follows the `ids` argument; an id that is missing, hidden or expired is left out. Read-only.
+	 */
+	async memoryEntriesByIds(ids: readonly string[], scope: string | undefined, includeSuperseded: boolean, read: MemoryReadOptions): Promise<MemoryEntry[]> {
+		const distinct = [...new Set(ids)].slice(0, 200);
+		if (distinct.length === 0) return [];
+		const agentScope = `agent:${(normalizeIdentifier(read.surface) ?? "unattributed").toLowerCase()}`;
+		const agentRepo = normalizeIdentifier(read.repo);
+		return this.plane("memory.vector-resolve", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where id in ${this.sql(distinct)}
+				  ${scope === undefined ? this.sql`` : this.sql`and scope = ${scope}`}
+				  ${includeSuperseded ? this.sql`` : this.sql`and superseded_by is null`}
+				  ${agentRepo === null ? this.sql`and lower(scope) not like 'agent:%'` : this.sql`and (lower(scope) not like 'agent:%' or (lower(scope) = ${agentScope} and repo = ${agentRepo}))`}
+				  and (scope not like 'graph:%' or exists (select 1 from graph_index g where g.graph_id = substring(memory_entries.scope from 7)))`) as Array<Record<string, unknown>>;
+			const served = await this.servable(rows, read);
+			const byId = new Map(served.map((entry) => [entry.id, entry]));
+			return distinct.flatMap((id) => {
+				const entry = byId.get(id);
+				return entry === undefined ? [] : [entry];
+			});
+		});
+	}
+
+	/**
 	 * One page of a search, newest first, and the cursor for the page after it.
 	 *
 	 * Ordered `created desc, id desc`. `created` alone is not an order: `now()` is the

@@ -240,6 +240,8 @@ import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
+import { anyRecallEnhance } from "./recall-enhance.ts";
+import { RecallEnhanceRuntime, type RecallEnhanceStats } from "./recall-enhance-runtime.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
@@ -251,7 +253,7 @@ import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.t
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
 // phase-114a:begin
 import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
-import { SHARED_SPACE } from "./anda/port.ts";
+import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
 import { formationQueueJournalPath } from "./anda/wiring.ts";
 // phase-114a:end
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
@@ -1872,6 +1874,9 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
+	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
+	private recallEnhancer: RecallEnhanceRuntime | null = null;
+	private kindUtility: { at: number; map: ReadonlyMap<string, { utility: number }> } | null = null;
 	// phase-116a:begin
 	/** MF23: learns recall follow-ups and publishes them on `fabric.learn.prefetch`. Built in the constructor; inert unless SUBSTRATE_RECALL_PREFETCH is on and the NATS plane is not off. */
 	private readonly predictivePrefetch: PredictivePrefetch;
@@ -2029,6 +2034,10 @@ export class Substrate {
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
 			andaFetch?: FetchLike;
+			// phase-120a:begin
+			/** Tests inject the v1.18 planes (a fake `fetch` under them); production starts them through `startExtraPlanes`. */
+			extraPlanes?: ExtraPlanes;
+			// phase-120a:end
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
 			docFormationStore?: FabricStore;
@@ -2255,6 +2264,30 @@ export class Substrate {
 		if (docsOn && docStore === null) process.stderr.write("[substrate] anda docs: no fabric store (no Postgres URL); doc formation is not registered\n");
 		this.docFormation = docStore === null ? null : createDocFormation(true, { store: docStore, port: this.andaClient, surface: "docs" });
 		// phase-114b:end
+		this.extraPlanes = stores?.extraPlanes ?? null;
+		// phase-120a:begin
+		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
+		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
+			? null
+			: new RecallEnhanceRuntime({
+					settings: config.recallEnhance,
+					qdrant: () => this.extraPlanes?.qdrant ?? null,
+					embed: async (texts) => {
+						const result = await this.teiClient.embed(texts);
+						return result.ok ? result.vectors.map((v) => Array.from(v)) : null;
+					},
+					concepts: async (query, surface) => {
+						const space = spaceForSurface(surface);
+						if (space === null) return [];
+						const recalled = await this.andaClient.recall({ space, query, limit: 5 });
+						return recalled.ok ? recalled.value.hits.map((h) => h.concept) : [];
+					},
+					resolveEntries: (ids, scope, includeSuperseded, read) => (this.index === null ? Promise.resolve([]) : this.index.memoryEntriesByIds(ids, scope, includeSuperseded, read)),
+					utilityOfKind: (kind) => this.kindUtility?.map.get(kind)?.utility ?? null,
+					epoch: () => this.cache.epoch,
+					now: Date.now,
+				});
+		// phase-120a:end
 		// phase-114a:begin
 		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; it needs the Nexus wiring and a Greptime ledger.
 		const sleepLedger = this.greptime;
@@ -4213,6 +4246,9 @@ export class Substrate {
 				...this.expiryKey(includeExpired),
 				// F3: the warehouse merge mode changes the reply, so it is in the key when not off. Empty under off, so those keys stand.
 				...(this.config.warehouseMemoryMerge === "off" ? {} : { warehouseMemoryMerge: this.config.warehouseMemoryMerge }),
+				// phase-120b:begin: the switches that change the reply are in the key when on; empty while all are off, so today's keys stand.
+				...this.recallEnhanceArgs(),
+				// phase-120b:end
 			},
 			// The merged search holds a Hindsight recall, so under `narrow` it lists the recall generation too.
 			generations: this.memoryGenerations(true),
@@ -4221,6 +4257,22 @@ export class Substrate {
 			// must not sit in the cache: the next search re-probes the plane.
 			store: (merged) => !merged.degraded,
 			load: async () => {
+				// phase-120b:begin
+				const enhance = this.recallEnhancer;
+				const early =
+					enhance === null
+						? null
+						: await enhance.early({
+								namespace: RecallEnhanceRuntime.namespaceOf({ surface, scope: scope ?? undefined, limit, includeSuperseded: includeSuperseded ?? false, repo: callerRepo, shape: JSON.stringify(this.expiryKey(includeExpired)) }),
+								query,
+								surface,
+								scope: scope ?? undefined,
+								includeSuperseded: includeSuperseded ?? false,
+								read,
+								limit,
+							});
+				if (early?.served) return early.served;
+				// phase-120b:end
 				// F3: the warehouse leg starts with the others, in parallel, under the warehouse client's own timeout; off starts nothing.
 				// phase-113b: the intent route sizes each leg; off, every leg is called as before.
 				const mix = await this.recallMixFor(query);
@@ -4231,8 +4283,14 @@ export class Substrate {
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
 				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, ...(limit !== undefined ? { limit } : {}) });
-				if (warehouseRead === null) return withAnda;
-				return this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
+				const base = warehouseRead === null ? withAnda : this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
+				// phase-120b:begin
+				if (enhance === null || early === null || early.served !== null) return base;
+				if (this.config.recallEnhance.rerank) await this.refreshKindUtility();
+				const finished = await enhance.finish(early.context, base);
+				enhance.remember(early.context, finished);
+				return finished;
+				// phase-120b:end
 			},
 		});
 		// phase-113b: MF10 `because` lines ride the merged answer; off, `withBecause` returns it unchanged.
@@ -4246,6 +4304,30 @@ export class Substrate {
 			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
 	}
+
+	// phase-120c:begin
+	/** The cache-key part for the recall intelligence switches that change a reply: hybrid mode, rerank, explain. Semantic cache, negative memory and expansion change no reply the exact path would not also give. */
+	private recallEnhanceArgs(): { recallEnhance?: string } {
+		const s = this.config.recallEnhance;
+		const parts = [s.hybrid !== "off" ? `hybrid=${s.hybrid}` : "", s.rerank ? "rerank" : "", s.explain ? "explain" : ""].filter((p) => p !== "");
+		return parts.length === 0 ? {} : { recallEnhance: parts.join(",") };
+	}
+
+	/** NF11: the per-kind feedback utility rerank reads (MF26's decay state), refreshed at most every ten minutes. With no index nothing is read. */
+	private async refreshKindUtility(): Promise<void> {
+		const index = this.index;
+		if (index === null) return;
+		const now = Date.now();
+		if (this.kindUtility !== null && now - this.kindUtility.at < 600_000) return;
+		const classes = await loadRecallDecayState(index, now).catch(() => null);
+		this.kindUtility = { at: now, map: classes ?? new Map() };
+	}
+
+	/** v1.18 phase 120: the recall intelligence counters, or null with every switch off. */
+	recallEnhanceStats(): RecallEnhanceStats | null {
+		return this.recallEnhancer?.stats() ?? null;
+	}
+	// phase-120c:end
 
 	/**
 	 * Wave B recall composition (F2) over a `memory_search` the service is already answering. In shadow
@@ -11618,6 +11700,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
