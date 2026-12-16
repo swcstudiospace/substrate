@@ -126,6 +126,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_NATS_URL` | string | unset | nats:// (loopback hosts only) or tls:// URL with a host | required while SUBSTRATE_NATS is shadow or enforce, and boot refuses without it or with a non-loopback nats:// URL; ignored while SUBSTRATE_NATS is off | mcp-server/config.ts | no |
 | `SUBSTRATE_RECALL_FEEDBACK` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: memory_feedback is refused feedback-disabled and recall ids are not recorded | mcp-server/config.ts | no |
 | `SUBSTRATE_RECALL_DECAY` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: memory search ranks by plane score with no utility-driven decay and reads no recall_decay_state | mcp-server/config.ts | no |
+| `SUBSTRATE_MEMORY_HEALTH` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: the memory health scorecard reads no bank counts and reports disabled | mcp-server/config.ts | no |
 | `SUBSTRATE_PG_URL` | secret-ref | none | postgres URL | no index: graph, memory and brief sources are unavailable. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_PG_POOL_MAX` | number | 8 | 1..50 (clamped) | 8 | mcp-server/index-store.ts | yes |
 | `SUBSTRATE_PG_CONNECT_TIMEOUT_MS` | number | 2000 | 200..60000 (clamped) | 2000 ms | mcp-server/index-store.ts | yes |
@@ -166,6 +167,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_MEMORY_REFLECT` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no consolidation pass runs and no timer starts; on: one daily pass writes an observation per scope for the previous UTC day's decision and fact memories, through the governed write path (MF9). See `docs/memory-governance.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_MEMORY_ADMISSION` | mode | off | off \| shadow \| enforce (case- and space-insensitive; anything else is off) | off: no decision is made and the write path is unchanged; shadow scores each new memory write (novelty x salience x source trust) and records the decision on the reply and in its audit event, changing no write; enforce also refuses a write that scores below the reject threshold as denied (admission.rejected), and writes admit and defer as off does (MF24). See `docs/config-reference.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_MEMORY_CONTRADICTIONS` | mode | off | off \| shadow \| enforce (case- and space-insensitive; anything else is off) | off: nothing is read or written; shadow logs the conflicting pairs it finds and writes nothing; enforce revises each older conflicting assertion in Anda with a supersession marker and marks it superseded_by in the brief, and never deletes (MF11). See `docs/memory-governance.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_LESSONS` | mode | off | off \| shadow \| enforce (case- and space-insensitive; anything else is off) | off: nothing is read or written; shadow distills and scores each lesson and records what would be written, writing nothing; enforce writes each lesson through the governed gate, superseding a standing lesson under the same subject instead of duplicating it (MF30) | mcp-server/lessons.ts, mcp-server/config.ts | no |
 
 ## Cache (loopback redis)
 
@@ -225,6 +227,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_CANARY_GOLDEN` | mode | off | off \| on (case- and space-insensitive; anything else is off) | off: no canary plane is called, no fabric.alert.recall is published and no timer is armed | mcp-server/config.ts | no |
 | `HINDSIGHT_URL` | secret-ref | none | Hindsight base URL | no recall plane: memory_search skips Hindsight, retain is not forwarded. See `docs/data-planes.md` | mcp-server/planes/hindsight.ts | yes |
 | `HINDSIGHT_API_KEY` | secret-ref | none | API key | no recall plane. See `docs/data-planes.md` | mcp-server/planes/hindsight.ts | yes |
 | `HINDSIGHT_BANK_PREFIX` | string | sub- | bank name prefix | sub-. See `docs/data-planes.md` | mcp-server/planes/hindsight.ts | yes |
@@ -371,6 +374,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_ANOMALY_DETECT` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no source's latency or error-rate series is read and no fabric.alert.anomaly alert is published | mcp-server/config.ts | no |
 | `SUBSTRATE_RAILWAY_BUDGET_USD` | number | 50 | positive USD per month | 50: the owner's ceiling; a projected monthly total above it reads over-budget. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
 | `SUBSTRATE_RAILWAY_PROJECT_IDS` | list | none | comma separated Railway project ids | no project is summed; the cost report has no usage to price. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
 | `SUBSTRATE_RAILWAY_PRICE_CPU_USD` | number | none | positive USD per vCPU unit, cents kept | unpriced: a CPU line with usage and no price makes the cost status unpriced; no price is assumed. See `docs/data-planes.md` | mcp-server/railway.ts | yes |

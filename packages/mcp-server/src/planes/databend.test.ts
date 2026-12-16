@@ -320,6 +320,7 @@ describe("coverage", () => {
 					{ table: "wh_v_anda_recall_perf", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_contradictions", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_memory_clusters", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_memory_health", rows: 0, newestIngestedAt: null },
 				],
 				docsStale: 0,
 				docsProvenanceMissing: 0,
