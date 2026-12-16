@@ -18,6 +18,7 @@ import { normalizeTtlSeconds } from "./lease.ts";
 import { parseNatsMode, type NatsMode } from "./planes/nats.ts";
 import { LEGACY_ENV_KEYS } from "./legacy-env.ts";
 import { LINEAR_API_URL } from "./linear.ts";
+import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
 import { NOTION_API_URL } from "./notion.ts";
@@ -761,6 +762,16 @@ export interface SubstrateConfig {
 	cacheSwr: "off" | "shadow" | "enforce";
 	/** How old a last-good brief may be and still be served stale, s (`SUBSTRATE_CACHE_SWR_WINDOW_S`, default 30, max 300). */
 	cacheSwrWindowS: number;
+	// phase-113a:begin
+	/** `SUBSTRATE_RECALL_FEEDBACK=on`: `memory_feedback` stores verdicts and recall ids are recorded as issued (v117 phase 113, MF6). Off by default. */
+	recallFeedback: boolean;
+	/** `SUBSTRATE_RECALL_BANDIT`: `shadow` or `enforce` (v117 phase 113, MF8). Unset, blank or anything else is `off`. */
+	recallBandit: "off" | "shadow" | "enforce";
+	/** `SUBSTRATE_RECALL_BANDIT_FLOOR`: the least share of the mix any source keeps under enforce, in [0, 1]. Default 0.05. */
+	recallBanditFloor: number;
+	/** `SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES`: outcomes an intent needs before the bandit may move its mix. Default 30. */
+	recallBanditMinSamples: number;
+	// phase-113a:end
 	/** DG-1b (`SUBSTRATE_DRAGONFLY_GATE=off|enforce`, default off: advisory only). Under `enforce` the read-through cache bypasses to its durable read while the last DG-1a verdict is neither `ok` nor `degraded`; `degraded` still serves, `off` never changes behaviour. */
 	dragonflyGate: "off" | "enforce";
 	/** Pattern-based cache preload (phase 47): `SUBSTRATE_CACHE_PRELOAD` (on | off, default off), `_TOP` (1..20, default 3) and `_S` (10..3600, default 300). See `preload.ts`. */
@@ -779,6 +790,8 @@ export interface SubstrateConfig {
 	 * `problems` are the boot warnings for a value that was refused or capped (`contextualRecallConfigWarnings`).
 	 */
 	contextualRecall: ContextualRecallSettings;
+	/** MF7 / MF10: `SUBSTRATE_RECALL_INTENT` routes the recall fan-out by query intent; `SUBSTRATE_RECALL_CAUSAL` adds verified `because:` lines. Both off unless on. */
+	recallRouting: { intent: boolean; causal: boolean };
 	// uplift-2 R5
 	/**
 	 * Ledger chain cache, chain-tip lookback, write-probe cadence and opt-in TTL,
@@ -998,6 +1011,10 @@ export interface SubstrateConfig {
 	hindsightInventory: InventoryConfig;
 	/** `HINDSIGHT_MENTAL_MODELS`: the models the weekly refresh names (fail-open). Parsed by `loadMentalModelConfig` below. */
 	mentalModels: MentalModelSettings;
+	/** `SUBSTRATE_MEMORY_REFLECT=on` (default off): the daily consolidation pass (MF9). Read by `memory-reflect.ts`. */
+	memoryReflect: boolean;
+	/** `SUBSTRATE_MEMORY_CONTRADICTIONS` (off | shadow | enforce, default off): the contradiction pass and the brief's marks (MF11). */
+	memoryContradictions: ContradictionMode;
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -1367,12 +1384,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// uplift-4 S4
 		cacheSwr: cacheSwrOr(env.SUBSTRATE_CACHE_SWR),
 		cacheSwrWindowS: Math.min(300, positiveOr(env.SUBSTRATE_CACHE_SWR_WINDOW_S, 30)),
+		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
+		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
+		recallBandit: recallBanditOr(env.SUBSTRATE_RECALL_BANDIT),
+		recallBanditFloor: unitIntervalOr(env.SUBSTRATE_RECALL_BANDIT_FLOOR, 0.05),
+		recallBanditMinSamples: nonNegativeOr(env.SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES, 30),
+		// phase-113a:end
 		dragonflyGate: dragonflyGateOr(env.SUBSTRATE_DRAGONFLY_GATE),
 		cachePreload,
 		// uplift-5 U5-3
 		requestPath: loadRequestPathSettings(env),
 		// v1.6 phase 57c
 		contextualRecall: loadContextualRecallSettings(env),
+		// MF7 / MF10: the recall intent router and causal enrichment, both off unless on
+		recallRouting: { intent: toggleOn(env.SUBSTRATE_RECALL_INTENT), causal: toggleOn(env.SUBSTRATE_RECALL_CAUSAL) },
 		// uplift-2 R5
 		ledger: loadLedgerSettings(env),
 		// uplift-4 S2
@@ -1428,6 +1453,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		realmStateDir: typeof env.SUBSTRATE_REALM_STATE_DIR === "string" && env.SUBSTRATE_REALM_STATE_DIR.trim() !== "" ? env.SUBSTRATE_REALM_STATE_DIR.trim() : null,
 		...hashVersionFromEnv(env.SUBSTRATE_HASH_VERSION),
 		...memoryLifecycleFromEnv(env.SUBSTRATE_MEMORY_LIFECYCLE),
+		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
+		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
 		// uplift-5 S5a
 		...skillsGovernanceFromEnv(env.SUBSTRATE_SKILLS_GOVERNANCE),
 		// Phase 72
@@ -1688,6 +1715,15 @@ function nonNegativeOr(raw: string | undefined, fallback: number): number {
 	const value = Number(raw?.trim());
 	return raw !== undefined && raw.trim() !== "" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
+
+// phase-113a:begin
+/** `SUBSTRATE_RECALL_BANDIT` (MF8): `shadow` or `enforce`, case- and space-insensitive; anything else, blank included, is `off`. */
+function recallBanditOr(raw: string | undefined): "off" | "shadow" | "enforce" {
+	const value = raw?.trim().toLowerCase();
+	return value === "shadow" || value === "enforce" ? value : "off";
+}
+
+// phase-113a:end
 
 /** uplift-2 R1: a finite number > 0, floored; anything else (0 included) is the default. */
 function positiveOr(raw: string | undefined, fallback: number): number {

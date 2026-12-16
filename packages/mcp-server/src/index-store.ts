@@ -12,6 +12,11 @@ import { callPlane, type PlaneGate } from "@substrate/observability";
 import type { CandidateEntry } from "./context-matrix-gate.ts";
 import { normalizeIdentifier } from "./event.ts";
 import { type FabricOutbox, type OutboxMessage, postgresFabricTx } from "./fabric-outbox.ts";
+// phase-113a:begin
+import type { RecallFeedbackRow, RecallFeedbackWrite, RecallFeedbackWriteResult, RecallIssuedWrite } from "./recall-feedback.ts";
+import type { RecallIntent } from "./brief-recall-intent.ts";
+import type { BanditArmWrite, BanditSnapshotRow } from "./recall-bandit.ts";
+// phase-113a:end
 import {
 	TERMINAL_GRAPH_STATUSES,
 	executeSweep,
@@ -1559,6 +1564,50 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (consumer, dedupe_key)
 			)`,
 	},
+	// phase-113a:begin
+	// v117 phase 113 (MF6): recall utility feedback. `recall_issued` holds one row per recall id the fan-out answered, with the writer it
+	// answered; `recall_feedback` holds one verdict per (recall_id, item_key). Both are additive: two new tables with primary keys, and no
+	// existing table or column is touched. Nothing writes them until SUBSTRATE_RECALL_FEEDBACK is on.
+	{
+		version: 67,
+		name: "recall_feedback_and_issued",
+		phase: "expand",
+		down: `drop table if exists recall_feedback; drop table if exists recall_issued`,
+		sql: `
+			create table if not exists recall_issued (
+				recall_id    text primary key,
+				created_at   timestamptz not null,
+				caller_scope text not null
+			);
+			create table if not exists recall_feedback (
+				recall_id  text not null,
+				item_key   text not null,
+				source     text not null,
+				intent     text not null,
+				outcome    text not null constraint recall_feedback_outcome_check check (outcome in ('used', 'ignored', 'helpful', 'contradicted')),
+				created_at timestamptz not null,
+				primary key (recall_id, item_key)
+			)`,
+	},
+	// v117 phase 113 (MF8): the durable copy of the recall source bandit's arms. The live masses are in Dragonfly; each reward upserts its
+	// arm here, never lowering it, and a cold start restores from it. Additive: one new table with a primary key. Nothing writes it until
+	// SUBSTRATE_RECALL_BANDIT is shadow or enforce. Alpha and beta are fractional (a graded F20 reward adds a fraction), hence double precision.
+	{
+		version: 68,
+		name: "recall_bandit_snapshot",
+		phase: "expand",
+		down: `drop table if exists recall_bandit_snapshot`,
+		sql: `
+			create table if not exists recall_bandit_snapshot (
+				intent     text not null,
+				source     text not null,
+				alpha      double precision not null check (alpha >= 1),
+				beta       double precision not null check (beta >= 1),
+				updated_at timestamptz not null,
+				primary key (intent, source)
+			)`,
+	},
+	// phase-113a:end
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1636,6 +1685,11 @@ function toReconcileHold(row: Record<string, unknown>): ReconcileNodeHold {
 	};
 }
 
+// phase-113a:begin
+/** One `recall_feedback` row as the driver returns it; `created_at` is a Date, or text. */
+type FeedbackRecord = { recall_id: string; item_key: string; source: string; intent: string; outcome: string; created_at: unknown };
+
+// phase-113a:end
 export class IndexStore implements MemoryStore {
 	private readonly sql: SQL;
 	private readonly gate: PlaneGate | null;
@@ -1680,6 +1734,68 @@ export class IndexStore implements MemoryStore {
 			return rows;
 		});
 	}
+
+	// phase-113a:begin
+	/**
+	 * Records a recall answer's id as issued to `write.caller` (MF6, migration 67). The id hashes the caller, so a repeat of the same id is
+	 * the same fact and changes nothing.
+	 */
+	recordRecallIssued(write: RecallIssuedWrite): Promise<void> {
+		return this.plane("recall.issued", async () => {
+			await this.sql`insert into recall_issued (recall_id, created_at, caller_scope) values (${write.recallId}, ${new Date(write.atMs)}, ${write.caller}) on conflict (recall_id) do nothing`;
+		});
+	}
+
+	/**
+	 * Stores one recall verdict (MF6) in one transaction. An id not issued to `write.caller` is `unknown-recall`. Otherwise the row is inserted,
+	 * or, when the pair already holds one, that row comes back as `repeated`. Only a newly inserted row is announced, through the fabric outbox
+	 * when it is wired: SUBSTRATE_FABRIC_OUTBOX on and SUBSTRATE_NATS not off. That is the same outbox the lease writes enqueue through.
+	 */
+	recordRecallFeedback(write: RecallFeedbackWrite, announce: (row: RecallFeedbackRow) => OutboxMessage): Promise<RecallFeedbackWriteResult> {
+		const outbox = this.leaseOutbox;
+		return this.plane("recall.feedback", () =>
+			this.sql.begin(async (tx: SQL): Promise<RecallFeedbackWriteResult> => {
+				const issued = await tx`select 1 from recall_issued where recall_id = ${write.recallId} and caller_scope = ${write.caller}`;
+				if (issued.length === 0) return { status: "unknown-recall" };
+				const [fresh] = (await tx`insert into recall_feedback (recall_id, item_key, source, intent, outcome, created_at) values (${write.recallId}, ${write.itemKey}, ${write.source}, ${write.intent}, ${write.outcome}, ${new Date(write.atMs)}) on conflict (recall_id, item_key) do nothing returning recall_id, item_key, source, intent, outcome, created_at`) as Array<FeedbackRecord>;
+				if (fresh !== undefined) {
+					const row = this.feedbackRow(fresh);
+					if (outbox !== null) await outbox.enqueue(postgresFabricTx(tx), announce(row));
+					return { status: "stored", row };
+				}
+				const [existing] = (await tx`select recall_id, item_key, source, intent, outcome, created_at from recall_feedback where recall_id = ${write.recallId} and item_key = ${write.itemKey}`) as Array<FeedbackRecord>;
+				if (existing === undefined) throw new Error("recall_feedback: the conflicting row is not visible");
+				return { status: "repeated", row: this.feedbackRow(existing) };
+			}),
+		);
+	}
+
+	/** A `recall_feedback` row as the store hands it back. `created_at` is a Date from the driver, or text. */
+	private feedbackRow(record: FeedbackRecord): RecallFeedbackRow {
+		return { recallId: record.recall_id, itemKey: record.item_key, source: record.source, intent: record.intent, outcome: record.outcome, createdAt: timestamp(record.created_at) };
+	}
+
+	/**
+	 * The snapshot arms of one intent (MF8 cold start). The read is a plain select on the migration 68 table, bounded by the pool's
+	 * statement timeout like the other index reads. The bandit filters the rows to the sources it asks for.
+	 */
+	readBanditArms(intent: RecallIntent): Promise<ReadonlyArray<BanditSnapshotRow>> {
+		return this.plane("recall.bandit.read", async () => {
+			const rows = (await this.sql`select source, alpha::float8 as alpha, beta::float8 as beta from recall_bandit_snapshot where intent = ${intent}`) as Array<BanditSnapshotRow>;
+			return rows;
+		});
+	}
+
+	/**
+	 * Upserts one bandit arm's counts (MF8, migration 68). The row only moves forward: a write with fewer observations than the stored row
+	 * leaves it alone, so an older write that loses a race cannot lower the snapshot.
+	 */
+	recordBanditArm(write: BanditArmWrite): Promise<void> {
+		return this.plane("recall.bandit", async () => {
+			await this.sql`insert into recall_bandit_snapshot (intent, source, alpha, beta, updated_at) values (${write.intent}, ${write.source}, ${write.alpha}, ${write.beta}, ${new Date(write.atMs)}) on conflict (intent, source) do update set alpha = excluded.alpha, beta = excluded.beta, updated_at = excluded.updated_at where recall_bandit_snapshot.alpha + recall_bandit_snapshot.beta <= excluded.alpha + excluded.beta`;
+		});
+	}
+	// phase-113a:end
 
 	/**
 	 * The cross-repository operation log over this store's pool (phase 74): the operation and per-repository step state a

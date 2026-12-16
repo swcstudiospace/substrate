@@ -59,6 +59,9 @@ export const REAL_ALLOWLISTS: ContractAllowlists = {
 	destructive: {},
 	tables: {
 		schema_migrations: "the migration ledger that IndexStore.migrate() creates itself; it is not archive data",
+		recall_issued: "step 67 holds the recall ids the fan-out answered, to the writer each was answered to; the feedback write checks it. A recall is re-issued by the next query, not restored from an archive, and adding a table changes the schema hash every earlier archive was verified against",
+		recall_feedback: "step 67 holds the readers' utility verdicts on recall items (SUBSTRATE_RECALL_FEEDBACK, off by default): advisory input to the source bandit, stored once per (recall_id, item_key). A lost row only costs learning it collects again, and adding a table changes the schema hash every earlier archive was verified against",
+		recall_bandit_snapshot: "step 68 is the durable copy of the recall source bandit's counts; the live counts are in Dragonfly and the next outcomes rebuild any lost arm. It stays outside the archive's closed table list, since adding a table changes the schema hash every earlier archive was verified against",
 		skills_registry: "step 17 predates the archive's closed table list and is not part of it; archiving it is a separate change",
 		planning_steering_audit: "step 33 is an opt-in (steering-audit), append-only steering audit table; it is not part of the archive's closed table list and archiving it is a separate change",
 		worktrees: "step 36 is the worktree registry, rebuilt by the next report from each host; archiving stale paths would only restore them, and the closed table list stays as it is",

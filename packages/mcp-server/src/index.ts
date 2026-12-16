@@ -46,6 +46,9 @@ import { DROPPED_METRIC, MetricsHistorySampler } from "./metrics-history.ts";
 import { DocsLagTimer } from "./docs-lag-timer.ts";
 import { createWatchdog, livezUrlFor } from "./watchdog.ts";
 import { MentalModelRefresh } from "./mental-model-refresh.ts";
+// phase-113c:begin
+import type { MemoryReflectJob } from "./memory-reflect.ts";
+// phase-113c:end
 import { hindsightFromEnv, hindsightOp } from "./planes/hindsight.ts";
 
 let config: SubstrateConfig;
@@ -178,6 +181,10 @@ const { watchdog } = createWatchdog(process.env, livezUrlFor(config.host, config
 // Memory governance: the weekly mental-model refresh is built inside the listen callback, after startRecall.
 // Until then it is null, so a signal that arrives first has nothing to stop.
 let mentalModelRefresh: MentalModelRefresh | null = null;
+// phase-113c:begin
+// MF9 consolidation and MF11 contradiction passes: null unless one of their flags is on.
+let memoryMaintenance: MemoryReflectJob | null = null;
+// phase-113c:end
 
 server.listen(config.port, config.host, () => {
 	const stores = [migration.index ? "index" : null, migration.greptime ? "greptime" : null]
@@ -212,6 +219,12 @@ server.listen(config.port, config.host, () => {
 		emit: (event) => substrate.emit(event),
 	});
 	if (mentalModelRefresh.start()) process.stdout.write(`[substrate] mental-model refresh: ${config.mentalModels.models.length} model(s), every 7 days\n`);
+	// phase-113c:begin
+	memoryMaintenance = substrate.memoryMaintenanceJob();
+	if (memoryMaintenance?.start()) {
+		process.stdout.write(`[substrate] memory maintenance: every 24 h, consolidation ${config.memoryReflect ? "on" : "off"}, contradictions ${config.memoryContradictions}\n`);
+	}
+	// phase-113c:end
 });
 
 /** How long the final OTLP export may take before shutdown stops waiting for it. */
@@ -233,6 +246,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		substrate.stopRetrievalSweep();
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
+		// phase-113c:begin
+		memoryMaintenance?.stop();
+		// phase-113c:end
 		// Cancelled first and awaited with the flush below: no ping after shutdown began,
 		// and a stuck systemd-notify child is killed rather than outliving the process.
 		const watchdogStopped = watchdog.stop();
@@ -274,6 +290,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					docsLagTimer.flush(),
 					substrate.planningRefreshIdle(),
 					mentalModelRefresh?.flush(),
+					// phase-113c:begin
+					memoryMaintenance?.flush(),
+					// phase-113c:end
 					watchdogStopped,
 					recallStopped,
 					planningStopped,

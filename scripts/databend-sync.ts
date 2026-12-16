@@ -284,7 +284,15 @@ export function databendConfigFromEnv(env: Record<string, string | undefined> = 
 /** The memory-recent view name, built in two parts so this script never spells the locked prefix. */
 export const MEMORY_RECENT_VIEW = "wh_v_memory" + "_recent";
 /** The warehouse view names, in DDL order. Mirrors WH_VIEWS in the plane client module. */
-export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf"] as const;
+export const WH_VIEWS = [MEMORY_RECENT_VIEW, "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions"] as const;
+
+/**
+ * The SQL twin of `normalizeAssertion` (memory-contradiction.ts): lowercase, ASCII letters, digits and whitespace only,
+ * whitespace runs collapsed to one space, trimmed. POSIX classes keep backslashes out of the SQL string literals.
+ */
+function normalizedTextSql(column: string): string {
+	return `trim(regexp_replace(regexp_replace(lower(${column}), '[^a-z0-9[:space:]]', ''), '[[:space:]]+', ' '))`;
+}
 
 /** The shared-contract warehouse DDL, one statement per table, `IF NOT EXISTS` throughout. */
 export function buildSchemaSql(database: string): string[] {
@@ -414,6 +422,9 @@ export function buildSchemaSql(database: string): string[] {
 		wh_v_anda_sessions: `SELECT session_id, min(CASE WHEN kind = 'session.start' THEN ts END) AS started_at, max(CASE WHEN kind = 'session.end' THEN ts END) AS ended_at, CASE WHEN max(CASE WHEN kind = 'session.end' THEN ts END) IS NULL THEN NULL ELSE datediff('second', min(CASE WHEN kind = 'session.start' THEN ts END), max(CASE WHEN kind = 'session.end' THEN ts END)) END AS duration_seconds FROM ${database}.wh_events WHERE kind IN ('session.start', 'session.end') AND session_id != '' GROUP BY session_id`,
 		wh_v_anda_decisions_daily: `SELECT date_trunc('day', decided_at) AS day, count(*) AS decision_count, count(CASE WHEN tx_ref != '' THEN 1 END) AS tx_present_count, CAST(count(CASE WHEN tx_ref != '' THEN 1 END) AS DOUBLE) / count(*) AS tx_present_rate FROM ${database}.wh_anda_decisions GROUP BY day`,
 		wh_v_swarm_handoffs: `SELECT ts, session_id, graph_id, summary, event_id FROM ${database}.wh_events WHERE kind = 'handoff'`,
+		// MF11: one row per conflicting pair. Within a conflict key (scope, kind, normalised subject) the newest entry wins;
+		// each older entry whose normalised body differs from the winner's is paired with it, as detectContradictions does.
+		wh_v_contradictions: `WITH base AS (SELECT entry_id, scope, kind, ${normalizedTextSql("subject")} AS subj, ${normalizedTextSql("body")} AS body, created_at FROM ${database}.wh_memory WHERE subject IS NOT NULL), keyed AS (SELECT entry_id, scope, kind, subj, body, created_at, row_number() OVER (PARTITION BY scope, kind, subj ORDER BY created_at DESC, entry_id DESC) AS rn FROM base WHERE subj <> '') SELECT concat(o.scope, '|', o.kind, '|', o.subj) AS conflict_key, o.scope AS scope, o.kind AS kind, o.entry_id AS older_id, n.entry_id AS newer_id, o.created_at AS older_created_at, n.created_at AS newer_created_at FROM keyed AS o JOIN keyed AS n ON o.scope = n.scope AND o.kind = n.kind AND o.subj = n.subj AND n.rn = 1 AND o.rn > 1 AND o.body <> n.body`,
 		wh_v_sync_dlq_trend: `SELECT date_trunc('day', failed_at) AS day, source, count(*) AS failure_count FROM ${database}.wh_sync_dlq GROUP BY day, source`,
 		wh_v_graph_progress: `SELECT graph_id, count(*) AS total_steps, count(CASE WHEN step_state IN ('completed', 'canceled', 'cancelled', 'done') THEN 1 END) AS done_count, count(CASE WHEN step_state = 'blocked' THEN 1 END) AS blocked_count FROM ${database}.wh_graph_steps GROUP BY graph_id`,
 		wh_v_resource_stale: `SELECT resource_kind, count(*) AS stale_count, array_agg(resource_id) AS sample_ids FROM ${database}.wh_resources WHERE datediff('day', updated_at, now()) > 90 GROUP BY resource_kind`,

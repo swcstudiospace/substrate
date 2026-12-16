@@ -56,6 +56,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_recall: GATED("scopedRepoRefusal: the named repository must be granted"),
 	memory_search: GATED("scopedRepoRefusal for a named repository; memoryReplyInGrant filters the entries before the reply (derived hits are not yet filtered, RS-07)"),
 	memory_verify: GATED("memoryVerify: the reader's repository must be granted before the index is read"),
+	memory_feedback: GATED("recordRecallFeedback: the writer must hold a memory write grant, and the recall id must have been issued to that writer; any other id answers unknown-recall"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
 	events_query: GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),

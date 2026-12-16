@@ -321,6 +321,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	docs_lightrag_query: "read",
 	docs_rag_state: "read",
 	memory_write: "write",
+	memory_feedback: "write",
 	events_emit: "write",
 	htil_ask: "write",
 	htil_answer: "write",
