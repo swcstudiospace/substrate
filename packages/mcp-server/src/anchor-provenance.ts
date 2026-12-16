@@ -24,7 +24,7 @@
  * What "anchored" means here: the anchors row exists and its root and count are reproduced by the
  * event's own leaves. The transaction is the row's `tx_sig`; it is not re-read from the cluster here.
  */
-import { hourIso, hourStart, merkleProofHex, merkleRootHex, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
+import { hourIso, hourStart, merkleProofHex, merkleRootHex, parseMemo, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
 import type { AnchorRow, GreptimeClient } from "./greptime.ts";
 import { DEFAULT_MAX_LEAVES } from "./checkpoint-verify.ts";
 
@@ -61,12 +61,14 @@ export interface AnchorableItem {
 	provenance?: RecallProvenance;
 }
 
-/** The two reads a lookup makes, both injected: the anchors row of an hour, and the hour's leaf hashes. */
+/** The reads a lookup makes, all injected: the anchors row of an hour, the hour's leaf hashes, and the devnet memo. */
 export interface AnchorProvenancePorts {
 	/** The anchors row for the hour starting at `periodStartMs`, or null when the hour has none. */
 	readAnchorRow(periodStartMs: number): Promise<AnchorRow | null>;
 	/** The event hashes of the hour starting at `periodStartMs`, in ingest order, at most `limit`. */
 	listHourLeafHashes(periodStartMs: number, limit: number): Promise<readonly string[]>;
+	/** The devnet memo committed by `txSig`, or null when the cluster does not know it. Absent means the devnet head is unknown: never a verified proof. */
+	readDevnetMemo?(txSig: string): Promise<string | null>;
 }
 
 export interface AttachAnchorProvenanceDeps extends AnchorProvenancePorts {
@@ -84,6 +86,7 @@ interface AnchoredHour {
 	tx: string;
 	leaves: readonly string[];
 	reproduces: boolean;
+	devnet: "ok" | "mismatch" | "unknown";
 }
 
 /** The two reads the existing Greptime store offers an anchor lookup: an hour's anchors row and its leaves. */
@@ -118,7 +121,7 @@ async function loadHour(ports: AnchorProvenancePorts, periodStartMs: number): Pr
 		if (!SIGNATURE_RE.test(row.tx_sig)) return null;
 		const leaves = await ports.listHourLeafHashes(periodStartMs, row.event_count);
 		if (leaves.length !== row.event_count) return null;
-		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: rootReproduced(leaves, row.root, row.event_count) };
+		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: rootReproduced(leaves, row.root, row.event_count), devnet: await devnetState(ports, periodStartMs, row) };
 	} catch {
 		return null;
 	}
@@ -134,10 +137,28 @@ function rootReproduced(leaves: readonly string[], root: string, count: number):
 	}
 }
 
+/** The devnet memo's verdict on the hour: `unknown` when it cannot be read, `mismatch` when it commits another root or count, else `ok`. */
+async function devnetState(ports: AnchorProvenancePorts, periodStartMs: number, row: AnchorRow): Promise<"ok" | "mismatch" | "unknown"> {
+	if (ports.readDevnetMemo === undefined) return "unknown";
+	let memo: string | null;
+	try {
+		memo = await ports.readDevnetMemo(row.tx_sig);
+	} catch {
+		return "unknown";
+	}
+	if (memo === null) return "unknown";
+	const parsed = parseMemo(memo);
+	if (parsed === null) return "mismatch";
+	const count = (parsed as { count?: unknown }).count;
+	if (parsed.periodStartMs !== periodStartMs || parsed.rootHex !== row.root || count !== row.event_count) return "mismatch";
+	return "ok";
+}
+
 /** The anchor for one item: `pending` when it is not in the hour, `failed` when the hour's leaves do not reproduce its root. */
 function anchorFor(hour: AnchoredHour | null, eventHash: string): AnchorProof | "pending" | "failed" {
 	if (hour === null) return "pending";
-	if (!hour.reproduces) return "failed";
+	if (hour.devnet === "unknown") return "pending";
+	if (!hour.reproduces || hour.devnet === "mismatch") return "failed";
 	const index = hour.leaves.indexOf(eventHash);
 	if (index === -1) return "pending";
 	try {

@@ -20,6 +20,8 @@ export const RECEIPT_FIND_SQL =
 export const RECEIPT_INSERT_SQL =
 	"insert into memory_receipts (bank, dedupe_key, event_hash, anchor_period) values ($1, $2, $3, $4) on conflict (bank, dedupe_key) do nothing";
 
+export const RECEIPT_DELETE_SQL = "delete from memory_receipts where bank = $1 and dedupe_key = $2";
+
 /**
  * The read side of the receipt table: the log in order, for `as_of` time travel, and a lookup by event hash, for the
  * verifier. Both are reads only; neither writes a row.
@@ -133,6 +135,14 @@ export class PostgresMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 		}
 	}
 
+	async delete(bank: string, dedupeKey: string): Promise<void> {
+		try {
+			await this.#sql.unsafe(RECEIPT_DELETE_SQL, [bank, dedupeKey]);
+		} catch (error) {
+			throw driverError(error, "could not delete a memory receipt");
+		}
+	}
+
 	async list(): Promise<LoggedReceipt[]> {
 		let rows: LogRow[];
 		try {
@@ -187,6 +197,10 @@ export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 		checkReceipt(receipt);
 		const key = rowKey(receipt.bank, receipt.dedupe_key);
 		if (!this.#rows.has(key)) this.#rows.set(key, { receipt: { ...receipt }, recordedAt: this.#now() });
+	}
+
+	async delete(bank: string, dedupeKey: string): Promise<void> {
+		this.#rows.delete(rowKey(bank, dedupeKey));
 	}
 
 	async list(): Promise<LoggedReceipt[]> {

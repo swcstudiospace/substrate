@@ -184,19 +184,19 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 
 	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
 	const items: AsOfItem[] = [];
-	for (const [index, { receipt }] of callerVisible.entries()) {
+	for (const { receipt, seq } of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		items.push({ id: candidate.id, text: redact(candidate.text), seq: index + 1, at: receipt.recorded_at });
+		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
 	}
 	const head = callerVisible.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: head === undefined ? 0 : callerVisible.length,
+		as_of_seq: head === undefined ? 0 : head.seq,
 		chain_head: head?.receipt.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};

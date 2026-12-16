@@ -37,6 +37,8 @@ export interface MemoryReceipt {
 export interface MemoryReceiptStore {
 	find(bank: string, dedupeKey: string): Promise<MemoryReceipt | null>;
 	insert(receipt: MemoryReceipt): Promise<void>;
+	/** Compensation for a write whose receipt insert missed its deadline yet later landed: delete the row so the log holds no orphan whose left-join yields entry_id null. */
+	delete?(bank: string, dedupeKey: string): Promise<void>;
 }
 
 /** The receipt wiring the governance gate is handed. Absent or `enabled: false` means no store call. */

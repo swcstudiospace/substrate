@@ -165,11 +165,12 @@ export function rootOfLeaves(leaves: readonly { hash: string }[]): string | null
 	return merkleRootHex(leaves.map((leaf) => leaf.hash));
 }
 
-/** The root a devnet anchor memo committed for `periodStartMs`. Null when the memo is absent, malformed, or names another hour. */
-export function rootOfMemo(memo: string | null, periodStartMs: number): string | null {
+/** The root a devnet anchor memo committed for `periodStartMs`. Null when the memo is absent, malformed, names another hour, or commits another count. */
+export function rootOfMemo(memo: string | null, periodStartMs: number, expectedCount?: number): string | null {
 	if (memo === null) return null;
 	const parsed = parseMemo(memo);
 	if (parsed === null || parsed.periodStartMs !== periodStartMs) return null;
+	if (expectedCount !== undefined && (parsed as { count?: unknown }).count !== expectedCount) return null;
 	return parsed.rootHex;
 }
 
@@ -197,7 +198,7 @@ function devnetHeadRead(sources: HeadSources): HeadRead {
 		if (row === null) return null;
 		const rpc = devnet.rpc();
 		const memo = (await rpc.transactionMemo(row.tx_sig, "finalized")) ?? (await rpc.transactionMemo(row.tx_sig, "confirmed"));
-		return rootOfMemo(memo?.memo ?? null, periodStartMs);
+		return rootOfMemo(memo?.memo ?? null, periodStartMs, row.event_count);
 	};
 }
 

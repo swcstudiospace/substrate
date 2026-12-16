@@ -5952,6 +5952,7 @@ export class Substrate {
 	/** Stops the sweep and closes the Timescale ledger it read through; closed once, since the field is cleared. Shutdown calls it. */
 	async stopLedgerDivergenceSweep(): Promise<void> {
 		this.divergenceSweep?.stop();
+		this.divergenceSweep = null;
 		this.ledgerDivergence = null;
 		const timescale = this.divergenceTimescale;
 		this.divergenceTimescale = null;
