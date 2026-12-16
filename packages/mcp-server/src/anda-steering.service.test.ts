@@ -101,7 +101,9 @@ describe("steering directives with the attention switch (phase 114)", () => {
 		const authority = createTestLiveSessionAuthority({ nowMs: T0 });
 		const session = await issueLiveSession(authority, { caller: OPERATOR });
 		const substrate = substrateOver(fake, { SUBSTRATE_ANDA_ATTENTION: "on" }, authority);
-		const queued = await substrate.steering.inbox!.enqueue({
+		const inbox = substrate.steering.inbox;
+		if (!inbox) throw new Error("the steering inbox is wired when the substrate has a steering store");
+		const queued = await inbox.enqueue({
 			id: elementId,
 			author: { principalId: "omp", kind: "human" },
 			createdAtMs: T0,

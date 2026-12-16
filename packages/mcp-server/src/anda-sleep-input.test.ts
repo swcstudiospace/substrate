@@ -86,15 +86,9 @@ describe("readAndaSleepInput", () => {
 		expect(input?.formedSinceLastSleep).toBe(2);
 	});
 
-	test("a malformed resolved line is skipped: the remaining lines still decide", async () => {
-		const journalPath = journalWith([resolvedAt(NOW - HOUR), { id: "bad", surface: "claude-code", action: "resolved" }]);
-		const input = await readAndaSleepInput({ history: historyWith(new Date(NOW - 3 * HOUR).toISOString(), null), journalPath, deadlineMs: 2_000, now: () => NOW });
-		expect(input?.formedSinceLastSleep).toBe(1);
-	});
-
-	test("a journal with only a malformed resolved line decides with nothing formed", async () => {
+	test("an unreadable resolved line fails open rather than counting a guess", async () => {
 		const journalPath = journalWith([{ id: "bad", surface: "claude-code", action: "resolved" }]);
-		expect(await readAndaSleepInput({ history: historyWith(null, null), journalPath, deadlineMs: 2_000, now: () => NOW })).toEqual({ formedSinceLastSleep: 0, hoursSinceFull: 0, hasFormed: false });
+		expect(await readAndaSleepInput({ history: historyWith(null, null), journalPath, deadlineMs: 2_000, now: () => NOW })).toBeNull();
 	});
 
 	test("a journal longer than the window counts at most the cap, inside the deadline, and the scope decision is unchanged", async () => {
