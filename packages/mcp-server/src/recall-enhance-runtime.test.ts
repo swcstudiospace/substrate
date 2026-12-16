@@ -38,7 +38,7 @@ async function rig(settings: Partial<RecallEnhanceSettings>, opts: { concepts?: 
 		store.set(e.id, e);
 		await plane.upsert(`substrate_${e.kind}_v1`, [{ id: `p-${e.id}`, vector, payload: { entry_id: e.id, bank: e.kind } }]);
 	};
-	return { rt, put, embedCalls, bump: () => { epoch += 1; }, port };
+	return { rt, put, drop: (id: string) => { store.delete(id); }, embedCalls, bump: () => { epoch += 1; }, port };
 }
 
 describe("hybrid (NF10)", () => {
@@ -155,14 +155,26 @@ describe("semantic cache (NF13) and negative memory (NF14)", () => {
 		const r = await rig({ semanticCache: true });
 		const first = await r.rt.early(ctx());
 		expect(first.served).toBeNull();
+		// The cached entry is still servable: a hit is re-checked against the index before it is returned.
+		await r.put(entry("a", "cached answer"), [1, 0]);
 		const answer = merged([entry("a", "cached answer")]);
 		if (first.served === null) r.rt.remember(first.context, answer);
 		const again = await r.rt.early(ctx({ query: "how to deploy?" }));
-		expect(again.served).toBe(answer);
+		expect(again.served).toMatchObject({ entries: [{ id: "a" }], degraded: false });
 		expect((await r.rt.early(ctx({ namespace: "other-surface" }))).served).toBeNull();
 		r.bump();
 		expect((await r.rt.early(ctx())).served).toBeNull();
 		expect(r.rt.stats().semanticCache).toMatchObject({ hits: 1 });
+	});
+	test("a cached entry the caller can no longer be served (expired, superseded, hidden) is a miss, not a stale hit", async () => {
+		const r = await rig({ semanticCache: true });
+		const first = await r.rt.early(ctx());
+		await r.put(entry("a", "cached answer"), [1, 0]);
+		if (first.served === null) r.rt.remember(first.context, merged([entry("a", "cached answer")]));
+		expect((await r.rt.early(ctx())).served).not.toBeNull();
+		r.drop("a");
+		expect((await r.rt.early(ctx())).served).toBeNull();
+		expect(r.rt.stats().semanticCache).toMatchObject({ hits: 1, misses: 2 });
 	});
 	test("an empty answer is remembered and a repeat skips the fan-out until a write", async () => {
 		const r = await rig({ negative: true });
