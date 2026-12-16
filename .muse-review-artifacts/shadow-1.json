@@ -1,106 +1,38 @@
 {
-  "briefHash": "b0ece04657e076d2ce9187fd65cffb8a17702132af840781e6bf97b6dce183cf",
+  "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
   "verdict": {
-    "briefHash": "b0ece04657e076d2ce9187fd65cffb8a17702132af840781e6bf97b6dce183cf",
+    "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
     "repo": "swcstudiospace/substrate",
-    "pr": 357,
-    "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
+    "pr": 361,
+    "headSha": "c0514af18354ec52737268219c41af2be4ab1d43",
     "round": 1,
     "score": {
-      "score": 1,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 4,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
-        "incumbent",
-        "ai-security"
+        "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 357,
-        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===null returns true, so non-query-matching private receipts advance as_of_seq and ar",
-        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===null returns true, so non-query-matching private receipts advance as_of_seq and are exposed via chain_head event_hash bypassing visibleToCaller; head receipt is also never verified since verifyLinks runs only over returnedReceipts, so chain_head can point to an unverified/broken receipt",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 357,
-        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 reveal count/existence of caller-invisible receipts between visible ones, leakin",
-        "body": "packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 reveal count/existence of caller-invisible receipts between visible ones, leaking private volume despite as_of_seq/chain_head ignore-private claim",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/substrate",
-        "pr": 357,
-        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joins to null and verifyLinks reports chain-broken; receipt-unverified hash-mismatc",
-        "body": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joins to null and verifyLinks reports chain-broken; receipt-unverified hash-mismatch branch is unreachable in production",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/substrate",
-        "pr": 357,
-        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor hidden at every instant, but code verifies only returnedReceipts and service supe",
-        "body": "packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor hidden at every instant, but code verifies only returnedReceipts and service supersessionOf returns hidden with at so predecessor is returned before successor creation; head fallback ?? callerVisible.at(-1) reintroduces excluded hidden receipt as head",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 19 files"
+        "detail": "5 parts across 33 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.72"
+        "detail": "score 5 confidence 0.88"
       },
       {
         "stage": "claude",
@@ -109,7 +41,7 @@
       },
       {
         "stage": "security",
-        "status": "failed",
+        "status": "ran",
         "detail": "0 trio findings"
       },
       {
@@ -120,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
-        "status": "failed",
-        "detail": "the AI security pass did not return JSON"
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -229,32 +161,33 @@
         }
       ]
     },
-    "synthesisAt": 1797403092627,
-    "signature": "01e6e2786670b8435f2479cb3a666cdee3d21e355b335d96beb9bdf71093a85f"
+    "synthesisAt": 1797418487589,
+    "signature": "b7218276a7a297809b2c729f180028b9e6218b63fbf64b04a8cff5277b291510"
   },
   "panelScore": {
-    "score": 1,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
-      "incumbent",
-      "ai-security"
+      "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 3,
+    "openMajors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -272,29 +205,19 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joi",
-      "|correctness|packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor h",
-      "|correctness|packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 ",
-      "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===nu"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/memory-receipts-store.ts|correctness|RECEIPT_LOG_SQL joins on `w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash`, so a hash mismatch joins to",
-      "packages/mcp-server/src/memory-receipts-store.ts|security|RECEIPT_LOG_SQL join on w.entry_hash=r.event_hash turns a hash-mismatched ledger write into null entry_id/entry_hash, wh",
-      "packages/mcp-server/src/memory-time-travel.ts|correctness|Header/PLAN state verification runs over every visible receipt, but `recallAsOf` builds `callerVisible` from `visibleCan",
-      "packages/mcp-server/src/memory-time-travel.ts|security|Head search assumes a receipt with no query candidate is visible (`const cand = candidates.find(...); if (cand===undefin",
-      "packages/mcp-server/src/memory-time-travel.ts|security|`visible` assigns `seq: index+1` from the global log order and items retain that global `seq`, so a caller-invisible rec",
-      "packages/mcp-server/src/memory-time-travel.ts|security|as_of retains global log seq for returned items and derives as_of_seq/chain_head from global log position, so caller-inv"
+      "packages/mcp-server/src/embedding-sync.ts|correctness|runEmbeddingSync checks findIds before prepare ensures collections, so a first sync against a missing collection fails p"
     ]
   },
   "perLens": [
@@ -307,9 +230,9 @@
     },
     {
       "lens": "ember",
-      "raised": 4,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -335,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-357-a247aeb0b36b",
+    "runId": "ci-swcstudiospace/substrate-361-c0514af18354",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

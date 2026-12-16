@@ -5,6 +5,8 @@
  * Deployment reads /etc/substrate/substrate.env via the systemd unit's
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
+import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
@@ -881,6 +883,8 @@ export interface SubstrateConfig {
 	corpus: CorpusSettings;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
+	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
+	extraPlanes: ExtraPlaneSettings;
 	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
@@ -1507,6 +1511,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
+		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		andaCognition: andaCognitionFromEnv(env),
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
@@ -1900,6 +1905,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 		return trimmed;
 	} catch {
 		return null;
+	}
+}
+
+/** The v1.18 plane settings; a plane that is not off without a valid URL refuses boot, naming the variable only. */
+function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>): ExtraPlaneSettings {
+	try {
+		return loadExtraPlaneSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
 	}
 }
 

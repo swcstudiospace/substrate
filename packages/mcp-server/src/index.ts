@@ -135,6 +135,7 @@ substrate.startRetrievalSweep();
 await substrate.startSteering();
 
 // v1.17 phase 112: the NATS plane and the outbox relay, only when SUBSTRATE_NATS is not off. Off never calls the seam, so nothing dials.
+await substrate.startExtraPlanes(config.extraPlanes);
 await bootFabricDataplane(config.fabricDataplane, (servers) => substrate.startFabricDataplane(servers));
 
 // uplift-4 S6: the durable metrics history, only under SUBSTRATE_METRICS_HISTORY=on.

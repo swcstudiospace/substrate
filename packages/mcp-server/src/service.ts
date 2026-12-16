@@ -239,6 +239,8 @@ import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, p
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
+import { ExtraPlanes } from "./extra-planes.ts";
+import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
@@ -343,7 +345,7 @@ import { createDocFormation, type DocFormation, type DocFormationResult } from "
 import { settleLaneOutcome, type LaneClaim } from "./anda-playbook.ts";
 import type { DocReference, GraphEvent } from "./anda/graph-cognition.ts";
 import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
-import type { FabricStore } from "./fabric-outbox.ts";
+import type { FabricStore, Publish } from "./fabric-outbox.ts";
 import type { LaneOutcome } from "./anda/session-cognition.ts";
 // phase-114b:end
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
@@ -1868,6 +1870,8 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
+	private extraPlanes: ExtraPlanes | null = null;
 	// phase-116a:begin
 	/** MF23: learns recall follow-ups and publishes them on `fabric.learn.prefetch`. Built in the constructor; inert unless SUBSTRATE_RECALL_PREFETCH is on and the NATS plane is not off. */
 	private readonly predictivePrefetch: PredictivePrefetch;
@@ -5338,7 +5342,7 @@ export class Substrate {
 		}
 		const relay = new FabricRelay({
 			outbox: this.fabricOutbox,
-			publish: plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane),
+			publish: this.withCdcSink(plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane)),
 			intervalMs: NATS_RELAY_INTERVAL_MS,
 			deadlineMs: NATS_RELAY_DRAIN_MS,
 			onError: (cause) => process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`),
@@ -5347,8 +5351,42 @@ export class Substrate {
 		this.fabricRelay = relay;
 	}
 
+	/**
+	 * v1.18 phase 119: starts the Qdrant, Redpanda and ClickHouse planes and, with `SUBSTRATE_VECTOR_SYNC` on, the embedding sync.
+	 * Every plane off returns at once and constructs nothing. Call before `startFabricDataplane` so the CDC sink is ready.
+	 */
+	async startExtraPlanes(settings: ExtraPlaneSettings): Promise<void> {
+		if (!anyExtraPlane(settings)) return;
+		const planes = await ExtraPlanes.start(settings);
+		this.extraPlanes = planes;
+		const index = this.index;
+		if (!settings.vectorSync || planes.qdrant === null || index === null) return;
+		let cursor: string | null = null;
+		planes.startVectorSync({
+			deps: {
+				loadCursor: async () => cursor,
+				saveCursor: async (next) => { cursor = next; },
+				readBatch: async (from, limit) => {
+					const read = await index.memoryEntriesAfterCursor(from, limit);
+					return { nextCursor: read.nextCursor, entries: read.entries.map((e) => ({ id: e.id, bank: e.kind, body: e.text, contentHash: e.entry_hash, createdAt: e.created })) };
+				},
+				embed: async (texts) => {
+					const result = await this.teiClient.embed(texts);
+					return result.ok ? { ok: true as const, vectors: result.vectors.map((v) => Array.from(v)) } : { ok: false as const };
+				},
+			},
+		});
+	}
+
+	/** The CDC sink behind the NATS publish: the Redpanda publish when its toggle and plane are on, else `primary` unchanged. */
+	private withCdcSink(primary: Publish): Publish {
+		return this.extraPlanes === null ? primary : this.extraPlanes.withCdc(primary, (cause) => process.stderr.write(`[substrate] cdc relay publish failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`));
+	}
+
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		await this.extraPlanes?.stop();
+		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		await this.natsPlane?.close();
@@ -11580,6 +11618,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {
 				const probes = this.sharedHealthProbes(FABRIC_HEALTH_WINDOW_MS, { greptimeTimeoutMs: HEALTH_PROBE_MS });

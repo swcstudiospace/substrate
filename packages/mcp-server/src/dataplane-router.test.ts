@@ -1,0 +1,32 @@
+import { describe, expect, test } from "bun:test";
+import { DATA_CLASSES, TODAY, routeDataClass, type PlaneStates } from "./dataplane-router.ts";
+
+const ALL_OK: PlaneStates = { qdrant: "ok", redpanda: "ok", clickhouse: "ok" };
+
+describe("routeDataClass", () => {
+	test("router off: every class keeps today's route whatever the planes say", () => {
+		for (const c of DATA_CLASSES) expect(routeDataClass(c, ALL_OK, { enabled: false })).toEqual({ dataClass: c, stores: TODAY[c], reason: "router-off" });
+	});
+	test("router on but every new plane off, unknown or unavailable: today's route for every class", () => {
+		for (const state of ["unknown", "unavailable", "degraded"] as const) {
+			for (const c of DATA_CLASSES) expect(routeDataClass(c, { qdrant: state, redpanda: state, clickhouse: state }, { enabled: true }).stores).toEqual(TODAY[c]);
+		}
+		for (const c of DATA_CLASSES) expect(routeDataClass(c, {}, { enabled: true }).stores).toEqual(TODAY[c]);
+	});
+	test("an ok plane is prepended and today's stores stay as fallbacks", () => {
+		expect(routeDataClass("vector-recall", ALL_OK, { enabled: true })).toEqual({ dataClass: "vector-recall", stores: ["qdrant", "lightrag", "hindsight"], reason: "plane-ok" });
+		expect(routeDataClass("cdc-stream", ALL_OK, { enabled: true }).stores).toEqual(["redpanda", "nats-outbox"]);
+		expect(routeDataClass("telemetry-olap", ALL_OK, { enabled: true }).stores).toEqual(["clickhouse", "databend"]);
+	});
+	test("a plane that goes down falls through to today's route, class by class", () => {
+		const r = routeDataClass("vector-recall", { qdrant: "degraded", redpanda: "ok", clickhouse: "ok" }, { enabled: true });
+		expect(r).toEqual({ dataClass: "vector-recall", stores: TODAY["vector-recall"], reason: "plane-not-ok" });
+		expect(routeDataClass("cdc-stream", { qdrant: "degraded", redpanda: "ok" }, { enabled: true }).stores[0]).toBe("redpanda");
+	});
+	test("authoritative and queue classes can never be re-routed by any input", () => {
+		for (const c of ["ledger", "cache"] as const) expect(routeDataClass(c, ALL_OK, { enabled: true })).toEqual({ dataClass: c, stores: TODAY[c], reason: "authoritative" });
+		expect(routeDataClass("event-queue", ALL_OK, { enabled: true })).toEqual({ dataClass: "event-queue", stores: ["nats"], reason: "no-candidate" });
+		expect(TODAY.ledger).toEqual(["greptime"]);
+		expect(TODAY.cache).toEqual(["dragonfly"]);
+	});
+});
