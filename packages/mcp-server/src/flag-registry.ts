@@ -447,6 +447,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-123a:end
 	// phase-113a: v117 phase 113 (recall intelligence). All four are off or at their defaults, and off is byte-identical to today.
 	{ name: "SUBSTRATE_RECALL_FEEDBACK", kind: "toggle", plane: "index", default: "off", allowed: "on | off (case- and space-insensitive; anything else is off)", unset: "off: memory_feedback is refused feedback-disabled and recall ids are not recorded", readBy: "mcp-server/config.ts", documented: false },
+	// phase-121e:begin
+	{ name: "SUBSTRATE_RECALL_REPLAY", kind: "toggle", plane: "recall", default: "off", allowed: "on | off (case- and space-insensitive; anything else is off)", unset: "off: no recall is recorded for counterfactual replay; on (with Redpanda not off): each recall the substrate computes publishes one record to fabric-cdc.recall, holding its recall id and each served entry's key and per-source ranks, never query or entry text (NF21)", readBy: "mcp-server/config.ts", documented: false },
+	// phase-121e:end
 	{ name: "SUBSTRATE_RECALL_BANDIT", kind: "mode", plane: "cache", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the static source mix is served and no outcome moves the bandit state", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_RECALL_BANDIT_FLOOR", kind: "number", plane: "cache", default: "0.05", allowed: "a number in 0..1", unset: "0.05; under enforce each source keeps at least this share, capped at one fifth for the five sources", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES", kind: "number", plane: "cache", default: "30", allowed: "a non-negative integer", unset: "30 outcomes per intent before the bandit may move its mix; no outcome at all always serves the static mix", readBy: "mcp-server/config.ts", documented: false },
