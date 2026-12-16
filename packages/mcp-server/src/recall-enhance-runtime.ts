@@ -70,6 +70,8 @@ export interface EnhanceContext {
 	/** The raw query's vector when a step needed it. */
 	vector: number[] | null;
 	epoch: string;
+	/** NF21: each served entry's per-source ranks, set by finish() when it fused or reranked the answer. The replay producer reads it; the reply never does. */
+	servedRanks?: ReadonlyMap<string, Readonly<Record<string, number>>> | undefined;
 }
 
 const EMPTY_NOTICE = "";
@@ -216,6 +218,7 @@ export class RecallEnhanceRuntime {
 			}
 			// shadow without rerank serves exactly what the caller had.
 			const result: MergedMemoryResults & { trace?: ExplainTrace } = s.hybrid === "shadow" && !s.rerank ? { ...merged } : { ...merged, entries };
+			context.servedRanks = new Map(order.map((h) => [h.key, h.ranks] as const));
 			if (s.explain) {
 				result.trace = explainOrder(fused, order);
 				this.counters.traces += 1;

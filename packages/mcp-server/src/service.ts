@@ -246,6 +246,9 @@ import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
 import { buildRecallEvent, recallAttribution, recallSeries, type AttributionRow } from "./recall-telemetry.ts";
+// phase-121e:begin
+import { publishRecordedRecall, recordedRecallOf } from "./recall-replay-producer.ts";
+// phase-121e:end
 import { forecastBurn, type Forecast, type SloTarget } from "./slo-forecast.ts";
 import { buildLineage, type MemoryLineage } from "./memory-lineage.ts";
 import type { AnalyticsStats } from "./extra-planes-analytics.ts";
@@ -4510,11 +4513,15 @@ export class Substrate {
 				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, ...(limit !== undefined ? { limit } : {}) });
 				const base = warehouseRead === null ? withAnda : this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
 				// phase-120b:begin
-				if (enhance === null || early === null || early.served !== null) return base;
+				// phase-121e:begin
+				if (enhance === null || early === null || early.served !== null) return this.recordReplayRecall(query, surface, base, null);
+				// phase-121e:end
 				if (this.config.recallEnhance.rerank) await this.refreshKindUtility();
 				const finished = await enhance.finish(early.context, base);
 				enhance.remember(early.context, finished);
-				return finished;
+				// phase-121e:begin
+				return this.recordReplayRecall(query, surface, finished, early.context.servedRanks ?? null);
+				// phase-121e:end
 				// phase-120b:end
 			},
 		});
@@ -4789,6 +4796,17 @@ export class Substrate {
 			clearTimeout(timer);
 		}
 	}
+
+	// phase-121e:begin
+	/** NF21: one replay record per computed recall, published to `fabric-cdc.recall`. Off, or with no Redpanda plane, it publishes nothing. Returns the reply unchanged and never throws. */
+	private recordReplayRecall<T extends MergedMemoryResults>(query: string, surface: string, reply: T, ranks: ReadonlyMap<string, Readonly<Record<string, number>>> | null): T {
+		const plane = this.extraPlanes?.redpanda ?? null;
+		if (!this.config.recallReplay || plane === null) return reply;
+		const record = recordedRecallOf({ query, caller: surface, atMs: Date.now(), entries: reply.entries, derived: reply.derived, ranks });
+		if (record !== null) void publishRecordedRecall(plane, record);
+		return reply;
+	}
+	// phase-121e:end
 
 	/**
 	 * MF6: under SUBSTRATE_RECALL_FEEDBACK, record this memory search's answer as issued to its caller and carry the recall id the

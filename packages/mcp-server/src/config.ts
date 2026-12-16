@@ -799,6 +799,10 @@ export interface SubstrateConfig {
 	// phase-113a:begin
 	/** `SUBSTRATE_RECALL_FEEDBACK=on`: `memory_feedback` stores verdicts and recall ids are recorded as issued (v117 phase 113, MF6). Off by default. */
 	recallFeedback: boolean;
+	// phase-121e:begin
+	/** `SUBSTRATE_RECALL_REPLAY=on` (default off): each recall the substrate computes publishes one replay record to `fabric-cdc.recall` (NF21). */
+	recallReplay: boolean;
+	// phase-121e:end
 	/** `SUBSTRATE_RECALL_BANDIT`: `shadow` or `enforce` (v117 phase 113, MF8). Unset, blank or anything else is `off`. */
 	recallBandit: "off" | "shadow" | "enforce";
 	/** `SUBSTRATE_RECALL_BANDIT_FLOOR`: the least share of the mix any source keeps under enforce, in [0, 1]. Default 0.05. */
@@ -1471,6 +1475,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cacheSwrWindowS: Math.min(300, positiveOr(env.SUBSTRATE_CACHE_SWR_WINDOW_S, 30)),
 		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
 		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
+		// phase-121e:begin
+		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-121e:end
 		recallBandit: recallBanditOr(env.SUBSTRATE_RECALL_BANDIT),
 		recallBanditFloor: unitIntervalOr(env.SUBSTRATE_RECALL_BANDIT_FLOOR, 0.05),
 		recallBanditMinSamples: nonNegativeOr(env.SUBSTRATE_RECALL_BANDIT_MIN_SAMPLES, 30),
