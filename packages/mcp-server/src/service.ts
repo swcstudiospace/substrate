@@ -4305,7 +4305,7 @@ export class Substrate {
 				return write === null ? null : { entry_id: write.entry_id, entry_hash: write.entry_hash };
 			},
 			readEntry: (id) => index.readEntry(id),
-			hindsight: hindsightFromEnv(),
+			hindsight: this.config.vmGuest ? null : hindsightFromEnv(),
 			canRead: (entry) => visibleToCaller(entry.scope, entry.repo, reader),
 		});
 	}

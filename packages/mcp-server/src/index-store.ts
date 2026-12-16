@@ -1803,13 +1803,13 @@ export class IndexStore implements MemoryStore {
 
 	/**
 	 * The receipt store over this store's pool (MF21, `SUBSTRATE_MEMORY_RECEIPTS`). It only builds the adapter; no statement
-	 * runs until a write, and the table is created by step 65 when its opt-in is on.
+	 * runs until a write, and the table is created by step 66 when its opt-in is on.
 	 */
 	memoryReceiptStore(): PostgresMemoryReceiptStore {
 		return new PostgresMemoryReceiptStore(this.sql);
 	}
 
-	/** Whether the `memory_receipts` table exists (step 65). A catalog read: it creates nothing and changes nothing. */
+	/** Whether the `memory_receipts` table exists (step 66). A catalog read: it creates nothing and changes nothing. */
 	async memoryReceiptsTablePresent(): Promise<boolean> {
 		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
 		return rows[0]?.present === true;

@@ -24,7 +24,7 @@
  * What "anchored" means here: the anchors row exists and its root and count are reproduced by the
  * event's own leaves. The transaction is the row's `tx_sig`; it is not re-read from the cluster here.
  */
-import { hourIso, hourStart, merkleProofHex, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
+import { hourIso, hourStart, merkleProofHex, merkleRootHex, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
 import type { AnchorRow, GreptimeClient } from "./greptime.ts";
 import { DEFAULT_MAX_LEAVES } from "./checkpoint-verify.ts";
 
@@ -124,12 +124,11 @@ async function loadHour(ports: AnchorProvenancePorts, periodStartMs: number): Pr
 	}
 }
 
-/** Whether the leaves hash to `root` over `count` leaves. The first leaf's proof is built from the same leaves, so it verifies only when they do. */
+/** Whether the full leaf set folds to `root` over `count` leaves. */
 function rootReproduced(leaves: readonly string[], root: string, count: number): boolean {
-	const first = leaves[0];
-	if (first === undefined) return false;
+	if (leaves.length !== count) return false;
 	try {
-		return verifyMerkleProofAgainstCommitment(first, merkleProofHex(leaves, 0), { rootHex: root, count });
+		return merkleRootHex(leaves) === root;
 	} catch {
 		return false;
 	}
