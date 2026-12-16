@@ -20,6 +20,7 @@ import type { GreptimeClient } from "./greptime.ts";
 import { quote } from "./greptime.ts";
 import { leaseSnapshot, type IndexStore } from "./index-store.ts";
 import { leaseState } from "./lease.ts";
+import { withContradictionMarks, type ContradictionMode } from "./memory-contradiction.ts";
 import { BRIEF_RECALL_CAP_MS, recallSection, snapshotState, type RecallSnapshot } from "./recall-snapshot.ts";
 import type { GraphView, MemoryEntry, Surface } from "./types.ts";
 
@@ -110,6 +111,8 @@ export interface BriefOptions {
 	 * Absent, unconfigured, or faulty: no section, exactly today's text.
 	 */
 	anda?: AndaReader;
+	/** `SUBSTRATE_MEMORY_CONTRADICTIONS`. Only `enforce` marks the older item of each conflicting pair `superseded_by` the newer one; any other value, or absent, leaves the memory exactly as the index returned it (MF11). */
+	contradictions?: ContradictionMode;
 	/**
 	 * Anda cognitive section (MF13, `SUBSTRATE_ANDA_BRIEF`): the recall output for this request, read under the brief's recall cap and
 	 * rendered by `renderBriefSection` within `ANDA_BRIEF_TOKEN_BUDGET`. Absent (the flag off): the reader is never called and the text is
@@ -844,7 +847,7 @@ export async function composeBriefSections(
 		}
 	}
 
-	const memory: MemoryEntry[] = memoryRead ? await memoryRead : [];
+	const memory: MemoryEntry[] = withContradictionMarks(memoryRead ? await memoryRead : [], options.contradictions);
 	const warnings = memory.filter((entry) => entry.kind === "warning");
 	const decisions = memory.filter((entry) => entry.kind === "decision");
 	if (decisions.length > 0) {

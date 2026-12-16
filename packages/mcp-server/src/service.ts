@@ -180,9 +180,19 @@ import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
 import { grantedToCaller, memoryExpiry, normalizeSubject, visibleToCaller } from "./memory-policy.ts";
 import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
+// phase-113b:begin
+import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
+import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix } from "./brief-recall-intent.ts";
+import { chooseSourceWeights, loadBanditArms, type BanditArm } from "./recall-bandit.ts";
+import { recordIssuedRecall } from "./recall-feedback.ts";
+// phase-113b:end
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { governMemoryWrite } from "./memory-write.ts";
+// phase-113c:begin
+import { runContradictionPass } from "./memory-contradiction.ts";
+import { MAINTENANCE_MAX_ROWS, createMemoryReflectJob, readStandingEntries, runReflectPass, type MemoryReflectJob } from "./memory-reflect.ts";
+// phase-113c:end
 import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
 // BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (imports and constants)
 import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
@@ -306,6 +316,10 @@ import { redact, redactKnown, type SkillDocExampleRule } from "./redact.ts";
 import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type RetainOutboxStats } from "./retain-outbox.ts";
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
+// phase-113a:begin
+import { type BanditDeps, recordBanditOutcome } from "./recall-bandit.ts";
+import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedback } from "./recall-feedback.ts";
+// phase-113a:end
 import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
 // phase-114b:begin
 import { ATTENTION_DIRECTIVE_PREFIX, attentionSteering, mergeSteeringItems, observeGraphState, type AttentionSteeringOptions, type ScoredAttentionDirective } from "./anda-attention.ts";
@@ -1441,6 +1455,10 @@ export type LinkedMemoryEntry = MemoryEntry & { causal_chain?: ReducedEvent[] };
 
 /** The reply fields the ledger options add, each present only when its option was asked for. */
 export interface LedgerLinkFields {
+	/** MF10: the verified `because:` lines of the entries that name a source event, within the byte budget. */
+	because?: string[];
+	/** MF6: the id a verdict on this memory search's answer is given with; present while SUBSTRATE_RECALL_FEEDBACK is on. */
+	recall_id?: string;
 	graph_links?: Array<{ graph_id: string; events: ReducedEvent[] }>;
 	graph_links_notice?: string;
 	causal_notice?: string;
@@ -2855,6 +2873,9 @@ export class Substrate {
 						...this.driftBriefOptions(),
 						...this.docsBriefOptions(),
 						...this.andaBriefOptions(),
+						// phase-113c:begin
+						contradictions: this.config.memoryContradictions,
+						// phase-113c:end
 						...this.dragonflyGateBriefOptions(),
 						...this.realmBriefOptions(),
 						...this.hindsightBriefOptions(),
@@ -3126,11 +3147,14 @@ export class Substrate {
 		const scope = this.config.contextualRecall.recallScope;
 		const graphId = this.recallGraphId(request);
 		// Under `graph` the answer holds the claimed graph's lines, so another graph (or none) must never be served this entry; under `off` the key is the key it was.
-		const args = { ...fanoutSnapshotArgs(repo, banks, query), ...(scope === "graph" && graphId !== null ? { graph: graphId } : {}) };
+		// phase-113b: the intent route's cache part; empty while SUBSTRATE_RECALL_INTENT is off.
+		const args = { ...fanoutSnapshotArgs(repo, banks, query), ...(scope === "graph" && graphId !== null ? { graph: graphId } : {}), ...this.recallIntentArgs(query) };
 		let unchecked = false;
 		const index = this.index;
 		const fanOut = async (): Promise<RecallSnapshot | null> => {
 			unchecked = false;
+			// phase-113b: a zero Hindsight share under the intent route calls no bank.
+			if ((await this.recallMixFor(query))?.hindsight === 0) return null;
 			const fanout = await fanOutBriefRecall(
 				{ config: hindsight, banks, fetchImpl: this.hindsightFetch, budgetMs: briefRecallBudgetMs(this.config.briefRecall.budgetMs) },
 				query,
@@ -3257,6 +3281,45 @@ export class Substrate {
 		};
 	}
 
+	// phase-113c:begin
+	/**
+	 * The memory maintenance timer: the MF9 consolidation pass and the MF11 contradiction pass, each only when its flag is on.
+	 * With both off it returns null, so no timer starts and nothing reads or writes. Reads go through the index; the one write
+	 * is the governed `writeMemory`; the one supersession is the nexus port's `revise`.
+	 */
+	memoryMaintenanceJob(): MemoryReflectJob | null {
+		const index = this.index;
+		if (index === null) return null;
+		const log = (line: string): void => {
+			process.stderr.write(`[substrate] ${line}\n`);
+		};
+		const passes: Array<() => Promise<unknown>> = [];
+		if (this.config.memoryReflect) {
+			passes.push(() =>
+				runReflectPass(
+					{
+						listSources: (startMs, endMs) => readStandingEntries(index, { sinceMs: startMs, untilMs: endMs, maxRows: MAINTENANCE_MAX_ROWS }),
+						writeMemory: (request) => this.writeMemory(request),
+						emit: (event) => this.emit(event),
+					},
+					new Date(),
+				),
+			);
+		}
+		const mode = this.config.memoryContradictions;
+		if (mode !== "off") {
+			passes.push(() =>
+				runContradictionPass({
+					mode,
+					rows: () => readStandingEntries(index, { sinceMs: 0, untilMs: Number.POSITIVE_INFINITY, maxRows: MAINTENANCE_MAX_ROWS }),
+					revise: (input) => this.andaClient.revise(input),
+					log,
+				}),
+			);
+		}
+		return createMemoryReflectJob(passes, { log });
+	}
+	// phase-113c:end
 	// phase-114a:begin
 	/**
 	 * MF13: the Anda recall for the brief, composed by the wiring the way `memory_search` composes it. The query is the request's repository
@@ -4079,6 +4142,8 @@ export class Substrate {
 				includeSuperseded: includeSuperseded ?? false,
 				repo: callerRepo,
 				shape: "merged-v3",
+				// phase-113b: the intent route's cache part; empty while SUBSTRATE_RECALL_INTENT is off, so today's keys stand.
+				...this.recallIntentArgs(query),
 				...this.expiryKey(includeExpired),
 				// F3: the warehouse merge mode changes the reply, so it is in the key when not off. Empty under off, so those keys stand.
 				...(this.config.warehouseMemoryMerge === "off" ? {} : { warehouseMemoryMerge: this.config.warehouseMemoryMerge }),
@@ -4091,21 +4156,25 @@ export class Substrate {
 			store: (merged) => !merged.degraded,
 			load: async () => {
 				// F3: the warehouse leg starts with the others, in parallel, under the warehouse client's own timeout; off starts nothing.
-				const warehouseRead = this.config.warehouseMemoryMerge === "off" ? null : this.warehouseMemoryHits(query, limit);
+				// phase-113b: the intent route sizes each leg; off, every leg is called as before.
+				const mix = await this.recallMixFor(query);
+				const warehouseRead = this.config.warehouseMemoryMerge === "off" ? null : this.routedWarehouseHits(query, limit, mix);
 				const [entries, recall] = await Promise.all([
 					this.index ? this.index.searchMemory(query, scope, limit, includeSuperseded, read) : Promise.resolve([]),
-					this.recallUncounted({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo),
+					this.routedRecall({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo, mix),
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
-				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, ...(limit !== undefined ? { limit } : {}) });
+				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, ...(limit !== undefined ? { limit } : {}) });
 				if (warehouseRead === null) return withAnda;
 				return this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
 			},
 		});
-		if (ledger.graphLinked !== true && ledger.causal !== true) return merged;
+		// phase-113b: MF10 `because` lines ride the merged answer; off, `withBecause` returns it unchanged.
+		const reply = await this.withRecallId(await this.withBecause(merged), query, surface);
+		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
 		const linked = await ledgerLinks(this.greptime, merged.entries, ledger);
 		return {
-			...merged,
+			...reply,
 			entries: linked.entries,
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
@@ -4122,10 +4191,11 @@ export class Substrate {
 	 */
 	private async andaRecallHook(
 		merged: MergedMemoryResults,
-		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number },
+		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number; mix?: RecallSourceMix | null },
 	): Promise<MergedMemoryResults> {
 		const wiring = this.andaWiring;
-		if (wiring === null || !wiring.recallActive) return merged;
+		// phase-113b: a zero Anda share calls no composition; a null mix (flag off) changes nothing.
+		if (wiring === null || !wiring.recallActive || context.mix?.anda === 0) return merged;
 		try {
 			const outcome = await wiring.composeForSearch({
 				query: context.query,
@@ -4135,7 +4205,7 @@ export class Substrate {
 				sources: {
 					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
 					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank })),
-					lightragSearch: (query, limit) => this.andaLightragHits(query, limit),
+					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
 				},
 			});
 			if (outcome === null || !wiring.recallServes) return merged;
@@ -4236,6 +4306,108 @@ export class Substrate {
 			return merged;
 		}
 	}
+
+	// phase-113b:begin
+	/**
+	 * MF7 and MF8: the source mix this query's intent routes the fan-out by; null while SUBSTRATE_RECALL_INTENT is off, and every leg
+	 * runs as it did. Under SUBSTRATE_RECALL_BANDIT `shadow` the observed arms are only logged when they would move the mix; `enforce`
+	 * serves the sampled mix.
+	 */
+	private async recallMixFor(query: string): Promise<RecallSourceMix | null> {
+		if (!this.config.recallRouting.intent) return null;
+		const { intent } = classifyIntent(query);
+		const staticWeights = staticSourceMix(intent);
+		const mode = this.config.recallBandit;
+		if (mode === "off") return staticWeights;
+		const deps = this.banditDeps();
+		const { weights, wouldChange } = chooseSourceWeights({
+			intent,
+			staticWeights,
+			arms: await this.banditArmsFor(intent),
+			minSamples: this.config.recallBanditMinSamples,
+			floor: this.config.recallBanditFloor,
+			mode,
+			rng: Math.random,
+		});
+		if (mode === "shadow" && wouldChange) deps.log(JSON.stringify({ event: "recall.bandit.shadow", intent, would_change: true }));
+		return weights;
+	}
+
+	/** The observed arms of one intent, read within `BANDIT_READ_MS`. A read that fails or runs late is no arms: the static mix. */
+	private async banditArmsFor(intent: RecallIntent): Promise<ReadonlyMap<string, BanditArm>> {
+		const late = Promise.withResolvers<ReadonlyMap<string, BanditArm>>();
+		const timer = setTimeout(() => late.resolve(new Map()), BANDIT_READ_MS);
+		try {
+			const arms = loadBanditArms(this.banditDeps(), intent, RECALL_SOURCE_NAMES).catch(() => new Map<string, BanditArm>());
+			return await Promise.race([arms, late.promise]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	/**
+	 * MF6: under SUBSTRATE_RECALL_FEEDBACK, record this memory search's answer as issued to its caller and carry the recall id the
+	 * caller gives its verdict with. Off, the reply is unchanged. A failing store never fails the search.
+	 */
+	private async withRecallId(reply: MergedMemoryResults & { because?: string[] }, query: string, caller: string): Promise<MergedMemoryResults & { because?: string[]; recall_id?: string }> {
+		if (!this.config.recallFeedback) return reply;
+		const itemKeys = [...reply.entries.map((entry) => entry.id), ...reply.derived.map((hit) => hit.id)];
+		const issued = await recordIssuedRecall(this.index, { query, caller, atMs: Date.now(), itemKeys });
+		return { ...reply, recall_id: issued.recallId };
+	}
+
+	/** The cache-key part that keeps routed answers apart from unrouted ones: empty while the flag is off. */
+	private recallIntentArgs(query: string): { intent?: RecallIntent } {
+		if (!this.config.recallRouting.intent) return {};
+		return { intent: classifyIntent(query).intent };
+	}
+
+	/** MF7: the Hindsight leg of a memory search. A zero Hindsight share answers empty and calls no bank. */
+	private routedRecall(input: { query?: unknown }, surface: string, budgetMs: number | undefined, repo: string | null, mix: RecallSourceMix | null): Promise<RecallReply> {
+		if (mix !== null && mix.hindsight === 0) return Promise.resolve({ results: [], degraded: false, notice: UNTRUSTED_MEMORY_NOTICE });
+		return this.recallUncounted(input, surface, budgetMs, repo);
+	}
+
+	/** MF7: the Databend leg of a memory search, sized by its share of the budget; a zero share is not called. */
+	private routedWarehouseHits(query: string, limit: number | undefined, mix: RecallSourceMix | null): Promise<WarehouseHit[]> {
+		if (mix === null) return this.warehouseMemoryHits(query, limit);
+		if (mix.databend === 0) return Promise.resolve([]);
+		return this.warehouseMemoryHits(query, shareLimit(mix.databend, limit ?? DEFAULT_ROUTED_LIMIT));
+	}
+
+	/** MF7: the LightRAG leg of the composed recall, sized by its share; a zero share is not called. */
+	private routedLightragHits(query: string, limit: number, mix: RecallSourceMix | null): Promise<SourceHit[]> {
+		if (mix === null) return this.andaLightragHits(query, limit);
+		if (mix.lightrag === 0) return Promise.resolve([]);
+		return this.andaLightragHits(query, shareLimit(mix.lightrag, limit));
+	}
+
+	/**
+	 * MF10: the verified `because:` lines of the first few memory entries that name a source event, within the byte budget,
+	 * carried as `because` on the answer. Off, or with no event to walk, the answer comes back as it is. A walk that cannot
+	 * read yields no lines; this never throws.
+	 */
+	private async withBecause(merged: MergedMemoryResults): Promise<MergedMemoryResults & { because?: string[] }> {
+		const greptime = this.greptime;
+		if (!this.config.recallRouting.causal || greptime === null) return merged;
+		const roots = [...new Set(merged.entries.flatMap((entry) => (entry.source_event ? [entry.source_event] : [])))].slice(0, CAUSAL_MAX_ROOTS);
+		if (roots.length === 0) return merged;
+		const reader: CausalReader = {
+			eventById: async (id) => {
+				const row = await greptime.readEvent(id);
+				return row === null ? null : rowToEvent(row);
+			},
+			eventByHash: async (hash) => {
+				const row = await greptime.eventRowByHash(hash);
+				return row === null ? null : rowToEvent(row);
+			},
+			decisionByKey: (key) => greptime.andaDecisionLink(key),
+		};
+		const chains = await Promise.all(roots.map((id) => buildCausalChain({ kind: "event", id }, reader, { deadlineMs: CAUSAL_DEADLINE_MS })));
+		const because = fitBecauseUnits(chains.map((chain) => renderBecauseLines(chain))).flat();
+		return because.length === 0 ? merged : { ...merged, because };
+	}
+	// phase-113b:end
 
 	/** The LightRAG leg of one composed recall: the docs plane's own query door, adapted to source hits. An unconfigured plane answers empty, never a failure. */
 	private async andaLightragHits(query: string, limit: number): Promise<SourceHit[]> {
@@ -8249,6 +8421,23 @@ export class Substrate {
 		if (failure !== null) return { ok: false, reason: failure };
 		return truncated ? { ok: true, truncated: true } : { ok: true };
 	}
+
+	// phase-113a:begin
+	/**
+	 * `memory_feedback` (MF6): one recall verdict. A stored verdict also moves its arm of the source bandit (MF8) under
+	 * SUBSTRATE_RECALL_BANDIT; a repeat moves nothing, so the bandit counts each verdict once.
+	 */
+	async recordRecallFeedback(request: RecallFeedbackRequest): Promise<RecallFeedbackReply> {
+		const reply = await writeRecallFeedback(this.index, { enabled: this.config.recallFeedback, grants: this.config.memoryGrants }, request);
+		if (reply.ok && reply.stored) await recordBanditOutcome(this.banditDeps(), this.config.recallBandit, { intent: request.intent, source: request.source, outcome: request.outcome });
+		return reply;
+	}
+
+	/** The source bandit's cache, snapshot store, log and clock (MF8). The fan-out reads its arms through the same dependencies. */
+	banditDeps(): BanditDeps {
+		return { cache: this.cache, snapshot: this.index, log: (line) => process.stderr.write(`[substrate] ${line}\n`), now: () => Date.now() };
+	}
+	// phase-113a:end
 
 	/** `POST /docs/feedback` and the `docs_feedback` tool. */
 	async docsFeedback(raw: unknown, callerSurface: Surface | null): Promise<ReflectReply<FeedbackStored>> {

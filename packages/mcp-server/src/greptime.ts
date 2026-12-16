@@ -1494,6 +1494,13 @@ export class GreptimeClient {
 		return rows[0] ?? null;
 	}
 
+	/** One event row by its stored hash, for following a `prev` link (MF10). Null when no row carries that hash. */
+	async eventRowByHash(hash: string): Promise<Record<string, unknown> | null> {
+		if (!/^[0-9a-f]{64}$/.test(hash)) throw new GreptimeError("refusing an event lookup for a malformed hash");
+		const rows = await this.sql(`SELECT ${EVENT_COLUMN_LIST} FROM "agent_events" WHERE "hash" = ${this.q(hash)} LIMIT 1`);
+		return rows[0] ?? null;
+	}
+
 	/**
 	 * The event's `event_ingest` record: the membership an hourly anchor reads (D27-10). Shared by
 	 * `insertEvent`, after its row landed, and by an idempotent replay that matched an existing

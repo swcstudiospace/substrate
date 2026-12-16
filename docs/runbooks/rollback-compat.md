@@ -36,6 +36,9 @@ Each row names the check that pins it. The tests do not run `9231f43` (its sourc
 
 Step 65 `fabric_outbox_consumer_kit` (v1.17 phase 112) also creates objects `9231f43` has never seen: `fabric_outbox`, `fabric_consumed` and `fabric_dlq`. It is additive (`create table if not exists`) and unconditional. `9231f43` never reads these tables, so they stay inert after a rollback and nothing has to be dropped.
 
+Step 67 `recall_feedback_and_issued` (v1.17 phase 113) creates `recall_issued` and `recall_feedback`. It is additive (`create table if not exists`), expand-only, and unconditional. `9231f43` never reads these tables, so they stay inert after a rollback and nothing has to be dropped.
+
+Step 68 `recall_bandit_snapshot` (v1.17 phase 113) creates `recall_bandit_snapshot`. It is additive and unconditional, and its rows are written only while `SUBSTRATE_RECALL_BANDIT` is on. `9231f43` never reads it, so it stays inert after a rollback.
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
 | What stays | Written by | What `9231f43` does with it | Pinned by |

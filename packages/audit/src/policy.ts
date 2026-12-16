@@ -70,6 +70,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// Phase 76: dead letters. The list reads another session's parked event content and the replay writes it to the ledger, both operator-only, so an unrecorded call is refused — like `repo_scope_status`, not a turn-blocking read.
 	"events_dead_letter_list",
 	"events_dead_letter_replay",
+	// v117 phase 113 (MF6): a recall verdict writes recall_feedback, and the bandit arms it updates change what every later recall serves
+	// under SUBSTRATE_RECALL_BANDIT shadow or enforce. Recorded before it runs: an unrecorded verdict is refused, not kept.
+	"memory_feedback",
 ]);
 
 /**

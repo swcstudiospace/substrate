@@ -174,6 +174,21 @@ describe("B7: supersession chain in brief memory lines", () => {
 		expect(brief).toContain("use bun (hermes, human-confirmed, v2) — supersedes m1");
 	});
 
+	test("MF11: under enforce the older of two conflicting decisions is marked superseded; under shadow the brief is unchanged", async () => {
+		const rows = [
+			entry({ id: "m1", subject: "package manager", text: "use pnpm", created: "2026-01-01T00:00:00.000Z" }),
+			entry({ id: "m2", subject: "Package Manager", text: "Use bun.", created: "2026-02-01T00:00:00.000Z" }),
+		];
+		const request = { repo: "r", surface: "claude-code" } as const;
+		const plain = await composeBrief(request, { index: indexWith(rows) as never, greptime: null });
+		const shadow = await composeBrief(request, { index: indexWith(rows) as never, greptime: null }, undefined, undefined, { contradictions: "shadow" });
+		const enforced = await composeBrief(request, { index: indexWith(rows) as never, greptime: null }, undefined, undefined, { contradictions: "enforce" });
+		expect(shadow).toBe(plain);
+		expect(enforced).toContain("use pnpm (hermes, human-confirmed, v2) — superseded by m2");
+		expect(enforced).toContain("Use bun. (hermes, human-confirmed, v2)");
+		expect(enforced).not.toContain("Use bun. (hermes, human-confirmed, v2) — superseded");
+	});
+
 	test("no chain fields: the line is unchanged", async () => {
 		const brief = await composeBrief(
 			{ repo: "r", surface: "claude-code" },

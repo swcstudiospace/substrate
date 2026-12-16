@@ -184,15 +184,20 @@ const describeLive = PG_URL ? describe : describe.skip;
 describeLive("the Postgres receipt store against a live database", () => {
 	let client: SQL | null = null;
 	let runs = 0;
+	let createdTable = false;
 
 	beforeAll(async () => {
 		client = new SQL(defined(PG_URL, "SUBSTRATE_TEST_PG_URL"));
+		const [probe] = (await client.unsafe("select to_regclass('memory_receipts') is not null as present")) as Array<{ present: boolean }>;
+		createdTable = probe?.present !== true;
 		await client.unsafe(defined(MIGRATION_STEPS.find((step) => step.name === "memory_receipts"), "memory_receipts migration").sql);
 	});
 
 	afterAll(async () => {
 		if (client === null) return;
 		await client.unsafe("delete from memory_receipts where bank like $1", [`${MARKER}%`]).catch(() => undefined);
+		// The table is this suite's only when it was absent before: drop it, so the shared schema is as it was for the archive whitelist test.
+		if (createdTable) await client.unsafe("drop table if exists memory_receipts").catch(() => undefined);
 		await client.close().catch(() => undefined);
 	});
 

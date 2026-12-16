@@ -72,6 +72,10 @@ import {
 import type { RagMachineSettings } from "./config.ts";
 import { parseWorktreeListQuery, WORKTREE_LIST_DEFAULT_LIMIT, WORKTREE_LIST_MAX_LIMIT, WORKTREE_LIST_STATES } from "./worktree-registry.ts";
 import { LIGHTRAG_CIRCUIT_OPEN, LIGHTRAG_SNIPPET_CAP } from "./planes/lightrag.ts";
+// phase-113a:begin
+import { RECALL_INTENTS, RECALL_SOURCE_NAMES } from "./brief-recall-intent.ts";
+import { RECALL_FEEDBACK_OUTCOMES } from "./recall-feedback.ts";
+// phase-113a:end
 import {
 	canTransitionRagState,
 	ragStateHash,
@@ -881,6 +885,42 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ surface, ...entry }) =>
 			json(await substrate.writeMemory({ ...entry, writer: memoryToolWriter(callerSurface, surface) })),
 	);
+
+	// phase-113a:begin
+	server.registerTool(
+		"memory_feedback",
+		{
+			title: "Rate a recalled item",
+			description:
+				"Tell the recall fan-out what you did with one item of a recall answer: `used`, `ignored`, `helpful` or `contradicted`. " +
+				"`recall_id` is the id that recall answered with; `item_key` names the item within it, and `source` and `intent` are the recall's " +
+				"source and intent for that item. One verdict per (recall_id, item_key): a repeat is stored once and answers `stored: false`. " +
+				"An id the recall did not issue to you answers `unknown-recall` and nothing is stored. Refused `feedback-disabled` while " +
+				"SUBSTRATE_RECALL_FEEDBACK is off, and `not-granted` without a memory write grant. A refusal writes nothing.",
+			inputSchema: {
+				recall_id: z.string().min(1).max(128).describe("the recall id the answer carried"),
+				item_key: z.string().min(1).max(512).describe("the item within that recall answer"),
+				source: z.enum(RECALL_SOURCE_NAMES).describe("the source that returned the item"),
+				intent: z.enum(RECALL_INTENTS).describe("the intent the recall classified the query as"),
+				outcome: z.enum(RECALL_FEEDBACK_OUTCOMES),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		// The writer is the token's surface, as for `memory_write`: `memoryToolWriter` decides it, and nothing the caller sends does.
+		async ({ recall_id, item_key, source, intent, outcome }) => {
+			const reply = await substrate.recordRecallFeedback({
+				recallId: recall_id,
+				itemKey: item_key,
+				source,
+				intent,
+				outcome,
+				writer: memoryToolWriter(callerSurface, undefined),
+				atMs: Date.now(),
+			});
+			return reply.ok ? json(reply) : { ...json(reply), isError: true };
+		},
+	);
+	// phase-113a:end
 
 	/**
 	 * Reading past an entry's lifetime is an operator action (uplift-3 N4).

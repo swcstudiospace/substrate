@@ -415,6 +415,50 @@ describe("the MCP audit gate", () => {
 		expect(body.error.message).toContain("graph_claim");
 	});
 
+	test("refuses memory_feedback when the chain could not record it, and no verdict reaches the store", async () => {
+		// A verdict moves the bandit arms every later recall serves, so the record is fail-closed: an unrecorded verdict never reaches the store.
+		const written: string[] = [];
+		const index = {
+			recordRecallIssued: async () => {},
+			recordRecallFeedback: async () => {
+				written.push("verdict");
+				return { status: "stored", row: { recallId: "r1", itemKey: "a", source: "hindsight", intent: "factual", outcome: "used", createdAt: "" } };
+			},
+		};
+		const harness = await start({ SUBSTRATE_AUDIT_PATH: unwritablePath(), SUBSTRATE_RECALL_FEEDBACK: "on", SUBSTRATE_TOKEN_OMP: "tok-omp" }, { index });
+		const response = await fetch(`${harness.base}/mcp`, {
+			method: "POST",
+			headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer tok-omp" },
+			body: toolCall("memory_feedback", { recall_id: "r1", item_key: "a", source: "hindsight", intent: "factual", outcome: "used" }),
+		});
+		const body = (await response.json()) as { error: { code: number; message: string } };
+
+		expect(body.error.code).toBe(-32000);
+		expect(body.error.message).toContain("memory_feedback");
+		expect(written).toEqual([]);
+	});
+
+	test("the same verdict reaches the store when the chain can record it", async () => {
+		// The control for the test above: with a writable chain the verdict is written, so the refusal is the audit's doing.
+		const written: string[] = [];
+		const index = {
+			recordRecallIssued: async () => {},
+			recordRecallFeedback: async () => {
+				written.push("verdict");
+				return { status: "stored", row: { recallId: "r1", itemKey: "a", source: "hindsight", intent: "factual", outcome: "used", createdAt: "" } };
+			},
+		};
+		const harness = await start({ SUBSTRATE_AUDIT_PATH: auditDirectory(), SUBSTRATE_RECALL_FEEDBACK: "on", SUBSTRATE_TOKEN_OMP: "tok-omp" }, { index });
+		const response = await fetch(`${harness.base}/mcp`, {
+			method: "POST",
+			headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer tok-omp" },
+			body: toolCall("memory_feedback", { recall_id: "r1", item_key: "a", source: "hindsight", intent: "factual", outcome: "used" }),
+		});
+		await response.text();
+
+		expect(written).toEqual(["verdict"]);
+	});
+
 	test("a fail-open tool still runs when the chain could not record it", async () => {
 		const harness = await start({ SUBSTRATE_AUDIT_PATH: unwritablePath() });
 		const response = await fetch(`${harness.base}/mcp`, {
