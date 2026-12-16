@@ -248,6 +248,7 @@ export {
 	DEFAULT_ERROR_BURN_MIN_SAMPLES,
 	DEFAULT_ERROR_BURN_TARGET,
 	ERROR_BURN_ID,
+	errorBurnRate,
 	evaluateErrorBurn,
 	evaluateErrorBurnFromSnapshot,
 } from "./error-burn.ts";

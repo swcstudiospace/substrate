@@ -131,14 +131,14 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 });
 
 describe("buildSchemaSql", () => {
-	test("creates the database, all twenty-three warehouse tables, the column ALTERs and thirty-one views idempotently", () => {
+	test("creates the database, all twenty-three warehouse tables, the column ALTERs and thirty-two views idempotently", () => {
 		const statements = buildSchemaSql("substrate_warehouse");
 		expect(statements[0]).toBe("CREATE DATABASE IF NOT EXISTS substrate_warehouse");
-		expect(statements.length).toBe(60);
+		expect(statements.length).toBe(61);
 		for (const table of ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_anda_settlements", "wh_hindsight_bank_stats", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots"]) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS substrate_warehouse.${table} (`))).toBe(true);
 		}
-		expect(WH_VIEWS).toHaveLength(31);
+		expect(WH_VIEWS).toHaveLength(32);
 		for (const view of WH_VIEWS) {
 			expect(statements.some((sql) => sql.startsWith(`CREATE OR REPLACE VIEW substrate_warehouse.${view} AS `))).toBe(true);
 		}
@@ -204,6 +204,7 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("FROM substrate_warehouse.wh_anda_fsm_snapshots GROUP BY day, lifecycle");
 		expect(joined).toContain("coalesce(avg(latency_ms), 0) AS avg_latency_ms");
 		expect(joined).toContain("coalesce(avg(hit_count), 0) AS avg_hit_count");
+		expect(joined).toContain("GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS latency_ms BIGINT");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS hit_count BIGINT");
 		const alterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS hash STRING"));
@@ -729,7 +730,7 @@ describe("Phase 1 warehouse contract — D1 coverage drift, D2 pagination, D5 fo
 		const tables = namesOf(/CREATE TABLE IF NOT EXISTS \w+\.(\w+)/g);
 		const views = namesOf(/CREATE OR REPLACE VIEW \w+\.(\w+)/g);
 		expect(tables.size).toBe(23);
-		expect(views.size).toBe(31);
+		expect(views.size).toBe(32);
 		expect([...WH_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...WAREHOUSE_TABLES].sort() as string[]).toEqual([...tables].sort());
 		expect([...PLANE_WH_VIEWS].sort() as string[]).toEqual([...views].sort());

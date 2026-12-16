@@ -1,71 +1,38 @@
 {
-  "briefHash": "9f038c523b14c2cea1d7626fe462aa12cfa89a3457ddad3e25fe0dce122dd7ab",
+  "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
   "verdict": {
-    "briefHash": "9f038c523b14c2cea1d7626fe462aa12cfa89a3457ddad3e25fe0dce122dd7ab",
+    "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
     "repo": "swcstudiospace/substrate",
-    "pr": 351,
-    "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
+    "pr": 355,
+    "headSha": "9c4b1a1fb70b12fe6cc1c915388bd02e6f6ad79d",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot repro",
-        "body": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot reproduce the anchored root and the file header requires failed for non-reproducing hours; anchorPortsOver slices hourLeaves to event_count, hiding extra leaves from the reproduction check",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite indefinitely, contrary to th",
-        "body": "packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite indefinitely, contrary to the receipt deadline guarantee; recordAcceptedReceipt wraps its store calls in within(deadlineMs) but the compensation path is unbounded",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 35 files"
+        "detail": "7 parts across 25 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.75"
+        "detail": "score 5 confidence 0.92"
       },
       {
         "stage": "claude",
@@ -85,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (42 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -94,8 +61,8 @@
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -194,31 +161,33 @@
         }
       ]
     },
-    "synthesisAt": 1797391884773,
-    "signature": "ab1be6c1c7a9573b17780fd0777a7f3f5e9e4e31e4c3acc0c368b3c2ac1e45db"
+    "synthesisAt": 1797397968355,
+    "signature": "469ff15019238afbfe7ff7b66a007b6d8e82bb2f0bfd2442f3d311cb29f54f96"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 2,
+    "openMajors": 1,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -236,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (42 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -246,17 +215,10 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so ",
-      "|correctness|packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/anchor-provenance.ts|correctness|loadHour returns null (pending) when leaves.length !== row.event_count, while a root mismatch with matching count return",
-      "packages/mcp-server/src/anchor-provenance.ts|security|anchorPortsOver slices hourLeaves to the row's event_count before verification, so an hour holding more leaves than the ",
-      "packages/mcp-server/src/index-store.ts|correctness|deleteEntry SELECTs for a successor before DELETE without locking. A successor inserted between the SELECT and DELETE le",
-      "packages/mcp-server/src/memory-receipts.ts|correctness|The catch in recordAcceptedReceipt awaits the in-flight insert only within a second deadlineMs, then deletes (bank,dedup",
-      "packages/mcp-server/src/memory-write.test.ts|test-quality|FakeStore.deleteEntry restores the predecessor by dropping superseded_by (undefined) while IndexStore restores it as sup",
-      "packages/mcp-server/src/memory-write.ts|runtime|Compensation awaits deps.store.deleteEntry on the receipt.failed path with no deadline, so a hung store stalls governMem"
+      "packages/mcp-server/src/lessons.ts|correctness|The idempotency key is derived from lane and source ids only, while the write identity is per (lane, outcome) subject an",
+      "scripts/databend-sync.ts|correctness|wh_v_memory_health computes staleness_days as datediff('day', newest_at, now()) with no lower bound, so a newest entry t"
     ]
   },
   "perLens": [
@@ -269,9 +231,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -297,7 +259,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-30720fea264e",
+    "runId": "ci-swcstudiospace/substrate-355-9c4b1a1fb70b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

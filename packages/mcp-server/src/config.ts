@@ -40,6 +40,9 @@ import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER
 import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
+// phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
+import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-117c:end
 
 /** Default hermes-linear-connector base URL (D23-25). */
 export const DEFAULT_HERMES_LINEAR_URL = "http://127.0.0.1:8792";
@@ -806,6 +809,10 @@ export interface SubstrateConfig {
 	/** `SUBSTRATE_RECALL_PREFETCH=on`: a recall's likely follow-up queries are published on `fabric.learn.prefetch` (v117 phase 116, MF23). Off by default. */
 	predictivePrefetch: boolean;
 	// phase-116a:end
+	// phase-117b:begin (v117 phase 117, MF29 anomaly detection; off by default)
+	/** `SUBSTRATE_ANOMALY_DETECT=on`: each source's latency p95 and error rate are scored against an EWMA baseline and an alert is published on `fabric.alert.anomaly` (v117 phase 117, MF29). Off by default: no series read, no publish. */
+	anomalyDetect: boolean;
+	// phase-117b:end
 	/** DG-1b (`SUBSTRATE_DRAGONFLY_GATE=off|enforce`, default off: advisory only). Under `enforce` the read-through cache bypasses to its durable read while the last DG-1a verdict is neither `ok` nor `degraded`; `degraded` still serves, `off` never changes behaviour. */
 	dragonflyGate: "off" | "enforce";
 	/** Pattern-based cache preload (phase 47): `SUBSTRATE_CACHE_PRELOAD` (on | off, default off), `_TOP` (1..20, default 3) and `_S` (10..3600, default 300). See `preload.ts`. */
@@ -1061,6 +1068,16 @@ export interface SubstrateConfig {
 	memoryContradictions: ContradictionMode;
 	/** `SUBSTRATE_MEMORY_ADMISSION` (off | shadow | enforce, default off): the write-admission score on each new memory write (MF24). */
 	memoryAdmission: WriteAdmissionMode;
+	// phase-117c:begin
+	/** `SUBSTRATE_LESSONS` (off | shadow | enforce, default off): distilled session-outcome lessons written through the governed gate (MF30). */
+	lessons: LessonsMode;
+	// phase-117c:end
+	// phase-117a:begin (v117 phase 117A, memory health scorecard and canary golden set; both off by default)
+	/** `SUBSTRATE_MEMORY_HEALTH=on` (default off): the per-bank memory health scorecard (MF27). Off reads nothing. */
+	memoryHealth: boolean;
+	/** `SUBSTRATE_CANARY_GOLDEN=on` (default off): the nightly golden-set canary across the recall planes (MF28). Off runs nothing and arms no timer. */
+	canaryGolden: boolean;
+	// phase-117a:end
 }
 
 /** The knobs behind `SUBSTRATE_SLO_NOTIFY*` and `SUBSTRATE_SLO_WEBHOOK_URL` (uplift-3 N2). */
@@ -1443,6 +1460,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",
 		predictivePrefetch: (env.SUBSTRATE_RECALL_PREFETCH?.trim().toLowerCase() ?? "") === "on",
 		// phase-116a:end
+		// phase-117b:begin (v117 phase 117, MF29 anomaly detection; off by default)
+		anomalyDetect: (env.SUBSTRATE_ANOMALY_DETECT?.trim().toLowerCase() ?? "") === "on",
+		// phase-117b:end
 		dragonflyGate: dragonflyGateOr(env.SUBSTRATE_DRAGONFLY_GATE),
 		cachePreload,
 		// uplift-5 U5-3
@@ -1510,6 +1530,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
 		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
 		memoryAdmission: parseWriteAdmissionMode(env.SUBSTRATE_MEMORY_ADMISSION),
+		// phase-117c:begin
+		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
+		// phase-117c:end
+		// phase-117a:begin (v117 phase 117A; off by default)
+		memoryHealth: (env.SUBSTRATE_MEMORY_HEALTH?.trim().toLowerCase() ?? "") === "on",
+		canaryGolden: (env.SUBSTRATE_CANARY_GOLDEN?.trim().toLowerCase() ?? "") === "on",
+		// phase-117a:end
 		// uplift-5 S5a
 		...skillsGovernanceFromEnv(env.SUBSTRATE_SKILLS_GOVERNANCE),
 		// Phase 72

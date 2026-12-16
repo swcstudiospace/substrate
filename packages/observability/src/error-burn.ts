@@ -45,6 +45,17 @@ export interface ErrorBurnOptions {
 export const DEFAULT_ERROR_BURN_TARGET = 0.01;
 export const DEFAULT_ERROR_BURN_MIN_SAMPLES = 20;
 
+/**
+ * The burn multiple of one observed bad-outcome share (v1.17 phase 117, MF29): how many times its ceiling the share is.
+ * 1 spends the error budget exactly at its ceiling, 2 spends it twice as fast. Pure and read-only. `null` when the share
+ * is not a fraction in 0..1 or the ceiling is not a positive number, because no multiple exists then.
+ */
+export function errorBurnRate(observed: number, target: number = DEFAULT_ERROR_BURN_TARGET): number | null {
+	if (!(Number.isFinite(observed) && observed >= 0 && observed <= 1)) return null;
+	if (!(Number.isFinite(target) && target > 0)) return null;
+	return observed / target;
+}
+
 /** Judge already-counted outcomes. Sums defensively: negatives and NaN read as zero. */
 export function evaluateErrorBurn(counts: ErrorBurnCounts, options: ErrorBurnOptions = {}): ErrorBurnResult {
 	const target = options.target ?? DEFAULT_ERROR_BURN_TARGET;

@@ -267,7 +267,7 @@ describe("coverage", () => {
 	});
 
 	test("buildViewCountSql counts one view by name", () => {
-		expect(WH_VIEWS).toHaveLength(31);
+		expect(WH_VIEWS).toHaveLength(32);
 		expect(buildViewCountSql("wh_v_steering")).toBe("SELECT count(*) AS rows FROM substrate_warehouse.wh_v_steering");
 		expect(buildViewCountSql("wh_v_loop_coverage", "other_db")).toContain("other_db.wh_v_loop_coverage");
 	});
@@ -320,6 +320,7 @@ describe("coverage", () => {
 					{ table: "wh_v_anda_recall_perf", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_contradictions", rows: 0, newestIngestedAt: null },
 					{ table: "wh_v_memory_clusters", rows: 0, newestIngestedAt: null },
+					{ table: "wh_v_memory_health", rows: 0, newestIngestedAt: null },
 				],
 				docsStale: 0,
 				docsProvenanceMissing: 0,
