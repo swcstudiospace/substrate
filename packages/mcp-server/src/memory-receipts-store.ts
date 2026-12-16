@@ -24,8 +24,13 @@ export const RECEIPT_INSERT_SQL =
  * The read side of the receipt table: the log in order, for `as_of` time travel, and a lookup by event hash, for the
  * verifier. Both are reads only; neither writes a row.
  */
+/**
+ * Receipts by (bank, dedupe_key) and ledger writes by idempotency key alone: the same dedupe_key under two banks would join
+ * both receipts to the same ledger write and misattribute its entry, so the join also requires the ledger hash to be the
+ * receipt's event hash. A receipt whose ledger write names a different hash joins to null and fails closed downstream.
+ */
 export const RECEIPT_LOG_SQL =
-	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key order by r.recorded_at, r.bank, r.dedupe_key";
+	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash order by r.recorded_at, r.bank, r.dedupe_key";
 
 /** At most two rows: a second one means the event hash names more than one receipt, which the verifier reports as ambiguous. */
 export const RECEIPT_BY_EVENT_SQL =

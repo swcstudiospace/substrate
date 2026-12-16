@@ -28,6 +28,7 @@ import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
+import { parseSubmitMode, type SubmitMode } from "./anda/ledger-submit.ts";
 import { loadSteeringExpirySettings, loadSteeringSettings, steeringToolsRegistered, type SteeringConfigResult, type SteeringExpiryConfigResult } from "./planning/steering.ts";
 import { steeringAuditTableEnabled } from "./planning/steering-store.ts";
 import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/baseline-store.ts";
@@ -227,6 +228,8 @@ export interface AndaConfig {
 	ledgerMode: AndaMode;
 	/** Feature B's salience threshold, 0..1 (`SUBSTRATE_ANDA_LEDGER_THRESHOLD`). */
 	ledgerThreshold: number;
+	/** The devnet decision submitter's mode (`SUBSTRATE_ANDA_LEDGER_SUBMIT`, default off), read by the service wiring. */
+	ledgerSubmitMode?: SubmitMode;
 }
 
 /**
@@ -269,6 +272,7 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 		recallMode: andaFeatureMode(env.SUBSTRATE_ANDA_RECALL, mode),
 		ledgerMode: andaFeatureMode(env.SUBSTRATE_ANDA_LEDGER, mode),
 		ledgerThreshold: andaLedgerThreshold(env.SUBSTRATE_ANDA_LEDGER_THRESHOLD),
+		ledgerSubmitMode: parseSubmitMode(env.SUBSTRATE_ANDA_LEDGER_SUBMIT),
 	};
 }
 

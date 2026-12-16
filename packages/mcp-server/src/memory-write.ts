@@ -469,8 +469,20 @@ export async function governMemoryWrite(
 		// Only a write whose text the cap cut carries the cut. Every other reply has no such field.
 			...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
 	};
-	// The receipt never throws (`recordAcceptedReceipt` fails open), so a store failure cannot change the reply.
-	await recordAcceptedReceipt(deps.receipts, answered);
+	// The receipt never throws (`recordAcceptedReceipt` fails closed here): an accepted, verified write whose receipt was
+	// not recorded is absent from every `as_of` answer (which cuts only the receipt log) and indistinguishable in
+	// `memory_receipt_verify`, so it is answered denied rather than silently accepted.
+	const receiptOutcome = await recordAcceptedReceipt(deps.receipts, answered);
+	if (receiptOutcome === "failed") {
+		const { entry: _entry, ...rest } = answered;
+		return {
+			...rest,
+			outcome: "denied",
+			reason: "receipt.failed",
+			remedy: "The write was stored but its receipt was not recorded, so it is not accepted: retry it.",
+			verified_persisted: false,
+		};
+	}
 	return answered;
 }
 

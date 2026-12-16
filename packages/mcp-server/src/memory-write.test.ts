@@ -2183,7 +2183,7 @@ describe("memory receipts through governMemoryWrite", () => {
 	test.each([
 		["throws on every call", "throws", undefined],
 		["hangs past its deadline", "hangs", 5],
-	] as const)("a receipt store that %s leaves the write and its reply unchanged", async (_label, fault, deadlineMs) => {
+	] as const)("a receipt store that %s fails the accept closed instead of recording it silently", async (_label, fault, deadlineMs) => {
 		store = new FakeStore();
 		ids = 0;
 		const plain = await write({ idempotency_key: "k-fault" });
@@ -2194,8 +2194,12 @@ describe("memory receipts through governMemoryWrite", () => {
 		const faulted = await write({ idempotency_key: "k-fault" }, undefined, receiptWiring(double, true, deadlineMs));
 
 		expect(double.calls).toBeGreaterThan(0);
-		expect(faulted.outcome).toBe("accepted");
-		expect(faulted).toEqual(plain);
+		expect(plain.entry?.id).not.toBe(faulted.entry?.id);
+		expect(faulted.outcome).toBe("denied");
+		expect(faulted.reason).toBe("receipt.failed");
+		expect(faulted.verified_persisted).toBe(false);
+		expect(faulted.entry).toBeUndefined();
+		expect(faulted).not.toEqual(plain);
 		expect(store.entries()).toHaveLength(1);
 	});
 });

@@ -8,8 +8,10 @@
  *
  * The table is migration step 66 in `MIGRATION_STEPS` (opt-in `memory-receipts`), created only while the flag is on.
  *
- * The receipt store is fail-open: a write never fails because a receipt did
- * not land. Every store call runs under a deadline, so a hung store is a
+ * The receipt store is fail-closed at acceptance: a write whose receipt did
+ * not land is answered denied (`receipt.failed`), never silently accepted,
+ * because `as_of` cuts only the receipt log and would otherwise hide the gap.
+ * Every store call runs under a deadline, so a hung store is a
  * recorded `failed`, not a stalled write. A receipt is written at acceptance,
  * before the anchor hour that will cover it closes, so `anchor_period` is null
  * on a new receipt. Anchoring fills it in later.
@@ -66,7 +68,7 @@ export type RecordReceiptOutcome = "off" | "skipped" | "recorded" | "already-rec
 
 /**
  * Record the receipt of one accepted, verified write. Never throws: a store error or a missed deadline is `failed`,
- * and the caller ignores the outcome. A repeat of a recorded (bank, dedupe_key) is `already-recorded` and inserts nothing.
+ * and the gate then answers the write denied. A repeat of a recorded (bank, dedupe_key) is `already-recorded` and inserts nothing.
  */
 export async function recordAcceptedReceipt(
 	wiring: MemoryReceiptWiring | undefined,

@@ -229,7 +229,7 @@ import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
-import { makeDecisionSubmitter, submitModeFrom } from "./anda/ledger-submit.ts";
+import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
@@ -2131,7 +2131,7 @@ export class Substrate {
 		);
 		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off
 		// boots exactly as before. A non-devnet RPC URL, or a missing signer, fails boot with a typed error.
-		const andaSubmitMode = andaConfig === null ? "off" : submitModeFrom((name) => process.env[name]);
+		const andaSubmitMode = andaConfig?.ledgerSubmitMode ?? "off";
 		const andaSubmitMemo =
 			andaSubmitMode === "off"
 				? undefined

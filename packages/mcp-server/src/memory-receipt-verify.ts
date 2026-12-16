@@ -89,7 +89,9 @@ async function verifyByMemory(memoryId: string, ports: ReceiptVerifyPorts): Prom
 	const key = entry?.idempotency_key;
 	if (entry === null || key === undefined || key === "" || ports.canRead?.(entry) === false) return { state: "not_found" };
 	const receipt = await ports.receipts.find(receiptBankFor(ports.hindsight, entry.writer), key);
-	if (receipt === null) return { state: "not_found" };
+	// A ledger write under this key with no receipt is the recorded gap of an accept whose receipt never landed: it is
+	// indistinguishable from "never written" only to a caller that ignores the ledger write, so name it `chain-broken`.
+	if (receipt === null) return (await ports.writeFor(key)) === null ? { state: "not_found" } : { state: "failed", reason: "chain-broken" };
 	return judge(receipt, entry, await ports.writeFor(key), ports);
 }
 

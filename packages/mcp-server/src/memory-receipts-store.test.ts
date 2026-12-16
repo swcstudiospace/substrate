@@ -17,6 +17,7 @@ import {
 	PostgresMemoryReceiptStore,
 	RECEIPT_FIND_SQL,
 	RECEIPT_INSERT_SQL,
+	RECEIPT_LOG_SQL,
 } from "./memory-receipts-store.ts";
 import type { MemoryReceipt, MemoryReceiptStore } from "./memory-receipts.ts";
 import { defined } from "./test-support.ts";
@@ -138,6 +139,10 @@ describe("the Postgres receipt store's statements", () => {
 		const { sql, calls } = recordingSql();
 		await new PostgresMemoryReceiptStore(sql).insert({ event_hash: EVENT, bank: "sub-claude", dedupe_key: "k1", anchor_period: null });
 		expect(calls).toEqual([{ text: RECEIPT_INSERT_SQL, params: ["sub-claude", "k1", EVENT, null] }]);
+	});
+
+	test("the log joins the ledger write on key and event hash, so one dedupe_key under two banks cannot misattribute one entry", () => {
+		expect(RECEIPT_LOG_SQL).toContain("w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash");
 	});
 
 	test("find reads by (bank, dedupe_key) and maps the row it finds", async () => {

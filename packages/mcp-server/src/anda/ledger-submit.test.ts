@@ -157,14 +157,15 @@ describe("makeDecisionSubmitter modes", () => {
 		expect(cli.transfers()).toHaveLength(0);
 	});
 
-	test("(e) a hung runner settles ledger-failed with reason timed out and nothing throws", async () => {
+	test("(e) a hung runner settles ledger-unknown with reason outcome-unknown and nothing throws", async () => {
 		const cli = fakeCli({ hang: true });
 		const submit = submitterFor("enforce", cli, 5);
 		await expect(submit(`anda:v1:${"a".repeat(64)}`)).rejects.toBeInstanceOf(SubmitTimeoutError);
 
 		const { deps, links } = harness(submit);
 		const outcome = await decideAndLedger(decision, deps);
-		expect(outcome.state).toBe("ledger-failed");
+		expect(outcome.state).toBe("ledger-unknown");
+		expect(outcome.reason).toContain("outcome-unknown");
 		expect(outcome.reason).toContain("timed out");
 		expect(links[0]?.memo).toBe(outcome.memo);
 		expect(links[0]?.txRef).toBeNull();
