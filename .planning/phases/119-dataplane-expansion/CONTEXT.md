@@ -56,12 +56,12 @@ Authoritative roles are unchanged: Greptime = single ledger writer; Postgres/Tim
 
 | ID | Enhancement | Done when |
 |---|---|---|
-| NF16 | Hindsight bank auto-routing: classify a write to decision/gotcha/preference/fact bank | rule-based, deterministic, unknown class goes to the default bank; shadow records disagreement |
+| NF16 | Hindsight memory classification on retain: classify a write as decision/gotcha/preference/fact and carry it as a `class:<name>` tag. The bank stays the writer's (bank = owner, phase 101), so nothing is re-routed | rule-based, deterministic; no signal keeps the kind's class; shadow counts disagreement and adds no tag |
 | NF17 | Episodic-to-semantic consolidation: cluster episodes (Qdrant), compose summary client-side, observe to Anda behind flag | summary needs provenance ids; no write when flag off |
 | NF18 | Nexus-thinking planner hint: before a graph lease claim, recall similar prior plan outcomes from Nexus | hint attached to the claim response only; read-only; Nexus down means no hint |
-| NF19 | Confidence calibration: Brier score of served confidence vs MF6 utility per source | score computed from journal; reported in memory health; no feedback means unknown |
-| NF20 | Spaced-reinforcement scheduler: resurface high-utility memories before their decay floor (extends MF26) | schedule monotone; bounded per run; flag off schedules nothing |
-| NF21 | Counterfactual replay: re-run recorded recalls under candidate weights from the CDC stream, offline | replay is read-only and deterministic for a fixed log; emits a diff report |
+| NF19 | Confidence calibration: Brier score of the source bandit's belief vs each MF6 verdict, per source (in-process, reset on restart) | reported in the fabric status; fewer than 30 verdicts reads `unknown`; no feedback means no row |
+| NF20 | Spaced-reinforcement scheduler: list high-utility memories that have started to decay, before their decay floor (extends MF26). Decides only; it never writes | ordered closest to the floor first; bounded per run; cooldown holds; flag off lists nothing |
+| NF21 | Counterfactual replay: re-rank recorded recalls under candidate source weights, offline (library; the `fabric-cdc.recall` producer is not part of this milestone) | replay is read-only and deterministic for a fixed log; emits a diff report |
 
 ### Phase 122: analytics and observability on the OLAP and stream planes (NF22-NF26)
 

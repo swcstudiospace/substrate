@@ -70,6 +70,37 @@ function setup(): { fake: HindsightFake; emitted: EventInput[]; deps: RetainDeps
 	return { fake, emitted, deps };
 }
 
+describe("forwardRetain class tag (v1.18 NF16)", () => {
+	const gotcha = () => accepted({ entry: entry({ text: "Beware: the cache silently serves stale rows" }) });
+	const request = { ...sourced(), scope: "repo:acme/app", kind: "fact" as const, text: "x", writer: "cursor" };
+	const tagsOf = (fake: HindsightFake): unknown => fake.retains[0]?.item.tags;
+
+	test("off and absent add no class tag and call nothing", async () => {
+		for (const classMode of [undefined, "off" as const]) {
+			const { fake, deps } = setup();
+			const verdicts: unknown[] = [];
+			await forwardRetain({ ...deps, ...(classMode ? { classMode } : {}), onClass: (v) => verdicts.push(v) }, request, gotcha());
+			expect(tagsOf(fake)).toEqual(["cursor", "fact"]);
+			expect(verdicts).toEqual([]);
+		}
+	});
+
+	test("shadow classifies and reports, but the retained item is byte-identical to off", async () => {
+		const { fake, deps } = setup();
+		const verdicts: { class: string; disagrees: boolean }[] = [];
+		await forwardRetain({ ...deps, classMode: "shadow", onClass: (v) => verdicts.push(v) }, request, gotcha());
+		expect(tagsOf(fake)).toEqual(["cursor", "fact"]);
+		expect(verdicts).toEqual([expect.objectContaining({ class: "gotcha", disagrees: true })]);
+	});
+
+	test("enforce adds class:<name> and the bank stays the writer's", async () => {
+		const { fake, deps } = setup();
+		const out = await forwardRetain({ ...deps, classMode: "enforce" }, request, gotcha());
+		expect(tagsOf(fake)).toEqual(["cursor", "fact", "class:gotcha"]);
+		expect(out).toMatchObject({ forwarded: true, bank: "sub-cursor" });
+	});
+});
+
 describe("forwardRetain", () => {
 	test("an accepted sourced memory lands once in its writer bank as a faithful copy", async () => {
 		const { fake, emitted, deps } = setup();

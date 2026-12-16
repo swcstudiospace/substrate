@@ -26,6 +26,7 @@
  * most — an entry parked for hours can be past its lifetime by the time its
  * turn comes — and a refusal there is permanent, never retried.
  */
+import { type ClassVerdict, classTag, classifyMemory } from "./memory-class.ts";
 import {
 	bankForSurface,
 	ensureBank,
@@ -65,6 +66,12 @@ export interface RetainDeps {
 	 * forwarded; a `30d` entry is judged from its own `created` either way.
 	 */
 	graphLifetime?: (entry: MemoryEntry) => Promise<GraphLifetime | null>;
+	// phase-121a:begin
+	/** `SUBSTRATE_RETAIN_CLASS` (NF16): shadow counts the entry's class, enforce also adds the `class:<name>` tag. Absent is off. */
+	classMode?: "off" | "shadow" | "enforce";
+	/** Receives the verdict of every classified entry (shadow and enforce). */
+	onClass?: (verdict: ClassVerdict) => void;
+	// phase-121a:end
 }
 
 /** The reason a forward reports when no Hindsight is configured: nothing was sent and nothing warned. */
@@ -275,7 +282,12 @@ async function forwardEntry(deps: RetainDeps, config: HindsightConfig, target: R
 		return { forwarded: false, bank, document_id: documentId, reason };
 	};
 	const fetchImpl = deps.fetchImpl ?? fetch;
-	const items = [{ content: entry.text, context, tags: [writer, entry.kind], metadata, document_id: documentId }];
+	// phase-121a:begin
+	const verdict = deps.classMode === undefined || deps.classMode === "off" ? null : classifyMemory(entry);
+	if (verdict !== null) deps.onClass?.(verdict);
+	const classTags = verdict !== null && deps.classMode === "enforce" ? [classTag(verdict.class)] : [];
+	// phase-121a:end
+	const items = [{ content: entry.text, context, tags: [writer, entry.kind, ...classTags], metadata, document_id: documentId }];
 	const retain = (): Promise<HindsightResult<{ items_count: number }>> =>
 		deps.retainTimeoutMs !== undefined
 			? retainMemories(config, bank, items, fetchImpl, deps.retainTimeoutMs)

@@ -240,6 +240,10 @@ import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
+import type { ClassVerdict } from "./memory-class.ts";
+import { anyCognition, CognitionRuntime, type CognitionStats } from "./cognition-runtime.ts";
+import type { PlanHint } from "./plan-hint.ts";
+import { armBelief } from "./confidence-calibration.ts";
 import { anyRecallEnhance } from "./recall-enhance.ts";
 import { RecallEnhanceRuntime, type RecallEnhanceStats } from "./recall-enhance-runtime.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
@@ -331,7 +335,7 @@ import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type 
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
 // phase-113a:begin
-import { type BanditDeps, recordBanditOutcome } from "./recall-bandit.ts";
+import { BANDIT_PRIOR, type BanditDeps, armKey, recordBanditOutcome } from "./recall-bandit.ts";
 import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedback } from "./recall-feedback.ts";
 // phase-113a:end
 // phase-116b:begin
@@ -1192,6 +1196,8 @@ export interface ClaimResult {
 	ttl_seconds: number | null;
 	/** The open prerequisite a refused claim waits on, so the caller can finish it first; null on every other reply. */
 	prerequisite: { kind: "requires" | "gated_by"; node_id: string; linear_identifier: string | null; state: NodeState | null } | null;
+	/** v1.18 NF18: what the Nexus knows about the claimed node (`SUBSTRATE_PLAN_HINT=on`, granted claims only). Absent otherwise. */
+	plan_hint?: PlanHint;
 }
 
 /** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
@@ -1876,6 +1882,9 @@ export class Substrate {
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
 	private recallEnhancer: RecallEnhanceRuntime | null = null;
+	/** v1.18 phase 121: bank classification, consolidation, plan hint, calibration, reinforcement. Null with every switch off. */
+	private cognition: CognitionRuntime | null = null;
+	private cognitionTimer: ReturnType<typeof setInterval> | null = null;
 	private kindUtility: { at: number; map: ReadonlyMap<string, { utility: number }> } | null = null;
 	// phase-116a:begin
 	/** MF23: learns recall follow-ups and publishes them on `fabric.learn.prefetch`. Built in the constructor; inert unless SUBSTRATE_RECALL_PREFETCH is on and the NATS plane is not off. */
@@ -2288,6 +2297,27 @@ export class Substrate {
 					now: Date.now,
 				});
 		// phase-120a:end
+		// phase-121a:begin
+		// v1.18 phase 121 (NF16-NF20): built only when a cognition switch is on; otherwise null and nothing below runs.
+		this.cognition = !anyCognition(config.cognition)
+			? null
+			: new CognitionRuntime({
+					settings: config.cognition,
+					port: this.andaClient,
+					recentEntries: (limit) => (this.index === null ? Promise.resolve([]) : this.index.memoryEntriesRecent(limit)),
+					embed: async (texts) => {
+						const result = await this.teiClient.embed(texts);
+						return result.ok ? result.vectors.map((v) => Array.from(v)) : null;
+					},
+					kindClasses: async () => {
+						if (this.index === null) return null;
+						const classes = await loadRecallDecayState(this.index, Date.now()).catch(() => null);
+						return classes;
+					},
+					spaceFor: (writer) => spaceForSurface(writer),
+					now: Date.now,
+				});
+		// phase-121a:end
 		// phase-114a:begin
 		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; it needs the Nexus wiring and a Greptime ledger.
 		const sleepLedger = this.greptime;
@@ -4305,6 +4335,38 @@ export class Substrate {
 		};
 	}
 
+	// phase-121d:begin
+	/** v1.18 phase 121: the cognition counters, or null with every switch off. */
+	cognitionStats(): CognitionStats | null {
+		return this.cognition?.stats() ?? null;
+	}
+
+	/** NF20: what is due for reinforcement now (read-only); empty with the switch off. */
+	reinforcementDue(limit?: number) {
+		return this.cognition?.reinforcementDue(limit) ?? Promise.resolve([]);
+	}
+
+	/** NF17: one consolidation round now; null with the mode off. An operator or a test may call it; the loop below calls it hourly. */
+	consolidationRound() {
+		return this.cognition?.consolidationRound() ?? Promise.resolve(null);
+	}
+
+	/** Starts the hourly consolidation and reinforcement loop when either is on. A round already running is never overlapped. */
+	startCognitionLoops(intervalMs = 3_600_000): void {
+		const c = this.cognition;
+		if (c === null || this.cognitionTimer !== null || (this.config.cognition.consolidate === "off" && !this.config.cognition.reinforce)) return;
+		let running = false;
+		this.cognitionTimer = setInterval(() => {
+			if (running) return;
+			running = true;
+			void Promise.all([c.consolidationRound(), c.reinforcementDue()]).finally(() => {
+				running = false;
+			});
+		}, intervalMs);
+		this.cognitionTimer.unref?.();
+	}
+	// phase-121d:end
+
 	// phase-120c:begin
 	/** The cache-key part for the recall intelligence switches that change a reply: hybrid mode, rerank, explain, and expansion (which changes the vector leg when hybrid runs). Semantic cache and negative memory change no reply the exact path would not also give. */
 	private recallEnhanceArgs(): { recallEnhance?: string } {
@@ -5467,6 +5529,8 @@ export class Substrate {
 
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		if (this.cognitionTimer !== null) clearInterval(this.cognitionTimer);
+		this.cognitionTimer = null;
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
@@ -5759,6 +5823,9 @@ export class Substrate {
 			// uplift-3 N4: a `graph` entry is judged against the graph as the index
 			// knows it now, so a forward of a finished graph's memory is refused.
 			...(index ? { graphLifetime: (entry: MemoryEntry) => index.graphLifetime(entry) } : {}),
+			// phase-121a:begin
+			...(this.cognition !== null && this.config.cognition.retainClass !== "off" ? { classMode: this.config.cognition.retainClass, onClass: (verdict: ClassVerdict) => this.cognition?.noteClass(verdict) } : {}),
+			// phase-121a:end
 		};
 	}
 
@@ -7841,8 +7908,21 @@ export class Substrate {
 			reason,
 			ttl_seconds: granted ? ttl : null,
 			prerequisite: null,
+			// phase-121b:begin
+			...(granted && this.cognition !== null && this.config.cognition.planHint ? await this.planHintFor(surface, result.node) : {}),
+			// phase-121b:end
 		};
 	}
+
+	// phase-121b:begin
+	/** NF18: the `plan_hint` field for a granted claim, or nothing. Read-only and bounded; never throws. */
+	private async planHintFor(surface: string, node: { linear_identifier: string | null; node_id: string }): Promise<{ plan_hint?: PlanHint }> {
+		const space = spaceForSurface(surface);
+		if (space === null || this.cognition === null) return {};
+		const hint = await this.cognition.hintFor(space, node).catch(() => null);
+		return hint === null ? {} : { plan_hint: hint };
+	}
+	// phase-121b:end
 
 	/**
 	 * Extend a lease. No event: a heartbeat is the absence of news.
@@ -8688,6 +8768,14 @@ export class Substrate {
 	 */
 	async recordRecallFeedback(request: RecallFeedbackRequest): Promise<RecallFeedbackReply> {
 		const reply = await writeRecallFeedback(this.index, { enabled: this.config.recallFeedback, grants: this.config.memoryGrants }, request);
+		// phase-121c:begin
+		// NF19: the verdict is scored against the arm's belief BEFORE this verdict moves it.
+		if (reply.ok && reply.stored && this.cognition !== null && this.config.cognition.calibration && this.config.recallBandit !== "off") {
+			const arms = await loadBanditArms(this.banditDeps(), request.intent, [request.source]).catch(() => null);
+			const arm = arms?.get(armKey(request.intent, request.source));
+			if (arms !== null && arms !== undefined) this.cognition.observeVerdict(request.source, armBelief(arm ?? BANDIT_PRIOR), request.outcome === "helpful" || request.outcome === "used" ? 1 : 0);
+		}
+		// phase-121c:end
 		if (reply.ok && reply.stored) await recordBanditOutcome(this.banditDeps(), this.config.recallBandit, { intent: request.intent, source: request.source, outcome: request.outcome });
 		return reply;
 	}
@@ -11700,6 +11788,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
