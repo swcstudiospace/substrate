@@ -245,6 +245,12 @@ import { buildRecallEvent, recallAttribution, recallSeries, type AttributionRow 
 import { forecastBurn, type Forecast, type SloTarget } from "./slo-forecast.ts";
 import { buildLineage, type MemoryLineage } from "./memory-lineage.ts";
 import type { AnalyticsStats } from "./extra-planes-analytics.ts";
+import { type HealthScorecard, memoryHealthScorecard } from "./memory-health.ts";
+import { indexHealthPort } from "./memory-health-port.ts";
+import { type AnomalyScanResult, newAnomalyState, runAnomalyScan } from "./anomaly-ewma.ts";
+import { anomalySeriesReader } from "./recall-telemetry.ts";
+import type { GuardVerdict, WriteGuardDeps } from "./write-guard.ts";
+import type { QuotaDeps } from "./memory-quota.ts";
 import { ANALYTICS_OFF, type AnalyticsSettings } from "./analytics-settings.ts";
 import { anyCognition, CognitionRuntime, type CognitionStats } from "./cognition-runtime.ts";
 import type { PlanHint } from "./plan-hint.ts";
@@ -4066,6 +4072,9 @@ export class Substrate {
 				// phase-116b:begin
 				...this.memoryAdmissionDeps(this.index),
 				// phase-116b:end
+				// phase-123a:begin
+				...this.memoryGuardDeps(this.index),
+				// phase-123a:end
 			});
 		} catch (cause) {
 			// Redacted for the reason `emit` redacts: a connection error quotes its URL,
@@ -4171,6 +4180,75 @@ export class Substrate {
 		};
 	}
 	// phase-116b:end
+
+	// phase-123b:begin
+	/**
+	 * NF27 (MF27): the per-bank memory health scorecard. `disabled` with `SUBSTRATE_MEMORY_HEALTH` off, and then no count is read.
+	 * Banks are the configured Hindsight banks (`HINDSIGHT_BANKS`); with none configured the scorecard is empty. Each bank's read runs under a
+	 * deadline and an unreadable bank is named `unavailable`, never scored.
+	 */
+	async memoryHealth(): Promise<HealthScorecard> {
+		const index = this.index;
+		if (!this.config.memoryHealth || index === null) return { state: "disabled" };
+		const banks = hindsightBanksFromEnv() ?? [];
+		const prefix = process.env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
+		return memoryHealthScorecard(indexHealthPort(index, { bankPrefix: prefix, now: Date.now }), banks, 1500, true);
+	}
+
+	private anomalyState = newAnomalyState({ enabled: false });
+	private anomalyTimer: ReturnType<typeof setInterval> | null = null;
+
+	/**
+	 * NF27 (MF29): one anomaly scan over the recall events in ClickHouse. `skipped` with `SUBSTRATE_ANOMALY_DETECT` off, `unavailable` while
+	 * ClickHouse is off or failing. An alert goes out as `fabric.alert.anomaly` through the NATS plane; with NATS down the publish fails and is counted.
+	 */
+	async anomalyScanOnce(): Promise<AnomalyScanResult> {
+		if (!this.config.anomalyDetect) return { outcome: "skipped", reason: "off" };
+		const clickhouse = this.extraPlanes?.clickhouse;
+		if (clickhouse === undefined || clickhouse === null) return { outcome: "unavailable" };
+		if (!this.anomalyState.enabled) this.anomalyState = newAnomalyState({ enabled: true });
+		const nats = this.natsPlane;
+		const publish: Publish = nats === null ? async () => { throw new Error("NATS is not up"); } : natsPublisher(nats);
+		return runAnomalyScan(anomalySeriesReader(clickhouse), publish, 3000, this.anomalyState);
+	}
+
+	/** Starts the five-minute anomaly loop when the flag is on and ClickHouse is up. */
+	startAnomalyLoop(intervalMs = 300_000): void {
+		if (!this.config.anomalyDetect || this.anomalyTimer !== null || this.extraPlanes?.clickhouse === undefined || this.extraPlanes.clickhouse === null) return;
+		let running = false;
+		this.anomalyTimer = setInterval(() => {
+			if (running) return;
+			running = true;
+			void this.anomalyScanOnce().catch(() => undefined).finally(() => {
+				running = false;
+			});
+		}, intervalMs);
+		this.anomalyTimer.unref?.();
+	}
+	// phase-123b:end
+
+	// phase-123a:begin
+	/** NF28 and NF29: the write guard and the per-writer quota, built only while their flags are on. */
+	private memoryGuardDeps(index: IndexStore): { guard?: WriteGuardDeps; quota?: QuotaDeps } {
+		const guardMode = this.config.writeGuard;
+		return {
+			...(guardMode === "off" ? {} : { guard: { mode: guardMode, onVerdict: (verdict: GuardVerdict) => this.noteGuardVerdict(verdict) } }),
+			...(this.config.memoryQuota === null ? {} : { quota: { max: this.config.memoryQuota, countFor: (writer: string) => index.memoryCountForWriter(writer) } }),
+		};
+	}
+
+	private guardTally = { checked: 0, flagged: 0 };
+
+	private noteGuardVerdict(verdict: GuardVerdict): void {
+		this.guardTally.checked += 1;
+		if (verdict.flagged) this.guardTally.flagged += 1;
+	}
+
+	/** NF28: how many writes the guard judged and how many it flagged (shadow counts them; enforce also refused them). */
+	writeGuardStats(): { mode: string; checked: number; flagged: number } {
+		return { mode: this.config.writeGuard, ...this.guardTally };
+	}
+	// phase-123a:end
 
 	/**
 	 * Put every finished memory write in the event log — the one emitter for the
@@ -5603,6 +5681,8 @@ export class Substrate {
 
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
+		this.anomalyTimer = null;
 		if (this.cognitionTimer !== null) clearInterval(this.cognitionTimer);
 		this.cognitionTimer = null;
 		await this.extraPlanes?.stop();

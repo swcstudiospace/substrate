@@ -9,6 +9,8 @@
  * It never touches the authoritative store: it only reads entries and writes derived vectors.
  */
 import type { QdrantPlane, VectorPoint } from "./planes/qdrant.ts";
+import { payloadIsSafe } from "./memory-quota.ts";
+import { redact } from "./redact.ts";
 import { collectionNameForBank } from "./vector-collections.ts";
 
 export const EMBEDDING_SYNC_DEFAULT_BATCH = 64;
@@ -46,6 +48,8 @@ export interface SyncReport {
 	skippedDuplicate: number;
 	upserted: number;
 	cursorAdvanced: boolean;
+	/** Points refused because their payload failed the safety check (NF29). Their content is never sent. */
+	refusedPayloads: number;
 }
 
 /** A stable point id (UUID-shaped) derived from the content hash, so re-embedding the same content overwrites the same point. */
@@ -60,7 +64,7 @@ export function pointIdForHash(contentHash: string): string {
  */
 export async function runEmbeddingSync(deps: EmbeddingSyncDeps): Promise<SyncReport> {
 	const limit = Math.max(1, Math.min(deps.batchSize ?? EMBEDDING_SYNC_DEFAULT_BATCH, EMBEDDING_SYNC_MAX_BATCH));
-	const report: SyncReport = { status: "caught-up", read: 0, embedded: 0, skippedDuplicate: 0, upserted: 0, cursorAdvanced: false };
+	const report: SyncReport = { status: "caught-up", read: 0, embedded: 0, skippedDuplicate: 0, upserted: 0, cursorAdvanced: false, refusedPayloads: 0 };
 	const cursor = await deps.loadCursor();
 	const { entries, nextCursor } = await deps.readBatch(cursor, limit);
 	report.read = entries.length;
@@ -84,7 +88,7 @@ export async function runEmbeddingSync(deps: EmbeddingSyncDeps): Promise<SyncRep
 	}
 
 	if (fresh.length > 0) {
-		const embedded = await deps.embed(fresh.map((e) => e.body));
+		const embedded = await deps.embed(fresh.map((e) => redact(e.body)));
 		if (!embedded.ok || embedded.vectors.length !== fresh.length) return { ...report, status: "embed-unavailable" };
 		report.embedded = fresh.length;
 		const dimension = embedded.vectors[0]?.length ?? 0;
@@ -108,7 +112,13 @@ export async function runEmbeddingSync(deps: EmbeddingSyncDeps): Promise<SyncRep
 		fresh.forEach((entry, i) => {
 			const collection = collectionNameForBank(entry.bank, deps.schemaVersion);
 			const points = byCollection.get(collection) ?? [];
-			points.push({ id: pointIdForHash(entry.contentHash), vector: embedded.vectors[i] as readonly number[], payload: { bank: entry.bank, content_hash: entry.contentHash, kind: "memory", created_at: entry.createdAt, entry_id: entry.id } });
+			const payload = { bank: entry.bank, content_hash: entry.contentHash, kind: "memory", created_at: entry.createdAt, entry_id: entry.id };
+			// NF29: a payload that is not safe is refused, never stored. The text was redacted before it was embedded.
+			if (!payloadIsSafe(payload)) {
+				report.refusedPayloads += 1;
+				return;
+			}
+			points.push({ id: pointIdForHash(entry.contentHash), vector: embedded.vectors[i] as readonly number[], payload });
 			byCollection.set(collection, points);
 		});
 		for (const [collection, points] of byCollection) {

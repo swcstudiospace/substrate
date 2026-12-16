@@ -84,6 +84,22 @@ describe("runEmbeddingSync", () => {
 		expect((await runEmbeddingSync({ ...r2.deps, prepare: async () => false })).status).toBe("plane-unavailable");
 		expect(r2.cursor).toBeNull();
 	});
+	test("NF29: what is embedded is redacted text, and a payload that is not safe is refused and never stored", async () => {
+		const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+		const r = await rig([{ ...entry("1", "h1"), body: `deploy with token ${secret} please` }, entry("AKIAIOSFODNN7EXAMPLE", "h2")]);
+		const embedded: string[] = [];
+		const deps = { ...r.deps, embed: async (texts: readonly string[]) => {
+				embedded.push(...texts);
+				return { ok: true as const, vectors: texts.map(() => [1, 0]) };
+			},
+		};
+		const report = await runEmbeddingSync(deps);
+		expect(embedded.join(" ")).not.toContain(secret);
+		expect(report).toMatchObject({ status: "synced", refusedPayloads: 1, upserted: 1 });
+		const stored = JSON.stringify([...(r.port.collections.get("substrate_decisions_v1")?.points.values() ?? [])]);
+		expect(stored).not.toContain("AKIA");
+		expect(stored).not.toContain(secret);
+	});
 	test("point ids are stable per content hash", () => {
 		expect(pointIdForHash("h1")).toBe(pointIdForHash("h1"));
 		expect(pointIdForHash("h1")).not.toBe(pointIdForHash("h2"));

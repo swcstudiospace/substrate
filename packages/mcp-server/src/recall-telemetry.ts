@@ -179,6 +179,25 @@ export async function recallAttribution(plane: Pick<ClickHousePlane, "query">, w
 
 export const SERIES_SQL = `SELECT toStartOfFiveMinutes(at) AS bucket, count() AS n, countIf(degraded = 1) AS bad FROM ${RECALL_EVENTS_TABLE} FINAL WHERE at >= parseDateTimeBestEffort({since:String}) AND at < parseDateTimeBestEffort({until:String}) GROUP BY bucket ORDER BY bucket ASC`;
 
+export const ANOMALY_READER_SQL = `SELECT surface AS source, toUnixTimestamp(toStartOfFiveMinutes(at)) * 1000 AS bucket_ms, quantile(0.95)(latency_ms) AS p95_ms, countIf(degraded = 1) / count() AS err FROM ${RECALL_EVENTS_TABLE} FINAL WHERE at >= now() - INTERVAL 6 HOUR GROUP BY source, bucket_ms ORDER BY bucket_ms ASC, source ASC`;
+
+/**
+ * The MF29 anomaly detector's series reader, backed by the recall events in ClickHouse: each surface is a "source", its five-minute
+ * latency p95 and degraded rate are the two metrics. The newest, still-filling bucket is left out so a half-full bucket is never scored.
+ * A plane that is off or failing is `unavailable`, never an empty series.
+ */
+export function anomalySeriesReader(plane: Pick<ClickHousePlane, "query">, nowMs: () => number = Date.now): () => Promise<{ outcome: "rows"; rows: { source: string; bucketMs: number; latencyP95Ms: number | null; errorRate: number | null }[] } | { outcome: "unavailable" }> {
+	return async () => {
+		const result = await plane.query(ANOMALY_READER_SQL);
+		if (!result.ok) return { outcome: "unavailable" };
+		const currentBucket = Math.floor(nowMs() / 300_000) * 300_000;
+		const rows = result.value
+			.map((r) => ({ source: String(r.source), bucketMs: num(r.bucket_ms), latencyP95Ms: Number.isFinite(num(r.p95_ms)) ? num(r.p95_ms) : null, errorRate: Number.isFinite(num(r.err)) ? num(r.err) : null }))
+			.filter((r) => Number.isFinite(r.bucketMs) && r.bucketMs < currentBucket);
+		return { outcome: "rows", rows };
+	};
+}
+
 export interface SeriesPoint {
 	atMs: number;
 	total: number;
