@@ -1,0 +1,10 @@
+## Substrate brief: swcstudiospace/agent-substrate @ gsd/v117-p114-cognition-wiring
+No substrate history for this repo yet. You are the first claude-code session here.
+docs-planning: ph-golden
+docs-changed: 3
+docs-reflect: 5m ago (as of 2027-01-15T07:55:00.000Z)
+docs-corpus: 1h ago (as of 2027-01-15T06:55:00.000Z)
+Query planning docs with docs_search (graph mode).
+anda: ready
+anda-version: 0.9.1
+anda-latency: 12ms

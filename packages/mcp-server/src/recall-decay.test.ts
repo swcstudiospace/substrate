@@ -18,7 +18,6 @@ import {
 import { MEMORY_KINDS, type MemoryKind } from "./types.ts";
 
 const NOW_MS = Date.parse("2026-12-01T00:00:00.000Z");
-const DAY_MS = 86_400_000;
 /** Thirty days before `NOW_MS`: the created time the equal-age hits share. */
 const CREATED = "2026-11-01T00:00:00.000Z";
 /** The fixed seed grid every property below runs over. */

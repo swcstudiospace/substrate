@@ -196,11 +196,22 @@ import { MAINTENANCE_MAX_ROWS, createMemoryReflectJob, readStandingEntries, runR
 // phase-116c:begin
 import { loadRecallDecayState, type DecayPenalty, type RecallDecayStore } from "./recall-decay.ts";
 // phase-116c:end
+import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
+// BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (imports and constants)
+import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
+import { verifyMemoryReceipt, type MemoryReceiptVerifyResult, type ReceiptVerifyInput } from "./memory-receipt-verify.ts";
+// END v1.17 phase 115 wiring: imports and constants
 import { FORGET_ACTION, forgetEntries, selectForRollback, type ForgetReport, type ForgetRequest, type PlaneDeleteResult, type RollbackSelectRequest, type RollbackSelection } from "./memory-forget.ts";
 import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memory-forget-plane.ts";
 import { verifyMemoryRecord, MemoryVerifyError, type MemoryVerifyResult } from "./memory-verify.ts";
 import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenance.ts";
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
+// phase-115m:begin
+import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
+import { divergenceSources } from "./anchor-verify-deps.ts";
+import type { TimerApi } from "./metrics-history.ts";
+import { TimescaleLedger } from "./timescale-ledger.ts";
+// phase-115m:end
 import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import {
 	DEFAULT_ANCHOR_TIMEOUT_MS,
@@ -224,10 +235,16 @@ import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
+import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
+// phase-114a:begin
+import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
+import { SHARED_SPACE } from "./anda/port.ts";
+import { formationQueueJournalPath } from "./anda/wiring.ts";
+// phase-114a:end
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
@@ -313,6 +330,15 @@ import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher
 // phase-116a:begin
 import { PredictivePrefetch } from "./recall-prefetch.ts";
 // phase-116a:end
+// phase-114b:begin
+import { ATTENTION_DIRECTIVE_PREFIX, attentionSteering, mergeSteeringItems, observeGraphState, type AttentionSteeringOptions, type ScoredAttentionDirective } from "./anda-attention.ts";
+import { createDocFormation, type DocFormation, type DocFormationResult } from "./anda-docs.ts";
+import { settleLaneOutcome, type LaneClaim } from "./anda-playbook.ts";
+import type { DocReference, GraphEvent } from "./anda/graph-cognition.ts";
+import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
+import type { FabricStore } from "./fabric-outbox.ts";
+import type { LaneOutcome } from "./anda/session-cognition.ts";
+// phase-114b:end
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
 import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
@@ -1784,8 +1810,14 @@ export class Substrate {
 	private readonly databendClient: DatabendClient;
 	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
 	private readonly andaWiring: AndaWiring | null;
+	/** MF21 memory receipts: the wiring the governance gate is handed, undefined while `SUBSTRATE_MEMORY_RECEIPTS` is off. */
+	private readonly memoryReceipts: MemoryReceiptWiring | undefined;
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
 	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
+	// phase-114a:begin
+	/** The MF12 sleep job's registration, when the flag is on and a ledger exists; stopped on the shutdown drain. */
+	private andaSleepJob: JobRegistration | null = null;
+	// phase-114a:end
 	/** The one door to embeddings: the TEI client behind the `emb` cache class (`SUBSTRATE_EMBED_CACHE`). */
 	readonly embeddings: EmbeddingService;
 	/** Test seam for the corpus manifest, bulk plane, root clock, anchor verifier and ingest clock; production builds them from the index, the LightRAG config and the devnet reads. */
@@ -1834,6 +1866,14 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	// phase-114b:begin
+	/** v1.17 phase 114 (MF15): whether the attention read runs at all. False keeps the attention path off, with no Nexus read. */
+	private readonly attentionOn: boolean;
+	/** v1.17 phase 114 (MF16): whether the lane outcome observations are written (SUBSTRATE_ANDA_PLAYBOOK, with the Nexus configured). */
+	private readonly playbookOn: boolean;
+	/** v1.17 phase 114 (MF14): the docs formation over the fabric consumer kit; null with SUBSTRATE_ANDA_DOCS off, or with no fabric store to claim through. */
+	private readonly docFormation: DocFormation | null;
+	// phase-114b:end
 	/** The interval drain, started on the first parked entry and left unref'd so it never holds the process. */
 	private retainDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** Set while entries were parked under a non-closed breaker; the next live success replays the backlog early. */
@@ -1965,6 +2005,10 @@ export class Substrate {
 			/** Phase 68: the worktree registry store. Absent builds it from the index. */
 			worktrees?: WorktreeRegistryStore | null;
 			greptime?: GreptimeClient | null;
+			// phase-114a:begin
+			/** The MF12 sleep job's scheduler, a test seam; absent uses the unref'd interval scheduler. */
+			jobScheduler?: JobScheduler;
+			// phase-114a:end
 			skills?: SkillProposer;
 			skillRun?: Runner;
 			mirror?: Mirror | null;
@@ -1974,6 +2018,10 @@ export class Substrate {
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
 			andaFetch?: FetchLike;
+			// phase-114b:begin
+			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
+			docFormationStore?: FabricStore;
+			// phase-114b:end
 			databendFetch?: FetchLike;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
@@ -2047,7 +2095,11 @@ export class Substrate {
 							gate: this.planes.gate("index"),
 							tune: config.indexArchive.tune,
 							// Phase 53 (SOTA-09): the steering audit table is created only when its opt-in is on.
-							migrationOptIns: { "steering-audit": config.steeringAuditTable, "steering-sessions": config.steeringSessionsTable },
+							migrationOptIns: {
+								"steering-audit": config.steeringAuditTable,
+								"steering-sessions": config.steeringSessionsTable,
+								"memory-receipts": config.memoryReceipts,
+							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
 								mode: config.memoryExpiry,
@@ -2065,6 +2117,17 @@ export class Substrate {
 							// fabric-lease-outbox:end
 						})
 					: null;
+		// MF21 memory receipts (SUBSTRATE_MEMORY_RECEIPTS). Off builds nothing: no store, and the write path makes no receipt call.
+		// On, the wiring carries the index's receipt store and the writer's bank: its hindsight bank name when hindsight is
+		// configured, the writer name otherwise. The bank is only the receipt row's key.
+		this.memoryReceipts =
+			config.memoryReceipts && this.index !== null
+				? {
+						enabled: true,
+						store: this.index.memoryReceiptStore(),
+						bankFor: (writer) => receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer),
+					}
+				: undefined;
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -2143,6 +2206,21 @@ export class Substrate {
 			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
 			{ fetch: this.andaFetch },
 		);
+		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off
+		// boots exactly as before. A non-devnet RPC URL, or a missing signer, fails boot with a typed error.
+		const andaSubmitMode = andaConfig?.ledgerSubmitMode ?? "off";
+		const andaSubmitMemo =
+			andaSubmitMode === "off"
+				? undefined
+				: makeDecisionSubmitter({
+						mode: andaSubmitMode,
+						rpcUrl: config.solana.rpcUrl,
+						cli: config.solana.cli,
+						keypairPath: config.solana.keypairPath,
+						pubkey: config.solana.pubkey,
+						// The CLI runner's own bound (execFileRunner, 120 s): one decision's precheck and transfer.
+						timeoutMs: 120_000,
+					});
 		this.andaWiring =
 			andaConfig === null
 				? null
@@ -2154,7 +2232,31 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 					});
+		// phase-114b:begin
+		// v1.17 phase 114 (MF15, MF16): the attention read and the lane playbook. Each is off unless its flag is on; the attention read also needs the Nexus configured.
+		this.attentionOn = config.andaCognition.attention && andaConfig !== null && andaConfig.mode !== "off";
+		this.playbookOn = config.andaCognition.playbook && andaConfig !== null && andaConfig.mode !== "off";
+		// v1.17 phase 114 (MF14): the docs formation claims through the fabric store. With the flag off no store is opened and nothing is registered.
+		const docsOn = config.andaCognition.docs && andaConfig !== null && andaConfig.mode !== "off";
+		const docStore = !docsOn ? null : (stores?.docFormationStore ?? (config.postgresUrl ? new PostgresFabricStore(new SQL(config.postgresUrl)) : null));
+		if (docsOn && docStore === null) process.stderr.write("[substrate] anda docs: no fabric store (no Postgres URL); doc formation is not registered\n");
+		this.docFormation = docStore === null ? null : createDocFormation(true, { store: docStore, port: this.andaClient, surface: "docs" });
+		// phase-114b:end
+		// phase-114a:begin
+		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; it needs the Nexus wiring and a Greptime ledger.
+		const sleepLedger = this.greptime;
+		if (config.andaSleep && this.andaWiring !== null && sleepLedger !== null) {
+			this.andaSleepJob = registerAndaSleepJob(true, {
+				port: this.andaClient,
+				space: SHARED_SPACE,
+				readInput: () => readAndaSleepInput({ history: sleepLedger, journalPath: formationQueueJournalPath(), deadlineMs: ANDA_SLEEP_READ_DEADLINE_MS }),
+				ledger: sleepLedger,
+				scheduler: stores?.jobScheduler ?? INTERVAL_JOB_SCHEDULER,
+			});
+		}
+		// phase-114a:end
 		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
 		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
 		// Gate off, or gate on with an unusable remote, keeps the default path byte-identical.
@@ -2528,7 +2630,10 @@ export class Substrate {
 			if (unavailable !== null || inbox === null) throw new SteeringReadUnavailableError(unavailable ?? { status: "not-configured", error: "no steering audit sink is configured" });
 			const durable = query.status === "queued" ? { records: [], history: "memory-only" as const, truncated: false } : await this.durableAcknowledgedFor(prepared);
 			await this.liveBoundary.recheck(prepared);
-			return { directives: listRestDirectives(inbox, query, durable.records), history: durable.history, history_truncated: durable.truncated };
+			// phase-114b:begin
+			const directives = await this.steeringDirectivesWithAttention(prepared, query, listRestDirectives(inbox, query, durable.records));
+			// phase-114b:end
+			return { directives, history: durable.history, history_truncated: durable.truncated };
 		});
 	}
 
@@ -2605,6 +2710,19 @@ export class Substrate {
 		return this.config.requireRecordedClaims ?? this.greptime !== null;
 	}
 
+	/**
+	 * MF21 memory receipts: the reason receipts cannot be recorded, or null when they are off or their table exists. A receipt
+	 * write fails silently on the write path (the gate ignores its outcome), so the boot report and the status surface name it
+	 * instead. Names the variable only, never a value or a row.
+	 */
+	private async memoryReceiptsProblem(): Promise<string | null> {
+		if (this.memoryReceipts === undefined || this.index === null) return null;
+		const present = await this.index.memoryReceiptsTablePresent().catch(() => false);
+		return present
+			? null
+			: "memory receipts unavailable: SUBSTRATE_MEMORY_RECEIPTS is on but the memory_receipts table is missing, so no receipt is recorded until migration 66 applies";
+	}
+
 	/** Idempotent. Missing stores are reported, not fatal — the server still serves what it can. */
 	async migrate(): Promise<{ index: boolean; greptime: boolean; errors: string[] }> {
 		const errors: string[] = [];
@@ -2620,6 +2738,8 @@ export class Substrate {
 		} else {
 			errors.push("index: SUBSTRATE_PG_URL not set");
 		}
+		const receiptsProblem = await this.memoryReceiptsProblem();
+		if (receiptsProblem !== null) errors.push(receiptsProblem);
 		if (this.greptime) {
 			try {
 				const { warnings } = await this.greptime.migrate();
@@ -3186,6 +3306,10 @@ export class Substrate {
 	private andaBriefOptions(): Partial<BriefOptions> {
 		return {
 			anda: () => this.andaClient.snapshot(),
+			// phase-114a:begin
+			// v1.17 phase 114 (MF13): the Anda cognitive section. Off unless SUBSTRATE_ANDA_BRIEF is on; the reader is absent otherwise, so the brief never calls it.
+			...(this.config.andaBrief && this.andaWiring !== null ? { andaRecall: (request: BriefRequest) => this.andaBriefRecall(request) } : {}),
+			// phase-114a:end
 		};
 	}
 
@@ -3228,6 +3352,24 @@ export class Substrate {
 		return createMemoryReflectJob(passes, { log });
 	}
 	// phase-113c:end
+	// phase-114a:begin
+	/**
+	 * MF13: the Anda recall for the brief, composed by the wiring the way `memory_search` composes it. The query is the request's repository
+	 * and branch. With no repository, or no wiring, there is no answer; the composer's read is capped and fails open to no section.
+	 */
+	private andaBriefRecall(request: BriefRequest) {
+		const wiring = this.andaWiring;
+		const query = [request.repo, request.branch].filter((part): part is string => typeof part === "string" && part !== "").join(" ");
+		if (wiring === null || query === "") return Promise.resolve(null);
+		return wiring
+			.composeForSearch({ query, surface: request.surface, servedConcepts: [], sources: { indexHits: [], hindsightHits: [], lightragSearch: async () => [] }, persist: false })
+			.then((answer) =>
+				answer === null
+					? null
+					: { hits: answer.composed.hits.map((hit) => ({ concept: hit.concept, text: hit.text, score: hit.score, actor: null, provenance: hit.provenance })), briefing: null },
+			);
+	}
+	// phase-114a:end
 
 	/** The dragonfly-gate seam (A3): the last cached DG-1a verdict, no new I/O. */
 	private dragonflyGateBriefOptions(): Partial<BriefOptions> {
@@ -3833,6 +3975,7 @@ export class Substrate {
 				store: this.index,
 				isReviewToken: (token) => isReviewToken(this.config, token),
 				grants: this.config.memoryGrants,
+				...(this.memoryReceipts !== undefined ? { receipts: this.memoryReceipts } : {}),
 				hashVersion: this.config.hashVersion,
 				// The one place memory consults the ledger, and it is a read of one column:
 				// `verified-by-test` rests on a source event, so the gate establishes that the
@@ -4447,6 +4590,94 @@ export class Substrate {
 		return teachables;
 	}
 
+	// BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (methods)
+	/**
+	 * `memory_receipt_verify` (MF21): read-only. The receipt store is read only while `SUBSTRATE_MEMORY_RECEIPTS` is on and its table
+	 * exists; otherwise the answer is `unavailable`. An entry the caller may not read answers as absent, as `memory_verify` answers it.
+	 */
+	async memoryReceiptVerify(input: ReceiptVerifyInput, caller: { surface: string | null; repo?: string | undefined }): Promise<MemoryReceiptVerifyResult> {
+		const index = this.index;
+		if (this.memoryReceipts === undefined || index === null || !(await index.memoryReceiptsTablePresent().catch(() => false))) {
+			return verifyMemoryReceipt(input, undefined);
+		}
+		const reader = { surface: caller.surface ?? "unattributed", repo: normalizeIdentifier(caller.repo), granted: this.memoryGrant(caller.surface) };
+		try {
+			return await verifyMemoryReceipt(input, {
+				receipts: index.memoryReceiptStore(),
+			writeFor: async (dedupeKey) => {
+				const write = await index.findWrite(dedupeKey);
+				return write === null ? null : { entry_id: write.entry_id, entry_hash: write.entry_hash };
+			},
+			readEntry: (id) => index.readEntry(id),
+			hindsight: this.config.vmGuest ? null : hindsightFromEnv(),
+				canRead: (entry) => visibleToCaller(entry.scope, entry.repo, reader),
+			});
+		} catch (cause) {
+			return { state: "unavailable", reason: `receipt verification unavailable: ${(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}` };
+		}
+	}
+
+	/**
+	 * `memory_recall` (MF17): with `SUBSTRATE_RECALL_ANCHOR_PROOF` on, each hit whose ledger event is known carries `provenance.anchor`
+	 * from the existing anchors rows; a hit without one is returned as it was. Off, this is `recallMemories` unchanged.
+	 */
+	async recallWithAnchorProof(input: { query?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
+		const reply = await this.recallMemories(input, callerSurface, callerRepo);
+		const index = this.index;
+		const greptime = this.greptime;
+		if (!this.config.recallAnchorProof || index === null || greptime === null || reply.results.length === 0) return reply;
+		const built = Promise.all(reply.results.map((hit) => this.anchorItemFor(index, greptime, hit).catch((): AnchorableItem => ({}))));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expired = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => reject(new Error(`anchor lookup deadline of ${ANCHOR_LOOKUP_DEADLINE_MS} ms exceeded`)), ANCHOR_LOOKUP_DEADLINE_MS);
+		});
+		let items: AnchorableItem[];
+		try {
+			items = await Promise.race([built, expired]);
+		} catch {
+			return reply;
+		} finally {
+			clearTimeout(timer);
+		}
+		const readDevnetTransaction = async (txSig: string): Promise<TransactionMemo | null> => {
+			try {
+				const rpc = this.rpcOverride ?? createRpc({ url: this.config.solana.rpcUrl, timeoutMs: VERIFY_RPC_TIMEOUT_MS, attempts: VERIFY_RPC_ATTEMPTS, backoffMs: VERIFY_RPC_BACKOFF_MS });
+				return (await rpc.transactionMemo(txSig, "finalized")) ?? (await rpc.transactionMemo(txSig, "confirmed"));
+			} catch {
+				return null;
+			}
+		};
+		const trustedSigners = new Set<string>();
+		if (this.config.solana.signerSet != null) {
+			for (const entry of this.config.solana.signerSet) trustedSigners.add(entry.pubkey);
+		} else if (this.config.solana.pubkey !== null) {
+			trustedSigners.add(this.config.solana.pubkey);
+		}
+		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime, this.config.solana.problem === null ? readDevnetTransaction : undefined, trustedSigners), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
+		return {
+			...reply,
+			results: reply.results.map((hit, position) => {
+				const provenance = anchored[position]?.provenance;
+				return provenance === undefined ? hit : { ...hit, provenance };
+			}),
+		};
+	}
+
+	/** The ledger event a hit's memory was written from, as an anchor item: its leaf hash and ingest instant. `{}` when a read finds nothing. */
+	private async anchorItemFor(index: IndexStore, greptime: GreptimeClient, hit: DerivedMemoryHit): Promise<AnchorableItem> {
+		if (hit.entry_id === undefined) return {};
+		const entry = await index.readEntry(hit.entry_id);
+		const sourceEvent = entry?.source_event;
+		if (sourceEvent === undefined) return {};
+		const [row] = await greptime.eventsByIds([sourceEvent]);
+		const ts = row?.ts;
+		const at = typeof ts === "number" ? ts : Date.parse(String(ts));
+		if (!Number.isFinite(at)) return {};
+		const leaf = (await greptime.hourLeaves(hourStart(at))).find((candidate) => candidate.event_id === sourceEvent);
+		return leaf === undefined ? {} : { eventHash: leaf.hash, sequence: leaf.ingested_at };
+	}
+	// END v1.17 phase 115 wiring: methods
+
 	/**
 	 * `memory_recall`: Hindsight recall as an explicit tool (D26-03, D26-05).
 	 * The reply's size is counted into the estimated-spend series
@@ -4592,6 +4823,9 @@ export class Substrate {
 		}
 		if (options.abandon === true) this.stopRetainDrain();
 		if (options.abandon === true) this.stopAndaDrain();
+		// phase-114a:begin
+		if (options.abandon === true) this.stopAndaSleep();
+		// phase-114a:end
 		if (options.abandon === true && !this.retainOutbox.durable) this.retainOutbox.abandonAll();
 		await this.awaitTrackedRetains(Math.max(0, deadline - Date.now()));
 	}
@@ -5064,6 +5298,94 @@ export class Substrate {
 		this.natsPlane = null;
 	}
 
+	// phase-114b:begin
+	/** v1.17 phase 114 (MF15): the surface's attention directives, scored and ordered. Empty with SUBSTRATE_ANDA_ATTENTION off; a refused read is empty too (fail-open). */
+	attentionDirectives(surface: string, options: AttentionSteeringOptions): Promise<ScoredAttentionDirective[]> {
+		if (!this.attentionOn) return Promise.resolve([]);
+		return attentionSteering(this.andaClient, surface, options).catch(() => []);
+	}
+
+	/**
+	 * v1.17 phase 114 (MF16): observes one lane outcome in the surface's space. Resolves whether it was accepted; a refusal is
+	 * logged once with its named reason. Resolves false with SUBSTRATE_ANDA_PLAYBOOK off. No count is read back (see anda-playbook.ts).
+	 */
+	settleLane(claim: LaneClaim, outcome: LaneOutcome, summary: string): Promise<boolean> {
+		if (!this.playbookOn) return Promise.resolve(false);
+		return settleLaneOutcome(this.andaClient, claim, outcome, summary)
+			.then((result) => {
+				if (!result.ok) this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, result.reason);
+				return result.ok;
+			})
+			.catch(() => {
+				this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, "unavailable");
+				return false;
+			});
+	}
+
+	/** v1.17 phase 114 (MF14): forms one doc refresh event's references through the consumer kit. Empty with SUBSTRATE_ANDA_DOCS off or no fabric store. No producer calls it yet (see anda-docs.ts). */
+	formDocEvent(event: DocRefreshEvent, references: readonly DocReference[]): Promise<DocFormationResult[]> {
+		return this.docFormation === null ? Promise.resolve([]) : this.docFormation.form(event, references);
+	}
+
+	/** One refused Nexus write, logged once with its named reason. The reason is a closed code; the ids are the caller's own. */
+	private logAndaRefusal(what: string, reason: string): void {
+		process.stderr.write(redact(`[substrate] anda ${what} not observed: ${reason}\n`));
+	}
+
+	/** v1.17 phase 114 (MF15, F7): writes one graph claim, completion or release as its Commitment observation. Resolves false with SUBSTRATE_ANDA_ATTENTION off. Never rejects. */
+	observeGraph(event: GraphEvent): Promise<boolean> {
+		if (!this.attentionOn) return Promise.resolve(false);
+		return observeGraphState(this.andaClient, event)
+			.then((result) => {
+				if (!result.ok) this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, result.reason);
+				return result.ok;
+			})
+			.catch(() => {
+				this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, "unavailable");
+				return false;
+			});
+	}
+
+	/**
+	 * v1.17 phase 114 (MF15): merges the session owner's attention items into a directives answer, every existing directive kept
+	 * first and unchanged. Off, an acknowledged-only read, or an unread attention list (fail-open) returns the answer as it was.
+	 * An attention item reads as a queued `annotate` directive from `nexus`; it has no inbox record, so acknowledging it is refused.
+	 */
+	private async steeringDirectivesWithAttention(prepared: PreparedLiveCall, query: DirectivesQuery, directives: RestDirective[]): Promise<RestDirective[]> {
+		if (!this.attentionOn || query.status === "acknowledged") return directives;
+		const owner = this.liveBoundary.checked(prepared)?.snapshot.ownerSurface;
+		if (owner === undefined) return directives;
+		// A day ahead: an item due within it counts as due (see anda-attention.ts for the score weights).
+		const nowMs = Date.now();
+		let attention: ScoredAttentionDirective[];
+		try {
+			attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
+		} catch {
+			// Fail-open: a throwing attention read yields no directives, never a failed steering read.
+			return directives;
+		}
+		const createdAt = new Date(nowMs).toISOString();
+		const carried = new Set(directives.map((directive) => directive.id));
+		const attentionDirectives: RestDirective[] = attention
+			.filter((directive) => !carried.has(directive.id))
+			.map((directive): RestDirective => ({
+			id: `${ATTENTION_DIRECTIVE_PREFIX}${directive.id}`,
+			session_id: query.sessionId,
+			action: "annotate",
+			body: redact(directive.text),
+			priority: "normal",
+			status: "queued",
+			author: "nexus",
+			created_at: createdAt,
+			acknowledged_at: null,
+			outcome: null,
+			checkpoint_hint: null,
+			sequence: null,
+		}));
+		return mergeSteeringItems(directives, attentionDirectives);
+	}
+	// phase-114b:end
+
 	/** v1.17 MF5: the outbox lag the fabric's outbox row reads. With the outbox off or no relay running it reports an undrained relay, so the row is unknown and never ok. */
 	async fabricOutboxLag(): Promise<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }> {
 		const outbox = this.fabricOutbox;
@@ -5315,6 +5637,14 @@ export class Substrate {
 		clearInterval(this.andaDrainTimer);
 		this.andaDrainTimer = null;
 	}
+
+	// phase-114a:begin
+	/** Stop the MF12 sleep job's future runs, as `stopAndaDrain` does for the formation drain. A tick in flight finishes on its own. */
+	private stopAndaSleep(): void {
+		this.andaSleepJob?.cancel();
+		this.andaSleepJob = null;
+	}
+	// phase-114a:end
 
 	/** Start the event buffer's drain tick once. It is unref'd, so a parked event never holds the process. */
 	private ensureEventDrainTimer(): void {
@@ -5770,6 +6100,75 @@ export class Substrate {
 			request,
 		);
 	}
+
+	// phase-115m:begin
+	private ledgerDivergence: LedgerDivergence | null = null;
+	private divergenceSweep: DivergenceSweep | null = null;
+	private divergenceTimescale: TimescaleLedger | null = null;
+
+	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
+	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
+		if (!this.config.fabricDataplane.ledgerDivergence) return { state: "off" };
+		this.ledgerDivergence ??= this.buildLedgerDivergence(this.fabricOutbox);
+		return this.ledgerDivergence.check(periodStartMs);
+	}
+
+	/** The detector, built on first use. An alert enqueues in the outbox's own transaction; with no outbox the detector reports the divergence and enqueues nothing. */
+	private buildLedgerDivergence(outbox: FabricOutbox | null): LedgerDivergence {
+		const timescale = this.divergenceTimescaleLedger();
+		return createLedgerDivergence({
+			enabled: true,
+			reads: headReadsFor(divergenceSources({ ...this.anchorVerifyPorts(), timescale }, this.config.solana.rpcUrl)),
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			deadlineMs: DIVERGENCE_READ_DEADLINE_MS,
+		});
+	}
+
+	/** The Timescale index's ledger: built once from config.postgresUrl, closed by stopLedgerDivergenceSweep. Null without a Postgres URL. */
+	private divergenceTimescaleLedger(): TimescaleLedger | null {
+		if (this.config.postgresUrl === undefined) return null;
+		this.divergenceTimescale ??= new TimescaleLedger(this.config.postgresUrl);
+		return this.divergenceTimescale;
+	}
+
+	/**
+	 * v1.17 MF19 sweep: registers the periodic divergence sweep on the injected timers (the process timers, unref'd, when absent).
+	 * Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: returns false, registers nothing and reads nothing. `outbox` defaults to the
+	 * service's outbox; an explicit null means unwired, and the detector then reports `outbox-unwired`. The window reads the Greptime
+	 * anchors rows, so only anchored hours are checked.
+	 */
+	startLedgerDivergenceSweep(options: { timers?: TimerApi | undefined; nowMs?: (() => number) | undefined; outbox?: FabricOutbox | null | undefined } = {}): boolean {
+		if (!this.config.fabricDataplane.ledgerDivergence) return false;
+		this.ledgerDivergence = this.buildLedgerDivergence(options.outbox === undefined ? this.fabricOutbox : options.outbox);
+		this.divergenceSweep ??= new DivergenceSweep({
+			check: (periodStartMs) => this.checkLedgerDivergence(periodStartMs),
+			anchoredHours: async (windowStartMs, windowEndMs) => {
+				const greptime = this.greptime;
+				if (greptime === null) return [];
+				return (await greptime.anchorsBetween(windowStartMs, windowEndMs)).map((row) => Date.parse(row.period_start));
+			},
+			nowMs: options.nowMs ?? Date.now,
+			timers: options.timers,
+		});
+		return this.divergenceSweep.start();
+	}
+
+	/** One sweep pass, as the registered interval runs it. Never rejects; a no-op when no sweep was started. */
+	async runLedgerDivergenceSweep(): Promise<void> {
+		if (this.divergenceSweep === null) return;
+		await this.divergenceSweep.tick();
+	}
+
+	/** Stops the sweep and closes the Timescale ledger it read through; closed once, since the field is cleared. Shutdown calls it. */
+	async stopLedgerDivergenceSweep(): Promise<void> {
+		this.divergenceSweep?.stop();
+		this.divergenceSweep = null;
+		this.ledgerDivergence = null;
+		const timescale = this.divergenceTimescale;
+		this.divergenceTimescale = null;
+		await timescale?.close();
+	}
+	// phase-115m:end
 
 	/** The ledger and devnet reads anchor verification goes through. Built per call; the RPC client is built on first use, so an unconfigured Solana never constructs one. */
 	private anchorVerifyPorts(): AnchorVerifyPorts {
@@ -7177,6 +7576,10 @@ export class Substrate {
 			// A parked claim is recorded: its event lands in order once the ledger answers, so the node stays held. Only an event
 			// that can never land (dead-lettered, or refused outright) withdraws it. A thrown emit (null) is unrecorded, as before.
 			recorded = emitted !== null && (emitted.stored || emitted.buffered === true);
+			// phase-114b:begin
+			// v1.17 phase 114 (MF15, F7): the claim is observed as its graph_claim commitment; a renewal is silent here, as above.
+			void this.observeGraph({ kind: "graph_claim", graphId, nodeId, surface, summary: what });
+			// phase-114b:end
 		}
 
 		const verdict = decideClaim({
@@ -7374,6 +7777,21 @@ export class Substrate {
 			await this.bumpGraph(graphId);
 		}
 
+
+		// phase-114b:begin
+		// v1.17 phase 114 (MF15, MF16, F7): a release is observed as graph_release; a completion as graph_complete and, as the lane's finish, a done outcome. Other target states are not mapped.
+		if (result.released && decision.ok && decision.action !== "noop") {
+			const finisher: string | undefined = (decision.holder ?? decision.evicted)?.surface;
+			if (finisher !== undefined && alsoSetState === undefined) {
+				void this.observeGraph({ kind: "graph_release", graphId, nodeId, surface: finisher, summary: `released ${result.node.linear_identifier ?? nodeId}` });
+			}
+			if (finisher !== undefined && alsoSetState === "completed") {
+				const label = result.node.linear_identifier ?? nodeId;
+				void this.observeGraph({ kind: "graph_complete", graphId, nodeId, surface: finisher, summary: `completed ${label}` });
+				void this.settleLane({ surface: finisher, graphId, nodeId }, "done", `completed ${label}`);
+			}
+		}
+		// phase-114b:end
 
 		// Mirror released and forced only, reading the holder off the decision —
 		// the row is already cleared. Noop and every refusal write nothing. A
@@ -9787,6 +10205,8 @@ export class Substrate {
 			// A failed read stays `null`, which `analyzeMigrationHealth` reports as unreadable.
 			applied = await this.index.appliedMigrationVersions().catch(() => null);
 		}
+		const receiptsProblem = await this.memoryReceiptsProblem();
+		if (receiptsProblem !== null) unavailable.push(receiptsProblem);
 		return analyzeMigrationHealth({
 			steps: MIGRATION_STEPS,
 			fixture,

@@ -24,7 +24,7 @@
  * Kind utility is computed only from entry-level verdicts: `withRecallId` keys derived hits by their Hindsight hit id, not by `entry_id`, so a
  * verdict on a derived hit matches no `memory_entries` row and adds nothing to kind utility until that key changes in a later phase.
  */
-import { MEMORY_KINDS, type MemoryKind } from "./types.ts";
+import { MEMORY_KINDS } from "./types.ts";
 
 const DAY_S = 86_400;
 

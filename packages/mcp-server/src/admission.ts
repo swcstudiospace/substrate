@@ -285,6 +285,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	memory_recall: "read",
 	memory_pending: "read",
 	memory_verify: "read",
+	memory_receipt_verify: "read",
 	memory_provenance: "read",
 	checkpoint_verify: "read",
 	session_rollback_plan: "read",
