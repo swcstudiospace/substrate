@@ -200,6 +200,12 @@ import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memo
 import { verifyMemoryRecord, MemoryVerifyError, type MemoryVerifyResult } from "./memory-verify.ts";
 import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenance.ts";
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
+// phase-115m:begin
+import { createLedgerDivergence, DivergenceSweep, DIVERGENCE_READ_DEADLINE_MS, headReadsFor, type DivergenceOutcome, type LedgerDivergence } from "./anchor-divergence.ts";
+import { divergenceSources } from "./anchor-verify-deps.ts";
+import type { TimerApi } from "./metrics-history.ts";
+import { TimescaleLedger } from "./timescale-ledger.ts";
+// phase-115m:end
 import { CheckpointVerifyError } from "./checkpoint-verify.ts";
 import {
 	DEFAULT_ANCHOR_TIMEOUT_MS,
@@ -5683,6 +5689,74 @@ export class Substrate {
 			request,
 		);
 	}
+
+	// phase-115m:begin
+	private ledgerDivergence: LedgerDivergence | null = null;
+	private divergenceSweep: DivergenceSweep | null = null;
+	private divergenceTimescale: TimescaleLedger | null = null;
+
+	/** v1.17 MF19: compares one anchored hour's Greptime, Timescale and devnet heads. Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: then nothing is read or built. */
+	async checkLedgerDivergence(periodStartMs: number): Promise<DivergenceOutcome> {
+		if (!this.config.fabricDataplane.ledgerDivergence) return { state: "off" };
+		this.ledgerDivergence ??= this.buildLedgerDivergence(this.fabricOutbox);
+		return this.ledgerDivergence.check(periodStartMs);
+	}
+
+	/** The detector, built on first use. An alert enqueues in the outbox's own transaction; with no outbox the detector reports the divergence and enqueues nothing. */
+	private buildLedgerDivergence(outbox: FabricOutbox | null): LedgerDivergence {
+		const timescale = this.divergenceTimescaleLedger();
+		return createLedgerDivergence({
+			enabled: true,
+			reads: headReadsFor(divergenceSources({ ...this.anchorVerifyPorts(), timescale }, this.config.solana.rpcUrl)),
+			enqueue: outbox === null ? null : (message) => outbox.transaction((tx) => outbox.enqueue(tx, message)),
+			deadlineMs: DIVERGENCE_READ_DEADLINE_MS,
+		});
+	}
+
+	/** The Timescale index's ledger: built once from config.postgresUrl, closed by stopLedgerDivergenceSweep. Null without a Postgres URL. */
+	private divergenceTimescaleLedger(): TimescaleLedger | null {
+		if (this.config.postgresUrl === undefined) return null;
+		this.divergenceTimescale ??= new TimescaleLedger(this.config.postgresUrl);
+		return this.divergenceTimescale;
+	}
+
+	/**
+	 * v1.17 MF19 sweep: registers the periodic divergence sweep on the injected timers (the process timers, unref'd, when absent).
+	 * Off unless SUBSTRATE_LEDGER_DIVERGENCE is on: returns false, registers nothing and reads nothing. `outbox` defaults to the
+	 * service's outbox; an explicit null means unwired, and the detector then reports `outbox-unwired`. The window reads the Greptime
+	 * anchors rows, so only anchored hours are checked.
+	 */
+	startLedgerDivergenceSweep(options: { timers?: TimerApi | undefined; nowMs?: (() => number) | undefined; outbox?: FabricOutbox | null | undefined } = {}): boolean {
+		if (!this.config.fabricDataplane.ledgerDivergence) return false;
+		this.ledgerDivergence = this.buildLedgerDivergence(options.outbox === undefined ? this.fabricOutbox : options.outbox);
+		this.divergenceSweep ??= new DivergenceSweep({
+			check: (periodStartMs) => this.checkLedgerDivergence(periodStartMs),
+			anchoredHours: async (windowStartMs, windowEndMs) => {
+				const greptime = this.greptime;
+				if (greptime === null) return [];
+				return (await greptime.anchorsBetween(windowStartMs, windowEndMs)).map((row) => Date.parse(row.period_start));
+			},
+			nowMs: options.nowMs ?? Date.now,
+			timers: options.timers,
+		});
+		return this.divergenceSweep.start();
+	}
+
+	/** One sweep pass, as the registered interval runs it. Never rejects; a no-op when no sweep was started. */
+	async runLedgerDivergenceSweep(): Promise<void> {
+		if (this.divergenceSweep === null) return;
+		await this.divergenceSweep.tick();
+	}
+
+	/** Stops the sweep and closes the Timescale ledger it read through; closed once, since the field is cleared. Shutdown calls it. */
+	async stopLedgerDivergenceSweep(): Promise<void> {
+		this.divergenceSweep?.stop();
+		this.ledgerDivergence = null;
+		const timescale = this.divergenceTimescale;
+		this.divergenceTimescale = null;
+		await timescale?.close();
+	}
+	// phase-115m:end
 
 	/** The ledger and devnet reads anchor verification goes through. Built per call; the RPC client is built on first use, so an unconfigured Solana never constructs one. */
 	private anchorVerifyPorts(): AnchorVerifyPorts {

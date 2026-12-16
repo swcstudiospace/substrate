@@ -1758,6 +1758,8 @@ export interface FabricDataplaneSettings {
 	ledgerArchiveBucket: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`: the key prefix the archive uses in that bucket. */
 	ledgerArchivePrefix: string;
+	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
+	ledgerDivergence: boolean;
 }
 
 const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -1799,6 +1801,7 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
+		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
 	};
 }
 

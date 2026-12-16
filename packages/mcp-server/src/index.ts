@@ -165,6 +165,13 @@ if (docsLagTimer.start()) {
 	process.stdout.write(`[substrate] docs lag check: every ${config.docsFreshness.lagCheckS} s\n`);
 }
 
+// phase-115m:begin
+// v1.17 MF19: the ledger divergence sweep. A no-op unless SUBSTRATE_LEDGER_DIVERGENCE is on; it registers nothing and reads nothing when off.
+if (substrate.startLedgerDivergenceSweep()) {
+	process.stdout.write("[substrate] ledger divergence sweep: on\n");
+}
+// phase-115m:end
+
 // Phase 78 (cross-layer): scheduler for reconcile wired via cross-layer-reconcile-run.ts + infra/vps
 // staged unit+timer (op gate: cp + enable --now). memory.forget pair complete. Repair via CLI noted
 // with op gate. (In-process like this one for frequent; daily external as designed.)
@@ -231,6 +238,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		docsLagTimer.stop();
 		substrate.stopPlanningPoll();
 		substrate.stopRetrievalSweep();
+		// phase-115m:begin
+		void substrate.stopLedgerDivergenceSweep().catch(() => process.stderr.write("[substrate] ledger divergence sweep: the Timescale ledger did not close\n"));
+		// phase-115m:end
 		// The weekly refresh timer is cleared with the others; a pass in flight is awaited in the bound below.
 		mentalModelRefresh?.stop();
 		// Cancelled first and awaited with the flush below: no ping after shutdown began,
