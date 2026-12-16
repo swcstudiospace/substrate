@@ -109,13 +109,22 @@ async function verifyByReceipt(eventHash: string, ports: ReceiptVerifyPorts): Pr
 		const write = await ports.writeFor(receipt.dedupe_key);
 		const entryId = write?.entry_id ?? null;
 		const entry = entryId === null ? null : await ports.readEntry(entryId);
-		if (write === null || entry === null || ports.canRead?.(entry) === false) return { state: "not_found" };
+		// Event hashes are content-derived, so an unrelated receipt for the same content under another key must not
+		// poison this lookup: only matches that resolve to a readable entry are judged; the rest are skipped.
+		if (write === null || entry === null || ports.canRead?.(entry) === false) continue;
 		resolved.push({ receipt, entry, write });
 	}
-	if (resolved.length > 1) return { state: "failed", reason: "ambiguous-receipt" };
-	const only = resolved[0];
-	if (only === undefined) return { state: "not_found" };
-	return judge(only.receipt, only.entry, only.write, ports);
+	if (resolved.length === 0) return { state: "not_found" };
+	if (resolved.length === 1) {
+		const only = resolved[0];
+		if (only === undefined) return { state: "not_found" };
+		return judge(only.receipt, only.entry, only.write, ports);
+	}
+	const verdicts = resolved.map(({ receipt, entry, write }) => judge(receipt, entry, write, ports));
+	const verified = verdicts.find((verdict) => verdict.state === "verified");
+	if (verified !== undefined) return verified;
+	if (verdicts.every((verdict) => verdict.state === "failed")) return { state: "failed", reason: "ambiguous-receipt" };
+	return { state: "failed", reason: "ambiguous-receipt" };
 }
 
 /** The checks, in a fixed order; the first that fails names the reason. */

@@ -148,6 +148,22 @@ describe("makeDecisionSubmitter modes", () => {
 		expect(cli.transfers()).toHaveLength(2);
 	});
 
+	test("a transient signer precheck failure is not cached: the next submit retries the check", async () => {
+		let keygenCalls = 0;
+		const runner: Runner = (argv) => {
+			if (argv[1] === "pubkey") {
+				keygenCalls += 1;
+				if (keygenCalls === 1) return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+				return Promise.resolve({ code: 0, stdout: `${PUBKEY}\n`, stderr: "" });
+			}
+			return Promise.resolve({ code: 0, stdout: JSON.stringify({ signature: SIG }), stderr: "" });
+		};
+		const submit = makeDecisionSubmitter({ mode: "enforce", rpcUrl: DEVNET_URL, cli: SOLANA_CLI_DEFAULT, keypairPath: KEYPAIR, pubkey: PUBKEY, timeoutMs: 1000, runner });
+		await expect(submit(`anda:v1:${"a".repeat(64)}`)).rejects.toThrow("solana-keygen pubkey exited 1");
+		await expect(submit(`anda:v1:${"b".repeat(64)}`)).resolves.toBe(parseSignature(JSON.stringify({ signature: SIG })));
+		expect(keygenCalls).toBe(2);
+	});
+
 	test("a signer precheck whose pubkey does not match the configured pubkey refuses every send", async () => {
 		const cli = fakeCli({ pubkey: "1".repeat(32) });
 		const { deps } = harness(submitterFor("enforce", cli));

@@ -158,6 +158,15 @@ describe("verifyMemoryReceipt (MF21)", () => {
 		expect(await verifyMemoryReceipt({ receipt_id: entry.entry_hash }, portsOf(fixture))).toEqual({ state: "failed", reason: "ambiguous-receipt" });
 	});
 
+	test("a second unreadable receipt for the same event hash does not poison the first", async () => {
+		const entry = entryOf();
+		const fixture = await fixtureWith(entry);
+		// Same content-derived hash under another key, with no ledger write/entry of its own.
+		await fixture.store.insert({ event_hash: entry.entry_hash, bank: WRITER, dedupe_key: "key-2", anchor_period: null });
+
+		expect(await verifyMemoryReceipt({ receipt_id: entry.entry_hash }, portsOf(fixture))).toMatchObject({ state: "verified", entry_id: "mem_1" });
+	});
+
 	test("a denied memory id answers byte for byte as an unknown one, and reads no receipt or ledger write before the grant", async () => {
 		const entry = entryOf();
 		const denied = counted(await fixtureWith(entry, { canRead: () => false }));

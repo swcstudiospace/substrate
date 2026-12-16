@@ -136,7 +136,10 @@ export function makeDecisionSubmitter(options: DecisionSubmitOptions): (memo: st
 	const keygen = keygenPath(cli);
 	let checked: Promise<void> | null = null;
 	const checkedOnce = (): Promise<void> => {
-		checked ??= checkSigner(runner, keygen, keypairPath, pubkey);
+		checked ??= checkSigner(runner, keygen, keypairPath, pubkey).catch((cause: unknown) => {
+			checked = null;
+			throw cause;
+		});
 		return checked;
 	};
 	return async (memo) => {

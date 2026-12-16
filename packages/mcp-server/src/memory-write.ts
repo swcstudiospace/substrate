@@ -484,7 +484,10 @@ export async function governMemoryWrite(
 		const { entry: _entry, ...rest } = answered;
 		// Compensate: the write already inserted its entry, so answering denied without removing it would leave a denied write
 		// standing in live reads while absent from every receipt cut. Removal is best-effort and reported honestly below.
-		const removed = answered.entry !== undefined ? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false) : false;
+		const removed =
+			answered.entry !== undefined && answered.deduplicated !== true
+				? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false)
+				: false;
 		return {
 			...rest,
 			outcome: "denied",
