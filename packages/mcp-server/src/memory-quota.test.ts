@@ -13,6 +13,11 @@ describe("quota (NF29)", () => {
 		expect(await checkQuota(deps, "hermes")).toEqual({ ok: true, used: 2 });
 		expect(await checkQuota(deps, "new")).toEqual({ ok: true, used: 0 });
 	});
+	test("a superseding write is never refused, even above the cap", async () => {
+		const deps = { max: 2, countFor: async () => 5 };
+		expect(await checkQuota(deps, "omp", { superseding: true })).toEqual({ ok: true, used: 5 });
+		expect(await checkQuota(deps, "omp")).toEqual({ ok: false, used: 5, max: 2 });
+	});
 });
 
 describe("vector payload safety (NF29)", () => {

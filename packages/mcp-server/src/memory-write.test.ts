@@ -2384,6 +2384,16 @@ describe("per-writer quota (NF29)", () => {
 		expect(store.entries()).toHaveLength(1);
 	});
 
+	test("a superseding write at the cap is accepted and the live count does not grow", async () => {
+		const first = await writeGuarded({ kind: "todo", subject: "poller", text: "poll every minute" }, { quota: { max: 1, countFor: async () => 0 } });
+		expect(first.outcome).toBe("accepted");
+		const edit = await writeGuarded({ kind: "todo", subject: "poller", text: "poll every five minutes", idempotency_key: "k-quota-edit" }, { quota: { max: 1, countFor: async () => 1 } });
+		expect(edit.outcome).toBe("accepted");
+		expect(edit.entry?.supersedes).toBe(first.entry?.id);
+		expect(store.entries()).toHaveLength(2);
+		expect(store.standing()).toHaveLength(1);
+	});
+
 	test("the count is asked for the writer that wrote", async () => {
 		const asked: string[] = [];
 		await writeGuarded({ writer: "cursor" }, { quota: { max: 5, countFor: async (writer) => {

@@ -24,10 +24,13 @@ export interface QuotaDeps {
 
 export type QuotaVerdict = { ok: true; used: number } | { ok: false; used: number; max: number };
 
-/** Throws only if `countFor` throws; the gate treats that as a write-path failure of its own. */
-export async function checkQuota(deps: QuotaDeps, writer: string): Promise<QuotaVerdict> {
+/**
+ * Throws only if `countFor` throws; the gate treats that as a write-path failure of its own. A superseding write
+ * (an edit that replaces a standing entry, so the live count does not grow) is never refused, even at the cap.
+ */
+export async function checkQuota(deps: QuotaDeps, writer: string, opts?: { superseding?: boolean }): Promise<QuotaVerdict> {
 	const used = await deps.countFor(writer);
-	return used >= deps.max ? { ok: false, used, max: deps.max } : { ok: true, used };
+	return opts?.superseding || used < deps.max ? { ok: true, used } : { ok: false, used, max: deps.max };
 }
 
 export const QUOTA_REFUSAL_REMEDY = "This surface already holds its allowed number of live memories, so nothing was stored. Supersede or forget an older entry first.";

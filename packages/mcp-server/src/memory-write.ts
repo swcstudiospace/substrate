@@ -877,23 +877,15 @@ async function decide(
 	}
 
 	// phase-123a:begin
-	// ── 4a. guard (NF28) and quota (NF29) ─────────────────────────────────────
+	// ── 4a. guard (NF28) ─────────────────────────────────────────────────────
 	// Same place and shape as admission: after the claim, so a replayed key is answered from its record; a refusal releases the claim so the key
-	// can be decided again. The guard's verdict names rule ids only. A quota read that fails is a write-path failure of its own (it throws, the
-	// service answers `store.write-failed`), never a silent admit.
+	// can be decided again. The guard's verdict names rule ids only.
 	if (deps.guard !== undefined) {
 		const verdict = detectInjection(text);
 		deps.guard.onVerdict?.(verdict);
 		if (deps.guard.mode === "enforce" && verdict.flagged) {
 			await store.releaseWrite(key, holder).catch(() => undefined);
 			return { outcome: "denied", reason: "guard.injection", remedy: GUARD_REFUSAL_REMEDY, verified_persisted: false, idempotency_key: key, grant: grant.name };
-		}
-	}
-	if (deps.quota !== undefined) {
-		const quota = await checkQuota(deps.quota, writer);
-		if (!quota.ok) {
-			await store.releaseWrite(key, holder).catch(() => undefined);
-			return { outcome: "denied", reason: "quota.exceeded", remedy: QUOTA_REFUSAL_REMEDY, verified_persisted: false, idempotency_key: key, grant: grant.name };
 		}
 	}
 	// phase-123a:end
@@ -1054,6 +1046,19 @@ async function decide(
 			actor,
 			reverify_after: reverifyAfter(trust.trust, now).toISOString(),
 		};
+
+		// ── 4c. quota (NF29) ─────────────────────────────────────────────────
+		// Checked here, once the conflict plan has decided whether this write supersedes a standing entry, so a
+		// supersession — the live count does not grow — is never refused, even at the cap. A quota read that
+		// fails is a write-path failure of its own (it throws, the service answers `store.write-failed`), never
+		// a silent admit; a refusal releases the claim, as guard/admission refusals do.
+		if (deps.quota !== undefined) {
+			const quota = await checkQuota(deps.quota, writer, { superseding: row.supersedes !== null });
+			if (!quota.ok) {
+				await store.releaseWrite(key, holder).catch(() => undefined);
+				return { outcome: "denied", reason: "quota.exceeded", remedy: QUOTA_REFUSAL_REMEDY, verified_persisted: false, idempotency_key: key, grant: grant.name };
+			}
+		}
 
 		mayHaveWritten = true;
 		const written = await store.insertEntry(row, { key, holder });
