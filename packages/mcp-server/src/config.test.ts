@@ -713,7 +713,7 @@ describe("Anda brain reach", () => {
 	});
 
 	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
-		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
 		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
 			url: "http://127.0.0.1:8300",
 			apiKey: "key",
@@ -721,6 +721,7 @@ describe("Anda brain reach", () => {
 			mode: "shadow",
 			recallMode: "shadow",
 			ledgerMode: "shadow",
+			ledgerSubmitMode: "off",
 			ledgerThreshold: 0.5,
 		});
 	});
