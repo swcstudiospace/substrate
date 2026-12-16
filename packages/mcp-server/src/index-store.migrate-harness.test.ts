@@ -106,6 +106,11 @@ function fakeIndex(options: FakeOptions = {}) {
 				inTransaction = false;
 				return [];
 			}
+			if (query.startsWith("select 1 from pg_index")) {
+				// The recovery probe `migrate()` runs before a step with `recoverInvalidIndex`. The fake reports no INVALID index.
+				events.push(`probe ${String(values[0])}`);
+				return [];
+			}
 			events.push(`unexpected query: ${query}`);
 			return [];
 		},
@@ -190,6 +195,8 @@ function expectedRun(applied: ReadonlySet<number>, versions: readonly number[] =
 		if (applied.has(version)) continue;
 		if (transactional(version)) body.push("begin", `ddl ${version}`, `ledger ${version}`, "commit");
 		else {
+			const recovery = STEP_BY_VERSION.get(version)?.recoverInvalidIndex;
+			if (recovery !== undefined) body.push(`probe ${recovery}`);
 			const statements = migrationStatements(STEP_BY_VERSION.get(version)?.sql ?? "");
 			body.push(...statements.map(() => `ddl ${version}`), `ledger ${version}`);
 		}
@@ -322,7 +329,9 @@ describe("IndexStore.migrate() against a fake connection", () => {
 				at += 5;
 			} else {
 				const sql = STEP_BY_VERSION.get(version)?.sql ?? "";
-				const run = [`check ${version}`, ...migrationStatements(sql).map(() => `ddl ${version}`), `ledger ${version}`];
+				const recovery = STEP_BY_VERSION.get(version)?.recoverInvalidIndex;
+				const probe = recovery === undefined ? [] : [`probe ${recovery}`];
+				const run = [`check ${version}`, ...probe, ...migrationStatements(sql).map(() => `ddl ${version}`), `ledger ${version}`];
 				expect(body.slice(at, at + run.length)).toEqual(run);
 				at += run.length;
 			}
@@ -382,8 +391,8 @@ describe("IndexStore.migrate() against a fake connection", () => {
 		await store.migrate();
 		const at = events.indexOf("check 48");
 		expect(events[at - 1]).toBe("check 47");
-		expect(events.slice(at, at + 4)).toEqual(["check 48", "ddl 48", "ddl 48", "ledger 48"]);
-		expect(events[at + 4]).toBe("check 49");
+		expect(events.slice(at, at + 5)).toEqual(["check 48", "probe memory_forgotten_at_idx", "ddl 48", "ddl 48", "ledger 48"]);
+		expect(events[at + 5]).toBe("check 49");
 		expect(events.indexOf("drop memory_reviews_hash_idx")).toBeGreaterThan(events.indexOf("check 49"));
 		expect(ledger.has(48)).toBe(true);
 	});
@@ -391,7 +400,7 @@ describe("IndexStore.migrate() against a fake connection", () => {
 	test("a failing step 48 has no BEGIN or ROLLBACK, writes no ledger row, rethrows, and still releases the lock", async () => {
 		const { store, events, ledger } = fakeIndex({ applied: ALL.filter((version) => version !== 48), failDdlAt: 48 });
 		await expect(store.migrate()).rejects.toThrow("boom at step 48");
-		expect(events.slice(-6)).toEqual(["check 48", "ddl 48", "unlock", "reset lock_timeout", "reset statement_timeout", "release"]);
+		expect(events.slice(-6)).toEqual(["probe memory_forgotten_at_idx", "ddl 48", "unlock", "reset lock_timeout", "reset statement_timeout", "release"]);
 		expect(events).not.toContain("rollback");
 		expect(events).not.toContain("ledger 48");
 		expect(ledger.has(48)).toBe(false);
