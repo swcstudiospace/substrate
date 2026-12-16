@@ -4668,10 +4668,9 @@ export class Substrate {
 		if (isForgetMarker(entry.superseded_by)) return { state: "forgotten" };
 		const successor = await index.successorScopeOf(entry.id);
 		if (successor === null) return { state: "unknown" };
-		// Visibility is checked before `created` is read, so no instant of an unreadable successor is ever read.
-		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden" };
 		const at = await index.successorCreated(entry.id);
 		if (at === null) return { state: "unknown" };
+		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden", at };
 		return { state: "at", at };
 	}
 

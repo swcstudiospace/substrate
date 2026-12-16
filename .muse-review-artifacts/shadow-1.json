@@ -1,22 +1,20 @@
 {
-  "briefHash": "072c0d5f6d56b63f94fece3793f80be8ab3e07b8534be4d218215df0b234cbe5",
+  "briefHash": "eb1efa6d7a75c14995543c638af04041e72c5e8f15a510a8f90cf379f5641548",
   "verdict": {
-    "briefHash": "072c0d5f6d56b63f94fece3793f80be8ab3e07b8534be4d218215df0b234cbe5",
+    "briefHash": "eb1efa6d7a75c14995543c638af04041e72c5e8f15a510a8f90cf379f5641548",
     "repo": "swcstudiospace/substrate",
     "pr": 357,
-    "headSha": "b63ebbe7bfc73445344acb0610beedfab666dd9e",
+    "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 1,
+      "openMajors": 4,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,16 +25,105 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 357,
-        "headSha": "b63ebbe7bfc73445344acb0610beedfab666dd9e",
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf verifyLinks runs over the time-visible global log before visibleToCaller filtering, so one private/tampered receipt forces chain-broken/receipt",
+        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf verifyLinks runs over the time-visible global log before visibleToCaller filtering, so one private/tampered receipt forces chain-broken/receipt-unverified for every caller and a binary search over as_of leaks its time and fault class",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-time-travel.ts as_of_seq/chain_head are taken from callerVisible (query-matching) not the log head stated in the header, so a non-matching log reports seq 0 and seq gaps",
+        "body": "packages/mcp-server/src/memory-time-travel.ts as_of_seq/chain_head are taken from callerVisible (query-matching) not the log head stated in the header, so a non-matching log reports seq 0 and seq gaps (mem_a seq 1, mem_c seq 3) leak private receipt volume",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash = r.event_hash, so a hash mismatch joins to null and verifyLinks reports chain-broken; the receipt-unverified has",
+        "body": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash = r.event_hash, so a hash mismatch joins to null and verifyLinks reports chain-broken; the receipt-unverified hash-mismatch branch is unreachable in production and only reachable via fakes that bypass SQL",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts supersessionOf comment says created is read even for a hidden successor, but code returns hidden without reading created and hides the predecessor at every instant",
+        "body": "packages/mcp-server/src/service.ts supersessionOf comment says created is read even for a hidden successor, but code returns hidden without reading created and hides the predecessor at every instant",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/memory-time-travel.ts"
         },
-        "title": "Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or unrelated query-mismatched receipt can deny service to every caller and act as an",
-        "body": "Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or unrelated query-mismatched receipt can deny service to every caller and act as an oracle for hidden activity. The commit's own contract is that as_of_seq and chain_head leak no private volume, yet verification is global and visibility filtering happens afterwards, making availability and refusal reason a covert channel for private writes.\n\nChain: 1. Attacker or a malicious insider writes a memory under a private scope, or a private entry is deleted or tampered so its ledgerDigest returns null or false, producing a chain-broken or receipt-unverified link. 2. A different caller invokes memory_recall with any as_of at or after that private receipt's recorded_at and any query; recallAsOf builds the global receipt log, computes visible as all receipts with recorded_at <= asOfMs, and calls verifyLinks over that full set before applying visibleToCaller. 3. The private link alone forces state refused with chain-broken or receipt-unverified for the victim, even though the private entry never appears in items and as_of_seq and chain_head hide its volume. 4. By binary-searching as_of the attacker or observer pinpoints the first broken private receipt time and fault class, and by repeating writes that become broken the attacker keeps historical recall permanently unavailable for others, achieving cross-user denial of service and private-activity inference that neither the receipt store nor the visibility filter shows alone.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the same change: the test asserting that as_of_seq and chain_head ignore private receipts and leak no private hash or volume, combined with verifyLinks running over every visible receipt before visibleToCaller filtering\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Historical recallAsOf verifies the global receipt log before caller visibility is applied, so a broken link belonging to a private or other-callers receipt refuses the whole answer for every caller. A",
+        "body": "Historical recallAsOf verifies the global receipt log before caller visibility is applied, so a broken link belonging to a private or other-callers receipt refuses the whole answer for every caller. An attacker or insider who can create, delete, forget or tamper a private entry can permanently deny as_of recall and infer private write timing via refusal reasons.\n\nChain: 1. Attacker writes a memory under a private scope, then forgets/deletes or tampers it so ledgerDigest(entry) returns null/false, or otherwise leaves its global receipt with entry_id/entry_hash null or mismatched. 2. A different victim calls memory_recall with any as_of at/after that receipt's recorded_at and any query. recallAsOf builds visible = all receipts with recorded_at <= asOfMs from the global MemoryReceiptLog.list(), then calls verifyLinks(visible) over that full set before applying visibleToCaller to candidates. 3. The single private broken receipt forces state refused with chain-broken or receipt-unverified for the victim even though the private entry never appears in items and as_of_seq/chain_head hide its volume. 4. By binary-searching as_of across recorded_at boundaries and observing which reason fires, the observer pinpoints the private receipt time and fault class; by repeating broken writes the attacker keeps historical recall permanently unavailable for all others, achieving cross-user DoS plus a covert timing oracle that neither the receipt store nor the visibility filter shows alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same change: verifyLinks over the global visible set in memory-time-travel.ts combined with visibleToCaller filtering applied only afterwards and the global RECEIPT_LOG_SQL list()\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a74fd1c5fb59ea5b09df92ac5127f660992b2a2d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/memory-time-travel.ts"
+        },
+        "title": "as_of item seq and as_of_seq preserve global log positions, so caller-invisible receipts leak private volume and existence via sequence gaps and head seq. Any caller can count private receipts interle",
+        "body": "as_of item seq and as_of_seq preserve global log positions, so caller-invisible receipts leak private volume and existence via sequence gaps and head seq. Any caller can count private receipts interleaved in public history without seeing them.\n\nChain: 1. Receipt log is global and ordered by recorded_at,bank,dedupe_key with seq = index+1 in the full log. 2. recallAsOf computes visible/callerVisible by filtering that global order but retains original seq per item, and sets as_of_seq/chain_head from head = last callerVisible entry's seq/event_hash. 3. A victim calls memory_recall as_of after three receipts where seq 2 is private scope agent:other and seq 1,3 are public. The answer returns items with seq [1,3] and as_of_seq 3. The jump 1->3 and as_of_seq 3 reveal exactly one hidden receipt exists between them and equal total log size up to as_of, including private writes. 4. Repeating with increasing as_of lets the caller enumerate private write count and timing brackets, defeating the stated contract that as_of_seq/chain_head ignore private receipts and leak no volume.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same change: the gapped-sequence test in memory-time-travel.test.ts expecting seq 3 after a private seq 2 plus as_of_seq = head.seq logic in recallAsOf\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -49,12 +136,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 18 files"
+        "detail": "4 parts across 19 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 3 confidence 0.83"
       },
       {
         "stage": "claude",
@@ -64,7 +151,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -74,12 +161,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -183,33 +270,31 @@
         }
       ]
     },
-    "synthesisAt": 1797402526893,
-    "signature": "61ed33eb7fefb1f0a0e040e0781696b96caa41e124880acf211d52685fcacaf2"
+    "synthesisAt": 1797402806772,
+    "signature": "d8dd6cf45b23a144911ebabcfe224b75edeb0286d5dce6db7912adf927c3876c"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 4,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 1,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -227,22 +312,29 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/memory-time-travel.ts|security|Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or u"
+      "packages/mcp-server/src/memory-time-travel.ts|security|Historical recallAsOf verifies the global receipt log before caller visibility is applied, so a broken link belonging to",
+      "packages/mcp-server/src/memory-time-travel.ts|security|as_of item seq and as_of_seq preserve global log positions, so caller-invisible receipts leak private volume and existen",
+      "|correctness|packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash = r.event_hash, so a hash mismatc",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts as_of_seq/chain_head are taken from callerVisible (query-matching) not the",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf verifyLinks runs over the time-visible global log before visibl",
+      "|correctness|packages/mcp-server/src/service.ts supersessionOf comment says created is read even for a hidden successor, but code ret"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|Flag registry lists SUBSTRATE_RECALL_AS_OF as read by mcp-server/memory-time-travel.ts, but the env is parsed in mcp-ser",
-      "packages/mcp-server/src/memory-time-travel.ts|correctness|Items seq is computed as callerVisible index+1 and as_of_seq as callerVisible.length, discarding the log seq (index+1 in"
+      "packages/mcp-server/src/memory-time-travel.ts|correctness|as_of_seq and chain_head are taken from callerVisible, which requires both caller visibility and a query match, not from",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Historical as_of verification runs over the global receipt log before caller visibility is applied, so one private or qu",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Verification runs over every receipt with recorded_at <= as_of before visibleToCaller and query filtering, so one privat",
+      "packages/mcp-server/src/service.ts|correctness|supersessionOf claims a private successor only hides the predecessor from its creation on, but it returns {state:\"hidden"
     ]
   },
   "perLens": [
@@ -255,9 +347,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 4,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -269,7 +361,7 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -283,7 +375,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-357-b63ebbe7bfc7",
+    "runId": "ci-swcstudiospace/substrate-357-a74fd1c5fb59",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

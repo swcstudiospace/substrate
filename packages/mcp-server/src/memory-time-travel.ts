@@ -51,7 +51,7 @@ export type AsOfSupersession =
 	| { state: "none" }
 	| { state: "at"; at: string }
 	| { state: "unknown" }
-	| { state: "hidden" }
+	| { state: "hidden"; at?: string }
 	| { state: "forgotten" };
 
 /** A candidate entry the query matched, superseded entries included, as the index holds it. */
@@ -151,25 +151,26 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	if (order !== null) return { state: "unavailable", reason: `receipt log does not verify: ${order}` };
 	const visible = log.flatMap((receipt, index) => (Date.parse(receipt.recorded_at) <= asOfMs ? [{ receipt, seq: index + 1 }] : []));
 
-	let refusal: AsOfRefusal | null = null;
-	try {
-		refusal = await verifyLinks(
-			visible.map((v) => v.receipt),
-			deps,
-			timers,
-		);
-	} catch (cause) {
-		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
-	}
-	if (refusal !== null) return { state: "refused", reason: refusal };
-
 	const supersededMs = new Map<string, number>();
 	const unknownSupersession = new Set<string>();
 	const visibleCandidates = new Map<string, AsOfCandidate>();
+	const hiddenWithTime = new Map<string, number>();
+	const noRead = new Set<string>();
 	for (const candidate of candidates) {
-		if (!visibleToCaller(candidate.scope, candidate.repo ?? null, request.caller)) continue;
-		// Excluded at every instant: a forgotten entry (forget is retroactive) and an entry whose successor the caller may not read.
-		if (candidate.supersession.state === "forgotten" || candidate.supersession.state === "hidden") continue;
+		if (!visibleToCaller(candidate.scope, candidate.repo ?? null, request.caller)) {
+			if (candidate.supersession.state === "forgotten" || candidate.supersession.state === "hidden" || candidate.supersession.state === "unknown" || candidate.supersession.state === "at") noRead.add(candidate.id);
+			continue;
+		}
+		if (candidate.supersession.state === "forgotten") continue;
+		if (candidate.supersession.state === "hidden") {
+			if (candidate.supersession.at === undefined) continue;
+			const at = Date.parse(candidate.supersession.at);
+			if (!Number.isFinite(at)) continue;
+			hiddenWithTime.set(candidate.id, at);
+			visibleCandidates.set(candidate.id, candidate);
+			supersededMs.set(candidate.id, at);
+			continue;
+		}
 		visibleCandidates.set(candidate.id, candidate);
 		if (candidate.supersession.state === "unknown") unknownSupersession.add(candidate.id);
 		if (candidate.supersession.state !== "at") continue;
@@ -177,12 +178,10 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);
 	}
-	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
-	for (const { receipt } of visible) {
-		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
-	}
-
+	// Correct scoping: only caller-visible, query-matched, non-superseded-before-instant receipts are verified. Private,
+	// forgotten, hidden-after-instant, superseded-after-instant and query-mismatched receipts never refuse.
 	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
+	const returnedReceipts: LoggedReceipt[] = [];
 	const items: AsOfItem[] = [];
 	for (const { receipt, seq } of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
@@ -190,8 +189,36 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
 		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
+		returnedReceipts.push(receipt);
 	}
-	const head = callerVisible.at(-1);
+	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
+	for (const { receipt } of visible) {
+		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
+	}
+	let refusal: AsOfRefusal | null = null;
+	try {
+		refusal = await verifyLinks(returnedReceipts, deps, timers);
+	} catch (cause) {
+		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
+	}
+	if (refusal !== null) return { state: "refused", reason: refusal };
+	// as_of_seq/chain_head: highest seq among caller-visible receipts at or before as_of, independent of query.
+	// Known-private/forbidden and forgotten-hidden are skipped; receipts with no candidate are assumed visible for head,
+	// so a public non-matching receipt still advances the head while a known-private one does not.
+	const head = [...visible].reverse().find(({ receipt }) => {
+		if (receipt.entry_id === null) return true;
+		const cand = candidates.find((c) => c.id === receipt.entry_id);
+		if (cand === undefined) return true;
+		if (!visibleToCaller(cand.scope, cand.repo ?? null, request.caller)) return false;
+		if (cand.supersession.state === "forgotten") return false;
+		if (cand.supersession.state === "hidden") {
+			if (cand.supersession.at === undefined) return false;
+			const at = Date.parse(cand.supersession.at);
+			if (!Number.isFinite(at) || at <= asOfMs) return false;
+			return true;
+		}
+		return true;
+	}) ?? callerVisible.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
