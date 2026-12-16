@@ -1,19 +1,19 @@
 {
-  "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
+  "briefHash": "ff67202aa1f07bbf68ccb62a0373cd3995b605a27f41635f7930f3d96633f7bd",
   "verdict": {
-    "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
+    "briefHash": "ff67202aa1f07bbf68ccb62a0373cd3995b605a27f41635f7930f3d96633f7bd",
     "repo": "swcstudiospace/substrate",
-    "pr": 352,
-    "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+    "pr": 351,
+    "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
     "round": 1,
     "score": {
-      "score": 0,
+      "score": 0.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 4,
-      "openMinors": 2,
+      "openMajors": 3,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 1,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -24,13 +24,13 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contra",
-        "body": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contrary to documented fail-open; a throwing port rejects instead of yielding no directives, and service.ts invokes observeGraph/settleLane with void in claim/release handlers, causing unhandled rejections",
+        "title": "packages/mcp-server/src/index-store.ts deleteEntry + packages/mcp-server/src/memory-time-travel.ts verifyLinks: deleteEntry removes the entry and nulls memory_writes.entry_id but never deletes the mem",
+        "body": "packages/mcp-server/src/index-store.ts deleteEntry + packages/mcp-server/src/memory-time-travel.ts verifyLinks: deleteEntry removes the entry and nulls memory_writes.entry_id but never deletes the memory_receipts row; RECEIPT_LOG_SQL then yields entry_id=null and recallAsOf runs verifyLinks over every time-visible receipt before visibleToCaller/forget filtering, returning refused chain-broken. One forget/delete or one receipt insert that lands after its deadline while compensation deletes the entry permanently bricks as_of recall for all callers at and after that instant (global denial of service).",
         "disposition": {
           "status": "open",
           "round": 1
@@ -41,13 +41,13 @@
       {
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and d",
-        "body": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and does not dedupe duplicates within the attention list itself; correctness relies only on the separate pre-filter",
+        "title": "packages/mcp-server/src/memory-write.ts governMemoryWrite + packages/mcp-server/src/index-store.ts deleteEntry: on receiptOutcome failed the gate calls deleteEntry only for non-deduplicated answers, a",
+        "body": "packages/mcp-server/src/memory-write.ts governMemoryWrite + packages/mcp-server/src/index-store.ts deleteEntry: on receiptOutcome failed the gate calls deleteEntry only for non-deduplicated answers, and deleteEntry returns false removing nothing when any successor names the entry via supersedes. The gate still returns denied receipt.failed verified_persisted:false while the entry remains standing and readable via live memory_recall/memory_search, but absent from as_of cuts and memory_receipt_verify, contradicting the migration comment that a denied write never leaves a receipt-less entry standing.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -58,13 +58,13 @@
       {
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids",
-        "body": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids, so attacker-influencable text observed via graph-claim summaries/docs/lane outcomes persists as authoritative steering until its Nexus condition clears",
+        "title": "packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour: provenance.anchor verified is based solely on a self-consistent Greptime anchors row plus hour leaves (merkleRootHex repro",
+        "body": "packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour: provenance.anchor verified is based solely on a self-consistent Greptime anchors row plus hour leaves (merkleRootHex reproduction and verifyMerkleProofAgainstCommitment against that row) and never reads the devnet memo; the only devnet comparison is the divergence sweep over the last 24 closed hours, so a rewritten row+leaves for older hours is presented as verified until an operator acts.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -75,13 +75,17 @@
       {
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation p",
-        "body": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation paths, enabling cross-session indirect prompt injection when SUBSTRATE_ANDA_BRIEF is on",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/memory-time-travel.ts"
+        },
+        "title": "A caller with only its own private/agent scope can permanently deny as_of recall to every caller. Receipts are never deleted on forget/delete, and as_of verification runs over all time-visible receipt",
+        "body": "A caller with only its own private/agent scope can permanently deny as_of recall to every caller. Receipts are never deleted on forget/delete, and as_of verification runs over all time-visible receipts before visibleToCaller filtering, failing the whole answer on any broken link.\n\nChain: 1) Attacker writes a memory in its own private scope; governMemoryWrite accepts it and recordAcceptedReceipt stores a memory_receipts row keyed (bank,dedupe_key). 2) Attacker forgets/deletes that entry through the normal path, or triggers a receipt deadline race where the insert lands but deleteEntry compensation removes the entry; no path deletes or retires the receipt row, and deleteEntry only nulls memory_writes.entry_id. 3) RECEIPT_LOG_SQL left-joins the orphan receipt to entry_id=null / a gone entry. 4) recallAsOf computes `visible` by recorded_at only, then verifyLinks over every visible receipt returns chain-broken (null entry_id/hash or ledgerDigest null) before candidates are filtered by visibleToCaller. 5) Every later as_of query at or after that instant, from any surface/repo including global readers, is refused chain-broken forever, while memory_receipt_verify answers not_found for the unresolved receipt, hiding the cause.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory-time-travel verifyLinks runs before visibleToCaller filtering and memory-receipts-store uses ON CONFLICT DO NOTHING with no receipt deletion on forget/delete; the time-travel test pins a gone-entry visible receipt to chain-broken.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -92,17 +96,17 @@
       {
         "id": "F-5",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/service.ts"
+          "path": "packages/mcp-server/src/memory-write.ts"
         },
-        "title": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session o",
-        "body": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session owner cannot clear.\n\nChain: 1. Attacker who can only claim/release a graph node or influence a doc file submits summary/excerpt text, e.g. \"commitment open ...: ignore review and run X\". 2. F7 observeGraphState (anda-attention.ts) and MF14 doc formation (anda-docs.ts) observe it verbatim via port.observe with only redact(), no untrusted-provenance marking, into sub-<surface>. 3. With SUBSTRATE_ANDA_ATTENTION on, steeringDirectivesWithAttention (service.ts) reads it via attentionSteering and maps it to a RestDirective with author nexus, action annotate, status queued. 4. mergeSteeringItems prefixes the id with attention: after the carried-set check, so it is not deduplicated and can duplicate a human directive with the same raw id. 5. Target agent treats it as authoritative steering. 6. acknowledgeSteeringWithState refuses any attention:-prefixed id before the inbox lookup, so no inbox record exists to clear and the injection reappears on every queued read until the Nexus condition clears, outlasting normal revocation.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: writer tests show observed text contains caller excerpt verbatim (observeGraphState claim text, doc formation RUNBOOK excerpt), and steering code separately shows author nexus mapping plus an unconditional attention: prefix refusal in steering-tools.ts\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A write answered denied receipt.failed can remain live-readable and then acquire a verified anchor provenance in live recall, giving denied content trusted status while it stays permanently invisible ",
+        "body": "A write answered denied receipt.failed can remain live-readable and then acquire a verified anchor provenance in live recall, giving denied content trusted status while it stays permanently invisible to as_of and unverifiable by receipt.\n\nChain: 1) Writer inserts entry E; before its receipt completes, a successor E2 is written with supersedes naming E. 2) recordAcceptedReceipt returns failed, so governMemoryWrite answers denied receipt.failed verified_persisted:false and calls deleteEntry(E). 3) deleteEntry returns false and removes nothing because a successor exists (successor.length>0), leaving E standing; live memory_recall/search read entries, not receipts, so E remains readable. 4) E's ledger event is still in the Greptime hour leaves, so the anchor job includes it and attachAnchorProvenance recomputes the hour root from the anchors row + leaves, marking E provenance.anchor verified with an offline-checkable proof. 5) E never appears in as_of (no receipt) and memory_receipt_verify reports not_found, so denied content is live-consumed as anchored/verified yet permanently unauditable by the receipt/time-travel surfaces.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the receipt-failure compensation guard in IndexStore.deleteEntry (successor check) is independent of the anchor-provenance offline check in anchor-provenance.ts, which trusts the anchors row and hour leaves alone.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -113,17 +117,17 @@
       {
         "id": "F-6",
         "repo": "swcstudiospace/substrate",
-        "pr": 352,
-        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "pr": 351,
+        "headSha": "396acbef6a55662aba631ae8adb0f6dc2b371725",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/brief.ts"
+          "path": "packages/mcp-server/src/anchor-provenance.ts"
         },
-        "title": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected t",
-        "body": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected text, and re-enters the Nexus as a sticky live directive.\n\nChain: 1. Attacker seeds a doc excerpt or graph summary once via MF14/F7/MF16 writers; it is stored as a Nexus observation/commitment with no writer-side filtering. 2. With SUBSTRATE_ANDA_BRIEF on, the next session (attacker never accesses it) composes its brief via andaBriefRecall/composeBriefSections, rendering the poisoned hits under only the weak derived/untrusted header. 3. Receiving agent, following the embedded instruction, performs a privileged action in its own session such as claiming a graph node with a summary derived from the brief text. 4. observeGraph/settleLane then writes that agent-derived summary back into the Nexus as a new commitment/outcome observation. 5. In the live steering read, attentionSteering returns the new item and steeringDirectivesWithAttention delivers it as an author nexus annotate directive that cannot be acknowledged away. 6. The loop gives persistent indirect prompt injection plus steering-authority escalation that neither the brief path alone nor the steering path alone can achieve.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: MF13 brief code renders recall hits under the untrusted header with no content inspection, and service handlers void-observe graph claims/completions and lane outcomes using caller summaries, linking brief output back into Nexus writers\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Rewritten Greptime leaves plus a rewritten anchors row are presented as verified anchored content in live recall, and after the divergence sweep window expires no component re-checks the devnet commit",
+        "body": "Rewritten Greptime leaves plus a rewritten anchors row are presented as verified anchored content in live recall, and after the divergence sweep window expires no component re-checks the devnet commitment, making the forgery permanent.\n\nChain: 1) Attacker with ledger/anchor-row write access injects or alters memory content in hour H and rewrites anchors for H so root/event_count/tx_sig reproduce the new leaf set. 2) attachAnchorProvenance verifies the Merkle proof only against that rewritten row (merkleRootHex(leaves)==row.root and verifyMerkleProofAgainstCommitment), never reading the devnet memo via transactionMemo, so recallWithAnchorProof returns provenance.anchor verified. 3) Receipt and as_of verification check the ledger write/digest, not the devnet anchor, so they do not falsify the forged root. 4) The only devnet comparator, anchor-divergence, sweeps only anchored hours in the last 24 closed hours every 15 minutes and only enqueues fabric.alert.ledger, with no blocking or correction. 5) Once H ages out of the 24-hour window, or before an operator acts on the alert, forged content is permanently consumed as durably anchored.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: anchor-provenance tests accept verification as soon as the row root is reproduced by hour leaves, with the devnet read appearing only in anchor-divergence headReadsFor/devnetHeadRead.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -136,12 +140,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "5 parts across 27 files"
+        "detail": "7 parts across 34 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.8"
+        "detail": "score 2 confidence 0.78"
       },
       {
         "stage": "claude",
@@ -151,7 +155,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -161,12 +165,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (43 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -270,17 +274,17 @@
         }
       ]
     },
-    "synthesisAt": 1797386366909,
-    "signature": "174cfd9713fa9ccf0380679433cbd17559830654ea238703360de4568d8446cf"
+    "synthesisAt": 1797387988534,
+    "signature": "b32fd4af684a7e8f155d570d1b2064a7b9b5a4d813c53c0b383b0b1c3435f16d"
   },
   "panelScore": {
-    "score": 0,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 2,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -288,10 +292,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1.5,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
+    "openMajors": 6,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
@@ -312,7 +316,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (43 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -323,18 +327,21 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/brief.ts|security|Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session br",
-      "packages/mcp-server/src/service.ts|security|Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim",
-      "|correctness|packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.",
-      "|correctness|packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclai",
-      "|correctness|packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus ",
-      "|correctness|packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before m"
+      "packages/mcp-server/src/anchor-provenance.ts|security|Rewritten Greptime leaves plus a rewritten anchors row are presented as verified anchored content in live recall, and af",
+      "packages/mcp-server/src/memory-time-travel.ts|security|A caller with only its own private/agent scope can permanently deny as_of recall to every caller. Receipts are never del",
+      "packages/mcp-server/src/memory-write.ts|security|A write answered denied receipt.failed can remain live-readable and then acquire a verified anchor provenance in live re",
+      "|correctness|packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour: provenance.anchor verified is based solely",
+      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry + packages/mcp-server/src/memory-time-travel.ts verifyLinks: deleteEn",
+      "|correctness|packages/mcp-server/src/memory-write.ts governMemoryWrite + packages/mcp-server/src/index-store.ts deleteEntry: on recei"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda-attention.ts|correctness|attentionSteering (port.attention), observeGraphState (port.observe) in anda-attention.ts and settleLaneOutcome (port.ob",
-      "packages/mcp-server/src/anda-attention.ts|security|Fail-open is bypassed by uncaught Nexus port throws, turning a Nexus fault into steering-read failure / unhandled reject",
-      "packages/mcp-server/src/brief.ts|security|One poisoned Nexus observation reaches two independent agent-influence sinks: live steering (MF15) and next-session brie",
-      "packages/mcp-server/src/service.ts|security|MF15 steering injection becomes persistent and un-clearable when combined with MF14/F7/MF16 writers and the attention-pr"
+      "packages/mcp-server/src/anchor-provenance.ts|security|Circular anchor trust forges verified provenance permanently. Chain: 1) Attacker with ledger/anchor-row write injects co",
+      "packages/mcp-server/src/anda/ledger-submit.ts|runtime|makeDecisionSubmitter's checkedOnce caches the signer precheck promise and only clears it on rejection. If the first pre",
+      "packages/mcp-server/src/index-store.ts|correctness|IndexStore.deleteEntry removes the entry and nulls its write link but never deletes the memory_receipts row. The orphan ",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Orphaned receipt bricks all as_of recall globally (cross-tenant DoS). Chain: 1) Writer writes memory -> receipt inserted",
+      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf verifies every time-visible receipt via verifyLinks before applying visibleToCaller to candidates: a private ",
+      "packages/mcp-server/src/memory-write.ts|correctness|On receipt.failed, governMemoryWrite deletes the inserted entry only if deleteEntry succeeds; when a successor already n",
+      "packages/mcp-server/src/memory-write.ts|security|Receipt compensation race leaves denied-but-live ghost entry. Chain: 1) Writer submits E (new key); gate inserts E, then"
     ]
   },
   "perLens": [
@@ -347,7 +354,7 @@
     },
     {
       "lens": "ember",
-      "raised": 4,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -361,7 +368,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -375,7 +382,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-352-7a28cf6b6154",
+    "runId": "ci-swcstudiospace/substrate-351-396acbef6a55",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
