@@ -1049,12 +1049,20 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					.string()
 					.optional()
 					.describe("owner/name of the repo you are working in. Agent-scope memories come back only when written for this repo; without it, none do"),
+				as_of: z
+					.string()
+					.optional()
+					.describe("an ISO instant with a time and a zone: recall the memory as it stood then. Refused unless SUBSTRATE_RECALL_AS_OF is on"),
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ query, repo }) => {
+		async ({ query, repo, as_of }) => {
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", callerSurface, repo ?? null, true);
 			if (memoryScope !== null) return { ...json(memoryScope.body), isError: true };
+			if (as_of !== undefined) {
+				const answer = await substrate.recallAsOf({ query, as_of }, callerSurface, repo);
+				return answer.state === "answered" ? json(answer) : { ...json(answer), isError: true };
+			}
 			return json(await substrate.recallWithAnchorProof({ query }, callerSurface, repo));
 		},
 	);

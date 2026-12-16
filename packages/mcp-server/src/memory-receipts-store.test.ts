@@ -17,6 +17,7 @@ import {
 	PostgresMemoryReceiptStore,
 	RECEIPT_FIND_SQL,
 	RECEIPT_INSERT_SQL,
+	RECEIPT_LOG_SQL,
 } from "./memory-receipts-store.ts";
 import type { MemoryReceipt, MemoryReceiptStore } from "./memory-receipts.ts";
 import { defined } from "./test-support.ts";
@@ -93,6 +94,18 @@ describe("the in-memory receipt store", () => {
 		return { store: new InMemoryMemoryReceiptStore(), token: (label) => `${prefix}-${label}` };
 	});
 
+	test("the log is in recorded_at, bank, dedupe_key order, each receipt keeping the instant it was recorded", async () => {
+		let clock = "2026-01-01T11:00:00.000Z";
+		const store = new InMemoryMemoryReceiptStore({ now: () => clock });
+		await store.insert({ event_hash: EVENT, bank: "b", dedupe_key: "late", anchor_period: null });
+		clock = "2026-01-01T10:00:00.000Z";
+		await store.insert({ event_hash: "b".repeat(64), bank: "b", dedupe_key: "early", anchor_period: null });
+
+		const log = await store.list();
+		expect(log.map((receipt) => receipt.dedupe_key)).toEqual(["early", "late"]);
+		expect(log[0]?.recorded_at).toBe("2026-01-01T10:00:00.000Z");
+	});
+
 	test("findByEventHash names every receipt carrying the hash, untruncated", async () => {
 		const store = new InMemoryMemoryReceiptStore();
 		await store.insert({ event_hash: EVENT, bank: "b", dedupe_key: "k1", anchor_period: null });
@@ -128,10 +141,22 @@ describe("the Postgres receipt store's statements", () => {
 		expect(calls).toEqual([{ text: RECEIPT_INSERT_SQL, params: ["sub-claude", "k1", EVENT, null] }]);
 	});
 
+	test("the log joins the ledger write on key and event hash, so one dedupe_key under two banks cannot misattribute one entry", () => {
+		expect(RECEIPT_LOG_SQL).toContain("w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash");
+	});
+
 	test("find reads by (bank, dedupe_key) and maps the row it finds", async () => {
 		const { sql, calls } = recordingSql();
 		expect(await new PostgresMemoryReceiptStore(sql).find("sub-claude", "k1")).toBeNull();
 		expect(calls).toEqual([{ text: RECEIPT_FIND_SQL, params: ["sub-claude", "k1"] }]);
+	});
+
+	test("list maps each joined row to a logged receipt, its recorded instant as ISO and a missing ledger write as null", async () => {
+		const row = { bank: "sub-claude", dedupe_key: "k1", event_hash: EVENT, anchor_period: null, recorded_at: new Date("2026-01-01T10:00:00Z"), entry_id: null, entry_hash: null };
+		const sql = { unsafe: async () => [row] } as unknown as SQL;
+		expect(await new PostgresMemoryReceiptStore(sql).list()).toEqual([
+			{ bank: "sub-claude", dedupe_key: "k1", event_hash: EVENT, anchor_period: null, recorded_at: "2026-01-01T10:00:00.000Z", entry_id: null, entry_hash: null },
+		]);
 	});
 
 	test("findByEventHash returns the receipts that carry the hash, as receipts", async () => {
