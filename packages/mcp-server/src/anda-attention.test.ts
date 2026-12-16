@@ -133,6 +133,15 @@ describe("graph-state observation (F7)", () => {
 
 		expect(await observeGraphState(port, claim)).toEqual({ ok: false, reason: "unavailable" });
 	});
+
+	test("a throwing port fails open instead of rejecting", async () => {
+		const { port } = observePort({ ok: true, value: { receiptId: "r-2", formed: 1 } });
+		port.observe = () => {
+			throw new Error("observe exploded");
+		};
+
+		expect(await observeGraphState(port, claim)).toEqual({ ok: false, reason: "unavailable" });
+	});
 });
 
 describe("attention fail-open (MF15)", () => {
@@ -148,6 +157,15 @@ describe("attention fail-open (MF15)", () => {
 
 		expect(attention).toEqual([]);
 		expect(mergeSteeringItems(existing, attention)).toEqual(existing);
+	});
+
+	test("a throwing attention read fails open with no directives", async () => {
+		const { port } = attentionPort(() => ({ ok: true, value: [item("commit-due", "commitment", DUE)] }));
+		port.attention = () => {
+			throw new Error("attention exploded");
+		};
+
+		expect(await attentionSteering(port, "claude-code", { nowMs: NOW, horizonMs: HORIZON })).toEqual([]);
 	});
 
 	test("a surface with no space reads nothing and yields no directives", async () => {

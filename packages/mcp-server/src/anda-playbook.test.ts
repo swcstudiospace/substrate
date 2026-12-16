@@ -51,6 +51,15 @@ describe("settling a lane outcome (MF16)", () => {
 		expect(await settleLaneOutcome(port, CLAIM, "failed", "tests red")).toEqual({ ok: false, reason: "unavailable" });
 	});
 
+	test("a throwing port fails open instead of rejecting", async () => {
+		const { port } = lanePort(accepted);
+		port.observe = () => {
+			throw new Error("observe exploded");
+		};
+
+		expect(await settleLaneOutcome(port, CLAIM, "done", "merged")).toEqual({ ok: false, reason: "unavailable" });
+	});
+
 	test("a claim with no valid space settles nothing and names the refusal as input-refused", async () => {
 		const { port, observed } = lanePort(accepted);
 

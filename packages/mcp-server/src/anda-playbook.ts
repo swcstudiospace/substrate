@@ -38,6 +38,14 @@ export type LaneSettlement = { ok: true } | { ok: false; reason: NexusReason | "
 export async function settleLaneOutcome(port: NexusPort, claim: LaneClaim, outcome: LaneOutcome, summary: string): Promise<LaneSettlement> {
 	const input = laneOutcomeObserve(claim.surface, claim.graphId, claim.nodeId, outcome, summary);
 	if (input === null) return { ok: false, reason: "input-refused" };
-	const receipt = await port.observe(input);
-	return receipt.ok ? { ok: true } : { ok: false, reason: receipt.reason };
+	let receipt: Awaited<ReturnType<NexusPort["observe"]>>;
+	try {
+		receipt = await port.observe(input);
+	} catch {
+		return { ok: false, reason: "unavailable" };
+	}
+	if (receipt === null || typeof receipt !== "object") return { ok: false, reason: "unavailable" };
+	if (receipt.ok) return { ok: true };
+	if (typeof receipt.reason !== "string") return { ok: false, reason: "unavailable" };
+	return { ok: false, reason: receipt.reason };
 }

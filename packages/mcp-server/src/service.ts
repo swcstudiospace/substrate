@@ -4898,7 +4898,8 @@ export class Substrate {
 	// phase-114b:begin
 	/** v1.17 phase 114 (MF15): the surface's attention directives, scored and ordered. Empty with SUBSTRATE_ANDA_ATTENTION off; a refused read is empty too (fail-open). */
 	attentionDirectives(surface: string, options: AttentionSteeringOptions): Promise<ScoredAttentionDirective[]> {
-		return this.attentionOn ? attentionSteering(this.andaClient, surface, options) : Promise.resolve([]);
+		if (!this.attentionOn) return Promise.resolve([]);
+		return attentionSteering(this.andaClient, surface, options).catch(() => []);
 	}
 
 	/**
@@ -4907,10 +4908,15 @@ export class Substrate {
 	 */
 	settleLane(claim: LaneClaim, outcome: LaneOutcome, summary: string): Promise<boolean> {
 		if (!this.playbookOn) return Promise.resolve(false);
-		return settleLaneOutcome(this.andaClient, claim, outcome, summary).then((result) => {
-			if (!result.ok) this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, result.reason);
-			return result.ok;
-		});
+		return settleLaneOutcome(this.andaClient, claim, outcome, summary)
+			.then((result) => {
+				if (!result.ok) this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, result.reason);
+				return result.ok;
+			})
+			.catch(() => {
+				this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, "unavailable");
+				return false;
+			});
 	}
 
 	/** v1.17 phase 114 (MF14): forms one doc refresh event's references through the consumer kit. Empty with SUBSTRATE_ANDA_DOCS off or no fabric store. No producer calls it yet (see anda-docs.ts). */
@@ -4923,13 +4929,18 @@ export class Substrate {
 		process.stderr.write(redact(`[substrate] anda ${what} not observed: ${reason}\n`));
 	}
 
-	/** v1.17 phase 114 (MF15, F7): writes one graph claim, completion or release as its Commitment observation. Resolves false with SUBSTRATE_ANDA_ATTENTION off. */
+	/** v1.17 phase 114 (MF15, F7): writes one graph claim, completion or release as its Commitment observation. Resolves false with SUBSTRATE_ANDA_ATTENTION off. Never rejects. */
 	observeGraph(event: GraphEvent): Promise<boolean> {
 		if (!this.attentionOn) return Promise.resolve(false);
-		return observeGraphState(this.andaClient, event).then((result) => {
-			if (!result.ok) this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, result.reason);
-			return result.ok;
-		});
+		return observeGraphState(this.andaClient, event)
+			.then((result) => {
+				if (!result.ok) this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, result.reason);
+				return result.ok;
+			})
+			.catch(() => {
+				this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, "unavailable");
+				return false;
+			});
 	}
 
 	/**
@@ -4943,7 +4954,13 @@ export class Substrate {
 		if (owner === undefined) return directives;
 		// A day ahead: an item due within it counts as due (see anda-attention.ts for the score weights).
 		const nowMs = Date.now();
-		const attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
+		let attention: ScoredAttentionDirective[];
+		try {
+			attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
+		} catch {
+			// Fail-open: a throwing attention read yields no directives, never a failed steering read.
+			return directives;
+		}
 		const createdAt = new Date(nowMs).toISOString();
 		const carried = new Set(directives.map((directive) => directive.id));
 		const attentionDirectives: RestDirective[] = attention

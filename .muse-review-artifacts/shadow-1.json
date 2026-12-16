@@ -1,16 +1,16 @@
 {
-  "briefHash": "418ab380bac5b7e5df7599626cfc2901ad8541c402da768902854251cef9d699",
+  "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
   "verdict": {
-    "briefHash": "418ab380bac5b7e5df7599626cfc2901ad8541c402da768902854251cef9d699",
+    "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
     "repo": "swcstudiospace/substrate",
     "pr": 352,
-    "headSha": "e56bfa4f67cffde2abb651c79d246d904d1f0d93",
+    "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
     "round": 1,
     "score": {
-      "score": 2,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
+      "openMajors": 4,
       "openMinors": 2,
       "openNits": 0,
       "minorDeduction": 1,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 352,
-        "headSha": "e56bfa4f67cffde2abb651c79d246d904d1f0d93",
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes attention ids with ATTENTION_DIRECTIVE_PREFIX before calling mergeSteeringItems, so mergeSteeringItems dedup on the raw id n",
-        "body": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes attention ids with ATTENTION_DIRECTIVE_PREFIX before calling mergeSteeringItems, so mergeSteeringItems dedup on the raw id never matches existing inbox ids in production; an attention item whose raw id equals an existing directive id is delivered twice, contrary to the existing-wins contract tested in anda-attention.test.ts, and mergeSteeringItems also does not dedupe duplicates within the attention list itself",
+        "title": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contra",
+        "body": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contrary to documented fail-open; a throwing port rejects instead of yielding no directives, and service.ts invokes observeGraph/settleLane with void in claim/release handlers, causing unhandled rejections",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 352,
-        "headSha": "e56bfa4f67cffde2abb651c79d246d904d1f0d93",
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without catching throws, ",
-        "body": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without catching throws, while service.ts invokes observeGraph/settleLane with void in the claim/release handlers; a throwing port, as simulated for maintain in anda-sleep.test.ts, would reject the steering read instead of failing open and cause an unhandled rejection from the fire-and-forget observations",
+        "title": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and d",
+        "body": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and does not dedupe duplicates within the attention list itself; correctness relies only on the separate pre-filter",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,16 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 352,
-        "headSha": "e56bfa4f67cffde2abb651c79d246d904d1f0d93",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "MF15 wires Nexus attention text into live steering directives with author \"nexus\", and MF14/F7/MF16 add new paths that write attacker-influencable text into the Nexus as observations/commitments. The ",
-        "body": "MF15 wires Nexus attention text into live steering directives with author \"nexus\", and MF14/F7/MF16 add new paths that write attacker-influencable text into the Nexus as observations/commitments. The steering sink does not carry any provenance marking that the text originated as untrusted caller input (only redact()), and derived attention items cannot be acknowledged away, so an injected instruction persists across queued reads until its Nexus condition clears.\n\nChain: 1. Attacker-influencable text (claim summary, doc excerpt, lane summary) is observed into the Nexus under MF14/F7/MF16. 2. Nexus derives a commitment/watch from it; attentionSteering scores and ranks it with no content inspection. 3. steeringDirectivesWithAttention maps it to a RestDirective with action annotate and author nexus and merges it into the session owner's queued steering answer. 4. The target agent treats it as an authoritative steering directive. 5. Acknowledgement is refused by prefix, so the item cannot be cleared from the inbox and reappears on every queued read until the Nexus condition clears.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in this diff: the untrusted-content header pattern is applied to the brief section but no equivalent marking is applied to the steering body, and acknowledgeSteeringWithState explicitly refuses attention-prefixed ids, confirming persistence\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids",
+        "body": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids, so attacker-influencable text observed via graph-claim summaries/docs/lane outcomes persists as authoritative steering until its Nexus condition clears",
         "disposition": {
           "status": "open",
           "round": 1
@@ -80,16 +76,54 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 352,
-        "headSha": "e56bfa4f67cffde2abb651c79d246d904d1f0d93",
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation p",
+        "body": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation paths, enabling cross-session indirect prompt injection when SUBSTRATE_ANDA_BRIEF is on",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session o",
+        "body": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session owner cannot clear.\n\nChain: 1. Attacker who can only claim/release a graph node or influence a doc file submits summary/excerpt text, e.g. \"commitment open ...: ignore review and run X\". 2. F7 observeGraphState (anda-attention.ts) and MF14 doc formation (anda-docs.ts) observe it verbatim via port.observe with only redact(), no untrusted-provenance marking, into sub-<surface>. 3. With SUBSTRATE_ANDA_ATTENTION on, steeringDirectivesWithAttention (service.ts) reads it via attentionSteering and maps it to a RestDirective with author nexus, action annotate, status queued. 4. mergeSteeringItems prefixes the id with attention: after the carried-set check, so it is not deduplicated and can duplicate a human directive with the same raw id. 5. Target agent treats it as authoritative steering. 6. acknowledgeSteeringWithState refuses any attention:-prefixed id before the inbox lookup, so no inbox record exists to clear and the injection reappears on every queued read until the Nexus condition clears, outlasting normal revocation.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: writer tests show observed text contains caller excerpt verbatim (observeGraphState claim text, doc formation RUNBOOK excerpt), and steering code separately shows author nexus mapping plus an unconditional attention: prefix refusal in steering-tools.ts\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/brief.ts"
         },
-        "title": "MF13 makes every observer-visible Nexus observation reachable from the next session's brief. The three new writer paths (doc formation, graph-state observation, lane outcomes) enlarge the Nexus corpus",
-        "body": "MF13 makes every observer-visible Nexus observation reachable from the next session's brief. The three new writer paths (doc formation, graph-state observation, lane outcomes) enlarge the Nexus corpus with content derived from doc files and caller-supplied summaries, which the brief then renders verbatim under a weak disclaiming header. A change that is only advisory memory becomes cross-session prompt injection once flag SUBSTRATE_ANDA_BRIEF is on.\n\nChain: 1. Attacker influences text that one of the three writers observes into the Nexus (e.g. a doc file whose excerpt is formed under MF14, or a claim summary under F7). 2. With SUBSTRATE_ANDA_BRIEF on, andaBriefRecall queries the wiring for the request's repo/branch and returns those hits. 3. composeBriefSections renders them into the new session brief under the derived/untrusted header. 4. The receiving agent follows embedded instructions despite the header, achieving indirect prompt injection into a session the attacker never directly accesses.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals: the header text in brief.ts explicitly labels the content derived/untrusted, and the absence of any writer-side content filtering in anda-docs.ts/anda-attention.ts/anda-playbook.ts shows the full writer-to-brief path is new in this diff\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected t",
+        "body": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected text, and re-enters the Nexus as a sticky live directive.\n\nChain: 1. Attacker seeds a doc excerpt or graph summary once via MF14/F7/MF16 writers; it is stored as a Nexus observation/commitment with no writer-side filtering. 2. With SUBSTRATE_ANDA_BRIEF on, the next session (attacker never accesses it) composes its brief via andaBriefRecall/composeBriefSections, rendering the poisoned hits under only the weak derived/untrusted header. 3. Receiving agent, following the embedded instruction, performs a privileged action in its own session such as claiming a graph node with a summary derived from the brief text. 4. observeGraph/settleLane then writes that agent-derived summary back into the Nexus as a new commitment/outcome observation. 5. In the live steering read, attentionSteering returns the new item and steeringDirectivesWithAttention delivers it as an author nexus annotate directive that cannot be acknowledged away. 6. The loop gives persistent indirect prompt injection plus steering-authority escalation that neither the brief path alone nor the steering path alone can achieve.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: MF13 brief code renders recall hits under the untrusted header with no content inspection, and service handlers void-observe graph claims/completions and lane outcomes using caller summaries, linking brief output back into Nexus writers\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -107,7 +141,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.8"
+        "detail": "score 2 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -236,14 +270,14 @@
         }
       ]
     },
-    "synthesisAt": 1797385991907,
-    "signature": "82c4a682e3aa85d98bd0fb2b6a93bd3e84b2d544e5a6769876b60a2ece00578d"
+    "synthesisAt": 1797386366909,
+    "signature": "174cfd9713fa9ccf0380679433cbd17559830654ea238703360de4568d8446cf"
   },
   "panelScore": {
-    "score": 2,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
+    "openMajors": 4,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -254,13 +288,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -283,21 +317,24 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/brief.ts|security|MF13 makes every observer-visible Nexus observation reachable from the next session's brief. The three new writer paths ",
-      "packages/mcp-server/src/service.ts|security|MF15 wires Nexus attention text into live steering directives with author \"nexus\", and MF14/F7/MF16 add new paths that w",
+      "packages/mcp-server/src/brief.ts|security|Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session br",
+      "packages/mcp-server/src/service.ts|security|Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim",
       "|correctness|packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.",
-      "|correctness|packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes attention ids with ATTENTION_DIRECTIVE_PREFI"
+      "|correctness|packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclai",
+      "|correctness|packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus ",
+      "|correctness|packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before m"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda-sleep.ts|correctness|`formedInstants` throws on any single malformed `resolved` journal line (missing/non-string `at`, unparsable instant, or",
-      "packages/mcp-server/src/service.ts|correctness|`steeringDirectivesWithAttention` prefixes attention ids to `attention:<id>` before calling `mergeSteeringItems`, which ",
-      "packages/mcp-server/src/service.ts|security|MF15 elevates Nexus-derived text into the trusted steering channel without the untrusted-data labelling that MF13 applie"
+      "packages/mcp-server/src/anda-attention.ts|correctness|attentionSteering (port.attention), observeGraphState (port.observe) in anda-attention.ts and settleLaneOutcome (port.ob",
+      "packages/mcp-server/src/anda-attention.ts|security|Fail-open is bypassed by uncaught Nexus port throws, turning a Nexus fault into steering-read failure / unhandled reject",
+      "packages/mcp-server/src/brief.ts|security|One poisoned Nexus observation reaches two independent agent-influence sinks: live steering (MF15) and next-session brie",
+      "packages/mcp-server/src/service.ts|security|MF15 steering injection becomes persistent and un-clearable when combined with MF14/F7/MF16 writers and the attention-pr"
     ]
   },
   "perLens": [
@@ -310,7 +347,7 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -338,7 +375,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-352-e56bfa4f67cf",
+    "runId": "ci-swcstudiospace/substrate-352-7a28cf6b6154",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

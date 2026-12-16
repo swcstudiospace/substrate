@@ -63,8 +63,13 @@ export function orderByScore<T extends { id: string; score: number }>(items: rea
 export async function attentionSteering(port: NexusPort, surface: string, options: AttentionSteeringOptions): Promise<ScoredAttentionDirective[]> {
 	const space = spaceForSurface(surface);
 	if (space === null) return [];
-	const read = await port.attention(space);
-	if (!read.ok) return [];
+	let read: Awaited<ReturnType<NexusPort["attention"]>>;
+	try {
+		read = await port.attention(space);
+	} catch {
+		return [];
+	}
+	if (read === null || typeof read !== "object" || !read.ok) return [];
 	const scored = attentionDirectives(read.value, options).map((directive) => ({ ...directive, score: attentionScore(directive) }));
 	return orderByScore(scored);
 }
@@ -76,8 +81,16 @@ export async function attentionSteering(port: NexusPort, surface: string, option
 export async function observeGraphState(port: NexusPort, event: GraphEvent): Promise<GraphObservation> {
 	const input = graphEventObserve(event);
 	if (input === null) return { ok: false, reason: "input-refused" };
-	const receipt = await port.observe(input);
-	return receipt.ok ? { ok: true } : { ok: false, reason: receipt.reason };
+	let receipt: Awaited<ReturnType<NexusPort["observe"]>>;
+	try {
+		receipt = await port.observe(input);
+	} catch {
+		return { ok: false, reason: "unavailable" };
+	}
+	if (receipt === null || typeof receipt !== "object") return { ok: false, reason: "unavailable" };
+	if (receipt.ok) return { ok: true };
+	if (typeof receipt.reason !== "string") return { ok: false, reason: "unavailable" };
+	return { ok: false, reason: receipt.reason };
 }
 
 /**
