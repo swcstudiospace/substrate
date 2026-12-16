@@ -136,6 +136,14 @@ export class PostgresMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 		}
 	}
 
+	async delete(bank: string, dedupeKey: string): Promise<void> {
+		try {
+			await this.#sql.unsafe(RECEIPT_DELETE_SQL, [bank, dedupeKey]);
+		} catch (error) {
+			throw driverError(error, "could not remove a memory receipt");
+		}
+	}
+
 	async list(): Promise<LoggedReceipt[]> {
 		let rows: LogRow[];
 		try {
@@ -190,6 +198,10 @@ export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 		checkReceipt(receipt);
 		const key = rowKey(receipt.bank, receipt.dedupe_key);
 		if (!this.#rows.has(key)) this.#rows.set(key, { receipt: { ...receipt }, recordedAt: this.#now() });
+	}
+
+	async delete(bank: string, dedupeKey: string): Promise<void> {
+		this.#rows.delete(rowKey(bank, dedupeKey));
 	}
 
 	async list(): Promise<LoggedReceipt[]> {

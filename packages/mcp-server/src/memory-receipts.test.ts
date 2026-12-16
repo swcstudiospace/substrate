@@ -130,6 +130,10 @@ class ReceiptStoreFake implements MemoryReceiptStore {
 		const key = `${receipt.bank}\u0000${receipt.dedupe_key}`;
 		if (!this.rows.has(key)) this.rows.set(key, receipt);
 	}
+
+	async delete(bank: string, dedupeKey: string): Promise<void> {
+		this.rows.delete(`${bank}\u0000${dedupeKey}`);
+	}
 }
 
 function wiring(store: MemoryReceiptStore, enabled = true, deadlineMs?: number): MemoryReceiptWiring {
@@ -185,6 +189,9 @@ describe("recordAcceptedReceipt", () => {
 			async insert() {
 				throw new Error("connection refused");
 			},
+			async delete() {
+				throw new Error("connection refused");
+			},
 		};
 		expect(await recordAcceptedReceipt(wiring(failing), accepted())).toBe("failed");
 	});
@@ -193,6 +200,7 @@ describe("recordAcceptedReceipt", () => {
 		const hanging: MemoryReceiptStore = {
 			find: () => Promise.withResolvers<MemoryReceipt | null>().promise,
 			insert: () => Promise.withResolvers<void>().promise,
+			delete: () => Promise.withResolvers<void>().promise,
 		};
 		expect(await recordAcceptedReceipt(wiring(hanging, true, 5), accepted())).toBe("failed");
 	});
