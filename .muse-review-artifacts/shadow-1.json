@@ -1,19 +1,19 @@
 {
-  "briefHash": "c4f0dc34e797b4165be0bd6066c0646a22b1a44292afd77747a55234c7930b3a",
+  "briefHash": "af4891ef956c437e19f7765d03245967b9569b5366a61189f17bb30007cd35a8",
   "verdict": {
-    "briefHash": "c4f0dc34e797b4165be0bd6066c0646a22b1a44292afd77747a55234c7930b3a",
+    "briefHash": "af4891ef956c437e19f7765d03245967b9569b5366a61189f17bb30007cd35a8",
     "repo": "swcstudiospace/substrate",
     "pr": 351,
-    "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+    "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 5,
-      "openMinors": 3,
+      "openMajors": 4,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 1.5,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-receipts.ts recordAcceptedReceipt does find then within(deadlineMs, store.insert) via Promise.race; an insert that hangs past the deadline but later lands inserts a rece",
-        "body": "packages/mcp-server/src/memory-receipts.ts recordAcceptedReceipt does find then within(deadlineMs, store.insert) via Promise.race; an insert that hangs past the deadline but later lands inserts a receipt after memory-write.ts compensated with deleteEntry (which does not delete receipts and nulls memory_writes.entry_id), leaving an orphan receipt whose RECEIPT_LOG_SQL left-join yields entry_id=null and verifyLinks in memory-time-travel.ts then refuses every later recallAsOf as chain-broken, bricking historical recall globally",
+        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes visible from the full receipt log by recorded_at and calls verifyLinks over visible before visibleToCaller filtering, so one private-b",
+        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes visible from the full receipt log by recorded_at and calls verifyLinks over visible before visibleToCaller filtering, so one private-bank broken link (null entry_id/entry_hash, hash mismatch, digest null/false) or unknown supersession refuses the entire answer for any public caller.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/index-store.ts deleteEntry returns false and removes nothing when a successor names the entry (successor.length>0) while memory-write.ts still returns denied receipt.failed wit",
-        "body": "packages/mcp-server/src/index-store.ts deleteEntry returns false and removes nothing when a successor names the entry (successor.length>0) while memory-write.ts still returns denied receipt.failed with verified_persisted:false; the inserted entry remains in memory_entries, stays readable via live memory_recall/search which read entries not receipts, while as_of cuts the receipt log and receipt_verify reports not_found/chain-broken, so fail-closed write is not fail-closed read",
+        "title": "packages/mcp-server/src/index-store.ts deleteEntry removes the memory_entries row and nulls memory_writes.entry_id but never deletes the memory_receipts row; RECEIPT_LOG_SQL then yields entry_id/entry",
+        "body": "packages/mcp-server/src/index-store.ts deleteEntry removes the memory_entries row and nulls memory_writes.entry_id but never deletes the memory_receipts row; RECEIPT_LOG_SQL then yields entry_id/entry_hash null for the orphan and verifyLinks returns chain-broken on every later as_of, bricking historical recall globally.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes visible from the full receipt log by recorded_at and calls verifyLinks over all time-visible receipts before visibleToCaller filtering",
-        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes visible from the full receipt log by recorded_at and calls verifyLinks over all time-visible receipts before visibleToCaller filtering, so one private-bank broken link (missing ledger write, hash mismatch, digest null/false) or unknown supersession on a global receipt refuses the entire answer for any public caller, a cross-bank denial of service",
+        "title": "packages/mcp-server/src/anchor-provenance.ts AnchorProvenancePorts.readDevnetMemo is optional and anchorPortsOver plus Substrate.recallWithAnchorProof never supply it, so devnetState is always unknown",
+        "body": "packages/mcp-server/src/anchor-provenance.ts AnchorProvenancePorts.readDevnetMemo is optional and anchorPortsOver plus Substrate.recallWithAnchorProof never supply it, so devnetState is always unknown and anchorFor always returns pending in production; the verified path is unreachable and anchor-provenance.test.ts portsFor (no readDevnetMemo) cannot yield the verified proofs the tests expect.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour marks provenance.anchor verified when the Greptime anchors row root/event_count are reproduced by hourLeaves and the Merkle",
-        "body": "packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour marks provenance.anchor verified when the Greptime anchors row root/event_count are reproduced by hourLeaves and the Merkle proof verifies, without ever reading the devnet memo; a Greptime rewrite of leaves+row to a new root for injected content is served as verified inclusion proof until the 24h divergence sweep alerts, defeating the verifiable-ledger guarantee",
+        "title": "packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes tx_sig from the Greptime anchors row under test (row.tx_sig -> transactionMemo) and rootOfMemo checks only period/count, not signer; a",
+        "body": "packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes tx_sig from the Greptime anchors row under test (row.tx_sig -> transactionMemo) and rootOfMemo checks only period/count, not signer; a rewritten row naming an attacker self-transfer memo carrying the forged root yields agree/unknown with no divergence instead of an alert.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +93,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes row.tx_sig from the Greptime anchors row under test and reads its memo via transactionMemo, and rootOfMemo only checks memo period, no",
-        "body": "packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes row.tx_sig from the Greptime anchors row under test and reads its memo via transactionMemo, and rootOfMemo only checks memo period, not signer or count; a rewritten row whose tx_sig names an attacker devnet self-transfer carrying the forged root makes greptime head equal devnet head, yielding agree/unknown with no divergence instead of an alert",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/memory-write.ts"
+        },
+        "title": "Receipt-failure compensation leaves a denied-but-live entry that is forever invisible to receipt-cut surfaces. memory-write.ts answers denied receipt.failed with verified_persisted:false after recordA",
+        "body": "Receipt-failure compensation leaves a denied-but-live entry that is forever invisible to receipt-cut surfaces. memory-write.ts answers denied receipt.failed with verified_persisted:false after recordAcceptedReceipt fails, but IndexStore.deleteEntry returns false and removes nothing when a successor already names the entry via supersedes. Live memory_recall/search read entries, not receipts, so the entry stays readable by other callers, while as_of cuts only the receipt log and memory_receipt_verify reports not_found/chain-broken. One timed-out receipt write raced with a successor therefore yields a live-readable, unverifiable, un-forgettable-by-receipt channel.\n\nChain: 1) Writer submits E (new key, deduplicated=false); gate inserts E then calls recordAcceptedReceipt. 2) Before the receipt deadline, a second write inserts successor E2 with supersedes=E. 3) Receipt store stalls/fails, recordAcceptedReceipt returns failed. 4) governMemoryWrite would compensate via deleteEntry(E) but the successor guard returns false, removing nothing and leaving E in force while answering denied receipt.failed verified_persisted:false. 5) Live memory_recall/memory_search serve E to other readers because they read memory_entries directly. 6) recall as_of never sees E (no receipt row) and memory_receipt_verify reports not_found, so the denied content is live-readable but permanently unverifiable and un-time-travelable.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory-write.ts compensation guard conditions deleteEntry on deduplicated and ignores its false return for the denied wording, while index-store.ts deleteEntry has an independent successor.length>0 return false guard.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,58 +114,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
+        "headSha": "73df65a6b0aab6aeb66a063055dbb6d46073fffe",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/anchor-divergence.ts"
+          "path": "packages/mcp-server/src/anchor-provenance.ts"
         },
-        "title": "MF17 provenance and MF19 divergence form a circular trust: attachAnchorProvenance verifies inclusion only against the Greptime anchors row plus hour leaves, while the divergence devnet head is read th",
-        "body": "MF17 provenance and MF19 divergence form a circular trust: attachAnchorProvenance verifies inclusion only against the Greptime anchors row plus hour leaves, while the divergence devnet head is read through the tx_sig named by that same untrusted row. A self-consistent Greptime rewrite plus a self-sent devnet memo passes both checks.\n\nChain: 1) Attacker with Greptime anchor/leaf write rewrites hour-H leaves and anchors row so merkleRootHex(leaves) equals row.root/count, and sets row.tx_sig to an attacker self-transfer devnet signature carrying the forged root as a memo (devnet is permissionless). 2) recallWithAnchorProof/attachAnchorProvenance recomputes the root from hourLeaves, verifies the Merkle proof against the rewritten row, and returns provenance.anchor verified with attacker tx without ever reading the devnet memo. 3) createLedgerDivergence/headReadsFor reads greptime head from rewritten leaves, devnet head via transactionMemo(row.tx_sig) which parses the same forged root, and Timescale null (unconfigured/supported) or also rewritten, yielding status agree (devnet+greptime equal) or unknown with no fabric.alert.ledger enqueue. 4) Live memory_recall therefore serves forged content with an offline-verifying proof, defeating the verifiable-ledger guarantee; the sweep only covers last 24 closed hours and only alerts.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: anchor-provenance.ts loadHour only regex-checks tx_sig and never imports transactionMemo, while anchor-divergence.ts devnetHeadRead derives the signature exclusively from greptime.anchorForPeriod(row.tx_sig)\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-7",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-time-travel.ts"
-        },
-        "title": "MF21 receipt compensation leaves the receipt row in place on delete/forget, and MF20 recallAsOf verifies every visible receipt before caller filtering, so one orphan receipt permanently bricks as_of r",
-        "body": "MF21 receipt compensation leaves the receipt row in place on delete/forget, and MF20 recallAsOf verifies every visible receipt before caller filtering, so one orphan receipt permanently bricks as_of recall for every caller.\n\nChain: 1) Writer creates entry E; recordAcceptedReceipt inserts a memory_receipts row under (bank,dedupe_key). 2) Attacker or ordinary principal forgets/deletes E, or a receipt insert exceeds its deadline yet lands while memory-write.ts compensates via IndexStore.deleteEntry; deleteEntry removes the entry and sets memory_writes.entry_id to null but never deletes the receipt row. 3) RECEIPT_LOG_SQL now yields entry_id/entry_hash null for that receipt, which stays in the as_of source log. 4) Any caller asking memory_recall with as_of at/after that instant gets a visible receipt with null link, and verifyLinks short-circuits the whole answer to refused chain-broken before visibleToCaller filtering. 5) Impact is permanent and global: one forgotten entry or one deadline-landed insert bricks all later as_of answers for everyone, and memory_receipt_verify answers not_found hiding the cause.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory-time-travel.ts verifyLinks returns chain-broken on entry_id null over the global visible set, while index-store.ts deleteEntry updates only memory_entries/memory_writes and touches no memory_receipts row\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-8",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "6bf8504ee8c8cefe78ae3eaea7fc67ab7f70e229",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-write.ts"
-        },
-        "title": "The receipt-failure compensation has a supersession race: a write denied as receipt.failed stays live-readable when a successor already exists, creating a content channel that is live-readable but per",
-        "body": "The receipt-failure compensation has a supersession race: a write denied as receipt.failed stays live-readable when a successor already exists, creating a content channel that is live-readable but permanently unverifiable and un-time-travelable.\n\nChain: 1) Writer submits entry E (new key, deduplicated=false); gate inserts E then records its receipt. 2) Before receipt deadline, same or second principal writes successor E2 whose supersedes names E. 3) Receipt store stalls or fails, so recordAcceptedReceipt returns failed. 4) governMemoryWrite answers denied receipt.failed with verified_persisted:false, but IndexStore.deleteEntry sees successor.length>0, returns false and removes nothing, leaving E standing. 5) Live memory_recall/memory_search read entries, so E remains readable by other readers, while as_of cuts only the receipt log (receipt never landed) and memory_receipt_verify reports not_found/chain-broken, giving a denied-but-live, never-verifiable channel.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory-write.ts guards compensation on deduplicated and ignores deleteEntry false for wording, while index-store.ts deleteEntry successor guard returns false without removal\" is not driver-verifiable and does not lift the ceiling",
+        "title": "MF17 provenance and MF19 divergence circularly trust the same Greptime anchor row. attachAnchorProvenance marks provenance.anchor verified when the row root/count are reproduced by hourLeaves and the ",
+        "body": "MF17 provenance and MF19 divergence circularly trust the same Greptime anchor row. attachAnchorProvenance marks provenance.anchor verified when the row root/count are reproduced by hourLeaves and the Merkle proof verifies, without ever reading the devnet memo for the production wiring (anchorPortsOver supplies no readDevnetMemo, so devnetState is unknown/pending in service recallWithAnchorProof but the Greptime-row check still decides in tests). Divergence devnetHeadRead derives the devnet head via transactionMemo(row.tx_sig) where row is that same untrusted anchor row, and rootOfMemo checks only period and count, not signer. A self-consistent Greptime rewrite plus an attacker self-transfer memo therefore passes both checks and is served as verified.\n\nChain: 1) Attacker with Greptime anchor/leaf write rewrites hour-H leaves and anchors row so merkleRootHex(leaves) equals row.root/count, and sets row.tx_sig to an attacker self-transfer devnet signature carrying the forged root as a memo (devnet is permissionless). 2) recallWithAnchorProof/attachAnchorProvenance recomputes the root from hourLeaves, verifies the Merkle proof against the rewritten row, and returns anchor verified with attacker tx without fetching a trusted devnet memo. 3) createLedgerDivergence/headReadsFor reads greptime head from rewritten leaves, devnet head via transactionMemo(row.tx_sig) parsing the same forged root, and Timescale null or rewritten, yielding status agree/unknown with no fabric.alert.ledger enqueue. 4) Live memory_recall therefore serves forged content with an offline-verifying proof, defeating the verifiable-ledger guarantee until (if ever) the 24h sweep alerts.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: anchor-provenance.ts loadHour only regex-checks tx_sig and never imports transactionMemo, while anchor-divergence.ts devnetHeadRead derives the signature exclusively from greptime.anchorForPeriod(row.tx_sig).\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -179,7 +141,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 1 confidence 0.78"
+        "detail": "score 0 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -189,7 +151,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -204,7 +166,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -308,17 +270,17 @@
         }
       ]
     },
-    "synthesisAt": 1797389737577,
-    "signature": "b392216b73f223f85334591a79135ae7fd0c626e8f1a41597f9a252471942445"
+    "synthesisAt": 1797390071528,
+    "signature": "a7595b9a4676a3c354c45ab4bebb204cfead8ca18a71dc9c86c7a34426ba8c00"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 3,
+    "openMajors": 4,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -329,10 +291,10 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 6,
-    "openMinors": 2,
+    "openMajors": 5,
+    "openMinors": 5,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -361,24 +323,24 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/anchor-divergence.ts|security|MF17 provenance and MF19 divergence form a circular trust: attachAnchorProvenance verifies inclusion only against the Gr",
-      "packages/mcp-server/src/memory-time-travel.ts|security|MF21 receipt compensation leaves the receipt row in place on delete/forget, and MF20 recallAsOf verifies every visible r",
-      "packages/mcp-server/src/memory-write.ts|security|The receipt-failure compensation has a supersession race: a write denied as receipt.failed stays live-readable when a su",
-      "|correctness|packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes row.tx_sig from the Greptime anchors row under test an",
-      "|correctness|packages/mcp-server/src/anchor-provenance.ts attachAnchorProvenance/loadHour marks provenance.anchor verified when the G",
-      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry returns false and removes nothing when a successor names the entry (s",
-      "|correctness|packages/mcp-server/src/memory-receipts.ts recordAcceptedReceipt does find then within(deadlineMs, store.insert) via Pro",
+      "packages/mcp-server/src/anchor-provenance.ts|security|MF17 provenance and MF19 divergence circularly trust the same Greptime anchor row. attachAnchorProvenance marks provenan",
+      "packages/mcp-server/src/memory-write.ts|security|Receipt-failure compensation leaves a denied-but-live entry that is forever invisible to receipt-cut surfaces. memory-wr",
+      "|correctness|packages/mcp-server/src/anchor-divergence.ts devnetHeadRead takes tx_sig from the Greptime anchors row under test (row.t",
+      "|correctness|packages/mcp-server/src/anchor-provenance.ts AnchorProvenancePorts.readDevnetMemo is optional and anchorPortsOver plus S",
+      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry removes the memory_entries row and nulls memory_writes.entry_id but n",
       "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf computes visible from the full receipt log by recorded_at and c"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anchor-divergence.ts|security|devnetHeadRead derives the devnet head from the tx_sig named by the same Greptime row under test (row.tx_sig -> transact",
-      "packages/mcp-server/src/anchor-provenance.ts|security|MF17 provenance and MF19 divergence circularly trust the same Greptime anchor row: anchor-provenance verifies a Merkle p",
-      "packages/mcp-server/src/anchor-provenance.ts|security|attachAnchorProvenance marks provenance.anchor verified when the Greptime anchors row's root/count are reproduced by the",
-      "packages/mcp-server/src/index-store.ts|correctness|deleteEntry removes the entry and nulls its write link but never deletes the memory_receipts row (stores expose no delet",
-      "packages/mcp-server/src/memory-time-travel.ts|correctness|recallAsOf builds items with seq=index+1 over the caller-filtered list rather than the receipt's position in the full lo",
-      "packages/mcp-server/src/memory-time-travel.ts|security|MF21 compensation leaves an orphan receipt that MF20 verifyLinks turns into a permanent global as_of denial: deleteEntry",
-      "packages/mcp-server/src/memory-write.ts|security|Receipt-failure compensation supersession race defeats fail-closed: governMemoryWrite denies receipt.failed and calls de",
-      "packages/mcp-server/src/service.ts|correctness|stopLedgerDivergenceSweep stops the timer and clears the detector and Timescale ledger but leaves this.divergenceSweep n"
+      "packages/mcp-server/src/anchor-divergence.ts|security|The divergence detector derives the devnet head from row.tx_sig taken from the Greptime anchors row under test, and root",
+      "packages/mcp-server/src/anchor-divergence.ts|security|The divergence detector derives the devnet head from the tx_sig named by the Greptime anchors row under test, and rootOf",
+      "packages/mcp-server/src/anchor-provenance.ts|correctness|MF17 verified provenance is unreachable in production: devnetState returns \"unknown\" when readDevnetMemo is absent and a",
+      "packages/mcp-server/src/index-store.ts|correctness|IndexStore.deleteEntry returns true when the delete removed zero rows (removed.length===0), so receipt-failure compensat",
+      "packages/mcp-server/src/memory-receipts.ts|correctness|recordAcceptedReceipt bounds insert only with Promise.race via within(), which does not cancel the insert. On timeout it",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Forget/delete leaves the (bank,dedupe_key) receipt in memory_receipts while the entry and memory_writes.entry_id linkage",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Item seq is assigned as index+1 over the full unfiltered receipt log and returned in items. Gaps between public items th",
+      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf runs verifyLinks over every time-visible receipt before visibleToCaller filtering and before query relevance,",
+      "packages/mcp-server/src/memory-write.ts|security|On receipt.failed, governMemoryWrite calls deleteEntry, but IndexStore.deleteEntry returns false and removes nothing whe",
+      "packages/mcp-server/src/memory-write.ts|security|On receiptOutcome failed, governMemoryWrite unconditionally deletes the receipt row by (bankFor(writer), idempotency_key"
     ]
   },
   "perLens": [
@@ -391,7 +353,7 @@
     },
     {
       "lens": "ember",
-      "raised": 5,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -405,7 +367,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -419,7 +381,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-6bf8504ee8c8",
+    "runId": "ci-swcstudiospace/substrate-351-73df65a6b0aa",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -85,12 +85,16 @@ export async function recordAcceptedReceipt(
 		anchor_period: null,
 	};
 	const deadlineMs = wiring.deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS;
+	let insertPromise: Promise<void> | null = null;
 	try {
 		const existing = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
 		if (existing !== null) return "already-recorded";
-		await within(deadlineMs, wiring.store.insert(receipt));
+		insertPromise = wiring.store.insert(receipt);
+		await within(deadlineMs, insertPromise);
 		return "recorded";
 	} catch {
+		if (insertPromise !== null) await insertPromise.catch(() => undefined);
+		if (wiring.store.delete !== undefined) await wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined);
 		return "failed";
 	}
 }

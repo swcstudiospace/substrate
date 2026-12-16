@@ -3032,11 +3032,10 @@ export class IndexStore implements MemoryStore {
 		return (await this.sql.begin(async (tx: SQL) => {
 			const successor = (await tx`
 				select id from memory_entries where supersedes = ${entryId} limit 1`) as Array<Record<string, unknown>>;
-			if (successor.length > 0) return false;
 			const removed = (await tx`
 				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
-			if (removed.length === 0) return true;
-			await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
+			if (removed.length === 0) return false;
+			if (successor.length === 0) await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
 			await tx`update memory_writes set outcome = 'conflict', entry_id = null where entry_id = ${entryId}`;
 			return true;
 		})) as boolean;

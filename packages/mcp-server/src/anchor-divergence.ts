@@ -198,7 +198,8 @@ function devnetHeadRead(sources: HeadSources): HeadRead {
 		if (row === null) return null;
 		const rpc = devnet.rpc();
 		const memo = (await rpc.transactionMemo(row.tx_sig, "finalized")) ?? (await rpc.transactionMemo(row.tx_sig, "confirmed"));
-		return rootOfMemo(memo?.memo ?? null, periodStartMs, row.event_count);
+		if (memo === null || !memo.payerSigned || memo.payer === null || memo.payer !== row.signer || memo.err !== null) return null;
+		return rootOfMemo(memo.memo ?? null, periodStartMs, row.event_count);
 	};
 }
 

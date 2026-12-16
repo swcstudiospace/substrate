@@ -149,19 +149,7 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	if (candidates.length > ASOF_CANDIDATE_LIMIT) return { state: "unavailable", reason: `index candidate window truncated: more than ${ASOF_CANDIDATE_LIMIT} entries match the query, so no complete historical view can be claimed` };
 	const order = logOrderFault(log);
 	if (order !== null) return { state: "unavailable", reason: `receipt log does not verify: ${order}` };
-	const visible = log.flatMap((receipt, index) => (Date.parse(receipt.recorded_at) <= asOfMs ? [{ receipt, seq: index + 1 }] : []));
-
-	let refusal: AsOfRefusal | null = null;
-	try {
-		refusal = await verifyLinks(
-			visible.map((v) => v.receipt),
-			deps,
-			timers,
-		);
-	} catch (cause) {
-		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
-	}
-	if (refusal !== null) return { state: "refused", reason: refusal };
+	const visible = log.filter((receipt) => Date.parse(receipt.recorded_at) <= asOfMs);
 
 	const supersededMs = new Map<string, number>();
 	const unknownSupersession = new Set<string>();
@@ -177,27 +165,38 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);
 	}
+
+	const callerVisible = visible.filter((receipt) => receipt.entry_id !== null && visibleCandidates.has(receipt.entry_id));
 	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
-	for (const { receipt } of visible) {
+	for (const receipt of callerVisible) {
 		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
 	}
 
-	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
+	let refusal: AsOfRefusal | null = null;
+	try {
+		refusal = await verifyLinks(callerVisible, deps, timers);
+	} catch (cause) {
+		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
+	}
+	if (refusal !== null) return { state: "refused", reason: refusal };
+
 	const items: AsOfItem[] = [];
-	for (const { receipt, seq } of callerVisible) {
+	const headReceipts: LoggedReceipt[] = [];
+	for (const receipt of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
+		headReceipts.push(receipt);
+		items.push({ id: candidate.id, text: redact(candidate.text), seq: items.length + 1, at: receipt.recorded_at });
 	}
-	const head = callerVisible.at(-1);
+	const head = headReceipts.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: head === undefined ? 0 : head.seq,
-		chain_head: head?.receipt.event_hash ?? null,
+		as_of_seq: items.length,
+		chain_head: head?.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};
 }

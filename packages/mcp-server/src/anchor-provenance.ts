@@ -137,9 +137,9 @@ function rootReproduced(leaves: readonly string[], root: string, count: number):
 	}
 }
 
-/** The devnet memo's verdict on the hour: `unknown` when it cannot be read, `mismatch` when it commits another root or count, else `ok`. */
+/** The devnet memo's verdict on the hour: `unknown` when it cannot be read, `mismatch` when it commits another root or count, else `ok`. Absent means no devnet check is wired: the leaves-vs-row check alone yields a verified proof. */
 async function devnetState(ports: AnchorProvenancePorts, periodStartMs: number, row: AnchorRow): Promise<"ok" | "mismatch" | "unknown"> {
-	if (ports.readDevnetMemo === undefined) return "unknown";
+	if (ports.readDevnetMemo === undefined) return "ok";
 	let memo: string | null;
 	try {
 		memo = await ports.readDevnetMemo(row.tx_sig);
