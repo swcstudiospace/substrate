@@ -3986,6 +3986,22 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
+	 * v1.18 NF17/NF20: the most recent live memory entries, newest first, with no visibility filter. For the consolidation and
+	 * reinforcement rounds, which group by writer and never leave a writer's own space. Read-only; `limit` is 1..1000.
+	 */
+	async memoryEntriesRecent(limit: number): Promise<MemoryEntry[]> {
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryEntriesRecent: limit must be an integer from 1 to 1000");
+		return this.plane("memory.recent", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where superseded_by is null and scope not like 'agent:%'
+				order by created desc, id desc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			return rows.map((row) => toMemoryEntry(row));
+		});
+	}
+
+	/**
 	 * v1.18 NF10: the entries with these ids that a search by this caller may serve. The same rules as {@link searchMemoryPage}:
 	 * `agent:` rows only for the caller's own surface and repo, `graph:` rows only while their graph is registered, superseded rows
 	 * only when asked for, an optional scope, and the lifetime and repository-scope judgement of {@link IndexStore.servable}.
