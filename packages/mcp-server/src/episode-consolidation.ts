@@ -9,6 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import type { NexusPort } from "./anda/port.ts";
+import { redact } from "./redact.ts";
 import { cosine } from "./recall-enhance.ts";
 
 export interface EpisodeEntry {
@@ -66,7 +67,8 @@ export function composeSummary(group: EpisodeGroup, space: string): ComposedSumm
 	if (body === "") return null;
 	const text = `Consolidated from ${ids.length} similar memories: ${body} [sources: ${ids.join(", ")}]`;
 	const key = `consolidate:${createHash("sha256").update(`${space}\u0000${[...ids].sort().join(",")}`).digest("hex").slice(0, 32)}`;
-	return { text: clip(text, SUMMARY_MAX_CHARS + 200), memberIds: ids, idempotencyKey: key };
+	// The text of a standing entry was redacted when it was written; the summary is redacted again, because it leaves for another store.
+	return { text: redact(clip(text, SUMMARY_MAX_CHARS + 200)), memberIds: ids, idempotencyKey: key };
 }
 
 export type ConsolidationMode = "off" | "shadow" | "enforce";

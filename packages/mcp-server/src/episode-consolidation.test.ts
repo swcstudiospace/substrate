@@ -34,6 +34,12 @@ describe("composeSummary", () => {
 		expect(s?.idempotencyKey).toBe(composeSummary({ members: [...g.members].reverse() }, "sub-omp")?.idempotencyKey as string);
 		expect(s?.idempotencyKey).not.toBe(composeSummary(g, "sub-hermes")?.idempotencyKey as string);
 	});
+	test("a secret-shaped string in a member is redacted before the summary leaves for the Nexus", () => {
+		const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+		const s = composeSummary({ members: [e("a", `deploy with ${secret}`, [1]), e("b", "second", [1])] }, "s");
+		expect(s?.text).not.toContain(secret);
+		expect(s?.text).toContain("[sources: a, b]");
+	});
 	test("no provenance, or no text, means no summary", () => {
 		expect(composeSummary({ members: [e("", "x", [1])] }, "s")).toBeNull();
 		expect(composeSummary({ members: [e("a", "   ", [1])] }, "s")).toBeNull();
