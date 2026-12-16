@@ -488,11 +488,8 @@ export async function governMemoryWrite(
 			answered.entry !== undefined && answered.deduplicated !== true
 				? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false)
 				: false;
-		// A receipt insert that missed its deadline yet later lands would leave an orphan row whose left-join yields
-		// entry_id null, so verifyLinks would refuse chain-broken for every later as_of. Delete it alongside the entry.
-		if (deps.receipts !== undefined && deps.receipts.enabled && deps.receipts.store.delete !== undefined && answered.deduplicated !== true) {
-			await deps.receipts.store.delete(deps.receipts.bankFor(answered.writer), answered.idempotency_key).catch(() => undefined);
-		}
+		// No receipt delete here: recordAcceptedReceipt already removes an orphan only when its insert was attempted, so an
+		// unconditional delete would remove a pre-existing good receipt when the failure happened on the find before any insert.
 		return {
 			...rest,
 			outcome: "denied",

@@ -180,23 +180,21 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	}
 	if (refusal !== null) return { state: "refused", reason: refusal };
 
+	const seqOf = new Map<LoggedReceipt, number>(log.map((receipt, index) => [receipt, index + 1]));
 	const items: AsOfItem[] = [];
-	const headReceipts: LoggedReceipt[] = [];
 	for (const receipt of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		headReceipts.push(receipt);
-		items.push({ id: candidate.id, text: redact(candidate.text), seq: items.length + 1, at: receipt.recorded_at });
+		items.push({ id: candidate.id, text: redact(candidate.text), seq: seqOf.get(receipt) ?? 0, at: receipt.recorded_at });
 	}
-	const head = headReceipts.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: items.length,
-		chain_head: head?.event_hash ?? null,
+		as_of_seq: visible.length,
+		chain_head: visible.at(-1)?.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};
 }
