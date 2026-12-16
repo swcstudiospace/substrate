@@ -274,3 +274,25 @@ export async function writeLesson(candidate: LessonCandidate, deps: LessonDeps):
 	}
 	return refused(reply.outcome === "conflict" ? "conflict" : "governance", reply.reason);
 }
+
+/** A settled lane as the completion hook has it: the lane, the outcome it settled to, the claim, and the graph and node it ran in. */
+export interface LaneSettlementInput {
+	lane: string;
+	outcome: string;
+	summary: string;
+	graphId: string;
+	nodeId: string;
+}
+
+/**
+ * MF30 loop closure: one settled lane becomes one lesson, with its graph and node ids as the provenance. A lane with neither id is
+ * refused `provenance-missing` before any port is called. Off returns `off` and reads nothing. Every failure is carried by
+ * {@link writeLesson}, so this never throws.
+ */
+export async function writeLaneLesson(input: LaneSettlementInput, deps: LessonDeps): Promise<LessonResult> {
+	if (deps.mode === "off") return { outcome: "off" };
+	const distilled = distillLessons([{ lane: input.lane, outcome: input.outcome, summary: input.summary, source_ids: [input.graphId, input.nodeId] }], null);
+	const candidate = distilled.candidates[0];
+	if (candidate === undefined) return refused(distilled.refused[0]?.reason ?? "input-missing");
+	return writeLesson(candidate, deps);
+}

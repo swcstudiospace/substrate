@@ -1097,6 +1097,8 @@ export interface SubstrateConfig {
 	memoryHealth: boolean;
 	/** `SUBSTRATE_CANARY_GOLDEN=on` (default off): the nightly golden-set canary across the recall planes (MF28). Off runs nothing and arms no timer. */
 	canaryGolden: boolean;
+	/** `SUBSTRATE_CANARY_GOLDEN_FILE`: the operator's golden set the canary reads (MF28). Unset or blank is no run; an unusable file is a skipped run. */
+	canaryGoldenFile: string | null;
 	// phase-117a:end
 }
 
@@ -1562,6 +1564,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-117a:begin (v117 phase 117A; off by default)
 		memoryHealth: (env.SUBSTRATE_MEMORY_HEALTH?.trim().toLowerCase() ?? "") === "on",
 		canaryGolden: (env.SUBSTRATE_CANARY_GOLDEN?.trim().toLowerCase() ?? "") === "on",
+		canaryGoldenFile: env.SUBSTRATE_CANARY_GOLDEN_FILE?.trim() || null,
 		// phase-117a:end
 		// uplift-5 S5a
 		...skillsGovernanceFromEnv(env.SUBSTRATE_SKILLS_GOVERNANCE),

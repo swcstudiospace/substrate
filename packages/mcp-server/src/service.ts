@@ -188,7 +188,11 @@ import { recordIssuedRecall } from "./recall-feedback.ts";
 // phase-113b:end
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
-import { governMemoryWrite } from "./memory-write.ts";
+import { type GovernanceDeps, governMemoryWrite } from "./memory-write.ts";
+import { CANARY_INTERVAL_MS, CANARY_PLANE_DEADLINE_MS, andaPlanePort, type GoldenCanaryOutcome, hindsightPlanePort, lightragPlanePort, runGoldenCanary, unavailablePlanePort } from "./canary-golden-ports.ts";
+import { loadGoldenSet } from "./canary-golden-set.ts";
+import { type CanaryPlane, type CanaryPlanePort, startCanaryTimer } from "./canary-golden.ts";
+import { type LessonDeps, type LessonsMode, writeLaneLesson } from "./lessons.ts";
 // phase-113c:begin
 import { runContradictionPass } from "./memory-contradiction.ts";
 import { MAINTENANCE_MAX_ROWS, createMemoryReflectJob, readStandingEntries, runReflectPass, type MemoryReflectJob } from "./memory-reflect.ts";
@@ -235,7 +239,7 @@ import {
 	type SessionRollbackDeps,
 } from "./session-rollback.ts";
 import { TEACHABLE_SUBJECT_PREFIX, isTeachable, teachableEvent } from "./teachable.ts";
-import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBanksFromEnv, hindsightFromEnv, hindsightOp, probeHealth, recallBank, RELATION_BANK_SURFACE, type HindsightConfig } from "./planes/hindsight.ts";
 import type { FetchLike } from "./planes/docs-wire.ts";
 import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type LightragQueryMode, type LightragRecallProvenance, type LightragToolOutcome } from "./planes/lightrag.ts";
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
@@ -4057,18 +4061,7 @@ export class Substrate {
 		let commitUncertain = false;
 		try {
 			result = await governMemoryWrite(request, {
-				store: this.index,
-				isReviewToken: (token) => isReviewToken(this.config, token),
-				grants: this.config.memoryGrants,
-				...(this.memoryReceipts !== undefined ? { receipts: this.memoryReceipts } : {}),
-				hashVersion: this.config.hashVersion,
-				// The one place memory consults the ledger, and it is a read of one column:
-				// `verified-by-test` rests on a source event, so the gate establishes that the
-				// event exists before honouring the trust. No ledger, unreachable ledger or
-				// unknown id all come back false, and the trust is downgraded rather than
-				// taken on the caller's word.
-				verifySourceEvent: async (eventId) =>
-					this.greptime ? await this.greptime.hasEvent(eventId).catch(() => false) : false,
+				...this.governanceBase(this.index),
 				// phase-116b:begin
 				...this.memoryAdmissionDeps(this.index),
 				// phase-116b:end
@@ -4226,6 +4219,96 @@ export class Substrate {
 		this.anomalyTimer.unref?.();
 	}
 	// phase-123b:end
+
+	// phase-117d:begin
+	// v1.17 phase 117 (MF28, MF30): the golden-set canary and the lane lesson writer. Both are off by default; off reads and calls nothing.
+	private canaryTimer: { stop: () => void } | null = null;
+
+	/**
+	 * MF28: one golden-set canary run across the three recall planes. Off, or with no golden-set file configured, it calls no plane
+	 * and publishes nothing. A plane that fails is unavailable for the run and raises no regression.
+	 */
+	canaryGoldenOnce(): Promise<GoldenCanaryOutcome> {
+		return runGoldenCanary({
+			enabled: this.config.canaryGolden,
+			goldenFile: this.config.canaryGoldenFile,
+			load: loadGoldenSet,
+			planes: (surface) => this.canaryPlanes(surface),
+			alerts: this.natsPlane,
+			deadlineMs: CANARY_PLANE_DEADLINE_MS,
+			runId: randomUUID(),
+		});
+	}
+
+	/** The three plane ports, each on the recall call the substrate already makes on that plane. A plane that is not configured is unavailable. */
+	private canaryPlanes(surface: string | null): Record<CanaryPlane, CanaryPlanePort> {
+		const hindsight = hindsightFromEnv();
+		const lightrag = this.config.lightrag;
+		return {
+			anda: andaPlanePort((input) => this.andaClient.recall(input), surface === null ? null : spaceForSurface(surface)),
+			hindsight:
+				hindsight === null
+					? unavailablePlanePort("hindsight is not configured")
+					: hindsightPlanePort(hindsightBanksFromEnv() ?? [], (bank, query) => recallBank(hindsight, bank, { query }, this.hindsightFetch)),
+			lightrag:
+				lightrag === null
+					? unavailablePlanePort("lightrag is not configured")
+					: lightragPlanePort(async (question, topK) => {
+						  const outcome = await this.lightragQuery(lightrag, { question, topK: Math.min(topK, MAX_LIGHTRAG_TOP_K) });
+						  if (!outcome.ok) throw new Error(outcome.reason);
+						  return outcome.chunks;
+					  }),
+		};
+	}
+
+	/** Arms the nightly canary when the flag is on and a golden-set file is configured. The timer is unref'd and a tick never overlaps a run. */
+	startCanaryGolden(intervalMs = CANARY_INTERVAL_MS): void {
+		if (!this.config.canaryGolden || this.config.canaryGoldenFile === null || this.canaryTimer !== null) return;
+		this.canaryTimer = startCanaryTimer({ enabled: true, intervalMs, tick: () => this.canaryGoldenOnce() });
+	}
+
+	/** MF30: the gate's base deps for one write, shared by a memory write and a lane's lesson. */
+	private governanceBase(index: IndexStore): GovernanceDeps {
+		return {
+			store: index,
+			isReviewToken: (token) => isReviewToken(this.config, token),
+			grants: this.config.memoryGrants,
+			...(this.memoryReceipts !== undefined ? { receipts: this.memoryReceipts } : {}),
+			hashVersion: this.config.hashVersion,
+			// The one place memory consults the ledger, and it is a read of one column: `verified-by-test` rests on a source event, so the
+			// gate establishes that the event exists before honouring the trust. No ledger, unreachable ledger or unknown id all come back
+			// false, and the trust is downgraded rather than taken on the caller's word.
+			verifySourceEvent: async (eventId) => (this.greptime ? await this.greptime.hasEvent(eventId).catch(() => false) : false),
+		};
+	}
+
+	/** MF30: the lesson writer's deps. The MF24 ports read the index's full-text search and the TEI door, as a memory write's do. */
+	private lessonDeps(index: IndexStore, mode: LessonsMode): LessonDeps {
+		return {
+			mode,
+			governance: this.governanceBase(index),
+			admission: {
+				candidates: async (scope, query, limit) => (await index.searchMemory(query, scope, limit)).map((entry) => entry.text),
+				embed: (texts) => this.embeddings.embed(texts),
+			},
+		};
+	}
+
+	/**
+	 * MF30 loop closure: a completed lane becomes one lesson through the governed gate, with its graph and node as the provenance. Off
+	 * reads and writes nothing. A refusal is logged with its closed reason. Never throws.
+	 */
+	async recordLaneLesson(surface: string, graphId: string, nodeId: string, summary: string): Promise<void> {
+		const mode = this.config.lessons;
+		if (mode === "off" || this.index === null) return;
+		try {
+			const result = await writeLaneLesson({ lane: surface, outcome: "done", summary, graphId, nodeId }, this.lessonDeps(this.index, mode));
+			if (result.outcome === "refused") process.stderr.write(`[substrate] lesson for lane ${surface}: refused (${result.reason})\n`);
+		} catch {
+			process.stderr.write(`[substrate] lesson for lane ${surface}: failed\n`);
+		}
+	}
+	// phase-117d:end
 
 	// phase-123a:begin
 	/** NF28 and NF29: the write guard and the per-writer quota, built only while their flags are on. */
@@ -5683,6 +5766,8 @@ export class Substrate {
 	async stopFabricDataplane(): Promise<void> {
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
+		if (this.canaryTimer !== null) this.canaryTimer.stop();
+		this.canaryTimer = null;
 		if (this.cognitionTimer !== null) clearInterval(this.cognitionTimer);
 		this.cognitionTimer = null;
 		await this.extraPlanes?.stop();
@@ -8200,6 +8285,7 @@ export class Substrate {
 				const label = result.node.linear_identifier ?? nodeId;
 				void this.observeGraph({ kind: "graph_complete", graphId, nodeId, surface: finisher, summary: `completed ${label}` });
 				void this.settleLane({ surface: finisher, graphId, nodeId }, "done", `completed ${label}`);
+				void this.recordLaneLesson(finisher, graphId, nodeId, `completed ${label}`);
 			}
 		}
 		// phase-114b:end
