@@ -24,6 +24,7 @@ import {
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
+import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
 	DERIVED_KEY_WINDOW_MS,
 	IN_FLIGHT_TIMEOUT_MS,
@@ -371,12 +372,12 @@ export const FIRST_REVERSIBLE_VERSION = 33;
  * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
  * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
  */
-export type MigrationOptIn = "steering-audit" | "steering-sessions";
+export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts";
 
 /** Which opt-in migrations run. A missing key is off. */
 export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
 
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false };
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false };
 
 /**
  * Boot DDL in application order. Versions are contiguous and never renumbered:
@@ -1559,6 +1560,28 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (consumer, dedupe_key)
 			)`,
 	},
+	// MF21 memory receipts (v1.17 phase 115, SUBSTRATE_MEMORY_RECEIPTS): one row per accepted memory write, keyed by
+	// (bank, dedupe_key). The writer (`memory-receipts.ts`, `recordAcceptedReceipt`) inserts with ON CONFLICT DO NOTHING, so
+	// a repeated write under one key records one receipt. No row is ever updated or deleted here; `anchor_period` is filled by
+	// the anchor writer once the covering hour is published. Opt-in (`memory-receipts`): the table exists only where the flag
+	// is on, and a store failure never fails the memory write. Additive and idempotent: one new table, no existing row touched.
+	// OPERATORS: rehearse on a restored dump before production, like the other expand steps.
+	{
+		version: 66,
+		name: "memory_receipts",
+		optIn: "memory-receipts",
+		phase: "expand",
+		down: `drop table if exists memory_receipts`,
+		sql: `
+			create table if not exists memory_receipts (
+				bank           text not null,
+				dedupe_key     text not null,
+				event_hash     text not null check (event_hash ~ '^[0-9a-f]{64}$'),
+				anchor_period  text,
+				recorded_at    timestamptz not null default now(),
+				primary key (bank, dedupe_key)
+			)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1776,6 +1799,20 @@ export class IndexStore implements MemoryStore {
 	 */
 	corpusStore(): CorpusStore {
 		return bunCorpusStore(this.sql);
+	}
+
+	/**
+	 * The receipt store over this store's pool (MF21, `SUBSTRATE_MEMORY_RECEIPTS`). It only builds the adapter; no statement
+	 * runs until a write, and the table is created by step 65 when its opt-in is on.
+	 */
+	memoryReceiptStore(): PostgresMemoryReceiptStore {
+		return new PostgresMemoryReceiptStore(this.sql);
+	}
+
+	/** Whether the `memory_receipts` table exists (step 65). A catalog read: it creates nothing and changes nothing. */
+	async memoryReceiptsTablePresent(): Promise<boolean> {
+		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
+		return rows[0]?.present === true;
 	}
 
 	/** Mandatory durable security authority over this pool; historical restart-cache rows cannot grant access. */
@@ -2982,6 +3019,30 @@ export class IndexStore implements MemoryStore {
 			if (!inserted[0]) throw new StandingTaken();
 			return { ok: true as const, entry: toMemoryEntry(inserted[0]) };
 		})) as { ok: true; entry: MemoryEntry } | { ok: false; reason: "standing-moved" | "claim-lost" };
+	}
+
+	/**
+	 * The scope and repo of the one entry whose `supersedes` back-pointer names `predecessorId`, or null when no single entry does. It
+	 * reads only the successor's own columns and never follows a `superseded_by` pointer. A caller checks visibility on this before
+	 * {@link successorCreated} reads the instant.
+	 */
+	async successorScopeOf(predecessorId: string): Promise<{ scope: string; repo: string | null } | null> {
+		const rows = (await this.sql`
+			select scope, repo from memory_entries where supersedes = ${predecessorId} limit 2`) as Array<Record<string, unknown>>;
+		const only = rows.length === 1 ? rows[0] : undefined;
+		if (only === undefined) return null;
+		return { scope: String(only.scope), repo: only.repo === null || only.repo === undefined ? null : String(only.repo) };
+	}
+
+	/**
+	 * The `created` instant of that same successor, which is the supersession time: the write that retires a predecessor sets its
+	 * `superseded_by` and inserts this row in one transaction. Null when no single entry names it.
+	 */
+	async successorCreated(predecessorId: string): Promise<string | null> {
+		const rows = (await this.sql`
+			select created from memory_entries where supersedes = ${predecessorId} limit 2`) as Array<Record<string, unknown>>;
+		const only = rows.length === 1 ? rows[0] : undefined;
+		return only === undefined ? null : timestamp(only.created);
 	}
 
 	async readEntry(id: string): Promise<MemoryEntry | null> {

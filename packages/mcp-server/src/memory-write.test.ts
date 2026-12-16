@@ -13,6 +13,8 @@ import {
 	type NewMemoryEntry,
 	type WriteRecord,
 } from "./memory-write.ts";
+import { InMemoryMemoryReceiptStore } from "./memory-receipts-store.ts";
+import type { MemoryReceipt, MemoryReceiptStore, MemoryReceiptWiring } from "./memory-receipts.ts";
 import type { MemoryEntry, MemoryKind, MemoryWriteRequest, MemoryWriteResult, QuarantineReason } from "./types.ts";
 
 const REVIEW_TOKEN = "a-reviewer-token-long-enough";
@@ -350,7 +352,11 @@ beforeEach(() => {
 });
 
 /** Deterministic ids, so a test can assert on them. */
-function write(request: Partial<MemoryWriteRequest> = {}, hashVersion?: "v1" | "v2"): Promise<MemoryWriteResult> {
+function write(
+	request: Partial<MemoryWriteRequest> = {},
+	hashVersion?: "v1" | "v2",
+	receipts?: MemoryReceiptWiring,
+): Promise<MemoryWriteResult> {
 	return governMemoryWrite(
 		{ scope: "graph:ut-1", kind: "fact", text: "hermes finished n2", writer: "hermes", ...request },
 		{
@@ -363,6 +369,7 @@ function write(request: Partial<MemoryWriteRequest> = {}, hashVersion?: "v1" | "
 				return knownEvents.has(eventId);
 			},
 			...(hashVersion ? { hashVersion } : {}),
+			...(receipts === undefined ? {} : { receipts }),
 		},
 	);
 }
@@ -2096,6 +2103,99 @@ describe("exactly-once across a degraded substrate (uplift-7 gap 3)", () => {
 		expect(replay.outcome).toBe("accepted");
 		expect(replay.verified_persisted).toBe(true);
 		expect(replay.entry?.id).toBe(landed);
+		expect(store.entries()).toHaveLength(1);
+	});
+});
+
+/** A receipt store the gate is handed. It counts its calls, keeps its rows in a real in-memory adapter, and fails or hangs on request. */
+type ReceiptFault = "none" | "throws" | "hangs";
+
+class ReceiptStoreDouble implements MemoryReceiptStore {
+	readonly adapter = new InMemoryMemoryReceiptStore();
+	finds = 0;
+	inserts = 0;
+	readonly #fault: ReceiptFault;
+
+	constructor(fault: ReceiptFault = "none") {
+		this.#fault = fault;
+	}
+
+	get calls(): number {
+		return this.finds + this.inserts;
+	}
+
+	async find(bank: string, dedupeKey: string): Promise<MemoryReceipt | null> {
+		this.finds += 1;
+		await this.#answer();
+		return this.adapter.find(bank, dedupeKey);
+	}
+
+	async insert(receipt: MemoryReceipt): Promise<void> {
+		this.inserts += 1;
+		await this.#answer();
+		return this.adapter.insert(receipt);
+	}
+
+	async #answer(): Promise<void> {
+		if (this.#fault === "throws") throw new Error("connection refused");
+		if (this.#fault === "hangs") await new Promise<never>(() => undefined);
+	}
+}
+
+function receiptWiring(double: ReceiptStoreDouble, enabled = true, deadlineMs?: number): MemoryReceiptWiring {
+	return { enabled, store: double, bankFor: (writer) => `sub-${writer}`, ...(deadlineMs === undefined ? {} : { deadlineMs }) };
+}
+
+describe("memory receipts through governMemoryWrite", () => {
+	test("with the flag off, no write on the path makes a receipt-store call", async () => {
+		const double = new ReceiptStoreDouble();
+		const off = receiptWiring(double, false);
+
+		const accepted = await write({ idempotency_key: "k-off" }, undefined, off);
+		await write({ idempotency_key: "k-off" }, undefined, off);
+		await write({ writer: "unknown" }, undefined, off);
+		await write({ text: "password: hunter2" }, undefined, off);
+		await write({ idempotency_key: "k-absent" }, undefined, undefined);
+
+		expect(accepted.outcome).toBe("accepted");
+		expect(double.calls).toBe(0);
+	});
+
+	test("a repeated write under one dedupe_key leaves one receipt row, and a different write leaves another", async () => {
+		const double = new ReceiptStoreDouble();
+		const wiring = receiptWiring(double);
+
+		const first = await write({ idempotency_key: "k-receipt" }, undefined, wiring);
+		const again = await write({ idempotency_key: "k-receipt" }, undefined, wiring);
+		const other = await write({ idempotency_key: "k-other", text: "hermes finished n3" }, undefined, wiring);
+
+		expect(first.outcome).toBe("accepted");
+		expect(again.reason).toBe("idempotent.replay");
+		expect(other.outcome).toBe("accepted");
+		expect(double.finds).toBe(3);
+		expect(double.inserts).toBe(2);
+		expect(double.adapter.receipts()).toEqual([
+			{ event_hash: defined(first.entry, "the first entry").entry_hash, bank: "sub-hermes", dedupe_key: "k-receipt", anchor_period: null },
+			{ event_hash: defined(other.entry, "the other entry").entry_hash, bank: "sub-hermes", dedupe_key: "k-other", anchor_period: null },
+		]);
+	});
+
+	test.each([
+		["throws on every call", "throws", undefined],
+		["hangs past its deadline", "hangs", 5],
+	] as const)("a receipt store that %s leaves the write and its reply unchanged", async (_label, fault, deadlineMs) => {
+		store = new FakeStore();
+		ids = 0;
+		const plain = await write({ idempotency_key: "k-fault" });
+
+		store = new FakeStore();
+		ids = 0;
+		const double = new ReceiptStoreDouble(fault);
+		const faulted = await write({ idempotency_key: "k-fault" }, undefined, receiptWiring(double, true, deadlineMs));
+
+		expect(double.calls).toBeGreaterThan(0);
+		expect(faulted.outcome).toBe("accepted");
+		expect(faulted).toEqual(plain);
 		expect(store.entries()).toHaveLength(1);
 	});
 });

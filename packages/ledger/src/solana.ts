@@ -29,15 +29,21 @@ export type TransferMemoInput = {
 	rpcUrl: string;
 	keypairPath: string;
 	amountSol: typeof AMOUNT_ZERO | typeof AMOUNT_ONE_LAMPORT;
+	/** Accepts the memo text. Omitted: the anchor guard (a v1 or v2 anchor memo). */
+	memoValid?: (memo: string) => boolean;
 };
 
-/** argv for the anchor memo transfer to self. Throws on anything outside the D-06 shape. */
-export function transferMemoArgv({ cli, pubkey, memo, rpcUrl, keypairPath, amountSol }: TransferMemoInput): string[] {
+/** argv for the memo transfer to self. Throws on anything outside the D-06 shape. */
+export function transferMemoArgv({ cli, pubkey, memo, rpcUrl, keypairPath, amountSol, memoValid }: TransferMemoInput): string[] {
 	if (!isAbsolute(cli)) throw new Error("transferMemoArgv: solana CLI path must be absolute");
 	if (amountSol !== AMOUNT_ZERO && amountSol !== AMOUNT_ONE_LAMPORT) {
 		throw new Error(`transferMemoArgv: amount must be ${AMOUNT_ZERO} or ${AMOUNT_ONE_LAMPORT}`);
 	}
-	if (parseMemo(memo) === null) throw new Error("transferMemoArgv: memo is not a v1 or v2 anchor memo");
+	if (memoValid === undefined) {
+		if (parseMemo(memo) === null) throw new Error("transferMemoArgv: memo is not a v1 or v2 anchor memo");
+	} else if (!memoValid(memo)) {
+		throw new Error("transferMemoArgv: memo is not accepted by the memo validator");
+	}
 	if (!PUBKEY_RE.test(pubkey)) throw new Error("transferMemoArgv: pubkey is not 32-44 base58 characters");
 	if (!isAbsolute(keypairPath)) throw new Error("transferMemoArgv: keypair path must be absolute");
 	if (!/^https?:\/\//.test(rpcUrl)) throw new Error("transferMemoArgv: rpc url must be http(s)");

@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, normalizeIdentifier, sha256Hex } from "./event.ts";
 import { isLessonWrite, lessonWriteIssue } from "./lesson-content.ts";
 import { classify } from "./memory-classify.ts";
+import { recordAcceptedReceipt, type MemoryReceiptWiring } from "./memory-receipts.ts";
 import {
 	conflictKey,
 	conflictPlan,
@@ -270,6 +271,11 @@ export interface GovernanceDeps {
 	 * gate hashed before the flag existed. The gate does not read the environment.
 	 */
 	hashVersion?: "v1" | "v2";
+	/**
+	 * MF21 memory receipts. Absent, or `enabled: false` (`SUBSTRATE_MEMORY_RECEIPTS` off), the gate makes no receipt-store call.
+	 * The wiring decides the flag and the store; the gate only hands it the accepted reply.
+	 */
+	receipts?: MemoryReceiptWiring;
 }
 
 function defaultId(prefix: string): string {
@@ -461,8 +467,10 @@ export async function governMemoryWrite(
 		...result,
 		writer: typeof request.writer === "string" ? request.writer.trim() : "",
 		// Only a write whose text the cap cut carries the cut. Every other reply has no such field.
-		...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
+			...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
 	};
+	// The receipt never throws (`recordAcceptedReceipt` fails open), so a store failure cannot change the reply.
+	await recordAcceptedReceipt(deps.receipts, answered);
 	return answered;
 }
 

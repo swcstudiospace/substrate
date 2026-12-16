@@ -15,6 +15,7 @@
  * `brief.ts`, `brief-profile.ts` and `recall-snapshot.ts` never import
  * `planes/hindsight`; the service hands them the fan-out as an injected function.
  */
+import type { RecallProvenance } from "./anchor-provenance.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -76,11 +77,22 @@ export interface DerivedMemoryHit {
 	score?: number;
 	/** Phase 101 F2: relation edges touching this hit. Metadata only — `text` is untouched. */
 	related?: RelatedRef[];
+	/** MF17: the anchor provenance of this hit's ledger event. Present only while `SUBSTRATE_RECALL_ANCHOR_PROOF` is on. */
+	provenance?: RecallProvenance;
 }
 
 /** Phase 105 F6: the ledger verification vocabulary a hit may surface. Closed: anything else stays absent. */
 export const LEDGER_STATUSES = ["verified", "untrusted", "pending"] as const;
 export type LedgerStatus = (typeof LEDGER_STATUSES)[number];
+
+/**
+ * `memory_recall`'s arguments. `as_of` (v1.17 MF20) is an optional ISO instant the recall reads the memory as of; absent,
+ * it is today's live recall, untouched. The dispatch lives in `memory-time-travel.ts`.
+ */
+export interface RecallInput {
+	query?: unknown;
+	as_of?: unknown;
+}
 
 export interface RecallReply {
 	results: DerivedMemoryHit[];

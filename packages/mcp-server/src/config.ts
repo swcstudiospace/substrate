@@ -929,6 +929,12 @@ export interface SubstrateConfig {
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
 	steeringSessionsTable: boolean;
+	/** `SUBSTRATE_MEMORY_RECEIPTS` (MF21): on lets `migrate()` create `memory_receipts` (step 66) and the gate record one receipt per accepted write. Off by default. */
+	memoryReceipts: boolean;
+	/** `SUBSTRATE_RECALL_ANCHOR_PROOF` (MF17): on attaches `provenance.anchor` to each recall hit from the existing anchors rows. Off by default. */
+	recallAnchorProof: boolean;
+	/** `SUBSTRATE_RECALL_AS_OF` (MF20): on lets `memory_recall` answer `as_of` from the receipt log. Off by default. */
+	recallAsOf: boolean;
 	/** `SUBSTRATE_LIVE_SESSION_LEASE_S` (phase 71): authoritative live-session lease, whole seconds 60..86400; default 3600. */
 	liveSessionLeaseS: number;
 	/** `SUBSTRATE_STEERING_WAIT_MAX_MS` (phase 67): the longest `GET /steering/wait` holds a request. Default 30000, bound 1000..120000. */
@@ -1479,6 +1485,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringRegistered: steeringToolsRegistered(env),
 		// Historical schema selection, authoritative live lease, long-poll bound and public brief sections.
 		steeringSessionsTable: toggleOn(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
+		// MF21 memory receipts: on only when the value is exactly `on` (case- and space-insensitive); unset is off.
+		memoryReceipts: env.SUBSTRATE_MEMORY_RECEIPTS?.trim().toLowerCase() === "on",
+		recallAnchorProof: env.SUBSTRATE_RECALL_ANCHOR_PROOF?.trim().toLowerCase() === "on",
+		recallAsOf: env.SUBSTRATE_RECALL_AS_OF?.trim().toLowerCase() === "on",
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
 		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),

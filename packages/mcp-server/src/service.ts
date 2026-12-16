@@ -183,6 +183,18 @@ import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, U
 import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type ForwardOutcome, type RetainDeps, type RetainOutboxSink } from "./memory-retain.ts";
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { governMemoryWrite } from "./memory-write.ts";
+import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
+// BEGIN v1.17 phase 115 wiring: MF20 as_of, MF21 receipt verify, MF17 anchor proof (imports and constants)
+import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
+import { entryDigestMatches, RECEIPT_STORE_NOT_WIRED, verifyMemoryReceipt, type MemoryReceiptVerifyResult, type ReceiptVerifyInput } from "./memory-receipt-verify.ts";
+import { answerMemoryRecall, type AsOfAnswer, type AsOfCandidate, type AsOfDeps, type AsOfSupersession } from "./memory-time-travel.ts";
+import { isForgetMarker } from "./memory-forget.ts";
+import type { MemoryCaller } from "./memory-policy.ts";
+/** Candidate entries a time-travel recall searches: superseded ones included, as the index holds them. */
+const ASOF_CANDIDATE_LIMIT = 500;
+/** The deadline of each port call a time-travel recall makes. */
+const ASOF_PORT_DEADLINE_MS = 2_000;
+// END v1.17 phase 115 wiring: imports and constants
 import { FORGET_ACTION, forgetEntries, selectForRollback, type ForgetReport, type ForgetRequest, type PlaneDeleteResult, type RollbackSelectRequest, type RollbackSelection } from "./memory-forget.ts";
 import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memory-forget-plane.ts";
 import { verifyMemoryRecord, MemoryVerifyError, type MemoryVerifyResult } from "./memory-verify.ts";
@@ -211,6 +223,7 @@ import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
+import { makeDecisionSubmitter, submitModeFrom } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
@@ -1746,6 +1759,8 @@ export class Substrate {
 	private readonly databendClient: DatabendClient;
 	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
 	private readonly andaWiring: AndaWiring | null;
+	/** MF21 memory receipts: the wiring the governance gate is handed, undefined while `SUBSTRATE_MEMORY_RECEIPTS` is off. */
+	private readonly memoryReceipts: MemoryReceiptWiring | undefined;
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
 	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** The one door to embeddings: the TEI client behind the `emb` cache class (`SUBSTRATE_EMBED_CACHE`). */
@@ -2005,7 +2020,11 @@ export class Substrate {
 							gate: this.planes.gate("index"),
 							tune: config.indexArchive.tune,
 							// Phase 53 (SOTA-09): the steering audit table is created only when its opt-in is on.
-							migrationOptIns: { "steering-audit": config.steeringAuditTable, "steering-sessions": config.steeringSessionsTable },
+							migrationOptIns: {
+								"steering-audit": config.steeringAuditTable,
+								"steering-sessions": config.steeringSessionsTable,
+								"memory-receipts": config.memoryReceipts,
+							},
 							// uplift-3 N4: the mode is config, the count goes to the observer.
 							memoryExpiry: {
 								mode: config.memoryExpiry,
@@ -2023,6 +2042,17 @@ export class Substrate {
 							// fabric-lease-outbox:end
 						})
 					: null;
+		// MF21 memory receipts (SUBSTRATE_MEMORY_RECEIPTS). Off builds nothing: no store, and the write path makes no receipt call.
+		// On, the wiring carries the index's receipt store and the writer's bank: its hindsight bank name when hindsight is
+		// configured, the writer name otherwise. The bank is only the receipt row's key.
+		this.memoryReceipts =
+			config.memoryReceipts && this.index !== null
+				? {
+						enabled: true,
+						store: this.index.memoryReceiptStore(),
+						bankFor: (writer) => receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer),
+					}
+				: undefined;
 		this.worktreeSeam = stores?.worktrees;
 		// archive-gate:begin (phase 112): SUBSTRATE_LEDGER_ARCHIVE_GATE wiring. Gate off builds nothing and the client gets {flag: "off"}.
 		const archiveGate = archiveGateWiring(
@@ -2093,6 +2123,21 @@ export class Substrate {
 			andaConfig === null ? null : { url: andaConfig.url, ...(andaConfig.apiKey !== undefined ? { apiKey: andaConfig.apiKey } : {}), timeoutMs: andaConfig.timeoutMs },
 			{ fetch: this.andaFetch },
 		);
+		// SUBSTRATE_ANDA_LEDGER_SUBMIT (MF18): the devnet decision submitter, built only when its mode is not off, so off
+		// boots exactly as before. A non-devnet RPC URL, or a missing signer, fails boot with a typed error.
+		const andaSubmitMode = andaConfig === null ? "off" : submitModeFrom((name) => process.env[name]);
+		const andaSubmitMemo =
+			andaSubmitMode === "off"
+				? undefined
+				: makeDecisionSubmitter({
+						mode: andaSubmitMode,
+						rpcUrl: config.solana.rpcUrl,
+						cli: config.solana.cli,
+						keypairPath: config.solana.keypairPath,
+						pubkey: config.solana.pubkey,
+						// The CLI runner's own bound (execFileRunner, 120 s): one decision's precheck and transfer.
+						timeoutMs: 120_000,
+					});
 		this.andaWiring =
 			andaConfig === null
 				? null
@@ -2104,6 +2149,7 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 					});
 		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
 		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
@@ -2555,6 +2601,19 @@ export class Substrate {
 		return this.config.requireRecordedClaims ?? this.greptime !== null;
 	}
 
+	/**
+	 * MF21 memory receipts: the reason receipts cannot be recorded, or null when they are off or their table exists. A receipt
+	 * write fails silently on the write path (the gate ignores its outcome), so the boot report and the status surface name it
+	 * instead. Names the variable only, never a value or a row.
+	 */
+	private async memoryReceiptsProblem(): Promise<string | null> {
+		if (this.memoryReceipts === undefined || this.index === null) return null;
+		const present = await this.index.memoryReceiptsTablePresent().catch(() => false);
+		return present
+			? null
+			: "memory receipts unavailable: SUBSTRATE_MEMORY_RECEIPTS is on but the memory_receipts table is missing, so no receipt is recorded until migration 66 applies";
+	}
+
 	/** Idempotent. Missing stores are reported, not fatal — the server still serves what it can. */
 	async migrate(): Promise<{ index: boolean; greptime: boolean; errors: string[] }> {
 		const errors: string[] = [];
@@ -2570,6 +2629,8 @@ export class Substrate {
 		} else {
 			errors.push("index: SUBSTRATE_PG_URL not set");
 		}
+		const receiptsProblem = await this.memoryReceiptsProblem();
+		if (receiptsProblem !== null) errors.push(receiptsProblem);
 		if (this.greptime) {
 			try {
 				const { warnings } = await this.greptime.migrate();
@@ -3737,6 +3798,7 @@ export class Substrate {
 				store: this.index,
 				isReviewToken: (token) => isReviewToken(this.config, token),
 				grants: this.config.memoryGrants,
+				...(this.memoryReceipts !== undefined ? { receipts: this.memoryReceipts } : {}),
 				hashVersion: this.config.hashVersion,
 				// The one place memory consults the ledger, and it is a read of one column:
 				// `verified-by-test` rests on a source event, so the gate establishes that the
@@ -4218,6 +4280,112 @@ export class Substrate {
 		}
 		return teachables;
 	}
+
+	// BEGIN v1.17 phase 115 wiring: MF20 as_of, MF21 receipt verify, MF17 anchor proof (methods)
+	/**
+	 * `memory_receipt_verify` (MF21): read-only. The receipt store is read only while `SUBSTRATE_MEMORY_RECEIPTS` is on and its table
+	 * exists; otherwise the answer is `unavailable`. An entry the caller may not read answers as absent, as `memory_verify` answers it.
+	 */
+	async memoryReceiptVerify(input: ReceiptVerifyInput, caller: { surface: string | null; repo?: string | undefined }): Promise<MemoryReceiptVerifyResult> {
+		const index = this.index;
+		if (this.memoryReceipts === undefined || index === null || !(await index.memoryReceiptsTablePresent().catch(() => false))) {
+			return verifyMemoryReceipt(input, undefined);
+		}
+		const reader = { surface: caller.surface ?? "unattributed", repo: normalizeIdentifier(caller.repo), granted: this.memoryGrant(caller.surface) };
+		return verifyMemoryReceipt(input, {
+			receipts: index.memoryReceiptStore(),
+			writeFor: async (dedupeKey) => {
+				const write = await index.findWrite(dedupeKey);
+				return write === null ? null : { entry_id: write.entry_id, entry_hash: write.entry_hash };
+			},
+			readEntry: (id) => index.readEntry(id),
+			hindsight: hindsightFromEnv(),
+			canRead: (entry) => visibleToCaller(entry.scope, entry.repo, reader),
+		});
+	}
+
+	/**
+	 * `memory_recall` with `as_of` (MF20): the memory the caller could read at that instant, cut from the receipt log. Refused with
+	 * `as-of-disabled`, with nothing read, while `SUBSTRATE_RECALL_AS_OF` is off. Unavailable while no receipt store is wired.
+	 */
+	async recallAsOf(input: { query: string; as_of: string }, callerSurface: string | null, callerRepo?: string): Promise<AsOfAnswer> {
+		const caller = { surface: callerSurface ?? "unattributed", repo: normalizeIdentifier(callerRepo), granted: this.memoryGrant(callerSurface) };
+		const index = this.index;
+		const store = this.memoryReceipts === undefined || index === null ? null : index.memoryReceiptStore();
+		const unwired = (): Promise<never> => Promise.reject(new Error(RECEIPT_STORE_NOT_WIRED));
+		const deps: AsOfDeps =
+			index === null || store === null
+				? { enabled: this.config.recallAsOf, readReceiptLog: unwired, searchCandidates: unwired, ledgerDigest: unwired, now: Date.now, timeoutMs: ASOF_PORT_DEADLINE_MS }
+				: {
+						enabled: this.config.recallAsOf,
+						readReceiptLog: () => store.list(),
+						searchCandidates: (query, asker) => this.asOfCandidates(index, query, asker),
+						ledgerDigest: async (entryId, eventHash) => {
+							const entry = await index.readEntry(entryId);
+							return entry === null ? null : entryDigestMatches(entry, eventHash);
+						},
+						now: Date.now,
+						timeoutMs: ASOF_PORT_DEADLINE_MS,
+					};
+		return answerMemoryRecall(input, caller, deps);
+	}
+
+	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
+		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT, true);
+		return Promise.all(
+			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
+		);
+	}
+
+	/**
+	 * An entry's supersession, found without following its `superseded_by` pointer. A forget tombstone (`isForgetMarker` on the value)
+	 * is `forgotten`. Otherwise the successor is the one whose `supersedes` names the entry: when none does, the instant is `unknown`;
+	 * when the caller may not read it, the entry is `hidden` and its `created` is never read; otherwise its `created` is the instant.
+	 */
+	private async supersessionOf(index: IndexStore, entry: MemoryEntry, asker: MemoryCaller): Promise<AsOfSupersession> {
+		if (entry.superseded_by === undefined) return { state: "none" };
+		if (isForgetMarker(entry.superseded_by)) return { state: "forgotten" };
+		const successor = await index.successorScopeOf(entry.id);
+		if (successor === null) return { state: "unknown" };
+		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden" };
+		const at = await index.successorCreated(entry.id);
+		return at === null ? { state: "unknown" } : { state: "at", at };
+	}
+
+	/**
+	 * `memory_recall` (MF17): with `SUBSTRATE_RECALL_ANCHOR_PROOF` on, each hit whose ledger event is known carries `provenance.anchor`
+	 * from the existing anchors rows; a hit without one is returned as it was. Off, this is `recallMemories` unchanged.
+	 */
+	async recallWithAnchorProof(input: { query?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
+		const reply = await this.recallMemories(input, callerSurface, callerRepo);
+		const index = this.index;
+		const greptime = this.greptime;
+		if (!this.config.recallAnchorProof || index === null || greptime === null || reply.results.length === 0) return reply;
+		const items = await Promise.all(reply.results.map((hit) => this.anchorItemFor(index, greptime, hit).catch((): AnchorableItem => ({}))));
+		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
+		return {
+			...reply,
+			results: reply.results.map((hit, position) => {
+				const provenance = anchored[position]?.provenance;
+				return provenance === undefined ? hit : { ...hit, provenance };
+			}),
+		};
+	}
+
+	/** The ledger event a hit's memory was written from, as an anchor item: its leaf hash and ingest instant. `{}` when a read finds nothing. */
+	private async anchorItemFor(index: IndexStore, greptime: GreptimeClient, hit: DerivedMemoryHit): Promise<AnchorableItem> {
+		if (hit.entry_id === undefined) return {};
+		const entry = await index.readEntry(hit.entry_id);
+		const sourceEvent = entry?.source_event;
+		if (sourceEvent === undefined) return {};
+		const [row] = await greptime.eventsByIds([sourceEvent]);
+		const ts = row?.ts;
+		const at = typeof ts === "number" ? ts : Date.parse(String(ts));
+		if (!Number.isFinite(at)) return {};
+		const leaf = (await greptime.hourLeaves(hourStart(at))).find((candidate) => candidate.event_id === sourceEvent);
+		return leaf === undefined ? {} : { eventHash: leaf.hash, sequence: leaf.ingested_at };
+	}
+	// END v1.17 phase 115 wiring: methods
 
 	/**
 	 * `memory_recall`: Hindsight recall as an explicit tool (D26-03, D26-05).
@@ -9515,6 +9683,8 @@ export class Substrate {
 			// A failed read stays `null`, which `analyzeMigrationHealth` reports as unreadable.
 			applied = await this.index.appliedMigrationVersions().catch(() => null);
 		}
+		const receiptsProblem = await this.memoryReceiptsProblem();
+		if (receiptsProblem !== null) unavailable.push(receiptsProblem);
 		return analyzeMigrationHealth({
 			steps: MIGRATION_STEPS,
 			fixture,

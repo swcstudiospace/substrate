@@ -778,6 +778,15 @@ describe("Anda brain reach", () => {
 	});
 });
 
+describe("SUBSTRATE_RECALL_ANCHOR_PROOF (MF17)", () => {
+	test("off by default, and on only when the value is on, case- and space-insensitively", () => {
+		expect(loadConfig({}).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "off" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "yes" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: " ON " }).recallAnchorProof).toBe(true);
+	});
+});
+
 describe("authoritative live-session lease", () => {
 	test("the loader supplies the default independently of optional historical storage", () => {
 		expect(loadConfig({}).liveSessionLeaseS).toBe(3_600);

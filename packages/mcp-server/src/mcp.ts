@@ -1009,13 +1009,21 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					.string()
 					.optional()
 					.describe("owner/name of the repo you are working in. Agent-scope memories come back only when written for this repo; without it, none do"),
+				as_of: z
+					.string()
+					.optional()
+					.describe("an ISO instant with a time and a zone: recall the memory as it stood then. Refused unless SUBSTRATE_RECALL_AS_OF is on"),
 			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ query, repo }) => {
+		async ({ query, repo, as_of }) => {
 			const memoryScope = await substrate.scopedRepoRefusal("memory_recall", callerSurface, repo ?? null, true);
 			if (memoryScope !== null) return { ...json(memoryScope.body), isError: true };
-			return json(await substrate.recallMemories({ query }, callerSurface, repo));
+			if (as_of !== undefined) {
+				const answer = await substrate.recallAsOf({ query, as_of }, callerSurface, repo);
+				return answer.state === "answered" ? json(answer) : { ...json(answer), isError: true };
+			}
+			return json(await substrate.recallWithAnchorProof({ query }, callerSurface, repo));
 		},
 	);
 
@@ -1093,6 +1101,31 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (cause instanceof MemoryVerifyError) return refusal(redact(`${cause.rule}: ${cause.message}`).slice(0, 400));
 				throw cause;
 			}
+		},
+	);
+
+	server.registerTool(
+		"memory_receipt_verify",
+		{
+			title: "Verify a memory receipt against its ledger record",
+			description:
+				"Read-only. Does the memory receipt the governance gate recorded for a write still hold? Pass exactly one of `receipt_id` (the " +
+				"receipt's event hash, 64 lowercase hex) or `memory_id` (the entry, resolved to the receipt recorded under its write). The entry's " +
+				"ledger write must name it, its bank must be the writer's, and its content must still recompute to the receipt's hash. The answer " +
+				"is `verified`, `failed` with a `reason` (`chain-broken`, `bank-mismatch`, `hash-mismatch`, `digest-mismatch` or " +
+				"`ambiguous-receipt`), `not_found`, or `unavailable` while no receipt store is wired (SUBSTRATE_MEMORY_RECEIPTS off). An entry you " +
+				"cannot read answers as not_found. It does not re-check the anchor; that is memory_verify. Nothing is written. memory_verify is unchanged.",
+			inputSchema: {
+				receipt_id: z.string().regex(/^[0-9a-f]{64}$/).optional().describe("the receipt's event hash, 64 lowercase hex"),
+				memory_id: z.string().min(1).max(200).optional().describe("the memory entry id"),
+				repo: z.string().optional().describe("owner/name of the repo you are working in; `agent:` entries are readable only for it, as in memory_verify"),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async ({ receipt_id, memory_id, repo }) => {
+			const input = receipt_id !== undefined && memory_id === undefined ? { receipt_id } : memory_id !== undefined && receipt_id === undefined ? { memory_id } : null;
+			if (input === null) return refusal("pass exactly one of receipt_id or memory_id");
+			return json(redactValue(await substrate.memoryReceiptVerify(input, { surface: callerSurface, repo })));
 		},
 	);
 
