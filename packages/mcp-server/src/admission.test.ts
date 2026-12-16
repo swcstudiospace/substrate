@@ -490,7 +490,11 @@ describe("the class tables are exhaustive over what the server serves", () => {
 	});
 
 	test("the anchor verification tools are reads: they read the ledger and devnet and write nothing", () => {
-		expect({ checkpoint: toolClass("checkpoint_verify"), memory: toolClass("memory_verify") }).toEqual({ checkpoint: "read", memory: "read" });
+		expect({ checkpoint: toolClass("checkpoint_verify"), memory: toolClass("memory_verify"), receipt: toolClass("memory_receipt_verify") }).toEqual({
+			checkpoint: "read",
+			memory: "read",
+			receipt: "read",
+		});
 	});
 
 	test("the session rollback tools: the plan is a read, the checkpoint and the commit are writes", () => {

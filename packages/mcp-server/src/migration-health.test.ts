@@ -187,19 +187,30 @@ describe("Substrate.migrationHealth", () => {
 		expect(report.unavailable).toEqual(["index: schema_migrations could not be read"]);
 	});
 
-	test("pending comes from the ledger through the index, in application order", async () => {
-		const substrate = new Substrate(loadConfig({}), {
+	test("pending comes from the ledger through the index, and an opt-in step is pending only while its opt-in is on", async () => {
+		// Every step but memory_receipts (66) is in the ledger, so the only candidate for pending is 66 itself.
+		const appliedWithout66 = MIGRATION_STEPS.filter((real) => real.version !== 66).map((real) => real.version);
+		const pendingWith = async (memoryReceipts: boolean) => {
+			const substrate = new Substrate(loadConfig({}), {
+				index: {
+					migrationOptIns: { "memory-receipts": memoryReceipts },
+					appliedMigrationVersions: async () => appliedWithout66,
+				} as never,
+				greptime: null,
+				steering: { history: null, liveSessions: null },
+			});
+			return (await substrate.migrationHealth()).pending.map((entry) => entry.version);
+		};
+		expect(await pendingWith(false)).toEqual([]);
+		expect(await pendingWith(true)).toEqual([66]);
+		const report = await new Substrate(loadConfig({}), {
 			index: {
-				migrationOptIns: {},
-				appliedMigrationVersions: async () => MIGRATION_STEPS.slice(0, -1).map((real) => real.version),
+				migrationOptIns: { "memory-receipts": true },
+				appliedMigrationVersions: async () => appliedWithout66,
 			} as never,
 			greptime: null,
 			steering: { history: null, liveSessions: null },
-		});
-		const report = await substrate.migrationHealth();
-		const lastStep = MIGRATION_STEPS[MIGRATION_STEPS.length - 1];
-		if (lastStep === undefined) throw new Error("MIGRATION_STEPS is empty");
-		expect(report.pending.map((entry) => entry.version)).toEqual([lastStep.version]);
+		}).migrationHealth();
 		expect(report.healthy).toBe(true);
 	});
 });

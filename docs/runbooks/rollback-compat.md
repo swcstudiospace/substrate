@@ -36,6 +36,8 @@ Each row names the check that pins it. The tests do not run `9231f43` (its sourc
 
 Step 65 `fabric_outbox_consumer_kit` (v1.17 phase 112) also creates objects `9231f43` has never seen: `fabric_outbox`, `fabric_consumed` and `fabric_dlq`. It is additive (`create table if not exists`) and unconditional. `9231f43` never reads these tables, so they stay inert after a rollback and nothing has to be dropped.
 
+Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
+
 | What stays | Written by | What `9231f43` does with it | Pinned by |
 | --- | --- | --- | --- |
 | `docs-ingest.json`, with the optional members `triggers` and `lag` | uplift-4 S7 | Still `version: 2`. Its `loadIngestRecords` reads only `records` and `versions` (`docs-ingest.ts:563-594`) and ignores the rest. Its next save rewrites the file **without** `triggers` and `lag`: the accepted merge-triggers and the lag dedupe are forgotten, and a lag warning may fire once more after the roll-forward. No record, pin or version is lost | `rollback-compat.test.ts`, "docs state file": the real `saveIngestRecords` output meets every old requirement and adds only `triggers` and `lag`; a file stripped of them loads; a `9231f43` file loads whole and survives a save |

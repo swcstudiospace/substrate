@@ -28,6 +28,7 @@ import { hindsightBanksFromEnv } from "./planes/hindsight.ts";
 import { loadRecallConfig, parseRecallScope, type RecallConfig, type RecallScope } from "./recall-snapshot.ts";
 import { DEFAULT_TANDEM_OPTIONS, parseTandemOptions, type TandemOptions } from "./tandem-recall.ts";
 import { loadCheckpointDirectory, loadPlanningSettings, planningPassSetting, type CheckpointDirectoryResult, type PlanningCheckout, type PlanningConfigResult } from "./planning/config.ts";
+import { parseSubmitMode, type SubmitMode } from "./anda/ledger-submit.ts";
 import { loadSteeringExpirySettings, loadSteeringSettings, steeringToolsRegistered, type SteeringConfigResult, type SteeringExpiryConfigResult } from "./planning/steering.ts";
 import { steeringAuditTableEnabled } from "./planning/steering-store.ts";
 import { loadBaselineDirectory, type BaselineDirectoryResult } from "./planning/baseline-store.ts";
@@ -227,6 +228,8 @@ export interface AndaConfig {
 	ledgerMode: AndaMode;
 	/** Feature B's salience threshold, 0..1 (`SUBSTRATE_ANDA_LEDGER_THRESHOLD`). */
 	ledgerThreshold: number;
+	/** The devnet decision submitter's mode (`SUBSTRATE_ANDA_LEDGER_SUBMIT`, default off), read by the service wiring. */
+	ledgerSubmitMode?: SubmitMode;
 }
 
 /**
@@ -288,6 +291,7 @@ export function andaFromEnv(env: Record<string, string | undefined> = process.en
 		recallMode: andaFeatureMode(env.SUBSTRATE_ANDA_RECALL, mode),
 		ledgerMode: andaFeatureMode(env.SUBSTRATE_ANDA_LEDGER, mode),
 		ledgerThreshold: andaLedgerThreshold(env.SUBSTRATE_ANDA_LEDGER_THRESHOLD),
+		ledgerSubmitMode: parseSubmitMode(env.SUBSTRATE_ANDA_LEDGER_SUBMIT),
 	};
 }
 
@@ -950,6 +954,10 @@ export interface SubstrateConfig {
 	steeringAuditTable: boolean;
 	/** Historical migration-37 selection only; no runtime session cache or live authorization role. */
 	steeringSessionsTable: boolean;
+	/** `SUBSTRATE_MEMORY_RECEIPTS` (MF21): on lets `migrate()` create `memory_receipts` (step 66) and the gate record one receipt per accepted write. Off by default. */
+	memoryReceipts: boolean;
+	/** `SUBSTRATE_RECALL_ANCHOR_PROOF` (MF17): on attaches `provenance.anchor` to each recall hit from the existing anchors rows. Off by default. */
+	recallAnchorProof: boolean;
 	/** `SUBSTRATE_LIVE_SESSION_LEASE_S` (phase 71): authoritative live-session lease, whole seconds 60..86400; default 3600. */
 	liveSessionLeaseS: number;
 	/** `SUBSTRATE_STEERING_WAIT_MAX_MS` (phase 67): the longest `GET /steering/wait` holds a request. Default 30000, bound 1000..120000. */
@@ -1505,6 +1513,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		steeringRegistered: steeringToolsRegistered(env),
 		// Historical schema selection, authoritative live lease, long-poll bound and public brief sections.
 		steeringSessionsTable: toggleOn(env.SUBSTRATE_STEERING_SESSIONS_TABLE),
+		// MF21 memory receipts: on only when the value is exactly `on` (case- and space-insensitive); unset is off.
+		memoryReceipts: env.SUBSTRATE_MEMORY_RECEIPTS?.trim().toLowerCase() === "on",
+		recallAnchorProof: env.SUBSTRATE_RECALL_ANCHOR_PROOF?.trim().toLowerCase() === "on",
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
 		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
@@ -1776,6 +1787,8 @@ export interface FabricDataplaneSettings {
 	ledgerArchiveBucket: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`: the key prefix the archive uses in that bucket. */
 	ledgerArchivePrefix: string;
+	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
+	ledgerDivergence: boolean;
 }
 
 const NATS_LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -1817,6 +1830,7 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
+		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
 	};
 }
 

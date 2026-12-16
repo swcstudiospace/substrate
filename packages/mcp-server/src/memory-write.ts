@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, normalizeIdentifier, sha256Hex } from "./event.ts";
 import { isLessonWrite, lessonWriteIssue } from "./lesson-content.ts";
 import { classify } from "./memory-classify.ts";
+import { DEFAULT_RECEIPT_DEADLINE_MS, recordAcceptedReceipt, type MemoryReceiptWiring } from "./memory-receipts.ts";
 import {
 	conflictKey,
 	conflictPlan,
@@ -210,6 +211,13 @@ export interface MemoryStore {
 	>;
 	readEntry(id: string): Promise<MemoryEntry | null>;
 	/**
+	 * Compensation for a write whose receipt was not recorded: remove the row it inserted, restore the predecessor it retired,
+	 * and return its claim to a takeable refused state, so a retry under the same key writes afresh. Returns false when the row
+	 * is already superseded (a later successor owns the identity now, so the entry cannot cleanly come out). Optional: a store
+	 * without it keeps the row, and the gate then answers denied with the stored wording rather than claiming removal.
+	 */
+	deleteEntry?(entryId: string): Promise<boolean>;
+	/**
 	 * Fill `source_event` on a row that has none.
 	 *
 	 * Conditional on the column still being null, so two retries cannot overwrite
@@ -270,10 +278,22 @@ export interface GovernanceDeps {
 	 * gate hashed before the flag existed. The gate does not read the environment.
 	 */
 	hashVersion?: "v1" | "v2";
+	/**
+	 * MF21 memory receipts. Absent, or `enabled: false` (`SUBSTRATE_MEMORY_RECEIPTS` off), the gate makes no receipt-store call.
+	 * The wiring decides the flag and the store; the gate only hands it the accepted reply.
+	 */
+	receipts?: MemoryReceiptWiring;
 }
 
 function defaultId(prefix: string): string {
 	return `${prefix}_${randomUUID().replace(/-/g, "")}`;
+}
+
+/** Reject if `work` has not settled within `ms`. Bounds the receipt-compensation delete like every other receipt store call. */
+function withinDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
+	const { promise, reject } = Promise.withResolvers<never>();
+	const timer = setTimeout(() => reject(new Error(`memory receipts: a dependency did not answer within ${ms} ms`)), ms);
+	return Promise.race([work, promise]).finally(() => clearTimeout(timer));
 }
 
 function refuse(
@@ -461,8 +481,31 @@ export async function governMemoryWrite(
 		...result,
 		writer: typeof request.writer === "string" ? request.writer.trim() : "",
 		// Only a write whose text the cap cut carries the cut. Every other reply has no such field.
-		...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
+			...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
 	};
+	// The receipt never throws (`recordAcceptedReceipt` fails closed here): an accepted, verified write whose receipt was
+	// not recorded has no receipt for `memory_receipt_verify` to find, so it is answered denied rather than silently accepted.
+	const receiptOutcome = await recordAcceptedReceipt(deps.receipts, answered);
+	if (receiptOutcome === "failed") {
+		const { entry: _entry, ...rest } = answered;
+		// Compensate: the write already inserted its entry, so answering denied without removing it would leave a denied write
+		// standing in live reads while absent from every receipt cut. Removal is best-effort and reported honestly below.
+		const removed =
+			answered.entry !== undefined && answered.deduplicated !== true && deps.store.deleteEntry !== undefined
+				? await withinDeadline(deps.receipts?.deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS, deps.store.deleteEntry(answered.entry.id)).catch(() => false)
+				: false;
+		// No receipt delete here: recordAcceptedReceipt already removes an orphan only when its insert was attempted, so an
+		// unconditional delete would remove a pre-existing good receipt when the failure happened on the find before any insert.
+		return {
+			...rest,
+			outcome: "denied",
+			reason: "receipt.failed",
+			remedy: removed
+				? "The write's receipt was not recorded, so the entry was removed and the write is not accepted: retry it."
+				: "The write was stored but its receipt was not recorded, so it is not accepted: retry it.",
+			verified_persisted: false,
+		};
+	}
 	return answered;
 }
 

@@ -24,6 +24,7 @@ import {
 } from "./index-sweep.ts";
 import { exportedColumns, tableSpec, type ArchiveRow, type ArchiveTableSpec, type ColumnType } from "./index-archive-spec.ts";
 import { grantedToCaller, memoryExpiry, memoryGraphId, needsReverification, type GraphLifetime } from "./memory-policy.ts";
+import { PostgresMemoryReceiptStore } from "./memory-receipts-store.ts";
 import {
 	DERIVED_KEY_WINDOW_MS,
 	IN_FLIGHT_TIMEOUT_MS,
@@ -371,12 +372,12 @@ export const FIRST_REVERSIBLE_VERSION = 33;
  * A migration that runs only when its named opt-in is on. While the opt-in is off, `migrate()` neither runs
  * nor ledgers the step, so turning the opt-in on later applies it on the next boot.
  */
-export type MigrationOptIn = "steering-audit" | "steering-sessions";
+export type MigrationOptIn = "steering-audit" | "steering-sessions" | "memory-receipts";
 
 /** Which opt-in migrations run. A missing key is off. */
 export type MigrationOptIns = Readonly<Partial<Record<MigrationOptIn, boolean>>>;
 
-const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false };
+const MIGRATION_OPT_INS_OFF: MigrationOptIns = { "steering-audit": false, "steering-sessions": false, "memory-receipts": false };
 
 /**
  * Boot DDL in application order. Versions are contiguous and never renumbered:
@@ -1559,6 +1560,30 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 				primary key (consumer, dedupe_key)
 			)`,
 	},
+	// MF21 memory receipts (v1.17 phase 115, SUBSTRATE_MEMORY_RECEIPTS): one row per accepted memory write, keyed by
+	// (bank, dedupe_key). The writer (`memory-receipts.ts`, `recordAcceptedReceipt`) inserts with ON CONFLICT DO NOTHING, so
+	// a repeated write under one key records one receipt. No row is ever updated or deleted here; `anchor_period` is filled by
+	// the anchor writer once the covering hour is published. Opt-in (`memory-receipts`): the table exists only where the flag
+	// is on, and a receipt store failure is fail-closed: `governMemoryWrite` answers denied (receipt.failed) and removes the
+	// entry the write inserted, so a denied write never leaves a receipt-less entry standing. Additive and idempotent: one new
+	// table, no existing row touched.
+	// OPERATORS: rehearse on a restored dump before production, like the other expand steps.
+	{
+		version: 66,
+		name: "memory_receipts",
+		optIn: "memory-receipts",
+		phase: "expand",
+		down: `drop table if exists memory_receipts`,
+		sql: `
+			create table if not exists memory_receipts (
+				bank           text not null,
+				dedupe_key     text not null,
+				event_hash     text not null check (event_hash ~ '^[0-9a-f]{64}$'),
+				anchor_period  text,
+				recorded_at    timestamptz not null default now(),
+				primary key (bank, dedupe_key)
+			)`,
+	},
  ];
 
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
@@ -1776,6 +1801,20 @@ export class IndexStore implements MemoryStore {
 	 */
 	corpusStore(): CorpusStore {
 		return bunCorpusStore(this.sql);
+	}
+
+	/**
+	 * The receipt store over this store's pool (MF21, `SUBSTRATE_MEMORY_RECEIPTS`). It only builds the adapter; no statement
+	 * runs until a write, and the table is created by step 66 when its opt-in is on.
+	 */
+	memoryReceiptStore(): PostgresMemoryReceiptStore {
+		return new PostgresMemoryReceiptStore(this.sql);
+	}
+
+	/** Whether the `memory_receipts` table exists (step 66). A catalog read: it creates nothing and changes nothing. */
+	async memoryReceiptsTablePresent(): Promise<boolean> {
+		const rows = (await this.sql`select to_regclass('memory_receipts') is not null as present`) as Array<{ present: boolean }>;
+		return rows[0]?.present === true;
 	}
 
 	/** Mandatory durable security authority over this pool; historical restart-cache rows cannot grant access. */
@@ -2982,6 +3021,27 @@ export class IndexStore implements MemoryStore {
 			if (!inserted[0]) throw new StandingTaken();
 			return { ok: true as const, entry: toMemoryEntry(inserted[0]) };
 		})) as { ok: true; entry: MemoryEntry } | { ok: false; reason: "standing-moved" | "claim-lost" };
+	}
+
+	/**
+	 * Compensation for a receipt-less write: remove the entry, restore the predecessor it retired, and return its claim to a
+	 * takeable refused state so a retry under the same key writes afresh. Returns false — removing nothing — when a later
+	 * successor already owns the identity, since restoring the predecessor then would put two rows in force.
+	 */
+	async deleteEntry(entryId: string): Promise<boolean> {
+		return (await this.sql.begin(async (tx: SQL) => {
+			const held = (await tx`
+				select id from memory_entries where id = ${entryId} for update`) as Array<Record<string, unknown>>;
+			if (held.length === 0) return false;
+			const successor = (await tx`
+				select id from memory_entries where supersedes = ${entryId} limit 1 for update`) as Array<Record<string, unknown>>;
+			const removed = (await tx`
+				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
+			if (removed.length === 0) return false;
+			if (successor.length === 0) await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
+			await tx`update memory_writes set outcome = 'conflict', entry_id = null where entry_id = ${entryId}`;
+			return true;
+		})) as boolean;
 	}
 
 	async readEntry(id: string): Promise<MemoryEntry | null> {

@@ -15,6 +15,7 @@
  * `brief.ts`, `brief-profile.ts` and `recall-snapshot.ts` never import
  * `planes/hindsight`; the service hands them the fan-out as an injected function.
  */
+import type { RecallProvenance } from "./anchor-provenance.ts";
 import { MAX_RECALL_PER_BANK, recallBank } from "./planes/hindsight.ts";
 import type { FetchLike, HindsightConfig, RecallHit } from "./planes/hindsight.ts";
 import type { RelationEdge } from "./planes/relations.ts";
@@ -76,6 +77,8 @@ export interface DerivedMemoryHit {
 	score?: number;
 	/** Phase 101 F2: relation edges touching this hit. Metadata only — `text` is untouched. */
 	related?: RelatedRef[];
+	/** MF17: the anchor provenance of this hit's ledger event. Present only while `SUBSTRATE_RECALL_ANCHOR_PROOF` is on. */
+	provenance?: RecallProvenance;
 }
 
 /** Phase 105 F6: the ledger verification vocabulary a hit may surface. Closed: anything else stays absent. */

@@ -713,7 +713,7 @@ describe("Anda brain reach", () => {
 	});
 
 	test("ANDA_NEXUS_URL wins over ANDA_BRAIN_URL, the URL is trimmed, and the mode defaults off", () => {
-		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
+		expect(andaFromEnv({ ANDA_NEXUS_URL: " http://127.0.0.1:8300/// ", ANDA_BRAIN_URL: "http://127.0.0.1:9999" })).toEqual({ url: "http://127.0.0.1:8300", timeoutMs: 4000, mode: "off", recallMode: "off", ledgerSubmitMode: "off", ledgerMode: "off", ledgerThreshold: 0.5 });
 		expect(andaFromEnv({ ANDA_BRAIN_URL: "http://127.0.0.1:8300", ANDA_API_KEY: " key ", SUBSTRATE_ANDA: " SHADOW ", SUBSTRATE_ANDA_TIMEOUT_MS: "2500" })).toEqual({
 			url: "http://127.0.0.1:8300",
 			apiKey: "key",
@@ -721,6 +721,7 @@ describe("Anda brain reach", () => {
 			mode: "shadow",
 			recallMode: "shadow",
 			ledgerMode: "shadow",
+			ledgerSubmitMode: "off",
 			ledgerThreshold: 0.5,
 		});
 	});
@@ -775,6 +776,15 @@ describe("Anda brain reach", () => {
 			expect(message).toContain("SUBSTRATE_DB_ENDPOINT_POLICY");
 			expect(message).not.toContain("example.test");
 		}
+	});
+});
+
+describe("SUBSTRATE_RECALL_ANCHOR_PROOF (MF17)", () => {
+	test("off by default, and on only when the value is on, case- and space-insensitively", () => {
+		expect(loadConfig({}).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "off" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: "yes" }).recallAnchorProof).toBe(false);
+		expect(loadConfig({ SUBSTRATE_RECALL_ANCHOR_PROOF: " ON " }).recallAnchorProof).toBe(true);
 	});
 });
 
