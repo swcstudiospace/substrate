@@ -135,46 +135,32 @@ export function makeDecisionSubmitter(options: DecisionSubmitOptions): (memo: st
 	if (pubkey === null) throw new SubmitConfigError(`${SIGNER_PUBKEY_ENV} is not set`);
 	const keygen = keygenPath(cli);
 	let checked: Promise<void> | null = null;
-	let checkedSettled = false;
 	const checkedOnce = (): Promise<void> => {
-		checked ??= checkSigner(runner, keygen, keypairPath, pubkey).then(
-			() => {
-				checkedSettled = true;
-			},
-			(cause: unknown) => {
-				checked = null;
-				throw cause;
-			},
-		);
+		checked ??= checkSigner(runner, keygen, keypairPath, pubkey).catch((cause: unknown) => {
+			checked = null;
+			throw cause;
+		});
 		return checked;
 	};
 	return async (memo) => {
 		if (!DECISION_MEMO_RE.test(memo)) throw new Error("memo is not an anda decision memo");
-		try {
-			return await withDeadline(
-				timeoutMs,
-				(async () => {
-					await checkedOnce();
-					const argv = transferMemoArgv({
-						cli,
-						pubkey,
-						memo,
-						rpcUrl,
-						keypairPath,
-						amountSol: AMOUNT_ONE_LAMPORT,
-						memoValid: (text) => DECISION_MEMO_RE.test(text),
-					});
-					const result = await runner(argv);
-					if (result.code !== 0) throw new Error(`solana transfer exited ${String(result.code)}`);
-					return parseSignature(result.stdout);
-				})(),
-			);
-		} catch (cause) {
-			// WithDeadline rejected on the deadline while the signer precheck was still in flight: the cached promise stays
-			// pending forever, so every later submit would reuse it and time out without ever retrying the check. Drop an
-			// unsettled precheck so the next submit re-checks; a settled one is kept (the once-per-submitter guarantee).
-			if (!checkedSettled) checked = null;
-			throw cause;
-		}
+		return withDeadline(
+			timeoutMs,
+			(async () => {
+				await checkedOnce();
+				const argv = transferMemoArgv({
+					cli,
+					pubkey,
+					memo,
+					rpcUrl,
+					keypairPath,
+					amountSol: AMOUNT_ONE_LAMPORT,
+					memoValid: (text) => DECISION_MEMO_RE.test(text),
+				});
+				const result = await runner(argv);
+				if (result.code !== 0) throw new Error(`solana transfer exited ${String(result.code)}`);
+				return parseSignature(result.stdout);
+			})(),
+		);
 	};
 }

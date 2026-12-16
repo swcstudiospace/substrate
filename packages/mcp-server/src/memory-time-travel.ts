@@ -151,6 +151,18 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	if (order !== null) return { state: "unavailable", reason: `receipt log does not verify: ${order}` };
 	const visible = log.flatMap((receipt, index) => (Date.parse(receipt.recorded_at) <= asOfMs ? [{ receipt, seq: index + 1 }] : []));
 
+	let refusal: AsOfRefusal | null = null;
+	try {
+		refusal = await verifyLinks(
+			visible.map((v) => v.receipt),
+			deps,
+			timers,
+		);
+	} catch (cause) {
+		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
+	}
+	if (refusal !== null) return { state: "refused", reason: refusal };
+
 	const supersededMs = new Map<string, number>();
 	const unknownSupersession = new Set<string>();
 	const visibleCandidates = new Map<string, AsOfCandidate>();
@@ -165,42 +177,26 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);
 	}
-
-	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
-
-	// Verification is scoped to the caller-visible receipts only: a private receipt the caller may not read must neither
-	// refuse the answer nor cost a digest read that timing-leaks it. Receipts with no candidate (including orphaned
-	// receipts joined to entry_id null) are not verified either.
-	let refusal: AsOfRefusal | null = null;
-	try {
-		refusal = await verifyLinks(
-			callerVisible.map((v) => v.receipt),
-			deps,
-			timers,
-		);
-	} catch (cause) {
-		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
-	}
-	if (refusal !== null) return { state: "refused", reason: refusal };
-
 	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
-	for (const { receipt } of callerVisible) {
+	for (const { receipt } of visible) {
 		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
 	}
+
+	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
 	const items: AsOfItem[] = [];
-	for (const { receipt, seq } of callerVisible) {
+	for (const [index, { receipt }] of callerVisible.entries()) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
+		items.push({ id: candidate.id, text: redact(candidate.text), seq: index + 1, at: receipt.recorded_at });
 	}
-	const head = visible.at(-1);
+	const head = callerVisible.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: head?.seq ?? 0,
+		as_of_seq: head === undefined ? 0 : callerVisible.length,
 		chain_head: head?.receipt.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};

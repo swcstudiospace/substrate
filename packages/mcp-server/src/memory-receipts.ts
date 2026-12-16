@@ -87,14 +87,8 @@ export async function recordAcceptedReceipt(
 		const existing = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
 		if (existing !== null) return "already-recorded";
 		await within(deadlineMs, wiring.store.insert(receipt));
-		// A timed-out insert may still commit after the deadline: verify it did not land late before reporting failed, otherwise the gate would delete the entry while an orphan receipt survives (or a retry is shadowed by a stale hash).
-		const landed = await wiring.store.find(receipt.bank, receipt.dedupe_key).catch(() => null);
-		if (landed !== null) return "recorded";
 		return "recorded";
 	} catch {
-		// The insert may have committed after the deadline race missed: re-check before failing so a late commit is not treated as failed.
-		const late = await wiring.store.find(receipt.bank, receipt.dedupe_key).catch(() => null);
-		if (late !== null) return "already-recorded";
 		return "failed";
 	}
 }

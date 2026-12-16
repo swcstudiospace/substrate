@@ -3025,46 +3025,20 @@ export class IndexStore implements MemoryStore {
 
 	/**
 	 * Compensation for a receipt-less write: remove the entry, restore the predecessor it retired, and return its claim to a
-	 * takeable refused state so a retry under the same key writes afresh. The entry is removed even when a successor already
-	 * names it: a denied write must not stay live-readable. When a successor owns the identity, the predecessor stays
-	 * retired under it (re-pointed, not restored), so exactly one row stays in force. The receipt row under the write's
-	 * dedupe key is removed too, so the log holds no orphan that joins to entry_id null and refuses every later cut.
+	 * takeable refused state so a retry under the same key writes afresh. Returns false — removing nothing — when a later
+	 * successor already owns the identity, since restoring the predecessor then would put two rows in force.
 	 */
 	async deleteEntry(entryId: string): Promise<boolean> {
 		return (await this.sql.begin(async (tx: SQL) => {
-			const writeKey = (await tx`
-				select idempotency_key, entry_hash from memory_writes where entry_id = ${entryId} limit 1`) as Array<Record<string, unknown>>;
 			const successor = (await tx`
 				select id from memory_entries where supersedes = ${entryId} limit 1`) as Array<Record<string, unknown>>;
+			if (successor.length > 0) return false;
 			const removed = (await tx`
 				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
-			// F-22: still run receipt cleanup even when the entry is already gone, and report false so the gate chooses the stored wording.
-			const gone = removed.length === 0;
-			const next = successor[0]?.id as string | undefined;
-			if (next === undefined) {
-				await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
-			} else {
-				await tx`update memory_entries set superseded_by = ${next} where superseded_by = ${entryId}`;
-			}
+			if (removed.length === 0) return true;
+			await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
 			await tx`update memory_writes set outcome = 'conflict', entry_id = null where entry_id = ${entryId}`;
-			const key = writeKey[0]?.idempotency_key as string | undefined;
-			if (key !== undefined) {
-				const hasReceipts = (await tx`
-					select to_regclass('memory_receipts') is not null as present`) as Array<Record<string, unknown>>;
-				if ((hasReceipts[0] as { present?: unknown } | undefined)?.present === true) {
-					const entryHash = writeKey[0]?.entry_hash as string | undefined;
-					const bankRows =
-						entryHash === undefined
-							? []
-							: ((await tx`
-						select bank from memory_receipts where dedupe_key = ${key} and event_hash = ${entryHash} limit 1`) as Array<Record<string, unknown>>);
-					const bank = bankRows[0]?.bank as string | undefined;
-					if (bank !== undefined) {
-						await tx`delete from memory_receipts where bank = ${bank} and dedupe_key = ${key}`;
-					}
-				}
-			}
-			return !gone;
+			return true;
 		})) as boolean;
 	}
 
