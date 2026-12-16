@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AdmissionPorts } from "./anda/write-admission.ts";
-import { distillLessons, writeLesson, type LessonCandidate, type LessonDeps, type LessonsMode } from "./lessons.ts";
+import { distillLessons, type LessonCandidate, type LessonDeps, type LessonsMode, writeLaneLesson, writeLesson } from "./lessons.ts";
 import {
 	governMemoryWrite,
 	type ClaimResult,
@@ -279,5 +279,44 @@ describe("lessons: gate parity", () => {
 		await governMemoryWrite({ ...request, text: "Deploys run before migrations." }, governance(store));
 
 		expect(store.standing()).toHaveLength(2);
+	});
+});
+
+describe("lessons: lane settlement (MF30 loop closure)", () => {
+	const settlement = { lane: "omp", outcome: "done", summary: "completed PR 12", graphId: "ut-graph-1", nodeId: "node-7" };
+
+	test("a settled lane writes one lesson whose provenance is its graph and node", async () => {
+		const store = new LessonStore();
+		const result = await writeLaneLesson(settlement, deps(store, "enforce"));
+		expect(result).toMatchObject({ outcome: "written" });
+		expect(store.standing()).toHaveLength(1);
+		expect(store.standing()[0]?.text).toContain("completed PR 12");
+		expect(store.standing()[0]?.text).toContain("ut-graph-1");
+		expect(store.standing()[0]?.text).toContain("node-7");
+	});
+
+	test("the same settlement re-run is already-recorded: one row, one insert", async () => {
+		const store = new LessonStore();
+		await writeLaneLesson(settlement, deps(store, "enforce"));
+		const again = await writeLaneLesson(settlement, deps(store, "enforce"));
+		expect(again.outcome).toBe("already-recorded");
+		expect(store.entries()).toHaveLength(1);
+		expect(store.calls.filter((call) => call === "insertEntry")).toHaveLength(1);
+	});
+
+	test("shadow decides and writes nothing; off reads and writes nothing", async () => {
+		const shadowStore = new LessonStore();
+		expect(await writeLaneLesson(settlement, deps(shadowStore, "shadow"))).toMatchObject({ outcome: "shadow" });
+		expect(shadowStore.mutations()).toBe(0);
+		const offStore = new LessonStore();
+		expect(await writeLaneLesson(settlement, deps(offStore, "off"))).toEqual({ outcome: "off" });
+		expect(offStore.calls).toEqual([]);
+	});
+
+	test("a lane with neither a graph nor a node id is refused provenance-missing before any port is called", async () => {
+		const store = new LessonStore();
+		const result = await writeLaneLesson({ ...settlement, graphId: " ", nodeId: "" }, deps(store, "enforce"));
+		expect(result).toEqual({ outcome: "refused", reason: "provenance-missing", detail: null });
+		expect(store.calls).toEqual([]);
 	});
 });

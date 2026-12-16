@@ -138,6 +138,7 @@ await substrate.startSteering();
 await substrate.startExtraPlanes(config.extraPlanes, config.analytics);
 substrate.startCognitionLoops();
 substrate.startAnomalyLoop();
+substrate.startCanaryGolden();
 await bootFabricDataplane(config.fabricDataplane, (servers) => substrate.startFabricDataplane(servers));
 
 // uplift-4 S6: the durable metrics history, only under SUBSTRATE_METRICS_HISTORY=on.
