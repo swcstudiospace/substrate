@@ -68,9 +68,9 @@ Authoritative roles are unchanged: Greptime = single ledger writer; Postgres/Tim
 | ID | Enhancement | Done when |
 |---|---|---|
 | NF22 | Recall telemetry sink: Redpanda topic to ClickHouse batched insert | duplicate message gives one row (dedupe key); ClickHouse down means offset not committed |
-| NF23 | Cost and latency attribution per source and surface | view/query returns p50/p95/cost per source; empty window is honest zero rows |
+| NF23 | Latency and volume attribution per surface (per-source cost is not measured: events carry counts and latency, not spend) | query returns p50/p95, mean entries and degraded rate per surface; an empty window is an empty list, an off plane is `unavailable` |
 | NF24 | Embedding drift detector: centroid shift versus baseline per bank | warm-up respected; one alert per drifting run (hysteresis) |
-| NF25 | Memory lineage query: ancestry across receipts, outbox, CDC offsets | chain verifies end to end on a fixture; a gap is named, not papered over |
+| NF25 | Memory lineage query: entry, supersession, MF21 receipt, source event, anchor; outbox (`not-applicable`) and CDC offset (`not-recorded`) are named gaps | every stage reports a status; a hidden entry is absent; a rejecting reader leaves `unknown` |
 | NF26 | SLO burn forecaster over ClickHouse series (extends the phase 47 forecaster) | forecast labelled derived; insufficient data reports `unknown` |
 
 ### Phase 123: trust, operations and wiring (NF27-NF30)

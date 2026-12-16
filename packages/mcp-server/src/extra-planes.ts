@@ -14,6 +14,9 @@ import type { ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { type QdrantPlane, startQdrantPlane } from "./planes/qdrant.ts";
 import { type RedpandaPlane, startRedpandaPlane } from "./planes/redpanda.ts";
 import { ensureBankCollections } from "./vector-collections.ts";
+import { ANALYTICS_OFF, type AnalyticsSettings } from "./analytics-settings.ts";
+import { Analytics } from "./extra-planes-analytics.ts";
+import type { DriftState } from "./embedding-drift.ts";
 
 /**
  * Publishes to `primary`, then to `secondary`. A secondary failure is swallowed (reported to `onSecondaryError`) unless
@@ -48,15 +51,19 @@ export class ExtraPlanes {
 		readonly redpanda: RedpandaPlane | null,
 		readonly clickhouse: ClickHousePlane | null,
 		private readonly settings: ExtraPlaneSettings,
+		/** v1.18 phase 122: telemetry, the sink loop and the drift monitor. */
+		readonly analytics: Analytics,
 	) {}
 
 	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
-	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined } = {}): Promise<ExtraPlanes> {
+	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined } = {}): Promise<ExtraPlanes> {
 		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
 		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
 		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
 		await Promise.all([qdrant?.probe(), redpanda?.probe(), clickhouse?.probe()]);
-		return new ExtraPlanes(qdrant, redpanda, clickhouse, settings);
+		const analytics = new Analytics(options.analytics ?? ANALYTICS_OFF, redpanda, clickhouse, options.onDriftAlert);
+		analytics.startSink();
+		return new ExtraPlanes(qdrant, redpanda, clickhouse, settings, analytics);
 	}
 
 	/** One entry per plane that was configured (not off); the fabric status gives each a row. */
@@ -84,6 +91,7 @@ export class ExtraPlanes {
 				last = await runEmbeddingSync({
 					...runtime.deps,
 					plane,
+					...(this.analytics.driftEnabled ? { onEmbedded: this.analytics.onEmbedded } : {}),
 					prepare: async (banks, dimension) => {
 						const ensured = await ensureBankCollections(plane, banks, { size: dimension, schemaVersion: runtime.deps.schemaVersion });
 						return ensured.entries.every((e) => e.status === "created" || e.status === "present");
@@ -114,6 +122,7 @@ export class ExtraPlanes {
 	async stop(): Promise<void> {
 		if (this.timer !== null) clearInterval(this.timer);
 		this.timer = null;
+		await this.analytics.stop();
 		await Promise.all([this.qdrant?.close(), this.redpanda?.close(), this.clickhouse?.close()]);
 	}
 }

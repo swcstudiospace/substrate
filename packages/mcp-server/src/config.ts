@@ -5,6 +5,7 @@
  * Deployment reads /etc/substrate/substrate.env via the systemd unit's
  * EnvironmentFile. Nothing here ever reads a secret from the repo.
  */
+import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
@@ -891,6 +892,8 @@ export interface SubstrateConfig {
 	recallEnhance: RecallEnhanceSettings;
 	/** v1.18 phase 121: the cognition switches. All off by default. */
 	cognition: CognitionSettings;
+	/** v1.18 phase 122: the analytics switches. All off by default. */
+	analytics: AnalyticsSettings;
 	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
@@ -1520,6 +1523,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
+		analytics: loadAnalyticsSettings(env),
 		andaCognition: andaCognitionFromEnv(env),
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),

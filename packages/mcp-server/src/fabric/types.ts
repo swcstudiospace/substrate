@@ -14,6 +14,7 @@ import type { NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.
 import type { NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
+import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
@@ -131,6 +132,8 @@ export interface FabricStatus {
 	recallEnhance?: RecallEnhanceStats | undefined;
 	/** The v1.18 cognition counters (phase 121). Absent with every switch off, so output is unchanged. */
 	cognition?: CognitionStats | undefined;
+	/** The v1.18 analytics counters (phase 122). Absent while no plane is up, so output is unchanged. */
+	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
 }
@@ -210,6 +213,7 @@ export interface FabricFacts {
 	planes?: PlaneStatusRow[] | undefined;
 	recallEnhance?: RecallEnhanceStats | undefined;
 	cognition?: CognitionStats | undefined;
+	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
@@ -435,6 +439,8 @@ export interface FabricSources {
 	recallEnhanceStats?(): RecallEnhanceStats | null;
 	/** The v1.18 cognition counters (phase 121). Absent or null with every switch off: no field is served. */
 	cognitionStats?(): CognitionStats | null;
+	/** The v1.18 analytics counters (phase 122). Absent or null while no plane is up: no field is served. */
+	analyticsStats?(): AnalyticsStats | null;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */

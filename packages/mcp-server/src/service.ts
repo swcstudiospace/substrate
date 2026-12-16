@@ -241,6 +241,11 @@ import { lightragOp, MAX_LIGHTRAG_TOP_K, probeLightrag, queryForTool, type Light
 import { createTeiClient, teiOp, type TeiClient } from "./planes/tei.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
 import type { ClassVerdict } from "./memory-class.ts";
+import { buildRecallEvent, recallAttribution, recallSeries, type AttributionRow } from "./recall-telemetry.ts";
+import { forecastBurn, type Forecast, type SloTarget } from "./slo-forecast.ts";
+import { buildLineage, type MemoryLineage } from "./memory-lineage.ts";
+import type { AnalyticsStats } from "./extra-planes-analytics.ts";
+import { ANALYTICS_OFF, type AnalyticsSettings } from "./analytics-settings.ts";
 import { anyCognition, CognitionRuntime, type CognitionStats } from "./cognition-runtime.ts";
 import type { PlanHint } from "./plan-hint.ts";
 import { armBelief } from "./confidence-calibration.ts";
@@ -4231,6 +4236,35 @@ export class Substrate {
 		}).catch(() => undefined);
 	}
 
+	// phase-122a:begin
+	/**
+	 * The memory search (see {@link Substrate.searchMemoryCore} for how it answers). With `SUBSTRATE_RECALL_TELEMETRY` on and Redpanda
+	 * up, each search also publishes one telemetry event: a hash of the query and counts, never text. The publish is fire-and-forget
+	 * and cannot change or delay the answer.
+	 */
+	async searchMemory(
+		query: string,
+		scope?: string,
+		limit?: number,
+		includeSuperseded?: boolean,
+		surface = "unattributed",
+		includeExpired?: boolean,
+		repo?: string,
+		ledger: LedgerLinkOptions = {},
+	): Promise<MemorySearchReply> {
+		const analytics = this.extraPlanes?.analytics;
+		if (analytics === undefined || !this.config.analytics.recallTelemetry) return this.searchMemoryCore(query, scope, limit, includeSuperseded, surface, includeExpired, repo, ledger);
+		const startedMs = performance.now();
+		const reply = await this.searchMemoryCore(query, scope, limit, includeSuperseded, surface, includeExpired, repo, ledger);
+		try {
+			analytics.record(buildRecallEvent({ surface, query, scope, entries: reply.entries.length, derived: reply.derived.length, degraded: reply.degraded, latencyMs: performance.now() - startedMs, hybrid: this.config.recallEnhance.hybrid, atMs: Date.now() }));
+		} catch {
+			// telemetry never fails a search
+		}
+		return reply;
+	}
+	// phase-122a:end
+
 	/**
 	 * The list search: governed index entries first, Hindsight hits appended
 	 * after them marked derived (D26-05). A plane outage yields index-only
@@ -4247,7 +4281,7 @@ export class Substrate {
 	 * the nearest reverify, so a cached page never outlives an entry in it.
 	 * `ledger` adds `graph_links` and `causal_chain` (phase 49). It is read after the cache, so the cached merge is the same either way.
 	 */
-	async searchMemory(
+	private async searchMemoryCore(
 		query: string,
 		scope?: string,
 		limit?: number,
@@ -4334,6 +4368,46 @@ export class Substrate {
 			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
 	}
+
+	// phase-122b:begin
+	/** v1.18 phase 122: the telemetry, sink and drift counters, or null while no plane is up. */
+	analyticsStats(): AnalyticsStats | null {
+		return this.extraPlanes?.analytics.stats() ?? null;
+	}
+
+	/** NF23: latency and volume per surface over the last `hours` (1..720), read from ClickHouse. `unavailable` while the plane is off or failing. */
+	async recallAttributionReport(hours = 24): Promise<{ ok: true; rows: AttributionRow[] } | { ok: false; reason: "unavailable" }> {
+		const plane = this.extraPlanes?.clickhouse;
+		if (plane === undefined || plane === null) return { ok: false, reason: "unavailable" };
+		const until = new Date();
+		return recallAttribution(plane, { since: new Date(until.getTime() - Math.min(Math.max(hours, 1), 720) * 3_600_000), until });
+	}
+
+	/** NF26: the burn forecast over the last `hours` of the degraded-rate series; `unknown` with too little data, `unavailable` without ClickHouse. */
+	async sloBurnForecast(target: SloTarget, hours = 24): Promise<Forecast | { state: "unavailable" }> {
+		const plane = this.extraPlanes?.clickhouse;
+		if (plane === undefined || plane === null) return { state: "unavailable" };
+		const until = new Date();
+		const series = await recallSeries(plane, { since: new Date(until.getTime() - Math.min(Math.max(hours, 1), 720) * 3_600_000), until });
+		return series.ok ? forecastBurn(series.points, target) : { state: "unavailable" };
+	}
+
+	/** NF25: the records that vouch for one memory entry, with every gap named. An entry the caller may not read is reported absent. */
+	async memoryLineage(id: string, caller: { surface: string | null; repo?: string | undefined }): Promise<MemoryLineage> {
+		const index = this.index;
+		const reader = { surface: caller.surface ?? "unattributed", repo: normalizeIdentifier(caller.repo), granted: this.memoryGrant(caller.surface) };
+		return buildLineage(id, {
+			entry: async (entryId) => {
+				const entry = index === null ? null : await index.readEntry(entryId);
+				return entry === null || !visibleToCaller(entry.scope, entry.repo, reader) ? null : entry;
+			},
+			receipt: async (entryId) => {
+				const answer = await this.memoryReceiptVerify({ memory_id: entryId }, caller);
+				return answer.state === "verified" ? { state: "verified", anchor_period: answer.anchor_period } : answer.state === "failed" ? { state: "failed", reason: answer.reason } : answer.state === "not_found" ? { state: "not_found" } : { state: "unavailable", reason: answer.reason };
+			},
+		});
+	}
+	// phase-122b:end
 
 	// phase-121d:begin
 	/** v1.18 phase 121: the cognition counters, or null with every switch off. */
@@ -5499,9 +5573,9 @@ export class Substrate {
 	 * v1.18 phase 119: starts the Qdrant, Redpanda and ClickHouse planes and, with `SUBSTRATE_VECTOR_SYNC` on, the embedding sync.
 	 * Every plane off returns at once and constructs nothing. Call before `startFabricDataplane` so the CDC sink is ready.
 	 */
-	async startExtraPlanes(settings: ExtraPlaneSettings): Promise<void> {
+	async startExtraPlanes(settings: ExtraPlaneSettings, analytics: AnalyticsSettings = ANALYTICS_OFF): Promise<void> {
 		if (!anyExtraPlane(settings)) return;
-		const planes = await ExtraPlanes.start(settings);
+		const planes = await ExtraPlanes.start(settings, { analytics, onDriftAlert: (state) => process.stderr.write(`[substrate] embedding drift: bank ${state.bank} moved ${state.drift?.toFixed(3) ?? "?"} from its baseline\n`) });
 		this.extraPlanes = planes;
 		const index = this.index;
 		if (!settings.vectorSync || planes.qdrant === null || index === null) return;
@@ -11788,6 +11862,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.extraPlanes !== null ? { analyticsStats: () => this.extraPlanes?.analytics.stats() ?? null } : {}),
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),

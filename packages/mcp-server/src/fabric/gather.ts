@@ -283,6 +283,7 @@ export async function gatherFabricFacts(
 		planes: (() => { const snaps = sources.planeSnapshots?.(); if (snaps === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in snaps).map((name) => planeRow(name, snaps[name] ?? null, checkedAt)); })(),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,
 		cognition: sources.cognitionStats?.() ?? undefined,
+		analytics: sources.analyticsStats?.() ?? undefined,
 		archive: archiveRowResult,
 		railway,
 		corpus: {
