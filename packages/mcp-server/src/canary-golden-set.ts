@@ -79,8 +79,11 @@ export function parseGoldenSet(value: unknown): GoldenSet | null {
 /** Reads and parses the golden-set file. Missing, unreadable, larger than {@link GOLDEN_SET_MAX_BYTES}, not JSON, or not the shape: `null`. */
 export function loadGoldenSet(path: string): GoldenSet | null {
 	try {
-		if (statSync(path).size > GOLDEN_SET_MAX_BYTES) return null;
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		const stat = statSync(path);
+		if (!stat.isFile() || stat.size > GOLDEN_SET_MAX_BYTES) return null;
+		const buffer = readFileSync(path);
+		if (buffer.length > GOLDEN_SET_MAX_BYTES) return null;
+		const parsed: unknown = JSON.parse(buffer.toString("utf8"));
 		return parseGoldenSet(parsed);
 	} catch {
 		return null;

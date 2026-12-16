@@ -47,6 +47,9 @@ describe("hindsight plane port (MF28)", () => {
 	test("a failed bank is unavailable, and no bank configured is unavailable", async () => {
 		const failing = hindsightPlanePort(["alpha"], async () => ({ ok: false, error: { kind: "timeout", message: "deadline" } }));
 		await expect(failing.topIds("q", 5)).rejects.toThrow("hindsight recall failed");
+		await expect(failing.topIds("q", 5)).rejects.toThrow("alpha");
+		await expect(failing.topIds("q", 5)).rejects.toThrow("timeout");
+		await expect(failing.topIds("q", 5)).rejects.toThrow("deadline");
 		await expect(hindsightPlanePort([], async () => ok(["h1"])).topIds("q", 5)).rejects.toThrow("no bank");
 	});
 });
@@ -55,6 +58,23 @@ describe("lightrag plane port (MF28)", () => {
 	test("names each chunk by its source url, else by its title, in the order the plane returned them", async () => {
 		const port = lightragPlanePort(async () => [chunk("", "Deploy window"), chunk("docs/a.md", "A")]);
 		expect(await port.topIds("q", 5)).toEqual(["Deploy window", "docs/a.md"]);
+	});
+
+	test("trims the returned id and drops chunks with neither a url nor a title", async () => {
+		const port = lightragPlanePort(async () => [
+			chunk("  docs/a.md  ", "A"),
+			chunk("   ", "  Deploy window  "),
+			chunk("", ""),
+			chunk("  ", " "),
+			chunk("docs/b.md", "B"),
+		]);
+		expect(await port.topIds("q", 5)).toEqual(["docs/a.md", "Deploy window", "docs/b.md"]);
+		expect(await port.topIds("q", 2)).toEqual(["docs/a.md", "Deploy window"]);
+	});
+
+	test("an empty id does not take a top-k slot", async () => {
+		const port = lightragPlanePort(async () => [chunk("", ""), chunk("docs/b.md", "B")]);
+		expect(await port.topIds("q", 1)).toEqual(["docs/b.md"]);
 	});
 });
 

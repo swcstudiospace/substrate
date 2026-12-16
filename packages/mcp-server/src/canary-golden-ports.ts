@@ -41,7 +41,7 @@ export function hindsightPlanePort(banks: readonly string[], recall: (bank: stri
 			const ids: string[] = [];
 			for (const bank of banks) {
 				const answer = await recall(bank, query);
-				if (!answer.ok) throw new Error("hindsight recall failed");
+				if (!answer.ok) throw new Error(`hindsight recall failed: bank ${bank} ${answer.error.kind}: ${answer.error.message}`);
 				for (const hit of answer.value) if (!ids.includes(hit.id)) ids.push(hit.id);
 			}
 			return ids.slice(0, k);
@@ -54,7 +54,10 @@ export function lightragPlanePort(query: (question: string, topK: number) => Pro
 	return {
 		topIds: async (question, k) => {
 			const chunks = await query(question, k);
-			return chunks.slice(0, k).map((chunk) => (chunk.sourceUrl.trim() !== "" ? chunk.sourceUrl : chunk.title));
+			return chunks
+				.map((chunk) => (chunk.sourceUrl.trim() !== "" ? chunk.sourceUrl.trim() : chunk.title.trim()))
+				.filter((id) => id !== "")
+				.slice(0, k);
 		},
 	};
 }

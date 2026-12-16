@@ -64,6 +64,10 @@ describe("loadGoldenSet (MF28)", () => {
 		expect(loadGoldenSet(join(dir, "absent.json"))).toBeNull();
 	});
 
+	test("a directory is not a golden set, never read as a file", () => {
+		expect(loadGoldenSet(dir)).toBeNull();
+	});
+
 	test("a valid file loads; invalid JSON and an oversized file are null", () => {
 		const valid = write("valid.json", JSON.stringify({ surface: "substrate", rows: [{ query: "q", expected: { hindsight: ["h1"] } }] }));
 		expect(loadGoldenSet(valid)).toEqual({ surface: "substrate", rows: [{ query: "q", expected: { hindsight: ["h1"] } }] });
