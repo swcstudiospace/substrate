@@ -269,20 +269,32 @@ describe("verification fails closed (MF20)", () => {
 		if (before.state !== "answered" || after.state !== "answered") throw new Error("expected answers, not refusals");
 		expect(before.items).toEqual([]);
 		expect(after.items).toEqual([]);
-		expect(before.as_of_seq).toBe(1);
-		expect(before.chain_head).toBe(hashOf(1));
+		expect(before.as_of_seq).toBe(0);
+		expect(before.chain_head).toBeNull();
 	});
 
-	test("as_of_seq and chain_head describe the full log cut at as_of, and item seq is the log position", async () => {
+	test("as_of_seq, chain_head and item seq count only receipts the caller may read", async () => {
 		const mixed: Fixture = {
 			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_private", recordedAt: at(11) }), receipt({ n: 3, entry: "mem_b", recordedAt: at(12) })],
 			candidates: [candidate("mem_a"), candidate("mem_private", { scope: "agent:other" }), candidate("mem_b")],
 		};
 		const answer = await recallAsOf({ asOf: at(13), query: "text", caller: CALLER }, portsOf(mixed));
 		if (answer.state !== "answered") throw new Error("expected an answer");
-		expect(answer.as_of_seq).toBe(3);
+		expect(answer.as_of_seq).toBe(2);
 		expect(answer.chain_head).toBe(hashOf(3));
-		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([["mem_a", 1], ["mem_b", 3]]);
+		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([["mem_a", 1], ["mem_b", 2]]);
+	});
+
+	test("a private receipt at the head does not move as_of_seq or chain_head", async () => {
+		const mixed: Fixture = {
+			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_private", recordedAt: at(11) })],
+			candidates: [candidate("mem_a"), candidate("mem_private", { scope: "agent:other" })],
+		};
+		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(mixed));
+		if (answer.state !== "answered") throw new Error("expected an answer");
+		expect(answer.as_of_seq).toBe(1);
+		expect(answer.chain_head).toBe(hashOf(1));
+		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([["mem_a", 1]]);
 	});
 
 	test("a port that throws is unavailable, not a partial answer", async () => {

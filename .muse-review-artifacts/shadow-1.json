@@ -1,19 +1,19 @@
 {
-  "briefHash": "a81c675b557fd554492a8c91f24a0314251903dbf84bf00f243cbe667a23310c",
+  "briefHash": "201039007cd5207f18a21d4751a66a5d8358036feefb74f257620cd335bd84b0",
   "verdict": {
-    "briefHash": "a81c675b557fd554492a8c91f24a0314251903dbf84bf00f243cbe667a23310c",
+    "briefHash": "201039007cd5207f18a21d4751a66a5d8358036feefb74f257620cd335bd84b0",
     "repo": "swcstudiospace/substrate",
     "pr": 351,
-    "headSha": "e64dc3dd65caccda19eadea34bab0fc79c0f14de",
+    "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
     "round": 1,
     "score": {
-      "score": 2,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 2,
+      "openMajors": 4,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "e64dc3dd65caccda19eadea34bab0fc79c0f14de",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/index-store.ts deleteEntry restores predecessor with superseded_by=null, but packages/mcp-server/src/service.ts supersessionOf only treats undefined as none, so a restored pred",
-        "body": "packages/mcp-server/src/index-store.ts deleteEntry restores predecessor with superseded_by=null, but packages/mcp-server/src/service.ts supersessionOf only treats undefined as none, so a restored predecessor falls through to successorScopeOf and returns unknown, causing recallAsOf to refuse supersession-unknown for an unsuperseded entry",
+        "title": "packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-server/src/index-store.ts deleteEntry restores the predecessor with superseded_by=nu",
+        "body": "packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-server/src/index-store.ts deleteEntry restores the predecessor with superseded_by=null; the restored entry then resolves to no successor and is reported unknown, causing spurious supersession-unknown refusals in recallAsOf.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "e64dc3dd65caccda19eadea34bab0fc79c0f14de",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-write.ts on receiptOutcome failed unconditionally deletes the (bank,dedupe_key) receipt and awaits deleteEntry/receipt-delete without a deadline even when recordAccepted",
-        "body": "packages/mcp-server/src/memory-write.ts on receiptOutcome failed unconditionally deletes the (bank,dedupe_key) receipt and awaits deleteEntry/receipt-delete without a deadline even when recordAcceptedReceipt failed on find before any insert (insertPromise null), so a transient find timeout removes a pre-existing good receipt and a hung store stalls governMemoryWrite contrary to the deadline guarantee; memory-receipts.ts guards its delete on insertPromise, memory-write.ts does not",
+        "title": "packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt log and verifies only callerVisible/query-matched receipts, contrary to the hea",
+        "body": "packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt log and verifies only callerVisible/query-matched receipts, contrary to the header's every-visible-receipt claim; callers learn the global private-bank write count and last event hash, and broken receipts outside the query do not refuse.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,16 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "e64dc3dd65caccda19eadea34bab0fc79c0f14de",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-write.ts"
-        },
-        "title": "MF21 receipt compensation leaves a denied entry live when a successor already owns the identity, creating a live-readable but unverifiable channel.",
-        "body": "MF21 receipt compensation leaves a denied entry live when a successor already owns the identity, creating a live-readable but unverifiable channel.\n\nChain: 1) Writer submits entry E under a new dedupe key; the gate inserts E then calls recordAcceptedReceipt for its receipt. 2) Before the receipt deadline expires or store error is confirmed, a second write inserts successor E2 whose supersedes names E (same writer or another principal allowed to update that memory). 3) The receipt store stalls or throws, so recordAcceptedReceipt returns failed and governMemoryWrite attempts compensation. 4) IndexStore.deleteEntry sees successor E2 exists and returns false without removing E, leaving E in force. 5) governMemoryWrite returns denied receipt.failed with verified_persisted false but E still exists in memory_entries. 6) Live memory_recall/memory_search read entries, not receipts, so E remains readable to other readers despite the denied verdict. 7) as_of recall cuts the receipt log, where E's receipt never landed, and memory_receipt_verify answers not_found or chain-broken, so E is permanently absent from every receipt-cut surface while staying live-readable.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: IndexStore.deleteEntry independently returns false when a successor names the entry, and memory-time-travel.ts as_of visibility derives solely from the receipt log while live recall derives from entry rows, two separate components that together make the denied entry live but un-time-travelable and unverifiable.\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite beyond the receipt deadline guarantee.",
+        "body": "packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite beyond the receipt deadline guarantee.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -80,16 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "e64dc3dd65caccda19eadea34bab0fc79c0f14de",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-write.ts"
-        },
-        "title": "Receipt-failure compensation deletes a pre-existing good receipt even when the failure occurred before any insert, destroying the prior write's verification record.",
-        "body": "Receipt-failure compensation deletes a pre-existing good receipt even when the failure occurred before any insert, destroying the prior write's verification record.\n\nChain: 1) An earlier accepted write left a good (bank, dedupe_key) receipt in memory_receipts and a ledger write pointing at its entry. 2) A later write under the same bank and key triggers a receipt store failure on find, before any insert is attempted, so recordAcceptedReceipt returns failed with insertPromise still null. 3) governMemoryWrite compensation unconditionally calls receipts.store.delete(bank, key) whenever receiptOutcome is failed and the write is not deduplicated, even though this failure did not come from a late-landed insert by this write. 4) The good receipt row from step 1 is now deleted, while the ledger write and entry remain. 5) memory_receipt_verify by memory_id now finds receipt null but a ledger write present and answers failed chain-broken, and as_of recall no longer sees the receipt in its log, so the prior write becomes unverifiable and invisible historically due to a transient fault on a retry that never created a receipt.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory-receipts.ts recordAcceptedReceipt only deletes when insertPromise is non-null, showing awareness that delete must be gated on a possibly-landed insert, while memory-write.ts deletes unconditionally, a divergence between two independent modules proving the second delete is over-broad.\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "246e8da2935dc2fc076faa90ebf4a429f698ce2c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot repro",
+        "body": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot reproduce the anchored root.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -107,7 +99,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.8"
+        "detail": "score 2 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -117,7 +109,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -132,7 +124,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -236,17 +228,17 @@
         }
       ]
     },
-    "synthesisAt": 1797391031837,
-    "signature": "0a831cac16be97f470c9fabeb3c5479f191ce7285eeedaf8d8a7af66071c4041"
+    "synthesisAt": 1797391390072,
+    "signature": "50fe5892e9335ab49411e61b2405dbe074522ee7245edb3752741bdbc697cb9a"
   },
   "panelScore": {
-    "score": 2,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 2,
+    "openMajors": 4,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -254,10 +246,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
+    "openMajors": 6,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
@@ -283,22 +275,24 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/memory-write.ts|security|MF21 receipt compensation leaves a denied entry live when a successor already owns the identity, creating a live-readabl",
-      "packages/mcp-server/src/memory-write.ts|security|Receipt-failure compensation deletes a pre-existing good receipt even when the failure occurred before any insert, destr",
-      "|correctness|packages/mcp-server/src/index-store.ts deleteEntry restores predecessor with superseded_by=null, but packages/mcp-server",
-      "|correctness|packages/mcp-server/src/memory-write.ts on receiptOutcome failed unconditionally deletes the (bank,dedupe_key) receipt a"
+      "|correctness|packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so ",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts computes as_of_seq and chain_head from the full unfiltered visible receipt",
+      "|correctness|packages/mcp-server/src/memory-write.ts awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hu",
+      "|correctness|packages/mcp-server/src/service.ts supersessionOf only treats superseded_by===undefined as none, while packages/mcp-serv"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/memory-receipts.ts|security|A receipt insert that misses its deadline can still land after the compensation delete, leaving an orphan row that perma",
-      "packages/mcp-server/src/memory-time-travel.ts|correctness|memory-time-travel returns seq = items.length + 1 and as_of_seq = items.length with chain_head from the last query-match",
-      "packages/mcp-server/src/memory-write.ts|correctness|On receiptOutcome failed governMemoryWrite deletes the (bank, dedupe_key) receipt row even when recordAcceptedReceipt fa",
-      "packages/mcp-server/src/memory-write.ts|security|MF21 receipt compensation does not fail closed on the read path when a successor appears: the write is answered denied y"
+      "packages/mcp-server/src/memory-time-travel.ts|security|A single orphan, forgotten, or late-landed receipt poisons MF20 history globally: MF21 leaves the receipt row behind, th",
+      "packages/mcp-server/src/memory-time-travel.ts|security|MF20 exposes global receipt-log metadata (as_of_seq, chain_head, seq) computed before caller filtering, combining with h",
+      "packages/mcp-server/src/memory-time-travel.ts|security|`recallAsOf` computes `as_of_seq` and `chain_head` from the full time-visible receipt log before caller visibility is ap",
+      "packages/mcp-server/src/memory-write.ts|security|MF21 receipt compensation can leave a denied entry live, and MF17 recall then vouches for it as anchored while MF20/MF21",
+      "packages/mcp-server/src/service.ts|correctness|`supersessionOf` treats only `superseded_by === undefined` as no supersession, while `deleteEntry` restores a predecesso",
+      "packages/mcp-server/src/service.ts|security|The MF17 devnet read returns only the memo text, discarding the transaction's error, payer and payer-signed fields, and "
     ]
   },
   "perLens": [
@@ -311,7 +305,7 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -325,9 +319,9 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -339,7 +333,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-e64dc3dd65ca",
+    "runId": "ci-swcstudiospace/substrate-351-246e8da2935d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

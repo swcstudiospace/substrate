@@ -180,7 +180,7 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	}
 	if (refusal !== null) return { state: "refused", reason: refusal };
 
-	const seqOf = new Map<LoggedReceipt, number>(log.map((receipt, index) => [receipt, index + 1]));
+	const seqOf = new Map<LoggedReceipt, number>(callerVisible.map((receipt, index) => [receipt, index + 1]));
 	const items: AsOfItem[] = [];
 	for (const receipt of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
@@ -193,8 +193,8 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: visible.length,
-		chain_head: visible.at(-1)?.event_hash ?? null,
+		as_of_seq: callerVisible.length,
+		chain_head: callerVisible.at(-1)?.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};
 }

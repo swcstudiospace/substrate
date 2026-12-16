@@ -4437,7 +4437,7 @@ export class Substrate {
 	 * private successor only hides the predecessor from its creation on, never for instants before it.
 	 */
 	private async supersessionOf(index: IndexStore, entry: MemoryEntry, asker: MemoryCaller): Promise<AsOfSupersession> {
-		if (entry.superseded_by === undefined) return { state: "none" };
+		if (!entry.superseded_by) return { state: "none" };
 		if (isForgetMarker(entry.superseded_by)) return { state: "forgotten" };
 		const successor = await index.successorScopeOf(entry.id);
 		if (successor === null) return { state: "unknown" };
@@ -4470,16 +4470,21 @@ export class Substrate {
 		} finally {
 			clearTimeout(timer);
 		}
-		const readDevnetMemo = async (txSig: string): Promise<string | null> => {
+		const readDevnetTransaction = async (txSig: string): Promise<TransactionMemo | null> => {
 			try {
 				const rpc = this.rpcOverride ?? createRpc({ url: this.config.solana.rpcUrl, timeoutMs: VERIFY_RPC_TIMEOUT_MS, attempts: VERIFY_RPC_ATTEMPTS, backoffMs: VERIFY_RPC_BACKOFF_MS });
-				const found = (await rpc.transactionMemo(txSig, "finalized")) ?? (await rpc.transactionMemo(txSig, "confirmed"));
-				return found?.memo ?? null;
+				return (await rpc.transactionMemo(txSig, "finalized")) ?? (await rpc.transactionMemo(txSig, "confirmed"));
 			} catch {
 				return null;
 			}
 		};
-		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime, this.config.solana.problem === null ? readDevnetMemo : undefined), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
+		const trustedSigners = new Set<string>();
+		if (this.config.solana.signerSet != null) {
+			for (const entry of this.config.solana.signerSet) trustedSigners.add(entry.pubkey);
+		} else if (this.config.solana.pubkey !== null) {
+			trustedSigners.add(this.config.solana.pubkey);
+		}
+		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime, this.config.solana.problem === null ? readDevnetTransaction : undefined, trustedSigners), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
 		return {
 			...reply,
 			results: reply.results.map((hit, position) => {
