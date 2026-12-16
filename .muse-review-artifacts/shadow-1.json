@@ -1,54 +1,38 @@
 {
-  "briefHash": "f2c2ce4b1ffc686bb11e187be433fc8838fc0f228674f1e59d0792e608625a90",
+  "briefHash": "b1389d1a4ba108f8f631a4aab4ed7ba392f4f7f62de0995e3337e7609b1cdad3",
   "verdict": {
-    "briefHash": "f2c2ce4b1ffc686bb11e187be433fc8838fc0f228674f1e59d0792e608625a90",
+    "briefHash": "b1389d1a4ba108f8f631a4aab4ed7ba392f4f7f62de0995e3337e7609b1cdad3",
     "repo": "swcstudiospace/substrate",
     "pr": 361,
-    "headSha": "3d3dba15ba322e5f7c07f98a754907ad36c77fa4",
+    "headSha": "5c360840d20b06147766a047aa37caa96672f330",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 361,
-        "headSha": "3d3dba15ba322e5f7c07f98a754907ad36c77fa4",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/planes/plane-kit.ts parsePlaneUrl uses /^127\\./ on the hostname, so any domain starting with '127.' e.g. http://127.0.0.1.evil.com is accepted as loopback plaintext; Qdrant api",
-        "body": "packages/mcp-server/src/planes/plane-kit.ts parsePlaneUrl uses /^127\\./ on the hostname, so any domain starting with '127.' e.g. http://127.0.0.1.evil.com is accepted as loopback plaintext; Qdrant api-key and ClickHouse basic auth would then be sent over cleartext to a non-loopback host. Loopback must be validated as an exact IPv4 127.x.x.x address or ::1.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 32 files"
+        "detail": "5 parts across 33 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.75"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -68,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (35 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -77,8 +61,8 @@
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -177,18 +161,20 @@
         }
       ]
     },
-    "synthesisAt": 1797417880964,
-    "signature": "dc815a833a06e5f1204982d2d1bddf55b9b564898a62cced418c03057c712e73"
+    "synthesisAt": 1797418219801,
+    "signature": "4c2ca1eca4e127d4a7921f7df1c883eb695cc39b486e013454b0882e5b536888"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
@@ -219,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (35 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -229,11 +215,9 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|packages/mcp-server/src/planes/plane-kit.ts parsePlaneUrl uses /^127\\./ on the hostname, so any domain starting with '12"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planes/plane-kit.ts|security|parsePlaneUrl tests the hostname with /^127\\./, so http://127.0.0.1.evil.com (and any 127.* suffix) is accepted as loopb"
+      "packages/mcp-server/src/planes/clickhouse.ts|security|assertReadOnlyStatement strips block and line comments before string literals, so a `--` or `/*` inside a single-quoted "
     ]
   },
   "perLens": [
@@ -246,9 +230,9 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -274,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-361-3d3dba15ba32",
+    "runId": "ci-swcstudiospace/substrate-361-5c360840d20b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

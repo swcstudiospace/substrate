@@ -12,6 +12,20 @@ describe("read-only guard", () => {
 		expect(() => assertReadOnlyStatement("  with t as (select 1) select * from t;")).not.toThrow();
 		expect(() => assertReadOnlyStatement("SELECT 'drop table x' AS s -- delete\n")).not.toThrow();
 	});
+	test("tolerates comment markers and quotes inside literals and comments", () => {
+		expect(() => assertReadOnlyStatement("SELECT 'x--y' AS s")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT 'x/*y*/z' AS s")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT 'it''s -- fine' AS s")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT 'it\\'s /* fine */' AS s")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT 1 /* DROP TABLE x */")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT 1 -- DROP TABLE x\n")).not.toThrow();
+		expect(() => assertReadOnlyStatement("SELECT /* ' */ 1 -- '; DROP TABLE x\n")).not.toThrow();
+	});
+	test("does not let comment markers inside literals hide following statements", () => {
+		for (const sql of ["SELECT 'x--'; DROP TABLE substrate_x", "SELECT 'a/*'; DROP TABLE substrate_x; SELECT '*/b'", "SELECT 'it''s--x'; DROP TABLE substrate_x"]) {
+			expect(() => assertReadOnlyStatement(sql)).toThrow(ClickHouseArgumentError);
+		}
+	});
 	test("refuses DDL, DML, multi-statements, comments hiding them, and empties", () => {
 		for (const sql of ["DROP TABLE substrate_x", "INSERT INTO substrate_x VALUES (1)", "SELECT 1; SELECT 2", "SELECT 1; DROP TABLE a", "ALTER TABLE a DELETE WHERE 1", "SELECT /* x */ 1 FROM a WHERE 1 = (SELECT 1) ; TRUNCATE TABLE a", "SYSTEM RELOAD CONFIG", "", "  "]) {
 			expect(() => assertReadOnlyStatement(sql)).toThrow(ClickHouseArgumentError);

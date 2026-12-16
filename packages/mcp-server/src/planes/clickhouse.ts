@@ -42,12 +42,55 @@ export interface ClickHousePort {
 
 const FORBIDDEN = ["INSERT", "ALTER", "DROP", "CREATE", "TRUNCATE", "ATTACH", "DETACH", "RENAME", "OPTIMIZE", "SYSTEM", "GRANT", "REVOKE", "KILL", "DELETE", "UPDATE", "EXCHANGE", "UNDROP"];
 
-/** Removes `--` and block comments and the contents of single-quoted string literals, so keywords inside them are not judged. */
+/**
+ * Removes `--` and block comments and the contents of single-quoted string literals, so keywords inside them are not judged.
+ * Tokenises in one pass: comment markers inside a literal are literal text, and quotes inside a comment are comment text,
+ * so neither can hide a semicolon or a forbidden word that follows outside them.
+ */
 function stripNoise(sql: string): string {
-	return sql
-		.replace(/\/\*[\s\S]*?\*\//g, " ")
-		.replace(/--[^\n]*/g, " ")
-		.replace(/'(?:[^'\\]|\\.|'')*'/g, "''");
+	let out = "";
+	let i = 0;
+	while (i < sql.length) {
+		const c = sql[i]!;
+		const next = sql[i + 1] ?? "";
+		if (c === "'") {
+			out += "''";
+			i++;
+			while (i < sql.length) {
+				const ch = sql[i]!;
+				if (ch === "\\") {
+					i += 2;
+					continue;
+				}
+				if (ch === "'") {
+					if (sql[i + 1] === "'") {
+						i += 2;
+						continue;
+					}
+					i++;
+					break;
+				}
+				i++;
+			}
+			continue;
+		}
+		if (c === "/" && next === "*") {
+			out += " ";
+			i += 2;
+			while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+			i = Math.min(i + 2, sql.length);
+			continue;
+		}
+		if (c === "-" && next === "-") {
+			out += " ";
+			i += 2;
+			while (i < sql.length && sql[i] !== "\n") i++;
+			continue;
+		}
+		out += c;
+		i++;
+	}
+	return out;
 }
 
 /** Accepts exactly one SELECT/WITH statement with no DDL/DML words outside string literals. Throws {@link ClickHouseArgumentError}. */
