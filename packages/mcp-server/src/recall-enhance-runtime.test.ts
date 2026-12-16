@@ -88,6 +88,12 @@ describe("rerank (NF11) and explain (NF15)", () => {
 		expect(r.rt.stats().rerank).toEqual({ runs: 1, moved: 3 });
 		expect(r.rt.stats().explain.traces).toBe(1);
 	});
+	test("duplicate normalized text with hybrid off and rerank on keeps every base entry (NF11)", async () => {
+		const r = await rig({ rerank: true });
+		const base = merged([entry("a", "Use Bun"), entry("b", "use  bun"), entry("c", "other")]);
+		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
+		expect(out.entries.map((e) => e.id)).toEqual(["a", "b", "c"]);
+	});
 	test("no feedback: the order is the caller's order", async () => {
 		const r = await rig({ rerank: true });
 		const base = merged([entry("a", "1"), entry("b", "2")]);

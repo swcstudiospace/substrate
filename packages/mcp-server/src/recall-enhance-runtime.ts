@@ -6,6 +6,7 @@
  * With `SUBSTRATE_RECALL_HYBRID` off and every toggle off nothing here runs (the service builds no runtime).
  */
 import { createHash } from "node:crypto";
+import { grantedToCaller } from "./memory-policy.ts";
 import type { QdrantPlane } from "./planes/qdrant.ts";
 import { collectionNameForBank } from "./vector-collections.ts";
 import type { MemoryEntry, MemoryReadOptions } from "./types.ts";
@@ -17,6 +18,7 @@ import {
 	NegativeRecallMemory,
 	type RankedHit,
 	type RecallEnhanceSettings,
+	RRF_K,
 	SemanticRecallCache,
 	expandQuery,
 	explainOrder,
@@ -121,10 +123,23 @@ export class RecallEnhanceRuntime {
 				if (vector !== null) {
 					const hit = this.semantic.get(input.namespace, vector, epoch, now);
 					if (hit !== null) {
-						this.counters.semHits += 1;
-						return { served: hit };
+						// Re-check servability (TTL, superseded, repo/agent/graph registration) and the
+						// caller's current grant before serving a cached answer: passive expiry or a
+						// revocation must not be served until the 60 s TTL or a local epoch bump.
+						const ids = hit.entries.map((e) => e.id);
+						const resolved = ids.length === 0 ? [] : await this.deps.resolveEntries(ids, input.scope, input.includeSuperseded, input.read);
+						const servableIds = new Set(resolved.map((e) => e.id));
+						const granted = input.read.granted;
+						const derived = granted === undefined ? hit.derived : hit.derived.filter((d) => grantedToCaller(d.scope, d.repo, granted));
+						const revalidated: MergedMemoryResults = { ...hit, entries: hit.entries.filter((e) => servableIds.has(e.id)), derived };
+						if (revalidated.entries.length === hit.entries.length && revalidated.derived.length === hit.derived.length) {
+							this.counters.semHits += 1;
+							return { served: revalidated };
+						}
+						this.counters.semMisses += 1;
+					} else {
+						this.counters.semMisses += 1;
 					}
-					this.counters.semMisses += 1;
 				}
 			}
 		} catch {
@@ -160,7 +175,12 @@ export class RecallEnhanceRuntime {
 			let vectorEntries: MemoryEntry[] = [];
 			if (hybridOn) vectorEntries = await withDeadline(this.vectorLeg(context), HYBRID_DEADLINE_MS, []);
 			const lists = [{ name: "index", hits: indexList }, ...(vectorEntries.length > 0 ? [{ name: "vector", hits: vectorEntries.map((e) => toRanked(e, "vector")) }] : [])];
-			const fused = fuseRrf(lists);
+			// With hybrid off the index list is the only list: fuseRrf would collapse same-normalized-text
+			// hits within it and rebuild the answer from fused keys, dropping base entries (NF11). Build
+			// the fused order by id instead, so rerank only reorders every base entry.
+			const fused: FusedHit[] = !hybridOn
+				? indexList.map((h, i) => ({ ...h, fused: 1 / (RRF_K + i + 1), ranks: { index: i + 1 }, sources: ["index"] }))
+				: fuseRrf(lists);
 			const served: FusedHit[] = s.rerank
 				? rerankHits(fused, { utility: (h) => (h.kind === undefined ? null : this.deps.utilityOfKind(h.kind)), nowMs: this.deps.now() })
 				: fused;
