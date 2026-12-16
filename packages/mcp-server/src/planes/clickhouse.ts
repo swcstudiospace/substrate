@@ -7,6 +7,9 @@
  */
 import { FakeGate, PlaneArgumentError, PlaneCore, type PlaneCallResult, type PlaneBreakerSettings, type PlaneMode, parsePlaneMode, parsePlaneUrl, type FakePortHooks } from "./plane-kit.ts";
 
+/** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
+const HTTP_ABORT_MS = 30_000;
+
 export type ClickHouseMode = PlaneMode;
 export const parseClickHouseMode = (raw: string | undefined): ClickHouseMode => parsePlaneMode("SUBSTRATE_CLICKHOUSE", raw);
 
@@ -212,8 +215,16 @@ export function createFakeClickHousePort(): FakeClickHousePort {
 	return fake;
 }
 
+/** One JSONEachRow line must be an object; anything else is a malformed response and a port failure. */
+function asRow(value: unknown): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("clickhouse returned a row that is not an object");
+	return value as Record<string, unknown>;
+}
+
 /** The live adapter over the ClickHouse HTTP interface. Credentials are applied at call time and never logged. */
 export function createClickHousePort(url: string, auth: { user?: string | undefined; password?: string | undefined}, fetchImpl: typeof fetch = fetch): ClickHousePort {
+	/** Every request is aborted after the hard ceiling, so a hung server never leaves a socket open past the plane deadline's bookkeeping. */
+	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
 	const headers: Record<string, string> = {};
 	if (auth.user !== undefined && auth.user !== "") headers.authorization = `Basic ${btoa(`${auth.user}:${auth.password ?? ""}`)}`;
 	const ok = async (response: Response): Promise<Response> => {
@@ -223,17 +234,17 @@ export function createClickHousePort(url: string, auth: { user?: string | undefi
 	return {
 		async insert(table, rows) {
 			const query = encodeURIComponent(`INSERT INTO ${table} FORMAT JSONEachRow`);
-			await ok(await fetchImpl(`${url}/?query=${query}`, { method: "POST", headers, body: rows.map((r) => JSON.stringify(r)).join("\n") }));
+			await ok(await http(`${url}/?query=${query}`, { method: "POST", headers, body: rows.map((r) => JSON.stringify(r)).join("\n") }));
 		},
 		async query(sql, params, limits) {
 			const search = new URLSearchParams({ default_format: "JSONEachRow", readonly: "1", max_result_rows: String(limits.maxResultRows), result_overflow_mode: "break", max_execution_time: String(limits.maxExecutionSeconds) });
 			for (const [k, v] of Object.entries(params)) search.set(`param_${k}`, String(v));
-			const response = await ok(await fetchImpl(`${url}/?${search.toString()}`, { method: "POST", headers, body: sql }));
+			const response = await ok(await http(`${url}/?${search.toString()}`, { method: "POST", headers, body: sql }));
 			const text = (await response.text()).trim();
-			return text === "" ? [] : text.split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+			return text === "" ? [] : text.split("\n").map((line) => asRow(JSON.parse(line) as unknown));
 		},
 		async probe() {
-			await ok(await fetchImpl(`${url}/ping`, { headers }));
+			await ok(await http(`${url}/ping`, { headers }));
 		},
 		async close() {},
 	};

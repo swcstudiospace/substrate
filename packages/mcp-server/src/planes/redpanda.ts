@@ -8,6 +8,9 @@
  */
 import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
+/** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
+const HTTP_ABORT_MS = 30_000;
+
 export type RedpandaMode = PlaneMode;
 export const parseRedpandaMode = (raw: string | undefined): RedpandaMode => parsePlaneMode("SUBSTRATE_REDPANDA", raw);
 
@@ -189,6 +192,8 @@ const KAFKA_JSON = "application/vnd.kafka.json.v2+json";
 
 /** The live adapter over the Redpanda HTTP Proxy (pandaproxy). One consumer instance per group, created on first poll. */
 export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = fetch): RedpandaPort {
+	/** Every request is aborted after the hard ceiling, so a hung server never leaves a socket open past the plane deadline's bookkeeping. */
+	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
 	const instances = new Map<string, { base: string; topics: string }>();
 	const json = async (response: Response): Promise<unknown> => {
 		if (!response.ok) throw new Error(`redpanda http ${response.status}`);
@@ -199,30 +204,30 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		const wanted = [...topics].sort().join(",");
 		const have = instances.get(group);
 		if (have !== undefined && have.topics === wanted) return have.base;
-		const created = (await json(await fetchImpl(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }) }))) as { base_uri: string };
-		await json(await fetchImpl(`${created.base_uri}/subscription`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ topics }) }));
+		const created = (await json(await http(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }) }))) as { base_uri: string };
+		await json(await http(`${created.base_uri}/subscription`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ topics }) }));
 		instances.set(group, { base: created.base_uri, topics: wanted });
 		return created.base_uri;
 	};
 	return {
 		async produce(topic, records) {
-			await json(await fetchImpl(`${proxyUrl}/topics/${encodeURIComponent(topic)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ records: records.map((r) => ({ key: r.key, value: { dedupe_key: r.dedupeKey, body: r.value } })) }) }));
+			await json(await http(`${proxyUrl}/topics/${encodeURIComponent(topic)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ records: records.map((r) => ({ key: r.key, value: { dedupe_key: r.dedupeKey, body: r.value } })) }) }));
 		},
 		async poll(group, topics, max, timeoutMs) {
 			const base = await instanceFor(group, topics);
-			const rows = (await json(await fetchImpl(`${base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key: string; body: string } }[];
+			const rows = (await json(await http(`${base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key: string; body: string } }[];
 			return rows.slice(0, max).map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value.body, dedupeKey: r.value.dedupe_key }));
 		},
 		async commit(group, offsets) {
 			const have = instances.get(group);
 			if (have === undefined) throw new Error("no consumer instance for group");
-			await json(await fetchImpl(`${have.base}/offsets`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }) }));
+			await json(await http(`${have.base}/offsets`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }) }));
 		},
 		async probe() {
-			await json(await fetchImpl(`${proxyUrl}/brokers`));
+			await json(await http(`${proxyUrl}/brokers`));
 		},
 		async close() {
-			for (const { base } of instances.values()) await fetchImpl(base, { method: "DELETE", headers: { "content-type": KAFKA_JSON } }).catch(() => undefined);
+			for (const { base } of instances.values()) await http(base, { method: "DELETE", headers: { "content-type": KAFKA_JSON } }).catch(() => undefined);
 			instances.clear();
 		},
 	};

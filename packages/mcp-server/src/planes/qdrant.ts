@@ -7,6 +7,9 @@
  */
 import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
+/** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
+const HTTP_ABORT_MS = 30_000;
+
 export type QdrantMode = PlaneMode;
 export const parseQdrantMode = (raw: string | undefined): QdrantMode => parsePlaneMode("SUBSTRATE_QDRANT", raw);
 
@@ -207,10 +210,12 @@ const toFilter = (filter: Readonly<Record<string, string | number | boolean>> | 
 
 /** The live adapter over Qdrant REST. The API key travels in the `api-key` header only and is never logged. */
 export function createQdrantPort(url: string, apiKey: string | undefined, fetchImpl: typeof fetch = fetch): QdrantPort {
+	/** Every request is aborted after the hard ceiling, so a hung server never leaves a socket open past the plane deadline's bookkeeping. */
+	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
 	const headers: Record<string, string> = { "content-type": "application/json" };
 	if (apiKey !== undefined && apiKey !== "") headers["api-key"] = apiKey;
 	const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> => {
-		const response = await fetchImpl(`${url}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+		const response = await http(`${url}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 		const text = await response.text();
 		return { status: response.status, json: text === "" ? null : (JSON.parse(text) as unknown) };
 	};
