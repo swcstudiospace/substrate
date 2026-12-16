@@ -182,20 +182,19 @@ export class FakeStore implements MemoryStore {
 	}
 
 	async deleteEntry(entryId: string): Promise<boolean> {
-		for (const row of this.rows.values()) {
-			if (row.entry.supersedes === entryId) return false;
-		}
+		// Mirror IndexStore: remove even while a successor names it, re-pointing the predecessor to the successor so exactly one row stays in force.
+		const successor = [...this.rows.values()].find((row) => row.entry.supersedes === entryId)?.entry.id;
 		let removed = false;
 		for (const [key, row] of [...this.rows]) {
 			if (row.entry.id !== entryId) continue;
 			this.rows.delete(key);
 			removed = true;
 		}
-		if (!removed) return true;
+		if (!removed) return false;
 		for (const row of this.rows.values()) {
 			if (row.entry.superseded_by === entryId) {
 				const { superseded_by: _restored, ...restored } = row.entry;
-				row.entry = restored;
+				row.entry = successor === undefined ? restored : { ...restored, superseded_by: successor };
 			}
 		}
 		for (const record of this.writes.values()) {

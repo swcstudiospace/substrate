@@ -24,7 +24,7 @@
  * What "anchored" means here: the anchors row exists and its root and count are reproduced by the
  * event's own leaves. The transaction is the row's `tx_sig`; it is not re-read from the cluster here.
  */
-import { hourIso, hourStart, merkleProofHex, merkleRootHex, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
+import { hourIso, hourStart, merkleProofHex, merkleRootHex, parseMemo, verifyMerkleProofAgainstCommitment, type MerkleProofHex } from "@substrate/ledger";
 import type { AnchorRow, GreptimeClient } from "./greptime.ts";
 import { DEFAULT_MAX_LEAVES } from "./checkpoint-verify.ts";
 
@@ -67,6 +67,8 @@ export interface AnchorProvenancePorts {
 	readAnchorRow(periodStartMs: number): Promise<AnchorRow | null>;
 	/** The event hashes of the hour starting at `periodStartMs`, in ingest order, at most `limit`. */
 	listHourLeafHashes(periodStartMs: number, limit: number): Promise<readonly string[]>;
+	/** The devnet memo for the hour's anchor transaction, or null when unreadable. Optional: absent skips the memo check. */
+	readMemo?(txSig: string): Promise<string | null>;
 }
 
 export interface AttachAnchorProvenanceDeps extends AnchorProvenancePorts {
@@ -90,10 +92,11 @@ interface AnchoredHour {
 export type AnchorLedgerReads = Pick<GreptimeClient, "anchorForPeriod" | "hourLeaves">;
 
 /** The anchor ports over the existing Greptime reads: the row (`anchorForPeriod`) and the first `limit` leaves of the hour (`hourLeaves`). */
-export function anchorPortsOver(ledger: AnchorLedgerReads): AnchorProvenancePorts {
+export function anchorPortsOver(ledger: AnchorLedgerReads, readMemo?: (txSig: string) => Promise<string | null>): AnchorProvenancePorts {
 	return {
 		readAnchorRow: (periodStartMs) => ledger.anchorForPeriod(periodStartMs),
 		listHourLeafHashes: async (periodStartMs, limit) => (await ledger.hourLeaves(periodStartMs)).slice(0, limit).map((leaf) => leaf.hash),
+		...(readMemo === undefined ? {} : { readMemo }),
 	};
 }
 
@@ -118,7 +121,17 @@ async function loadHour(ports: AnchorProvenancePorts, periodStartMs: number): Pr
 		if (!SIGNATURE_RE.test(row.tx_sig)) return null;
 		const leaves = await ports.listHourLeafHashes(periodStartMs, row.event_count);
 		if (leaves.length !== row.event_count) return null;
-		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: rootReproduced(leaves, row.root, row.event_count) };
+		// The Greptime leaves alone do not vouch for an hour: a rewritten row+leaves for an old hour would verify. Also check the devnet memo when a memo port is wired.
+		const leavesOk = rootReproduced(leaves, row.root, row.event_count);
+		if (!leavesOk) return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: false };
+		if (ports.readMemo !== undefined) {
+			const memo = await ports.readMemo(row.tx_sig);
+			const parsed = memo === null ? null : parseMemo(memo);
+			if (parsed === null || parsed.rootHex !== row.root || parsed.periodStartMs !== periodStartMs) {
+				return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: false };
+			}
+		}
+		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: true };
 	} catch {
 		return null;
 	}

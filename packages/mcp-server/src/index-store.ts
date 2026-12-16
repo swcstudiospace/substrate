@@ -3033,12 +3033,13 @@ export class IndexStore implements MemoryStore {
 	async deleteEntry(entryId: string): Promise<boolean> {
 		return (await this.sql.begin(async (tx: SQL) => {
 			const writeKey = (await tx`
-				select idempotency_key from memory_writes where entry_id = ${entryId} limit 1`) as Array<Record<string, unknown>>;
+				select idempotency_key, entry_hash from memory_writes where entry_id = ${entryId} limit 1`) as Array<Record<string, unknown>>;
 			const successor = (await tx`
 				select id from memory_entries where supersedes = ${entryId} limit 1`) as Array<Record<string, unknown>>;
 			const removed = (await tx`
 				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
-			if (removed.length === 0) return true;
+			// F-22: still run receipt cleanup even when the entry is already gone, and report false so the gate chooses the stored wording.
+			const gone = removed.length === 0;
 			const next = successor[0]?.id as string | undefined;
 			if (next === undefined) {
 				await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
@@ -3051,10 +3052,19 @@ export class IndexStore implements MemoryStore {
 				const hasReceipts = (await tx`
 					select to_regclass('memory_receipts') is not null as present`) as Array<Record<string, unknown>>;
 				if ((hasReceipts[0] as { present?: unknown } | undefined)?.present === true) {
-					await tx`delete from memory_receipts where dedupe_key = ${key}`;
+					const entryHash = writeKey[0]?.entry_hash as string | undefined;
+					const bankRows =
+						entryHash === undefined
+							? []
+							: ((await tx`
+						select bank from memory_receipts where dedupe_key = ${key} and event_hash = ${entryHash} limit 1`) as Array<Record<string, unknown>>);
+					const bank = bankRows[0]?.bank as string | undefined;
+					if (bank !== undefined) {
+						await tx`delete from memory_receipts where bank = ${bank} and dedupe_key = ${key}`;
+					}
 				}
 			}
-			return true;
+			return !gone;
 		})) as boolean;
 	}
 
