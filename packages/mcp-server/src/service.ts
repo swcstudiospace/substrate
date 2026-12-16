@@ -4371,7 +4371,19 @@ export class Substrate {
 		const index = this.index;
 		const greptime = this.greptime;
 		if (!this.config.recallAnchorProof || index === null || greptime === null || reply.results.length === 0) return reply;
-		const items = await Promise.all(reply.results.map((hit) => this.anchorItemFor(index, greptime, hit).catch((): AnchorableItem => ({}))));
+		const built = Promise.all(reply.results.map((hit) => this.anchorItemFor(index, greptime, hit).catch((): AnchorableItem => ({}))));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expired = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => reject(new Error(`anchor lookup deadline of ${ANCHOR_LOOKUP_DEADLINE_MS} ms exceeded`)), ANCHOR_LOOKUP_DEADLINE_MS);
+		});
+		let items: AnchorableItem[];
+		try {
+			items = await Promise.race([built, expired]);
+		} catch {
+			return reply;
+		} finally {
+			clearTimeout(timer);
+		}
 		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
 		return {
 			...reply,

@@ -11,7 +11,7 @@
 
 Make recall and memory writes verifiable against the ledger, with every new behavior behind a flag that defaults off. With all four flags off, output and SQL are byte-identical to today.
 
-1. **MF21, memory receipts.** One row per accepted memory write in `memory_receipts` (migration step 66), keyed by `(bank, dedupe_key)`. The writer inserts with `on conflict do nothing`, so a repeated write records one receipt. The store is fail-open: a receipt failure never fails the memory write. A new read-only tool, `memory_receipt_verify`, checks one receipt against its ledger write, its bank and a recomputed digest. The existing `memory_verify` is unchanged.
+1. **MF21, memory receipts.** One row per accepted memory write in `memory_receipts` (migration step 66), keyed by `(bank, dedupe_key)`. The writer inserts with `on conflict do nothing`, so a repeated write records one receipt. The store is fail-closed: a receipt failure is answered denied with receipt.failed, never silently accepted. A new read-only tool, `memory_receipt_verify`, checks one receipt against its ledger write, its bank and a recomputed digest. The existing `memory_verify` is unchanged.
 2. **MF20, `as_of` recall.** `memory_recall` with `as_of` answers from the receipt log as of an instant.
 3. **MF17, anchor proof.** Each recall hit carries `provenance.anchor` from the existing anchors rows: a verified inclusion proof, `pending`, or `failed` when the hour's stored leaves do not reproduce the anchored root.
 4. **MF18, devnet submitter.** The Anda ledger submitter sends the decision memo to devnet behind its own flag.
