@@ -195,6 +195,26 @@ describe("lessons: supersession and idempotency", () => {
 		expect(store.entries()[0]?.superseded_by).toBe(store.standing()[0]?.id);
 	});
 
+	test("a second outcome with the same sources is written, not already-recorded", async () => {
+		const store = new LessonStore();
+		await writeLesson(lesson("Migrations run before deploy.", ["sess-1"]), deps(store, "enforce"));
+		const other = { ...lesson("Deploys wait for green.", ["sess-1"]), outcome: "failed" };
+		const second = await writeLesson(other, deps(store, "enforce"));
+		expect(second).toMatchObject({ outcome: "written" });
+		expect(store.entries()).toHaveLength(2);
+		expect(store.standing()).toHaveLength(2);
+	});
+
+	test("a corrected claim with the same sources supersedes, not already-recorded", async () => {
+		const store = new LessonStore();
+		await writeLesson(lesson("Migrations run before deploy.", ["sess-1"]), deps(store, "enforce"));
+		const corrected = await writeLesson(lesson("Deploys run before migrations.", ["sess-1"]), deps(store, "enforce"));
+		expect(corrected).toMatchObject({ outcome: "written" });
+		expect(store.entries()).toHaveLength(2);
+		expect(store.standing()).toHaveLength(1);
+		expect(store.standing()[0]?.text).toContain("Deploys run before migrations.");
+	});
+
 	test("a re-run with the same sources writes nothing new", async () => {
 		const store = new LessonStore();
 		const candidate = lesson("Migrations run before deploy.", ["sess-1"]);

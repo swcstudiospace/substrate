@@ -9,7 +9,7 @@
  *   3. Contradiction (MF11). A standing lesson on the same subject with a different claim is superseded, never duplicated: the
  *      write runs under the gate's `lww` plan, which retires the standing row in the same insert. The same claim writes nothing.
  *
- * The idempotency key is derived from the lane and the source ids, so a re-run with the same sources replays and writes nothing.
+ * The idempotency key is derived from the lane, outcome, claim and source ids, so a re-run of the same lesson replays and writes nothing.
  *
  * The lessons bank is the subject namespace `lessons:<lane>:<outcome>` at the lane's own `agent:` scope. The gate has no bank
  * field; a writer's Hindsight bank is wired in service.ts, so the bank is named here. Provenance is stored in the text
@@ -199,7 +199,7 @@ export async function writeLesson(candidate: LessonCandidate, deps: LessonDeps):
 	const identity = conflictKey(scope, "fact", subject);
 	if (identity === null) return refused("input-missing");
 	const stored = `${LESSON_TEXT_PREFIX}${claim}${SOURCES_MARK}${sources.join(", ")}]`;
-	const key = `lesson_${sha256Hex(canonicalJson({ lane, sources }))}`;
+	const key = `lesson_${sha256Hex(canonicalJson({ lane, outcome, claim, sources }))}`;
 
 	const findWrite = store.findWrite?.bind(store);
 	if (findWrite !== undefined) {

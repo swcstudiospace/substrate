@@ -204,6 +204,7 @@ describe("buildSchemaSql", () => {
 		expect(joined).toContain("FROM substrate_warehouse.wh_anda_fsm_snapshots GROUP BY day, lifecycle");
 		expect(joined).toContain("coalesce(avg(latency_ms), 0) AS avg_latency_ms");
 		expect(joined).toContain("coalesce(avg(hit_count), 0) AS avg_hit_count");
+		expect(joined).toContain("GREATEST(0, datediff('day', mem.newest_at, now())) AS staleness_days");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS latency_ms BIGINT");
 		expect(joined).toContain("ADD COLUMN IF NOT EXISTS hit_count BIGINT");
 		const alterAt = statements.findIndex((sql) => sql.startsWith("ALTER TABLE substrate_warehouse.wh_events ADD COLUMN IF NOT EXISTS hash STRING"));
