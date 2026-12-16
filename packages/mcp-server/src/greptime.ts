@@ -592,6 +592,25 @@ export interface AndaRecallRunRow {
 	latencyMs?: number | null;
 }
 
+/**
+ * One row of `anda_sleep_runs` (MF12): one sleep decision phase under a run id. A run writes a `due` row before
+ * the settlement is requested and a `settled` or `refused` row after it; counts only, never memory text.
+ */
+export interface AndaSleepRunRow {
+	run_id: string;
+	at: string;
+	/** The F4 scope the decision mapped to: `daydream`, `quick` or `full`. */
+	scope: string;
+	phase: "due" | "settled" | "refused";
+	/** The nexus's closed refusal reason on a `refused` row; null otherwise. */
+	reason: string | null;
+	/** Concepts formed since the last sleep, as the decision was made from. */
+	formed_since_last: number;
+	corrections: number | null;
+	archived: number | null;
+	commitments_due: number | null;
+}
+
 /** One row of `graph_chain_leaves`: an event's place in its (graph, session) chain for one hour (D73-02). */
 export interface GraphChainLeafRow {
 	period_start: string;
@@ -1142,6 +1161,14 @@ export class GreptimeClient {
 			await this.send(`ALTER TABLE "anda_recall_runs" ADD COLUMN IF NOT EXISTS "latency_ms" BIGINT`, this.timeoutMs, "alter");
 		} catch (cause) {
 			warnings.push(`anda_recall_runs latency_ms column not added: ${String(cause)}`);
+		}
+
+		try {
+			await this.sql(
+				`CREATE TABLE IF NOT EXISTS "anda_sleep_runs" ("ts" TIMESTAMP TIME INDEX, "run_id" STRING, "scope" STRING, "phase" STRING, "reason" STRING, "formed_since_last" BIGINT, "corrections" BIGINT, "archived" BIGINT, "commitments_due" BIGINT) WITH ('append_mode' = 'true')`,
+			);
+		} catch (cause) {
+			warnings.push(`anda_sleep_runs not created in append_mode: ${String(cause)}`);
 		}
 
 		await this.sql(`
@@ -2058,6 +2085,23 @@ export class GreptimeClient {
 				`${v(row.at)}, ${v(row.run_id)}, ${v(row.query_hash)}, ${v(row.space)}, ${v(row.state)}, ${v(row.hit_count)}, ` +
 				`${v(row.sources_used)}, ${v(row.cache)}, ${v(row.nexus)}, ${v(row.parity)}, ${v(row.latencyMs ?? null)})`,
 		);
+	}
+
+	/** Record one sleep decision phase (MF12's `anda_sleep_runs` sink). Append-only, like every ledger write. */
+	async insertAndaSleepRun(row: AndaSleepRunRow): Promise<void> {
+		await this.sql(
+			`INSERT INTO "anda_sleep_runs" ("ts", "run_id", "scope", "phase", "reason", "formed_since_last", "corrections", "archived", "commitments_due") VALUES (` +
+				`${this.q(row.at)}, ${this.q(row.run_id)}, ${this.q(row.scope)}, ${this.q(row.phase)}, ${this.q(row.reason)}, ${this.q(row.formed_since_last)}, ` +
+				`${this.q(row.corrections)}, ${this.q(row.archived)}, ${this.q(row.commitments_due)})`,
+		);
+	}
+
+	/** The time of the newest settled sleep run for `scope` (any scope when null), as an ISO instant; null when none has settled. */
+	async latestAndaSleepSettled(scope: string | null): Promise<string | null> {
+		const filter = scope === null ? "" : ` AND "scope" = ${this.q(scope)}`;
+		const rows = await this.sql(`SELECT "ts" FROM "anda_sleep_runs" WHERE "phase" = 'settled'${filter} ORDER BY "ts" DESC LIMIT 1`);
+		const row = rows[0];
+		return row === undefined ? null : isoTime(row.ts);
 	}
 
 	/** The newest composed-recall run rows, newest first — the operator's Wave B shadow evidence. */

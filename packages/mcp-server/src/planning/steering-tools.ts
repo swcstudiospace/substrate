@@ -11,6 +11,8 @@ import { acknowledgeFingerprint, keyedDirectiveId, queueFingerprint, type QueueR
 import type { LiveSessionAccess, LiveSessionAuthority, LiveSessionCaller, LiveSessionOperation, LiveSessionSnapshot } from "./steering-sessions-store.ts";
 import { sessionStateForAcknowledgement, type SessionStatePort, type SteeringAcknowledgeReply } from "./steering-delivery.ts";
 import { errnoCode } from "./index.ts";
+// phase-114b: the attention id prefix, so an acknowledgement can name an attention item as derived.
+import { ATTENTION_DIRECTIVE_PREFIX } from "../anda-attention.ts";
 import type { SteeringDurableReplies, SteeringKeyedQueueSaved } from "./steering-store.ts";
 import type { SteeringKeyedRequest } from "./steering.ts";
 import { STEERING_ACTIONS, STEERING_BODY_MAX, STEERING_OUTCOMES, STEERING_PRIORITIES, type SteeringAckReason, type SteeringClock, type SteeringConfigError, type SteeringDirective, type SteeringError, type SteeringInbox, type SteeringOutcome } from "./steering.ts";
@@ -322,6 +324,9 @@ export async function acknowledgeSteeringWithState(
 	dispatch?: PreparedLiveDispatch,
 	transport: AuditTransport = "mcp",
 ): Promise<SteeringAcknowledgeReply> {
+	// phase-114b: an attention item is derived from the Nexus and has no inbox record, so the boundary cannot resolve it. Refused here with the reason, before any session read.
+	if (typeof input.directive_id !== "string" || input.directive_id.length === 0) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["directive_id must be a non-empty string"] } };
+	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
 	try {
 		return await wiring.executeLiveCall<SteeringAcknowledgeReply>({
 			caller,
