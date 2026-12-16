@@ -368,6 +368,12 @@ export interface MigrationStep {
 	 * DDL Postgres refuses inside a transaction block, such as `create index concurrently`. Absent is transactional.
 	 */
 	transactional?: false;
+	/**
+	 * The index a non-transactional step builds concurrently. Before the step runs, `migrate()` drops that index only when it is
+	 * INVALID (the leftover of a failed concurrent build), so the step's own guard passes and the build runs again. A valid index is
+	 * never dropped. Absent: no recovery. The step SQL is unchanged, so its digest is unchanged.
+	 */
+	recoverInvalidIndex?: string;
 }
 
 /** The first version that must declare `down` and `phase`. Steps 1..32 predate the convention and are frozen as they are. */
@@ -1059,16 +1065,17 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// Forgotten-at index built without a table lock (v1.8 phase 78, after step 47). Step 47 builds the same index non-concurrently
 	// inside its transaction, which holds ACCESS EXCLUSIVE on `memory_entries` for the build. This step builds it CONCURRENTLY, outside
 	// any transaction (`transactional: false`), and is a no-op where a valid index already exists. A failed concurrent build leaves an
-	// INVALID index that `if not exists` would skip. This step never drops an index: it raises when it finds one INVALID, so the migration
-	// is refused and nothing is skipped silently. The operator drops that index by hand (docs/runbooks/rollback-compat.md, "forget time"), then
-	// restarts; the build below then runs. The ledger row is written after the build succeeds, so a failure is retried on the next boot.
+	// INVALID index that `if not exists` would skip. `recoverInvalidIndex` names this index: `migrate()` drops an INVALID copy before the step
+	// runs, so the guard below passes in the normal case. The guard still raises if an INVALID index survives the drop, so nothing is skipped
+	// silently. A valid index is never dropped. The ledger row is written after the build succeeds, so a failure is retried on the next boot.
 	// Step 47 is unchanged: its text is digest-pinned.
-	// OPERATORS: the build can outlast migrate's statement_timeout on a large table; then it fails and leaves an invalid index, and every
-	// boot refuses until an operator runs `drop index concurrently if exists memory_forgotten_at_idx`. Rehearse on a restored dump before production.
+	// OPERATORS: a build that outlasts migrate's statement_timeout on a large table leaves an invalid index; the next boot drops it and builds
+	// again. Rehearse on a restored dump before production.
 	{
 		version: 48,
 		name: "memory_entries_forgotten_at_index_concurrent",
 		transactional: false,
+		recoverInvalidIndex: "memory_forgotten_at_idx",
 		phase: "expand",
 		down: `drop index if exists memory_forgotten_at_idx`,
 		sql: `
@@ -1655,6 +1662,19 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// phase-116c:end
  ];
 
+/**
+ * Drops the index `name` only when it is INVALID. A valid index is left alone. The name is an identifier from a migration step, and it
+ * is checked to be a plain identifier before it is spliced into the statement.
+ */
+async function dropInvalidIndex(sql: SQL, name: string): Promise<void> {
+	if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`index name is not a plain identifier: ${name}`);
+	const invalid = await sql`
+		select 1 from pg_index
+		join pg_class on pg_class.oid = pg_index.indexrelid
+		where pg_class.relname = ${name} and not pg_index.indisvalid`;
+	if (invalid.length > 0) await sql.unsafe(`drop index concurrently if exists ${name}`);
+}
+
 /** The steps `migrate()` runs for these opt-ins, in version order. A step whose opt-in is off is left out and not ledgered. */
 export function applicableMigrationSteps(optIns: MigrationOptIns): ReadonlyArray<(typeof MIGRATION_STEPS)[number]> {
 	return MIGRATION_STEPS.filter((step) => step.optIn === undefined || optIns[step.optIn]);
@@ -2050,6 +2070,7 @@ export class IndexStore implements MemoryStore {
 				if (present.length > 0) continue;
 				if (step.transactional === false) {
 					// Outside any transaction: each statement is sent alone (see migrationStatements). The DDL lock_timeout set above applies.
+					if (step.recoverInvalidIndex !== undefined) await dropInvalidIndex(reserved, step.recoverInvalidIndex);
 					for (const statement of migrationStatements(step.sql)) await reserved.unsafe(statement);
 					await reserved`insert into schema_migrations (version, name) values (${step.version}, ${step.name})`;
 					continue;
