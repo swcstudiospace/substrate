@@ -160,6 +160,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// v1.6 (phases 59 and 60): anchor verification reads. They read the ledger and devnet and write nothing, like `events_verify`.
 	"checkpoint_verify",
 	"memory_verify",
+	// v1.17 (phase 115, MF21): the receipt verifier is a read like `memory_verify`: it reads the receipt table and the ledger and writes nothing.
+	"memory_receipt_verify",
 	// v1.6 (phase 61): session rollback. The plan is a read. A checkpoint is one ledger note, the nearest write to `events_emit`:
 	// the client journals an unrecorded checkpoint and re-offers it, so an unwritable audit file must not fail the agent's turn over it.
 	"session_rollback_plan",

@@ -71,6 +71,8 @@ import { MAX_QUERY_LIMIT, type AnchorRow, type GreptimeClient } from "./greptime
 import { parseReanchorPayload, type ReanchorPayload } from "./reanchor-plan.ts";
 import { redact } from "./redact.ts";
 import type { SubstrateEvent } from "./types.ts";
+import type { HeadSources } from "./anchor-divergence.ts";
+import type { TimescaleLedger } from "./timescale-ledger.ts";
 
 /** How far back a checkpoint id is searched on the caller's surface when no session is named. */
 export const CKPT_LOOKUP_WINDOW_MS = 7 * 24 * 3_600_000;
@@ -107,6 +109,8 @@ export interface AnchorVerifyPorts {
 	operatorSurfaces: ReadonlySet<string>;
 	/** Epoch milliseconds. */
 	nowMs: () => number;
+	/** The Timescale index's event ledger, read by the anchor divergence detector for the index's head. Null or absent when it is not configured. */
+	timescale?: Pick<TimescaleLedger, "hourLeaves"> | null;
 }
 
 /** Where a checkpoint id is searched: the caller's session, else the caller's surface. */
@@ -163,6 +167,21 @@ export function anchorVerifyBlocker(ports: Pick<AnchorVerifyPorts, "ledger" | "s
 	// A configured signer set replaces the public key as the bootstrap, so the key is only required when there is no set.
 	if (ports.solana.pubkey === null && (ports.solana.signerSet ?? null) === null) return "Solana is not configured (SOLANA_ANCHOR_PUBKEY is unset), so no anchor can be checked against devnet";
 	return null;
+}
+
+/** The ledger sources the divergence detector reads: the verifier's own ledger, index and devnet ports, with the devnet guard's RPC URL. */
+export function divergenceSources(ports: AnchorVerifyPorts, rpcUrl: string): HeadSources {
+	const trusted = new Set<string>();
+	if (ports.solana.signerSet != null) {
+		for (const entry of ports.solana.signerSet) trusted.add(entry.pubkey);
+	} else if (ports.solana.pubkey !== null) {
+		trusted.add(ports.solana.pubkey);
+	}
+	return {
+		greptime: ports.ledger,
+		timescale: ports.timescale ?? null,
+		devnet: { rpcUrl, rpc: ports.rpc, configured: anchorVerifyBlocker(ports) === null, trustedSigners: trusted },
+	};
 }
 
 function eventOf(ports: AnchorVerifyPorts, row: Record<string, unknown>): SubstrateEvent {

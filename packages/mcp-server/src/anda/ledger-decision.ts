@@ -36,7 +36,7 @@ import { assertDevnetRpcUrl, domainDigestHex } from "@substrate/ledger";
 import { type OperationEvent, type OperationState, transitionOperation } from "./fsm.ts";
 
 /** The decision states an outcome can settle in. Closed: callers and status surfaces switch on it. */
-export const DECISION_STATES = ["below-threshold", "ledgered", "replayed", "ledger-failed", "error"] as const;
+export const DECISION_STATES = ["below-threshold", "ledgered", "replayed", "ledger-failed", "ledger-unknown", "error"] as const;
 export type DecisionState = (typeof DECISION_STATES)[number];
 
 /** One Nexus decision to consider ledgering. `score` and `threshold` are in 0..1; `payload` is 1..4000 chars. */
@@ -113,6 +113,11 @@ function statePathFor(terminal: OperationEvent): OperationState[] {
 
 function reasonOf(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
+}
+
+/** A submit that timed out (`SubmitUnknownError`, or any error marked `outcomeUnknown`) may have landed, so it is unknown, not failed. */
+function isOutcomeUnknown(err: unknown): boolean {
+	return err instanceof Error && (err.name === "SubmitUnknownError" || (err as { outcomeUnknown?: unknown }).outcomeUnknown === true);
 }
 
 /** Runs of one key currently in flight; a simultaneous duplicate joins the existing run instead of submitting twice. */
@@ -234,6 +239,19 @@ async function execute(
 		txRef = await deps.submit(memo);
 	} catch (err) {
 		const reason = reasonOf(err);
+		if (isOutcomeUnknown(err)) {
+			try {
+				await deps.record(link(memo, null));
+			} catch { /* link row lost; the chain may still have the memo, so the outcome stays unknown either way */ }
+			return {
+				...base,
+				state: "ledger-unknown",
+				txRef: null,
+				memo,
+				statePath: statePathFor("degrade"),
+				reason: `outcome-unknown: the transfer may still land, do not retry until reconciled: ${reason}`,
+			};
+		}
 		try {
 			await deps.record(link(memo, null));
 			return {

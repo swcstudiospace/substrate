@@ -74,6 +74,14 @@ describe("transferMemoArgv (D-06)", () => {
 	test("a keypair path that does not exist is accepted (the builder never opens it)", () => {
 		expect(transferMemoArgv(BASE)).toContain(KEYPAIR);
 	});
+
+	test("a memo validator replaces the anchor guard; the default still refuses a decision memo", () => {
+		const decisionMemo = `anda:v1:${"cd".repeat(32)}`;
+		const isDecisionMemo = (memo: string) => /^anda:v1:[0-9a-f]{64}$/.test(memo);
+		expect(transferMemoArgv({ ...BASE, memo: decisionMemo, memoValid: isDecisionMemo })).toContain(decisionMemo);
+		expect(() => transferMemoArgv({ ...BASE, memo: decisionMemo })).toThrow("not a v1 or v2 anchor memo");
+		expect(() => transferMemoArgv({ ...BASE, memo: MEMO, memoValid: isDecisionMemo })).toThrow("not accepted by the memo validator");
+	});
 });
 
 describe("keygen argv", () => {

@@ -1,38 +1,71 @@
 {
-  "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+  "briefHash": "9f038c523b14c2cea1d7626fe462aa12cfa89a3457ddad3e25fe0dce122dd7ab",
   "verdict": {
-    "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+    "briefHash": "9f038c523b14c2cea1d7626fe462aa12cfa89a3457ddad3e25fe0dce122dd7ab",
     "repo": "swcstudiospace/substrate",
-    "pr": 350,
-    "headSha": "40ffb09f52467e007ea2250e7ef3abf48e79e7e1",
+    "pr": 351,
+    "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 351,
+        "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot repro",
+        "body": "packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so a leaf-set size mismatch is never surfaced as failed even though it cannot reproduce the anchored root and the file header requires failed for non-reproducing hours; anchorPortsOver slices hourLeaves to event_count, hiding extra leaves from the reproduction check",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 351,
+        "headSha": "30720fea264e946ded32e33b7543cc01df80509f",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite indefinitely, contrary to th",
+        "body": "packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no deadline, so a hung store stalls governMemoryWrite indefinitely, contrary to the receipt deadline guarantee; recordAcceptedReceipt wraps its store calls in within(deadlineMs) but the compensation path is unbounded",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 37 files"
+        "detail": "7 parts across 35 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 3 confidence 0.75"
       },
       {
         "stage": "claude",
@@ -47,12 +80,12 @@
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+        "detail": "no dependency manifest or lockfile changes"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (42 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -61,8 +94,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +194,31 @@
         }
       ]
     },
-    "synthesisAt": 1797377464519,
-    "signature": "085623c80f5fab510c52da31598ab4edd864b33e296a1bd8dbd3c701c0111317"
+    "synthesisAt": 1797391884773,
+    "signature": "ab1be6c1c7a9573b17780fd0777a7f3f5e9e4e31e4c3acc0c368b3c2ac1e45db"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 4,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -200,12 +231,12 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+      "detail": "no dependency manifest or lockfile changes"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (42 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,9 +246,17 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|packages/mcp-server/src/anchor-provenance.ts loadHour returns null (pending) when leaves.length !== row.event_count, so ",
+      "|correctness|packages/mcp-server/src/memory-write.ts governMemoryWrite awaits deps.store.deleteEntry on receiptOutcome failed with no"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/fabric/status.ts|correctness|outboxRow returns degraded for a pending backlog with relayDrained false (downgrading ok to degraded), but docs/data-pla"
+      "packages/mcp-server/src/anchor-provenance.ts|correctness|loadHour returns null (pending) when leaves.length !== row.event_count, while a root mismatch with matching count return",
+      "packages/mcp-server/src/anchor-provenance.ts|security|anchorPortsOver slices hourLeaves to the row's event_count before verification, so an hour holding more leaves than the ",
+      "packages/mcp-server/src/index-store.ts|correctness|deleteEntry SELECTs for a successor before DELETE without locking. A successor inserted between the SELECT and DELETE le",
+      "packages/mcp-server/src/memory-receipts.ts|correctness|The catch in recordAcceptedReceipt awaits the in-flight insert only within a second deadlineMs, then deletes (bank,dedup",
+      "packages/mcp-server/src/memory-write.test.ts|test-quality|FakeStore.deleteEntry restores the predecessor by dropping superseded_by (undefined) while IndexStore restores it as sup",
+      "packages/mcp-server/src/memory-write.ts|runtime|Compensation awaits deps.store.deleteEntry on the receipt.failed path with no deadline, so a hung store stalls governMem"
     ]
   },
   "perLens": [
@@ -230,9 +269,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +297,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-40ffb09f5246",
+    "runId": "ci-swcstudiospace/substrate-351-30720fea264e",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

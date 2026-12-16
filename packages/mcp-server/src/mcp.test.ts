@@ -87,6 +87,17 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 	return { isError: result.isError === true, text, json: () => JSON.parse(text) as Record<string, unknown> };
 }
 
+describe("memory_recall with the v1.17 flags off (MF17 anchor proof)", () => {
+	test("with SUBSTRATE_RECALL_ANCHOR_PROOF off, the reply is the recallMemories reply byte for byte", async () => {
+		const { client, substrate } = await connect(ledger().greptime, "omp", { SUBSTRATE_RECALL_ANCHOR_PROOF: "off" });
+		const expected = await substrate.recallMemories({ query: "lease" }, "omp");
+
+		const plain = await call(client, "memory_recall", { query: "lease" });
+		expect(plain.isError).toBe(false);
+		expect(plain.text).toBe(JSON.stringify(expected, null, 2));
+	});
+});
+
 describe("the tool surface", () => {
 	test("offers both halves of the events plane, and marks the reads read-only", async () => {
 		const { client } = await connect(ledger().greptime);

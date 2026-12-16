@@ -113,7 +113,7 @@ export function salienceFromReceipt(receipt: ObserveReceipt): number {
 	return formed / (formed + 1);
 }
 
-const DECISION_STATES: readonly DecisionState[] = ["below-threshold", "ledgered", "replayed", "ledger-failed", "error"];
+const DECISION_STATES: readonly DecisionState[] = ["below-threshold", "ledgered", "replayed", "ledger-failed", "ledger-unknown", "error"];
 
 /**
  * Durable formation dead-letter sink (v1.15 W2): the formation outbox keeps its dead letters in
@@ -195,7 +195,7 @@ export class AndaWiring {
 	readonly #receipts = new Map<string, ObserveReceipt>();
 	#lastRun: AndaWiringStats["lastRun"] = null;
 	#lastParity: ParityReport | null = null;
-	readonly #decisions: Record<DecisionState, number> = { "below-threshold": 0, ledgered: 0, replayed: 0, "ledger-failed": 0, error: 0 };
+	readonly #decisions: Record<DecisionState, number> = { "below-threshold": 0, ledgered: 0, replayed: 0, "ledger-failed": 0, "ledger-unknown": 0, error: 0 };
 	#lastDecision: AndaWiringStats["lastDecision"] = null;
 	#persistFailures = 0;
 	readonly #probeCache: ProbeCache;
@@ -241,6 +241,8 @@ export class AndaWiring {
 		limit?: number;
 		servedConcepts: readonly string[];
 		sources: AndaSearchSources;
+		/** Whether the composed run's row is written to `anda_recall_runs`. Absent or true: written (memory_search). False: a read only (the brief). */
+		persist?: boolean;
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;
 		const space = spaceForSurface(input.surface);
@@ -303,7 +305,7 @@ export class AndaWiring {
 		if (capturedRun !== null) {
 			const run: RecallRunRecord = capturedRun;
 			this.#lastRun = { state: run.state, hitCount: run.hitCount, at: run.at };
-			if (this.#deps.store !== null) {
+			if (this.#deps.store !== null && input.persist !== false) {
 				const row: AndaRecallRunRow = {
 					run_id: run.runId,
 					at: run.at,
