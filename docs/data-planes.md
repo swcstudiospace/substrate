@@ -307,6 +307,29 @@ Rollback: set the plane's mode to `off` and restart. Nothing else changes; deriv
 Live tests run only when `SUBSTRATE_TEST_QDRANT_URL`, `SUBSTRATE_TEST_REDPANDA_PROXY_URL` or `SUBSTRATE_TEST_CLICKHOUSE_URL` is
 set. They did not run in this phase.
 
+## v1.18 recall, cognition and analytics (phases 120-122)
+
+All off by default; off is byte-identical. See ADR 0023.
+
+| Flag | Default | What it does when on |
+|---|---|---|
+| `SUBSTRATE_RECALL_HYBRID` | `off` (`shadow`, `enforce`) | vector leg fused with the index answer; `enforce` appends up to five vector-only entries the caller may see |
+| `SUBSTRATE_RECALL_RERANK` | `off` | entries reordered by fused rank and per-kind feedback utility (no feedback, no change) |
+| `SUBSTRATE_RECALL_EXPAND` | `off` | the vector query gains up to three Nexus concept names |
+| `SUBSTRATE_RECALL_SEMANTIC_CACHE` | `off` | near-identical queries answered from a 60 s process-local cache |
+| `SUBSTRATE_RECALL_NEGATIVE` | `off` | a repeat of a query that found nothing skips the fan-out for 60 s |
+| `SUBSTRATE_RECALL_EXPLAIN` | `off` | the reply carries a per-entry rank trace |
+| `SUBSTRATE_RETAIN_CLASS` | `off` (`shadow`, `enforce`) | retained items carry `class:<name>` under `enforce` |
+| `SUBSTRATE_CONSOLIDATE` | `off` (`shadow`, `enforce`) | summaries of alike recent entries; `enforce` observes them into the writer's own Nexus space |
+| `SUBSTRATE_PLAN_HINT` | `off` | a granted claim carries `plan_hint` |
+| `SUBSTRATE_CALIBRATION` | `off` | feedback verdicts scored against the bandit's belief |
+| `SUBSTRATE_REINFORCE` | `off` | hourly read-only list of memories due for reinforcement |
+| `SUBSTRATE_RECALL_TELEMETRY` | `off` | one event per search to Redpanda (hash and counts, never text) |
+| `SUBSTRATE_TELEMETRY_SINK` | `off` | drains the topic into ClickHouse (`docs/runbooks/clickhouse-telemetry.md`) |
+| `SUBSTRATE_EMBEDDING_DRIFT` | `off` | per-bank centroid drift detector over the embedding sync |
+
+The fabric status gains `recallEnhance`, `cognition` and `analytics` counter blocks, each only while its feature is built.
+
 ## Environment keys
 
 See `.env.example`. `substrate-mcp` reads `GREPTIME_*`, `SUBSTRATE_PG_URL`, `DRAGONFLY_URL`, `SUBSTRATE_CACHE`, `HINDSIGHT_URL`/`HINDSIGHT_API_KEY`, `LIGHTRAG_URL`/`LIGHTRAG_API_KEY` and `ANDA_NEXUS_URL`/`ANDA_BRAIN_URL`, `ANDA_API_KEY`, `SUBSTRATE_ANDA`. The desk gateway holds its own plane keys for its own paths. `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` are removed.

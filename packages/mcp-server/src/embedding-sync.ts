@@ -28,6 +28,8 @@ export interface EmbeddingSyncDeps {
 	plane: Pick<QdrantPlane, "upsert" | "findIds">;
 	/** Called after a successful embed and before any upsert with the banks of the batch and the vector dimension: the place to ensure collections. `false` reports the plane unavailable and leaves the cursor unmoved. */
 	prepare?: ((banks: readonly string[], dimension: number) => Promise<boolean>) | undefined;
+	/** Called with each bank's freshly embedded vectors after a successful embed (the drift detector's feed). Never awaited for its result; a throw is ignored. */
+	onEmbedded?: ((bank: string, vectors: readonly (readonly number[])[]) => void) | undefined;
 	loadCursor(): Promise<string | null>;
 	saveCursor(cursor: string): Promise<void>;
 	batchSize?: number | undefined;
@@ -87,6 +89,21 @@ export async function runEmbeddingSync(deps: EmbeddingSyncDeps): Promise<SyncRep
 		report.embedded = fresh.length;
 		const dimension = embedded.vectors[0]?.length ?? 0;
 		if (deps.prepare !== undefined && !(await deps.prepare([...new Set(fresh.map((e) => e.bank))], dimension))) return { ...report, status: "plane-unavailable" };
+		if (deps.onEmbedded !== undefined) {
+			const perBank = new Map<string, number[][]>();
+			fresh.forEach((entry, i) => {
+				const list = perBank.get(entry.bank) ?? [];
+				list.push(embedded.vectors[i] as number[]);
+				perBank.set(entry.bank, list);
+			});
+			for (const [bank, vectors] of perBank) {
+				try {
+					deps.onEmbedded(bank, vectors);
+				} catch {
+					// a monitor never fails the sync
+				}
+			}
+		}
 		const byCollection = new Map<string, VectorPoint[]>();
 		fresh.forEach((entry, i) => {
 			const collection = collectionNameForBank(entry.bank, deps.schemaVersion);

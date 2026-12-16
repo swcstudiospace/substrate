@@ -3290,22 +3290,6 @@ export class IndexStore implements MemoryStore {
 	}
 
 	/**
-	 * The entries of a session (and, when given, one graph) created STRICTLY AFTER an instant that no write has
-	 * superseded or forgotten: what a rollback to that instant should forget. Ordered by `created` then `id`, at
-	 * most `limit` of them, with `truncated` true when more matched.
-	 *
-	 * The instant and `created` are compared in whole milliseconds (`created` is truncated to the millisecond, the
-	 * precision of an event `ts`), so a tie keeps the entry: one written in the same millisecond as the rollback point
-	 * is not selected. `session` and `graphId` go through `normalizeIdentifier`, the form the gate stores them in.
-	 * There is no index on `session_id`; the scan is bounded by the session's own rows being few, and the limit.
-	 *
-	 * `untilIso`, when not null, is an INCLUSIVE upper bound (whole milliseconds): an entry created after it belongs to
-	 * the timeline the session began once the rollback started, so a rollback delivered late never reaches it. Null
-	 * means no upper bound. It must not be before `afterIso`.
-	 *
-	 * `writer`, when not null, keeps only that surface's entries, in the query and so ahead of the limit.
-	 */
-	/**
 	 * v1.18 NF8: the live (not superseded) memory entries after a keyset cursor, oldest first, for the embedding sync.
 	 * The cursor is `<created ISO>|<id>`; null starts from the beginning. `nextCursor` is the last entry's cursor, or null when
 	 * nothing is left. Read-only: it never writes and never changes an entry.
@@ -3333,6 +3317,22 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 
+	/**
+	 * The entries of a session (and, when given, one graph) created STRICTLY AFTER an instant that no write has
+	 * superseded or forgotten: what a rollback to that instant should forget. Ordered by `created` then `id`, at
+	 * most `limit` of them, with `truncated` true when more matched.
+	 *
+	 * The instant and `created` are compared in whole milliseconds (`created` is truncated to the millisecond, the
+	 * precision of an event `ts`), so a tie keeps the entry: one written in the same millisecond as the rollback point
+	 * is not selected. `session` and `graphId` go through `normalizeIdentifier`, the form the gate stores them in.
+	 * There is no index on `session_id`; the scan is bounded by the session's own rows being few, and the limit.
+	 *
+	 * `untilIso`, when not null, is an INCLUSIVE upper bound (whole milliseconds): an entry created after it belongs to
+	 * the timeline the session began once the rollback started, so a rollback delivered late never reaches it. Null
+	 * means no upper bound. It must not be before `afterIso`.
+	 *
+	 * `writer`, when not null, keeps only that surface's entries, in the query and so ahead of the limit.
+	 */
 	async memoryEntriesCreatedAfter(
 		session: string,
 		afterIso: string,
