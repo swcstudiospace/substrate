@@ -8,9 +8,9 @@ Method: five read-only reviewers in disjoint areas, a grep review of the Python 
 | Severity | Count | Status |
 |---|---|---|
 | Critical | 0 | No Critical finding in any area read. |
-| High | 2 | 1 fixed (TEI probe deadline). 1 open (migration step 48), needs an owner decision. |
-| Medium | 22 | Open debt, listed below with evidence. |
-| Low | 11 | Open debt, listed below with evidence. |
+| High | 2 | Both fixed: TEI probe deadline (#356) and migration step 48 recovery (#358). |
+| Medium | 21 | Open debt, listed below with evidence. |
+| Low | 11 | Open debt, listed below with evidence. One further reviewer note is unlocated and unverified. |
 
 **Coverage is partial.** The `mcp-server` core (`service.ts` is 12k lines, `memory-write.ts` and `mcp.ts` are large) and the planes were sampled, not read in full. Each area's Coverage line says what was read and what was grep-only. A clean area here means no finding in what was read, not a proof of absence.
 
@@ -48,7 +48,7 @@ Method: five read-only reviewers in disjoint areas, a grep review of the Python 
 
 | Severity | Location | Finding | Evidence | Suggested fix |
 |---|---|---|---|---|
-| **High (open)** | `packages/mcp-server/src/index-store.ts:2040-2041` | Migration step 48 creates an index concurrently under the migration statement timeout. If the timeout fires, an `INVALID` index remains, and step 48's guard raises on every later boot until an operator drops it by hand. Reachable on a large `memory_entries`. | Step 48 comment acknowledges the manual drop. | Not fixed here: the applied step SQL is digest-locked, so the fix is either a pre-step recovery in `migrate()` that drops an invalid index for that step, or an owner decision. See CONTEXT.md. |
+| **High (fixed in #358)** | `packages/mcp-server/src/index-store.ts:2040-2041` | Migration step 48 creates an index concurrently under the migration statement timeout. If the timeout fires, an `INVALID` index remains, and step 48's guard raises on every later boot until an operator drops it by hand. Reachable on a large `memory_entries`. | Step 48 comment acknowledges the manual drop. | Fixed in #358: `migrate()` drops an INVALID copy of this index before the step runs (`recoverInvalidIndex`). The step SQL and its digest are unchanged. |
 | Medium | `packages/mcp-server/src/index-store.ts:1671` | The migration splitter ignores `--` comments, `E''` strings and quoted identifiers, so a semicolon inside them would split a statement. Latent: only step 48 is non-transactional. | Splitter treats only `'...'` and `$tag$` bodies as opaque. | Tokenize comments and quoted identifiers before splitting. |
 | Medium | `packages/mcp-server/src/anchor.ts:513-529` (and `:621`, `:673`, `:696`) | `catch {}` blocks log `store unreachable` with no cause, so a timeout and an auth failure look the same. | Sibling paths log `redact(String(cause))`. | Log the redacted cause. |
 | Medium | `packages/mcp-server/src/anchor-divergence.ts:244-254` | An outbox enqueue failure returns `enqueue-failed` with no cause or log. The per-detector `emitted` set is never trimmed. | `deps.enqueue` error path. | Log the redacted cause; bound the set. |
@@ -102,7 +102,7 @@ Method: five read-only reviewers in disjoint areas, a grep review of the Python 
 | Finding | Action | Test |
 |---|---|---|
 | **High, fixed**: `packages/host/src/telemetry/tei-probe.ts:94` and `:105` (the two `probeTei` network calls had no deadline; a hung TEI endpoint hung the probe, although the function documents that it never rejects). | Added `TEI_PROBE_TIMEOUT_MS = 5_000` and a `timeoutMs` parameter (default the constant). Both calls pass `signal: AbortSignal.timeout(timeoutMs)`. | `tei-probe.test.ts`: "a hung endpoint settles as unreachable within the deadline and never hangs the probe" (20 ms budget). 8 of 8 pass. |
-| **High, open**: migration step 48 (see above). | Not fixed. Needs an owner decision: a pre-step recovery in `migrate()` or accepting the manual procedure. | — |
+| **High, fixed in #358**: migration step 48 (see above). | Fixed in #358: `migrate()` drops an INVALID copy of the index before the step runs. Step SQL and digest unchanged. | Migration harness and live recovery test (`index-store.invalid-index.test.ts`). |
 
 No Critical finding exists in the areas read.
 
