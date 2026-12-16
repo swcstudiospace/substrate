@@ -28,11 +28,13 @@
  * change and is deferred. What is verified is each visible receipt against its ledger record, which is the check the brief asked for.
  * Refusal reasons say only that a link, a receipt or a supersession does not hold; they never name another caller's content.
  *
- * Every port call has a deadline (`timeoutMs`). A port that times out or throws yields `unavailable`, and the caller falls back to
- * the live answer; it never receives a half-built past view. Candidates pass through `visibleToCaller` before they can appear.
+ * Every port call has a deadline (`timeoutMs`). A port that times out or throws yields `unavailable`, which the tool handler
+ * serves as an error (`isError`); there is no fallback to the live answer, because a live answer is not a past view and must
+ * never stand in for one. It never receives a half-built past view either. Candidates pass through `visibleToCaller` before they can appear.
  *
  * Flag `SUBSTRATE_RECALL_AS_OF` (default off). Off: a request carrying `as_of` is refused with `as-of-disabled`, with nothing read.
  * An absent `as_of` is `absent`, and the caller runs today's live recall untouched.
+ * Candidate truncation fails closed: when the index search hits {@link ASOF_CANDIDATE_LIMIT} and more matches exist, the answer is `unavailable`, never `answered` with the full-log `as_of_seq`/`chain_head` the truncated view does not support.
  */
 import { redact } from "./redact.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
@@ -104,6 +106,9 @@ export type AsOfResult =
 /** What the handler gets back: `absent` when the request named no `as_of`, so the live recall runs unchanged. */
 export type AsOfAnswer = AsOfResult | { state: "absent" };
 
+/** More than this many index candidates matching the query fails closed as `unavailable`; the cap alone never implies a complete view. */
+export const ASOF_CANDIDATE_LIMIT = 500;
+
 /** Strict ISO 8601 with a time and a zone. A date alone is not an instant to time-travel to. */
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -141,6 +146,7 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
 	}
 
+	if (candidates.length > ASOF_CANDIDATE_LIMIT) return { state: "unavailable", reason: `index candidate window truncated: more than ${ASOF_CANDIDATE_LIMIT} entries match the query, so no complete historical view can be claimed` };
 	const order = logOrderFault(log);
 	if (order !== null) return { state: "unavailable", reason: `receipt log does not verify: ${order}` };
 	const visible = log.flatMap((receipt, index) => (Date.parse(receipt.recorded_at) <= asOfMs ? [{ receipt, seq: index + 1 }] : []));

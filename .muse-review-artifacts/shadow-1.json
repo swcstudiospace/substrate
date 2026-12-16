@@ -1,10 +1,10 @@
 {
-  "briefHash": "b4e59410c22bc11b70095ef6a3abc4ca16cd06b5a797a50bc65fac8528a078ae",
+  "briefHash": "743dc74e1ba3f20717c42062ff68abde6e74a9a01d0a197f173aa697f3e7c7d5",
   "verdict": {
-    "briefHash": "b4e59410c22bc11b70095ef6a3abc4ca16cd06b5a797a50bc65fac8528a078ae",
+    "briefHash": "743dc74e1ba3f20717c42062ff68abde6e74a9a01d0a197f173aa697f3e7c7d5",
     "repo": "swcstudiospace/substrate",
     "pr": 351,
-    "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+    "headSha": "816e712207c955c42594c417bffa316b4385f524",
     "round": 1,
     "score": {
       "score": 0.5,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Docs/config-reference.md and packages/mcp-server/src/flag-registry.ts still describe SUBSTRATE_MEMORY_RECEIPTS as migration 65 while MIGRATION_STEPS creates memory_receipts at step 66; index-store.ts ",
-        "body": "Docs/config-reference.md and packages/mcp-server/src/flag-registry.ts still describe SUBSTRATE_MEMORY_RECEIPTS as migration 65 while MIGRATION_STEPS creates memory_receipts at step 66; index-store.ts comments also say step 65.",
+        "title": "packages/mcp-server/src/anda/ledger-submit.ts: withDeadline is a Promise.race with no abort/kill; on timeout decideAndLedger records ledger-failed with txRef null while the underlying solana transfer ",
+        "body": "packages/mcp-server/src/anda/ledger-submit.ts: withDeadline is a Promise.race with no abort/kill; on timeout decideAndLedger records ledger-failed with txRef null while the underlying solana transfer can still land, so a retry can send a duplicate anda:v1 memo and local record diverges from chain.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Service wiring derives writer bank with receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer) but memoryReceiptVerify passes hindsight: hindsightFromEnv() ignoring vmGuest, so the verifie",
-        "body": "Service wiring derives writer bank with receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer) but memoryReceiptVerify passes hindsight: hindsightFromEnv() ignoring vmGuest, so the verifier computes a different bank when vmGuest is set.",
+        "title": "packages/mcp-server/src/service.ts: recallAsOf searchCandidates caps at ASOF_CANDIDATE_LIMIT=500 but memory-time-travel.ts returns state answered with full-log as_of_seq/chain_head and no truncation f",
+        "body": "packages/mcp-server/src/service.ts: recallAsOf searchCandidates caps at ASOF_CANDIDATE_LIMIT=500 but memory-time-travel.ts returns state answered with full-log as_of_seq/chain_head and no truncation flag, so flooding matching memories can push a target entry out of the candidate window while implying a complete historical view.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "memory-time-travel.ts header says a timeout/throw yields unavailable and the caller falls back to the live answer, but Substrate.recallAsOf returns the unavailable state and mcp.ts maps any non-answer",
-        "body": "memory-time-travel.ts header says a timeout/throw yields unavailable and the caller falls back to the live answer, but Substrate.recallAsOf returns the unavailable state and mcp.ts maps any non-answered state to isError with no live fallback.",
+        "title": "packages/mcp-server/src/memory-time-travel.ts header states a timeout/throw yields unavailable and the caller falls back to the live answer, but Substrate.recallAsOf returns unavailable and packages/m",
+        "body": "packages/mcp-server/src/memory-time-travel.ts header states a timeout/throw yields unavailable and the caller falls back to the live answer, but Substrate.recallAsOf returns unavailable and packages/mcp-server/src/mcp.ts maps any non-answered state to isError with no live-recall fallback.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,7 +76,7 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
@@ -84,7 +84,7 @@
           "path": "packages/mcp-server/src/memory-receipts.ts"
         },
         "title": "MF21's fail-open receipt recorder and MF20's receipt-cut `as_of` combine so accepted writes can become invisible to historical recall with no tool able to report the gap: the write still succeeds when",
-        "body": "MF21's fail-open receipt recorder and MF20's receipt-cut `as_of` combine so accepted writes can become invisible to historical recall with no tool able to report the gap: the write still succeeds when the receipt store is down or slow, but every `as_of` query answers solely from the receipt log cut, and `memory_receipt_verify` answers the resulting receipt-less state `not_found`.\n\nChain: 1) An attacker who can degrade the receipt store (transient Postgres connect errors, pool exhaustion, or table absence) makes `recordAcceptedReceipt` return `failed` while the memory write is still accepted and live-visible. 2) `recallAsOf` builds the answer only from `readReceiptLog()` results and caps `items` to entries that have log rows, reporting `as_of_seq`/`chain_head` with no gap marker, so the receipt-less memory is silently omitted from every historical view while live recall shows it. 3) `memory_receipt_verify` on that entry returns `not_found`, the same answer as an unknown id, and `memoryReceiptsProblem` only surfaces a missing table at boot, so the auditor sees a clean answered/verified-shaped state despite the write existing. Second signal: the module header itself documents the deviation (receipt cut, not chain walk) and verified tests only cover total answer refusal, never a missing-receipt gap.",
+        "body": "MF21's fail-open receipt recorder and MF20's receipt-cut `as_of` combine so accepted writes can become invisible to historical recall with no tool able to report the gap: the write still succeeds when the receipt store is down or slow, but every `as_of` query answers solely from the receipt log cut, and `memory_receipt_verify` answers the resulting receipt-less state `not_found`.\n\nChain: 1) An attacker who can degrade the receipt store (transient Postgres connect errors, pool exhaustion, or table absence) makes `recordAcceptedReceipt` return `failed` while the memory write is still accepted and live-visible. 2) `recallAsOf` builds the answer only from `readReceiptLog()` results and caps `items` to entries that have log rows, reporting `as_of_seq`/`chain_head` with no gap marker, so the receipt-less memory is silently omitted from every historical view while live recall shows it. 3) `memory_receipt_verify` on that entry returns `not_found`, the same answer as an unknown id, and `memoryReceiptsProblem` only surfaces a missing table at boot, so the auditor sees a clean answered/verified-shaped state despite the write existing.",
         "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal: memory-time-travel.ts header states as_of is a cut of the receipts log and verifyLinks only checks visible receipts; memory-receipt-verify.ts documents unresolved receipts answering not_found for every caller.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
@@ -97,16 +97,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/anda/ledger-submit.ts"
+          "path": "packages/mcp-server/src/service.ts"
         },
-        "title": "The devnet submitter's per-send deadline is a race, not a cancellation: when the deadline wins, the Solana CLI transfer keeps running and can land on devnet after the decision was already recorded `le",
-        "body": "The devnet submitter's per-send deadline is a race, not a cancellation: when the deadline wins, the Solana CLI transfer keeps running and can land on devnet after the decision was already recorded `ledger-failed` with `txRef: null`, leaving local records and the chain in disagreement and enabling a duplicate memo send on retry.\n\nChain: 1) An attacker (or merely a congested devnet RPC) makes one `solana transfer` or the one-time `solana-keygen pubkey` precheck slow, past `timeoutMs`. 2) `withDeadline` rejects with `SubmitTimeoutError`, so `decideAndLedger` records the decision as `ledger-failed` with no transaction reference, while the underlying CLI process was never killed and its transfer can still be mined under the same `anda:v1:<digest>` memo. 3) A retry or re-run of the same decision therefore sends a second on-chain memo for a decision the local ledger claims was never sent, and the operator's ledger cannot distinguish the two outcomes. Second signal: ledger-submit.test.ts test (e) explicitly asserts the hung runner settles `ledger-failed` with `txRef: null`, confirming the record is written without knowing whether the transfer landed.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal: withDeadline in ledger-submit.ts races the transfer IIFE with no abort or process kill; checkedOnce also shares one cached precheck promise across all later decisions.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Time-travel recall truncates its candidate set to 500 matches but still answers `answered` with the full-log `as_of_seq`/`chain_head`, so an attacker with a memory-write grant can flood content matchi",
+        "body": "Time-travel recall truncates its candidate set to 500 matches but still answers `answered` with the full-log `as_of_seq`/`chain_head`, so an attacker with a memory-write grant can flood content matching an audit query and push a target entry out of the candidate window while the answer implies completeness.\n\nChain: 1) An attacker on any granted surface writes hundreds of memories containing the terms an auditor will use in `memory_recall` with `as_of` (e.g., the same incident keywords). 2) `recallAsOf`'s `searchCandidates` caps at `ASOF_CANDIDATE_LIMIT = 500`, so the audit query's candidate set fills with attacker entries and the victim entry falls out, without any truncation flag in `AsOfResult`. 3) The answer still reports `state: \"answered\"` with the whole log's `as_of_seq` and `chain_head`, so the consumer sees a complete historical view that is in fact silently partial, and verification over visible receipts gives no signal about the missing candidate.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal: AsOfResult has no truncation/remainder field and memory-time-travel.test.ts asserts `answered` items without exercising the 500-candidate boundary.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -118,16 +118,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "0d74aba598562d363b3bd01f18da8f048d896fbb",
+        "headSha": "816e712207c955c42594c417bffa316b4385f524",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/service.ts"
+          "path": "packages/mcp-server/src/anda/ledger-submit.ts"
         },
-        "title": "Time-travel recall truncates its candidate set to 500 matches but still answers `answered` with the full-log `as_of_seq`/`chain_head`, so an attacker with a memory-write grant can flood content matchi",
-        "body": "Time-travel recall truncates its candidate set to 500 matches but still answers `answered` with the full-log `as_of_seq`/`chain_head`, so an attacker with a memory-write grant can flood content matching an audit query and push a target entry out of the candidate window while the answer implies completeness.\n\nChain: 1) An attacker on any granted surface writes hundreds of memories containing the terms an auditor will use in `memory_recall` with `as_of` (e.g., the same incident keywords). 2) `recallAsOf`'s `searchCandidates` caps at `ASOF_CANDIDATE_LIMIT = 500`, so the audit query's candidate set fills with attacker entries and the victim entry falls out, without any truncation flag in `AsOfResult`. 3) The answer still reports `state: \"answered\"` with the whole log's `as_of_seq` and `chain_head`, so the consumer sees a complete historical view that is in fact silently partial, and verification over visible receipts gives no signal about the missing candidate. Second signal: live `recallMemories` also caps results, but unlike `as_of` it makes no `as_of_seq`/`chain_head` completeness claim.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal: AsOfResult has no truncation/remainder field and memory-time-travel.test.ts asserts `answered` items without exercising the 500-candidate boundary.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The devnet submitter's per-send deadline is a race, not a cancellation: when the deadline wins, the Solana CLI transfer keeps running and can land on devnet after the decision was already recorded `le",
+        "body": "The devnet submitter's per-send deadline is a race, not a cancellation: when the deadline wins, the Solana CLI transfer keeps running and can land on devnet after the decision was already recorded `ledger-failed` with `txRef: null`, leaving local records and the chain in disagreement and enabling a duplicate memo send on retry.\n\nChain: 1) An attacker (or merely a congested devnet RPC) makes one `solana transfer` or the one-time `solana-keygen pubkey` precheck slow, past `timeoutMs`. 2) `withDeadline` rejects with `SubmitTimeoutError`, so `decideAndLedger` records the decision as `ledger-failed` with no transaction reference, while the underlying CLI process was never killed and its transfer can still be mined under the same `anda:v1:<digest>` memo. 3) A retry or re-run of the same decision therefore sends a second on-chain memo for a decision the local ledger claims was never sent, and the operator's ledger cannot distinguish the two outcomes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal: withDeadline in ledger-submit.ts races the transfer IIFE with no abort or process kill; checkedOnce also shares one cached precheck promise across all later decisions.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -140,12 +140,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "6 parts across 33 files"
+        "detail": "7 parts across 34 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.75"
+        "detail": "score 2 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -165,7 +165,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (41 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -274,8 +274,8 @@
         }
       ]
     },
-    "synthesisAt": 1797384867959,
-    "signature": "170c2e588d513418f46bccb3ad6fc123d2b4925b14246381d0d39836bc044cc3"
+    "synthesisAt": 1797385176988,
+    "signature": "13a5e06ba36ab39a2ab1f0e4af3f767624c3a268d56cb8015e5f45839ce8c248"
   },
   "panelScore": {
     "score": 0.5,
@@ -296,8 +296,8 @@
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 4,
-    "openNits": 0,
+    "openMinors": 5,
+    "openNits": 1,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -316,12 +316,12 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (41 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
@@ -330,16 +330,18 @@
       "packages/mcp-server/src/anda/ledger-submit.ts|security|The devnet submitter's per-send deadline is a race, not a cancellation: when the deadline wins, the Solana CLI transfer ",
       "packages/mcp-server/src/memory-receipts.ts|security|MF21's fail-open receipt recorder and MF20's receipt-cut `as_of` combine so accepted writes can become invisible to hist",
       "packages/mcp-server/src/service.ts|security|Time-travel recall truncates its candidate set to 500 matches but still answers `answered` with the full-log `as_of_seq`",
-      "|correctness|Docs/config-reference.md and packages/mcp-server/src/flag-registry.ts still describe SUBSTRATE_MEMORY_RECEIPTS as migrat",
-      "|correctness|Service wiring derives writer bank with receiptBankFor(config.vmGuest ? null : hindsightFromEnv(), writer) but memoryRec",
-      "|correctness|memory-time-travel.ts header says a timeout/throw yields unavailable and the caller falls back to the live answer, but S"
+      "|correctness|packages/mcp-server/src/anda/ledger-submit.ts: withDeadline is a Promise.race with no abort/kill; on timeout decideAndLe",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts header states a timeout/throw yields unavailable and the caller falls back",
+      "|correctness|packages/mcp-server/src/service.ts: recallAsOf searchCandidates caps at ASOF_CANDIDATE_LIMIT=500 but memory-time-travel."
     ],
     "incumbentOnly": [
-      "docs/config-reference.md|pattern-consistency|Docs say migration 65 for memory_receipts, but the step is 66: MIGRATION_STEPS version is 66, CONTEXT/PLAN/rollback-comp",
-      "packages/mcp-server/src/anchor-provenance.ts|correctness|rootReproduced only verifies the first leaf's inclusion proof against the row root/count instead of checking the full le",
-      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|Flag-registry description says migration 65 is not applied/created for SUBSTRATE_MEMORY_RECEIPTS, but the memory_receipt",
-      "packages/mcp-server/src/index-store.ts|pattern-consistency|Comments on memoryReceiptStore and memoryReceiptsTablePresent say the table is created by step 65, but the step is versi",
-      "packages/mcp-server/src/service.ts|correctness|Writer bank and verifier bank diverge under vmGuest: the receipt writer uses receiptBankFor(config.vmGuest ? null : hind"
+      "packages/mcp-server/src/anda/ledger-submit.ts|correctness|withDeadline races the send against a timer but never aborts or kills the Runner/CLI process. If the timer wins, the sol",
+      "packages/mcp-server/src/anda/ledger-submit.ts|security|The devnet submitter's per-send deadline is a Promise race with no process cancellation, so a timed-out transfer can sti",
+      "packages/mcp-server/src/memory-receipt-verify.ts|correctness|verifyMemoryReceipt awaits receipts.find/findByEventHash, writeFor and readEntry with no error mapping, and Substrate.me",
+      "packages/mcp-server/src/memory-time-travel.ts|pattern-consistency|The module header states a port timeout/throw yields unavailable and the caller falls back to the live answer, but Subst",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Fail-open receipt recording combined with receipt-cut as_of recall lets a write that is accepted and live-visible become",
+      "packages/mcp-server/src/service.ts|correctness|asOfCandidates caps index.searchMemory at ASOF_CANDIDATE_LIMIT (500) but recallAsOf still returns answered with the full",
+      "packages/mcp-server/src/service.ts|security|Time-travel recall truncates its candidate set to 500 but still answers answered with the full-log as_of_seq/chain_head "
     ]
   },
   "perLens": [
@@ -380,7 +382,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-0d74aba59856",
+    "runId": "ci-swcstudiospace/substrate-351-816e712207c9",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

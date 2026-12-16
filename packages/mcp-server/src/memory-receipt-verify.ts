@@ -76,8 +76,12 @@ export function entryDigestMatches(entry: MemoryEntry, eventHash: string): boole
 
 export async function verifyMemoryReceipt(input: ReceiptVerifyInput, ports: ReceiptVerifyPorts | undefined): Promise<MemoryReceiptVerifyResult> {
 	if (ports === undefined) return { state: "unavailable", reason: RECEIPT_STORE_NOT_WIRED };
-	if ("memory_id" in input) return verifyByMemory(input.memory_id, ports);
-	return verifyByReceipt(input.receipt_id, ports);
+	try {
+		if ("memory_id" in input) return await verifyByMemory(input.memory_id, ports);
+		return await verifyByReceipt(input.receipt_id, ports);
+	} catch (cause) {
+		return { state: "unavailable", reason: `receipt verification unavailable: ${(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}` };
+	}
 }
 
 async function verifyByMemory(memoryId: string, ports: ReceiptVerifyPorts): Promise<MemoryReceiptVerifyResult> {

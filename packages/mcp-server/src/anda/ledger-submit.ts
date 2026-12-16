@@ -59,6 +59,18 @@ export class SubmitTimeoutError extends Error {
 	override name = "SubmitTimeoutError";
 }
 
+/**
+ * The submit deadline fired before the transfer settled, so its outcome is UNKNOWN: the CLI
+ * was already running and may still land the transfer after this rejects. It extends
+ * {@link SubmitTimeoutError} so existing timeout checks still match. Callers must never treat
+ * it as "nothing was sent": `decideAndLedger` settles `ledger-unknown`, and a retry must not
+ * send a second `anda:v1` memo for the decision until the first transfer is reconciled.
+ */
+export class SubmitUnknownError extends SubmitTimeoutError {
+	override name = "SubmitUnknownError";
+	readonly outcomeUnknown = true;
+}
+
 export class SubmitConfigError extends Error {
 	override name = "SubmitConfigError";
 }
@@ -82,7 +94,7 @@ export interface DecisionSubmitOptions {
 /** Run `work` under one deadline. The timeout rejects first, so the race settles on the timeout. */
 async function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
 	const { promise: expired, reject } = Promise.withResolvers<never>();
-	const timer = setTimeout(() => reject(new SubmitTimeoutError(`devnet submit timed out after ${ms} ms`)), ms);
+	const timer = setTimeout(() => reject(new SubmitUnknownError(`devnet submit timed out after ${ms} ms: outcome unknown, the transfer may still land`)), ms);
 	try {
 		return await Promise.race([work, expired]);
 	} finally {

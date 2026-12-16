@@ -4298,16 +4298,20 @@ export class Substrate {
 			return verifyMemoryReceipt(input, undefined);
 		}
 		const reader = { surface: caller.surface ?? "unattributed", repo: normalizeIdentifier(caller.repo), granted: this.memoryGrant(caller.surface) };
-		return verifyMemoryReceipt(input, {
-			receipts: index.memoryReceiptStore(),
+		try {
+			return await verifyMemoryReceipt(input, {
+				receipts: index.memoryReceiptStore(),
 			writeFor: async (dedupeKey) => {
 				const write = await index.findWrite(dedupeKey);
 				return write === null ? null : { entry_id: write.entry_id, entry_hash: write.entry_hash };
 			},
 			readEntry: (id) => index.readEntry(id),
 			hindsight: this.config.vmGuest ? null : hindsightFromEnv(),
-			canRead: (entry) => visibleToCaller(entry.scope, entry.repo, reader),
-		});
+				canRead: (entry) => visibleToCaller(entry.scope, entry.repo, reader),
+			});
+		} catch (cause) {
+			return { state: "unavailable", reason: `receipt verification unavailable: ${(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}` };
+		}
 	}
 
 	/**
@@ -4337,7 +4341,7 @@ export class Substrate {
 	}
 
 	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
-		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT, true);
+		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
 		return Promise.all(
 			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
 		);
