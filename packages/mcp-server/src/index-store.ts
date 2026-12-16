@@ -3985,6 +3985,39 @@ export class IndexStore implements MemoryStore {
 		return (await this.searchMemoryPage({ query, ...(scope === undefined ? {} : { scope }), limit, includeSuperseded }, read)).entries;
 	}
 
+	/** v1.18 NF27: the counts one surface's memory health is scored from (see `memory-health-port.ts` for what each is). Read-only. */
+	async bankCounts(writer: string): Promise<{ entryCount: number; newestMs: number | null; recallsIssued: number; recallHits: number; feedbackTotal: number; feedbackUseful: number; contradicted: number }> {
+		return this.plane("memory.bank-health", async () => {
+			const rows = (await this.sql`
+				select
+				  (select count(*) from memory_entries where writer = ${writer} and superseded_by is null)::int as entry_count,
+				  (select floor(extract(epoch from max(created)) * 1000) from memory_entries where writer = ${writer} and superseded_by is null) as newest_ms,
+				  (select count(*) from recall_issued where caller_scope = ${writer})::int as recalls_issued,
+				  (select count(*) from recall_issued i where i.caller_scope = ${writer} and exists (select 1 from recall_feedback f where f.recall_id = i.recall_id and f.outcome in ('used', 'helpful')))::int as recall_hits,
+				  (select count(*) from recall_feedback f join recall_issued i on i.recall_id = f.recall_id where i.caller_scope = ${writer})::int as feedback_total,
+				  (select count(*) from recall_feedback f join recall_issued i on i.recall_id = f.recall_id where i.caller_scope = ${writer} and f.outcome in ('used', 'helpful'))::int as feedback_useful,
+				  (select count(distinct f.item_key) from recall_feedback f join recall_issued i on i.recall_id = f.recall_id join memory_entries m on m.id = f.item_key where i.caller_scope = ${writer} and m.writer = ${writer} and m.superseded_by is null and f.outcome = 'contradicted')::int as contradicted`) as Array<Record<string, unknown>>;
+			const r = rows[0] ?? {};
+			return {
+				entryCount: Number(r.entry_count ?? 0),
+				newestMs: r.newest_ms === null || r.newest_ms === undefined ? null : Number(r.newest_ms),
+				recallsIssued: Number(r.recalls_issued ?? 0),
+				recallHits: Number(r.recall_hits ?? 0),
+				feedbackTotal: Number(r.feedback_total ?? 0),
+				feedbackUseful: Number(r.feedback_useful ?? 0),
+				contradicted: Number(r.contradicted ?? 0),
+			};
+		});
+	}
+
+	/** v1.18 NF29: how many live (not superseded) entries a writer holds. Read-only. */
+	async memoryCountForWriter(writer: string): Promise<number> {
+		return this.plane("memory.quota-count", async () => {
+			const rows = (await this.sql`select count(*)::int as n from memory_entries where writer = ${writer} and superseded_by is null`) as Array<{ n: number }>;
+			return Number(rows[0]?.n ?? 0);
+		});
+	}
+
 	/**
 	 * v1.18 NF17/NF20: the most recent live memory entries, newest first, with no visibility filter. For the consolidation and
 	 * reinforcement rounds, which group by writer and never leave a writer's own space. Read-only; `limit` is 1..1000.

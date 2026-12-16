@@ -328,7 +328,12 @@ All off by default; off is byte-identical. See ADR 0023.
 | `SUBSTRATE_TELEMETRY_SINK` | `off` | drains the topic into ClickHouse (`docs/runbooks/clickhouse-telemetry.md`) |
 | `SUBSTRATE_EMBEDDING_DRIFT` | `off` | per-bank centroid drift detector over the embedding sync |
 
-The fabric status gains `recallEnhance`, `cognition` and `analytics` counter blocks, each only while its feature is built.
+| `SUBSTRATE_WRITE_GUARD` | `off` (`shadow`, `enforce`) | texts that read as instructions to the recaller are counted (`shadow`) or refused `guard.injection` (`enforce`) |
+| `SUBSTRATE_MEMORY_QUOTA` | unset | the most live entries one writer may hold; a write at the cap is refused `quota.exceeded` |
+
+The fabric status gains `recallEnhance`, `cognition` and `analytics` counter blocks, each only while its feature is built. Phase 123 also wires
+`SUBSTRATE_MEMORY_HEALTH` (the per-bank scorecard, `Substrate.memoryHealth`) and `SUBSTRATE_ANOMALY_DETECT` (a five-minute scan over the
+ClickHouse recall events) from v1.17. See `docs/runbooks/plane-failover.md` for the drill that proves the planes are optional.
 
 ## Environment keys
 

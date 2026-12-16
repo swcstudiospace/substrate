@@ -77,7 +77,7 @@ Authoritative roles are unchanged: Greptime = single ledger writer; Postgres/Tim
 
 | ID | Enhancement | Done when |
 |---|---|---|
-| NF27 | Wire phase 117 (MF27-MF30) into the service and boot path: health scorecard, canary timer, anomaly reader, loop closure | each behind its existing flag; off is byte-identical; closes v1.17 archive hold condition 2 |
+| NF27 | Wire the part of phase 117 that can be verified without a live Hindsight or lesson producer: the MF27 health scorecard (index-backed port) and the MF29 anomaly detector (ClickHouse series reader, five-minute loop). MF28 canary and MF30 loop closure stay unwired | each behind its existing flag; off is byte-identical; v1.17 archive hold condition 2 is NOT closed |
 | NF28 | Injection/poison guard on write admission: refuse instruction-like payloads in memory writes (shadow records, enforce refuses) | fixture corpus of benign and hostile writes; false-positive budget asserted |
 | NF29 | Per-surface memory quotas and a redaction proof on vector payloads | over quota refused with reason; no secret-shaped string reaches a vector payload (test) |
 | NF30 | Plane failover drill: each new plane off or down leaves served fabric bytes identical | scripted drill and parity test for all three planes |

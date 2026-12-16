@@ -7,7 +7,9 @@
  */
 import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-settings.ts";
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
+import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -1083,6 +1085,9 @@ export interface SubstrateConfig {
 	memoryContradictions: ContradictionMode;
 	/** `SUBSTRATE_MEMORY_ADMISSION` (off | shadow | enforce, default off): the write-admission score on each new memory write (MF24). */
 	memoryAdmission: WriteAdmissionMode;
+	/** v1.18 phase 123: the write guard mode and the per-writer quota (`SUBSTRATE_WRITE_GUARD`, `SUBSTRATE_MEMORY_QUOTA`). */
+	writeGuard: WriteGuardMode;
+	memoryQuota: number | null;
 	// phase-117c:begin
 	/** `SUBSTRATE_LESSONS` (off | shadow | enforce, default off): distilled session-outcome lessons written through the governed gate (MF30). */
 	lessons: LessonsMode;
@@ -1549,6 +1554,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		memoryReflect: (env.SUBSTRATE_MEMORY_REFLECT?.trim().toLowerCase() ?? "") === "on",
 		memoryContradictions: parseContradictionMode(env.SUBSTRATE_MEMORY_CONTRADICTIONS),
 		memoryAdmission: parseWriteAdmissionMode(env.SUBSTRATE_MEMORY_ADMISSION),
+		writeGuard: loadWriteGuardForBoot(env),
+		memoryQuota: parseMemoryQuota(env.SUBSTRATE_MEMORY_QUOTA),
 		// phase-117c:begin
 		lessons: parseLessonsMode(env.SUBSTRATE_LESSONS),
 		// phase-117c:end
@@ -1917,6 +1924,16 @@ function natsUrlFrom(raw: string | undefined): string | null {
 		return trimmed;
 	} catch {
 		return null;
+	}
+}
+
+/** The v1.18 write guard mode; a bad value refuses boot, naming the variable only. */
+function loadWriteGuardForBoot(env: Record<string, string | undefined>): WriteGuardMode {
+	try {
+		return parseWriteGuardMode(env.SUBSTRATE_WRITE_GUARD);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
 	}
 }
 

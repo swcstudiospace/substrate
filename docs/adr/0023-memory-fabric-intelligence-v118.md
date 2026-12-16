@@ -46,7 +46,22 @@ message offsets.
 
 ### Trust and wiring (phase 123)
 
-See the phase 123 section of this ADR once merged.
+- **Write guard (NF28)** sits in the governance gate beside admission, after the exactly-once claim: a text that reads as an instruction
+  to whoever recalls it (an override of earlier instructions, a role-marker token, a tool-call imitation, an exfiltration directive,
+  hidden characters) is recorded in `shadow` and refused `guard.injection` in `enforce`, with the key released. The rules look for
+  the shape of an instruction, not for words, and a fixture corpus asserts every hostile example is flagged and no benign one is.
+  The verdict names rule ids only, never the text.
+- **Quota (NF29)** caps the live entries one writer may hold; the gate refuses a write at the cap as `quota.exceeded`. A supersession
+  does not grow the count. The cap is soft: the count is read before the insert and not locked, so concurrent writes can pass it by the number in flight. **Payload safety (NF29):** the vector payload is allowlisted (id, bank, hash, kind, time), no value may change under
+  the redactor, and the text is redacted before it is embedded; a point that fails is refused, never stored.
+- **Wiring phase 117 (NF27)** is partial, by decision. MF27's scorecard now has an index-backed port (`SUBSTRATE_MEMORY_HEALTH`), and each
+  number says what it is: recall figures are the surface's own, "contradicted" is feedback evidence rather than the MF11 detector, and
+  write rejections are unmeasured and read `null`. MF29's anomaly detector now has a series reader over the recall events in ClickHouse
+  (`SUBSTRATE_ANOMALY_DETECT`; surfaces are its sources) and a five-minute loop that publishes through the NATS plane. MF28 (the nightly
+  canary needs a live Hindsight and a golden set) and MF30 (loop closure needs a lesson producer) stay unwired; v1.17 archive hold
+  condition 2 is therefore NOT met by this milestone.
+- **Failover drill (NF30)** (`docs/runbooks/plane-failover.md`) proves that with every v1.18 feature on and the planes down, the served
+  search answer, write verdicts and fabric resource rows equal the all-off ones.
 
 ## Consequences
 
