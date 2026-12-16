@@ -51,13 +51,13 @@ function stripNoise(sql: string): string {
 	let out = "";
 	let i = 0;
 	while (i < sql.length) {
-		const c = sql[i]!;
+		const c = sql.charAt(i);
 		const next = sql[i + 1] ?? "";
 		if (c === "'") {
 			out += "''";
 			i++;
 			while (i < sql.length) {
-				const ch = sql[i]!;
+				const ch = sql.charAt(i);
 				if (ch === "\\") {
 					i += 2;
 					continue;
