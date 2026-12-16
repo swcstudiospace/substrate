@@ -1,10 +1,10 @@
 {
-  "briefHash": "b1389d1a4ba108f8f631a4aab4ed7ba392f4f7f62de0995e3337e7609b1cdad3",
+  "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
   "verdict": {
-    "briefHash": "b1389d1a4ba108f8f631a4aab4ed7ba392f4f7f62de0995e3337e7609b1cdad3",
+    "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
     "repo": "swcstudiospace/substrate",
     "pr": 361,
-    "headSha": "5c360840d20b06147766a047aa37caa96672f330",
+    "headSha": "c0514af18354ec52737268219c41af2be4ab1d43",
     "round": 1,
     "score": {
       "score": 4,
@@ -32,7 +32,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 5 confidence 0.88"
       },
       {
         "stage": "claude",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797418219801,
-    "signature": "4c2ca1eca4e127d4a7921f7df1c883eb695cc39b486e013454b0882e5b536888"
+    "synthesisAt": 1797418487589,
+    "signature": "b7218276a7a297809b2c729f180028b9e6218b63fbf64b04a8cff5277b291510"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -217,7 +217,7 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planes/clickhouse.ts|security|assertReadOnlyStatement strips block and line comments before string literals, so a `--` or `/*` inside a single-quoted "
+      "packages/mcp-server/src/embedding-sync.ts|correctness|runEmbeddingSync checks findIds before prepare ensures collections, so a first sync against a missing collection fails p"
     ]
   },
   "perLens": [
@@ -258,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-361-5c360840d20b",
+    "runId": "ci-swcstudiospace/substrate-361-c0514af18354",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

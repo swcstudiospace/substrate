@@ -190,7 +190,7 @@ export function createFakeQdrantPort(): FakeQdrantPort {
 		async scrollIds(collection, filter, limit) {
 			await gate.gate();
 			const c = fake.collections.get(collection);
-			if (c === undefined) throw new Error("no such collection");
+			if (c === undefined) return [];
 			return [...c.points.values()].filter((p) => matches(p.payload, filter)).slice(0, limit).map((p) => p.id);
 		},
 		async deletePoints(collection, ids) {
@@ -247,7 +247,10 @@ export function createQdrantPort(url: string, apiKey: string | undefined, fetchI
 			return result.map((h) => ({ id: String(h.id), score: h.score, payload: h.payload ?? {} }));
 		},
 		async scrollIds(collection, filter, limit) {
-			const result = (await must(call("POST", `/collections/${encodeURIComponent(collection)}/points/scroll`, { limit, with_payload: false, with_vector: false, filter: toFilter(filter) }))) as { points: { id: string | number }[] };
+			const r = await call("POST", `/collections/${encodeURIComponent(collection)}/points/scroll`, { limit, with_payload: false, with_vector: false, filter: toFilter(filter) });
+			if (r.status === 404) return [];
+			if (r.status < 200 || r.status >= 300) throw new Error(`qdrant http ${r.status}`);
+			const result = (r.json as { result?: unknown } | null)?.result as { points: { id: string | number }[] };
 			return result.points.map((p) => String(p.id));
 		},
 		async deletePoints(collection, ids) {
