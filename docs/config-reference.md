@@ -101,6 +101,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` | number | 2 | 0..100000 | 2 hours. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_LEDGER_ARCHIVE_DIR` | path | none | off-box mount | substrate ledger archive refuses by name unless --out is given. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS` | toggle | false | 1 \| true \| yes (case-insensitive; anything else is off) | an archive on the root filesystem is refused. See `docs/greptime-ledger.md` | mcp-server/ledger-run.ts, index-archive.ts | yes |
+| `SUBSTRATE_LEDGER_DIVERGENCE` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no anchored hour's heads are read and no fabric.alert.ledger alert is enqueued; on: each checked hour's Greptime, Timescale and devnet heads are compared, and a divergence enqueues one alert through the outbox when the outbox is wired | mcp-server/config.ts | no |
 | `SUBSTRATE_LEDGER_ARCHIVE_GATE` | toggle | off | on \| off | off: the ledger TTL step runs without a verified-manifest gate | mcp-server/greptime.ts | no |
 | `SUBSTRATE_LEDGER_ARCHIVE_BUCKET` | string | none | S3 bucket name | the archive gate refuses the ledger TTL step while SUBSTRATE_LEDGER_ARCHIVE_GATE=on | mcp-server/config.ts | no |
 | `SUBSTRATE_LEDGER_ARCHIVE_PREFIX` | string | ledger-archive/ | relative S3 key prefix | ledger-archive/ is the archive key prefix | mcp-server/config.ts | no |
