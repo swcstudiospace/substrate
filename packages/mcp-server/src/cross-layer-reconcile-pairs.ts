@@ -111,11 +111,6 @@ export interface PairOptions {
 	settleMs: number;
 }
 
-// ---------------------------------------------------------------------------
-// Results
-// ---------------------------------------------------------------------------
-
-export type PairName = "index-ledger" | "cache-index";
 /** `clean` and `drift` are claims about a complete read; `incomplete` and `unavailable` make none. */
 export type PairVerdict = "clean" | "drift" | "incomplete" | "unavailable";
 export type PairLayer = "ledger" | "index" | "cache";

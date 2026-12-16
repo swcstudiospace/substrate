@@ -17,8 +17,6 @@
  */
 import { blastRadius, shortestPath, type BlastRadiusDirection, type GraphSearchEdge, type GraphSearchNode } from "./loop-graph-search.ts";
 
-/** The env flag that enables graph search. Default off. */
-export const LOOP_GRAPHSEARCH_ENV = "SUBSTRATE_LOOP_GRAPHSEARCH";
 
 /** Whether graph search is enabled under `env`. Unset or any other value is off. */
 export function isLoopGraphSearchEnabled(env: Record<string, string | undefined> = process.env): boolean {

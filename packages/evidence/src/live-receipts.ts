@@ -79,7 +79,6 @@ export const LIVE_PROOFS: readonly LiveProofSpec[] = [
 	},
 ];
 
-export type LiveProofIdSet = readonly LiveProofId[];
 
 /** A receipt for one live proof: the verifier's own output, its exit, and the window it ran in. */
 export interface LiveReceipt {

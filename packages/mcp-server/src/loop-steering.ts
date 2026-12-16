@@ -319,14 +319,3 @@ export function sweepExpired(
 	return { directives: out, findings };
 }
 
-/** Find one directive by id in a registry. */
-export function findDirective(
-	directives: readonly SteeringDirective[],
-	id: string,
-): { type: "found"; directive: SteeringDirective } | { type: "refused"; reason: SteeringDirectiveRefusal } {
-	const directive = directives.find((d) => d.id === id);
-	if (directive === undefined) {
-		return refused("unknown-directive", "id", `unknown directive ${id}`);
-	}
-	return { type: "found", directive };
-}

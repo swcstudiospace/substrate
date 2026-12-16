@@ -38,7 +38,6 @@ export interface DatabendRow {
 
 /** The warehouse tables of the ADR 0016 contract, in coverage-report order. */
 export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resources", "wh_docs", "wh_anchors", "wh_sync_runs", "wh_graph_edges", "wh_graph_steps", "wh_phase_state", "wh_anda_decisions", "wh_anda_recall_runs", "wh_anda_formation", "wh_cache_snapshot", "wh_anda_relations", "wh_anda_formation_dead", "wh_sync_dlq", "wh_anda_salience", "wh_anda_formation_queue", "wh_anda_fsm_transitions", "wh_anda_fsm_snapshots", "wh_anda_settlements", "wh_hindsight_bank_stats"] as const;
-export type WhTable = (typeof WH_TABLES)[number];
 
 /**
  * The warehouse views of the ADR 0016 contract, in coverage-report order. Views carry no
@@ -100,14 +99,6 @@ export interface DatabendSnapshot {
 	latencyMs: number | null;
 }
 
-/** The settled query answer. */
-export type DatabendQueryResult = { ok: true; rows: DatabendRow[] } | { ok: false; reason: DatabendReason };
-/** The settled probe answer. */
-export type DatabendProbeResult = { ok: true; version: string | null; latencyMs: number } | { ok: false; reason: DatabendReason };
-/** The settled search answer. */
-export type DatabendSearchResult = { ok: true; hits: WarehouseHit[] } | { ok: false; reason: DatabendReason };
-/** The settled coverage answer. */
-export type DatabendCoverageResult = { ok: true; coverage: WarehouseCoverage } | { ok: false; reason: DatabendReason };
 /** The search worker's promise type, inferred so the client interface cannot drift from it. */
 export type SearchWorkerResult = typeof searchWorker extends (state: DatabendState, text: string, limit?: number, opts?: WarehouseSearchOptions) => infer R ? R : never;
 

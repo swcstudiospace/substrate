@@ -126,13 +126,6 @@ function isTimeoutCause(cause: unknown): boolean {
  */
 export const DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS = 180_000;
 
-// NOTE: the substrate's LightRAG reach is read ONLY by `lightragFromEnv`
-// in `../config.ts` (`LIGHTRAG_URL` required, `LIGHTRAG_API_KEY`
-// optional). This plane never defines its own reader — one reader, no
-// drift — and the key never appears in a reason string.
-
-/** Chunk shape shared with search and ingest (`DocsChunk`). */
-export type LightragChunk = DocsChunk;
 
 export interface LightragRetrievalRequest {
 	question: string;

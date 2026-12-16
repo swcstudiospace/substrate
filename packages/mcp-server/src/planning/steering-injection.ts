@@ -51,8 +51,6 @@ export const STEERING_INJECTION_BODY_MAX = 1_024;
 export const INJECTION_ALLOWED_ACTIONS = ["annotate", "redirect"] as const;
 export type InjectionAction = (typeof INJECTION_ALLOWED_ACTIONS)[number];
 
-/** First subscribed kind this injector consumes (phase 102 refresh events). Extensible per kind. */
-export const INJECTION_DEFAULT_KINDS = ["planning.changed"] as const;
 /** Kind to queued action. Unknown kinds propose `annotate`: every value here must stay allowlisted. */
 const ACTION_BY_KIND: Record<string, InjectionAction> = { "planning.changed": "annotate" };
 

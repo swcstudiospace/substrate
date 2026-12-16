@@ -36,16 +36,6 @@ function requiredSession(params: URLSearchParams): RestParse<string> {
 	return SESSION_ID_RE.test(sessionId) ? { ok: true, value: sessionId } : { ok: false, error: "session_id is required and must be a session id" };
 }
 
-// ── GET /steering/sessions ─────────────────────────────────────────────────────
-
-export interface RestSteeringSession {
-	session_id: string;
-	surface: string;
-	repo_id: string;
-	state: string;
-	updated_at: string;
-	expires_at: string;
-}
 
 export interface SessionsQuery {
 	repoId: string | null;

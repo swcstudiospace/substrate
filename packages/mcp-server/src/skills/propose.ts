@@ -35,9 +35,6 @@ export const LIBRARY_REPO = "swcstudiospace/agent-skills";
 export const LIBRARY_URL = "https://github.com/swcstudiospace/agent-skills.git";
 export const SKILLS_STATE = "/var/lib/substrate/skills";
 export const MIRROR = `${SKILLS_STATE}/mirror.git`;
-export const PROPOSE_ROOT = `${SKILLS_STATE}/propose`;
-export const LOCK_DIR = `${SKILLS_STATE}/mirror.lock`;
-export const CONTENT_LOCKS = `${SKILLS_STATE}/locks`;
 export const LEDGER = `${SKILLS_STATE}/proposals.jsonl`;
 
 /** Which library a proposal targets: the repo slug plus the remote the clone is checked against. */

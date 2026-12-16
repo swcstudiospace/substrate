@@ -34,8 +34,6 @@ export interface LinkedEpisodic extends EpisodicRecord {
 	superseded_by: string | null;
 }
 
-/** The ledger payload marker every episodic event carries. */
-export const EPISODIC_MARKER = "episodic";
 
 /** Caps: one episode never dwarfs the events around it on the same chain. */
 export const EPISODIC_SUMMARY_CAP = 2_000;

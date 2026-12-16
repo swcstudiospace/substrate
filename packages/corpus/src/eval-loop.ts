@@ -41,7 +41,6 @@ export interface EvalResult {
 	seed: number;
 }
 
-export type LoopRecallResult = EvalResult;
 
 /** The cases in judging order for `seed`: a Fisher-Yates shuffle of a copy, driven by {@link seededRandom}. The input is not mutated. */
 export function shuffledLoopCases(cases: readonly LoopRecallCase[], seed: number): LoopRecallCase[] {

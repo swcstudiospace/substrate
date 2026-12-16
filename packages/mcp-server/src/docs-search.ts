@@ -567,12 +567,6 @@ export function scopedDatasetName(repoId: string | null | undefined, dataset: st
 	return scoped === null ? dataset : `repo:${scoped}:${dataset}`;
 }
 
-/** Split a scoped name back into its repo scope and dataset. */
-export function parseScopedDataset(scoped: string): { repo_id: string | null; dataset: string } {
-	const match = /^repo:([a-z0-9._-]+\/[a-z0-9._-]+):(.+)$/.exec(scoped);
-	if (!match) return { repo_id: null, dataset: scoped };
-	return { repo_id: match[1] ?? null, dataset: match[2] ?? scoped };
-}
 
 /** One LightRAG REST/JSON hit: content plus whatever locator the endpoint returned. */
 export interface LightRagHit {
@@ -606,19 +600,6 @@ export function parseLightRagJson(raw: unknown): LightRagHit[] {
 	return hits;
 }
 
-/** A LightRAG hit as a citation: redacted, capped, framed exactly like a lightrag one. */
-export function lightRagCite(hit: LightRagHit, datasetName: string, index: number): SearchCitation {
-	return {
-		title: redact(hit.source_url ?? datasetName),
-		source_url: hit.source_url !== undefined ? redact(hit.source_url) : `dataset:${datasetName}`,
-		heading_path: "",
-		commit: `dataset-pin:${datasetName}:unrecorded`,
-		snippet: redactValue(hit.content).slice(0, SNIPPET_CAP),
-		score: hit.score ?? 0,
-		document_id: "",
-		chunk_id: `lightrag:${index}`,
-	};
-}
 
 /**
  * A Hindsight recall hit as a fallback citation: redacted and capped, its source the bank and document it was
@@ -650,26 +631,6 @@ export function hindsightCite(hit: DerivedMemoryHit, index: number): SearchCitat
  */
 export type DocsBreakerState = "closed" | "open" | "half-open";
 
-export class DocsSearchBreaker {
-	private failures = 0;
-	private openedAt = 0;
-	constructor(private readonly failureThreshold: number = 3, private readonly resetTimeoutMs: number = 30_000) {}
-	state(nowMs: number = Date.now()): DocsBreakerState {
-		if (this.failures < this.failureThreshold) return "closed";
-		return nowMs - this.openedAt >= this.resetTimeoutMs ? "half-open" : "open";
-	}
-	canUse(nowMs: number = Date.now()): boolean {
-		return this.state(nowMs) !== "open";
-	}
-	recordSuccess(): void {
-		this.failures = 0;
-		this.openedAt = 0;
-	}
-	recordFailure(nowMs: number = Date.now()): void {
-		this.failures += 1;
-		if (this.failures >= this.failureThreshold) this.openedAt = nowMs;
-	}
-}
 
 /**
  * The Hindsight fallback reply (SPE-19390): what a LightRAG search serves when the plane failed and the banks

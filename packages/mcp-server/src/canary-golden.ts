@@ -14,7 +14,6 @@ import { withDeadline } from "./docs-freshness.ts";
 import { PARITY_STORES, type ParityStore } from "./anda/reliability.ts";
 import type { NatsPlane, PublishResult } from "./planes/nats.ts";
 
-export const CANARY_GOLDEN_FLAG = "SUBSTRATE_CANARY_GOLDEN";
 /** The MF1 subject the recall regression alert is published on. */
 export const RECALL_ALERT_SUBJECT = "fabric.alert.recall";
 /** The top K a plane is judged on when the caller does not say otherwise. */

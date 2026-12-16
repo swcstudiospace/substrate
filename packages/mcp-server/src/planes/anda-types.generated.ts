@@ -49,9 +49,7 @@ export type KipChangeSummary = { by_op: { [key in string]: number }, elements: n
 
 export type KipReceiptStatus = "committed" | "no_effect" | "pending" | "unknown";
 
-export type MemoryIntent = "observe" | "recall" | "revise" | "feedback" | "forget";
 
-export type ObserveRequest = { space_id: string, text: string, actor: string, idempotency_key: string, };
 
 export type ObserveReceipt = { receipt_id: string, accepted: boolean, formed: boolean, };
 
@@ -59,9 +57,7 @@ export type RecallRequest = { space_id: string, query: string, limit?: number, t
 
 export type RecallHit = { concept: string, text: string, score: number, actor?: string, provenance?: string, };
 
-export type RecallResponse = { hits: Array<RecallHit>, briefing?: string, };
 
-export type ReviseRequest = { space_id: string, assertion_id: string, text: string, idempotency_key: string, };
 
 export type ForgetRequest = { space_id: string, assertion_id: string, dry_run: boolean, };
 

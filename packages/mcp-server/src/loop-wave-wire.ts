@@ -18,8 +18,6 @@ import { planWaves, type WaveEdge, type WaveNode } from "./loop-wave-plan.ts";
 
 export type { WaveEdge, WaveNode };
 
-/** The env flag that enables gated wave planning. Default off. */
-export const LOOP_WAVES_ENV = "SUBSTRATE_LOOP_WAVES";
 
 /** Whether gated wave planning is enabled under `env`, parsing like `config.ts`'s `toggleOn`: `1`, `true`, `yes` or `on`, any case; anything else (unset included) is off. */
 export function isLoopWavesEnabled(env: Record<string, string | undefined> = process.env): boolean {

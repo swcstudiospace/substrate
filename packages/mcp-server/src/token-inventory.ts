@@ -136,15 +136,6 @@ export function tokenByName(name: string): TokenInventoryEntry | undefined {
 	return INVENTORY_INDEX.get(name);
 }
 
-/** Every name and location the inventory knows: the reference set completeness is judged against. */
-export function registeredTokenRefs(): ReadonlySet<string> {
-	const refs = new Set<string>();
-	for (const entry of TOKEN_INVENTORY) {
-		refs.add(entry.name);
-		refs.add(entry.location);
-	}
-	return refs;
-}
 
 /** What a running configuration presents as "in force": names or locations, never values. */
 export type RunningConfigs = readonly string[] | Readonly<Record<string, string | undefined>>;

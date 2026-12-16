@@ -33,8 +33,6 @@ export type LoopTransition = LoopTransitionEvent & { inferred?: boolean };
 /** The phases that close a batch: a `verify` or `ship` transition is a gate pass. */
 export type GatePhase = Extract<LoopPhase, "verify" | "ship">;
 
-/** The gate phases, in phase order. */
-export const GATE_PHASES = ["verify", "ship"] as const satisfies readonly GatePhase[];
 
 /** A gate-closed batch of transitions: every transition since the previous gate, ending at the gate. */
 export interface GateBatch {
