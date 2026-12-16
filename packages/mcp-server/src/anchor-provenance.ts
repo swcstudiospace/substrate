@@ -98,7 +98,7 @@ export type AnchorLedgerReads = Pick<GreptimeClient, "anchorForPeriod" | "hourLe
 export function anchorPortsOver(ledger: AnchorLedgerReads, readDevnetTransaction?: (txSig: string) => Promise<TransactionMemo | null>, trustedSigners?: ReadonlySet<string>): AnchorProvenancePorts {
 	return {
 		readAnchorRow: (periodStartMs) => ledger.anchorForPeriod(periodStartMs),
-		listHourLeafHashes: async (periodStartMs, limit) => (await ledger.hourLeaves(periodStartMs)).slice(0, limit).map((leaf) => leaf.hash),
+		listHourLeafHashes: async (periodStartMs) => (await ledger.hourLeaves(periodStartMs)).map((leaf) => leaf.hash),
 		...(readDevnetTransaction === undefined ? {} : { readDevnetTransaction }),
 		...(trustedSigners === undefined ? {} : { trustedSigners }),
 	};
@@ -124,7 +124,6 @@ async function loadHour(ports: AnchorProvenancePorts, periodStartMs: number): Pr
 		if (!Number.isSafeInteger(row.event_count) || row.event_count < 1 || row.event_count > DEFAULT_MAX_LEAVES) return null;
 		if (!SIGNATURE_RE.test(row.tx_sig)) return null;
 		const leaves = await ports.listHourLeafHashes(periodStartMs, row.event_count);
-		if (leaves.length !== row.event_count) return null;
 		return { period: hourIso(periodStartMs), root: row.root, tx: row.tx_sig, leaves, reproduces: rootReproduced(leaves, row.root, row.event_count), devnet: await devnetState(ports, periodStartMs, row) };
 	} catch {
 		return null;

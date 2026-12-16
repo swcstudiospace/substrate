@@ -199,8 +199,7 @@ export class FakeStore implements MemoryStore {
 		if (!hasSuccessor) {
 			for (const row of this.rows.values()) {
 				if (row.entry.superseded_by === entryId) {
-					const { superseded_by: _restored, ...restored } = row.entry;
-					row.entry = restored;
+					row.entry = { ...row.entry, superseded_by: null as unknown as string };
 				}
 			}
 		}

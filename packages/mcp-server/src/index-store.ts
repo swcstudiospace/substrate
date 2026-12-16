@@ -3030,8 +3030,11 @@ export class IndexStore implements MemoryStore {
 	 */
 	async deleteEntry(entryId: string): Promise<boolean> {
 		return (await this.sql.begin(async (tx: SQL) => {
+			const held = (await tx`
+				select id from memory_entries where id = ${entryId} for update`) as Array<Record<string, unknown>>;
+			if (held.length === 0) return false;
 			const successor = (await tx`
-				select id from memory_entries where supersedes = ${entryId} limit 1`) as Array<Record<string, unknown>>;
+				select id from memory_entries where supersedes = ${entryId} limit 1 for update`) as Array<Record<string, unknown>>;
 			const removed = (await tx`
 				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
 			if (removed.length === 0) return false;

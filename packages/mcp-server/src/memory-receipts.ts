@@ -86,16 +86,39 @@ export async function recordAcceptedReceipt(
 	};
 	const deadlineMs = wiring.deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS;
 	let insertPromise: Promise<void> | null = null;
+	let insertSettled = false;
+	let insertOk = false;
 	try {
 		const existing = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
 		if (existing !== null) return "already-recorded";
 		insertPromise = wiring.store.insert(receipt);
+		insertPromise.then(
+			() => {
+				insertOk = true;
+				insertSettled = true;
+			},
+			() => {
+				insertSettled = true;
+			},
+		);
 		await within(deadlineMs, insertPromise);
 		return "recorded";
 	} catch {
 		if (insertPromise !== null) {
 			await within(deadlineMs, insertPromise.catch(() => undefined)).catch(() => undefined);
-			if (wiring.store.delete !== undefined) await within(deadlineMs, wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined)).catch(() => undefined);
+			// Delete only a known-settled insert whose row still names our hash: a
+			// still-pending insert would land after the delete (orphan), an errored
+			// insert wrote nothing, and a concurrent good receipt must survive.
+			if (insertSettled && insertOk && wiring.store.delete !== undefined) {
+				try {
+					const row = await within(deadlineMs, wiring.store.find(receipt.bank, receipt.dedupe_key));
+					if (row !== null && row.event_hash === receipt.event_hash) {
+						await within(deadlineMs, wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined)).catch(() => undefined);
+					}
+				} catch {
+					// Best-effort compensation: the outcome is already `failed`.
+				}
+			}
 		}
 		return "failed";
 	}

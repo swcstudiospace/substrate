@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, normalizeIdentifier, sha256Hex } from "./event.ts";
 import { isLessonWrite, lessonWriteIssue } from "./lesson-content.ts";
 import { classify } from "./memory-classify.ts";
-import { recordAcceptedReceipt, type MemoryReceiptWiring } from "./memory-receipts.ts";
+import { DEFAULT_RECEIPT_DEADLINE_MS, recordAcceptedReceipt, type MemoryReceiptWiring } from "./memory-receipts.ts";
 import {
 	conflictKey,
 	conflictPlan,
@@ -289,6 +289,13 @@ function defaultId(prefix: string): string {
 	return `${prefix}_${randomUUID().replace(/-/g, "")}`;
 }
 
+/** Reject if `work` has not settled within `ms`. Bounds the receipt-compensation delete like every other receipt store call. */
+function withinDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
+	const { promise, reject } = Promise.withResolvers<never>();
+	const timer = setTimeout(() => reject(new Error(`memory receipts: a dependency did not answer within ${ms} ms`)), ms);
+	return Promise.race([work, promise]).finally(() => clearTimeout(timer));
+}
+
 function refuse(
 	outcome: Exclude<MemoryWriteOutcome, "accepted">,
 	reason: string,
@@ -484,8 +491,8 @@ export async function governMemoryWrite(
 		// Compensate: the write already inserted its entry, so answering denied without removing it would leave a denied write
 		// standing in live reads while absent from every receipt cut. Removal is best-effort and reported honestly below.
 		const removed =
-			answered.entry !== undefined && answered.deduplicated !== true
-				? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false)
+			answered.entry !== undefined && answered.deduplicated !== true && deps.store.deleteEntry !== undefined
+				? await withinDeadline(deps.receipts?.deadlineMs ?? DEFAULT_RECEIPT_DEADLINE_MS, deps.store.deleteEntry(answered.entry.id)).catch(() => false)
 				: false;
 		// No receipt delete here: recordAcceptedReceipt already removes an orphan only when its insert was attempted, so an
 		// unconditional delete would remove a pre-existing good receipt when the failure happened on the find before any insert.
