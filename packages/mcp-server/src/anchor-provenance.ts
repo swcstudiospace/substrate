@@ -92,11 +92,12 @@ interface AnchoredHour {
 /** The two reads the existing Greptime store offers an anchor lookup: an hour's anchors row and its leaves. */
 export type AnchorLedgerReads = Pick<GreptimeClient, "anchorForPeriod" | "hourLeaves">;
 
-/** The anchor ports over the existing Greptime reads: the row (`anchorForPeriod`) and the first `limit` leaves of the hour (`hourLeaves`). */
-export function anchorPortsOver(ledger: AnchorLedgerReads): AnchorProvenancePorts {
+/** The anchor ports over the existing Greptime reads: the row (`anchorForPeriod`) and the first `limit` leaves of the hour (`hourLeaves`). `readDevnetMemo` must be supplied for a verified proof; without it every item is `pending`. */
+export function anchorPortsOver(ledger: AnchorLedgerReads, readDevnetMemo?: (txSig: string) => Promise<string | null>): AnchorProvenancePorts {
 	return {
 		readAnchorRow: (periodStartMs) => ledger.anchorForPeriod(periodStartMs),
 		listHourLeafHashes: async (periodStartMs, limit) => (await ledger.hourLeaves(periodStartMs)).slice(0, limit).map((leaf) => leaf.hash),
+		...(readDevnetMemo === undefined ? {} : { readDevnetMemo }),
 	};
 }
 

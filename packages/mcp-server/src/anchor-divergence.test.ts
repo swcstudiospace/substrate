@@ -249,7 +249,7 @@ function sourcesFor(options: SourceOptions): HeadSources {
 		options.onRpc?.();
 		return { transactionMemo: async () => memoTx(options.memo) };
 	};
-	return { greptime, timescale, devnet: { rpcUrl: options.rpcUrl ?? "https://api.devnet.solana.com", rpc, configured: options.configured ?? true } };
+	return { greptime, timescale, devnet: { rpcUrl: options.rpcUrl ?? "https://api.devnet.solana.com", rpc, configured: options.configured ?? true, trustedSigners: new Set(["signer"]) } };
 }
 
 describe("the sweep fails open per hour", () => {

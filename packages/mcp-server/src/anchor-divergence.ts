@@ -156,6 +156,8 @@ export interface HeadSources {
 		rpc: () => Pick<Rpc, "transactionMemo">;
 		/** False when Solana is not usable: the devnet head is then unknown, with no read. */
 		configured: boolean;
+		/** Trusted anchor signers (`SOLANA_ANCHOR_PUBKEY` / signer set). The devnet head is accepted only when the memo's payer is in this set; the Greptime row's `signer` is untrusted and never the authority. Absent or empty: no devnet head. */
+		trustedSigners?: ReadonlySet<string>;
 	};
 }
 
@@ -193,12 +195,14 @@ function devnetHeadRead(sources: HeadSources): HeadRead {
 		// The devnet-only guard refused the URL: it throws for every refusal, and then no RPC is built and nothing is read.
 		return async () => null;
 	}
+	const trusted = devnet.trustedSigners;
+	if (trusted === undefined || trusted.size === 0) return async () => null;
 	return async (periodStartMs) => {
 		const row = await greptime.anchorForPeriod(periodStartMs);
 		if (row === null) return null;
 		const rpc = devnet.rpc();
 		const memo = (await rpc.transactionMemo(row.tx_sig, "finalized")) ?? (await rpc.transactionMemo(row.tx_sig, "confirmed"));
-		if (memo === null || !memo.payerSigned || memo.payer === null || memo.payer !== row.signer || memo.err !== null) return null;
+		if (memo === null || !memo.payerSigned || memo.payer === null || !trusted.has(memo.payer) || memo.err !== null) return null;
 		return rootOfMemo(memo.memo ?? null, periodStartMs, row.event_count);
 	};
 }

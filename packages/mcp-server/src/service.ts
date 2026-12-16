@@ -4470,7 +4470,16 @@ export class Substrate {
 		} finally {
 			clearTimeout(timer);
 		}
-		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
+		const readDevnetMemo = async (txSig: string): Promise<string | null> => {
+			try {
+				const rpc = this.rpcOverride ?? createRpc({ url: this.config.solana.rpcUrl, timeoutMs: VERIFY_RPC_TIMEOUT_MS, attempts: VERIFY_RPC_ATTEMPTS, backoffMs: VERIFY_RPC_BACKOFF_MS });
+				const found = (await rpc.transactionMemo(txSig, "finalized")) ?? (await rpc.transactionMemo(txSig, "confirmed"));
+				return found?.memo ?? null;
+			} catch {
+				return null;
+			}
+		};
+		const anchored = await attachAnchorProvenance(items, { ...anchorPortsOver(greptime, this.config.solana.problem === null ? readDevnetMemo : undefined), deadlineMs: ANCHOR_LOOKUP_DEADLINE_MS });
 		return {
 			...reply,
 			results: reply.results.map((hit, position) => {

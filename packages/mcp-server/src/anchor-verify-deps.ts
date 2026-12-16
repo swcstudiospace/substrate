@@ -171,10 +171,16 @@ export function anchorVerifyBlocker(ports: Pick<AnchorVerifyPorts, "ledger" | "s
 
 /** The ledger sources the divergence detector reads: the verifier's own ledger, index and devnet ports, with the devnet guard's RPC URL. */
 export function divergenceSources(ports: AnchorVerifyPorts, rpcUrl: string): HeadSources {
+	const trusted = new Set<string>();
+	if (ports.solana.signerSet != null) {
+		for (const entry of ports.solana.signerSet) trusted.add(entry.pubkey);
+	} else if (ports.solana.pubkey !== null) {
+		trusted.add(ports.solana.pubkey);
+	}
 	return {
 		greptime: ports.ledger,
 		timescale: ports.timescale ?? null,
-		devnet: { rpcUrl, rpc: ports.rpc, configured: anchorVerifyBlocker(ports) === null },
+		devnet: { rpcUrl, rpc: ports.rpc, configured: anchorVerifyBlocker(ports) === null, trustedSigners: trusted },
 	};
 }
 

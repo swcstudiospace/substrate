@@ -196,4 +196,12 @@ describe("recordAcceptedReceipt", () => {
 		};
 		expect(await recordAcceptedReceipt(wiring(hanging, true, 5), accepted())).toBe("failed");
 	});
+
+	test("a receipt insert that hangs is cut off at the deadline and does not hang the write", async () => {
+		const hangingInsert: MemoryReceiptStore = {
+			find: async () => null,
+			insert: () => Promise.withResolvers<void>().promise,
+		};
+		expect(await recordAcceptedReceipt(wiring(hangingInsert, true, 5), accepted())).toBe("failed");
+	});
 });
