@@ -20,6 +20,9 @@ export const RECEIPT_FIND_SQL =
 export const RECEIPT_INSERT_SQL =
 	"insert into memory_receipts (bank, dedupe_key, event_hash, anchor_period) values ($1, $2, $3, $4) on conflict (bank, dedupe_key) do nothing";
 
+/** Undo a receipt whose insert landed after its deadline, or whose entry was compensated away. */
+export const RECEIPT_DELETE_SQL = "delete from memory_receipts where bank = $1 and dedupe_key = $2";
+
 /**
  * The read side of the receipt table: the log in order, for `as_of` time travel, and a lookup by event hash, for the
  * verifier. Both are reads only; neither writes a row.
