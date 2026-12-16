@@ -183,6 +183,9 @@ import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, U
 // phase-113b:begin
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
 import { BANDIT_READ_MS, classifyIntent, DEFAULT_ROUTED_LIMIT, RECALL_SOURCE_NAMES, shareLimit, staticSourceMix, type RecallIntent, type RecallSourceMix } from "./brief-recall-intent.ts";
+// phase-113g:begin
+import { GREPTIME_RECALL_MAX_GRAPHS, GREPTIME_RECALL_MAX_HITS, GREPTIME_RECALL_ROWS, greptimeAdditions, greptimeEventsFor } from "./greptime-recall.ts";
+// phase-113g:end
 import { chooseSourceWeights, loadBanditArms, type BanditArm } from "./recall-bandit.ts";
 import { recordIssuedRecall } from "./recall-feedback.ts";
 // phase-113b:end
@@ -4478,6 +4481,9 @@ export class Substrate {
 				// phase-120b:begin: the switches that change the reply are in the key when on; empty while all are off, so today's keys stand.
 				...this.recallEnhanceArgs(),
 				// phase-120b:end
+				// phase-113g:begin: the greptime leg changes the reply; it is in the key when on, empty while off.
+				...(this.config.recallGreptime ? { recallGreptime: true } : {}),
+				// phase-113g:end
 			},
 			// The merged search holds a Hindsight recall, so under `narrow` it lists the recall generation too.
 			generations: this.memoryGenerations(true),
@@ -4512,7 +4518,10 @@ export class Substrate {
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
 				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, ...(limit !== undefined ? { limit } : {}) });
-				const base = warehouseRead === null ? withAnda : this.warehouseMemoryHook(withAnda, await warehouseRead, { scope, surface, repo: callerRepo });
+				// phase-113g:begin
+				const withGreptime = await this.withGreptimeLeg(query, surface, mix, withAnda);
+				// phase-113g:end
+				const base = warehouseRead === null ? withGreptime : this.warehouseMemoryHook(withGreptime, await warehouseRead, { scope, surface, repo: callerRepo });
 				// phase-120b:begin
 				// phase-121e:begin
 				if (enhance === null || early === null || early.served !== null) return this.recordReplayRecall(query, surface, base, null);
@@ -4691,6 +4700,31 @@ export class Substrate {
 			return [];
 		}
 	}
+
+	// phase-113g:begin
+	/**
+	 * MF7: the greptime leg over a served answer. Off, with no ledger client, or while the intent route gives greptime no share, the answer
+	 * comes back unchanged. Otherwise it reads the newest events of the graphs its served entries belong to, and offers the caller's own
+	 * surface's events whose reduced summary names a query term, at most five, deduped against what is served. A read that fails or times
+	 * out adds nothing; the leg never throws.
+	 */
+	private async withGreptimeLeg(query: string, surface: string, mix: RecallSourceMix | null, merged: MergedMemoryResults): Promise<MergedMemoryResults> {
+		if (!this.config.recallGreptime || this.greptime === null || (mix !== null && mix.greptime === 0)) return merged;
+		try {
+			const graphIds = [...new Set(merged.entries.map((entry) => storedLedgerId(entry.graph_id)).filter((id): id is string => id !== null))].slice(0, GREPTIME_RECALL_MAX_GRAPHS);
+			const reads = await Promise.all(graphIds.map((id) => readLedgerBounded(this.greptime, "graph_id", id, "graph", GREPTIME_RECALL_ROWS)));
+			const events: ReducedEvent[] = [];
+			for (const read of reads) {
+				if (!("rows" in read)) continue;
+				events.push(...greptimeEventsFor(read.rows, query, surface, GREPTIME_RECALL_MAX_HITS - events.length));
+			}
+			const additions = greptimeAdditions(merged, events);
+			return additions.length === 0 ? merged : { ...merged, derived: [...merged.derived, ...additions] };
+		} catch {
+			return merged;
+		}
+	}
+	// phase-113g:end
 
 	/**
 	 * Warehouse memory merge (F3) over a `memory_search` already answered. In shadow the deduped
