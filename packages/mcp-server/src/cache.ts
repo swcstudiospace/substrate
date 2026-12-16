@@ -35,6 +35,7 @@
 import { createHash } from "node:crypto";
 import { RedisClient } from "bun";
 import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observability";
+import { CacheAdaptive, isAdaptiveClass } from "./cache-adaptive.ts";
 import type { SubstrateConfig } from "./config.ts";
 // DG-1b (phase 81): this import closes a loop (`fabric/dragonfly-readiness.ts` imports
 // `COMMAND_TIMEOUT_MS` and `CacheRedis` from here), but both sides only use each other
@@ -249,6 +250,8 @@ export interface ReadThroughOptions {
 	gateMode?: DragonflyGateMode;
 	/** Hard cap on registered loads; beyond it requests load independently. */
 	maxInflight?: number;
+	/** MF22 (`SUBSTRATE_CACHE_ADAPTIVE=on`): each adaptive class's write cap is learned from its telemetry, and each adaptive entry carries its expiry. Absent is off. */
+	adaptiveTtl?: boolean;
 	/** A registered load older than this is not joined (a hung loader must not capture later callers), ms. */
 	flightMaxAgeMs?: number;
 }
@@ -535,6 +538,7 @@ export function createReadThroughCache(config: SubstrateConfig, options: CreateC
 		commandTimeoutMs: config.cacheCommandTimeoutMs,
 		swr: { mode: config.cacheSwr, windowS: config.cacheSwrWindowS },
 		gateMode: config.dragonflyGate,
+		adaptiveTtl: config.cacheAdaptive,
 	});
 }
 
@@ -569,6 +573,7 @@ export class ReadThroughCache {
 	private readonly swrWindowMs: number;
 	private readonly maxInflight: number;
 	private readonly flightMaxAgeMs: number;
+	private readonly adaptive: CacheAdaptive | null;
 	private hits = 0;
 	private misses = 0;
 	private bypasses = 0;
@@ -599,6 +604,7 @@ export class ReadThroughCache {
 		this.swrWindowMs = swrWindowMs(options.swr?.windowS);
 		this.maxInflight = Math.max(0, Math.floor(options.maxInflight ?? MAX_INFLIGHT));
 		this.flightMaxAgeMs = Math.max(1, Math.floor(options.flightMaxAgeMs ?? FLIGHT_MAX_AGE_MS));
+		this.adaptive = options.adaptiveTtl === true && this.enabled ? new CacheAdaptive({ cache: this, defaultTtlS: CACHE_TTL, now: this.now }) : null;
 	}
 
 	/** The gated redis client this cache reads through, or null when it is off. The reconcile pairs read the cache through it, so an open breaker reports `unavailable`. */
@@ -704,18 +710,22 @@ export class ReadThroughCache {
 		try {
 			const raw = request.refresh ? null : await this.attempt(() => redis.get(key));
 			if (raw !== null) {
-				const parsed = parseEnvelope<T>(raw, klass);
+				const parsed = parseEnvelope<T>(raw, klass, this.now());
 				if (parsed.ok) {
 					this.noteConnected();
 					this.count("hit", klass);
+					if (this.adaptive !== null && isAdaptiveClass(klass)) void this.adaptive.record(klass, "hit");
 					return parsed.value;
 				}
-				// A bad payload is not a miss: the key was there, and the caller
-				// is served from the source. The fresh envelope replaces it below.
-				this.count("error", klass);
-				this.count("bypass", klass);
-				this.note("malformed cache value");
-				malformed = true;
+				// MF22: an entry past its own expiry is a miss, not a bad payload; the load below replaces it.
+				if (!parsed.expired) {
+					// A bad payload is not a miss: the key was there, and the caller
+					// is served from the source. The fresh envelope replaces it below.
+					this.count("error", klass);
+					this.count("bypass", klass);
+					this.note("malformed cache value");
+					malformed = true;
+				}
 			}
 		} catch (cause) {
 			this.fail(cause, true, klass);
@@ -729,6 +739,7 @@ export class ReadThroughCache {
 			const stale = await this.staleDecision(swr);
 			if (stale !== null) {
 				this.count("stale", klass);
+				if (this.adaptive !== null && isAdaptiveClass(klass)) void this.adaptive.record(klass, "stale");
 				try {
 					swr.served?.(stale.ageMs);
 				} catch {
@@ -932,15 +943,20 @@ export class ReadThroughCache {
 		refreshAt: number | null,
 		malformed: boolean,
 	): Promise<T> {
+		// MF22: an adaptive class's cap is learned from its telemetry; every other class keeps its default cap.
+		const learns = this.adaptive !== null && isAdaptiveClass(klass);
+		const cap = this.adaptive === null || !isAdaptiveClass(klass) ? CACHE_TTL[klass] : await this.adaptive.capFor(klass);
+		const now = this.now();
+		const ttl = cacheTtl(refreshAt, now, cap);
 		let encoded: string;
 		try {
-			encoded = JSON.stringify({ v: value });
+			// An adaptive entry carries its expiry, so a read never serves it at or past it.
+			encoded = JSON.stringify(learns && ttl !== null ? { v: value, exp: now + ttl * 1000 } : { v: value });
 		} catch {
 			// A value that cannot be stored is still the answer. Do not retry.
 			this.count("error", klass);
 			return value;
 		}
-		const ttl = cacheTtl(klass, refreshAt, this.now());
 		if (ttl === null) return value;
 		try {
 			await this.attempt(() => redis.set(key, encoded, ttl));
@@ -1422,8 +1438,7 @@ function stripRedisUrl(text: string): string {
 }
 
 /** Class TTL, or sooner when the value names its own deadline. Null means do not store. */
-function cacheTtl(klass: CacheClass, refreshAt: number | null, now: number): number | null {
-	const cap = CACHE_TTL[klass];
+function cacheTtl(refreshAt: number | null, now: number, cap: number): number | null {
 	if (refreshAt === null || !Number.isFinite(refreshAt)) return cap;
 	const seconds = Math.floor((refreshAt - now) / 1000);
 	if (seconds < 1) return null;
@@ -1500,10 +1515,12 @@ function embeddingEntryOk(dim: unknown, b64: unknown): boolean {
 	return decodeEmbeddingBytes(dim, b64) !== null;
 }
 
-function parseEnvelope<T>(raw: string, klass: CacheClass): { ok: true; value: T } | { ok: false } {
+function parseEnvelope<T>(raw: string, klass: CacheClass, nowMs?: number): { ok: true; value: T } | { ok: false; expired?: true } {
 	try {
-		const parsed = JSON.parse(raw) as { v?: unknown };
+		const parsed = JSON.parse(raw) as { v?: unknown; exp?: unknown };
 		if (!parsed || typeof parsed !== "object" || !("v" in parsed)) return { ok: false };
+		// MF22: an envelope with its own expiry is never served at or past it, whatever TTL the store still holds.
+		if (nowMs !== undefined && typeof parsed.exp === "number" && nowMs >= parsed.exp) return { ok: false, expired: true };
 		if (!shapeOk(klass, parsed.v)) return { ok: false };
 		return { ok: true, value: parsed.v as T };
 	} catch {

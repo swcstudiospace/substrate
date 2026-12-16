@@ -39,6 +39,9 @@ Step 65 `fabric_outbox_consumer_kit` (v1.17 phase 112) also creates objects `923
 Step 67 `recall_feedback_and_issued` (v1.17 phase 113) creates `recall_issued` and `recall_feedback`. It is additive (`create table if not exists`), expand-only, and unconditional. `9231f43` never reads these tables, so they stay inert after a rollback and nothing has to be dropped.
 
 Step 68 `recall_bandit_snapshot` (v1.17 phase 113) creates `recall_bandit_snapshot`. It is additive and unconditional, and its rows are written only while `SUBSTRATE_RECALL_BANDIT` is on. `9231f43` never reads it, so it stays inert after a rollback.
+
+Step 69 `recall_decay_state` (v1.17 phase 116) creates `recall_decay_state`. It is additive (`create table if not exists`) and unconditional, and its rows are written only while `SUBSTRATE_RECALL_DECAY` is on. `9231f43` never reads it, so it stays inert after a rollback and nothing has to be dropped.
+
 Step 66 `memory_receipts` (v1.17 phase 115) creates `memory_receipts`, but only while `SUBSTRATE_MEMORY_RECEIPTS` is on (opt-in `memory-receipts`), so a deployment that never turned the flag on never creates it. It is additive (`create table if not exists`). `9231f43` never reads this table, so it stays inert after a rollback and nothing has to be dropped.
 
 | What stays | Written by | What `9231f43` does with it | Pinned by |

@@ -193,6 +193,9 @@ import { governMemoryWrite } from "./memory-write.ts";
 import { runContradictionPass } from "./memory-contradiction.ts";
 import { MAINTENANCE_MAX_ROWS, createMemoryReflectJob, readStandingEntries, runReflectPass, type MemoryReflectJob } from "./memory-reflect.ts";
 // phase-113c:end
+// phase-116c:begin
+import { loadRecallDecayState, type DecayPenalty, type RecallDecayStore } from "./recall-decay.ts";
+// phase-116c:end
 import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
 // BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (imports and constants)
 import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
@@ -320,7 +323,13 @@ import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
 import { type BanditDeps, recordBanditOutcome } from "./recall-bandit.ts";
 import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedback } from "./recall-feedback.ts";
 // phase-113a:end
+// phase-116b:begin
+import type { AdmissionPorts } from "./anda/write-admission.ts";
+// phase-116b:end
 import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
+// phase-116a:begin
+import { PredictivePrefetch } from "./recall-prefetch.ts";
+// phase-116a:end
 // phase-114b:begin
 import { ATTENTION_DIRECTIVE_PREFIX, attentionSteering, mergeSteeringItems, observeGraphState, type AttentionSteeringOptions, type ScoredAttentionDirective } from "./anda-attention.ts";
 import { createDocFormation, type DocFormation, type DocFormationResult } from "./anda-docs.ts";
@@ -1729,6 +1738,17 @@ function liveInvocationFor(caller: LiveSessionCaller, call: McpToolCall): LiveSe
 	return null;
 }
 
+// phase-116c:begin
+/**
+ * MF26: the per-kind decay state a memory search ranks by, read under SUBSTRATE_RECALL_DECAY. Off, or with no index, nothing is read and the
+ * recall ranks as it does today. A read that fails or runs late yields no state (fail open).
+ */
+async function recallDecayPenalty(store: RecallDecayStore | null, enabled: boolean): Promise<DecayPenalty | null> {
+	if (!enabled || store === null) return null;
+	const classes = await loadRecallDecayState(store, Date.now());
+	return classes === null ? null : { classes };
+}
+// phase-116c:end
 
 export class Substrate {
 	readonly index: IndexStore | null;
@@ -1841,6 +1861,10 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	// phase-116a:begin
+	/** MF23: learns recall follow-ups and publishes them on `fabric.learn.prefetch`. Built in the constructor; inert unless SUBSTRATE_RECALL_PREFETCH is on and the NATS plane is not off. */
+	private readonly predictivePrefetch: PredictivePrefetch;
+	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
 	// phase-114b:begin
 	/** v1.17 phase 114 (MF15): whether the attention read runs at all. False keeps the attention path off, with no Nexus read. */
@@ -2161,6 +2185,14 @@ export class Substrate {
 				},
 				gate: this.planes.gate("cache"),
 			});
+		// phase-116a:begin
+		this.predictivePrefetch = new PredictivePrefetch({
+			cache: this.cache,
+			enabled: config.predictivePrefetch,
+			publish: config.fabricDataplane.nats === "off" ? null : (subject, payload, dedupeKey) => this.publishPrefetch(subject, payload, dedupeKey),
+			now: Date.now,
+		});
+		// phase-116a:end
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
 		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
 		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
@@ -3952,6 +3984,9 @@ export class Substrate {
 				// taken on the caller's word.
 				verifySourceEvent: async (eventId) =>
 					this.greptime ? await this.greptime.hasEvent(eventId).catch(() => false) : false,
+				// phase-116b:begin
+				...this.memoryAdmissionDeps(this.index),
+				// phase-116b:end
 			});
 		} catch (cause) {
 			// Redacted for the reason `emit` redacts: a connection error quotes its URL,
@@ -4041,6 +4076,23 @@ export class Substrate {
 		return { result, leg: null };
 	}
 
+	// phase-116b:begin
+	/** `SUBSTRATE_MEMORY_ADMISSION` (MF24) wired to the index's full-text search and to the embedding door. Empty when off. */
+	private memoryAdmissionDeps(index: IndexStore): { admission?: { mode: "shadow" | "enforce"; ports: AdmissionPorts } } {
+		const mode = this.config.memoryAdmission;
+		if (mode === "off") return {};
+		return {
+			admission: {
+				mode,
+				ports: {
+					candidates: async (scope, query, limit) => (await index.searchMemory(query, scope, limit)).map((entry) => entry.text),
+					embed: (texts) => this.embeddings.embed(texts),
+				},
+			},
+		};
+	}
+	// phase-116b:end
+
 	/**
 	 * Put every finished memory write in the event log — the one emitter for the
 	 * verdict trail.
@@ -4098,6 +4150,9 @@ export class Substrate {
 				...(result.strategy ? { strategy: result.strategy } : {}),
 				...(result.review_id ? { review_id: result.review_id } : {}),
 				...(result.quarantine_id ? { quarantine_id: result.quarantine_id } : {}),
+				// phase-116b:begin
+				...(result.admission ? { admission: result.admission } : {}),
+				// phase-116b:end
 			},
 		}).catch(() => undefined);
 	}
@@ -4631,9 +4686,30 @@ export class Substrate {
 	 */
 	async recallMemories(input: { query?: unknown }, callerSurface: string | null, callerRepo?: string): Promise<RecallReply> {
 		const reply = await this.recallUncounted(input, callerSurface, undefined, normalizeIdentifier(callerRepo));
+		// phase-116a:begin
+		this.observePrefetch(input.query, callerSurface);
+		// phase-116a:end
 		this.noteServed("recall", callerSurface, reply);
 		return reply;
 	}
+
+	// phase-116a:begin
+	/**
+	 * MF23: learns the transition into this recall's query and publishes its likely follow-ups under SUBSTRATE_RECALL_PREFETCH. Fire and
+	 * forget: the recall never waits on it, and a failure in it never reaches the caller.
+	 */
+	private observePrefetch(query: unknown, surface: string | null): void {
+		if (!this.config.predictivePrefetch || typeof query !== "string") return;
+		void this.predictivePrefetch.observe({ lane: surface ?? "unattributed", intent: classifyIntent(query).intent, query }).catch(() => undefined);
+	}
+
+	/** MF23: one warm-up request on the NATS plane. False when the plane is not connected or refuses it. */
+	private async publishPrefetch(subject: string, payload: Record<string, unknown>, dedupeKey: string): Promise<boolean> {
+		const plane = this.natsPlane;
+		if (plane === null) return false;
+		return (await plane.publish(subject, payload, { dedupeKey })).ok;
+	}
+	// phase-116a:end
 
 	/** Size one reply for `substrate.served.tokens_est`; a failed measurement never fails the reply. */
 	private noteServed(tool: ServedTokenTool, surface: string | null, reply: unknown): void {
@@ -4672,13 +4748,19 @@ export class Substrate {
 		const config = hindsightFromEnv();
 		const banks = hindsightBanksFromEnv();
 		const index = this.index;
-		const load = () => recallMemories(
-			{
-				config, banks, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, granted: this.memoryGrant(callerSurface),
-				budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
-				...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
-			}, query, callerSurface, callerRepo,
-		);
+		// phase-116c:begin
+		const load = async () => {
+			const decay = await recallDecayPenalty(index, this.config.recallDecay);
+			return recallMemories(
+				{
+					config, banks, vmGuest: this.config.vmGuest, fetchImpl: this.hindsightFetch, granted: this.memoryGrant(callerSurface),
+					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
+					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
+					...(decay === null ? {} : { decay }),
+				}, query, callerSurface, callerRepo,
+			);
+		};
+		// phase-116c:end
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
