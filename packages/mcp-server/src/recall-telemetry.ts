@@ -93,7 +93,7 @@ export function toRow(event: RecallTelemetryEvent): Record<string, unknown> {
 /** Parses one topic record's value; null when it is not a well-formed event (the sink counts and skips it). */
 export function parseEvent(value: string): RecallTelemetryEvent | null {
 	try {
-		const v = JSON.parse(value) as Partial<RecallTelemetryEvent> | null;
+		const v: Partial<RecallTelemetryEvent> | null = JSON.parse(value);
 		if (v === null || typeof v !== "object") return null;
 		if (typeof v.eventId !== "string" || v.eventId === "" || typeof v.at !== "string" || Number.isNaN(Date.parse(v.at)) || typeof v.surface !== "string" || v.surface === "" || typeof v.queryHash !== "string") return null;
 		for (const n of [v.entries, v.derived, v.latencyMs]) if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
