@@ -1,19 +1,19 @@
 {
-  "briefHash": "8c94673c72824b123f3273d92ea62aaab29f7dbae27f8c3a2c0a74de0007946c",
+  "briefHash": "4df13befb2e0e0c79145edf9a1937574bcaa4c0034c094c49bd3c35590fda4d8",
   "verdict": {
-    "briefHash": "8c94673c72824b123f3273d92ea62aaab29f7dbae27f8c3a2c0a74de0007946c",
+    "briefHash": "4df13befb2e0e0c79145edf9a1937574bcaa4c0034c094c49bd3c35590fda4d8",
     "repo": "swcstudiospace/substrate",
     "pr": 362,
-    "headSha": "30bba391802a777c14f49202f669084df78b16c4",
+    "headSha": "f6baa3ad418f33663cf1b024a3f740eb602e09d0",
     "round": 1,
     "score": {
-      "score": 3.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 1,
-      "openMinors": 1,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,33 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 362,
-        "headSha": "30bba391802a777c14f49202f669084df78b16c4",
+        "headSha": "f6baa3ad418f33663cf1b024a3f740eb602e09d0",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/recall-enhance-runtime.ts finish() with rerank on rebuilds entries from fuseRrf output; fuseRrf in recall-enhance.ts treats hits with the same normalizeRecallText(text) as one ",
-        "body": "packages/mcp-server/src/recall-enhance-runtime.ts finish() with rerank on rebuilds entries from fuseRrf output; fuseRrf in recall-enhance.ts treats hits with the same normalizeRecallText(text) as one identity and ignores the second occurrence within the same list, so base entries sharing normalized text are dropped instead of merely reordered, and the explain trace built from fused is then shorter than the served entries.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 362,
-        "headSha": "30bba391802a777c14f49202f669084df78b16c4",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/recall-enhance-runtime.ts"
-        },
-        "title": "In-process semantic/negative recall caches can serve stale results after passive expiry, revocation, or cross-process writes until the 60s TTL expires.",
-        "body": "In-process semantic/negative recall caches can serve stale results after passive expiry, revocation, or cross-process writes until the 60s TTL expires.\n\nChain: 1. A caller queries while entry E is servable; early() misses, fan-out returns E, and remember() stores the finished result in-process under namespace + LSH bucket keyed to the current epoch. 2. E expires passively (TTL), its graph/agent registration is revoked, memoryGrant is revoked, or E is written by another process so this process's epoch is unchanged. No in-process bump occurs, so the entry remains within its 60s TTL. 3. A caller from the same surface/scope issues a near-identical query whose embedding cosine is >=0.985 (or a repeat of a query that stored an empty result). early() hits and the service returns the stored result. 4. The stored path skips fresh IndexStore servable/superseded/agent/graph checks and memoryGrant evaluation, so the caller reads expired or revoked content a fresh fan-out would withhold; symmetrically, a stored empty result hides cross-process new entries for the same window.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: IndexStore.memoryEntriesByIds and searchMemoryPage enforce servable(), superseded and scope checks on every direct read, while RecallEnhanceRuntime.early() returns the cached object from SemanticRecallCache/NegativeRecallMemory with only namespace bucket, cosine and in-process epoch checks and no servable or grant revalidation; the phase context documents cross-process writes as bounded only by the 60s TTL.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRecallText() within the same list, so base entries with duplicate normalized text ",
+        "body": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRecallText() within the same list, so base entries with duplicate normalized text are dropped when rerank rebuilds entries from fused output, and the explain trace is shorter than the served entries even without rerank; the hybrid-off by-id path and its NF11 test do not cover this case.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -69,7 +48,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.85"
+        "detail": "score 3 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -79,7 +58,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -94,7 +73,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -198,17 +177,17 @@
         }
       ]
     },
-    "synthesisAt": 1797419918908,
-    "signature": "a533a050317d9adf2e868ebb143496d0c85590929fd7034d2e6a8cd8f36f38d5"
+    "synthesisAt": 1797420276527,
+    "signature": "658e1f56396294ae8fa3b81f209d410a02745bbc915371d5d877ea227877e9b8"
   },
   "panelScore": {
-    "score": 3.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -216,13 +195,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -251,13 +230,11 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/recall-enhance-runtime.ts|security|In-process semantic/negative recall caches can serve stale results after passive expiry, revocation, or cross-process wr",
-      "|correctness|packages/mcp-server/src/recall-enhance-runtime.ts finish() with rerank on rebuilds entries from fuseRrf output; fuseRrf "
+      "|correctness|packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRe"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/recall-enhance-runtime.ts|correctness|finish() with hybrid off and rerank on runs fuseRrf over the sole index list and rebuilds entries from fused keys; fuseR",
-      "packages/mcp-server/src/recall-enhance-runtime.ts|security|In-process semantic/negative caches bypass servable and grant revalidation, and the bypassed answer is then persisted by",
-      "packages/mcp-server/src/recall-enhance-runtime.ts|security|early() returns SemanticRecallCache and NegativeRecallMemory hits directly without re-checking IndexStore.servable() (TT"
+      "packages/mcp-server/src/recall-enhance-runtime.ts|correctness|finish() with hybrid on still runs fuseRrf over the index list (and over index+vector when vector hits exist), and fuseR",
+      "packages/mcp-server/src/recall-enhance-runtime.ts|security|Negative (and semantic) recall caches are keyed only by in-process epoch + 60s TTL; a same-namespace caller can pre-pois"
     ]
   },
   "perLens": [
@@ -284,9 +261,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -298,7 +275,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-362-30bba391802a",
+    "runId": "ci-swcstudiospace/substrate-362-f6baa3ad418f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

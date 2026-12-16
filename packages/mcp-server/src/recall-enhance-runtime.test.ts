@@ -94,6 +94,30 @@ describe("rerank (NF11) and explain (NF15)", () => {
 		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
 		expect(out.entries.map((e) => e.id)).toEqual(["a", "b", "c"]);
 	});
+	test("duplicate normalized text with hybrid on and rerank on keeps every base entry when the vector leg is empty", async () => {
+		const r = await rig({ hybrid: "enforce", rerank: true });
+		const base = merged([entry("a", "Use Bun"), entry("b", "use  bun"), entry("c", "other")]);
+		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
+		expect(out.entries.map((e) => e.id)).toEqual(["a", "b", "c"]);
+	});
+	test("duplicate normalized text with hybrid on and rerank on keeps every base entry when vector hits exist", async () => {
+		const r = await rig({ hybrid: "enforce", rerank: true });
+		await r.put(entry("v1", "vector only fact"), [1, 0]);
+		const base = merged([entry("a", "Use Bun"), entry("b", "use  bun"), entry("c", "other")]);
+		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
+		const ids = out.entries.map((e) => e.id);
+		expect(ids).toHaveLength(4);
+		expect(new Set(ids)).toEqual(new Set(["a", "b", "c", "v1"]));
+	});
+	test("duplicate normalized text with hybrid on, rerank off and explain traces every served entry", async () => {
+		const r = await rig({ hybrid: "enforce", explain: true });
+		await r.put(entry("v1", "vector only fact"), [1, 0]);
+		const base = merged([entry("a", "Use Bun"), entry("b", "use  bun"), entry("c", "other")]);
+		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
+		expect(out.entries.map((e) => e.id)).toEqual(["a", "b", "c", "v1"]);
+		expect(out.trace?.order).toEqual(out.entries.map((e) => e.id));
+		expect(out.trace?.rows).toHaveLength(out.entries.length);
+	});
 	test("no feedback: the order is the caller's order", async () => {
 		const r = await rig({ rerank: true });
 		const base = merged([entry("a", "1"), entry("b", "2")]);

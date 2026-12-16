@@ -175,10 +175,10 @@ export class RecallEnhanceRuntime {
 			let vectorEntries: MemoryEntry[] = [];
 			if (hybridOn) vectorEntries = await withDeadline(this.vectorLeg(context), HYBRID_DEADLINE_MS, []);
 			const lists = [{ name: "index", hits: indexList }, ...(vectorEntries.length > 0 ? [{ name: "vector", hits: vectorEntries.map((e) => toRanked(e, "vector")) }] : [])];
-			// With hybrid off the index list is the only list: fuseRrf would collapse same-normalized-text
-			// hits within it and rebuild the answer from fused keys, dropping base entries (NF11). Build
-			// the fused order by id instead, so rerank only reorders every base entry.
-			const fused: FusedHit[] = !hybridOn
+			// With no vector hits the index list is the only list: build the fused order by id instead,
+			// so rerank and explain keep every base entry (NF11). This covers hybrid off and hybrid on
+			// with an empty vector leg (plane off, embed down, deadline, or no hits).
+			const fused: FusedHit[] = vectorEntries.length === 0
 				? indexList.map((h, i) => ({ ...h, fused: 1 / (RRF_K + i + 1), ranks: { index: i + 1 }, sources: ["index"] }))
 				: fuseRrf(lists);
 			const served: FusedHit[] = s.rerank

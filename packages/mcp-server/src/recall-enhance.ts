@@ -81,7 +81,8 @@ export interface RankedList {
 }
 
 /**
- * Reciprocal-rank fusion. Two hits are the same when they share a key or the same normalized text. Order is fused score
+ * Reciprocal-rank fusion. Two hits are the same when they share a key, or when hits from different lists share the same
+ * normalized text; same-list hits with the same normalized text stay distinct identities so no entry is dropped. Order is fused score
  * descending, then best (lowest) single-list rank, then key ascending: total, so equal inputs give equal outputs.
  */
 export function fuseRrf(lists: readonly RankedList[], options: { k?: number | undefined; limit?: number | undefined } = {}): FusedHit[] {
@@ -93,9 +94,19 @@ export function fuseRrf(lists: readonly RankedList[], options: { k?: number | un
 		list.hits.forEach((hit, index) => {
 			const textKey = `t:${normalizeRecallText(hit.text)}`;
 			const idKey = `k:${hit.key}`;
-			const identity = aliases.get(idKey) ?? aliases.get(textKey) ?? idKey;
+			const byKey = aliases.get(idKey);
+			const byText = aliases.get(textKey);
+			let identity: string;
+			if (byKey !== undefined) {
+				identity = byKey;
+			} else if (byText !== undefined) {
+				const existing = byIdentity.get(byText);
+				identity = existing !== undefined && existing.ranks[list.name] === undefined ? byText : idKey;
+			} else {
+				identity = idKey;
+			}
 			aliases.set(idKey, identity);
-			aliases.set(textKey, identity);
+			if (!aliases.has(textKey)) aliases.set(textKey, identity);
 			const rank = index + 1;
 			const contribution = weight / (k + rank);
 			const existing = byIdentity.get(identity);
