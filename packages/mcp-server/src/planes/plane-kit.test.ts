@@ -24,6 +24,7 @@ describe("parsePlaneUrl", () => {
 	});
 	test("refuses plaintext to a non-loopback host and junk", () => {
 		expect(() => parsePlaneUrl("F", "http://qdrant.example:6333")).toThrow(PlaneConfigError);
+		expect(() => parsePlaneUrl("F", "http://127.0.0.1.evil.com:6333")).toThrow(PlaneConfigError);
 		expect(() => parsePlaneUrl("F", "not a url")).toThrow(PlaneConfigError);
 		expect(() => parsePlaneUrl("F", undefined)).toThrow(PlaneConfigError);
 	});

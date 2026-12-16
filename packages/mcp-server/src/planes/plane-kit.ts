@@ -145,7 +145,8 @@ export function parsePlaneUrl(flag: string, raw: string | undefined): string {
 		throw new PlaneConfigError(`${flag} must be an https:// URL, or an http:// URL with a loopback host`);
 	}
 	const host = url.hostname.replace(/^\[|\]$/g, "");
-	const loopback = host === "localhost" || /^127\./.test(host) || host === "::1";
+	const loopback127 = /^127\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(host);
+	const loopback = host === "localhost" || loopback127 || host === "::1";
 	if (url.protocol === "https:" && host !== "") return url.origin;
 	if (url.protocol === "http:" && loopback) return url.origin;
 	throw new PlaneConfigError(`${flag} must be an https:// URL, or an http:// URL with a loopback host`);
