@@ -261,10 +261,17 @@ async function formedInstants(path: string): Promise<number[]> {
 	const instants: number[] = [];
 	for (const line of lines) {
 		if (line.trim() === "") continue;
-		const entry: unknown = JSON.parse(line);
+		let entry: unknown;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
 		if (entry === null || typeof entry !== "object" || !("action" in entry) || entry.action !== "resolved") continue;
-		if (!("at" in entry) || typeof entry.at !== "string") throw new Error("anda-sleep: journal resolved line without an instant");
-		instants.push(parseInstant(entry.at));
+		if (!("at" in entry) || typeof entry.at !== "string") continue;
+		const at = Date.parse(entry.at);
+		if (Number.isNaN(at)) continue;
+		instants.push(at);
 	}
 	return instants;
 }

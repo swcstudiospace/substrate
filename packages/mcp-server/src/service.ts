@@ -2141,10 +2141,10 @@ export class Substrate {
 					});
 		// phase-114b:begin
 		// v1.17 phase 114 (MF15, MF16): the attention read and the lane playbook. Each is off unless its flag is on; the attention read also needs the Nexus configured.
-		this.attentionOn = config.andaCognition.attention && andaConfig !== null;
-		this.playbookOn = config.andaCognition.playbook && andaConfig !== null;
+		this.attentionOn = config.andaCognition.attention && andaConfig !== null && andaConfig.mode !== "off";
+		this.playbookOn = config.andaCognition.playbook && andaConfig !== null && andaConfig.mode !== "off";
 		// v1.17 phase 114 (MF14): the docs formation claims through the fabric store. With the flag off no store is opened and nothing is registered.
-		const docsOn = config.andaCognition.docs && andaConfig !== null;
+		const docsOn = config.andaCognition.docs && andaConfig !== null && andaConfig.mode !== "off";
 		const docStore = !docsOn ? null : (stores?.docFormationStore ?? (config.postgresUrl ? new PostgresFabricStore(new SQL(config.postgresUrl)) : null));
 		if (docsOn && docStore === null) process.stderr.write("[substrate] anda docs: no fabric store (no Postgres URL); doc formation is not registered\n");
 		this.docFormation = docStore === null ? null : createDocFormation(true, { store: docStore, port: this.andaClient, surface: "docs" });
@@ -4945,11 +4945,21 @@ export class Substrate {
 		const nowMs = Date.now();
 		const attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
 		const createdAt = new Date(nowMs).toISOString();
-		return mergeSteeringItems(directives, attention).map((entry): RestDirective =>
-			"score" in entry
-				? { id: `${ATTENTION_DIRECTIVE_PREFIX}${entry.id}`, session_id: query.sessionId, action: "annotate", body: redact(entry.text), priority: "normal", status: "queued", author: "nexus", created_at: createdAt, acknowledged_at: null, outcome: null, checkpoint_hint: null, sequence: null }
-				: entry,
-		);
+		const attentionDirectives: RestDirective[] = attention.map((directive): RestDirective => ({
+			id: `${ATTENTION_DIRECTIVE_PREFIX}${directive.id}`,
+			session_id: query.sessionId,
+			action: "annotate",
+			body: redact(directive.text),
+			priority: "normal",
+			status: "queued",
+			author: "nexus",
+			created_at: createdAt,
+			acknowledged_at: null,
+			outcome: null,
+			checkpoint_hint: null,
+			sequence: null,
+		}));
+		return mergeSteeringItems(directives, attentionDirectives);
 	}
 	// phase-114b:end
 

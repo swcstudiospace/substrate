@@ -84,10 +84,10 @@ export async function observeGraphState(port: NexusPort, event: GraphEvent): Pro
  * The steering items to deliver: every existing item, unchanged and in its order, then each attention directive whose id
  * no existing item already carries. An empty attention list leaves the existing items exactly as they were.
  */
-export function mergeSteeringItems<T extends { id: string }>(
+export function mergeSteeringItems<T extends { id: string }, A extends { id: string }>(
 	existing: readonly T[],
-	attention: readonly ScoredAttentionDirective[],
-): Array<T | ScoredAttentionDirective> {
+	attention: readonly A[],
+): Array<T | A> {
 	const carried = new Set(existing.map((item) => item.id));
 	return [...existing, ...attention.filter((directive) => !carried.has(directive.id))];
 }

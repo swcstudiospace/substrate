@@ -1,10 +1,10 @@
 {
-  "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+  "briefHash": "f36231a7ba5bee2dcf9a97ba3c89f6763ce96b9971e28baec790c7e93329ed70",
   "verdict": {
-    "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+    "briefHash": "f36231a7ba5bee2dcf9a97ba3c89f6763ce96b9971e28baec790c7e93329ed70",
     "repo": "swcstudiospace/substrate",
-    "pr": 350,
-    "headSha": "40ffb09f52467e007ea2250e7ef3abf48e79e7e1",
+    "pr": 352,
+    "headSha": "6955a95ecb7665a3345e89fe1956ede57695fa86",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,12 +27,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 37 files"
+        "detail": "4 parts across 26 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -47,12 +47,12 @@
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+        "detail": "no dependency manifest or lockfile changes"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797377464519,
-    "signature": "085623c80f5fab510c52da31598ab4edd864b33e296a1bd8dbd3c701c0111317"
+    "synthesisAt": 1797384989593,
+    "signature": "8173a9d1ed5fa23db00b445b7ba9585d8d345324a5722124cec5ac47b5e3e5e5"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
-    "openNits": 0,
-    "minorDeduction": 0,
+    "openMajors": 0,
+    "openMinors": 4,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -200,12 +200,12 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+      "detail": "no dependency manifest or lockfile changes"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -217,7 +217,11 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/fabric/status.ts|correctness|outboxRow returns degraded for a pending backlog with relayDrained false (downgrading ok to degraded), but docs/data-pla"
+      "packages/mcp-server/src/anda-attention.ts|pattern-consistency|`mergeSteeringItems` deduplicates on the raw attention id, but `steeringDirectivesWithAttention` only adds the `attentio",
+      "packages/mcp-server/src/anda-sleep.ts|correctness|`readAndaSleepInput`/`sleepInputFrom` throws on a single malformed `resolved` journal line (missing `at`, unparsable ins",
+      "packages/mcp-server/src/planning/steering-tools.ts|runtime|The acknowledgement guard calls `input.directive_id.startsWith(...)` before any validation. If `directive_id` is missing",
+      "packages/mcp-server/src/service.ts|correctness|In `steeringDirectivesWithAttention`, the code distinguishes attention entries from existing inbox directives by checkin",
+      "packages/mcp-server/src/service.ts|correctness|The cognition switches (`docs`, `attention`, `playbook`) are gated only on `andaConfig !== null` (URL present) and ignor"
     ]
   },
   "perLens": [
@@ -258,7 +262,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-40ffb09f5246",
+    "runId": "ci-swcstudiospace/substrate-352-6955a95ecb76",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

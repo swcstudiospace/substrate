@@ -325,6 +325,7 @@ export async function acknowledgeSteeringWithState(
 	transport: AuditTransport = "mcp",
 ): Promise<SteeringAcknowledgeReply> {
 	// phase-114b: an attention item is derived from the Nexus and has no inbox record, so the boundary cannot resolve it. Refused here with the reason, before any session read.
+	if (typeof input.directive_id !== "string" || input.directive_id.length === 0) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["directive_id must be a non-empty string"] } };
 	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
 	try {
 		return await wiring.executeLiveCall<SteeringAcknowledgeReply>({
