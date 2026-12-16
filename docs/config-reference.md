@@ -205,6 +205,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_BRIEF_RECALL_BUDGET_MS` | number | 1500 | 100..10000 | 1500 ms. See `docs/data-planes.md` | mcp-server/recall-snapshot.ts | yes |
 | `SUBSTRATE_BRIEF_RECALL_SCOPE` | mode | off | off \| graph (case- and space-insensitive; anything else is off, named at boot) | off: the brief's recall lines are the surface's own banks only; graph adds up to three lines about the claimed node's graph and gives such a brief its own cache key. See `docs/data-planes.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_LOOP_RECALL` | toggle | on | on \| off (1/0, true/false, yes/no; anything else is off) | off: no loop recall section is rendered and the brief is byte-identical to before; on: discuss and plan briefs carry the loop recall section built from the injected recall pack (UNREAD: no code reads it today) | mcp-server/brief-loop-recall.ts | no |
+| `SUBSTRATE_ANDA_BRIEF` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: the brief is byte-identical to before and carries no Anda cognitive section; on: the brief composer renders the Anda cognitive section from the recall reader the host injects, within its token budget | mcp-server/config.ts | no |
 
 ## Recall plane (Hindsight)
 
@@ -233,6 +234,10 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_ANDA_LEDGER` | mode | off | off \| shadow \| enforce (case- and space-insensitive; anything else is off) | the decision-ledgering feature (Feature B) follows the global SUBSTRATE_ANDA mode; shadow records decisions and their memos with no devnet send, enforce records and sends once a submitter is wired (the send itself stays operator-gated). See `docs/anda-brain.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_ANDA_LEDGER_THRESHOLD` | number | 0.5 | 0..1 (a finite number in range, else the default) | 0.5: a write is ledgered when its Nexus salience (formed/(formed+1) over the formation receipt) scores at or above it. See `docs/anda-brain.md` | mcp-server/config.ts | yes |
 | `SUBSTRATE_ANDA_TIMEOUT_MS` | number | 4000 | 100..120000 ms (clamped) | 4000 ms per request. See `docs/anda-brain.md` | mcp-server/config.ts | yes |
+| `SUBSTRATE_ANDA_DOCS` | toggle | off | on \| off | off: no doc-formation consumer is registered, and no doc reference reaches the Nexus | mcp-server/config.ts | no |
+| `SUBSTRATE_ANDA_ATTENTION` | toggle | off | on \| off | off: attention items are not ranked into steering directives, and no attention read reaches the Nexus | mcp-server/config.ts | no |
+| `SUBSTRATE_ANDA_PLAYBOOK` | toggle | off | on \| off | off: no lane playbook is tallied and no playbook hint line is briefed | mcp-server/config.ts | no |
+| `SUBSTRATE_ANDA_SLEEP` | toggle | off | on \| off (1/0, true/false, yes/no; anything else is off) | off: no Anda sleep job is registered and no sleep settlement is requested; on: the host may register the F4 sleep job, which ticks every ten minutes, settles the due scope and records each decision to the Greptime anda_sleep_runs table | mcp-server/config.ts | no |
 
 ## Docs plane (LightRAG)
 

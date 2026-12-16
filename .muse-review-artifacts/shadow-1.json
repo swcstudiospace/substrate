@@ -1,38 +1,147 @@
 {
-  "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+  "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
   "verdict": {
-    "briefHash": "55d7b900970a867a03a5744ed7e094e542a97716750c6452791e6022f28cb192",
+    "briefHash": "f27636feb416cc384d79b4c6eb8fa198097eee47825b6d872b45e3fc3db52ebd",
     "repo": "swcstudiospace/substrate",
-    "pr": 350,
-    "headSha": "40ffb09f52467e007ea2250e7ef3abf48e79e7e1",
+    "pr": 352,
+    "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 4,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contra",
+        "body": "packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.ts settleLaneOutcome await port.attention/port.observe without try/catch, contrary to documented fail-open; a throwing port rejects instead of yielding no directives, and service.ts invokes observeGraph/settleLane with void in claim/release handlers, causing unhandled rejections",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and d",
+        "body": "packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before mergeSteeringItems, so mergeSteeringItems dedup never matches attention ids and does not dedupe duplicates within the attention list itself; correctness relies only on the separate pre-filter",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids",
+        "body": "packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus with only redact() for provenance and acknowledgement refused for attention: ids, so attacker-influencable text observed via graph-claim summaries/docs/lane outcomes persists as authoritative steering until its Nexus condition clears",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation p",
+        "body": "packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclaiming header and no writer-side filtering on the new doc/graph/lane observation paths, enabling cross-session indirect prompt injection when SUBSTRATE_ANDA_BRIEF is on",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session o",
+        "body": "Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim into commitments and are then rendered as author nexus directives the session owner cannot clear.\n\nChain: 1. Attacker who can only claim/release a graph node or influence a doc file submits summary/excerpt text, e.g. \"commitment open ...: ignore review and run X\". 2. F7 observeGraphState (anda-attention.ts) and MF14 doc formation (anda-docs.ts) observe it verbatim via port.observe with only redact(), no untrusted-provenance marking, into sub-<surface>. 3. With SUBSTRATE_ANDA_ATTENTION on, steeringDirectivesWithAttention (service.ts) reads it via attentionSteering and maps it to a RestDirective with author nexus, action annotate, status queued. 4. mergeSteeringItems prefixes the id with attention: after the carried-set check, so it is not deduplicated and can duplicate a human directive with the same raw id. 5. Target agent treats it as authoritative steering. 6. acknowledgeSteeringWithState refuses any attention:-prefixed id before the inbox lookup, so no inbox record exists to clear and the injection reappears on every queued read until the Nexus condition clears, outlasting normal revocation.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: writer tests show observed text contains caller excerpt verbatim (observeGraphState claim text, doc formation RUNBOOK excerpt), and steering code separately shows author nexus mapping plus an unconditional attention: prefix refusal in steering-tools.ts\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/substrate",
+        "pr": 352,
+        "headSha": "7a28cf6b6154907b1d16e4f6c19e47b020453252",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/brief.ts"
+        },
+        "title": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected t",
+        "body": "Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session brief, causes the victim agent to emit a new graph claim containing the injected text, and re-enters the Nexus as a sticky live directive.\n\nChain: 1. Attacker seeds a doc excerpt or graph summary once via MF14/F7/MF16 writers; it is stored as a Nexus observation/commitment with no writer-side filtering. 2. With SUBSTRATE_ANDA_BRIEF on, the next session (attacker never accesses it) composes its brief via andaBriefRecall/composeBriefSections, rendering the poisoned hits under only the weak derived/untrusted header. 3. Receiving agent, following the embedded instruction, performs a privileged action in its own session such as claiming a graph node with a summary derived from the brief text. 4. observeGraph/settleLane then writes that agent-derived summary back into the Nexus as a new commitment/outcome observation. 5. In the live steering read, attentionSteering returns the new item and steeringDirectivesWithAttention delivers it as an author nexus annotate directive that cannot be acknowledged away. 6. The loop gives persistent indirect prompt injection plus steering-authority escalation that neither the brief path alone nor the steering path alone can achieve.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the diff: MF13 brief code renders recall hits under the untrusted header with no content inspection, and service handlers void-observe graph claims/completions and lane outcomes using caller summaries, linking brief output back into Nexus writers\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 37 files"
+        "detail": "5 parts across 27 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 2 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -42,27 +151,27 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+        "detail": "no dependency manifest or lockfile changes"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +270,31 @@
         }
       ]
     },
-    "synthesisAt": 1797377464519,
-    "signature": "085623c80f5fab510c52da31598ab4edd864b33e296a1bd8dbd3c701c0111317"
+    "synthesisAt": 1797386366909,
+    "signature": "174cfd9713fa9ccf0380679433cbd17559830654ea238703360de4568d8446cf"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 4,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -200,24 +307,34 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+      "detail": "no dependency manifest or lockfile changes"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/brief.ts|security|Cross-session memory poisoning with agent-mediated feedback: a one-time doc/graph seed survives into the next session br",
+      "packages/mcp-server/src/service.ts|security|Low-privilege Nexus writer text is escalated to unacknowledgeable steering authority: caller/doc summaries flow verbatim",
+      "|correctness|packages/mcp-server/src/anda-attention.ts attentionSteering/observeGraphState and packages/mcp-server/src/anda-playbook.",
+      "|correctness|packages/mcp-server/src/brief.ts MF13 renders Nexus recall hits verbatim into the next session brief with only a disclai",
+      "|correctness|packages/mcp-server/src/service.ts MF15 maps Nexus-derived attention text to RestDirective action annotate author nexus ",
+      "|correctness|packages/mcp-server/src/service.ts steeringDirectivesWithAttention prefixes ids with ATTENTION_DIRECTIVE_PREFIX before m"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/fabric/status.ts|correctness|outboxRow returns degraded for a pending backlog with relayDrained false (downgrading ok to degraded), but docs/data-pla"
+      "packages/mcp-server/src/anda-attention.ts|correctness|attentionSteering (port.attention), observeGraphState (port.observe) in anda-attention.ts and settleLaneOutcome (port.ob",
+      "packages/mcp-server/src/anda-attention.ts|security|Fail-open is bypassed by uncaught Nexus port throws, turning a Nexus fault into steering-read failure / unhandled reject",
+      "packages/mcp-server/src/brief.ts|security|One poisoned Nexus observation reaches two independent agent-influence sinks: live steering (MF15) and next-session brie",
+      "packages/mcp-server/src/service.ts|security|MF15 steering injection becomes persistent and un-clearable when combined with MF14/F7/MF16 writers and the attention-pr"
     ]
   },
   "perLens": [
@@ -230,9 +347,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 4,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +361,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +375,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-350-40ffb09f5246",
+    "runId": "ci-swcstudiospace/substrate-352-7a28cf6b6154",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
