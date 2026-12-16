@@ -51,7 +51,7 @@ export type AsOfSupersession =
 	| { state: "none" }
 	| { state: "at"; at: string }
 	| { state: "unknown" }
-	| { state: "hidden" }
+	| { state: "hidden"; at: string }
 	| { state: "forgotten" };
 
 /** A candidate entry the query matched, superseded entries included, as the index holds it. */
@@ -168,11 +168,12 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	const visibleCandidates = new Map<string, AsOfCandidate>();
 	for (const candidate of candidates) {
 		if (!visibleToCaller(candidate.scope, candidate.repo ?? null, request.caller)) continue;
-		// Excluded at every instant: a forgotten entry, and a superseded entry whose successor the caller may not read.
-		if (candidate.supersession.state === "forgotten" || candidate.supersession.state === "hidden") continue;
+		// Excluded at every instant: a forgotten entry (forget is retroactive). A superseded entry with an unreadable successor
+		// behaves like any other: visible before the successor's creation, hidden from it on.
+		if (candidate.supersession.state === "forgotten") continue;
 		visibleCandidates.set(candidate.id, candidate);
 		if (candidate.supersession.state === "unknown") unknownSupersession.add(candidate.id);
-		if (candidate.supersession.state !== "at") continue;
+		if (candidate.supersession.state !== "at" && candidate.supersession.state !== "hidden") continue;
 		const at = Date.parse(candidate.supersession.at);
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);

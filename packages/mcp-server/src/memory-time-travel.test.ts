@@ -259,15 +259,18 @@ describe("verification fails closed (MF20)", () => {
 		expect(after.items.map((item) => item.id)).toEqual(["mem_b"]);
 	});
 
-	test("a superseded entry whose successor the caller may not read is hidden, and no successor instant is returned", async () => {
+	test("a superseded entry whose successor the caller may not read stays visible before that successor was created, hidden from then on, and no successor instant is returned", async () => {
 		const hiddenSuccessor: Fixture = {
 			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) })],
-			candidates: [candidate("mem_a", { supersession: { state: "hidden" } })],
+			candidates: [candidate("mem_a", { supersession: { state: "hidden", at: at(10, 30) } })],
 		};
-		const answer = await recallAsOf({ asOf: at(11), query: "text", caller: CALLER }, portsOf(hiddenSuccessor));
-		if (answer.state !== "answered") throw new Error(`expected an answer, got ${answer.state}`);
-		expect(answer.items).toEqual([]);
-		expect(JSON.stringify(answer)).not.toContain("2026-01-01T12:00");
+		const before = await recallAsOf({ asOf: at(10, 15), query: "text", caller: CALLER }, portsOf(hiddenSuccessor));
+		const after = await recallAsOf({ asOf: at(11), query: "text", caller: CALLER }, portsOf(hiddenSuccessor));
+		if (before.state !== "answered" || after.state !== "answered") throw new Error("expected answers, not refusals");
+		expect(before.items.map((item) => item.id)).toEqual(["mem_a"]);
+		expect(after.items).toEqual([]);
+		expect(JSON.stringify(before)).not.toContain("2026-01-01T10:30:00.000Z");
+		expect(JSON.stringify(after)).not.toContain("2026-01-01T10:30:00.000Z");
 	});
 
 	test("a port that throws is unavailable, not a partial answer", async () => {

@@ -4350,16 +4350,20 @@ export class Substrate {
 	/**
 	 * An entry's supersession, found without following its `superseded_by` pointer. A forget tombstone (`isForgetMarker` on the value)
 	 * is `forgotten`. Otherwise the successor is the one whose `supersedes` names the entry: when none does, the instant is `unknown`;
-	 * when the caller may not read it, the entry is `hidden` and its `created` is never read; otherwise its `created` is the instant.
+	 * otherwise its `created` is the supersession instant — read even when the caller may not read the successor (`hidden`), so a
+	 * private successor only hides the predecessor from its creation on, never for instants before it.
 	 */
 	private async supersessionOf(index: IndexStore, entry: MemoryEntry, asker: MemoryCaller): Promise<AsOfSupersession> {
 		if (entry.superseded_by === undefined) return { state: "none" };
 		if (isForgetMarker(entry.superseded_by)) return { state: "forgotten" };
 		const successor = await index.successorScopeOf(entry.id);
 		if (successor === null) return { state: "unknown" };
-		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden" };
 		const at = await index.successorCreated(entry.id);
-		return at === null ? { state: "unknown" } : { state: "at", at };
+		if (at === null) return { state: "unknown" };
+		// The instant is compared inside recallAsOf and is never part of its answer: an unreadable successor's time, like a readable
+		// one's, only only decides which instants show the predecessor.
+		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden", at };
+		return { state: "at", at };
 	}
 
 	/**

@@ -211,6 +211,13 @@ export interface MemoryStore {
 	>;
 	readEntry(id: string): Promise<MemoryEntry | null>;
 	/**
+	 * Compensation for a write whose receipt was not recorded: remove the row it inserted, restore the predecessor it retired,
+	 * and return its claim to a takeable refused state, so a retry under the same key writes afresh. Returns false when the row
+	 * is already superseded (a later successor owns the identity now, so the entry cannot cleanly come out). Optional: a store
+	 * without it keeps the row, and the gate then answers denied with the stored wording rather than claiming removal.
+	 */
+	deleteEntry?(entryId: string): Promise<boolean>;
+	/**
 	 * Fill `source_event` on a row that has none.
 	 *
 	 * Conditional on the column still being null, so two retries cannot overwrite
@@ -475,11 +482,16 @@ export async function governMemoryWrite(
 	const receiptOutcome = await recordAcceptedReceipt(deps.receipts, answered);
 	if (receiptOutcome === "failed") {
 		const { entry: _entry, ...rest } = answered;
+		// Compensate: the write already inserted its entry, so answering denied without removing it would leave a denied write
+		// standing in live reads while absent from every receipt cut. Removal is best-effort and reported honestly below.
+		const removed = answered.entry !== undefined ? await deps.store.deleteEntry?.(answered.entry.id).catch(() => false) : false;
 		return {
 			...rest,
 			outcome: "denied",
 			reason: "receipt.failed",
-			remedy: "The write was stored but its receipt was not recorded, so it is not accepted: retry it.",
+			remedy: removed
+				? "The write's receipt was not recorded, so the entry was removed and the write is not accepted: retry it."
+				: "The write was stored but its receipt was not recorded, so it is not accepted: retry it.",
 			verified_persisted: false,
 		};
 	}

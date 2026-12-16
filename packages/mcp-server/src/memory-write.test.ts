@@ -181,6 +181,29 @@ export class FakeStore implements MemoryStore {
 		if (record?.holder === holder && record.outcome === "in-flight") this.writes.delete(key);
 	}
 
+	async deleteEntry(entryId: string): Promise<boolean> {
+		for (const row of this.rows.values()) {
+			if (row.entry.supersedes === entryId) return false;
+		}
+		let removed = false;
+		for (const [key, row] of [...this.rows]) {
+			if (row.entry.id !== entryId) continue;
+			this.rows.delete(key);
+			removed = true;
+		}
+		if (!removed) return true;
+		for (const row of this.rows.values()) {
+			if (row.entry.superseded_by === entryId) row.entry = { ...row.entry, superseded_by: undefined };
+		}
+		for (const record of this.writes.values()) {
+			if (record.entry_id === entryId) {
+				record.outcome = "conflict";
+				record.entry_id = null;
+			}
+		}
+		return true;
+	}
+
 	async restoreWrite(key: string, holder: string, reserved: { entryId: string; entryHash: string }): Promise<void> {
 		const record = this.writes.get(key);
 		if (record?.holder !== holder || record.outcome !== "in-flight") return;
@@ -2200,6 +2223,12 @@ describe("memory receipts through governMemoryWrite", () => {
 		expect(faulted.verified_persisted).toBe(false);
 		expect(faulted.entry).toBeUndefined();
 		expect(faulted).not.toEqual(plain);
+		// The denied write leaves nothing standing: its entry was removed with the receipt failure, and a healthy retry under
+		// the same key writes afresh.
+		expect(store.entries()).toHaveLength(0);
+		ids = 0;
+		const retried = await write({ idempotency_key: "k-fault" }, undefined, receiptWiring(new ReceiptStoreDouble()));
+		expect(retried.outcome).toBe("accepted");
 		expect(store.entries()).toHaveLength(1);
 	});
 });

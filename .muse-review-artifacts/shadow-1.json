@@ -1,19 +1,19 @@
 {
-  "briefHash": "3af6209e2fd3b87a3091d5d5e60f694850763734da46441ae1303155be586651",
+  "briefHash": "ae57b993c44d8e3132c0be6740e39ff00271ec3ae7056ff876e86d209b7249aa",
   "verdict": {
-    "briefHash": "3af6209e2fd3b87a3091d5d5e60f694850763734da46441ae1303155be586651",
+    "briefHash": "ae57b993c44d8e3132c0be6740e39ff00271ec3ae7056ff876e86d209b7249aa",
     "repo": "swcstudiospace/substrate",
     "pr": 351,
-    "headSha": "5267972daa3187741786c360350c8a10d50bc840",
+    "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
     "round": 1,
     "score": {
-      "score": 1.5,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 3,
+      "openMajors": 3,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 1.5,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "5267972daa3187741786c360350c8a10d50bc840",
+        "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts recallWithAnchorProof -> anchorItemFor awaits greptime.eventsByIds and greptime.hourLeaves with no deadline, so a hung Greptime hangs memory_recall indefinitely when",
-        "body": "packages/mcp-server/src/service.ts recallWithAnchorProof -> anchorItemFor awaits greptime.eventsByIds and greptime.hourLeaves with no deadline, so a hung Greptime hangs memory_recall indefinitely when SUBSTRATE_RECALL_ANCHOR_PROOF is on; ANCHOR_LOOKUP_DEADLINE_MS only bounds attachAnchorProvenance's anchor ports, not these reads.",
+        "title": "memory-write.ts governMemoryWrite persists via store before recordAcceptedReceipt; on receipt.failed it returns denied with entry stripped but store.entries still length 1, leaving live-visible entry ",
+        "body": "memory-write.ts governMemoryWrite persists via store before recordAcceptedReceipt; on receipt.failed it returns denied with entry stripped but store.entries still length 1, leaving live-visible entry absent from receipt log/as_of and receipt verify - retry with same idempotency_key returns replay/skipped and never creates receipt",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "5267972daa3187741786c360350c8a10d50bc840",
+        "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-write.ts governMemoryWrite persists the entry then returns denied receipt.failed without deleting it, leaving a stored-but-denied entry that live recall shows while as_o",
-        "body": "packages/mcp-server/src/memory-write.ts governMemoryWrite persists the entry then returns denied receipt.failed without deleting it, leaving a stored-but-denied entry that live recall shows while as_of (receipt-log-only) hides and verify cannot resolve; a retry after replay returns skipped so the receipt never lands, contradicting docs/config-reference.md fail-open (a store failure never fails the write).",
+        "title": "anda/ledger-submit.ts makeDecisionSubmitter caches checked promise via ??= checkSigner; a transient keygen failure rejects cache permanently, all later enforce submits fail without retry",
+        "body": "anda/ledger-submit.ts makeDecisionSubmitter caches checked promise via ??= checkSigner; a transient keygen failure rejects cache permanently, all later enforce submits fail without retry",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,16 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "5267972daa3187741786c360350c8a10d50bc840",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-write.ts"
-        },
-        "title": "Denied writes persist as live-visible entries with no receipt, so they vanish from as_of history and from receipt lookup.",
-        "body": "Denied writes persist as live-visible entries with no receipt, so they vanish from as_of history and from receipt lookup.\n\nChain: 1) An accepted write is persisted by the store before governMemoryWrite calls recordAcceptedReceipt. 2) If the receipt insert fails or misses its deadline, governMemoryWrite answers denied receipt.failed and strips the entry from the return value but does not roll back or delete the stored entry. 3) Live recall searches memory_entries directly, so other readers see the ghost entry immediately, while the caller was told the write failed and may retry, creating another. 4) as_of recall is built solely from readReceiptLog and emits items only for visible receipts, with no gap marker or refusal for a receipt-less entry, so the ghost is absent from every historical view while as_of_seq and chain_head still look complete. 5) verifyByReceipt finds no receipt for that hash and returns not_found, indistinguishable from never written.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the receipt-failure test explicitly asserts the denied reply has entry undefined while store.entries still has length 1, and memory-time-travel.ts builds every item from the visible receipt set with no receipt-less check.\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "memory-time-travel.ts hidden-successor path excludes predecessor at every instant including before supersession, attacker can retroactively erase public history via private successor; while documented",
+        "body": "memory-time-travel.ts hidden-successor path excludes predecessor at every instant including before supersession, attacker can retroactively erase public history via private successor; while documented as deviation, audit reconstruction broken",
         "disposition": {
           "status": "open",
           "round": 1
@@ -80,16 +76,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "5267972daa3187741786c360350c8a10d50bc840",
+        "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/memory-time-travel.ts"
+          "path": "packages/mcp-server/src/memory-write.ts"
         },
-        "title": "A private successor retroactively erases a public predecessor from as_of recall at every instant, including times before the supersession existed.",
-        "body": "A private successor retroactively erases a public predecessor from as_of recall at every instant, including times before the supersession existed.\n\nChain: 1) An attacker with write access creates or supersedes a global entry with a successor in an agent scope the auditor cannot read. 2) supersessionOf sees the successor row but, because visibleToCaller fails, returns hidden without reading successorCreated, so no supersession time is ever established. 3) recallAsOf excludes forgotten and hidden candidates at every instant with no asOf comparison, and the hidden predecessor never reaches the supersession-unknown refusal. 4) The attacker therefore removes the predecessor from all as_of answers for callers who cannot read the private successor, even for T before the successor was created, frustrating audit and dispute reconstruction.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the hidden-successor test has a receipt at 10:00 and queries as_of 11:00 yet expects zero items, and the module comment states hidden entries are excluded at every instant with no instant returned.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "An attacker who can miss or induce the receipt write can plant live-visible content that is permanently invisible to as_of, and then erase the legitimate predecessor that live readers would otherwise ",
+        "body": "An attacker who can miss or induce the receipt write can plant live-visible content that is permanently invisible to as_of, and then erase the legitimate predecessor that live readers would otherwise compare it against, so live recall shows attacker content while as_of audit shows a clean chain.\n\nChain: 1) governMemoryWrite stores the entry, then recordAcceptedReceipt fails (store error or deadline) and returns denied receipt.failed without deleting the stored row. 2) Live memory_recall searches memory_entries directly, so the ghost is immediately visible to other readers. 3) as_of is built only from the receipt log, so the ghost contributes to no as_of_seq/chain_head and is absent from every historical view while seq/head look complete. 4) verifyByReceipt on the ghost hash finds no receipt and answers not_found, indistinguishable from never written. 5) Separately, supersessionOf returns hidden when the successor is not readable and reads no successorCreated, so recallAsOf excludes forgotten/hidden at every instant with no refusal, including T before supersession. 6) Attacker first supersedes the legitimate public entry with a private unreadable successor (erase from as_of forever) and then induces a receipt failure for the replacement (plant ghost). Live readers see replacement ghost; as_of auditors see neither original nor replacement and get answered with a complete-looking head.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the receipt-fault test asserts denied reply has entry undefined while store.entries still has length 1, and the hidden-successor test has a receipt at 10:00 queried at 11:00 yet expects zero items with no instant returned.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -101,16 +97,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/substrate",
         "pr": 351,
-        "headSha": "5267972daa3187741786c360350c8a10d50bc840",
+        "headSha": "0838b545b6790cbd1c82b002df3f1b83a133c9d5",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/service.ts"
+          "path": "packages/mcp-server/src/memory-receipt-verify.ts"
         },
-        "title": "One slow Greptime read can hang memory_recall indefinitely when anchor proof is enabled, bypassing the advertised anchor deadline.",
-        "body": "One slow Greptime read can hang memory_recall indefinitely when anchor proof is enabled, bypassing the advertised anchor deadline.\n\nChain: 1) With SUBSTRATE_RECALL_ANCHOR_PROOF on, recallWithAnchorProof first awaits Promise.all over anchorItemFor for every recall hit. 2) anchorItemFor awaits greptime.eventsByIds and then greptime.hourLeaves directly with no deadline, timeout, or race. 3) The ANCHOR_LOOKUP_DEADLINE_MS only bounds attachAnchorProvenance's internal loadHour reads, which run after this unbounded phase. 4) An attacker who can stall or delay Greptime responses for one queried hour therefore blocks the entire memory_recall call forever, turning a read-only provenance feature into an availability dependency.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: anchor-provenance.ts documents the 2s deadline as bounding the whole hour lookup while service.ts performs the two Greptime reads outside attachAnchorProvenance with no deadline wrapper.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Receipts are keyed by (bank, dedupe_key) with no uniqueness on event_hash, while verifyByReceipt requires every receipt naming a hash to be readable and resolvable, so one attacker-written duplicate o",
+        "body": "Receipts are keyed by (bank, dedupe_key) with no uniqueness on event_hash, while verifyByReceipt requires every receipt naming a hash to be readable and resolvable, so one attacker-written duplicate of the same content poisons verification of the original.\n\nChain: 1) An accepted write records one receipt under (bank, idempotency_key); a second accepted write of the same content under a different idempotency_key produces the same event_hash (content+writer hash) and a second receipt row with the same event_hash. 2) RECEIPT_BY_EVENT_SQL returns up to two receipts for the hash. 3) verifyByReceipt resolves every match and returns not_found immediately if any match has a missing ledger write/entry or fails canRead; if more than one resolves it returns failed ambiguous-receipt. 4) Attacker with write access duplicates the victim entry content with a new key, or with a key whose entry the victim cannot read, so the victim's memory_receipt_verify by receipt_id degrades from verified to ambiguous-receipt or not_found, losing the ability to prove the original write even though neither receipt is forged.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the store permits insert of the same event_hash under two dedupe_keys, and the ambiguous test constructs exactly that pair and expects failed ambiguous-receipt while the denied-receipt-id tests expect not_found for any unreadable match.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -128,7 +124,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.85"
+        "detail": "score 3 confidence 0.88"
       },
       {
         "stage": "claude",
@@ -138,7 +134,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -153,7 +149,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -257,17 +253,17 @@
         }
       ]
     },
-    "synthesisAt": 1797385953143,
-    "signature": "1871be44e8ceb3f3c9d76abfb9d1e80b9b5b48ec96a826cbf9d05e19980c6317"
+    "synthesisAt": 1797386739505,
+    "signature": "e13024a2dfcbe5d8ff22fbbc1f388e2d0039d2a828dbf74e691ba5811eab9cb6"
   },
   "panelScore": {
-    "score": 1.5,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 3,
+    "openMajors": 3,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -275,10 +271,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 5,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -304,22 +300,26 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "4 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/memory-time-travel.ts|security|A private successor retroactively erases a public predecessor from as_of recall at every instant, including times before",
-      "packages/mcp-server/src/memory-write.ts|security|Denied writes persist as live-visible entries with no receipt, so they vanish from as_of history and from receipt lookup",
-      "packages/mcp-server/src/service.ts|security|One slow Greptime read can hang memory_recall indefinitely when anchor proof is enabled, bypassing the advertised anchor",
-      "|correctness|packages/mcp-server/src/memory-write.ts governMemoryWrite persists the entry then returns denied receipt.failed without ",
-      "|correctness|packages/mcp-server/src/service.ts recallWithAnchorProof -> anchorItemFor awaits greptime.eventsByIds and greptime.hourL"
+      "packages/mcp-server/src/memory-receipt-verify.ts|security|Receipts are keyed by (bank, dedupe_key) with no uniqueness on event_hash, while verifyByReceipt requires every receipt ",
+      "packages/mcp-server/src/memory-write.ts|security|An attacker who can miss or induce the receipt write can plant live-visible content that is permanently invisible to as_",
+      "|correctness|anda/ledger-submit.ts makeDecisionSubmitter caches checked promise via ??= checkSigner; a transient keygen failure rejec",
+      "|correctness|memory-time-travel.ts hidden-successor path excludes predecessor at every instant including before supersession, attacke",
+      "|correctness|memory-write.ts governMemoryWrite persists via store before recordAcceptedReceipt; on receipt.failed it returns denied w"
     ],
     "incumbentOnly": [
-      "docs/config-reference.md|pattern-consistency|Docs state the receipt store is fail-open (a store failure never fails the write) in config-reference, flag-registry and",
-      "packages/mcp-server/src/memory-write.ts|security|Receipt-failed writes are answered denied but the stored entry remains live-visible while as_of and receipt verify canno",
-      "packages/mcp-server/src/service.ts|runtime|recallWithAnchorProof awaits index.readEntry, greptime.eventsByIds and greptime.hourLeaves via anchorItemFor with no dea"
+      "packages/mcp-server/src/index-store.ts|pattern-consistency|The migration 66 comment states a receipt store failure never fails the memory write, contradicting the shipped fail-clo",
+      "packages/mcp-server/src/memory-receipt-verify.ts|security|Duplicate event_hash receipts permanently fail verification closed. Receipts are keyed by (bank, dedupe_key) with ON CON",
+      "packages/mcp-server/src/memory-time-travel.ts|security|A predecessor whose successor the caller cannot read is excluded at every instant with no supersession time established:",
+      "packages/mcp-server/src/memory-time-travel.ts|security|A private superseding write retroactively erases public history while the as_of chain still verifies. supersessionOf ret",
+      "packages/mcp-server/src/memory-time-travel.ts|security|One tampered receipt denies as_of recall globally while live recall keeps serving the tampered content. recallAsOf runs ",
+      "packages/mcp-server/src/memory-write.ts|correctness|governMemoryWrite answers denied receipt.failed after the store has persisted the entry: it strips the entry from the re",
+      "packages/mcp-server/src/memory-write.ts|security|Denied writes persist as live, anchor-verified ghosts invisible to every audit surface. governMemoryWrite persists the e"
     ]
   },
   "perLens": [
@@ -332,7 +332,7 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -346,7 +346,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -360,7 +360,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-5267972daa31",
+    "runId": "ci-swcstudiospace/substrate-351-0838b545b679",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -1564,7 +1564,9 @@ export const MIGRATION_STEPS: ReadonlyArray<MigrationStep> = [
 	// (bank, dedupe_key). The writer (`memory-receipts.ts`, `recordAcceptedReceipt`) inserts with ON CONFLICT DO NOTHING, so
 	// a repeated write under one key records one receipt. No row is ever updated or deleted here; `anchor_period` is filled by
 	// the anchor writer once the covering hour is published. Opt-in (`memory-receipts`): the table exists only where the flag
-	// is on, and a store failure never fails the memory write. Additive and idempotent: one new table, no existing row touched.
+	// is on, and a receipt store failure is fail-closed: `governMemoryWrite` answers denied (receipt.failed) and removes the
+	// entry the write inserted, so a denied write never leaves a receipt-less entry standing. Additive and idempotent: one new
+	// table, no existing row touched.
 	// OPERATORS: rehearse on a restored dump before production, like the other expand steps.
 	{
 		version: 66,
@@ -3019,6 +3021,25 @@ export class IndexStore implements MemoryStore {
 			if (!inserted[0]) throw new StandingTaken();
 			return { ok: true as const, entry: toMemoryEntry(inserted[0]) };
 		})) as { ok: true; entry: MemoryEntry } | { ok: false; reason: "standing-moved" | "claim-lost" };
+	}
+
+	/**
+	 * Compensation for a receipt-less write: remove the entry, restore the predecessor it retired, and return its claim to a
+	 * takeable refused state so a retry under the same key writes afresh. Returns false — removing nothing — when a later
+	 * successor already owns the identity, since restoring the predecessor then would put two rows in force.
+	 */
+	async deleteEntry(entryId: string): Promise<boolean> {
+		return (await this.sql.begin(async (tx: SQL) => {
+			const successor = (await tx`
+				select id from memory_entries where supersedes = ${entryId} limit 1`) as Array<Record<string, unknown>>;
+			if (successor.length > 0) return false;
+			const removed = (await tx`
+				delete from memory_entries where id = ${entryId} returning id`) as Array<Record<string, unknown>>;
+			if (removed.length === 0) return true;
+			await tx`update memory_entries set superseded_by = null where superseded_by = ${entryId}`;
+			await tx`update memory_writes set outcome = 'conflict', entry_id = null where entry_id = ${entryId}`;
+			return true;
+		})) as boolean;
 	}
 
 	/**

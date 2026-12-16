@@ -62,7 +62,7 @@ export function receiptBankFor(hindsight: HindsightConfig | null, writer: string
 
 /**
  * What {@link recordAcceptedReceipt} did. `off` is the flag, `skipped` is a write that is not accepted and verified,
- * `failed` is a store error or deadline. None of them fails the write.
+ * `failed` is a store error or deadline; the gate fails closed on it, answering the write denied (`receipt.failed`).
  */
 export type RecordReceiptOutcome = "off" | "skipped" | "recorded" | "already-recorded" | "failed";
 
