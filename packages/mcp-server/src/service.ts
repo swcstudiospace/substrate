@@ -215,6 +215,11 @@ import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
+// phase-114a:begin
+import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
+import { SHARED_SPACE } from "./anda/port.ts";
+import { formationQueueJournalPath } from "./anda/wiring.ts";
+// phase-114a:end
 import { createEmbeddingService, type EmbeddingService } from "./embed.ts";
 import { parseRemoteTeiConfig, remoteToTeiConfig } from "./remote-tei-config.ts";
 import { isRemoteTeiGateOn, resolveEmbedTarget } from "./remote-tei-route.ts";
@@ -290,6 +295,15 @@ import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type 
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
 import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
+// phase-114b:begin
+import { ATTENTION_DIRECTIVE_PREFIX, attentionSteering, mergeSteeringItems, observeGraphState, type AttentionSteeringOptions, type ScoredAttentionDirective } from "./anda-attention.ts";
+import { createDocFormation, type DocFormation, type DocFormationResult } from "./anda-docs.ts";
+import { settleLaneOutcome, type LaneClaim } from "./anda-playbook.ts";
+import type { DocReference, GraphEvent } from "./anda/graph-cognition.ts";
+import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
+import type { FabricStore } from "./fabric-outbox.ts";
+import type { LaneOutcome } from "./anda/session-cognition.ts";
+// phase-114b:end
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
 import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
@@ -1748,6 +1762,10 @@ export class Substrate {
 	private readonly andaWiring: AndaWiring | null;
 	/** The formation drain tick, armed by the first mirrored write (the retain drain's pattern). */
 	private andaDrainTimer: ReturnType<typeof setInterval> | null = null;
+	// phase-114a:begin
+	/** The MF12 sleep job's registration, when the flag is on and a ledger exists; stopped on the shutdown drain. */
+	private andaSleepJob: JobRegistration | null = null;
+	// phase-114a:end
 	/** The one door to embeddings: the TEI client behind the `emb` cache class (`SUBSTRATE_EMBED_CACHE`). */
 	readonly embeddings: EmbeddingService;
 	/** Test seam for the corpus manifest, bulk plane, root clock, anchor verifier and ingest clock; production builds them from the index, the LightRAG config and the devnet reads. */
@@ -1792,6 +1810,14 @@ export class Substrate {
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
 	private fabricRelay: FabricRelay | null = null;
+	// phase-114b:begin
+	/** v1.17 phase 114 (MF15): whether the attention read runs at all. False keeps the attention path off, with no Nexus read. */
+	private readonly attentionOn: boolean;
+	/** v1.17 phase 114 (MF16): whether the lane outcome observations are written (SUBSTRATE_ANDA_PLAYBOOK, with the Nexus configured). */
+	private readonly playbookOn: boolean;
+	/** v1.17 phase 114 (MF14): the docs formation over the fabric consumer kit; null with SUBSTRATE_ANDA_DOCS off, or with no fabric store to claim through. */
+	private readonly docFormation: DocFormation | null;
+	// phase-114b:end
 	/** The interval drain, started on the first parked entry and left unref'd so it never holds the process. */
 	private retainDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** Set while entries were parked under a non-closed breaker; the next live success replays the backlog early. */
@@ -1923,6 +1949,10 @@ export class Substrate {
 			/** Phase 68: the worktree registry store. Absent builds it from the index. */
 			worktrees?: WorktreeRegistryStore | null;
 			greptime?: GreptimeClient | null;
+			// phase-114a:begin
+			/** The MF12 sleep job's scheduler, a test seam; absent uses the unref'd interval scheduler. */
+			jobScheduler?: JobScheduler;
+			// phase-114a:end
 			skills?: SkillProposer;
 			skillRun?: Runner;
 			mirror?: Mirror | null;
@@ -1932,6 +1962,10 @@ export class Substrate {
 			hindsightFetch?: FetchLike;
 			teiFetch?: FetchLike;
 			andaFetch?: FetchLike;
+			// phase-114b:begin
+			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
+			docFormationStore?: FabricStore;
+			// phase-114b:end
 			databendFetch?: FetchLike;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
@@ -2105,6 +2139,29 @@ export class Substrate {
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
 					});
+		// phase-114b:begin
+		// v1.17 phase 114 (MF15, MF16): the attention read and the lane playbook. Each is off unless its flag is on; the attention read also needs the Nexus configured.
+		this.attentionOn = config.andaCognition.attention && andaConfig !== null;
+		this.playbookOn = config.andaCognition.playbook && andaConfig !== null;
+		// v1.17 phase 114 (MF14): the docs formation claims through the fabric store. With the flag off no store is opened and nothing is registered.
+		const docsOn = config.andaCognition.docs && andaConfig !== null;
+		const docStore = !docsOn ? null : (stores?.docFormationStore ?? (config.postgresUrl ? new PostgresFabricStore(new SQL(config.postgresUrl)) : null));
+		if (docsOn && docStore === null) process.stderr.write("[substrate] anda docs: no fabric store (no Postgres URL); doc formation is not registered\n");
+		this.docFormation = docStore === null ? null : createDocFormation(true, { store: docStore, port: this.andaClient, surface: "docs" });
+		// phase-114b:end
+		// phase-114a:begin
+		// v1.17 phase 114 (MF12): the Anda sleep job. Off unless SUBSTRATE_ANDA_SLEEP is on; it needs the Nexus wiring and a Greptime ledger.
+		const sleepLedger = this.greptime;
+		if (config.andaSleep && this.andaWiring !== null && sleepLedger !== null) {
+			this.andaSleepJob = registerAndaSleepJob(true, {
+				port: this.andaClient,
+				space: SHARED_SPACE,
+				readInput: () => readAndaSleepInput({ history: sleepLedger, journalPath: formationQueueJournalPath(), deadlineMs: ANDA_SLEEP_READ_DEADLINE_MS }),
+				ledger: sleepLedger,
+				scheduler: stores?.jobScheduler ?? INTERVAL_JOB_SCHEDULER,
+			});
+		}
+		// phase-114a:end
 		// Additive remote TEI profile (SPE-44277): gate on AND valid remote config routes
 		// embeddings to the Mac Mini endpoint through the same factory, breaker and cache.
 		// Gate off, or gate on with an unusable remote, keeps the default path byte-identical.
@@ -2478,7 +2535,10 @@ export class Substrate {
 			if (unavailable !== null || inbox === null) throw new SteeringReadUnavailableError(unavailable ?? { status: "not-configured", error: "no steering audit sink is configured" });
 			const durable = query.status === "queued" ? { records: [], history: "memory-only" as const, truncated: false } : await this.durableAcknowledgedFor(prepared);
 			await this.liveBoundary.recheck(prepared);
-			return { directives: listRestDirectives(inbox, query, durable.records), history: durable.history, history_truncated: durable.truncated };
+			// phase-114b:begin
+			const directives = await this.steeringDirectivesWithAttention(prepared, query, listRestDirectives(inbox, query, durable.records));
+			// phase-114b:end
+			return { directives, history: durable.history, history_truncated: durable.truncated };
 		});
 	}
 
@@ -3130,8 +3190,31 @@ export class Substrate {
 	private andaBriefOptions(): Partial<BriefOptions> {
 		return {
 			anda: () => this.andaClient.snapshot(),
+			// phase-114a:begin
+			// v1.17 phase 114 (MF13): the Anda cognitive section. Off unless SUBSTRATE_ANDA_BRIEF is on; the reader is absent otherwise, so the brief never calls it.
+			...(this.config.andaBrief && this.andaWiring !== null ? { andaRecall: (request: BriefRequest) => this.andaBriefRecall(request) } : {}),
+			// phase-114a:end
 		};
 	}
+
+	// phase-114a:begin
+	/**
+	 * MF13: the Anda recall for the brief, composed by the wiring the way `memory_search` composes it. The query is the request's repository
+	 * and branch. With no repository, or no wiring, there is no answer; the composer's read is capped and fails open to no section.
+	 */
+	private andaBriefRecall(request: BriefRequest) {
+		const wiring = this.andaWiring;
+		const query = [request.repo, request.branch].filter((part): part is string => typeof part === "string" && part !== "").join(" ");
+		if (wiring === null || query === "") return Promise.resolve(null);
+		return wiring
+			.composeForSearch({ query, surface: request.surface, servedConcepts: [], sources: { indexHits: [], hindsightHits: [], lightragSearch: async () => [] }, persist: false })
+			.then((answer) =>
+				answer === null
+					? null
+					: { hits: answer.composed.hits.map((hit) => ({ concept: hit.concept, text: hit.text, score: hit.score, actor: null, provenance: hit.provenance })), briefing: null },
+			);
+	}
+	// phase-114a:end
 
 	/** The dragonfly-gate seam (A3): the last cached DG-1a verdict, no new I/O. */
 	private dragonflyGateBriefOptions(): Partial<BriefOptions> {
@@ -4337,6 +4420,9 @@ export class Substrate {
 		}
 		if (options.abandon === true) this.stopRetainDrain();
 		if (options.abandon === true) this.stopAndaDrain();
+		// phase-114a:begin
+		if (options.abandon === true) this.stopAndaSleep();
+		// phase-114a:end
 		if (options.abandon === true && !this.retainOutbox.durable) this.retainOutbox.abandonAll();
 		await this.awaitTrackedRetains(Math.max(0, deadline - Date.now()));
 	}
@@ -4809,6 +4895,64 @@ export class Substrate {
 		this.natsPlane = null;
 	}
 
+	// phase-114b:begin
+	/** v1.17 phase 114 (MF15): the surface's attention directives, scored and ordered. Empty with SUBSTRATE_ANDA_ATTENTION off; a refused read is empty too (fail-open). */
+	attentionDirectives(surface: string, options: AttentionSteeringOptions): Promise<ScoredAttentionDirective[]> {
+		return this.attentionOn ? attentionSteering(this.andaClient, surface, options) : Promise.resolve([]);
+	}
+
+	/**
+	 * v1.17 phase 114 (MF16): observes one lane outcome in the surface's space. Resolves whether it was accepted; a refusal is
+	 * logged once with its named reason. Resolves false with SUBSTRATE_ANDA_PLAYBOOK off. No count is read back (see anda-playbook.ts).
+	 */
+	settleLane(claim: LaneClaim, outcome: LaneOutcome, summary: string): Promise<boolean> {
+		if (!this.playbookOn) return Promise.resolve(false);
+		return settleLaneOutcome(this.andaClient, claim, outcome, summary).then((result) => {
+			if (!result.ok) this.logAndaRefusal(`lane ${claim.graphId} node ${claim.nodeId} ${outcome} outcome`, result.reason);
+			return result.ok;
+		});
+	}
+
+	/** v1.17 phase 114 (MF14): forms one doc refresh event's references through the consumer kit. Empty with SUBSTRATE_ANDA_DOCS off or no fabric store. No producer calls it yet (see anda-docs.ts). */
+	formDocEvent(event: DocRefreshEvent, references: readonly DocReference[]): Promise<DocFormationResult[]> {
+		return this.docFormation === null ? Promise.resolve([]) : this.docFormation.form(event, references);
+	}
+
+	/** One refused Nexus write, logged once with its named reason. The reason is a closed code; the ids are the caller's own. */
+	private logAndaRefusal(what: string, reason: string): void {
+		process.stderr.write(redact(`[substrate] anda ${what} not observed: ${reason}\n`));
+	}
+
+	/** v1.17 phase 114 (MF15, F7): writes one graph claim, completion or release as its Commitment observation. Resolves false with SUBSTRATE_ANDA_ATTENTION off. */
+	observeGraph(event: GraphEvent): Promise<boolean> {
+		if (!this.attentionOn) return Promise.resolve(false);
+		return observeGraphState(this.andaClient, event).then((result) => {
+			if (!result.ok) this.logAndaRefusal(`graph ${event.kind} ${event.graphId} node ${event.nodeId}`, result.reason);
+			return result.ok;
+		});
+	}
+
+	/**
+	 * v1.17 phase 114 (MF15): merges the session owner's attention items into a directives answer, every existing directive kept
+	 * first and unchanged. Off, an acknowledged-only read, or an unread attention list (fail-open) returns the answer as it was.
+	 * An attention item reads as a queued `annotate` directive from `nexus`; it has no inbox record, so acknowledging it is refused.
+	 */
+	private async steeringDirectivesWithAttention(prepared: PreparedLiveCall, query: DirectivesQuery, directives: RestDirective[]): Promise<RestDirective[]> {
+		if (!this.attentionOn || query.status === "acknowledged") return directives;
+		const owner = this.liveBoundary.checked(prepared)?.snapshot.ownerSurface;
+		if (owner === undefined) return directives;
+		// A day ahead: an item due within it counts as due (see anda-attention.ts for the score weights).
+		const nowMs = Date.now();
+		const attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
+		const createdAt = new Date(nowMs).toISOString();
+		return mergeSteeringItems(directives, attention).map((entry): RestDirective =>
+			"score" in entry
+				? { id: `${ATTENTION_DIRECTIVE_PREFIX}${entry.id}`, session_id: query.sessionId, action: "annotate", body: redact(entry.text), priority: "normal", status: "queued", author: "nexus", created_at: createdAt, acknowledged_at: null, outcome: null, checkpoint_hint: null, sequence: null }
+				: entry,
+		);
+	}
+	// phase-114b:end
+
 	/** v1.17 MF5: the outbox lag the fabric's outbox row reads. With the outbox off or no relay running it reports an undrained relay, so the row is unknown and never ok. */
 	async fabricOutboxLag(): Promise<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }> {
 		const outbox = this.fabricOutbox;
@@ -5060,6 +5204,14 @@ export class Substrate {
 		clearInterval(this.andaDrainTimer);
 		this.andaDrainTimer = null;
 	}
+
+	// phase-114a:begin
+	/** Stop the MF12 sleep job's future runs, as `stopAndaDrain` does for the formation drain. A tick in flight finishes on its own. */
+	private stopAndaSleep(): void {
+		this.andaSleepJob?.cancel();
+		this.andaSleepJob = null;
+	}
+	// phase-114a:end
 
 	/** Start the event buffer's drain tick once. It is unref'd, so a parked event never holds the process. */
 	private ensureEventDrainTimer(): void {
@@ -6922,6 +7074,10 @@ export class Substrate {
 			// A parked claim is recorded: its event lands in order once the ledger answers, so the node stays held. Only an event
 			// that can never land (dead-lettered, or refused outright) withdraws it. A thrown emit (null) is unrecorded, as before.
 			recorded = emitted !== null && (emitted.stored || emitted.buffered === true);
+			// phase-114b:begin
+			// v1.17 phase 114 (MF15, F7): the claim is observed as its graph_claim commitment; a renewal is silent here, as above.
+			void this.observeGraph({ kind: "graph_claim", graphId, nodeId, surface, summary: what });
+			// phase-114b:end
 		}
 
 		const verdict = decideClaim({
@@ -7119,6 +7275,21 @@ export class Substrate {
 			await this.bumpGraph(graphId);
 		}
 
+
+		// phase-114b:begin
+		// v1.17 phase 114 (MF15, MF16, F7): a release is observed as graph_release; a completion as graph_complete and, as the lane's finish, a done outcome. Other target states are not mapped.
+		if (result.released && decision.ok && decision.action !== "noop") {
+			const finisher: string | undefined = (decision.holder ?? decision.evicted)?.surface;
+			if (finisher !== undefined && alsoSetState === undefined) {
+				void this.observeGraph({ kind: "graph_release", graphId, nodeId, surface: finisher, summary: `released ${result.node.linear_identifier ?? nodeId}` });
+			}
+			if (finisher !== undefined && alsoSetState === "completed") {
+				const label = result.node.linear_identifier ?? nodeId;
+				void this.observeGraph({ kind: "graph_complete", graphId, nodeId, surface: finisher, summary: `completed ${label}` });
+				void this.settleLane({ surface: finisher, graphId, nodeId }, "done", `completed ${label}`);
+			}
+		}
+		// phase-114b:end
 
 		// Mirror released and forced only, reading the holder off the decision —
 		// the row is already cleared. Noop and every refusal write nothing. A

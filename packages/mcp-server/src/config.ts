@@ -254,6 +254,25 @@ function andaUrlFrom(env: Record<string, string | undefined>): { url: string; va
 	return null;
 }
 
+/** The Anda cognition switches (v1.17 phase 114). Each is `on` or off; any other value is off, so a typo never switches a feature on. */
+export interface AndaCognitionSettings {
+	/** `SUBSTRATE_ANDA_DOCS`: doc references become Nexus observations through the consumer kit (MF14). */
+	docs: boolean;
+	/** `SUBSTRATE_ANDA_ATTENTION`: the Nexus's attention items are ranked into steering directives (MF15). */
+	attention: boolean;
+	/** `SUBSTRATE_ANDA_PLAYBOOK`: a claimed lane's outcomes are tallied and surface a `playbook:` hint (MF16). */
+	playbook: boolean;
+}
+
+export function andaCognitionFromEnv(env: Record<string, string | undefined> = process.env): AndaCognitionSettings {
+	const on = (value: string | undefined): boolean => (value?.trim().toLowerCase() ?? "") === "on";
+	return {
+		docs: on(env.SUBSTRATE_ANDA_DOCS),
+		attention: on(env.SUBSTRATE_ANDA_ATTENTION),
+		playbook: on(env.SUBSTRATE_ANDA_PLAYBOOK),
+	};
+}
+
 /** The substrate's Anda reach, or null when neither `ANDA_NEXUS_URL` nor `ANDA_BRAIN_URL` is set. A bad number falls back to its default, never a crash. */
 export function andaFromEnv(env: Record<string, string | undefined> = process.env): AndaConfig | null {
 	const chosen = andaUrlFrom(env);
@@ -827,6 +846,8 @@ export interface SubstrateConfig {
 	corpus: CorpusSettings;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
+	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
+	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
 	docsReflect: DocsReflectSettings;
 	/** The scheduled reconcile (Phase 78, D78-7): `SUBSTRATE_RECONCILE_INTERVAL_S` and `SUBSTRATE_RECONCILE_WINDOW_HOURS`. Off by default. */
@@ -935,6 +956,10 @@ export interface SubstrateConfig {
 	steeringWaitMaxMs: number;
 	/** `SUBSTRATE_BRIEF_SESSIONS` (phase 67): on adds the `sessions`, `steering` and `handoffs` sections to the brief. Off by default: the brief is exactly what it was. */
 	briefSessions: boolean;
+	/** `SUBSTRATE_ANDA_SLEEP` (MF12): on lets the host register the Anda sleep job; off (the default) registers none. */
+	andaSleep: boolean;
+	/** `SUBSTRATE_ANDA_BRIEF` (MF13): on lets the brief composer render the Anda cognitive section; off (the default) leaves the brief byte-identical. */
+	andaBrief: boolean;
 	/** `SUBSTRATE_SESSION_SNAPSHOT` (phase 103, F4): on serves the read-only `session_snapshot` digest. Off by default: the tool refuses with `session-snapshot.disabled` and reads nothing. */
 	sessionSnapshot: boolean;
 	/** Whether the steering tools are registered: the switch is on, or it is malformed and so answered as `misconfigured`. Off registers none. */
@@ -1407,6 +1432,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		docsPruneSuperseded: (env.SUBSTRATE_DOCS_PRUNE_SUPERSEDED?.trim() ?? "") === "1",
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
+		andaCognition: andaCognitionFromEnv(env),
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
 		docsReflect: loadDocsReflectSettings(env),
@@ -1482,6 +1508,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		liveSessionLeaseS: clampedIntOr(env.SUBSTRATE_LIVE_SESSION_LEASE_S, { min: 60, max: 86_400, fallback: 3_600 }),
 		steeringWaitMaxMs: boundedInt(env.SUBSTRATE_STEERING_WAIT_MAX_MS, 30_000, 1_000, 120_000),
 		briefSessions: toggleOn(env.SUBSTRATE_BRIEF_SESSIONS),
+		andaSleep: toggleOn(env.SUBSTRATE_ANDA_SLEEP),
+		andaBrief: toggleOn(env.SUBSTRATE_ANDA_BRIEF),
 		sessionSnapshot: toggleOn(env.SUBSTRATE_SESSION_SNAPSHOT),
 		// Phase 58 (live steering): the acknowledgement deadline and the expiry sweep interval. Environment only; a bad value is a typed result.
 		steeringExpiry: loadSteeringExpirySettings(env),

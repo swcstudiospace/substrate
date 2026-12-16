@@ -9,6 +9,8 @@
  * slowest source rather than the sum, and a stalled store costs the budget.
  */
 import { randomBytes } from "node:crypto";
+import { renderBriefSection } from "./anda/formation.ts";
+import type { RecallOutput } from "./anda/port.ts";
 import { MAX_ENCODED_CHARS, foldLine, renderFullBrief, type BriefItem, type BriefSection, type BriefSectionId } from "./brief-profile.ts";
 import { earliestRefreshAt } from "./cache.ts";
 import { sharedDeadline } from "./deadline.ts";
@@ -108,6 +110,12 @@ export interface BriefOptions {
 	 * Absent, unconfigured, or faulty: no section, exactly today's text.
 	 */
 	anda?: AndaReader;
+	/**
+	 * Anda cognitive section (MF13, `SUBSTRATE_ANDA_BRIEF`): the recall output for this request, read under the brief's recall cap and
+	 * rendered by `renderBriefSection` within `ANDA_BRIEF_TOKEN_BUDGET`. Absent (the flag off): the reader is never called and the text is
+	 * exactly today's.
+	 */
+	andaRecall?: AndaRecallReader;
 	/**
 	 * Dragonfly gate verdict (A3, DG-1a). Sync reader over the last probe
 	 * verdict the caller cached. When it reports a non-ok state, the heading
@@ -292,6 +300,26 @@ export function formatDocsSnapshot(snap: DocsSnapshot, nowMs: number = Date.now(
 	} catch {
 		return ["docs-planning: unknown", "docs-changed: unknown", "docs-reflect: unknown", "docs-corpus: unknown", "Query planning docs with docs_search (graph mode)."];
 	}
+}
+
+/** The Anda recall reader (MF13): the recall output for this brief's request. A rejection is no section. */
+export type AndaRecallReader = (request: BriefRequest) => Promise<RecallOutput | null>;
+
+/** The F5 section's budget in approximate tokens (four characters each): the section never outgrows it. */
+export const ANDA_BRIEF_TOKEN_BUDGET = 300;
+
+/**
+ * The F5 read under the brief's recall cap: a read still running at the cap, or one that throws, is no section.
+ * Never rejects.
+ */
+function capAndaRecall(read: AndaRecallReader, request: BriefRequest, capMs: number): Promise<RecallOutput | null> {
+	const { promise: atCap, resolve: resolveAtCap } = Promise.withResolvers<null>();
+	const timer = setTimeout(() => resolveAtCap(null), capMs);
+	timer.unref?.();
+	const answered = Promise.resolve()
+		.then(() => read(request))
+		.catch(() => null);
+	return Promise.race([answered, atCap]).finally(() => clearTimeout(timer));
 }
 
 /** Anda Nexus snapshot the brief renders (A1). Null lifecycle/version/latency render as `unknown`. */
@@ -694,6 +722,8 @@ export async function composeBriefSections(
 	// promise is not cancelled — a Postgres query has no abort handle — but
 	// nobody waits for it any more, and the Greptime read carries the same
 	// bound as its own fetch timeout.
+	// MF13: the cognitive section's read starts with the others and is awaited at its own position. Flag off, no reader is called.
+	const andaRecallRead = options.andaRecall === undefined ? null : capAndaRecall(options.andaRecall, request, BRIEF_RECALL_CAP_MS);
 	const deadline = sharedDeadline(budgetMs, "brief budget");
 	// Start a read now, under the deadline, already failed open. A source whose
 	// call throws synchronously (a fake, a client refusing before the socket) is
@@ -913,6 +943,13 @@ export async function composeBriefSections(
 			const lines = formatAndaSnapshot(snap);
 			section("anda", lines, lines.map((text) => ({ text })));
 		}
+	}
+	// MF13 (`SUBSTRATE_ANDA_BRIEF`): the Anda cognitive section, from the recall read under the brief's recall cap. Absent, late, failed or
+	// empty: no section, exactly today's text.
+	if (andaRecallRead !== null) {
+		const output = await andaRecallRead;
+		const lines = output === null ? [] : renderBriefSection(output, { tokenBudget: ANDA_BRIEF_TOKEN_BUDGET });
+		if (lines.length > 0) section("anda", lines, lines.map((text) => ({ text })));
 	}
 	// The Realm daemon socket line (D16), from local state the caller injected.
 	// Absent or unresolved reader: no section, exactly today's text.
