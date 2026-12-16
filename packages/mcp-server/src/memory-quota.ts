@@ -3,7 +3,7 @@
  *
  * Quota: `SUBSTRATE_MEMORY_QUOTA=<n>` caps the live (not superseded) entries one writer may hold. A write that would exceed it is
  * refused `quota.exceeded`; a supersession replaces an entry and does not grow the count, so editing is never blocked. Unset, `0`
- * or a bad value is no quota.
+ * or a bad value is no quota. The cap is soft: the count is read, not locked, so writes in flight together can pass it by the number in flight.
  *
  * Payload safety: what goes into a vector payload is the id, bank, hash, kind and time of an entry, never its text. This check
  * is the proof: only allowlisted fields, and no value the redactor would change (a secret-shaped string in an id or a hash is

@@ -52,7 +52,7 @@ message offsets.
   the shape of an instruction, not for words, and a fixture corpus asserts every hostile example is flagged and no benign one is.
   The verdict names rule ids only, never the text.
 - **Quota (NF29)** caps the live entries one writer may hold; the gate refuses a write at the cap as `quota.exceeded`. A supersession
-  does not grow the count. **Payload safety (NF29):** the vector payload is allowlisted (id, bank, hash, kind, time), no value may change under
+  does not grow the count. The cap is soft: the count is read before the insert and not locked, so concurrent writes can pass it by the number in flight. **Payload safety (NF29):** the vector payload is allowlisted (id, bank, hash, kind, time), no value may change under
   the redactor, and the text is redacted before it is embedded; a point that fails is refused, never stored.
 - **Wiring phase 117 (NF27)** is partial, by decision. MF27's scorecard now has an index-backed port (`SUBSTRATE_MEMORY_HEALTH`), and each
   number says what it is: recall figures are the surface's own, "contradicted" is feedback evidence rather than the MF11 detector, and
