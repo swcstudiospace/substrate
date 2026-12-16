@@ -29,8 +29,6 @@ export type FrontierGraph = Pick<LoopGraphDelta, "nodes" | "edges">;
  */
 export const TERMINAL_STATES = ["complete", "completed", "done", "shipped", "passed", "verified"] as const;
 
-/** One of `TERMINAL_STATES`. */
-export type TerminalState = (typeof TERMINAL_STATES)[number];
 
 /** One direct blocker of a blocked node: what it is and how long it has sat there. */
 export interface Blocker {

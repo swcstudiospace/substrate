@@ -34,8 +34,6 @@ import type { Surface } from "./types.ts";
 
 /** Most repositories one operation may name. */
 export const CROSS_REPO_MAX_REPOS = 16;
-/** Longest operation key, in characters. */
-export const CROSS_REPO_KEY_MAX_CHARS = 128;
 
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 /** A branch or base name: the first character is a letter or digit, so it can never be read as a git option. */

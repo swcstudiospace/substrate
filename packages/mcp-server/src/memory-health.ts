@@ -13,7 +13,6 @@
  */
 import { withDeadline } from "./docs-freshness.ts";
 
-export const MEMORY_HEALTH_FLAG = "SUBSTRATE_MEMORY_HEALTH";
 
 const DAY_MS = 86_400_000;
 

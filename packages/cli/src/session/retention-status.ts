@@ -28,8 +28,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_PENDING_ITEMS, listPending } from "./pending.ts";
 
-export const RETENTION_USAGE =
-	"usage: substrate session retention [--json]   (read-only: prints the pending-journal retention posture; changes nothing)";
 
 /** Fraction of the cap at which the journal counts as near-full. Surfaced, never enforced here. */
 export const NEAR_FULL_FRACTION = 0.8;

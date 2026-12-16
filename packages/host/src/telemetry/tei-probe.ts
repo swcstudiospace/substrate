@@ -28,6 +28,9 @@ export const TEI_PROBE_DIM = 384;
 /** The fetch shape the probe needs; the global `fetch` satisfies it. */
 export type TeiProbeFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** Per-request budget for each probe call. A hung endpoint settles as `unreachable` within this bound, never hangs the probe. */
+export const TEI_PROBE_TIMEOUT_MS = 5_000;
+
 export type TeiProbeState = "ok" | "degraded";
 
 /** Why a probe degraded. Closed: callers and dashboards switch on it. */
@@ -86,12 +89,16 @@ function degraded(reason: TeiProbeReason, healthStatus: number | null, dim: numb
  * Probe one TEI base URL (for example `http://127.0.0.1:8080`). Never
  * rejects: every failure settles to a `degraded` result.
  */
-export async function probeTei(baseUrl: string, fetchImpl: TeiProbeFetch = globalThis.fetch): Promise<TeiProbeResult> {
+export async function probeTei(
+	baseUrl: string,
+	fetchImpl: TeiProbeFetch = globalThis.fetch,
+	timeoutMs = TEI_PROBE_TIMEOUT_MS,
+): Promise<TeiProbeResult> {
 	const base = baseUrl.replace(/\/+$/, "");
 
 	let health: Response;
 	try {
-		health = await fetchImpl(`${base}/health`, { method: "GET" });
+		health = await fetchImpl(`${base}/health`, { method: "GET", signal: AbortSignal.timeout(timeoutMs) });
 	} catch {
 		return degraded("unreachable", null, null, 0);
 	}
@@ -106,6 +113,7 @@ export async function probeTei(baseUrl: string, fetchImpl: TeiProbeFetch = globa
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ input: inputs }),
+			signal: AbortSignal.timeout(timeoutMs),
 		});
 	} catch {
 		return degraded("unreachable", health.status, null, TEI_PROBE_BATCH);

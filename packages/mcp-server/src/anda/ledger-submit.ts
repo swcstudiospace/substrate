@@ -41,8 +41,6 @@ export type SubmitMode = (typeof SUBMIT_MODES)[number];
 export const SIGNER_KEYPAIR_ENV = "SOLANA_ANCHOR_KEYPAIR";
 export const SIGNER_PUBKEY_ENV = "SOLANA_ANCHOR_PUBKEY";
 
-/** The decision memo shape ledger-decision.ts forms: `anda:v1:<payloadDigest>`. */
-export const DECISION_MEMO_PREFIX = "anda:v1:";
 export const DECISION_MEMO_RE = /^anda:v1:[0-9a-f]{64}$/;
 
 /** Registry rule: case- and space-insensitive; anything else is off. */
@@ -51,9 +49,6 @@ export function parseSubmitMode(raw: string | undefined): SubmitMode {
 	return value === "shadow" || value === "enforce" ? value : "off";
 }
 
-export function submitModeFrom(env: (name: string) => string | undefined): SubmitMode {
-	return parseSubmitMode(env(SUBMIT_MODE_ENV));
-}
 
 export class SubmitTimeoutError extends Error {
 	override name = "SubmitTimeoutError";

@@ -44,7 +44,6 @@ export const PLUGIN_SURFACES = [
 	"pi",
 	"zcode",
 ] as const;
-export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
 const REGISTRY: ReadonlySet<string> = new Set<string>(PLUGIN_SURFACES);
 

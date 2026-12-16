@@ -49,6 +49,16 @@ function fakeFetch(options: FakeOptions = {}) {
 }
 
 describe("probeTei", () => {
+	test("a hung endpoint settles as unreachable within the deadline and never hangs the probe", async () => {
+		const hung: TeiProbeFetch = (_input, init) => {
+			const { promise, reject } = Promise.withResolvers<Response>();
+			init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+			return promise;
+		};
+		const result = await probeTei(BASE, hung, 20);
+		expect(result).toEqual({ state: "degraded", reason: "unreachable", healthStatus: null, dim: null, batch: 0 });
+	});
+
 	test("ok: 200 health and 384-dim first vector at batch 32", async () => {
 		const fake = fakeFetch();
 		const result = await probeTei(BASE, fake.fetchImpl);

@@ -140,8 +140,6 @@ export function formationQueueJournalPath(env: Record<string, string | undefined
 	return path ? path : ANDA_FORMATION_QUEUE_FALLBACK_PATH;
 }
 
-/** The closed actions the formation queue journal records: an enqueue settlement, or a drain resolution. */
-export type FormationQueueAction = "enqueued" | "replayed" | "full" | "resolved" | "dead";
 
 /** Salience journal fallback (NX-2): one `{id, surface, salience, space, at}` object per formed write decided. */
 export const ANDA_SALIENCE_FALLBACK_PATH = "/var/lib/substrate/anda-salience.jsonl";

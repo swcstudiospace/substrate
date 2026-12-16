@@ -17,8 +17,6 @@
 import { LOOP_TRANSITION_ACTION, parseLoopTransition, type LoopTransitionEvent } from "./loop-event.ts";
 import { fanoutTransition, type FanoutReport, type FanoutWriter } from "./loop-fanout.ts";
 
-/** The env flag that enables loop fanout. Default off. */
-export const LOOP_FANOUT_ENV = "SUBSTRATE_LOOP_FANOUT";
 
 const FANOUT_ON_VALUES: Record<string, true> = { "1": true, true: true, yes: true, on: true };
 
