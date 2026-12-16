@@ -98,6 +98,14 @@ describe("rerank (NF11) and explain (NF15)", () => {
 		const base = merged([entry("a", "1")]);
 		expect(await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base)).toBe(base);
 	});
+	test("explain alone traces the caller's answer without touching it", async () => {
+		const r = await rig({ explain: true });
+		const base = merged([entry("a", "1"), entry("b", "2")]);
+		const out = await r.rt.finish({ ...ctx(), vector: null, epoch: "0" }, base);
+		expect(out.entries.map((e) => e.id)).toEqual(["a", "b"]);
+		expect(out.trace?.order).toEqual(["a", "b"]);
+		expect(r.rt.stats().explain.traces).toBe(1);
+	});
 });
 
 describe("expansion (NF12)", () => {

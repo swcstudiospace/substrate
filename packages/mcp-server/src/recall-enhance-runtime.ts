@@ -153,7 +153,7 @@ export class RecallEnhanceRuntime {
 	async finish(context: EnhanceContext, merged: MergedMemoryResults): Promise<MergedMemoryResults & { trace?: ExplainTrace }> {
 		const s = this.deps.settings;
 		const hybridOn = s.hybrid !== "off";
-		if (!hybridOn && !s.rerank) return merged;
+		if (!hybridOn && !s.rerank && !s.explain) return merged;
 		try {
 			const base = merged.entries;
 			const indexList: RankedHit[] = base.map((e) => toRanked(e, "index"));

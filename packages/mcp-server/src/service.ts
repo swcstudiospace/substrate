@@ -4306,10 +4306,10 @@ export class Substrate {
 	}
 
 	// phase-120c:begin
-	/** The cache-key part for the recall intelligence switches that change a reply: hybrid mode, rerank, explain. Semantic cache, negative memory and expansion change no reply the exact path would not also give. */
+	/** The cache-key part for the recall intelligence switches that change a reply: hybrid mode, rerank, explain, and expansion (which changes the vector leg when hybrid runs). Semantic cache and negative memory change no reply the exact path would not also give. */
 	private recallEnhanceArgs(): { recallEnhance?: string } {
 		const s = this.config.recallEnhance;
-		const parts = [s.hybrid !== "off" ? `hybrid=${s.hybrid}` : "", s.rerank ? "rerank" : "", s.explain ? "explain" : ""].filter((p) => p !== "");
+		const parts = [s.hybrid !== "off" ? `hybrid=${s.hybrid}` : "", s.rerank ? "rerank" : "", s.explain ? "explain" : "", s.expand ? "expand" : ""].filter((p) => p !== "");
 		return parts.length === 0 ? {} : { recallEnhance: parts.join(",") };
 	}
 

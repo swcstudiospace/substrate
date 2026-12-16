@@ -1,38 +1,109 @@
 {
-  "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
+  "briefHash": "46bf5fdc918796de93a2ec62b6c40baccbd1766810b27b94475d5f00f885b0ae",
   "verdict": {
-    "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
+    "briefHash": "46bf5fdc918796de93a2ec62b6c40baccbd1766810b27b94475d5f00f885b0ae",
     "repo": "swcstudiospace/substrate",
-    "pr": 361,
-    "headSha": "c0514af18354ec52737268219c41af2be4ab1d43",
+    "pr": 362,
+    "headSha": "1f3a50894e0325f32236a730f78f202101682cb3",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 1.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 3,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0.5,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 362,
+        "headSha": "1f3a50894e0325f32236a730f78f202101682cb3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): `if (!hybridOn && !s.rerank) return merged` returns before the explain block, so SUBSTRATE_RECALL_EXPLAIN=on alone (hybrid off, rerank off) ",
+        "body": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): `if (!hybridOn && !s.rerank) return merged` returns before the explain block, so SUBSTRATE_RECALL_EXPLAIN=on alone (hybrid off, rerank off) never attaches a trace despite docs/config promising one.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 362,
+        "headSha": "1f3a50894e0325f32236a730f78f202101682cb3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts recallEnhanceArgs(): exact-cache key includes only hybrid/rerank/explain, omitting expand/semanticCache/negative. Expand changes the vector-leg embedding and thus en",
+        "body": "packages/mcp-server/src/service.ts recallEnhanceArgs(): exact-cache key includes only hybrid/rerank/explain, omitting expand/semanticCache/negative. Expand changes the vector-leg embedding and thus entries when hybrid is enforce, and early() semantic/negative shortcuts change the reply vs fan-out; conflating them in the persistent Redis exact cache can serve stale replies after a flag toggle, same reason warehouseMemoryMerge is included.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 362,
+        "headSha": "1f3a50894e0325f32236a730f78f202101682cb3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/recall-enhance-runtime.ts finish() with hybrid off + rerank on runs fuseRrf over the index list alone and rebuilds entries from fused keys; fuseRrf collapses same-normalized-te",
+        "body": "packages/mcp-server/src/recall-enhance-runtime.ts finish() with hybrid off + rerank on runs fuseRrf over the index list alone and rebuilds entries from fused keys; fuseRrf collapses same-normalized-text hits within one list (second render ignored when rank already present), so base entries with duplicate normalized text are dropped instead of only reordered, violating the rerank contract (reordered; no feedback means no change).",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 362,
+        "headSha": "1f3a50894e0325f32236a730f78f202101682cb3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/recall-enhance-runtime.ts"
+        },
+        "title": "Semantic (and negative) recall cache returns cached MergedMemoryResults without re-checking IndexStore.servable() (TTL, superseded, repo/agent/graph registration) or memoryGrant revocation, so passive",
+        "body": "Semantic (and negative) recall cache returns cached MergedMemoryResults without re-checking IndexStore.servable() (TTL, superseded, repo/agent/graph registration) or memoryGrant revocation, so passive expiry or permission changes remain served until the 60 s TTL or a local-process bump.\n\nChain: 1. Attacker (or victim) runs a query while entry E is valid; early() misses, fan-out returns E, remember() stores the finished result under namespace+LSH bucket keyed to the current in-process epoch. 2. E expires passively (TTL, no write/bump) or its agent/graph registration is revoked, or the write comes from another process so this process's cache.epoch is unchanged (documented TTL-bounded staleness). 3. Attacker repeats a near-identical query (embedding cosine at or above 0.985) within 60 s; early() hits and service returns the stored E without calling memoryEntriesByIds/searchMemoryPage servable checks or memoryGrant. 4. Attacker reads expired/revoked content a fresh fan-out would have withheld; negative memory can likewise pin a stored empty answer, hiding cross-process new entries for the same window.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: IndexStore.memoryEntriesByIds/searchMemoryPage enforce servable() and superseded/agent/graph scoping on every direct read, while RecallEnhanceRuntime.early serves from the LRU with only namespace bucket, cosine and epoch checks and no servable revalidation; .planning/phases/119-dataplane-expansion/CONTEXT.md admits cross-process writes are bounded only by the 60 s TTL.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "5 parts across 33 files"
+        "detail": "3 parts across 15 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.88"
+        "detail": "score 3 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -42,7 +113,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +123,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +232,31 @@
         }
       ]
     },
-    "synthesisAt": 1797418487589,
-    "signature": "b7218276a7a297809b2c729f180028b9e6218b63fbf64b04a8cff5277b291510"
+    "synthesisAt": 1797419617360,
+    "signature": "bed0f62f22f5d1d149e7b13a6593cfebc8698ad8f406f5a5acfb313c129374e7"
   },
   "panelScore": {
-    "score": 4,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0.5,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +274,26 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/recall-enhance-runtime.ts|security|Semantic (and negative) recall cache returns cached MergedMemoryResults without re-checking IndexStore.servable() (TTL, ",
+      "|correctness|packages/mcp-server/src/recall-enhance-runtime.ts finish() with hybrid off + rerank on runs fuseRrf over the index list ",
+      "|correctness|packages/mcp-server/src/recall-enhance-runtime.ts finish(): `if (!hybridOn && !s.rerank) return merged` returns before t",
+      "|correctness|packages/mcp-server/src/service.ts recallEnhanceArgs(): exact-cache key includes only hybrid/rerank/explain, omitting ex"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/embedding-sync.ts|correctness|runEmbeddingSync checks findIds before prepare ensures collections, so a first sync against a missing collection fails p"
+      "packages/mcp-server/src/recall-enhance-runtime.ts|correctness|finish() returns merged unchanged when hybrid is off and rerank is off, even when explain is on, so SUBSTRATE_RECALL_EXP",
+      "packages/mcp-server/src/recall-enhance-runtime.ts|security|In-process semantic/negative caches return cached memory results without re-running servable/lifetime/superseded checks,",
+      "packages/mcp-server/src/service.ts|correctness|recallEnhanceArgs() includes hybrid/rerank/explain in the exact-cache key but omits expand. With hybrid=enforce, togglin"
     ]
   },
   "perLens": [
@@ -230,9 +306,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 3,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +320,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +334,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-361-c0514af18354",
+    "runId": "ci-swcstudiospace/substrate-362-1f3a50894e03",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
