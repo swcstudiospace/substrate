@@ -971,12 +971,20 @@ export class ReadThroughCache {
 		return roundTrip.ok ? roundTrip.value : value;
 	}
 
+	private bumps = 0;
+
+	/** How many generation bumps this process has made (any key), whether or not the cache is on. In-process caches expire by it. */
+	get epoch(): number {
+		return this.bumps;
+	}
+
 	/**
 	 * Bump a generation. A failure marks that generation stale: later reads of it
 	 * bypass until a bump succeeds. Leaving the old key readable would serve the
 	 * pre-write answer for the whole TTL.
 	 */
 	async bump(key: string): Promise<void> {
+		this.bumps += 1;
 		const redis = this.redis;
 		if (!this.enabled || !redis) return;
 		try {

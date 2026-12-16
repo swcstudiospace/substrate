@@ -47,9 +47,9 @@ Authoritative roles are unchanged: Greptime = single ledger writer; Postgres/Tim
 |---|---|---|
 | NF10 | Hybrid dense+sparse recall via Qdrant fused by reciprocal-rank fusion into recall-compose | fixture shows RRF order; flag off leaves recall unchanged |
 | NF11 | Utility-aware rerank: MF6 feedback utility and recency prior reorder fused hits | stable order for equal scores; no feedback means no change |
-| NF12 | Query expansion from Nexus concept neighborhood (KIP read-only) | expansion capped; Nexus down means original query only |
-| NF13 | Semantic cache: Dragonfly entry keyed by embedding bucket for near-identical queries, generation-expired | near-identical query hits; stale after generation bump misses |
-| NF14 | Negative recall memory: remember "nothing found" per query hash with TTL to skip repeat fan-out | repeat miss skips fan-out; a new write invalidates by generation |
+| NF12 | Query expansion of the vector leg's query from the Nexus concept neighborhood (`recall`, read-only) | expansion capped at 3 terms; Nexus down means original query only |
+| NF13 | Semantic cache: bounded in-process LRU keyed by an LSH embedding bucket and verified by cosine, 60 s TTL, expired by the in-process write epoch (a Dragonfly key class is a later ADR; cross-process writes are bounded by the TTL) | near-identical query hits; any write (epoch bump) misses |
+| NF14 | Negative recall memory: remember "nothing found" per normalized query with a 60 s TTL to skip a repeat fan-out (in-process, write-epoch expired) | repeat miss skips fan-out; a new write invalidates |
 | NF15 | Recall explain trace: per-source contribution and rank-change attribution | trace sums to the served order; off adds no bytes |
 
 ### Phase 121: cognition and self-learning (NF16-NF21)

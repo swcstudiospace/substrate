@@ -13,6 +13,7 @@ import type { NexusState } from "../anda/fsm.ts";
 import type { NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneSnapshot } from "../planes/plane-kit.ts";
+import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
 /** The resources the fabric reports, in report order. */
@@ -125,6 +126,8 @@ export interface FabricStatus {
 	nats?: NatsStatusRow;
 	/** The v1.18 plane rows (NF6: qdrant, redpanda, clickhouse): `unknown` until a probe has answered. Absent when no plane snapshots were gathered, so output is unchanged with every plane off. */
 	planes?: PlaneStatusRow[] | undefined;
+	/** The v1.18 recall intelligence counters (phase 120). Absent with every switch off, so output is unchanged. */
+	recallEnhance?: RecallEnhanceStats | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
 }
@@ -202,6 +205,7 @@ export interface FabricFacts {
 	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
 	nats?: NatsStatusRow;
 	planes?: PlaneStatusRow[] | undefined;
+	recallEnhance?: RecallEnhanceStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
@@ -423,6 +427,8 @@ export interface FabricSources {
 	natsSnapshot?(): NatsSnapshot | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
+	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
+	recallEnhanceStats?(): RecallEnhanceStats | null;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */

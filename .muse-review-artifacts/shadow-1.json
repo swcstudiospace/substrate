@@ -1,38 +1,54 @@
 {
-  "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
+  "briefHash": "4df13befb2e0e0c79145edf9a1937574bcaa4c0034c094c49bd3c35590fda4d8",
   "verdict": {
-    "briefHash": "8ac0bcecc960264d471e3fba8a1703d7852123b256c61f3a86cfa548660e8dd6",
+    "briefHash": "4df13befb2e0e0c79145edf9a1937574bcaa4c0034c094c49bd3c35590fda4d8",
     "repo": "swcstudiospace/substrate",
-    "pr": 361,
-    "headSha": "c0514af18354ec52737268219c41af2be4ab1d43",
+    "pr": 362,
+    "headSha": "f6baa3ad418f33663cf1b024a3f740eb602e09d0",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 1,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 362,
+        "headSha": "f6baa3ad418f33663cf1b024a3f740eb602e09d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRecallText() within the same list, so base entries with duplicate normalized text ",
+        "body": "packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRecallText() within the same list, so base entries with duplicate normalized text are dropped when rerank rebuilds entries from fused output, and the explain trace is shorter than the served entries even without rerank; the hybrid-off by-id path and its NF11 test do not cover this case.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "5 parts across 33 files"
+        "detail": "4 parts across 16 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.88"
+        "detail": "score 3 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -52,7 +68,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -61,8 +77,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,26 +177,10 @@
         }
       ]
     },
-    "synthesisAt": 1797418487589,
-    "signature": "b7218276a7a297809b2c729f180028b9e6218b63fbf64b04a8cff5277b291510"
+    "synthesisAt": 1797420276527,
+    "signature": "658e1f56396294ae8fa3b81f209d410a02745bbc915371d5d877ea227877e9b8"
   },
   "panelScore": {
-    "score": 4,
-    "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
-    "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
-    "missingStages": [
-      "incumbent"
-    ],
-    "stagesComplete": false
-  },
-  "incumbentScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
@@ -188,6 +188,20 @@
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +219,22 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|packages/mcp-server/src/recall-enhance-runtime.ts finish(): with hybrid on, fuseRrf() collapses hits sharing normalizeRe"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/embedding-sync.ts|correctness|runEmbeddingSync checks findIds before prepare ensures collections, so a first sync against a missing collection fails p"
+      "packages/mcp-server/src/recall-enhance-runtime.ts|correctness|finish() with hybrid on still runs fuseRrf over the index list (and over index+vector when vector hits exist), and fuseR",
+      "packages/mcp-server/src/recall-enhance-runtime.ts|security|Negative (and semantic) recall caches are keyed only by in-process epoch + 60s TTL; a same-namespace caller can pre-pois"
     ]
   },
   "perLens": [
@@ -230,9 +247,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +275,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-361-c0514af18354",
+    "runId": "ci-swcstudiospace/substrate-362-f6baa3ad418f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
