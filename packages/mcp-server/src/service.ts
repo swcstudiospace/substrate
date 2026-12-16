@@ -4945,7 +4945,10 @@ export class Substrate {
 		const nowMs = Date.now();
 		const attention = await this.attentionDirectives(owner, { nowMs, horizonMs: 86_400_000 });
 		const createdAt = new Date(nowMs).toISOString();
-		const attentionDirectives: RestDirective[] = attention.map((directive): RestDirective => ({
+		const carried = new Set(directives.map((directive) => directive.id));
+		const attentionDirectives: RestDirective[] = attention
+			.filter((directive) => !carried.has(directive.id))
+			.map((directive): RestDirective => ({
 			id: `${ATTENTION_DIRECTIVE_PREFIX}${directive.id}`,
 			session_id: query.sessionId,
 			action: "annotate",

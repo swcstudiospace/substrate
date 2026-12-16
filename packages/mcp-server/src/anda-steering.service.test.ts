@@ -95,6 +95,30 @@ describe("steering directives with the attention switch (phase 114)", () => {
 		expect(reply.directives[0]?.id).toMatch(/^attention:/);
 	});
 
+	test("an attention item whose raw id repeats an inbox id is not delivered a second time", async () => {
+		const fake = new AndaFake();
+		const elementId = fake.seedCommitment(OWNER_SPACE, { name: "ship the ranking", summary: "ship it", dueAt: "2026-12-15T00:00:00.000Z" });
+		const authority = createTestLiveSessionAuthority({ nowMs: T0 });
+		const session = await issueLiveSession(authority, { caller: OPERATOR });
+		const substrate = substrateOver(fake, { SUBSTRATE_ANDA_ATTENTION: "on" }, authority);
+		const queued = await substrate.steering.inbox!.enqueue({
+			id: elementId,
+			author: { principalId: "omp", kind: "human" },
+			createdAtMs: T0,
+			priority: "normal",
+			targetSessionId: session.sessionId,
+			action: "annotate",
+			body: "queued by a human",
+			conflictsWithActivePlan: false,
+		});
+		expect(queued.ok).toBe(true);
+
+		const reply = await substrate.readLiveDirectives(OPERATOR, { sessionId: session.sessionId, status: "queued" }, session.sessionBinding);
+
+		expect(reply.directives).toHaveLength(1);
+		expect(reply.directives[0]?.id).toBe(elementId);
+	});
+
 	test("acknowledging an attention item is refused with its named reason, and no inbox record is written", async () => {
 		const fake = new AndaFake();
 		fake.seedCommitment(OWNER_SPACE, { name: "ship the ranking", summary: "ship it", dueAt: "2026-12-15T00:00:00.000Z" });
