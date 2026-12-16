@@ -253,6 +253,8 @@ async function formedInstants(path: string): Promise<number[]> {
 			filled += bytesRead;
 		}
 		lines = buffer.subarray(0, filled).toString("utf8").split("\n");
+		// The text after the final newline is a write still in flight, not a journal line: it is not counted.
+		lines.pop();
 		if (start > 0) lines.shift();
 	} finally {
 		await handle.close();
@@ -261,17 +263,10 @@ async function formedInstants(path: string): Promise<number[]> {
 	const instants: number[] = [];
 	for (const line of lines) {
 		if (line.trim() === "") continue;
-		let entry: unknown;
-		try {
-			entry = JSON.parse(line);
-		} catch {
-			continue;
-		}
+		const entry: unknown = JSON.parse(line);
 		if (entry === null || typeof entry !== "object" || !("action" in entry) || entry.action !== "resolved") continue;
-		if (!("at" in entry) || typeof entry.at !== "string") continue;
-		const at = Date.parse(entry.at);
-		if (Number.isNaN(at)) continue;
-		instants.push(at);
+		if (!("at" in entry) || typeof entry.at !== "string") throw new Error("anda-sleep: journal resolved line without an instant");
+		instants.push(parseInstant(entry.at));
 	}
 	return instants;
 }

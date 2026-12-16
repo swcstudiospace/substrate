@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANDA_SLEEP_FORMED_CAP, ANDA_SLEEP_JOURNAL_WINDOW_LINES, readAndaSleepInput, type AndaSleepHistory } from "./anda-sleep.ts";
@@ -77,6 +77,13 @@ describe("readAndaSleepInput", () => {
 		const journalPath = journalWith([resolvedAt(NOW - HOUR)]);
 		const history: AndaSleepHistory = { latestAndaSleepSettled: () => new Promise<string | null>(() => undefined) };
 		expect(await readAndaSleepInput({ history, journalPath, deadlineMs: 20, now: () => NOW })).toBeNull();
+	});
+
+	test("a torn trailing line is an unfinished write: the complete lines count and the fragment does not", async () => {
+		const journalPath = journalWith([resolvedAt(NOW - HOUR), resolvedAt(NOW - 2 * HOUR)]);
+		appendFileSync(journalPath, '{"id":"torn","surface":"claude-code","action":"reso');
+		const input = await readAndaSleepInput({ history: historyWith(new Date(NOW - 3 * HOUR).toISOString(), null), journalPath, deadlineMs: 2_000, now: () => NOW });
+		expect(input?.formedSinceLastSleep).toBe(2);
 	});
 
 	test("an unreadable resolved line fails open rather than counting a guess", async () => {
