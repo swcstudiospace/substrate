@@ -93,8 +93,10 @@ export async function recordAcceptedReceipt(
 		await within(deadlineMs, insertPromise);
 		return "recorded";
 	} catch {
-		if (insertPromise !== null) await insertPromise.catch(() => undefined);
-		if (wiring.store.delete !== undefined) await wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined);
+		if (insertPromise !== null) {
+			await insertPromise.catch(() => undefined);
+			if (wiring.store.delete !== undefined) await wiring.store.delete(receipt.bank, receipt.dedupe_key).catch(() => undefined);
+		}
 		return "failed";
 	}
 }

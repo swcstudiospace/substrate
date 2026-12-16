@@ -490,7 +490,7 @@ export async function governMemoryWrite(
 				: false;
 		// A receipt insert that missed its deadline yet later lands would leave an orphan row whose left-join yields
 		// entry_id null, so verifyLinks would refuse chain-broken for every later as_of. Delete it alongside the entry.
-		if (deps.receipts !== undefined && deps.receipts.enabled && deps.receipts.store.delete !== undefined) {
+		if (deps.receipts !== undefined && deps.receipts.enabled && deps.receipts.store.delete !== undefined && answered.deduplicated !== true) {
 			await deps.receipts.store.delete(deps.receipts.bankFor(answered.writer), answered.idempotency_key).catch(() => undefined);
 		}
 		return {

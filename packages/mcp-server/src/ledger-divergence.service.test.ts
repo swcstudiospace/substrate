@@ -88,7 +88,7 @@ function greptimeFetch(statements: string[]): typeof fetch {
 /** The devnet RPC fake: the anchor memo commits `DEVNET_ROOT` for the hour. */
 function devnetRpc(): Rpc {
 	const memo = formatMemo({ periodStartMs: H, rootHex: DEVNET_ROOT, count: 2 });
-	const transaction: TransactionMemo = { memo, payer: null, payerSigned: false, err: null, fee: null, slot: null, blockTime: null };
+	const transaction: TransactionMemo = { memo, payer: PUBKEY, payerSigned: true, err: null, fee: null, slot: null, blockTime: null };
 	return {
 		transactionMemo: async () => transaction,
 		addressMemos: async () => [],

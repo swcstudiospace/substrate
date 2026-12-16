@@ -226,7 +226,7 @@ function leaves(...hashes: string[]): HourLeaf[] {
 }
 
 function memoTx(memo: string | null): TransactionMemo {
-	return { memo, payer: null, payerSigned: false, err: null, fee: null, slot: null, blockTime: null };
+	return { memo, payer: "signer", payerSigned: true, err: null, fee: null, slot: null, blockTime: null };
 }
 
 interface SourceOptions {
