@@ -36,10 +36,9 @@ export interface GuardVerdict {
 	reasons: string[];
 }
 
-/** Scores one memory text. Pure and bounded: only the first 20,000 characters are judged. */
+/** Scores one memory text. Pure: the full text is judged, so a hostile tail after padding cannot evade the guard. */
 export function detectInjection(text: string): GuardVerdict {
-	const probe = text.length > 20_000 ? text.slice(0, 20_000) : text;
-	const fired = RULES.filter((r) => r.test(probe));
+	const fired = RULES.filter((r) => r.test(text));
 	const score = fired.reduce((sum, r) => sum + r.weight, 0);
 	return { flagged: score >= GUARD_THRESHOLD, score, reasons: fired.map((r) => r.id) };
 }
