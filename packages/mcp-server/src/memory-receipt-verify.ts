@@ -120,10 +120,6 @@ async function verifyByReceipt(eventHash: string, ports: ReceiptVerifyPorts): Pr
 		if (only === undefined) return { state: "not_found" };
 		return judge(only.receipt, only.entry, only.write, ports);
 	}
-	const verdicts = resolved.map(({ receipt, entry, write }) => judge(receipt, entry, write, ports));
-	const verified = verdicts.find((verdict) => verdict.state === "verified");
-	if (verified !== undefined) return verified;
-	if (verdicts.every((verdict) => verdict.state === "failed")) return { state: "failed", reason: "ambiguous-receipt" };
 	return { state: "failed", reason: "ambiguous-receipt" };
 }
 

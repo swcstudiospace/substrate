@@ -51,7 +51,7 @@ export type AsOfSupersession =
 	| { state: "none" }
 	| { state: "at"; at: string }
 	| { state: "unknown" }
-	| { state: "hidden"; at: string }
+	| { state: "hidden" }
 	| { state: "forgotten" };
 
 /** A candidate entry the query matched, superseded entries included, as the index holds it. */
@@ -168,12 +168,11 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	const visibleCandidates = new Map<string, AsOfCandidate>();
 	for (const candidate of candidates) {
 		if (!visibleToCaller(candidate.scope, candidate.repo ?? null, request.caller)) continue;
-		// Excluded at every instant: a forgotten entry (forget is retroactive). A superseded entry with an unreadable successor
-		// behaves like any other: visible before the successor's creation, hidden from it on.
-		if (candidate.supersession.state === "forgotten") continue;
+		// Excluded at every instant: a forgotten entry (forget is retroactive) and an entry whose successor the caller may not read.
+		if (candidate.supersession.state === "forgotten" || candidate.supersession.state === "hidden") continue;
 		visibleCandidates.set(candidate.id, candidate);
 		if (candidate.supersession.state === "unknown") unknownSupersession.add(candidate.id);
-		if (candidate.supersession.state !== "at" && candidate.supersession.state !== "hidden") continue;
+		if (candidate.supersession.state !== "at") continue;
 		const at = Date.parse(candidate.supersession.at);
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);
@@ -183,21 +182,21 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
 	}
 
+	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
 	const items: AsOfItem[] = [];
-	for (const { receipt, seq } of visible) {
-		if (receipt.entry_id === null) continue;
-		const candidate = visibleCandidates.get(receipt.entry_id);
+	for (const [index, { receipt }] of callerVisible.entries()) {
+		const candidate = visibleCandidates.get(receipt.entry_id as string);
 		if (candidate === undefined) continue;
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
-		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
+		items.push({ id: candidate.id, text: redact(candidate.text), seq: index + 1, at: receipt.recorded_at });
 	}
-	const head = visible.at(-1);
+	const head = callerVisible.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
 		items,
-		as_of_seq: head?.seq ?? 0,
+		as_of_seq: head === undefined ? 0 : callerVisible.length,
 		chain_head: head?.receipt.event_hash ?? null,
 		notice: UNTRUSTED_MEMORY_NOTICE,
 	};

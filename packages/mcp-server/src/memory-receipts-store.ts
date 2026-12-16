@@ -32,9 +32,9 @@ export const RECEIPT_INSERT_SQL =
 export const RECEIPT_LOG_SQL =
 	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash order by r.recorded_at, r.bank, r.dedupe_key";
 
-/** At most two rows: a second one means the event hash names more than one receipt, which the verifier reports as ambiguous. */
+/** Every receipt naming the hash, untruncated: the verifier skips unreadable matches before judging ambiguity, so a limit would let early-sorting rows hide the victim receipt. */
 export const RECEIPT_BY_EVENT_SQL =
-	"select bank, dedupe_key, event_hash, anchor_period from memory_receipts where event_hash = $1 order by bank, dedupe_key limit 2";
+	"select bank, dedupe_key, event_hash, anchor_period from memory_receipts where event_hash = $1 order by bank, dedupe_key";
 
 /**
  * A receipt as the log holds it: when it was recorded, and the ledger write under its dedupe key (`memory_writes`), joined. `entry_id`
@@ -200,7 +200,6 @@ export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 			.map((row) => row.receipt)
 			.filter((receipt) => receipt.event_hash === eventHash)
 			.sort((a, b) => (a.bank === b.bank ? (a.dedupe_key < b.dedupe_key ? -1 : a.dedupe_key > b.dedupe_key ? 1 : 0) : a.bank < b.bank ? -1 : 1))
-			.slice(0, 2)
 			.map((receipt) => ({ ...receipt }));
 	}
 

@@ -106,13 +106,13 @@ describe("the in-memory receipt store", () => {
 		expect(log[0]?.recorded_at).toBe("2026-01-01T10:00:00.000Z");
 	});
 
-	test("findByEventHash names every receipt carrying the hash, and at most two", async () => {
+	test("findByEventHash names every receipt carrying the hash, untruncated", async () => {
 		const store = new InMemoryMemoryReceiptStore();
 		await store.insert({ event_hash: EVENT, bank: "b", dedupe_key: "k1", anchor_period: null });
 		await store.insert({ event_hash: EVENT, bank: "b", dedupe_key: "k2", anchor_period: null });
 		await store.insert({ event_hash: EVENT, bank: "b", dedupe_key: "k3", anchor_period: null });
 
-		expect((await store.findByEventHash(EVENT)).map((receipt) => receipt.dedupe_key)).toEqual(["k1", "k2"]);
+		expect((await store.findByEventHash(EVENT)).map((receipt) => receipt.dedupe_key)).toEqual(["k1", "k2", "k3"]);
 		expect(await store.findByEventHash("c".repeat(64))).toEqual([]);
 	});
 });

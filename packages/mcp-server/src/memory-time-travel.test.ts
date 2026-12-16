@@ -259,18 +259,30 @@ describe("verification fails closed (MF20)", () => {
 		expect(after.items.map((item) => item.id)).toEqual(["mem_b"]);
 	});
 
-	test("a superseded entry whose successor the caller may not read stays visible before that successor was created, hidden from then on, and no successor instant is returned", async () => {
+	test("a superseded entry whose successor the caller may not read is hidden at every instant", async () => {
 		const hiddenSuccessor: Fixture = {
 			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) })],
-			candidates: [candidate("mem_a", { supersession: { state: "hidden", at: at(10, 30) } })],
+			candidates: [candidate("mem_a", { supersession: { state: "hidden" } })],
 		};
 		const before = await recallAsOf({ asOf: at(10, 15), query: "text", caller: CALLER }, portsOf(hiddenSuccessor));
 		const after = await recallAsOf({ asOf: at(11), query: "text", caller: CALLER }, portsOf(hiddenSuccessor));
 		if (before.state !== "answered" || after.state !== "answered") throw new Error("expected answers, not refusals");
-		expect(before.items.map((item) => item.id)).toEqual(["mem_a"]);
+		expect(before.items).toEqual([]);
 		expect(after.items).toEqual([]);
-		expect(JSON.stringify(before)).not.toContain("2026-01-01T10:30:00.000Z");
-		expect(JSON.stringify(after)).not.toContain("2026-01-01T10:30:00.000Z");
+		expect(before.as_of_seq).toBe(0);
+		expect(before.chain_head).toBeNull();
+	});
+
+	test("as_of_seq and chain_head ignore private receipts and leak no private hash or volume", async () => {
+		const mixed: Fixture = {
+			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_private", recordedAt: at(11) })],
+			candidates: [candidate("mem_a"), candidate("mem_private", { scope: "agent:other" })],
+		};
+		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(mixed));
+		if (answer.state !== "answered") throw new Error("expected an answer");
+		expect(answer.as_of_seq).toBe(1);
+		expect(answer.chain_head).toBe(hashOf(1));
+		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
 	});
 
 	test("a port that throws is unavailable, not a partial answer", async () => {
