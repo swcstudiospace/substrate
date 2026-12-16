@@ -1,19 +1,19 @@
 {
-  "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
+  "briefHash": "072c0d5f6d56b63f94fece3793f80be8ab3e07b8534be4d218215df0b234cbe5",
   "verdict": {
-    "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
+    "briefHash": "072c0d5f6d56b63f94fece3793f80be8ab3e07b8534be4d218215df0b234cbe5",
     "repo": "swcstudiospace/substrate",
-    "pr": 355,
-    "headSha": "9c4b1a1fb70b12fe6cc1c915388bd02e6f6ad79d",
+    "pr": 357,
+    "headSha": "b63ebbe7bfc73445344acb0610beedfab666dd9e",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,17 +22,39 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "b63ebbe7bfc73445344acb0610beedfab666dd9e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/memory-time-travel.ts"
+        },
+        "title": "Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or unrelated query-mismatched receipt can deny service to every caller and act as an",
+        "body": "Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or unrelated query-mismatched receipt can deny service to every caller and act as an oracle for hidden activity. The commit's own contract is that as_of_seq and chain_head leak no private volume, yet verification is global and visibility filtering happens afterwards, making availability and refusal reason a covert channel for private writes.\n\nChain: 1. Attacker or a malicious insider writes a memory under a private scope, or a private entry is deleted or tampered so its ledgerDigest returns null or false, producing a chain-broken or receipt-unverified link. 2. A different caller invokes memory_recall with any as_of at or after that private receipt's recorded_at and any query; recallAsOf builds the global receipt log, computes visible as all receipts with recorded_at <= asOfMs, and calls verifyLinks over that full set before applying visibleToCaller. 3. The private link alone forces state refused with chain-broken or receipt-unverified for the victim, even though the private entry never appears in items and as_of_seq and chain_head hide its volume. 4. By binary-searching as_of the attacker or observer pinpoints the first broken private receipt time and fault class, and by repeating writes that become broken the attacker keeps historical recall permanently unavailable for others, achieving cross-user denial of service and private-activity inference that neither the receipt store nor the visibility filter shows alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent signals in the same change: the test asserting that as_of_seq and chain_head ignore private receipts and leak no private hash or volume, combined with verifyLinks running over every visible receipt before visibleToCaller filtering\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 25 files"
+        "detail": "3 parts across 18 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.92"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +74,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1797397968355,
-    "signature": "469ff15019238afbfe7ff7b66a007b6d8e82bb2f0bfd2442f3d311cb29f54f96"
+    "synthesisAt": 1797402526893,
+    "signature": "61ed33eb7fefb1f0a0e040e0781696b96caa41e124880acf211d52685fcacaf2"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -205,7 +227,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,10 +237,12 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/memory-time-travel.ts|security|Historical recall fails closed over the global receipt log before caller visibility is applied, so a single private or u"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/lessons.ts|correctness|The idempotency key is derived from lane and source ids only, while the write identity is per (lane, outcome) subject an",
-      "scripts/databend-sync.ts|correctness|wh_v_memory_health computes staleness_days as datediff('day', newest_at, now()) with no lower bound, so a newest entry t"
+      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|Flag registry lists SUBSTRATE_RECALL_AS_OF as read by mcp-server/memory-time-travel.ts, but the env is parsed in mcp-ser",
+      "packages/mcp-server/src/memory-time-travel.ts|correctness|Items seq is computed as callerVisible index+1 and as_of_seq as callerVisible.length, discarding the log seq (index+1 in"
     ]
   },
   "perLens": [
@@ -245,9 +269,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -259,7 +283,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-355-9c4b1a1fb70b",
+    "runId": "ci-swcstudiospace/substrate-357-b63ebbe7bfc7",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

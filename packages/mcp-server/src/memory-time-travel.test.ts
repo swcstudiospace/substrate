@@ -285,6 +285,25 @@ describe("verification fails closed (MF20)", () => {
 		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
 	});
 
+	test("item seq and as_of_seq keep log positions when a caller-invisible receipt sits between visible ones", async () => {
+		const gapped: Fixture = {
+			log: [
+				receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }),
+				receipt({ n: 2, entry: "mem_private", recordedAt: at(11) }),
+				receipt({ n: 3, entry: "mem_c", recordedAt: at(12) }),
+			],
+			candidates: [candidate("mem_a"), candidate("mem_private", { scope: "agent:other" }), candidate("mem_c")],
+		};
+		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(gapped));
+		if (answer.state !== "answered") throw new Error("expected an answer");
+		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([
+			["mem_a", 1],
+			["mem_c", 3],
+		]);
+		expect(answer.as_of_seq).toBe(3);
+		expect(answer.chain_head).toBe(hashOf(3));
+	});
+
 	test("a port that throws is unavailable, not a partial answer", async () => {
 		const deps = portsOf({ log: [], candidates: [] }, {
 			readReceiptLog: async () => {
