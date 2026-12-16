@@ -20,6 +20,7 @@ import { sloBreaches } from "@substrate/corpus";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
+import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
 	DB_PLANES,
 	type CorpusDetail,
@@ -107,7 +108,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -165,6 +166,34 @@ export function budgetRow(snapshot: BridgeBudgetSnapshot): BridgeBudgetRow {
 		paused: snapshot.indexingPaused,
 		withinWindow: snapshot.withinWindow,
 	};
+}
+
+/** The v1.18 planes that get a status row. */
+export const PLANE_RESOURCES = ["qdrant", "redpanda", "clickhouse"] as const;
+export type PlaneResourceName = (typeof PLANE_RESOURCES)[number];
+
+/** A v1.18 plane row (NF6). Counts and enums only, so no URL, key, topic, table or error text can reach it. */
+export interface PlaneStatusRow {
+	resource: PlaneResourceName;
+	state: NatsRowState;
+	mode: PlaneMode;
+	breaker: PlaneBreakerState;
+	source: `${PlaneResourceName}.probe`;
+	checkedAt: string;
+}
+
+/** A plane row's state, by the NATS rule: `unknown` until a probe answered (never `ok` on a guess), `degraded` while the breaker is not closed, `unavailable` after a failed probe or call, else `ok`. Pure. */
+export function planeState(snapshot: PlaneSnapshot): NatsRowState {
+	if (snapshot.mode === "off" || snapshot.probe === null) return "unknown";
+	if (snapshot.breaker !== "closed") return "degraded";
+	if (snapshot.probe === "failed" || snapshot.lastCall === "failed") return "unavailable";
+	return "ok";
+}
+
+/** The status row for a plane snapshot; a plane that was never started reads as off and `unknown`. Pure. */
+export function planeRow(resource: PlaneResourceName, snapshot: PlaneSnapshot | null, checkedAt: string): PlaneStatusRow {
+	const snap: PlaneSnapshot = snapshot ?? { mode: "off", probe: null, lastCall: null, breaker: "closed", succeeded: 0, failed: 0, skipped: 0 };
+	return { resource, state: planeState(snap), mode: snap.mode, breaker: snap.breaker, source: `${resource}.probe`, checkedAt };
 }
 
 /** The NATS row's state: `unknown` until a probe has answered, so the row is never `ok` on a guess. */

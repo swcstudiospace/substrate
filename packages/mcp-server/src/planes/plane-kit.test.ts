@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { PlaneBreaker, PlaneConfigError, bounded, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
+import { FakeGate, PlaneArgumentError, PlaneBreaker, PlaneConfigError, PlaneCore, bounded, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
 describe("parsePlaneMode", () => {
 	test("unset and blank are off", () => {
@@ -52,5 +52,64 @@ describe("PlaneBreaker", () => {
 		expect(b.allow()).toBe(false);
 		b.onSuccess();
 		expect(b.state()).toBe("closed");
+	});
+});
+
+describe("PlaneCore", () => {
+	class Demo extends PlaneCore {
+		constructor(mode: "off" | "shadow", port: FakeGate, breaker?: { failureThreshold: number; openMs: number }, now?: () => number) {
+			super({ name: "demo", mode, probePort: () => port.gate(), closePort: async () => {}, deadlineMs: 20, breaker, now });
+		}
+		go(gate: FakeGate) {
+			return this.run(async () => {
+				await gate.gate();
+				return 1;
+			});
+		}
+	}
+
+	test("off never touches the port and counts skips", async () => {
+		const g = new FakeGate();
+		const p = new Demo("off", g);
+		expect(await p.go(g)).toEqual({ ok: false, outcome: "skipped", reason: "off" });
+		expect(await p.probe()).toEqual({ ok: false, outcome: "skipped", reason: "off" });
+		expect(g.calls).toBe(0);
+		expect(p.snapshot()).toMatchObject({ mode: "off", probe: null, lastCall: null, skipped: 2 });
+	});
+
+	test("a hang is a timeout, a fault is an error, neither rejects", async () => {
+		const g = new FakeGate();
+		const p = new Demo("shadow", g);
+		g.hangNext();
+		expect(await p.go(g)).toEqual({ ok: false, outcome: "failed", reason: "timeout" });
+		g.failNext();
+		expect(await p.go(g)).toEqual({ ok: false, outcome: "failed", reason: "error" });
+		expect(await p.go(g)).toEqual({ ok: true, value: 1 });
+	});
+
+	test("breaker opens after the threshold and the port is then not called", async () => {
+		let t = 0;
+		const g = new FakeGate();
+		const p = new Demo("shadow", g, { failureThreshold: 2, openMs: 100 }, () => t);
+		g.failNext(2);
+		await p.go(g);
+		await p.go(g);
+		const before = g.calls;
+		expect(await p.go(g)).toEqual({ ok: false, outcome: "failed", reason: "breaker-open" });
+		expect(g.calls).toBe(before);
+		t = 100;
+		expect(await p.go(g)).toEqual({ ok: true, value: 1 });
+		expect(p.snapshot().breaker).toBe("closed");
+	});
+
+	test("probe outcome is recorded and a bad deadline throws", async () => {
+		const g = new FakeGate();
+		const p = new Demo("shadow", g);
+		expect(await p.probe()).toEqual({ ok: true, outcome: "probed" });
+		expect(p.snapshot().probe).toBe("ok");
+		g.failNext();
+		await p.probe();
+		expect(p.snapshot().probe).toBe("failed");
+		expect(() => new (class extends PlaneCore {})({ name: "x", mode: "off", probePort: async () => {}, closePort: async () => {}, deadlineMs: 0 })).toThrow(PlaneArgumentError);
 	});
 });

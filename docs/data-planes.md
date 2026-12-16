@@ -269,6 +269,44 @@ Publishes go through `NatsPlane.publish` at the plane boundary. The local `NatsB
 - The live NATS and live Postgres tests run only when `SUBSTRATE_TEST_NATS_URL` and `SUBSTRATE_TEST_PG_URL` are set. They did not run in this phase's local verification.
 - The second SQL pool that the outbox block builds is not used for lease writes. This is debt, not behavior.
 
+## Qdrant, Redpanda and ClickHouse planes (Phase 119)
+
+Three derived planes, all off by default; off changes no behavior and the fabric status output is byte-identical. None is
+authoritative. See ADR 0022.
+
+| Flag | Default | Allowed | Off or unset behavior |
+|---|---|---|---|
+| `SUBSTRATE_QDRANT` | `off` | `off`, `shadow`, `enforce` | No connection, no sync; no `qdrant` status row. |
+| `SUBSTRATE_QDRANT_URL` | unset | `https://` URL, or `http://` with a loopback host | Required while the mode is not `off`; boot fails naming the variable only. |
+| `SUBSTRATE_QDRANT_API_KEY` | unset | secret | Sent as the `api-key` header only; never logged or in a snapshot. |
+| `SUBSTRATE_REDPANDA` | `off` | `off`, `shadow`, `enforce` | No connection; no `redpanda` status row. |
+| `SUBSTRATE_REDPANDA_PROXY_URL` | unset | `https://` URL, or `http://` with a loopback host (the Redpanda HTTP Proxy) | Required while the mode is not `off`. |
+| `SUBSTRATE_CLICKHOUSE` | `off` | `off`, `shadow`, `enforce` | No connection; no `clickhouse` status row. |
+| `SUBSTRATE_CLICKHOUSE_URL` | unset | `https://` URL, or `http://` with a loopback host (the HTTP interface) | Required while the mode is not `off`. |
+| `SUBSTRATE_CLICKHOUSE_USER`, `SUBSTRATE_CLICKHOUSE_PASSWORD` | unset | credentials | Basic auth is built at call time; never in a snapshot. |
+| `SUBSTRATE_VECTOR_SYNC` | `off` | `on`, `off` | No memory entry is embedded or upserted. Needs Qdrant not `off`, an index and TEI. |
+| `SUBSTRATE_CDC_RELAY` | `off` | `on`, `off` | The outbox relay does not publish to Redpanda. Needs the outbox (NATS not `off`) and Redpanda not `off`. |
+| `SUBSTRATE_DATAPLANE_ROUTER` | `off` | `on`, `off` | Every data class keeps today's fixed route. |
+
+What each plane is not: Qdrant holds nothing Postgres does not (rebuild from entries plus TEI); Redpanda is not the queue (NATS
+is) and never writes the ledger; ClickHouse is insert-only from the substrate and never replaces Databend.
+
+Behavior worth knowing:
+
+- Every call runs under a deadline (1 s default) and a breaker (5 failures, 30 s open, one half-open probe). A transport fault
+  settles to a closed outcome and never rejects. Status rows read `unknown` until a probe answered, never `ok` on a guess.
+- The embedding sync de-duplicates by `content_hash`, so a restart (the cursor is in memory) re-scans without re-embedding.
+- The CDC sink runs behind the NATS publish. `shadow`: a Redpanda failure is logged and the row is still published. `enforce`: it
+  throws, the row stays pending, and NATS dedupes the retry.
+- ClickHouse accepts `INSERT` only into `substrate_*` tables and reads only a single `SELECT`/`WITH` with `readonly=1`, a row cap
+  and an execution-time cap.
+- A Qdrant collection that exists with another vector size, distance or schema version is reported as a mismatch and left alone.
+
+Rollback: set the plane's mode to `off` and restart. Nothing else changes; derived data in the plane may be dropped.
+
+Live tests run only when `SUBSTRATE_TEST_QDRANT_URL`, `SUBSTRATE_TEST_REDPANDA_PROXY_URL` or `SUBSTRATE_TEST_CLICKHOUSE_URL` is
+set. They did not run in this phase.
+
 ## Environment keys
 
 See `.env.example`. `substrate-mcp` reads `GREPTIME_*`, `SUBSTRATE_PG_URL`, `DRAGONFLY_URL`, `SUBSTRATE_CACHE`, `HINDSIGHT_URL`/`HINDSIGHT_API_KEY`, `LIGHTRAG_URL`/`LIGHTRAG_API_KEY` and `ANDA_NEXUS_URL`/`ANDA_BRAIN_URL`, `ANDA_API_KEY`, `SUBSTRATE_ANDA`. The desk gateway holds its own plane keys for its own paths. `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` are removed.

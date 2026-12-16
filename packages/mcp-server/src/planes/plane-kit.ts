@@ -54,8 +54,8 @@ export async function bounded<T>(work: () => Promise<T>, ms: number): Promise<Se
 }
 
 export interface PlaneBreakerSettings {
-	failureThreshold?: number;
-	openMs?: number;
+	failureThreshold?: number | undefined;
+	openMs?: number | undefined;
 }
 
 export const DEFAULT_BREAKER_FAILURES = 5;
@@ -149,4 +149,147 @@ export function parsePlaneUrl(flag: string, raw: string | undefined): string {
 	if (url.protocol === "https:" && host !== "") return url.origin;
 	if (url.protocol === "http:" && loopback) return url.origin;
 	throw new PlaneConfigError(`${flag} must be an https:// URL, or an http:// URL with a loopback host`);
+}
+
+/** What a plane call settles to. `skipped` means the plane is off and the port was not touched. */
+export type PlaneCallResult<T> =
+	| { ok: true; value: T }
+	| { ok: false; outcome: "skipped"; reason: "off" }
+	| { ok: false; outcome: "failed"; reason: PlaneFailure };
+
+export interface PlaneCoreOptions {
+	name: string;
+	mode: PlaneMode;
+	/** The plane's liveness check against its port. Only called when mode is not off. */
+	probePort: () => Promise<void>;
+	/** Releases the port. Only called when mode is not off. */
+	closePort: () => Promise<void>;
+	deadlineMs?: number | undefined;
+	breaker?: PlaneBreakerSettings | undefined;
+	now?: (() => number) | undefined;
+}
+
+/** A caller passed an argument the plane can never send (empty key, size outside its range). Thrown before any mode check. */
+export class PlaneArgumentError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PlaneArgumentError";
+	}
+}
+
+/**
+ * The behavior every v1.18 plane shares: off touches nothing; every call runs under the breaker and a deadline; a
+ * transport fault settles to a closed outcome and never rejects. A concrete plane extends this and adds its typed methods,
+ * each as one `this.run(() => port.x(...))`.
+ */
+export class PlaneCore implements DataPlane {
+	readonly name: string;
+	protected readonly mode: PlaneMode;
+	protected readonly deadlineMs: number;
+	private readonly breaker: PlaneBreaker;
+	private readonly probePort: () => Promise<void>;
+	private readonly closePort: () => Promise<void>;
+	private probeOutcome: "ok" | "failed" | null = null;
+	private lastCall: "ok" | "failed" | null = null;
+	private succeeded = 0;
+	private failed = 0;
+	private skipped = 0;
+
+	constructor(options: PlaneCoreOptions) {
+		this.name = options.name;
+		this.mode = options.mode;
+		this.deadlineMs = options.deadlineMs ?? PLANE_DEFAULT_DEADLINE_MS;
+		if (!(this.deadlineMs > 0)) throw new PlaneArgumentError(`${options.name} deadline must be a positive number of milliseconds`);
+		this.breaker = new PlaneBreaker(options.breaker ?? {}, options.now ?? Date.now);
+		this.probePort = options.probePort;
+		this.closePort = options.closePort;
+	}
+
+	/** Runs one port call under the mode, the breaker and the deadline, and records its outcome. */
+	protected async run<T>(work: () => Promise<T>, ms: number = this.deadlineMs): Promise<PlaneCallResult<T>> {
+		if (this.mode === "off") {
+			this.skipped += 1;
+			return { ok: false, outcome: "skipped", reason: "off" };
+		}
+		if (!this.breaker.allow()) {
+			this.failed += 1;
+			return { ok: false, outcome: "failed", reason: "breaker-open" };
+		}
+		const settled = await bounded(work, ms);
+		if (settled.ok) {
+			this.breaker.onSuccess();
+			this.lastCall = "ok";
+			this.succeeded += 1;
+			return { ok: true, value: settled.value };
+		}
+		this.breaker.onFailure();
+		this.lastCall = "failed";
+		this.failed += 1;
+		return { ok: false, outcome: "failed", reason: settled.reason };
+	}
+
+	async probe(): Promise<PlaneProbeResult> {
+		const result = await this.run(this.probePort);
+		if (result.ok) {
+			this.probeOutcome = "ok";
+			return { ok: true, outcome: "probed" };
+		}
+		if (result.outcome === "failed") this.probeOutcome = "failed";
+		return result;
+	}
+
+	async close(): Promise<void> {
+		if (this.mode === "off") return;
+		await bounded(this.closePort, this.deadlineMs);
+	}
+
+	snapshot(): PlaneSnapshot {
+		return {
+			mode: this.mode,
+			probe: this.probeOutcome,
+			lastCall: this.lastCall,
+			breaker: this.breaker.state(),
+			succeeded: this.succeeded,
+			failed: this.failed,
+			skipped: this.skipped,
+		};
+	}
+}
+
+/** Test hooks every fake port exposes so the conformance suite (NF9) can drive any plane the same way. */
+export interface FakePortHooks {
+	/** Makes the next `n` port calls reject (default 1). */
+	failNext(n?: number): void;
+	/** Makes the next port call never settle. */
+	hangNext(): void;
+	/** How many times the port was called. */
+	readonly calls: number;
+}
+
+/** A tiny shared implementation of {@link FakePortHooks}; a fake port calls `gate()` at the top of every method. */
+export class FakeGate implements FakePortHooks {
+	calls = 0;
+	private failures = 0;
+	private hang = false;
+
+	failNext(n = 1): void {
+		this.failures += n;
+	}
+
+	hangNext(): void {
+		this.hang = true;
+	}
+
+	/** Counts the call, then rejects or hangs when a hook asked for it. */
+	async gate(): Promise<void> {
+		this.calls += 1;
+		if (this.hang) {
+			this.hang = false;
+			await new Promise<never>(() => {});
+		}
+		if (this.failures > 0) {
+			this.failures -= 1;
+			throw new Error("fake port failure");
+		}
+	}
 }

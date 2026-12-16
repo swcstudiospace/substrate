@@ -1,0 +1,119 @@
+/**
+ * The v1.18 plane controller: starts the Qdrant, Redpanda and ClickHouse planes from the boot settings, exposes their
+ * snapshots to the fabric status, composes the CDC publish onto the outbox relay, and runs the embedding sync loop.
+ *
+ * With every plane off nothing is constructed and nothing runs: `ExtraPlanes.start` returns a controller that holds three nulls.
+ */
+import type { Publish } from "./fabric-outbox.ts";
+import { type EmbeddingSyncDeps, type SyncReport, runEmbeddingSync } from "./embedding-sync.ts";
+import { redpandaPublisher } from "./cdc-relay.ts";
+import type { PlaneResourceName } from "./fabric/status.ts";
+import { type ClickHousePlane, startClickHousePlane } from "./planes/clickhouse.ts";
+import type { PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
+import type { ExtraPlaneSettings } from "./planes/plane-settings.ts";
+import { type QdrantPlane, startQdrantPlane } from "./planes/qdrant.ts";
+import { type RedpandaPlane, startRedpandaPlane } from "./planes/redpanda.ts";
+import { ensureBankCollections } from "./vector-collections.ts";
+
+/**
+ * Publishes to `primary`, then to `secondary`. A secondary failure is swallowed (reported to `onSecondaryError`) unless
+ * `secondaryMode` is `enforce`, where it throws so the outbox keeps the row pending and the primary's own dedupe absorbs the retry.
+ */
+export function composePublish(primary: Publish, secondary: Publish, secondaryMode: PlaneMode, onSecondaryError: (cause: unknown) => void = () => {}): Publish {
+	return async (subject, payload, msgId) => {
+		await primary(subject, payload, msgId);
+		try {
+			await secondary(subject, payload, msgId);
+		} catch (cause) {
+			if (secondaryMode === "enforce") throw cause;
+			onSecondaryError(cause);
+		}
+	};
+}
+
+export interface VectorSyncRuntime {
+	deps: Omit<EmbeddingSyncDeps, "plane" | "prepare">;
+	intervalMs?: number | undefined;
+	/** Most batches one round may run before yielding; a round stops early when caught up or on any non-synced status. */
+	maxBatchesPerRound?: number | undefined;
+	onReport?: ((report: SyncReport) => void) | undefined;
+}
+
+export class ExtraPlanes {
+	private timer: ReturnType<typeof setInterval> | null = null;
+	private running = false;
+
+	private constructor(
+		readonly qdrant: QdrantPlane | null,
+		readonly redpanda: RedpandaPlane | null,
+		readonly clickhouse: ClickHousePlane | null,
+		private readonly settings: ExtraPlaneSettings,
+	) {}
+
+	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
+	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined } = {}): Promise<ExtraPlanes> {
+		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
+		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
+		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
+		await Promise.all([qdrant?.probe(), redpanda?.probe(), clickhouse?.probe()]);
+		return new ExtraPlanes(qdrant, redpanda, clickhouse, settings);
+	}
+
+	/** One entry per plane that was configured (not off); the fabric status gives each a row. */
+	snapshots(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>> {
+		const out: Partial<Record<PlaneResourceName, PlaneSnapshot | null>> = {};
+		if (this.qdrant !== null) out.qdrant = this.qdrant.snapshot();
+		if (this.redpanda !== null) out.redpanda = this.redpanda.snapshot();
+		if (this.clickhouse !== null) out.clickhouse = this.clickhouse.snapshot();
+		return out;
+	}
+
+	/** Adds the Redpanda sink behind `primary` when `SUBSTRATE_CDC_RELAY` is on and the plane is up; otherwise returns `primary` untouched. */
+	withCdc(primary: Publish, onSecondaryError?: (cause: unknown) => void): Publish {
+		if (!this.settings.cdcRelay || this.redpanda === null) return primary;
+		return composePublish(primary, redpandaPublisher(this.redpanda), this.settings.redpanda.mode, onSecondaryError);
+	}
+
+	/** Runs sync batches until caught up, a batch fails, or `maxBatches` is reached. Never rejects. */
+	async syncRound(runtime: VectorSyncRuntime): Promise<SyncReport | null> {
+		const plane = this.qdrant;
+		if (plane === null) return null;
+		let last: SyncReport | null = null;
+		for (let i = 0; i < (runtime.maxBatchesPerRound ?? 5); i++) {
+			try {
+				last = await runEmbeddingSync({
+					...runtime.deps,
+					plane,
+					prepare: async (banks, dimension) => {
+						const ensured = await ensureBankCollections(plane, banks, { size: dimension, schemaVersion: runtime.deps.schemaVersion });
+						return ensured.entries.every((e) => e.status === "created" || e.status === "present");
+					},
+				});
+			} catch {
+				return last;
+			}
+			runtime.onReport?.(last);
+			if (last.status !== "synced") break;
+		}
+		return last;
+	}
+
+	/** Starts the sync loop when `SUBSTRATE_VECTOR_SYNC` is on and Qdrant is up. A round already running is never overlapped. */
+	startVectorSync(runtime: VectorSyncRuntime): void {
+		if (!this.settings.vectorSync || this.qdrant === null || this.timer !== null) return;
+		this.timer = setInterval(() => {
+			if (this.running) return;
+			this.running = true;
+			void this.syncRound(runtime).finally(() => {
+				this.running = false;
+			});
+		}, runtime.intervalMs ?? 60_000);
+		this.timer.unref?.();
+	}
+
+	async stop(): Promise<void> {
+		if (this.timer !== null) clearInterval(this.timer);
+		this.timer = null;
+		await Promise.all([this.qdrant?.close(), this.redpanda?.close(), this.clickhouse?.close()]);
+	}
+}

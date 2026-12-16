@@ -10,8 +10,9 @@ import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
-import type { NatsStatusRow } from "./status.ts";
+import type { NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
+import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 
 /** The resources the fabric reports, in report order. */
@@ -122,6 +123,8 @@ export interface FabricStatus {
 	outbox?: OutboxStatusRow;
 	/** The NATS row (v1.17 MF5): `unknown` until a probe has answered. Absent when no plane snapshot was gathered. */
 	nats?: NatsStatusRow;
+	/** The v1.18 plane rows (NF6: qdrant, redpanda, clickhouse): `unknown` until a probe has answered. Absent when no plane snapshots were gathered, so output is unchanged with every plane off. */
+	planes?: PlaneStatusRow[] | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
 }
@@ -198,6 +201,7 @@ export interface FabricFacts {
 	outboxRelay?: OutboxStatusRow;
 	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
 	nats?: NatsStatusRow;
+	planes?: PlaneStatusRow[] | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
@@ -417,6 +421,8 @@ export interface FabricSources {
 	archiveRead?(): Promise<ArchiveRead | null>;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
+	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
+	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */

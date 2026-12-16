@@ -3305,6 +3305,34 @@ export class IndexStore implements MemoryStore {
 	 *
 	 * `writer`, when not null, keeps only that surface's entries, in the query and so ahead of the limit.
 	 */
+	/**
+	 * v1.18 NF8: the live (not superseded) memory entries after a keyset cursor, oldest first, for the embedding sync.
+	 * The cursor is `<created ISO>|<id>`; null starts from the beginning. `nextCursor` is the last entry's cursor, or null when
+	 * nothing is left. Read-only: it never writes and never changes an entry.
+	 */
+	async memoryEntriesAfterCursor(cursor: string | null, limit: number): Promise<{ entries: MemoryEntry[]; nextCursor: string | null }> {
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryEntriesAfterCursor: limit must be an integer from 1 to 1000");
+		let afterCreated = "-infinity";
+		let afterId = "";
+		if (cursor !== null) {
+			const cut = cursor.lastIndexOf("|");
+			if (cut < 1 || Number.isNaN(Date.parse(cursor.slice(0, cut)))) throw new Error("memoryEntriesAfterCursor: cursor is not <instant>|<id>");
+			afterCreated = cursor.slice(0, cut);
+			afterId = cursor.slice(cut + 1);
+		}
+		return this.plane("memory.vector-sync.read", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where superseded_by is null
+				  and (created, id) > (${afterCreated}::timestamptz, ${afterId})
+				order by created asc, id asc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			const entries = rows.map((row) => toMemoryEntry(row));
+			const last = entries.at(-1);
+			return { entries, nextCursor: last === undefined ? null : `${new Date(last.created).toISOString()}|${last.id}` };
+		});
+	}
+
 	async memoryEntriesCreatedAfter(
 		session: string,
 		afterIso: string,
