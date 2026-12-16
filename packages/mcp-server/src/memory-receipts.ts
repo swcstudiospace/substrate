@@ -10,7 +10,7 @@
  *
  * The receipt store is fail-closed at acceptance: a write whose receipt did
  * not land is answered denied (`receipt.failed`), never silently accepted,
- * because `as_of` cuts only the receipt log and would otherwise hide the gap.
+ * because a write with no receipt would leave no record for `memory_receipt_verify` to find, and the gap would go unseen.
  * Every store call runs under a deadline, so a hung store is a
  * recorded `failed`, not a stalled write. A receipt is written at acceptance,
  * before the anchor hour that will cover it closes, so `anchor_period` is null

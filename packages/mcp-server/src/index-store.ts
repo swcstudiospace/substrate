@@ -3042,30 +3042,6 @@ export class IndexStore implements MemoryStore {
 		})) as boolean;
 	}
 
-	/**
-	 * The scope and repo of the one entry whose `supersedes` back-pointer names `predecessorId`, or null when no single entry does. It
-	 * reads only the successor's own columns and never follows a `superseded_by` pointer. A caller checks visibility on this before
-	 * {@link successorCreated} reads the instant.
-	 */
-	async successorScopeOf(predecessorId: string): Promise<{ scope: string; repo: string | null } | null> {
-		const rows = (await this.sql`
-			select scope, repo from memory_entries where supersedes = ${predecessorId} limit 2`) as Array<Record<string, unknown>>;
-		const only = rows.length === 1 ? rows[0] : undefined;
-		if (only === undefined) return null;
-		return { scope: String(only.scope), repo: only.repo === null || only.repo === undefined ? null : String(only.repo) };
-	}
-
-	/**
-	 * The `created` instant of that same successor, which is the supersession time: the write that retires a predecessor sets its
-	 * `superseded_by` and inserts this row in one transaction. Null when no single entry names it.
-	 */
-	async successorCreated(predecessorId: string): Promise<string | null> {
-		const rows = (await this.sql`
-			select created from memory_entries where supersedes = ${predecessorId} limit 2`) as Array<Record<string, unknown>>;
-		const only = rows.length === 1 ? rows[0] : undefined;
-		return only === undefined ? null : timestamp(only.created);
-	}
-
 	async readEntry(id: string): Promise<MemoryEntry | null> {
 		const rows = (await this.sql`
 			select * from memory_entries where id = ${id}`) as Array<

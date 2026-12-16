@@ -33,7 +33,7 @@ interface Fixture {
 }
 
 async function fixtureWith(entry: MemoryEntry, extra: Partial<Fixture> = {}): Promise<Fixture> {
-	const store = new InMemoryMemoryReceiptStore({ now: () => "2026-01-01T10:00:00.000Z" });
+	const store = new InMemoryMemoryReceiptStore();
 	await store.insert({ event_hash: entry.entry_hash, bank: WRITER, dedupe_key: KEY, anchor_period: null });
 	return { entries: [entry], store, ...extra };
 }
@@ -124,7 +124,7 @@ describe("verifyMemoryReceipt (MF21)", () => {
 
 	test("a receipt under a bank the writer does not use fails as bank-mismatch", async () => {
 		const entry = entryOf();
-		const store = new InMemoryMemoryReceiptStore({ now: () => "2026-01-01T10:00:00.000Z" });
+		const store = new InMemoryMemoryReceiptStore();
 		await store.insert({ event_hash: entry.entry_hash, bank: "someone-else", dedupe_key: KEY, anchor_period: null });
 
 		expect(await verifyMemoryReceipt({ receipt_id: entry.entry_hash }, portsOf({ entries: [entry], store }))).toEqual({

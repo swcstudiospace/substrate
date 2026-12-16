@@ -85,15 +85,6 @@ export interface DerivedMemoryHit {
 export const LEDGER_STATUSES = ["verified", "untrusted", "pending"] as const;
 export type LedgerStatus = (typeof LEDGER_STATUSES)[number];
 
-/**
- * `memory_recall`'s arguments. `as_of` (v1.17 MF20) is an optional ISO instant the recall reads the memory as of; absent,
- * it is today's live recall, untouched. The dispatch lives in `memory-time-travel.ts`.
- */
-export interface RecallInput {
-	query?: unknown;
-	as_of?: unknown;
-}
-
 export interface RecallReply {
 	results: DerivedMemoryHit[];
 	degraded: boolean;

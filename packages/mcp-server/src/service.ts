@@ -184,16 +184,9 @@ import { emitRetainWarning, forwardRetain, replayRetain, retainDocumentId, type 
 import { mergeDerivedHits, type MergedMemoryResults } from "./memory-search.ts";
 import { governMemoryWrite } from "./memory-write.ts";
 import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
-// BEGIN v1.17 phase 115 wiring: MF20 as_of, MF21 receipt verify, MF17 anchor proof (imports and constants)
+// BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (imports and constants)
 import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
-import { entryDigestMatches, RECEIPT_STORE_NOT_WIRED, verifyMemoryReceipt, type MemoryReceiptVerifyResult, type ReceiptVerifyInput } from "./memory-receipt-verify.ts";
-import { answerMemoryRecall, type AsOfAnswer, type AsOfCandidate, type AsOfDeps, type AsOfSupersession } from "./memory-time-travel.ts";
-import { isForgetMarker } from "./memory-forget.ts";
-import type { MemoryCaller } from "./memory-policy.ts";
-/** Candidate entries a time-travel recall searches: superseded ones included, as the index holds them. */
-const ASOF_CANDIDATE_LIMIT = 500;
-/** The deadline of each port call a time-travel recall makes. */
-const ASOF_PORT_DEADLINE_MS = 2_000;
+import { verifyMemoryReceipt, type MemoryReceiptVerifyResult, type ReceiptVerifyInput } from "./memory-receipt-verify.ts";
 // END v1.17 phase 115 wiring: imports and constants
 import { FORGET_ACTION, forgetEntries, selectForRollback, type ForgetReport, type ForgetRequest, type PlaneDeleteResult, type RollbackSelectRequest, type RollbackSelection } from "./memory-forget.ts";
 import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memory-forget-plane.ts";
@@ -4370,7 +4363,7 @@ export class Substrate {
 		return teachables;
 	}
 
-	// BEGIN v1.17 phase 115 wiring: MF20 as_of, MF21 receipt verify, MF17 anchor proof (methods)
+	// BEGIN v1.17 phase 115 wiring: MF21 receipt verify, MF17 anchor proof (methods)
 	/**
 	 * `memory_receipt_verify` (MF21): read-only. The receipt store is read only while `SUBSTRATE_MEMORY_RECEIPTS` is on and its table
 	 * exists; otherwise the answer is `unavailable`. An entry the caller may not read answers as absent, as `memory_verify` answers it.
@@ -4395,57 +4388,6 @@ export class Substrate {
 		} catch (cause) {
 			return { state: "unavailable", reason: `receipt verification unavailable: ${(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}` };
 		}
-	}
-
-	/**
-	 * `memory_recall` with `as_of` (MF20): the memory the caller could read at that instant, cut from the receipt log. Refused with
-	 * `as-of-disabled`, with nothing read, while `SUBSTRATE_RECALL_AS_OF` is off. Unavailable while no receipt store is wired.
-	 */
-	async recallAsOf(input: { query: string; as_of: string }, callerSurface: string | null, callerRepo?: string): Promise<AsOfAnswer> {
-		const caller = { surface: callerSurface ?? "unattributed", repo: normalizeIdentifier(callerRepo), granted: this.memoryGrant(callerSurface) };
-		const index = this.index;
-		const store = this.memoryReceipts === undefined || index === null ? null : index.memoryReceiptStore();
-		const unwired = (): Promise<never> => Promise.reject(new Error(RECEIPT_STORE_NOT_WIRED));
-		const deps: AsOfDeps =
-			index === null || store === null
-				? { enabled: this.config.recallAsOf, readReceiptLog: unwired, searchCandidates: unwired, ledgerDigest: unwired, now: Date.now, timeoutMs: ASOF_PORT_DEADLINE_MS }
-				: {
-						enabled: this.config.recallAsOf,
-						readReceiptLog: () => store.list(),
-						searchCandidates: (query, asker) => this.asOfCandidates(index, query, asker),
-						ledgerDigest: async (entryId, eventHash) => {
-							const entry = await index.readEntry(entryId);
-							return entry === null ? null : entryDigestMatches(entry, eventHash);
-						},
-						now: Date.now,
-						timeoutMs: ASOF_PORT_DEADLINE_MS,
-					};
-		return answerMemoryRecall(input, caller, deps);
-	}
-
-	private async asOfCandidates(index: IndexStore, query: string, asker: MemoryCaller): Promise<AsOfCandidate[]> {
-		const entries = await index.searchMemory(query, undefined, ASOF_CANDIDATE_LIMIT + 1, true);
-		return Promise.all(
-			entries.map(async (entry) => ({ id: entry.id, text: entry.text, scope: entry.scope, repo: entry.repo ?? null, supersession: await this.supersessionOf(index, entry, asker) })),
-		);
-	}
-
-	/**
-	 * An entry's supersession, found without following its `superseded_by` pointer. A forget tombstone (`isForgetMarker` on the value)
-	 * is `forgotten`. Otherwise the successor is the one whose `supersedes` names the entry: when none does, the instant is `unknown`;
-	 * otherwise its `created` is the supersession instant — read even when the caller may not read the successor (`hidden`), so a
-	 * private successor only hides the predecessor from its creation on, never for instants before it.
-	 */
-	private async supersessionOf(index: IndexStore, entry: MemoryEntry, asker: MemoryCaller): Promise<AsOfSupersession> {
-		if (entry.superseded_by === undefined) return { state: "none" };
-		if (isForgetMarker(entry.superseded_by)) return { state: "forgotten" };
-		const successor = await index.successorScopeOf(entry.id);
-		if (successor === null) return { state: "unknown" };
-		// Visibility is checked before `created` is read, so no instant of an unreadable successor is ever read.
-		if (!visibleToCaller(successor.scope, successor.repo, asker)) return { state: "hidden" };
-		const at = await index.successorCreated(entry.id);
-		if (at === null) return { state: "unknown" };
-		return { state: "at", at };
 	}
 
 	/**

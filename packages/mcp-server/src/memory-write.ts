@@ -477,8 +477,7 @@ export async function governMemoryWrite(
 			...(cut.truncated ? { truncated: true as const, limit: MAX_MEMORY_TEXT } : {}),
 	};
 	// The receipt never throws (`recordAcceptedReceipt` fails closed here): an accepted, verified write whose receipt was
-	// not recorded is absent from every `as_of` answer (which cuts only the receipt log) and indistinguishable in
-	// `memory_receipt_verify`, so it is answered denied rather than silently accepted.
+	// not recorded has no receipt for `memory_receipt_verify` to find, so it is answered denied rather than silently accepted.
 	const receiptOutcome = await recordAcceptedReceipt(deps.receipts, answered);
 	if (receiptOutcome === "failed") {
 		const { entry: _entry, ...rest } = answered;
