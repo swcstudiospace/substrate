@@ -8,6 +8,7 @@
  */
 import type { NexusResult, RecallInput, RecallOutput } from "./anda/port.ts";
 import { type CanaryAlertPort, type CanaryPlane, type CanaryPlanePort, type CanaryRunOutcome, runCanary } from "./canary-golden.ts";
+import type { IntentParity } from "./canary-parity.ts";
 import type { GoldenSet } from "./canary-golden-set.ts";
 import type { HindsightResult, RecallHit as HindsightHit } from "./planes/hindsight.ts";
 import type { RagLightragChunk } from "./types.ts";
@@ -77,6 +78,8 @@ export interface GoldenCanaryInput {
 	deadlineMs: number;
 	/** Names the run; the alert it publishes is idempotent under it. */
 	runId: string;
+	/** Receives each labelled intent's parity after a run (MF8). A failure is ignored: the run is already measured. */
+	onParity?: ((feed: IntentParity) => Promise<void>) | undefined;
 }
 
 export type GoldenCanaryOutcome = { state: "skipped"; reason: "off" | "no-golden-set" } | CanaryRunOutcome;
@@ -87,7 +90,11 @@ export async function runGoldenCanary(input: GoldenCanaryInput): Promise<GoldenC
 	if (input.goldenFile === null) return { state: "skipped", reason: "no-golden-set" };
 	const set = input.load(input.goldenFile);
 	if (set === null) return { state: "skipped", reason: "no-golden-set" };
-	return runCanary({ golden: set.rows, planes: input.planes(set.surface), alerts: input.alerts }, input.deadlineMs, { enabled: true, runId: input.runId });
+	const outcome = await runCanary({ golden: set.rows, planes: input.planes(set.surface), alerts: input.alerts }, input.deadlineMs, { enabled: true, runId: input.runId });
+	if (outcome.state === "ran" && input.onParity !== undefined) {
+		for (const feed of outcome.parity) await input.onParity(feed).catch(() => undefined);
+	}
+	return outcome;
 }
 
 /** The nightly cadence of the MF28 canary. */

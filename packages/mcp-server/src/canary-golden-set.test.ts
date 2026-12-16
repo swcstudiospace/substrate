@@ -80,3 +80,14 @@ describe("loadGoldenSet (MF28)", () => {
 		expect(loadGoldenSet(join(dir, "gone.json"))).toBeNull();
 	});
 });
+
+describe("golden-set intent labels (MF8)", () => {
+	test("a row may carry a recall intent; an unknown intent refuses the whole set; no intent means no key", () => {
+		expect(parseGoldenSet({ surface: "substrate", rows: [{ query: "q", intent: "procedural", expected: { hindsight: ["h1"] } }] })).toEqual({
+			surface: "substrate",
+			rows: [{ query: "q", intent: "procedural", expected: { hindsight: ["h1"] } }],
+		});
+		expect(parseGoldenSet({ rows: [{ query: "q", intent: "astrology", expected: { hindsight: ["h1"] } }] })).toBeNull();
+		expect(parseGoldenSet({ rows: [{ query: "q", expected: { hindsight: ["h1"] } }] })?.rows[0]).not.toHaveProperty("intent");
+	});
+});

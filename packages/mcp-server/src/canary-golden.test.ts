@@ -148,7 +148,7 @@ describe("runCanary", () => {
 	test("a clean run raises no alert", async () => {
 		const { published, alerts } = alertsRecording();
 		const run = await runCanary(portsWith(CLEAN, alerts), 500, { enabled: true, runId: "clean" });
-		expect(run).toEqual({ state: "ran", regressions: [], unavailable: [], alert: "none" });
+		expect(run).toEqual({ state: "ran", regressions: [], unavailable: [], alert: "none", parity: [] });
 		expect(published).toEqual([]);
 	});
 
@@ -165,7 +165,7 @@ describe("runCanary", () => {
 			alerts,
 		};
 		const run = await runCanary(ports, 500, { enabled: true, runId: "down" });
-		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["anda"], alert: "none" });
+		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["anda"], alert: "none", parity: [] });
 		expect(published).toEqual([]);
 	});
 
@@ -178,7 +178,7 @@ describe("runCanary", () => {
 			alerts,
 		};
 		const run = await runCanary(ports, 10, { enabled: true, runId: "slow" });
-		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["hindsight"], alert: "none" });
+		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["hindsight"], alert: "none", parity: [] });
 		expect(published).toEqual([]);
 	});
 
@@ -191,7 +191,7 @@ describe("runCanary", () => {
 			alerts,
 		};
 		const run = await runCanary(ports, 500, { enabled: true, runId: "bad" });
-		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["anda"], alert: "none" });
+		expect(run).toEqual({ state: "ran", regressions: [], unavailable: ["anda"], alert: "none", parity: [] });
 	});
 
 	test("flag off: skipped, no plane is called and nothing is published", async () => {

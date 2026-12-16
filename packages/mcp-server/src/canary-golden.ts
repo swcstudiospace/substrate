@@ -12,6 +12,8 @@
  */
 import { withDeadline } from "./docs-freshness.ts";
 import { PARITY_STORES, type ParityStore } from "./anda/reliability.ts";
+import type { RecallIntent } from "./brief-recall-intent.ts";
+import { type IntentParity, parityByIntent } from "./canary-parity.ts";
 import type { NatsPlane, PublishResult } from "./planes/nats.ts";
 
 /** The MF1 subject the recall regression alert is published on. */
@@ -25,6 +27,8 @@ export type CanaryPlane = ParityStore;
 export interface CanaryGoldenRow {
 	query: string;
 	expected: Partial<Record<CanaryPlane, readonly string[]>>;
+	/** The recall intent the row is labelled with (MF8). A labelled row is fed to the source bandit; an unlabelled one is scored and never fed. */
+	intent?: RecallIntent | undefined;
 }
 
 /** The top ids a plane returns for one query, best first. It may reject; the run treats that as the plane being unavailable. */
@@ -55,7 +59,7 @@ export type CanaryAlertOutcome = "none" | "published" | "skipped" | "failed" | "
 
 export type CanaryRunOutcome =
 	| { state: "skipped"; reason: "off" }
-	| { state: "ran"; regressions: CanaryRegression[]; unavailable: CanaryPlane[]; alert: CanaryAlertOutcome };
+	| { state: "ran"; regressions: CanaryRegression[]; unavailable: CanaryPlane[]; alert: CanaryAlertOutcome; parity: IntentParity[] };
 
 /** `on` (case- and space-insensitive) turns the canary on; anything else, blank included, is off. */
 export function parseCanaryGoldenFlag(raw: string | undefined): boolean {
@@ -172,7 +176,7 @@ export async function runCanary(
 	const unavailable = PARITY_STORES.filter((plane) => answers[plane].state === "unavailable");
 	const regressions = compareCanary(ports.golden, answers, k);
 	const alert = regressions.length > 0 ? await publishRecallAlert(ports.alerts, options.runId, regressions, unavailable) : "none";
-	return { state: "ran", regressions, unavailable, alert };
+	return { state: "ran", regressions, unavailable, alert, parity: parityByIntent(ports.golden, answers, k) };
 }
 
 /**

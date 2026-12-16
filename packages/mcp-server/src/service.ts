@@ -353,7 +353,7 @@ import { RetainOutbox, type RetainDeliveryOutcome, type RetainOutboxEntry, type 
 // v1.17 phase 112 (fabric dataplane): the outbox store and the NATS plane. Off by default; see FabricDataplaneSettings.
 import { FabricOutbox, PostgresFabricStore } from "./fabric-outbox.ts";
 // phase-113a:begin
-import { BANDIT_PRIOR, type BanditDeps, armKey, recordBanditOutcome } from "./recall-bandit.ts";
+import { BANDIT_PRIOR, type BanditDeps, applyParityReport, armKey, recordBanditOutcome } from "./recall-bandit.ts";
 import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedback } from "./recall-feedback.ts";
 // phase-113a:end
 // phase-116b:begin
@@ -4238,6 +4238,7 @@ export class Substrate {
 			load: loadGoldenSet,
 			planes: (surface) => this.canaryPlanes(surface),
 			alerts: this.natsPlane,
+			onParity: (feed) => applyParityReport(this.banditDeps(), this.config.recallBandit, feed),
 			deadlineMs: CANARY_PLANE_DEADLINE_MS,
 			runId: randomUUID(),
 		});

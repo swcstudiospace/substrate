@@ -12,9 +12,14 @@
  *
  * `surface` names the Nexus surface whose space the anda plane is asked; it is required when any row expects an anda id. The id
  * domains are fixed: anda is a hit's `concept`, hindsight a hit's `id`, lightrag a chunk's `sourceUrl`, else its `title`.
+ *
+ * A row may carry `"intent"`, one of the recall intents. A labelled row's per-plane recall@k is fed to the source bandit under that intent
+ * (MF8); a row with no intent is scored and never fed. An intent outside the list refuses the whole set.
  */
 import { readFileSync, statSync } from "node:fs";
 import { PARITY_STORES } from "./anda/reliability.ts";
+import type { RecallIntent } from "./brief-recall-intent.ts";
+import { RECALL_INTENTS } from "./brief-recall-intent.ts";
 import type { CanaryGoldenRow, CanaryPlane } from "./canary-golden.ts";
 
 /** The largest golden-set file read, in bytes. */
@@ -34,6 +39,8 @@ export interface GoldenSet {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isRecallIntent = (value: unknown): value is RecallIntent => typeof value === "string" && (RECALL_INTENTS as readonly string[]).includes(value);
 
 function idList(value: unknown): string[] | null {
 	if (!Array.isArray(value) || value.length === 0 || value.length > GOLDEN_SET_MAX_IDS) return null;
@@ -69,7 +76,9 @@ export function parseGoldenSet(value: unknown): GoldenSet | null {
 			expected[plane as CanaryPlane] = list;
 		}
 		if (Object.keys(expected).length === 0) return null;
-		rows.push({ query, expected });
+		const intent = raw.intent;
+		if (intent !== undefined && !isRecallIntent(intent)) return null;
+		rows.push({ query, expected, ...(intent !== undefined ? { intent } : {}) });
 	}
 	const needsSurface = rows.some((row) => row.expected.anda !== undefined);
 	if (needsSurface && surface === null) return null;
