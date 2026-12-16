@@ -141,8 +141,9 @@ describe("the Postgres receipt store's statements", () => {
 		expect(calls).toEqual([{ text: RECEIPT_INSERT_SQL, params: ["sub-claude", "k1", EVENT, null] }]);
 	});
 
-	test("the log joins the ledger write on key and event hash, so one dedupe_key under two banks cannot misattribute one entry", () => {
-		expect(RECEIPT_LOG_SQL).toContain("w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash");
+	test("the log joins the ledger write on key alone, so a hash mismatch surfaces as the ledger hash and refuses receipt-unverified, not chain-broken", () => {
+		expect(RECEIPT_LOG_SQL).toContain("w.idempotency_key = r.dedupe_key");
+		expect(RECEIPT_LOG_SQL).not.toContain("w.entry_hash = r.event_hash");
 	});
 
 	test("find reads by (bank, dedupe_key) and maps the row it finds", async () => {

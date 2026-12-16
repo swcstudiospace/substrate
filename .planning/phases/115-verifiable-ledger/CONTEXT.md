@@ -29,7 +29,7 @@ Make recall and memory writes verifiable against the ledger, with every new beha
 
 These are decisions, not gaps. PLAN.md lists the files each one touches.
 
-- **(a) MF20 `as_of` scope.** `as_of` cuts the `memory_receipts` log by receipt seq and verifies each visible receipt against its ledger record. It does NOT walk each session's chain, because receipts carry no session column. Forgotten entries are excluded at every instant. A superseded entry whose successor is invisible to the caller is hidden. An unknown successor refuses with `supersession-unknown`.
+- **(a) MF20 `as_of` scope.** `as_of` cuts the `memory_receipts` log by receipt seq and verifies every receipt recorded at or before the instant against its ledger record. `seq`/`as_of_seq`/`chain_head` count only caller-visible receipts, gaplessly, so private volume and hashes leak nothing. It does NOT walk each session's chain, because receipts carry no session column. Forgotten entries are excluded at every instant. A superseded entry whose successor is invisible to the caller is hidden. An unknown successor refuses with `supersession-unknown`.
 - **(b) MF21 verifier.** The verifier is a new read-only tool, `memory_receipt_verify`. The existing `memory_verify` is unchanged.
 - **(c) MF18 memo.** The memo is the decision memo `anda:v1:<digest>`. It is not anchor-shaped, because an anchor-shaped memo would claim a Merkle root that the decision memo does not have.
 - **(d) Unresolved receipts.** For `receipt_id` denial, an unresolved receipt answers `not_found` for every caller, because no grant input exists for it. This is a documented residual.

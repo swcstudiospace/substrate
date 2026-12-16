@@ -285,7 +285,7 @@ describe("verification fails closed (MF20)", () => {
 		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
 	});
 
-	test("item seq and as_of_seq keep log positions when a caller-invisible receipt sits between visible ones", async () => {
+	test("item seq and as_of_seq are gapless over caller-visible receipts when a caller-invisible receipt sits between visible ones", async () => {
 		const gapped: Fixture = {
 			log: [
 				receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }),
@@ -298,10 +298,39 @@ describe("verification fails closed (MF20)", () => {
 		if (answer.state !== "answered") throw new Error("expected an answer");
 		expect(answer.items.map((item) => [item.id, item.seq])).toEqual([
 			["mem_a", 1],
-			["mem_c", 3],
+			["mem_c", 2],
 		]);
-		expect(answer.as_of_seq).toBe(3);
+		expect(answer.as_of_seq).toBe(2);
 		expect(answer.chain_head).toBe(hashOf(3));
+		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
+	});
+
+	test("a private receipt the query does not match does not advance the head or leak its hash", async () => {
+		const mixed: Fixture = {
+			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_private", recordedAt: at(11) })],
+			candidates: [candidate("mem_a")],
+		};
+		const answer = await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(mixed));
+		if (answer.state !== "answered") throw new Error("expected an answer");
+		expect(answer.as_of_seq).toBe(1);
+		expect(answer.chain_head).toBe(hashOf(1));
+		expect(JSON.stringify(answer)).not.toContain(hashOf(2));
+	});
+
+	test("a broken receipt the query does not match refuses, so the head never advances past an unverified link", async () => {
+		const broken: Fixture = {
+			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_other", recordedAt: at(11), entry_id: null, entry_hash: null })],
+			candidates: [candidate("mem_a")],
+		};
+		expect(await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(broken))).toEqual({ state: "refused", reason: "chain-broken" });
+	});
+
+	test("a broken receipt superseded before the instant still refuses", async () => {
+		const broken: Fixture = {
+			log: [receipt({ n: 1, entry: "mem_a", recordedAt: at(10) }), receipt({ n: 2, entry: "mem_b", recordedAt: at(10, 30), entry_id: null, entry_hash: null })],
+			candidates: [candidate("mem_a"), candidate("mem_b", { supersession: { state: "at", at: at(11) } })],
+		};
+		expect(await recallAsOf({ asOf: at(12), query: "text", caller: CALLER }, portsOf(broken))).toEqual({ state: "refused", reason: "chain-broken" });
 	});
 
 	test("a port that throws is unavailable, not a partial answer", async () => {

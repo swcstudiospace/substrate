@@ -17,7 +17,7 @@
 
 ## Deviations (recorded; not gaps)
 
-1. **MF20 scope.** `as_of` cuts the receipt log by receipt seq and verifies each visible receipt against its ledger record. It does not walk each session's chain, since receipts have no session column. Forgotten entries are excluded at every instant. A superseded entry whose successor the caller cannot see is hidden. An unknown successor refuses with `supersession-unknown`.
+1. **MF20 scope.** `as_of` cuts the receipt log by receipt seq and verifies every receipt recorded at or before the instant against its ledger record, including query-mismatched and superseded-before ones. `seq`/`as_of_seq`/`chain_head` count only caller-visible receipts, gaplessly, so private volume and hashes leak nothing. It does not walk each session's chain, since receipts have no session column. Forgotten entries are excluded at every instant. A superseded entry whose successor the caller cannot see is hidden. An unknown successor refuses with `supersession-unknown`.
 2. **MF21 verifier.** A new tool, `memory_receipt_verify`, read-only. `memory_verify` is unchanged.
 3. **MF18 memo.** The memo is `anda:v1:<digest>`, the decision memo. It is not anchor-shaped, because an anchor-shaped memo would claim a Merkle root.
 4. **Unresolved receipts.** `receipt_id` denial answers `not_found` for every caller when the receipt is unresolved, because no grant input exists for it. Documented residual.

@@ -27,12 +27,13 @@ export const RECEIPT_DELETE_SQL = "delete from memory_receipts where bank = $1 a
  * verifier. Both are reads only; neither writes a row.
  */
 /**
- * Receipts by (bank, dedupe_key) and ledger writes by idempotency key alone: the same dedupe_key under two banks would join
- * both receipts to the same ledger write and misattribute its entry, so the join also requires the ledger hash to be the
- * receipt's event hash. A receipt whose ledger write names a different hash joins to null and fails closed downstream.
+ * Receipts by (bank, dedupe_key) and ledger writes by idempotency key alone, so the ledger write's own `entry_hash` reaches
+ * the reader: a receipt whose ledger write names a different hash is then refused `receipt-unverified`, not `chain-broken`
+ * (joining on the hash too would null the write away and misreport the reason). One dedupe key under two banks joins both
+ * receipts to the one ledger write; the receipt whose hash differs fails verification, so the misattribution fails closed.
  */
 export const RECEIPT_LOG_SQL =
-	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash order by r.recorded_at, r.bank, r.dedupe_key";
+	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key order by r.recorded_at, r.bank, r.dedupe_key";
 
 /** Every receipt naming the hash, untruncated: the verifier skips unreadable matches before judging ambiguity, so a limit would let early-sorting rows hide the victim receipt. */
 export const RECEIPT_BY_EVENT_SQL =

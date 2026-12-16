@@ -2,9 +2,10 @@
  * `as_of` time-travel recall (v1.17 MF20): what the memory fabric held visible at a past instant.
  *
  * The ordered source is the receipt log (`memory_receipts`, read through `MemoryReceiptLog`). Its order is `recorded_at`, then
- * `bank`, then `dedupe_key`, and a receipt's position in that order is its seq. The table has no seq column (migration step 66 is not
- * changed to add one), so the position is the seq. `as_of_seq` is the highest seq whose receipt was recorded at or before the
- * requested instant, and two receipts recorded at the same instant are ordered by that position.
+ * `bank`, then `dedupe_key`. An item's `seq` is its position among the caller-visible receipts in that order, gapless: a receipt
+ * the caller may not read counts for nothing, so the answer leaks no private volume. `as_of_seq` is the seq of the newest
+ * caller-visible receipt recorded at or before the requested instant, and `chain_head` is that receipt's event hash; a receipt
+ * no candidate proves visible never advances either.
  *
  * Visibility: an entry is visible at instant T when its receipt was recorded at or before T and it was not superseded at or before
  * T. The supersession time is the `created` instant of the successor whose `supersedes` back-pointer names the entry. The index reads
@@ -18,10 +19,12 @@
  * A superseded entry whose successor cannot be determined at all (no single successor names it) is not guessed: an answer that would
  * show it is refused `supersession-unknown`.
  *
- * Verification runs before any item is returned, over every visible receipt. Each visible receipt is checked against its own ledger
- * record: its ledger write must exist under its dedupe key and name its entry (`chain-broken` otherwise, including an entry that is
- * gone), its ledger hash must equal the receipt's, and the entry's content must still recompute to that hash (`receipt-unverified`
- * otherwise). The first fault refuses the whole answer; no partial answer is returned.
+ * Verification runs before any item is returned, over every receipt recorded at or before the instant — query-matching or not,
+ * superseded-before or not, readable by this caller or not — so no segment of the log is reported past an unverified link. Each
+ * such receipt is checked against its own ledger record: its ledger write must exist under its dedupe key and name its entry
+ * (`chain-broken` otherwise, including an entry that is gone), its ledger hash must equal the receipt's, and the entry's
+ * content must still recompute to that hash (`receipt-unverified` otherwise). The first fault refuses the whole answer; no
+ * partial answer is returned.
  *
  * Deviation, stated plainly: `as_of` is a cut of the receipts log, not a cut of a global chain, and this module does NOT walk each
  * session's chain. The Greptime chain is per session, but receipts carry no session column, so a per-session walk needs a schema
@@ -149,7 +152,7 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 	if (candidates.length > ASOF_CANDIDATE_LIMIT) return { state: "unavailable", reason: `index candidate window truncated: more than ${ASOF_CANDIDATE_LIMIT} entries match the query, so no complete historical view can be claimed` };
 	const order = logOrderFault(log);
 	if (order !== null) return { state: "unavailable", reason: `receipt log does not verify: ${order}` };
-	const visible = log.flatMap((receipt, index) => (Date.parse(receipt.recorded_at) <= asOfMs ? [{ receipt, seq: index + 1 }] : []));
+	const visible = log.filter((receipt) => Date.parse(receipt.recorded_at) <= asOfMs);
 
 	const supersededMs = new Map<string, number>();
 	const unknownSupersession = new Set<string>();
@@ -178,10 +181,11 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		if (!Number.isFinite(at)) return { state: "unavailable", reason: `supersession of ${candidate.id} has no valid time` };
 		supersededMs.set(candidate.id, at);
 	}
-	// Correct scoping: only caller-visible, query-matched, non-superseded-before-instant receipts are verified. Private,
-	// forgotten, hidden-after-instant, superseded-after-instant and query-mismatched receipts never refuse.
-	const callerVisible = visible.filter((v) => v.receipt.entry_id !== null && visibleCandidates.has(v.receipt.entry_id));
-	const returnedReceipts: LoggedReceipt[] = [];
+	// Caller-visible means a caller-visible candidate names the receipt's entry; no candidate, no claim of visibility, so
+	// seq/head never copy an unproven (possibly private, possibly query-mismatched) receipt. Seq is gapless over this set.
+	const callerVisible = visible
+		.filter((receipt) => receipt.entry_id !== null && visibleCandidates.has(receipt.entry_id))
+		.map((receipt, index) => ({ receipt, seq: index + 1 }));
 	const items: AsOfItem[] = [];
 	for (const { receipt, seq } of callerVisible) {
 		const candidate = visibleCandidates.get(receipt.entry_id as string);
@@ -189,36 +193,22 @@ export async function recallAsOf(request: { asOf: string; query: string; caller:
 		const replacedAt = supersededMs.get(candidate.id);
 		if (replacedAt !== undefined && replacedAt <= asOfMs) continue;
 		items.push({ id: candidate.id, text: redact(candidate.text), seq, at: receipt.recorded_at });
-		returnedReceipts.push(receipt);
 	}
 	// A visible item superseded at an unknown instant cannot be shown or hidden correctly, so the whole answer is refused.
-	for (const { receipt } of visible) {
+	for (const receipt of visible) {
 		if (receipt.entry_id !== null && unknownSupersession.has(receipt.entry_id)) return { state: "refused", reason: "supersession-unknown" };
 	}
 	let refusal: AsOfRefusal | null = null;
 	try {
-		refusal = await verifyLinks(returnedReceipts, deps, timers);
+		// Every receipt at or before the instant is verified, so a broken link anywhere in the log — query-mismatched,
+		// superseded-before, or caller-invisible — refuses instead of being reported past.
+		refusal = await verifyLinks(visible, deps, timers);
 	} catch (cause) {
 		return { state: "unavailable", reason: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) };
 	}
 	if (refusal !== null) return { state: "refused", reason: refusal };
-	// as_of_seq/chain_head: highest seq among caller-visible receipts at or before as_of, independent of query.
-	// Known-private/forbidden and forgotten-hidden are skipped; receipts with no candidate are assumed visible for head,
-	// so a public non-matching receipt still advances the head while a known-private one does not.
-	const head = [...visible].reverse().find(({ receipt }) => {
-		if (receipt.entry_id === null) return true;
-		const cand = candidates.find((c) => c.id === receipt.entry_id);
-		if (cand === undefined) return true;
-		if (!visibleToCaller(cand.scope, cand.repo ?? null, request.caller)) return false;
-		if (cand.supersession.state === "forgotten") return false;
-		if (cand.supersession.state === "hidden") {
-			if (cand.supersession.at === undefined) return false;
-			const at = Date.parse(cand.supersession.at);
-			if (!Number.isFinite(at) || at <= asOfMs) return false;
-			return true;
-		}
-		return true;
-	}) ?? callerVisible.at(-1);
+	// as_of_seq/chain_head: the newest verified caller-visible receipt at or before the instant.
+	const head = callerVisible.at(-1);
 	return {
 		state: "answered",
 		as_of: asOf,
@@ -250,7 +240,7 @@ function compareLogOrder(a: LoggedReceipt, b: LoggedReceipt): number {
 }
 
 /**
- * Checks each visible receipt against its ledger record and returns the first refusal, or null when every link holds. A receipt
+ * Checks each receipt passed in against its ledger record and returns the first refusal, or null when every link holds. A receipt
  * with no ledger write, or a write that names no entry, is `chain-broken`; a ledger hash that differs from the receipt, or an
  * entry whose content no longer recomputes to it, is `receipt-unverified`. Digests are read in parallel, each under a deadline; a
  * deadline or a throw propagates to the caller as `unavailable`.
