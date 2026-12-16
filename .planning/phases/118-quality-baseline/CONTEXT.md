@@ -16,14 +16,14 @@ Establish a whole-project quality baseline: a reviewed list of Critical, High, M
 | Item | Result |
 |---|---|
 | QR1 review | Five read-only reviewers covered the packages in five areas, plus a grep review of the Python packages. Coverage is partial in the two largest areas (`mcp-server` core and planes). Findings and coverage gaps are in REVIEW.md. |
-| QR2 remediation | One verified High fixed: host TEI probe had no deadline on its two network calls. Regression test added. One High not fixed, with the reason below. |
+| QR2 remediation | Both verified Highs fixed: the host TEI probe had no deadline on its two network calls (#356, regression test added), and migration step 48 could leave an INVALID index and block boot (#358, recovery before the step runs). |
 | QR3 fitness tests | `scripts/architecture-fitness.test.ts`: rule R1 (planes do not import cognition), rule R2 (CLI does not import mcp-server internals, ratchet), rule R3 (every `fetch` is bounded in its file, ratchet). |
 | QR4 dead-code sweep | 101 exports had no reference in the TypeScript language service. 44 with no identifier occurrence anywhere in code were removed (plus the dead `EnterpriseUnifiedResourceFabric` class cascade in `fabric.ts`). 48 are kept because their identifier still appears elsewhere. 9 in `scripts/` are entry points, not removed. |
 | QR5 quality bar | `docs/engineering-quality.md`: each rule with its enforcement (Biome, the architecture test, or review). |
 
 ## Open items (must be closed or accepted by the owner)
 
-- **High, not fixed: migration step 48 can brick boot.** `packages/mcp-server/src/index-store.ts:2040-2041`. Step 48 creates an index concurrently under the migration statement timeout. If the timeout fires, an `INVALID` index remains, and step 48's guard raises on every later boot until an operator drops it by hand. The fix must not edit the applied step SQL, because the migration digest is locked. It needs either a pre-step recovery in `migrate()` or an owner decision. Not done in this phase.
+- **Migration step 48: fixed in #358.** `packages/mcp-server/src/index-store.ts:2040-2041`. Step 48 creates an index concurrently under the migration statement timeout, and a timeout could leave an `INVALID` index that blocked every later boot. `migrate()` now drops an INVALID copy of that index before the step runs (`recoverInvalidIndex`). The step SQL and its digest are unchanged, and a valid index is never dropped.
 - **Reviewer coverage is partial.** The `mcp-server` core (`service.ts` is 12k lines) and the planes were sampled, with grep-only coverage elsewhere. The REVIEW.md Coverage lines say which files were read.
 - **Medium and Low findings are open debt**, listed in REVIEW.md with evidence. They are not silently dropped.
 - **48 retained exports.** The language service sees no reference, but the identifier appears in other code or comments. A follow-up needs to check each by hand.
