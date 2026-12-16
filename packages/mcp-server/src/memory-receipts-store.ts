@@ -23,15 +23,36 @@ export const RECEIPT_INSERT_SQL =
 export const RECEIPT_DELETE_SQL = "delete from memory_receipts where bank = $1 and dedupe_key = $2";
 
 /**
- * The read side of the receipt table: a lookup by event hash, for the verifier. It is a read only; it writes no row.
+ * The read side of the receipt table: the log in order, for `as_of` time travel, and a lookup by event hash, for the
+ * verifier. Both are reads only; neither writes a row.
  */
+/**
+ * Receipts by (bank, dedupe_key) and ledger writes by idempotency key alone, so the ledger write's own `entry_hash` reaches
+ * the reader: a receipt whose ledger write names a different hash is then refused `receipt-unverified`, not `chain-broken`
+ * (joining on the hash too would null the write away and misreport the reason). One dedupe key under two banks joins both
+ * receipts to the one ledger write; the receipt whose hash differs fails verification, so the misattribution fails closed.
+ */
+export const RECEIPT_LOG_SQL =
+	"select r.bank, r.dedupe_key, r.event_hash, r.anchor_period, r.recorded_at, w.entry_id, w.entry_hash from memory_receipts r left join memory_writes w on w.idempotency_key = r.dedupe_key order by r.recorded_at, r.bank, r.dedupe_key";
 
 /** Every receipt naming the hash, untruncated: the verifier skips unreadable matches before judging ambiguity, so a limit would let early-sorting rows hide the victim receipt. */
 export const RECEIPT_BY_EVENT_SQL =
 	"select bank, dedupe_key, event_hash, anchor_period from memory_receipts where event_hash = $1 order by bank, dedupe_key";
 
-/** The read port over the receipt table. */
+/**
+ * A receipt as the log holds it: when it was recorded, and the ledger write under its dedupe key (`memory_writes`), joined. `entry_id`
+ * and `entry_hash` are null when no write is recorded under that key.
+ */
+export interface LoggedReceipt extends MemoryReceipt {
+	/** When the receipt was recorded, ISO. */
+	recorded_at: string;
+	entry_id: string | null;
+	entry_hash: string | null;
+}
+
+/** The read port over the receipt table. Log order is `recorded_at`, then `bank`, then `dedupe_key`. */
 export interface MemoryReceiptLog {
+	list(): Promise<LoggedReceipt[]>;
 	findByEventHash(eventHash: string): Promise<MemoryReceipt[]>;
 }
 
@@ -80,6 +101,12 @@ interface ReceiptRow {
 	anchor_period: string | null;
 }
 
+interface LogRow extends ReceiptRow {
+	recorded_at: Date | string;
+	entry_id: string | null;
+	entry_hash: string | null;
+}
+
 /** The production adapter: one statement per call over the `memory_receipts` table, on the connection it is given. */
 export class PostgresMemoryReceiptStore implements MemoryReceiptStore, MemoryReceiptLog {
 	readonly #sql: SQL;
@@ -117,6 +144,24 @@ export class PostgresMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 		}
 	}
 
+	async list(): Promise<LoggedReceipt[]> {
+		let rows: LogRow[];
+		try {
+			rows = (await this.#sql.unsafe(RECEIPT_LOG_SQL)) as LogRow[];
+		} catch (error) {
+			throw driverError(error, "could not read the memory receipt log");
+		}
+		return rows.map((row) => ({
+			bank: row.bank,
+			dedupe_key: row.dedupe_key,
+			event_hash: row.event_hash,
+			anchor_period: row.anchor_period,
+			recorded_at: new Date(row.recorded_at).toISOString(),
+			entry_id: row.entry_id ?? null,
+			entry_hash: row.entry_hash ?? null,
+		}));
+	}
+
 	async findByEventHash(eventHash: string): Promise<MemoryReceipt[]> {
 		let rows: ReceiptRow[];
 		try {
@@ -133,20 +178,32 @@ function rowKey(bank: string, dedupeKey: string): string {
 }
 
 /**
- * The in-memory adapter: the same contract as the table, for tests and dry runs. Values are copied in and out, as a row is.
+ * The in-memory adapter: the same contract as the table, for tests and dry runs. Values are copied in and out, as a row is. It keeps
+ * no ledger, so `list()` reports `entry_id` and `entry_hash` as null; `now` stamps `recorded_at` and defaults to the wall clock.
  */
 export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryReceiptLog {
-	readonly #rows = new Map<string, MemoryReceipt>();
+	readonly #rows = new Map<string, { receipt: MemoryReceipt; recordedAt: string }>();
+	readonly #now: () => string;
+
+	constructor(options: { now?: () => string } = {}) {
+		this.#now = options.now ?? (() => new Date().toISOString());
+	}
 
 	async find(bank: string, dedupeKey: string): Promise<MemoryReceipt | null> {
 		const row = this.#rows.get(rowKey(bank, dedupeKey));
-		return row === undefined ? null : { ...row };
+		return row === undefined ? null : { ...row.receipt };
 	}
 
 	async insert(receipt: MemoryReceipt): Promise<void> {
 		checkReceipt(receipt);
 		const key = rowKey(receipt.bank, receipt.dedupe_key);
-		if (!this.#rows.has(key)) this.#rows.set(key, { ...receipt });
+		if (!this.#rows.has(key)) this.#rows.set(key, { receipt: { ...receipt }, recordedAt: this.#now() });
+	}
+
+	async list(): Promise<LoggedReceipt[]> {
+		return [...this.#rows.values()]
+			.sort((a, b) => compareLogOrder(a, b))
+			.map(({ receipt, recordedAt }) => ({ ...receipt, recorded_at: recordedAt, entry_id: null, entry_hash: null }));
 	}
 
 	async delete(bank: string, dedupeKey: string): Promise<void> {
@@ -155,6 +212,7 @@ export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 
 	async findByEventHash(eventHash: string): Promise<MemoryReceipt[]> {
 		return [...this.#rows.values()]
+			.map((row) => row.receipt)
 			.filter((receipt) => receipt.event_hash === eventHash)
 			.sort((a, b) => (a.bank === b.bank ? (a.dedupe_key < b.dedupe_key ? -1 : a.dedupe_key > b.dedupe_key ? 1 : 0) : a.bank < b.bank ? -1 : 1))
 			.map((receipt) => ({ ...receipt }));
@@ -162,6 +220,13 @@ export class InMemoryMemoryReceiptStore implements MemoryReceiptStore, MemoryRec
 
 	/** Every stored receipt, in insertion order, as copies. */
 	receipts(): MemoryReceipt[] {
-		return [...this.#rows.values()].map((receipt) => ({ ...receipt }));
+		return [...this.#rows.values()].map((row) => ({ ...row.receipt }));
 	}
+}
+
+function compareLogOrder(a: { receipt: MemoryReceipt; recordedAt: string }, b: { receipt: MemoryReceipt; recordedAt: string }): number {
+	if (a.recordedAt !== b.recordedAt) return a.recordedAt < b.recordedAt ? -1 : 1;
+	if (a.receipt.bank !== b.receipt.bank) return a.receipt.bank < b.receipt.bank ? -1 : 1;
+	if (a.receipt.dedupe_key !== b.receipt.dedupe_key) return a.receipt.dedupe_key < b.receipt.dedupe_key ? -1 : 1;
+	return 0;
 }

@@ -1,38 +1,106 @@
 {
-  "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
+  "briefHash": "b0ece04657e076d2ce9187fd65cffb8a17702132af840781e6bf97b6dce183cf",
   "verdict": {
-    "briefHash": "cc69e143a76759603a4c51c0104b45c838730b11b8e991187770ae3bb44d115f",
+    "briefHash": "b0ece04657e076d2ce9187fd65cffb8a17702132af840781e6bf97b6dce183cf",
     "repo": "swcstudiospace/substrate",
-    "pr": 355,
-    "headSha": "9c4b1a1fb70b12fe6cc1c915388bd02e6f6ad79d",
+    "pr": 357,
+    "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 4,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
-        "incumbent"
+        "incumbent",
+        "ai-security"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===null returns true, so non-query-matching private receipts advance as_of_seq and ar",
+        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===null returns true, so non-query-matching private receipts advance as_of_seq and are exposed via chain_head event_hash bypassing visibleToCaller; head receipt is also never verified since verifyLinks runs only over returnedReceipts, so chain_head can point to an unverified/broken receipt",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 reveal count/existence of caller-invisible receipts between visible ones, leakin",
+        "body": "packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 reveal count/existence of caller-invisible receipts between visible ones, leaking private volume despite as_of_seq/chain_head ignore-private claim",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joins to null and verifyLinks reports chain-broken; receipt-unverified hash-mismatc",
+        "body": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joins to null and verifyLinks reports chain-broken; receipt-unverified hash-mismatch branch is unreachable in production",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 357,
+        "headSha": "a247aeb0b36b9dfa152d586232c65a9ad96c8220",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor hidden at every instant, but code verifies only returnedReceipts and service supe",
+        "body": "packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor hidden at every instant, but code verifies only returnedReceipts and service supersessionOf returns hidden with at so predecessor is returned before successor creation; head fallback ?? callerVisible.at(-1) reintroduces excluded hidden receipt as head",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 25 files"
+        "detail": "4 parts across 19 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.92"
+        "detail": "score 2 confidence 0.72"
       },
       {
         "stage": "claude",
@@ -41,7 +109,7 @@
       },
       {
         "stage": "security",
-        "status": "ran",
+        "status": "failed",
         "detail": "0 trio findings"
       },
       {
@@ -52,17 +120,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
-        "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "status": "failed",
+        "detail": "the AI security pass did not return JSON"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +229,32 @@
         }
       ]
     },
-    "synthesisAt": 1797397968355,
-    "signature": "469ff15019238afbfe7ff7b66a007b6d8e82bb2f0bfd2442f3d311cb29f54f96"
+    "synthesisAt": 1797403092627,
+    "signature": "01e6e2786670b8435f2479cb3a666cdee3d21e355b335d96beb9bdf71093a85f"
   },
   "panelScore": {
-    "score": 4,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 4,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
-      "incumbent"
+      "incumbent",
+      "ai-security"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 1,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,20 +272,29 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|packages/mcp-server/src/memory-receipts-store.ts RECEIPT_LOG_SQL joins on w.entry_hash=r.event_hash so hash mismatch joi",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts header says verification over every visible receipt and hidden successor h",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts item seq retains global index+1 so gapped visible seq 1,3 and as_of_seq 3 ",
+      "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf head selection: cand===undefined returns true and entry_id===nu"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/lessons.ts|correctness|The idempotency key is derived from lane and source ids only, while the write identity is per (lane, outcome) subject an",
-      "scripts/databend-sync.ts|correctness|wh_v_memory_health computes staleness_days as datediff('day', newest_at, now()) with no lower bound, so a newest entry t"
+      "packages/mcp-server/src/memory-receipts-store.ts|correctness|RECEIPT_LOG_SQL joins on `w.idempotency_key = r.dedupe_key and w.entry_hash = r.event_hash`, so a hash mismatch joins to",
+      "packages/mcp-server/src/memory-receipts-store.ts|security|RECEIPT_LOG_SQL join on w.entry_hash=r.event_hash turns a hash-mismatched ledger write into null entry_id/entry_hash, wh",
+      "packages/mcp-server/src/memory-time-travel.ts|correctness|Header/PLAN state verification runs over every visible receipt, but `recallAsOf` builds `callerVisible` from `visibleCan",
+      "packages/mcp-server/src/memory-time-travel.ts|security|Head search assumes a receipt with no query candidate is visible (`const cand = candidates.find(...); if (cand===undefin",
+      "packages/mcp-server/src/memory-time-travel.ts|security|`visible` assigns `seq: index+1` from the global log order and items retain that global `seq`, so a caller-invisible rec",
+      "packages/mcp-server/src/memory-time-travel.ts|security|as_of retains global log seq for returned items and derives as_of_seq/chain_head from global log position, so caller-inv"
     ]
   },
   "perLens": [
@@ -231,9 +307,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 4,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -259,7 +335,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-355-9c4b1a1fb70b",
+    "runId": "ci-swcstudiospace/substrate-357-a247aeb0b36b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
