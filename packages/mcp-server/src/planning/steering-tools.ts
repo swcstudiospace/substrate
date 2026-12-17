@@ -26,6 +26,10 @@ export const STEERING_QUEUE_INPUT = z.object({
  target_session_id: z.string().regex(SESSION_ID_RE), action: z.enum(STEERING_ACTIONS), priority: z.enum(STEERING_PRIORITIES), body: z.string().min(1).max(STEERING_BODY_MAX),
  plan_ref: z.object({ phase: z.string().min(1).max(64), plan: z.string().min(1).max(64) }).strict().optional(),
  conflicts_with_active_plan: z.boolean(), idempotency_key: STEERING_IDEMPOTENCY_KEY_INPUT, session_binding: SESSION_BINDING_INPUT,
+ // Governed agent authorship (F2): `author_kind: "agent"` presents the kind only. The agent principal is
+ // never a request field: it is derived server-side from the proposer's own live-session binding
+ // (`proposer_session_id` + `proposer_session_binding`), whose recorded owner must be the caller's surface.
+ author_kind: z.enum(["human", "agent"]).optional(), proposer_session_id: z.string().regex(SESSION_ID_RE).optional(), proposer_session_binding: SESSION_BINDING_INPUT,
 }).strict();
 export const STEERING_ACKNOWLEDGE_INPUT = z.object({ directive_id: z.string().min(1).max(128), session_id: z.string().regex(SESSION_ID_RE), outcome: z.enum(STEERING_OUTCOMES), confirm: z.boolean().optional(), idempotency_key: STEERING_IDEMPOTENCY_KEY_INPUT, session_binding: SESSION_BINDING_INPUT }).strict();
 export const LIVE_SESSION_UPDATE_INPUT = z.object({
@@ -125,6 +129,14 @@ export class LiveSessionBoundary {
   }
   return this.remember({ invocation, access, snapshot: found.snapshot });
  }
+ /** The principal a proposer binding proves (F2): the owner surface recorded on the caller's own live-session binding, or null when the binding does not resolve or belongs to another surface. A caller can only ever propose as itself: the principal is read from the server-issued binding row, never asserted in the request. */
+ async resolveProposer(caller: LiveSessionCaller, sessionId: string, sessionBinding?: string): Promise<string | null> {
+  if (this.deps.authority === null || caller.surface === null) return null;
+  const access: LiveSessionAccess = { caller: { surface: caller.surface, isOperator: caller.isOperator }, sessionId, ...(sessionBinding === undefined ? {} : { sessionBinding }) };
+  const found = await this.read(access, "private-read");
+  if (!found.ok) return null;
+  return found.snapshot.ownerSurface === caller.surface ? found.snapshot.ownerSurface : null;
+ }
  private remember(value: CheckedCall): PreparedLiveCall { const token = Object.freeze({}) as PreparedLiveCall; this.prepared.set(token, value); return token; }
  checked(prepared: PreparedLiveCall): { access: LiveSessionAccess; snapshot: LiveSessionSnapshot } | null {
   const value = this.prepared.get(prepared); if (!value) throw new LiveSessionBoundaryError(liveSessionNotFound());
@@ -164,14 +176,23 @@ export type SteeringListResult = { status: "listed"; target_session_id: string; 
 export function steeringFailed(result: SteeringWriteResult): boolean { return result.status !== "queued" && result.status !== "acknowledged"; }
 function settingsFailure(wiring: SteeringWiring): { status: "misconfigured"; errors: SteeringConfigError[] } | null { return wiring.settingsErrors.length ? { status: "misconfigured", errors: [...wiring.settingsErrors] } : null; }
 type QueuedReply = { reply: SteeringWriteResult; freshlyQueued: boolean };
+/** The author a queue request carries (F2). Human is the historical default: the caller's transport-authenticated surface, never a request field. Agent authorship additionally requires the proposer's own session binding; the principal is that binding's server-recorded owner surface, admitted only when it is the caller's own surface. A proposer binding that does not resolve to the caller refuses the queue as not-found, like any other unproved live-session claim, before anything is queued or audited. */
+async function queueAuthor(wiring: SteeringWiring, caller: SteeringCaller, surface: string, input: SteeringQueueInput): Promise<{ principalId: string; kind: "human" | "agent" }> {
+ if (input.author_kind !== "agent") return { principalId: surface, kind: "human" };
+ if (input.proposer_session_id === undefined) throw new LiveSessionBoundaryError(liveSessionNotFound());
+ const principal = await wiring.boundary.resolveProposer(caller, input.proposer_session_id, input.proposer_session_binding);
+ if (principal === null) throw new LiveSessionBoundaryError(liveSessionNotFound());
+ return { principalId: principal, kind: "agent" };
+}
 export async function queueSteering(wiring: SteeringWiring, caller: SteeringCaller, input: SteeringQueueInput, dispatch?: PreparedLiveDispatch, transport: AuditTransport = "mcp"): Promise<SteeringWriteResult> {
  let outcome: QueuedReply;
  try { outcome = await wiring.executeLiveCall<QueuedReply>({ caller, tool: "steering_queue", args: input, operation: "operator-queue", sessionId: input.target_session_id, sessionBinding: input.session_binding, transport }, async () => {
   const failure = settingsFailure(wiring); if (failure) return { reply: failure, freshlyQueued: false }; const inbox = wiring.inbox; if (inbox === null) return { reply: { status: "not-configured" } as SteeringWriteResult, freshlyQueued: false };
   if (caller.surface === null) throw new LiveSessionBoundaryError(liveSessionNotFound());
   const surface = caller.surface; const key = input.idempotency_key;
-  if (key === undefined) return enqueueDirective(wiring, inbox, surface, input, wiring.newDirectiveId?.() ?? randomUUID());
-  return wiring.idempotency.serialize(surface, key, () => keyedQueue(wiring, inbox, surface, key, input));
+  const author = await queueAuthor(wiring, caller, surface, input);
+  if (key === undefined) return enqueueDirective(wiring, inbox, surface, input, wiring.newDirectiveId?.() ?? randomUUID(), undefined, author);
+  return wiring.idempotency.serialize(surface, key, () => keyedQueue(wiring, inbox, surface, key, input, author));
  }, dispatch); } catch (cause) { if (cause instanceof LiveSessionBoundaryError) { outcome = { reply: cause.refusal, freshlyQueued: false }; } else throw cause; }
  // A fresh queue wakes its session: the long-poll waiters are released and one hint is announced. Neither can fail the queue, which is already audited.
  if (outcome.freshlyQueued && outcome.reply.status === "queued") {
@@ -180,8 +201,8 @@ export async function queueSteering(wiring: SteeringWiring, caller: SteeringCall
  return outcome.reply;
 }
 /** Queues one directive as the inbox answers it. The reply carries no sequence: that is for keyed requests only. */
-async function enqueueDirective(wiring: SteeringWiring, inbox: SteeringInbox, surface: string, input: SteeringQueueInput, id: string, keyed?: SteeringKeyedRequest): Promise<QueuedReply> {
- const result = await inbox.enqueue({ id, author: { principalId: surface, kind: "human" }, createdAtMs: wiring.clock.nowMs(), priority: input.priority, targetSessionId: input.target_session_id, action: input.action, body: input.body, planRef: input.plan_ref, conflictsWithActivePlan: input.conflicts_with_active_plan }, keyed);
+async function enqueueDirective(wiring: SteeringWiring, inbox: SteeringInbox, surface: string, input: SteeringQueueInput, id: string, keyed?: SteeringKeyedRequest, author: { principalId: string; kind: "human" | "agent" } = { principalId: surface, kind: "human" }): Promise<QueuedReply> {
+ const result = await inbox.enqueue({ id, author, createdAtMs: wiring.clock.nowMs(), priority: input.priority, targetSessionId: input.target_session_id, action: input.action, body: input.body, planRef: input.plan_ref, conflictsWithActivePlan: input.conflicts_with_active_plan }, keyed);
  if (!result.ok) return { reply: { status: "refused", error: result.error }, freshlyQueued: false };
  return { reply: { status: "queued", directive_id: result.value.directive.id, target_session_id: result.value.directive.targetSessionId, queued_at_ms: result.value.queuedAtMs }, freshlyQueued: true };
 }
@@ -190,7 +211,7 @@ async function enqueueDirective(wiring: SteeringWiring, inbox: SteeringInbox, su
  * application carries its sequence. The inbox holds it while it is open; the durable log answers for it after a restart, open or
  * not. Another request under the key is refused and writes nothing.
  */
-async function keyedQueue(wiring: SteeringWiring, inbox: SteeringInbox, surface: string, key: string, input: SteeringQueueInput): Promise<QueuedReply> {
+async function keyedQueue(wiring: SteeringWiring, inbox: SteeringInbox, surface: string, key: string, input: SteeringQueueInput, author: { principalId: string; kind: "human" | "agent" } = { principalId: surface, kind: "human" }): Promise<QueuedReply> {
  const id = keyedDirectiveId(surface, key);
  const fingerprint = queueFingerprint(queueRequestFields(input));
  const held = inbox.get(id);
@@ -206,7 +227,7 @@ async function keyedQueue(wiring: SteeringWiring, inbox: SteeringInbox, surface:
   if (saved.deliverySequence === null) throw new Error("keyed queue saved without a delivery sequence");
   return { reply: { status: "queued", directive_id: saved.directiveId, target_session_id: saved.targetSessionId, queued_at_ms: saved.queuedAtMs, sequence: saved.deliverySequence }, freshlyQueued: false };
  }
- const queued = await enqueueDirective(wiring, inbox, surface, input, id, { surface, key, fingerprint });
+ const queued = await enqueueDirective(wiring, inbox, surface, input, id, { surface, key, fingerprint }, author);
  if (queued.reply.status !== "queued") return queued;
  return { reply: { ...queued.reply, sequence: deliverySequence(inbox, id) }, freshlyQueued: true };
 }
@@ -292,6 +313,8 @@ function auditUnavailable(cause: unknown): { status: "refused"; error: SteeringE
 async function acknowledgeSteeringEffect(wiring: SteeringWiring, input: SteeringAcknowledgeInput, prepared: PreparedLiveCall): Promise<SteeringWriteResult> {
  const checked = wiring.boundary.checked(prepared); if (checked === null) throw new LiveSessionBoundaryError(liveSessionNotFound());
  const failure = settingsFailure(wiring); if (failure) return failure; if (wiring.inbox === null) return { status: "not-configured" };
+ const ackSurface = checked.access.caller.surface;
+ if (ackSurface !== null && wiring.inbox.isAgentPrincipal(ackSurface)) return { status: "refused", error: { code: "agent-acknowledge-refused" } };
  const result = await wiring.inbox.acknowledge({ directiveId: input.directive_id, sessionId: checked.access.sessionId, outcome: input.outcome, confirm: input.confirm }, keyedAcknowledgementOf(input, checked.access.caller.surface, checked.access.sessionId));
  if (!result.ok) return { status: "refused", error: result.error };
  return { status: "acknowledged", directive_id: result.value.directive.id, outcome: input.outcome, confirmed: input.confirm === true };
