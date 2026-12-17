@@ -15,9 +15,11 @@
  * observe runs inside a database transaction. Moving it outside would separate the claim from the observation, so this
  * phase keeps the kit as it is. Replay safety rests on the observe key, not on exactly-once delivery.
  *
- * Documented gap: nothing in the service schedules the doc-refresh poll, so no event reaches {@link DocFormation.form}
- * in production. The producer needs operator input (see the report of phase 114). With SUBSTRATE_ANDA_DOCS off the service
- * builds no formation, so nothing is registered.
+ * The doc-refresh poll is scheduled by the MF14 producer (`anda-docs-producer.ts`): the service registers it under
+ * SUBSTRATE_ANDA_DOCS when an ingest is injected, and due docs are refreshed through the corpus pipeline. The producer
+ * does not call {@link DocFormation.form} — no references reader exists yet, so formation still runs only through the
+ * service's `formDocEvent` seam, for a caller that carries a doc's references. With SUBSTRATE_ANDA_DOCS off the service
+ * builds no formation and registers no producer.
  */
 import { docObserveInputs, type DocReference } from "./anda/graph-cognition.ts";
 import type { NexusPort } from "./anda/port.ts";

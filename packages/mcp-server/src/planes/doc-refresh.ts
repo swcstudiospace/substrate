@@ -233,6 +233,15 @@ export class DebounceCoalescer {
 		return out;
 	}
 
+	/** The oldest (smallest) cursor still pending, or null when nothing is pending. The producer's no-loss rule stores its cursor one below this, so a pending event is always re-delivered after a restart. */
+	oldestPendingCursor(): number | null {
+		let oldest: number | null = null;
+		for (const entry of this.pending.values()) {
+			if (oldest === null || entry.latest.cursor < oldest) oldest = entry.latest.cursor;
+		}
+		return oldest;
+	}
+
 	/** Every pending item regardless of window, cleared. For shutdown drains. */
 	flush(): DocRefreshEvent[] {
 		const out: DocRefreshEvent[] = [];

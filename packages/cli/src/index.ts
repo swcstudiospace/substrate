@@ -66,6 +66,7 @@ import { resolveBearer } from "./token.ts";
 import { docsTimeout, runDocs } from "./docs.ts";
 import { runDocsFeedback } from "./docs/feedback.ts";
 import { runDocsIngestAll } from "./docs/ingest-all.ts";
+import { runDocsDocRefresh } from "./docs/doc-refresh.ts";
 import { httpMemory, lessonsTimeout, runLessons } from "./lessons.ts";
 import { runSkills, skillsTimeout } from "./skills.ts";
 import { runLedger } from "./ledger.ts";
@@ -756,6 +757,19 @@ switch (command) {
 			);
 			break;
 		}
+		if (rest[0] === "doc-refresh") {
+			process.exit(
+				await runDocsDocRefresh(rest.slice(1), {
+					url: base(),
+					token: resolveBearer("claude-code", process.env) ?? undefined,
+					timeoutMs: docsTimeout(process.env.SUBSTRATE_DOCS_TIMEOUT_MS),
+					out: (text) => process.stdout.write(text),
+					err: (text) => process.stderr.write(text),
+					invokedFromCli: true,
+				}),
+			);
+			break;
+		}
 		if (rest[0] === "feedback") {
 			process.exit(
 				await runDocsFeedback(rest.slice(1), {
@@ -909,6 +923,7 @@ switch (command) {
 				"substrate docs ingest --dataset NAME --path PATH --source-url URL [--commit C] [--heading H] [--session I]\n" +
 				"substrate docs feedback <document> <verdict> [--session ID] [--json]\n" +
 				"substrate docs ingest-all --state-dir DIR [--roots DIR,DIR] [--group NAME] [--dry-run | --apply]\n" +
+				"substrate docs doc-refresh [--root DIR]   (one MF14 doc-refresh poll cycle, drained; needs SUBSTRATE_ANDA_DOCS=on; exit 0 done, 1 refused or dead-lettered, 2 usage)\n" +
 				"substrate index sweep [--apply] [--json]   (--apply also needs SUBSTRATE_INDEX_SWEEP=apply)\n" +
 				"substrate index migrate-health [--json]   (read-only: digest drift per key plus pending migrations, from SUBSTRATE_PG_URL when set; exit 0 no drift, 1 drift, 2 usage)\n" +
 				"substrate index archive [--out DIR] [--page-size N] | verify-archive <dir> | restore --scratch URL <dir>\n" +
