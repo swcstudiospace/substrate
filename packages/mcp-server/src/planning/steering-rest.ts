@@ -267,6 +267,9 @@ export function steeringHttpStatus(result: SteeringWriteResult | SteeringAcknowl
 			switch (result.error.code) {
 				case "principal-not-allowed":
 				case "agent-author-refused":
+				case "kind-principal-mismatch":
+				case "agent-action-not-allowed":
+				case "agent-acknowledge-refused":
 					return 403;
 				case "not-found":
 					return 404;
@@ -286,6 +289,8 @@ export function steeringHttpStatus(result: SteeringWriteResult | SteeringAcknowl
 					return 503;
 				case "invalid-directive":
 				case "invalid-acknowledgement":
+				case "agent-body-too-large":
+				case "agent-body-filtered":
 					return 400;
 			}
 	}
