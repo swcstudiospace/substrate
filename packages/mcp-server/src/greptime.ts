@@ -981,6 +981,11 @@ export class GreptimeClient {
 	 * {@link alterTtl}, which builds exactly one statement shape from validated
 	 * parts and goes to {@link send} directly.
 	 */
+	/** The doc-refresh poll's read seam (v1.17 phase 114, MF14): the statement executor the phase-102 poll loop was built against, handed out as a binding so no caller sends a statement itself — the store lock keeps statement-sending inside this client and the brief. */
+	docRefreshQuery(): (sql: string, params: { since: number }) => Promise<Array<Record<string, unknown>>> {
+		return (sql) => this.sql(sql);
+	}
+
 	async sql(statement: string, timeoutMs = this.timeoutMs, op: string = sqlOp(statement)): Promise<Array<Record<string, unknown>>> {
 		assertAppendOnly(statement);
 		return this.send(statement, timeoutMs, op);

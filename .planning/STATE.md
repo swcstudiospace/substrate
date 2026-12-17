@@ -1,14 +1,14 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.11 + D-program (focused PoC)
-milestone_name: Live Fabric Interop (Wave 9)
-current_phase: D1-D7 (focused program)
-current_phase_name: F7 15-repo ingest verification + steering test
-status: complete
-stopped_at: Program II T1-T10 shipped to feat/t7-t10-harden (PR #262, CI green, Greptile review infra-blocked) + D-program (D1-D7: TEI right-sized, Muse model choice, bridge hardening, standby parity, backlog)
-last_updated: "2026-12-05T07:00:00.000Z"
-last_activity: 2026-11-28
-last_activity_desc: D1 done (TEI 640MiB, 24h soak since 2026-12-05 06:35), D2/D6 suites green, D3/D4 code done, D5/D7 in flight
+milestone: v1.17 MF closure
+milestone_name: Memory fabric intelligence — MF closure
+current_phase: 114
+current_phase_name: Cognition wiring — MF14 doc-refresh producer
+status: in-progress (MF16 owner-held; v1.17 archive held)
+stopped_at: MF14 closed 2026-12-17 by the MF14 producer PR; MF7 closed #372, MF8 closed #370; MF16 remains open (owner-held: the Nexus port has no exact read)
+last_updated: "2026-12-17T06:30:00.000Z"
+last_activity: 2026-12-17
+last_activity_desc: MF14 doc-refresh producer shipped (service registration under SUBSTRATE_ANDA_DOCS, corpus ingest injected from the CLI, substrate docs doc-refresh operator command); v1.17 condition 3 now rests on MF16 alone
 state_head: 00cba654f18a3ce46d9dfd2584177236b3cf5ae
 progress:
   total_phases: 7
@@ -19,6 +19,12 @@ progress:
 ---
 
 # State
+
+## Milestone v1.17 MF closure (2026-12-17)
+
+- MF7 closed by #372 (greptime recall leg behind `SUBSTRATE_RECALL_GREPTIME`), MF8 closed by #370 (F20 parity feed caller), MF14 closed by the MF14 producer PR: the doc-refresh producer is registered in the service under `SUBSTRATE_ANDA_DOCS` with the corpus ingest injected across the CLI seam, and `substrate docs doc-refresh` runs one drained cycle on demand. Closure record: `phases/114-cognition-wiring/MF14-CLOSURE.md`.
+- MF16 remains open, owner-held: the Nexus port has no exact read, so the lane tally cannot be built or verified from this repo. Milestone condition 3 is therefore still unmet and the v1.17 archive has not run.
+- Audit: `milestones/v1.17-MILESTONE-AUDIT.md` (condition 3 progress addendum, 2026-12-17).
 
 ## Milestone v1.11 closeout (2026-11-28)
 

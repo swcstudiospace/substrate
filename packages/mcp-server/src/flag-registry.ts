@@ -1037,7 +1037,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	},
 	{ name: "SUBSTRATE_ANDA_LEDGER_THRESHOLD", kind: "number", plane: "recall", default: "0.5", allowed: "0..1 (a finite number in range, else the default)", unset: "0.5: a write is ledgered when its Nexus salience (formed/(formed+1) over the formation receipt) scores at or above it", readBy: "mcp-server/config.ts", documented: true, doc: "docs/anda-brain.md" },
 	{ name: "SUBSTRATE_ANDA_TIMEOUT_MS", kind: "number", plane: "recall", default: "4000", allowed: "100..120000 ms (clamped)", unset: "4000 ms per request", readBy: "mcp-server/config.ts", documented: true, doc: "docs/anda-brain.md" },
-	{ name: "SUBSTRATE_ANDA_DOCS", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no doc-formation consumer is registered, and no doc reference reaches the Nexus", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "SUBSTRATE_ANDA_DOCS", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no doc-formation consumer is registered, and no doc reference reaches the Nexus; the doc-refresh producer rides this flag, registering only when it is on", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_ANDA_ATTENTION", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: attention items are not ranked into steering directives, and no attention read reaches the Nexus", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_ANDA_PLAYBOOK", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no lane playbook is tallied and no playbook hint line is briefed", readBy: "mcp-server/config.ts", documented: false },
 	// phase-117c:begin

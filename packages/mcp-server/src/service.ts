@@ -8,7 +8,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { canonicalJson, decideClaim, type AuditTransport, type ClaimDecision } from "@substrate/audit";
 import { acceptsSigner, createRpc, formatMemo, headsRoot, hourEnd, hourIso, hourStart, isClosed, merkleRootHex, parseMemo, HOUR_MS, type Rpc, type SignerSet, type TransactionMemo } from "@substrate/ledger";
@@ -375,6 +375,10 @@ import type { DocRefreshEvent } from "./planes/doc-refresh.ts";
 import type { FabricStore, Publish } from "./fabric-outbox.ts";
 import type { LaneOutcome } from "./anda/session-cognition.ts";
 // phase-114b:end
+// phase-114c:begin
+import { registerDocRefreshProducer, runDocRefreshPollOnce as runDocRefreshPollOnceImpl, type DocRefreshCycleDeps, type DocRefreshPollOutcome } from "./anda-docs-producer.ts";
+import type { IngestFn } from "./planes/doc-refresh.ts";
+// phase-114c:end
 import { DEAD_LETTER_CAUSES, DeadLetterStore, EventBuffer, EVENT_DRAIN_TICK_MS, type DeadLetterCause, type EventDelivery } from "./event-buffer.ts";
 import { DeadLetterStore as DocRefreshDeadLetterStore } from "./event-dead-letter.ts";
 import {
@@ -1920,6 +1924,12 @@ export class Substrate {
 	/** v1.17 phase 114 (MF14): the docs formation over the fabric consumer kit; null with SUBSTRATE_ANDA_DOCS off, or with no fabric store to claim through. */
 	private readonly docFormation: DocFormation | null;
 	// phase-114b:end
+	// phase-114c:begin
+	/** v1.17 phase 114 (MF14): the doc-refresh producer's cycle dependencies, assembled in the constructor when every precondition holds; null when any is missing (each missing one logs its named line there). */
+	private readonly docRefreshCycle: DocRefreshCycleDeps | null;
+	/** v1.17 phase 114 (MF14): the registered doc-refresh job; null when the producer is not wired. Cancelled at shutdown, which drains the coalescer. */
+	private docRefreshJob: JobRegistration | null = null;
+	// phase-114c:end
 	/** The interval drain, started on the first parked entry and left unref'd so it never holds the process. */
 	private retainDrainTimer: ReturnType<typeof setInterval> | null = null;
 	/** Set while entries were parked under a non-closed breaker; the next live success replays the backlog early. */
@@ -1927,7 +1937,7 @@ export class Substrate {
 	/** Phase 76: the ledger event buffer (parked events awaiting retry) and the dead-letter store (events that never reached the ledger). */
 	private readonly eventBuffer: EventBuffer;
 	private readonly deadLetters: DeadLetterStore;
-	/** Doc-refresh dead-letter store (event-dead-letter's store, distinct from the event buffer's). Depth stays 0 until a DocRefresher is wired into it; that production integration is a separate step. */
+	/** Doc-refresh dead-letter store (event-dead-letter's store, distinct from the event buffer's). The MF14 producer's DocRefresher records into it (the phase-114c constructor wiring). */
 	private readonly docRefreshDeadLetters: DocRefreshDeadLetterStore;
 	/** Phase 85 (E4/E7): the TTL'd delegation queue and the per-worktree leader fence, both in-process, audited through the ledger. */
 	private readonly delegationQueue = new DelegationQueue();
@@ -2072,6 +2082,12 @@ export class Substrate {
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
 			docFormationStore?: FabricStore;
 			// phase-114b:end
+			// phase-114c:begin
+			/** MF14: the doc-refresh ingest the producer refreshes through (the CLI builds it over the corpus pipeline). No injection, no producer: the mcp-server cannot import the CLI's writer. */
+			docRefreshIngest?: IngestFn;
+			/** MF14: where the producer's durable cursor lives. Production derives it beside the event-buffer file; tests point it at a temp file. */
+			docRefreshCursorPath?: string;
+			// phase-114c:end
 			databendFetch?: FetchLike;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
@@ -2548,6 +2564,40 @@ export class Substrate {
 		// buffer file from a previous boot is hydrated now, and its tick starts when anything is parked.
 		this.deadLetters = new DeadLetterStore({ path: config.eventBuffer.deadLetterPath, max: config.eventBuffer.deadLetterMax });
 		this.docRefreshDeadLetters = new DocRefreshDeadLetterStore();
+		// phase-114c:begin
+		// MF14: the doc-refresh producer. Registered only when every precondition holds; each missing one logs
+		// its named line and registers nothing, so an unwired deployment is visible, never silently inert.
+		const docRefreshIngest = stores?.docRefreshIngest ?? null;
+		const docRefreshCursorPath =
+			stores?.docRefreshCursorPath ?? (config.eventBuffer.path !== null ? `${dirname(config.eventBuffer.path)}/doc-refresh-cursor.json` : null);
+		if (!config.andaCognition.docs) {
+			this.docRefreshCycle = null;
+		} else if (andaConfig === null || andaConfig.mode === "off") {
+			process.stderr.write("[substrate] anda docs: Anda is off or unconfigured; the doc-refresh producer is not registered\n");
+			this.docRefreshCycle = null;
+		} else if (this.greptime === null) {
+			process.stderr.write("[substrate] anda docs: no Greptime client; the doc-refresh producer is not registered\n");
+			this.docRefreshCycle = null;
+		} else if (docRefreshIngest === null) {
+			process.stderr.write("[substrate] anda docs: no doc-refresh ingest injected; the doc-refresh producer is not registered\n");
+			this.docRefreshCycle = null;
+		} else if (docRefreshCursorPath === null) {
+			process.stderr.write("[substrate] anda docs: no event-buffer path to place the doc-refresh cursor beside; the doc-refresh producer is not registered\n");
+			this.docRefreshCycle = null;
+		} else {
+			const greptime = this.greptime;
+			this.docRefreshCycle = {
+				query: greptime.docRefreshQuery(),
+				cursorPath: docRefreshCursorPath,
+				ingest: docRefreshIngest,
+				deadLetter: this.docRefreshDeadLetters,
+			};
+			this.docRefreshJob = registerDocRefreshProducer(true, {
+				...this.docRefreshCycle,
+				scheduler: stores?.jobScheduler ?? INTERVAL_JOB_SCHEDULER,
+			});
+		}
+		// phase-114c:end
 		this.eventBuffer = new EventBuffer({ path: config.eventBuffer.path, max: config.eventBuffer.max, maxAttempts: config.eventBuffer.maxAttempts, deadLetters: this.deadLetters });
 		if (this.eventBuffer.size() > 0) this.ensureEventDrainTimer();
 		// uplift-4 S5: the recall prefetcher (inert unless SUBSTRATE_BRIEF_RECALL is shadow or enforce) and the
@@ -5319,6 +5369,9 @@ export class Substrate {
 		// phase-114a:begin
 		if (options.abandon === true) this.stopAndaSleep();
 		// phase-114a:end
+		// phase-114c:begin
+		if (options.abandon === true) this.stopDocRefreshProducer();
+		// phase-114c:end
 		if (options.abandon === true && !this.retainOutbox.durable) this.retainOutbox.abandonAll();
 		await this.awaitTrackedRetains(Math.max(0, deadline - Date.now()));
 	}
@@ -5860,6 +5913,13 @@ export class Substrate {
 		return this.docFormation === null ? Promise.resolve([]) : this.docFormation.form(event, references);
 	}
 
+	// phase-114c:begin
+	/** v1.17 phase 114 (MF14): runs one doc-refresh poll cycle, drained, when the producer is wired; null when it is not (the constructor's named lines say which precondition failed). */
+	runDocRefreshPollOnce(): Promise<DocRefreshPollOutcome | null> {
+		return this.docRefreshCycle === null ? Promise.resolve(null) : runDocRefreshPollOnceImpl(this.docRefreshCycle);
+	}
+	// phase-114c:end
+
 	/** One refused Nexus write, logged once with its named reason. The reason is a closed code; the ids are the caller's own. */
 	private logAndaRefusal(what: string, reason: string): void {
 		process.stderr.write(redact(`[substrate] anda ${what} not observed: ${reason}\n`));
@@ -6181,6 +6241,14 @@ export class Substrate {
 		this.andaSleepJob = null;
 	}
 	// phase-114a:end
+
+	// phase-114c:begin
+	/** Stop the MF14 doc-refresh job's future runs; cancelling the registration drains the coalescer through the refresher rather than dropping its pending docs. */
+	private stopDocRefreshProducer(): void {
+		this.docRefreshJob?.cancel();
+		this.docRefreshJob = null;
+	}
+	// phase-114c:end
 
 	/** Start the event buffer's drain tick once. It is unref'd, so a parked event never holds the process. */
 	private ensureEventDrainTimer(): void {
