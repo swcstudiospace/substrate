@@ -294,6 +294,7 @@ import { corpusAnchorReply, corpusIngestReply, corpusPlanReply, corpusProofReply
 import { type CrossRepoDeps, type CrossRepoReply, crossRepoCompensateReply, crossRepoFanoutReply, crossRepoStatusReply } from "./cross-repo-ops.ts";
 import { describeRepoAllowlist, EMPTY_REPO_ALLOWLIST, repoAllowlistFromEnv } from "./repo-allowlist.ts";
 import { authorizeRepo, authorizeRepoPath, describeRepoScope, grantedRepos, isSurfaceName, REPO_REFUSAL_MESSAGES, repoRefusalPayload, type RepoRefusalReason, type RepoScopeRefusal, rowsInGrant } from "./repo-scope.ts";
+import { authorizeMemoryScope, canonicalMemoryScope, describeMemoryScope, MEMORY_SCOPE_ACCESSES, MEMORY_SCOPE_REFUSAL_MESSAGES, type MemoryAccess, type MemoryScopeConfig, type MemoryScopeGrantRecord, type MemoryScopeRefusalReason } from "./memory-scope.ts";
 import type { AnchorVerifier } from "./corpus/anchor.ts";
 import { CorpusRootKeeper, type RootClock } from "./corpus/root.ts";
 import type { CorpusStore } from "./corpus/store.ts";
@@ -1588,12 +1589,31 @@ function capReads(ids: string[], what: "graph" | "session", reasons: Set<string>
  * `graphLinked`, one per distinct session among the entries carrying a `source_event` under `causal`.
  * A dropped read leaves its part out and names why; the rest of the reply stands.
  */
-async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry[], links: LedgerLinkOptions): Promise<LedgerLinked> {
+async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry[], links: LedgerLinkOptions, allows?: (entry: MemoryEntry) => boolean): Promise<LedgerLinked> {
 	const reasons = new Set<string>();
-	const graphIdList = links.graphLinked === true ? entries.map((entry) => storedLedgerId(entry.graph_id)) : [];
-	const graphIds = capReads([...new Set(graphIdList.filter((id): id is string => id !== null))], "graph", reasons);
-	const sessionIdList = links.causal === true ? entries.map((entry) => (entry.source_event ? storedLedgerId(entry.session_id) : null)) : [];
-	const sessionIds = capReads([...new Set(sessionIdList.filter((id): id is string => id !== null))], "session", reasons);
+	const allowed = allows === undefined ? entries : entries.filter(allows);
+	const denied = allows === undefined ? [] : entries.filter((entry) => !allows(entry));
+	// A graph/session shared with a scope-less entry is cross-scope: expansion from an
+	// allowed seed must not read it, or its events (which carry no scope) would leak the
+	// denied scope's metadata to a caller with no read grant.
+	const sharedGraphIds = new Set(
+		denied.map((entry) => storedLedgerId(entry.graph_id)).filter((id): id is string => id !== null),
+	);
+	const sharedSessionIds = new Set(
+		denied.filter((entry) => entry.source_event).map((entry) => storedLedgerId(entry.session_id)).filter((id): id is string => id !== null),
+	);
+	const graphIdList = links.graphLinked === true ? allowed.map((entry) => storedLedgerId(entry.graph_id)) : [];
+	const graphIds = capReads(
+		[...new Set(graphIdList.filter((id): id is string => id !== null))].filter((id) => !sharedGraphIds.has(id)),
+		"graph",
+		reasons,
+	);
+	const sessionIdList = links.causal === true ? allowed.map((entry) => (entry.source_event ? storedLedgerId(entry.session_id) : null)) : [];
+	const sessionIds = capReads(
+		[...new Set(sessionIdList.filter((id): id is string => id !== null))].filter((id) => !sharedSessionIds.has(id)),
+		"session",
+		reasons,
+	);
 	const eventsByGraph = new Map<string, Array<Record<string, unknown>>>();
 	const rowsBySession = new Map<string, Array<Record<string, unknown>>>();
 	await Promise.all([
@@ -1626,7 +1646,7 @@ async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry
 		return rows === undefined ? entry : { ...entry, causal_chain: causalChain(rows, entry.source_event) };
 	};
 	return {
-		entries: links.causal === true ? entries.map(withChain) : entries,
+		entries: links.causal === true ? allowed.map(withChain) : [...allowed],
 		fields,
 		reasons: [...reasons],
 	};
@@ -1883,6 +1903,10 @@ export class Substrate {
 	private readonly shadowCounts = { searches: 0, moved: 0 };
 	/** Repository-scope refusals since this process started, by reason and by route: the counts `repoScopeStatus` reports. */
 	private readonly repoRefusalCounts = { byReason: new Map<string, number>(), byRoute: new Map<string, number>() };
+	/** Memory-scope refusals since this process started, by reason and by route: the counts `memoryScopeStatus` reports. */
+	private readonly memoryScopeRefusalCounts = { byReason: new Map<string, number>(), byRoute: new Map<string, number>() };
+	/** Grant records issued at runtime by `memory_scope_grant` (operator-only). In-process, like the refusal counts; the durable seed is `SUBSTRATE_MEMORY_SCOPE_GRANTS`, and each issuance is trailed on the ledger. */
+	private readonly memoryScopeRuntimeGrants: MemoryScopeGrantRecord[] = [];
 	private corpusRootKeeper: CorpusRootKeeper | null = null;
 	/** The manifest read behind a freshness refresh while it is in flight, shared by every refresh that overlaps it (phase 70). */
 	private corpusNewestRead: Promise<string | null> | null = null;
@@ -3476,7 +3500,7 @@ export class Substrate {
 				runReflectPass(
 					{
 						listSources: (startMs, endMs) => readStandingEntries(index, { sinceMs: startMs, untilMs: endMs, maxRows: MAINTENANCE_MAX_ROWS }),
-						writeMemory: (request) => this.writeMemory(request),
+						writeMemory: (request) => this.writeMemory(request, "substrate"),
 						emit: (event) => this.emit(event),
 					},
 					new Date(),
@@ -4084,8 +4108,8 @@ export class Substrate {
 	 * including an outage, because "memory.write raised" is not something an agent
 	 * mid-turn can act on and `denied: store.unavailable` is.
 	 */
-	async writeMemory(request: MemoryWriteRequest): Promise<MemoryWriteResult> {
-		return (await this.writeMemoryWithLeg(request)).result;
+	async writeMemory(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<MemoryWriteResult> {
+		return (await this.writeMemoryWithLeg(request, callerSurface)).result;
 	}
 
 	/**
@@ -4093,10 +4117,31 @@ export class Substrate {
 	 * is null when no forward was started (nothing accepted and verified). {@link writeMemory} returns the result alone and never
 	 * waits for the leg; a caller that must report the delivery (a digest) waits for it under its own bound.
 	 */
-	private async writeMemoryWithLeg(request: MemoryWriteRequest): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
+	private async writeMemoryWithLeg(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
 		// Reported on every reply, including the ones the gate never sees, so a caller
 		// always learns which surface its write was attributed to.
 		const writer = typeof request.writer === "string" ? request.writer.trim() : "";
+		// F14: a registered scope is its owner's, or needs a write grant covering it. The gate runs
+		// before the store check so the refusal is the same whether or not the index is up, and a
+		// refused write stores nothing. The gate authorizes the authenticated caller
+		// surface, never the request-supplied writer — a writer field alone never
+		// satisfies the owner check.
+		const scopeGate = this.memoryScopeGate("memory_write", callerSurface, typeof request.scope === "string" ? request.scope : undefined, "write");
+		if (scopeGate !== null) {
+			return {
+				result: {
+					outcome: "denied",
+					reason: scopeGate,
+					remedy:
+						"this scope is registered to another surface and the writer holds no write grant for it. " +
+						"Ask the scope's owner for a grant (an operator issues it with memory_scope_grant), or write at a scope you own. Nothing was stored.",
+					verified_persisted: false,
+					idempotency_key: "",
+					writer,
+				},
+				leg: null,
+			};
+		}
 		if (!this.index) {
 			return {
 				result: {
@@ -4509,6 +4554,12 @@ export class Substrate {
 		repo?: string,
 		ledger: LedgerLinkOptions = {},
 	): Promise<MemorySearchReply> {
+		// F14: a search that names a registered scope the caller holds no read grant for is refused
+		// before the cache, so a cached reply can never answer it.
+		const scopeGate = this.memoryScopeGate("memory_search", surface, scope, "read");
+		if (scopeGate !== null) {
+			return { entries: [], derived: [], degraded: true, notice: UNTRUSTED_MEMORY_NOTICE, reason: scopeGate };
+		}
 		const read = this.memoryRead(surface, includeExpired, repo);
 		const callerRepo = read.repo ?? null;
 		const merged = await this.cache.getOrLoad({
@@ -4586,14 +4637,28 @@ export class Substrate {
 			},
 		});
 		// phase-113b: MF10 `because` lines ride the merged answer; off, `withBecause` returns it unchanged.
-		const reply = await this.withRecallId(await this.withBecause(merged), query, surface);
+		const mergedReply = await this.withRecallId(await this.withBecause(merged), query, surface);
+		// F14: an unscoped search must not carry entries or derived hits from a registered scope the
+		// caller holds no read grant for. Applied after the cache, like the recall filter, so a cached
+		// reply is judged under the grants in force now.
+		const filteredEntries = mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
+		const reply: MemorySearchReply = {
+			...mergedReply,
+			entries: filteredEntries,
+			derived: mergedReply.derived.filter((hit) => this.memoryScopeAllows(surface, hit.scope, "read")),
+		};
+		// `because` walks source events of the unfiltered set; drop it when the scope filter
+		// pruned entries so it cannot carry another scope's metadata.
+		if (filteredEntries.length !== mergedReply.entries.length) delete reply.because;
 		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
-		const linked = await ledgerLinks(this.greptime, merged.entries, ledger);
+		// F-4: ledger events carry no scope, so when the caller lacks read on any registered scope the expansion can disclose denied-scope data (even off-slice). Drop it.
+		if (this.memoryScopeDropsLedger(surface)) return reply;
+		const linked = await ledgerLinks(this.greptime, mergedReply.entries, ledger, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...reply,
-			entries: linked.entries,
+			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
 			...linked.fields,
-			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
+			...(linked.reasons.length > 0 ? { degraded: true, reason: [reply.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
 	}
 
@@ -4974,6 +5039,9 @@ export class Substrate {
 	 */
 	async searchMemoryPage(request: MemorySearchRequest, surface = "unattributed"): Promise<MemorySearchPageReply> {
 		const search = parseMemorySearch(request);
+		// F14: a page that names a registered scope the caller holds no read grant for is refused.
+		const scopeGate = this.memoryScopeGate("memory_search", surface, search.scope, "read");
+		if (scopeGate !== null) return { entries: [], next: null, degraded: true, reason: scopeGate };
 		const read = this.memoryRead(surface, request.include_expired, request.repo);
 		const page = await this.cache.getOrLoad({
 			klass: "memory-search",
@@ -4987,11 +5055,15 @@ export class Substrate {
 			},
 		});
 		const links: LedgerLinkOptions = { graphLinked: request.graph_linked, causal: request.causal };
-		if (links.graphLinked !== true && links.causal !== true) return page;
-		const linked = await ledgerLinks(this.greptime, page.entries, links);
+		// F14: a page must not carry entries from a registered scope the caller holds no read grant for.
+		const visiblePage: MemorySearchPageReply = { ...page, entries: page.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")) };
+		if (links.graphLinked !== true && links.causal !== true) return visiblePage;
+		// F-5: same off-page disclosure via scope-less ledger events — drop expansion when any registered scope is unreadable.
+		if (this.memoryScopeDropsLedger(surface)) return visiblePage;
+		const linked = await ledgerLinks(this.greptime, page.entries, links, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
-			...page,
-			entries: linked.entries,
+			...visiblePage,
+			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: linked.reasons.join("; ") } : {}),
 		};
@@ -5325,7 +5397,7 @@ export class Substrate {
 		});
 		// A cached answer was filtered under the grants in force when it was loaded, so the grants in force now decide what it may carry.
 		const caller = { surface, repo: callerRepo, granted: this.memoryGrant(callerSurface) };
-		const results = reply.results.filter((hit) => visibleToCaller(hit.scope, hit.repo, caller));
+		const results = reply.results.filter((hit) => visibleToCaller(hit.scope, hit.repo, caller) && this.memoryScopeAllows(callerSurface, hit.scope, "read"));
 		return results.length === reply.results.length ? reply : { ...reply, results };
 	}
 
@@ -9097,7 +9169,7 @@ export class Substrate {
 		for (const part of splitDigestRetain(input.repo, input.text)) {
 			const waitMs = budgetMs === undefined ? undefined : Math.max(0, budgetMs - (Date.now() - started));
 			const outcome = await retainDigestOutcome(
-				{ write: (request) => this.writeMemoryWithLeg(request), waitMs },
+				{ write: (request) => this.writeMemoryWithLeg(request, input.surface), waitMs },
 				{
 					scope: `repo:${input.repo}`,
 					kind: "fact",
@@ -9565,6 +9637,117 @@ export class Substrate {
 			throw new Error("repo-scope status body is not an object after redaction");
 		}
 		return { status: 200, body: redacted as Record<string, unknown> };
+	}
+
+	/** The memory-scope state the gates decide on: the configured registry and grants, plus the grants issued at runtime. */
+	private memoryScopeState(): MemoryScopeConfig {
+		return { registry: this.config.memoryScope.registry, grants: [...this.config.memoryScope.grants, ...this.memoryScopeRuntimeGrants] };
+	}
+
+	private noteMemoryScopeRefusal(route: string, reason: MemoryScopeRefusalReason): void {
+		this.memoryScopeRefusalCounts.byReason.set(reason, (this.memoryScopeRefusalCounts.byReason.get(reason) ?? 0) + 1);
+		this.memoryScopeRefusalCounts.byRoute.set(route, (this.memoryScopeRefusalCounts.byRoute.get(route) ?? 0) + 1);
+	}
+
+	/**
+	 * Whether `surface` may perform `access` on `scope` under the memory-scope registry. An
+	 * unregistered (legacy) scope, a missing scope and an unclassifiable scope are all allowed:
+	 * registering a scope is what brings it under governance (F14, additive).
+	 */
+	private memoryScopeAllows(surface: string | null, scope: string | undefined, access: MemoryAccess): boolean {
+		if (scope === undefined) return true;
+		const canonical = canonicalMemoryScope(scope);
+		if (canonical === null) return true;
+		return authorizeMemoryScope(this.memoryScopeState(), isSurfaceName(surface) ? surface : null, canonical, access).ok;
+	}
+
+	/** Whether ledger expansion must be dropped for `surface`: any registered scope it lacks read for makes scope-less ledger events unsafe (F-4/F-5). */
+	private memoryScopeDropsLedger(surface: string | null): boolean {
+		const cfg = this.memoryScopeState();
+		for (const scope of cfg.registry.keys()) if (!this.memoryScopeAllows(surface, scope, "read")) return true;
+		return false;
+	}
+
+	/** The refusal reason for an access the registry refuses, or null when it is allowed. A refusal is counted for `memoryScopeStatus`. */
+	private memoryScopeGate(route: string, surface: string | null, scope: string | undefined, access: MemoryAccess): MemoryScopeRefusalReason | null {
+		if (scope === undefined) return null;
+		const canonical = canonicalMemoryScope(scope);
+		if (canonical === null) return null;
+		const gate = authorizeMemoryScope(this.memoryScopeState(), isSurfaceName(surface) ? surface : null, canonical, access);
+		if (gate.ok) return null;
+		this.noteMemoryScopeRefusal(route, gate.reason);
+		return gate.reason;
+	}
+
+	/**
+	 * The `memory_scope_status` tool: the operator-only, read-only view of the memory scope, in the
+	 * `repo_scope_status` shape. A non-operator is refused 403 before anything is described, so the
+	 * reply never leaks registry, owner or grant names to a caller that may not see them. The whole
+	 * body passes through `redact` before it is returned.
+	 */
+	memoryScopeStatus(callerSurface: Surface | null, isOperator: boolean): { status: number; body: Record<string, unknown> } {
+		void callerSurface;
+		if (!isOperator) {
+			return { status: 403, body: { ok: false, reason: "operator-required", problem: "memory scope status is operator-only; nothing was described" } };
+		}
+		const body = {
+			ok: true,
+			...describeMemoryScope(this.memoryScopeState(), {
+				byReason: Object.fromEntries(this.memoryScopeRefusalCounts.byReason),
+				byRoute: Object.fromEntries(this.memoryScopeRefusalCounts.byRoute),
+			}),
+		};
+		const redacted: unknown = JSON.parse(redact(JSON.stringify(body)));
+		if (redacted === null || typeof redacted !== "object" || Array.isArray(redacted)) {
+			throw new Error("memory-scope status body is not an object after redaction");
+		}
+		return { status: 200, body: redacted as Record<string, unknown> };
+	}
+
+	/**
+	 * The `memory_scope_grant` tool: issue a sharing grant for a registered memory scope. Owner-only
+	 * in posture — the caller must hold the operator credential class, exactly as the repo-scope
+	 * grants' configuration does — and a non-operator attempt refuses typed and writes no grant. A
+	 * grant for an unregistered scope is refused the same way: registering a scope is an operator's
+	 * configuration act, not something a grant can improvise. An issued grant is recorded in-process,
+	 * trailed on the ledger, and answers with its full record (granted_by, granted_at).
+	 */
+	async memoryScopeGrant(callerSurface: Surface | null, isOperator: boolean, input: { scope?: unknown; grantee?: unknown; access?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!isOperator) {
+			return { status: 403, body: { ok: false, reason: "operator-required", problem: "memory scope grants are owner-only; no grant was written" } };
+		}
+		const canonical = canonicalMemoryScope(input.scope);
+		if (canonical === null || canonical !== input.scope) {
+			return { status: 400, body: { ok: false, reason: "invalid-scope", problem: "the grant names a scope that is not a canonical memory scope; no grant was written" } };
+		}
+		if (!this.memoryScopeState().registry.has(canonical)) {
+			this.noteMemoryScopeRefusal("memory_scope_grant", "memory-scope-not-registered");
+			return { status: 403, body: { ok: false, error: "memory-scope-not-registered", problem: MEMORY_SCOPE_REFUSAL_MESSAGES["memory-scope-not-registered"] } };
+		}
+		const grantee = typeof input.grantee === "string" ? input.grantee : null;
+		if (!isSurfaceName(grantee)) {
+			return { status: 400, body: { ok: false, reason: "invalid-grantee", problem: "the grant names a grantee that is not a surface; no grant was written" } };
+		}
+		if (typeof input.access !== "string" || !(MEMORY_SCOPE_ACCESSES as readonly string[]).includes(input.access)) {
+			return { status: 400, body: { ok: false, reason: "invalid-access", problem: "the grant names no access (read | write | read-write); no grant was written" } };
+		}
+		const grant: MemoryScopeGrantRecord = {
+			scope: canonical,
+			grantee,
+			access: input.access as MemoryScopeGrantRecord["access"],
+			granted_by: callerSurface ?? "operator",
+			granted_at: new Date().toISOString(),
+		};
+		this.memoryScopeRuntimeGrants.push(grant);
+		if (callerSurface !== null) {
+			await this.emit({
+				surface: callerSurface,
+				kind: "note",
+				summary: `memory scope granted: ${grant.scope} to ${grant.grantee} (${grant.access})`,
+				payload: { action: "memory.scope-granted", scope: grant.scope, grantee: grant.grantee, access: grant.access, granted_by: grant.granted_by, granted_at: grant.granted_at },
+			}).catch(() => undefined);
+		}
+		return { status: 200, body: { ok: true, grant: { ...grant } } };
 	}
 
 	/**

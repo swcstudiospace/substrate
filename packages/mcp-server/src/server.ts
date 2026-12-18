@@ -1597,7 +1597,7 @@ export function createHttpServer(
 				const result = await substrate.writeMemory({
 					...(body as object),
 					writer: memoryWriter(surface, body.writer),
-				} as Parameters<Substrate["writeMemory"]>[0]);
+				} as Parameters<Substrate["writeMemory"]>[0], surface);
 				sendJson(res, memoryWriteStatus(result), result);
 				return;
 			}

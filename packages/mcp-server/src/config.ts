@@ -47,6 +47,7 @@ import { DEFAULT_DEAD_LETTER_MAX, DEFAULT_EVENT_BUFFER_MAX, DEFAULT_EVENT_BUFFER
 import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES, isSwarmSurface, type EventIdempotencyMode, type MemoryExpiryMode, type Surface } from "./types.ts";
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
+import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-117c:end
@@ -692,6 +693,11 @@ export interface SubstrateConfig {
 	 */
 	repoScope: RepoScope;
 	/**
+	 * F14 (SPE-51519): the registered memory scopes and their sharing grants, from `SUBSTRATE_MEMORY_SCOPE_REGISTRY`
+	 * and `SUBSTRATE_MEMORY_SCOPE_GRANTS`. An empty registry governs nothing; a malformed value refuses the boot.
+	 */
+	memoryScope: MemoryScopeConfig;
+	/**
 	 * Surfaces allowed to call `desktop_run`, from `SUBSTRATE_DESKTOP_SURFACES`.
 	 *
 	 * The operator allowlist is the only gate (D30-01): unset or empty means
@@ -1232,6 +1238,13 @@ function repoScopeOrRefuse(env: Record<string, string | undefined>): RepoScope {
 	return parsed.value;
 }
 
+/** The memory scope from the environment. A problem is a boot refusal: a registry that cannot be read must not default to ungoverned. */
+function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
+	const parsed = memoryScopeFromEnv(env);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
+	return parsed.value;
+}
+
 /**
  * bearer token → surface, from every `SUBSTRATE_TOKEN_*` variable.
  *
@@ -1584,6 +1597,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		...skillsGovernanceFromEnv(env.SUBSTRATE_SKILLS_GOVERNANCE),
 		// Phase 72
 		repoScope: repoScopeOrRefuse(env),
+		// F14 (SPE-51519)
+		memoryScope: memoryScopeOrRefuse(env),
 		// Phase 68
 		worktreeRegistry: {
 			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",
