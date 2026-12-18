@@ -24,6 +24,9 @@
  *   process rebuilds the inbox with {@link SteeringInbox.restore} from rows the sink read back, and never re-audits
  *   them. {@link SteeringInbox.expireStale} closes every directive that stayed queued past the acknowledgement TTL
  *   with a system acknowledgement (`declined`, reason `timeout`), audited before the directive leaves the pending set.
+ *   An expiry pass first reads the log's still-open directives back through the sink's read port, so a directive a
+ *   boot restore failed to load — or one queued by a process that has since stopped — is still closed at its
+ *   deadline instead of being stranded outside the in-memory inbox for the life of this process.
  * - No file writes. Nothing in this module touches the filesystem.
  *
  * Every mutating call runs under one lock, so audit order, rate tokens and state never interleave.
@@ -94,6 +97,10 @@ export const DEFAULT_STEERING_EXPIRY_SWEEP_S = 60;
 export const STEERING_EXPIRY_SWEEP_BOUNDS_S = { min: 1, max: 3_600 } as const;
 /** One expiry pass closes at most this many directives, so the inbox lock is never held for an unbounded run. */
 export const STEERING_EXPIRY_BATCH = 100;
+/** The most still-open directives one expiry pass reads back from the durable log before closing what is due. */
+export const STEERING_READ_BACK_LIMIT = 1_000;
+/** The failure code a sink built without a read port answers a read with (`steering-store.ts`): nothing to read back, not a failure. */
+const STEERING_READ_UNAVAILABLE_CODE = "READ_UNAVAILABLE";
 
 const RATE_WINDOW_MS = 60_000;
 /** The sequence of the first legacy row a restore loads. Stored sequences are at least 1, so legacy rows count up from here and stay below all of them. */
@@ -226,6 +233,11 @@ export type SteeringAuditEntry =
 			idempotency?: SteeringKeyedRequest;
 	  };
 
+/** The answer of {@link SteeringHistorySink.readOpenDirectives}: the still-open directives, or the read's failure code. */
+export type SteeringOpenReadResult =
+	| { ok: true; value: { entries: readonly unknown[]; truncated: boolean } }
+	| { ok: false; error: { code: string } };
+
 /** The append-only history port (the `HistorySink` shape of phase 52, typed for steering entries). */
 export interface SteeringHistorySink {
 	append(entry: SteeringAuditEntry): Promise<void>;
@@ -245,6 +257,15 @@ export interface SteeringHistorySink {
 	 * a sink with no durable store has none, and the inbox's own per-session counter starts at 1. A rejection is an audit failure.
 	 */
 	maxDeliverySequenceFor?(sessionId: string): Promise<number>;
+	/**
+	 * The durable log's still-open directives (queued and never acknowledged), oldest first, at most `limit` of
+	 * them. Optional: a sink with no durable store has none. {@link SteeringInbox.expireStale} reads them back
+	 * before every pass and restores what it does not already hold, so the acknowledgement deadline reaches
+	 * directives this process never loaded. A sink built without a read port answers `ok: false` with the code
+	 * `READ_UNAVAILABLE`, which the inbox treats as "nothing to read back", never as a failure. Any other
+	 * failure is reported, never guessed.
+	 */
+	readOpenDirectives?(options: { limit: number }): Promise<SteeringOpenReadResult>;
 }
 
 export interface SteeringClock {
@@ -491,6 +512,9 @@ export class SteeringInbox {
 	 * sink before the directive leaves the pending set. The audited time is the deadline (`queuedAtMs + ttl`), not
 	 * `nowMs`, so two processes expiring one directive write the same payload and the second sees a same-hash repeat.
 	 * A directive is due when `nowMs - queuedAtMs >= ttl`. Running it again changes nothing.
+	 * Before the pass, the sink's open directives are read back (see {@link SteeringHistorySink.readOpenDirectives}),
+	 * so the pass also closes directives this process never loaded; a read-back failure other than a missing
+	 * read port rejects the pass, and the caller's next pass tries again.
 	 */
 	expireStale(nowMs: number): Promise<SteeringExpiryReport> {
 		if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new RangeError("nowMs must be a non-negative integer");
@@ -628,6 +652,10 @@ export class SteeringInbox {
 
 	private async doExpireStale(nowMs: number): Promise<SteeringExpiryReport> {
 		const ttlMs = this.deps.policy.ackTtlMs ?? null;
+		// The deadline can only close what the inbox holds. Read the log's open directives back first, so one
+		// this process never loaded — a boot restore that failed or was cut short, a directive queued by a
+		// process that has since stopped — is closed by this pass instead of stranded outside the inbox.
+		if (ttlMs !== null) await this.readBackOpenDirectives();
 		const report: SteeringExpiryReport = { ttlMs, checked: 0, expired: [], adopted: [], failed: [], deferred: 0 };
 		const due: Array<Extract<SteeringRecord, { state: "queued" }>> = [];
 		for (const record of this.records.values()) {
@@ -677,6 +705,25 @@ export class SteeringInbox {
 		}
 		report.deferred = due.length - attempted;
 		return report;
+	}
+
+	/**
+	 * Restores the durable log's open directives this inbox does not already hold, through the sink's optional
+	 * read port. Idempotent and never audits: a pass that finds nothing new costs one bounded read, and a
+	 * directive already held (or already acknowledged here) is left exactly as it stands. A sink with no read
+	 * port — or one built without a reader, which answers `READ_UNAVAILABLE` — has nothing to read back. Any
+	 * other read failure is thrown, so the pass fails loudly and the next pass tries again: expiring only what
+	 * the inbox happens to hold, in silence, is how a directive outlives its deadline unnoticed.
+	 */
+	private async readBackOpenDirectives(): Promise<void> {
+		const read = this.deps.history.readOpenDirectives;
+		if (read === undefined) return;
+		const result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT });
+		if (!result.ok) {
+			if (result.error.code === STEERING_READ_UNAVAILABLE_CODE) return;
+			throw new Error(`steering expiry read-back failed (${result.error.code})`);
+		}
+		this.doRestore(result.value.entries);
 	}
 
 	/** Append with the bounded retry, except that a conflict is final: the same key and payload will conflict again. */
