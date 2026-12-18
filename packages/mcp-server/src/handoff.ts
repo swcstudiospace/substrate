@@ -299,8 +299,14 @@ export function buildHandoff(input: HandoffInput): HandoffPacket {
 	return fitPacket(packet);
 }
 
-/** The bytes a signature covers: the whole packet, with only `value` removed. */
-function signingInput(packet: HandoffPacket, header: Omit<HandoffSignature, "value">): string {
+/**
+ * The bytes a signature covers: the whole body, with only `value` removed.
+ *
+ * Generic over the signed body (F17): a handoff packet is one body, an
+ * identity attestation is another, and the one signer covers both — the
+ * canonicalisation is the body's own fields, whatever they are.
+ */
+function signingInput<T extends { signature: HandoffSignature | null }>(packet: T, header: Omit<HandoffSignature, "value">): string {
 	return canonicalJson({ ...packet, signature: header });
 }
 
@@ -316,7 +322,7 @@ export interface SigningKey {
  * moving it, and the key id is too, so a verifier cannot be pointed at a
  * different key than the signer used.
  */
-export function signHandoff(packet: HandoffPacket, signer: SigningKey | null, now = new Date()): HandoffPacket {
+export function signHandoff<T extends { signature: HandoffSignature | null }>(packet: T, signer: SigningKey | null, now = new Date()): T {
 	if (!signer) return { ...packet, signature: null };
 	const header = { alg: HANDOFF_ALG, key_id: signer.key_id, signed_at: now.toISOString() } as const;
 	const value = createHmac("sha256", signer.key).update(signingInput(packet, header)).digest("hex");

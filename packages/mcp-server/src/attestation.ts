@@ -22,7 +22,7 @@
  * accepts a caller-supplied count: {@link buildTrackRecord} only summarises
  * the id lists the stores returned.
  */
-import { signHandoff, verifyHandoff, type HandoffPacket, type HandoffSignature, type HandoffVerdict, type SigningKey } from "./handoff.ts";
+import { signHandoff, verifyHandoff, type HandoffSignature, type HandoffVerdict, type SigningKey } from "./handoff.ts";
 import type { Surface } from "./types.ts";
 
 export const ATTESTATION_VERSION = 1 as const;
@@ -119,7 +119,9 @@ export function buildAttestation(input: {
  * Returns the attestation unsigned when no signer is configured.
  */
 export function signAttestation(attestation: IdentityAttestation, signer: SigningKey | null, now = new Date()): IdentityAttestation {
-	const signed = signHandoff(attestation as unknown as HandoffPacket, signer, now) as unknown as IdentityAttestation;
+	// `signHandoff` is generic over the signed body, so the attestation goes
+	// through it whole — no re-typed copy, no second HMAC implementation.
+	const signed = signHandoff(attestation, signer, now);
 	return { ...signed, key_id: signed.signature?.key_id ?? attestation.key_id };
 }
 

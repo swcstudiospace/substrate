@@ -157,7 +157,7 @@ describe("the service's attestation issuance", () => {
 		const greptime = {
 			queryEvents: async (_query: EventQuery) => [row({ id: "evt_1" }), row({ id: "evt_2" }), row({ id: "evt_3" })],
 		};
-		return new Substrate(loadConfig(SIGNING_ENV), { index: index as never, greptime: greptime as never });
+		return new Substrate(loadConfig(SIGNING_ENV), { index: index as never, greptime: greptime as never, steering: { history: null, liveSessions: null } });
 	}
 
 	test("session_registry with a surface attests counts computed from the stores, not from any caller input", async () => {
