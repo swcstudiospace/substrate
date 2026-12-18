@@ -1589,12 +1589,31 @@ function capReads(ids: string[], what: "graph" | "session", reasons: Set<string>
  * `graphLinked`, one per distinct session among the entries carrying a `source_event` under `causal`.
  * A dropped read leaves its part out and names why; the rest of the reply stands.
  */
-async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry[], links: LedgerLinkOptions): Promise<LedgerLinked> {
+async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry[], links: LedgerLinkOptions, allows?: (entry: MemoryEntry) => boolean): Promise<LedgerLinked> {
 	const reasons = new Set<string>();
-	const graphIdList = links.graphLinked === true ? entries.map((entry) => storedLedgerId(entry.graph_id)) : [];
-	const graphIds = capReads([...new Set(graphIdList.filter((id): id is string => id !== null))], "graph", reasons);
-	const sessionIdList = links.causal === true ? entries.map((entry) => (entry.source_event ? storedLedgerId(entry.session_id) : null)) : [];
-	const sessionIds = capReads([...new Set(sessionIdList.filter((id): id is string => id !== null))], "session", reasons);
+	const allowed = allows === undefined ? entries : entries.filter(allows);
+	const denied = allows === undefined ? [] : entries.filter((entry) => !allows(entry));
+	// A graph/session shared with a scope-less entry is cross-scope: expansion from an
+	// allowed seed must not read it, or its events (which carry no scope) would leak the
+	// denied scope's metadata to a caller with no read grant.
+	const sharedGraphIds = new Set(
+		denied.map((entry) => storedLedgerId(entry.graph_id)).filter((id): id is string => id !== null),
+	);
+	const sharedSessionIds = new Set(
+		denied.filter((entry) => entry.source_event).map((entry) => storedLedgerId(entry.session_id)).filter((id): id is string => id !== null),
+	);
+	const graphIdList = links.graphLinked === true ? allowed.map((entry) => storedLedgerId(entry.graph_id)) : [];
+	const graphIds = capReads(
+		[...new Set(graphIdList.filter((id): id is string => id !== null))].filter((id) => !sharedGraphIds.has(id)),
+		"graph",
+		reasons,
+	);
+	const sessionIdList = links.causal === true ? allowed.map((entry) => (entry.source_event ? storedLedgerId(entry.session_id) : null)) : [];
+	const sessionIds = capReads(
+		[...new Set(sessionIdList.filter((id): id is string => id !== null))].filter((id) => !sharedSessionIds.has(id)),
+		"session",
+		reasons,
+	);
 	const eventsByGraph = new Map<string, Array<Record<string, unknown>>>();
 	const rowsBySession = new Map<string, Array<Record<string, unknown>>>();
 	await Promise.all([
@@ -1627,7 +1646,7 @@ async function ledgerLinks(greptime: GreptimeClient | null, entries: MemoryEntry
 		return rows === undefined ? entry : { ...entry, causal_chain: causalChain(rows, entry.source_event) };
 	};
 	return {
-		entries: links.causal === true ? entries.map(withChain) : entries,
+		entries: links.causal === true ? allowed.map(withChain) : [...allowed],
 		fields,
 		reasons: [...reasons],
 	};
@@ -4626,9 +4645,14 @@ export class Substrate {
 			...mergedReply,
 			entries: mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
 			derived: mergedReply.derived.filter((hit) => this.memoryScopeAllows(surface, hit.scope, "read")),
+			// `because` walks source events of the unfiltered set; drop it when the
+			// scope filter pruned entries so it cannot carry another scope's metadata.
+			...(mergedReply.entries.length !== mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")).length && mergedReply.because !== undefined
+				? { because: undefined }
+				: {}),
 		};
 		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
-		const linked = await ledgerLinks(this.greptime, reply.entries, ledger);
+		const linked = await ledgerLinks(this.greptime, mergedReply.entries, ledger, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...reply,
 			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
@@ -5033,7 +5057,7 @@ export class Substrate {
 		// F14: a page must not carry entries from a registered scope the caller holds no read grant for.
 		const visiblePage: MemorySearchPageReply = { ...page, entries: page.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")) };
 		if (links.graphLinked !== true && links.causal !== true) return visiblePage;
-		const linked = await ledgerLinks(this.greptime, visiblePage.entries, links);
+		const linked = await ledgerLinks(this.greptime, page.entries, links, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...visiblePage,
 			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),

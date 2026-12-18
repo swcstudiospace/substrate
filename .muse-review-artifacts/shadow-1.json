@@ -1,19 +1,19 @@
 {
-  "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
+  "briefHash": "3280ed085f95385d52e0e938d53fafe64e2db5336dd0ede5cc8584f3170c8f53",
   "verdict": {
-    "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
+    "briefHash": "3280ed085f95385d52e0e938d53fafe64e2db5336dd0ede5cc8584f3170c8f53",
     "repo": "swcstudiospace/substrate",
     "pr": 378,
-    "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
+    "headSha": "31d60923772acfefc17deb970d497a3f99eee031",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 0,
+      "openMajors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 378,
-        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries a",
-        "body": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries and linked.fields without re-filtering, so an unscoped memory_search with graph_linked/causal=true by a surface without a read grant can receive entries from a registered scope owned by another surface via ledger expansion",
+        "headSha": "31d60923772acfefc17deb970d497a3f99eee031",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "In `searchMemory` the merged entries/derived are filtered with `memoryScopeAllows` and the ledger seed is the filtered set, but the reply is built as `{...reply, entries: linked.entries.filter(...), .",
+        "body": "In `searchMemory` the merged entries/derived are filtered with `memoryScopeAllows` and the ledger seed is the filtered set, but the reply is built as `{...reply, entries: linked.entries.filter(...), ...linked.fields, ...}`: `linked.fields` (derived/causal linkage output) is spread unfiltered after the entry filter, so ledger targets in a registered scope not granted to the caller can still surface through the non-entry fields.\n\nChain: 1. Attacker authenticates as surface S with no read grant for registered scope T owned by victim V. 2. Attacker calls `memory_search` with no scope set (so pre-cache `memoryScopeGate` is skipped) and `graph_linked=true`/`causal=true` matching an entry S can see that the ledger links to a T entry. 3. Post-cache `memoryScopeAllows` filters seed entries/derived, but `ledgerLinks` expands from that seed into un-granted T records. 4. `linked.entries` is re-filtered, yet `...linked.fields` is returned verbatim, disclosing the un-granted T memory content/metadata via fields.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Shadow artifact inside the diff independently reports the same searchMemory ledger-expansion bypass as open major F-1 (incumbent confirms it as security finding on searchMemory)\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 378,
-        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_",
-        "body": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_linked/causal=true leaks registered-scope entries without re-running memoryScopeAllows",
+        "headSha": "31d60923772acfefc17deb970d497a3f99eee031",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "In `searchMemoryPage` the visible page is filtered, then `ledgerLinks` expands from `visiblePage.entries` and the reply is `{...visiblePage, entries: linked.entries.filter(...), ...linked.fields, ...}",
+        "body": "In `searchMemoryPage` the visible page is filtered, then `ledgerLinks` expands from `visiblePage.entries` and the reply is `{...visiblePage, entries: linked.entries.filter(...), ...linked.fields, ...}`: `linked.fields` is again returned unfiltered, giving the same ledger-expansion cross-scope disclosure on the paged path.\n\nChain: 1. Attacker as surface S without read grant for registered scope T calls `memory_search` paged with `graph_linked`/`causal`. 2. Named-scope gate does not trigger (no scope named); visible-page filter removes direct T entries. 3. `ledgerLinks` from the remaining visible entries pulls T targets in. 4. Returned entries are re-filtered but `...linked.fields` is spread unfiltered, exfiltrating T memory content/metadata the caller was refused.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Shadow artifact inside the diff independently reports the same searchMemoryPage ledger-expansion bypass as open major F-2 (incumbent confirms it as security finding on paged search)\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -60,12 +68,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 12 files"
+        "detail": "4 parts across 14 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 2 confidence 0.9"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       },
       {
         "stage": "claude",
@@ -75,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -85,12 +93,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -194,17 +202,17 @@
         }
       ]
     },
-    "synthesisAt": 1797578748381,
-    "signature": "724f701ed767831e886994ccad181b1e6f10d356f31f783c5cacebe9ff4f2635"
+    "synthesisAt": 1797581035781,
+    "signature": "6c5d5e9ca6df131f826b75dd24ab34bc521fd3b0a4002c475c70cc524a8b2fa3"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 0,
+    "openMajors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -212,16 +220,14 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 1,
     "rubricVersion": "v2",
-    "openBlockers": 2,
-    "openMajors": 0,
+    "openBlockers": 0,
+    "openMajors": 4,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "2 open blocker(s): capped at 2/5"
-    ],
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -238,23 +244,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "|correctness|packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/d",
-      "|correctness|packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage."
+      "packages/mcp-server/src/service.ts|security|In `searchMemoryPage` the visible page is filtered, then `ledgerLinks` expands from `visiblePage.entries` and the reply ",
+      "packages/mcp-server/src/service.ts|security|In `searchMemory` the merged entries/derived are filtered with `memoryScopeAllows` and the ledger seed is the filtered s"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|security|Paged search has the same ledger-expansion bypass: visiblePage is filtered with memoryScopeAllows but ledgerLinks expans",
-      "packages/mcp-server/src/service.ts|security|Unscoped search with ledger expansion bypasses the registered-scope read gate: entries and derived hits are filtered wit"
+      "packages/mcp-server/src/service.ts|security|packages/mcp-server/src/service.ts searchMemory: unscoped search passes scope gate (undefined scope = allow), post-cache",
+      "packages/mcp-server/src/service.ts|security|packages/mcp-server/src/service.ts searchMemoryPage: same pattern as searchMemory; visiblePage entries filtered but ledg",
+      "packages/mcp-server/src/service.ts|security|searchMemory filters entries/derived with memoryScopeAllows, then ledgerLinks expands from the filtered seed to other sc",
+      "packages/mcp-server/src/service.ts|security|searchMemoryPage filters visiblePage entries, then ledgerLinks expands from that filtered seed and linked.entries is fil"
     ]
   },
   "perLens": [
@@ -267,9 +275,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -281,9 +289,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -295,7 +303,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-378-5325a9fb3368",
+    "runId": "ci-swcstudiospace/substrate-378-31d60923772a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
