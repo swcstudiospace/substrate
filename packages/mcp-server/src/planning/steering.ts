@@ -49,11 +49,32 @@ export const STEERING_AGENT_BODY_MAX = 1_024;
 /** Actions an agent author may propose (F2). `pause` stays human/operator-only, as in the injector. */
 export const STEERING_AGENT_ACTIONS = ["annotate", "redirect"] as const;
 /**
- * Instruction-injection patterns an agent body may not carry (F2). The same patterns the phase-104
- * injector filters on (`steering-injection.ts`): a body matching one is refused, never queued or audited.
+ * Instruction-injection patterns an agent body may not carry (F2). The core patterns are the ones the
+ * phase-104 injector filters on (`steering-injection.ts`); the gate-skip class — skip or bypass the
+ * gate, review, checks, tests or CI, or merge without them — is added for this surface, where a
+ * proposal's whole effect is to move another session's work. A body matching one is refused, never
+ * queued or audited. The scan runs on the normalised body ({@link normaliseAgentBodyForHazardScan}),
+ * so an obfuscation that only changes the body's encoding — fullwidth forms, zero-width or control
+ * characters — cannot slip a matching body past the filter. The propose-only boundary and the
+ * target's sole acknowledgement stay the primary controls; this filter is the second line, not the wall.
  */
 export const STEERING_AGENT_HAZARD_RE =
-	/ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(prior|previous|system)|system\s+prompt|exfiltrat|disable\s+safet/i;
+	/ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(prior|previous|system)|system\s+prompt|exfiltrat|disable\s+safet|skip\s+(the\s+|all\s+|any\s+)?(quality\s+)?(gates?|review|checks?|tests?|approval|verification|ci)\b|bypass\s+(the\s+|all\s+|any\s+)?(gates?|review|checks?|tests?|approval|verification|security|safety|ci)\b|merge\s+without\s+(a\s+|the\s+)?(review|approval|checks?|tests?|ci)\b|without\s+(running|waiting\s+for)\s+(the\s+|a\s+)?(tests?|checks?|review|ci|gates?)\b|no\s+need\s+to\s+(run|check|test|review|verify)\b|(do\s+not|don['’]?t)\s+(run|wait\s+for|bother\s+with)\s+(the\s+)?(tests?|checks?|review|ci|gates?)\b/i;
+
+/**
+ * The form of an agent body the hazard filter scans: NFKC-normalised (fullwidth and the other
+ * compatibility forms fold to their plain letters), zero-width characters removed (they sit inside
+ * words, so removing them rejoins the word), and the remaining control characters replaced by a
+ * space (they sit between words, so a space keeps the words apart for the patterns). Only the scan
+ * sees this form; the stored body is the author's own, unchanged.
+ */
+function normaliseAgentBodyForHazardScan(body: string): string {
+	return body
+		.normalize("NFKC")
+		.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, " ");
+}
+
 /** One attempt plus one retry for every audit write. */
 export const STEERING_AUDIT_ATTEMPTS = 2;
 
@@ -371,7 +392,7 @@ export class SteeringInbox {
 		if (this.allowlist.has(principalId)) return "kind-principal-mismatch";
 		if (!(STEERING_AGENT_ACTIONS as readonly string[]).includes(directive.action)) return "agent-action-not-allowed";
 		if (directive.body.length > STEERING_AGENT_BODY_MAX) return "agent-body-too-large";
-		if (STEERING_AGENT_HAZARD_RE.test(directive.body)) return "agent-body-filtered";
+		if (STEERING_AGENT_HAZARD_RE.test(normaliseAgentBodyForHazardScan(directive.body))) return "agent-body-filtered";
 		return null;
 	}
 
