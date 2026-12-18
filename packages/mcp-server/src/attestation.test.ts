@@ -155,7 +155,12 @@ describe("the service's attestation issuance", () => {
 			}),
 		};
 		const greptime = {
-			queryEvents: async (_query: EventQuery) => [row({ id: "evt_1" }), row({ id: "evt_2" }), row({ id: "evt_3" })],
+			// The fake honours the query's order, as Greptime does: the rows are
+			// stored oldest first, and a `desc` read hands them back newest first.
+			queryEvents: async (query: EventQuery) => {
+				const rows = [row({ id: "evt_1" }), row({ id: "evt_2" }), row({ id: "evt_3" })];
+				return query.order === "desc" ? rows.reverse() : rows;
+			},
 		};
 		return new Substrate(loadConfig(SIGNING_ENV), { index: index as never, greptime: greptime as never, steering: { history: null, liveSessions: null } });
 	}
