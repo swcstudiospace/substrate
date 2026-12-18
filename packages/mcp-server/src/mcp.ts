@@ -775,10 +775,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ repo_id, session_id, limit }) => {
+			// Opt-in with the rest of the sessions feature set: off, the tool is registered but answers a typed refusal, and reads nothing.
+			// The config gate is answered before the auth refusal: the tool's public description already discloses the flag and this refusal, so the order leaks nothing.
+			if (!substrate.config.briefSessions) return { ...json({ refused: true, reason: SESSION_CONTEXT_DISABLED, error: SESSION_CONTEXT_DISABLED_MESSAGE }), isError: true };
 			// The digest names other sessions, so an anonymous caller is refused, as the steering routes refuse one.
 			if (callerSurface === null) return refusal("session_context needs an authenticated surface");
-			// Opt-in with the rest of the sessions feature set: off, the tool is registered but answers a typed refusal, and reads nothing.
-			if (!substrate.config.briefSessions) return { ...json({ refused: true, reason: SESSION_CONTEXT_DISABLED, error: SESSION_CONTEXT_DISABLED_MESSAGE }), isError: true };
 			const parsed = parseSessionContextArgs({ repo_id, session_id, limit });
 			if (!parsed.ok) return refusal(parsed.error);
 			const contextScope = await substrate.scopedRepoRefusal("session_context", callerSurface, parsed.value.repoId, true);
@@ -810,10 +811,11 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			annotations: { readOnlyHint: true },
 		},
 		async ({ session_id, graph_id, worktree, repo_id, caller_session_id }) => {
+			// Opt-in: off, the tool is registered but answers a typed refusal, and reads nothing.
+			// The config gate is answered before the auth refusal: the tool's public description already discloses the flag and this refusal, so the order leaks nothing.
+			if (!substrate.config.sessionSnapshot) return { ...json({ refused: true, reason: SESSION_SNAPSHOT_DISABLED, error: SESSION_SNAPSHOT_DISABLED_MESSAGE }), isError: true };
 			// The snapshot names other sessions, so an anonymous caller is refused, as the steering routes refuse one.
 			if (callerSurface === null) return refusal("session_snapshot needs an authenticated surface");
-			// Opt-in: off, the tool is registered but answers a typed refusal, and reads nothing.
-			if (!substrate.config.sessionSnapshot) return { ...json({ refused: true, reason: SESSION_SNAPSHOT_DISABLED, error: SESSION_SNAPSHOT_DISABLED_MESSAGE }), isError: true };
 			const parsed = parseSessionSnapshotArgs({ session_id, graph_id, worktree, repo_id, caller_session_id });
 			if (!parsed.ok) return refusal(parsed.error);
 			const snapshot = await substrate.sessionSnapshot(parsed.value, parsed.callerSessionId);

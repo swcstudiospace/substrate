@@ -378,6 +378,12 @@ describe("historical public digest and explicit private brief remain separate", 
 		const client = await clientFor(h.substrate, OWNER);
 		expect(await tool(client, "session_context", { repo_id: "owner/name" })).toMatchObject({ isError: true, body: { refused: true, reason: "session-context.disabled" } });
 	});
+	test("anonymous MCP callers on a flag-off server get the config refusal, not the auth refusal (SPE-51562)", async () => {
+		const h = await serve({ SUBSTRATE_BRIEF_SESSIONS: "off", SUBSTRATE_SESSION_SNAPSHOT: "off" });
+		const anonymous = await clientFor(h.substrate, { surface: null, isOperator: false });
+		expect(await tool(anonymous, "session_context", { repo_id: "owner/name" })).toMatchObject({ isError: true, body: { refused: true, reason: "session-context.disabled" } });
+		expect(await tool(anonymous, "session_snapshot", { repo_id: "owner/name" })).toMatchObject({ isError: true, body: { refused: true, reason: "session-snapshot.disabled" } });
+	});
 	test("historical-only brief never reads a private directive; explicit owner proof gets request-local augmentation", async () => {
 		const h = await serve(); const row = await issueLiveSession(h.authority, { caller: OWNER }); await queue(h, row.sessionId);
 		const request = { surface: "cursor" as const, repo: "owner/name", session_id: "historical-label" };
