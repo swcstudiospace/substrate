@@ -4626,12 +4626,12 @@ export class Substrate {
 			derived: mergedReply.derived.filter((hit) => this.memoryScopeAllows(surface, hit.scope, "read")),
 		};
 		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
-		const linked = await ledgerLinks(this.greptime, merged.entries, ledger);
+		const linked = await ledgerLinks(this.greptime, reply.entries, ledger);
 		return {
 			...reply,
 			entries: linked.entries,
 			...linked.fields,
-			...(linked.reasons.length > 0 ? { degraded: true, reason: [merged.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
+			...(linked.reasons.length > 0 ? { degraded: true, reason: [reply.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
 	}
 
