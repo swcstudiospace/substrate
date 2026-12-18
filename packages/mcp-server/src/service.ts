@@ -4651,6 +4651,8 @@ export class Substrate {
 		// pruned entries so it cannot carry another scope's metadata.
 		if (filteredEntries.length !== mergedReply.entries.length) delete reply.because;
 		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
+		// F-4: ledger events carry no scope, so when the caller lacks read on any registered scope the expansion can disclose denied-scope data (even off-slice). Drop it.
+		if (this.memoryScopeDropsLedger(surface)) return reply;
 		const linked = await ledgerLinks(this.greptime, mergedReply.entries, ledger, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...reply,
@@ -5056,6 +5058,8 @@ export class Substrate {
 		// F14: a page must not carry entries from a registered scope the caller holds no read grant for.
 		const visiblePage: MemorySearchPageReply = { ...page, entries: page.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")) };
 		if (links.graphLinked !== true && links.causal !== true) return visiblePage;
+		// F-5: same off-page disclosure via scope-less ledger events — drop expansion when any registered scope is unreadable.
+		if (this.memoryScopeDropsLedger(surface)) return visiblePage;
 		const linked = await ledgerLinks(this.greptime, page.entries, links, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...visiblePage,
@@ -9655,6 +9659,13 @@ export class Substrate {
 		const canonical = canonicalMemoryScope(scope);
 		if (canonical === null) return true;
 		return authorizeMemoryScope(this.memoryScopeState(), isSurfaceName(surface) ? surface : null, canonical, access).ok;
+	}
+
+	/** Whether ledger expansion must be dropped for `surface`: any registered scope it lacks read for makes scope-less ledger events unsafe (F-4/F-5). */
+	private memoryScopeDropsLedger(surface: string | null): boolean {
+		const cfg = this.memoryScopeState();
+		for (const scope of cfg.registry.keys()) if (!this.memoryScopeAllows(surface, scope, "read")) return true;
+		return false;
 	}
 
 	/** The refusal reason for an access the registry refuses, or null when it is allowed. A refusal is counted for `memoryScopeStatus`. */
