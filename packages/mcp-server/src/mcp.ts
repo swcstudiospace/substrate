@@ -885,7 +885,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		// This is the one tool here where `surface` would be authorisation rather than
 		// attribution, and `POST /memory` resolves it the same way.
 		async ({ surface, ...entry }) =>
-			json(await substrate.writeMemory({ ...entry, writer: memoryToolWriter(callerSurface, surface) })),
+			json(await substrate.writeMemory({ ...entry, writer: memoryToolWriter(callerSurface, surface) }, callerSurface)),
 	);
 
 	// phase-113a:begin

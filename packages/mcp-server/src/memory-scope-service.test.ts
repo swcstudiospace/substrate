@@ -75,7 +75,7 @@ describe("memoryScopeGrant", () => {
 			// Read opens: the paged search no longer refuses muse. Write stays closed.
 			const page = await substrate.searchMemoryPage({ scope: "repo:agent-substrate", subject_prefix: "f" }, "muse");
 			expect(page.reason).toBeUndefined();
-			const write = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "muse" });
+			const write = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "muse" }, "muse");
 			expect(write.outcome).toBe("denied");
 			expect(write.reason).toBe("memory-scope-not-granted");
 		} finally {
@@ -88,13 +88,17 @@ describe("memory scope enforcement", () => {
 	test("write: a stranger is refused memory-scope-not-granted; the owner and a legacy scope pass the gate", async () => {
 		const { substrate, stop } = await substrateWith();
 		try {
-			const stranger = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "omp" });
+			const stranger = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "omp" }, "omp");
 			expect(stranger.outcome).toBe("denied");
 			expect(stranger.reason).toBe("memory-scope-not-granted");
 			// The index is down in this harness, so a write that passes the gate answers store.unavailable.
-			const owner = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "claude-code" });
+			const owner = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "claude-code" }, "claude-code");
 			expect(owner.reason).toBe("store.unavailable");
-			const legacy = await substrate.writeMemory({ scope: "repo:openflow-smoke/e2e", kind: "fact", text: "probe", writer: "omp" });
+			// A request writer naming the owner never satisfies the gate: the authenticated caller does.
+			const forged = await substrate.writeMemory({ scope: "repo:agent-substrate", kind: "fact", text: "probe", writer: "claude-code" }, "omp");
+			expect(forged.outcome).toBe("denied");
+			expect(forged.reason).toBe("memory-scope-not-granted");
+			const legacy = await substrate.writeMemory({ scope: "repo:openflow-smoke/e2e", kind: "fact", text: "probe", writer: "omp" }, "omp");
 			expect(legacy.reason).toBe("store.unavailable");
 		} finally {
 			stop();

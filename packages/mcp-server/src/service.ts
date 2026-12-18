@@ -3481,7 +3481,7 @@ export class Substrate {
 				runReflectPass(
 					{
 						listSources: (startMs, endMs) => readStandingEntries(index, { sinceMs: startMs, untilMs: endMs, maxRows: MAINTENANCE_MAX_ROWS }),
-						writeMemory: (request) => this.writeMemory(request),
+						writeMemory: (request) => this.writeMemory(request, "substrate"),
 						emit: (event) => this.emit(event),
 					},
 					new Date(),
@@ -4089,8 +4089,8 @@ export class Substrate {
 	 * including an outage, because "memory.write raised" is not something an agent
 	 * mid-turn can act on and `denied: store.unavailable` is.
 	 */
-	async writeMemory(request: MemoryWriteRequest): Promise<MemoryWriteResult> {
-		return (await this.writeMemoryWithLeg(request)).result;
+	async writeMemory(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<MemoryWriteResult> {
+		return (await this.writeMemoryWithLeg(request, callerSurface)).result;
 	}
 
 	/**
@@ -4098,14 +4098,16 @@ export class Substrate {
 	 * is null when no forward was started (nothing accepted and verified). {@link writeMemory} returns the result alone and never
 	 * waits for the leg; a caller that must report the delivery (a digest) waits for it under its own bound.
 	 */
-	private async writeMemoryWithLeg(request: MemoryWriteRequest): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
+	private async writeMemoryWithLeg(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
 		// Reported on every reply, including the ones the gate never sees, so a caller
 		// always learns which surface its write was attributed to.
 		const writer = typeof request.writer === "string" ? request.writer.trim() : "";
 		// F14: a registered scope is its owner's, or needs a write grant covering it. The gate runs
 		// before the store check so the refusal is the same whether or not the index is up, and a
-		// refused write stores nothing.
-		const scopeGate = this.memoryScopeGate("memory_write", writer === "" ? null : writer, typeof request.scope === "string" ? request.scope : undefined, "write");
+		// refused write stores nothing. The gate authorizes the authenticated caller
+		// surface, never the request-supplied writer — a writer field alone never
+		// satisfies the owner check.
+		const scopeGate = this.memoryScopeGate("memory_write", callerSurface, typeof request.scope === "string" ? request.scope : undefined, "write");
 		if (scopeGate !== null) {
 			return {
 				result: {
@@ -9140,7 +9142,7 @@ export class Substrate {
 		for (const part of splitDigestRetain(input.repo, input.text)) {
 			const waitMs = budgetMs === undefined ? undefined : Math.max(0, budgetMs - (Date.now() - started));
 			const outcome = await retainDigestOutcome(
-				{ write: (request) => this.writeMemoryWithLeg(request), waitMs },
+				{ write: (request) => this.writeMemoryWithLeg(request, input.surface), waitMs },
 				{
 					scope: `repo:${input.repo}`,
 					kind: "fact",
