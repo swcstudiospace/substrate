@@ -218,6 +218,7 @@ const ASOF_PORT_DEADLINE_MS = 2_000;
 import { FORGET_ACTION, forgetEntries, selectForRollback, type ForgetReport, type ForgetRequest, type PlaneDeleteResult, type RollbackSelectRequest, type RollbackSelection } from "./memory-forget.ts";
 import { ForgetUnavailableError, forgetDocumentId, planeDeleteFor } from "./memory-forget-plane.ts";
 import { verifyMemoryRecord, MemoryVerifyError, type MemoryVerifyResult } from "./memory-verify.ts";
+import type { QualityEvidence } from "./memory-quality.ts";
 import { memoryProvenance, type MemoryProvenanceResult } from "./memory-provenance.ts";
 import { anchorEvidenceFor, followReanchor, ReanchorReadIncomplete, resolveSignerSet, verifyCheckpointRef, type AnchorVerifyPorts, type CheckpointVerifyToolResult, type SignerSetSummary } from "./anchor-verify-deps.ts";
 // phase-115m:begin
@@ -5372,6 +5373,28 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					// F20 (SPE-51521): the quality block's provenance lookup — the governed index entry behind
+					// each hit's `entry_id`, read at recall time. No index: an empty map, and each hit is
+					// judged on its own retain metadata. The memory-receipt store is never read (Q-F20-1).
+					quality: async (entryIds: readonly string[]): Promise<ReadonlyMap<string, QualityEvidence>> => {
+						const evidence = new Map<string, QualityEvidence>();
+						if (index === null) return evidence;
+						for (const entryId of entryIds) {
+							const entry = await index.readEntry(entryId).catch(() => null);
+							if (entry === null) continue;
+							evidence.set(entryId, {
+								id: entry.id,
+								kind: entry.kind,
+								scope: entry.scope,
+								subject: entry.subject,
+								created: entry.created,
+								supersededBy: entry.superseded_by ?? null,
+								trust: entry.trust,
+								writer: entry.writer,
+							});
+						}
+						return evidence;
+					},
 				}, query, callerSurface, callerRepo,
 			);
 		};
