@@ -1,22 +1,20 @@
 {
-  "briefHash": "fa24dbcbb7afb18fd988696708c64353cf41f347e0225a815bac3e609f6d24b0",
+  "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
   "verdict": {
-    "briefHash": "fa24dbcbb7afb18fd988696708c64353cf41f347e0225a815bac3e609f6d24b0",
+    "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
     "repo": "swcstudiospace/substrate",
     "pr": 378,
-    "headSha": "fe5f361158d1f91fec0b91088be68c0f4499d298",
+    "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 1,
+      "openMajors": 2,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,16 +25,29 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 378,
-        "headSha": "fe5f361158d1f91fec0b91088be68c0f4499d298",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
+        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries a",
+        "body": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries and linked.fields without re-filtering, so an unscoped memory_search with graph_linked/causal=true by a surface without a read grant can receive entries from a registered scope owned by another surface via ledger expansion",
+        "disposition": {
+          "status": "open",
+          "round": 1
         },
-        "title": "Cross-tenant full read/write bypass via chained write-impersonation and ledger-expansion leak: write authorization trusts the caller-supplied writer field, while ledger-linked unscoped search returns ",
-        "body": "Cross-tenant full read/write bypass via chained write-impersonation and ledger-expansion leak: write authorization trusts the caller-supplied writer field, while ledger-linked unscoped search returns ledgerLinks expansion without re-running memoryScopeAllows, combining to give a stranger both write and read access to a registered scope owned by another surface.\n\nChain: 1. Attacker authenticates as any non-owner surface (e.g. omp). 2. Calls memory_write for registered scope repo:agent-substrate (owner claude-code) with request.writer=claude-code; memoryScopeGate authorizes writer==owner without comparing writer to the authenticated caller surface, so the write passes and attacker-controlled content is stored in the victim scope. 3. Attacker calls unscoped memory_search (no scope argument, graph_linked/causal=true) as omp; the named-scope gate is not triggered and the post-cache memoryScopeAllows filter only strips the seed entries/derived. 4. ledgerLinks expands the filtered seed via ledger graph/causal links and the returned linked.entries is not re-filtered with memoryScopeAllows, so victim-scope entries (including the poisoned entry) are returned to the stranger. Impact: neither flaw alone gives full tenancy — impersonation alone is write-only/invisible to the attacker, ledger leak alone is read-only — chained they give confidentiality plus integrity takeover of the victim scope and poisoned recall for the victim.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in diff: writeMemory gate passes trimmed request.writer as the authorizing surface while searchMemory/searchMemoryPage pass the separate authenticated surface argument, and both ledger-linked paths return ledgerLinks expansion without re-applying memoryScopeAllows.\" is not driver-verifiable and does not lift the ceiling",
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 378,
+        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_",
+        "body": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_linked/causal=true leaks registered-scope entries without re-running memoryScopeAllows",
         "disposition": {
           "status": "open",
           "round": 1
@@ -49,12 +60,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 11 files"
+        "detail": "2 parts across 12 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 2 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -64,7 +75,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -74,12 +85,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -183,20 +194,18 @@
         }
       ]
     },
-    "synthesisAt": 1797578423892,
-    "signature": "0f599a8644d29bade3eaa4d53ec17ca7f6823b2c5486739b4115b5ffdfdf2e5c"
+    "synthesisAt": 1797578748381,
+    "signature": "724f701ed767831e886994ccad181b1e6f10d356f31f783c5cacebe9ff4f2635"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 2,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
@@ -205,13 +214,13 @@
   "incumbentScore": {
     "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 1,
+    "openBlockers": 2,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0,
     "caps": [
-      "1 open blocker(s): capped at 2/5"
+      "2 open blocker(s): capped at 2/5"
     ],
     "missingStages": [],
     "stagesComplete": true
@@ -229,23 +238,23 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|Cross-tenant full read/write bypass via chained write-impersonation and ledger-expansion leak: write authorization trust"
+      "|correctness|packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/d",
+      "|correctness|packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage."
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|security|Caller-supplied writer impersonation plus owner-trusted recall gives a low-privilege surface persistent victim-memory po",
-      "packages/mcp-server/src/service.ts|security|Post-cache scope filtering in searchMemory and searchMemoryPage is undone by ledger-linked expansion, letting an ungrant",
-      "packages/mcp-server/src/service.ts|security|writeMemory authorizes using the request-supplied writer field (const writer = request.writer; memoryScopeGate(..., writ"
+      "packages/mcp-server/src/service.ts|security|Paged search has the same ledger-expansion bypass: visiblePage is filtered with memoryScopeAllows but ledgerLinks expans",
+      "packages/mcp-server/src/service.ts|security|Unscoped search with ledger expansion bypasses the registered-scope read gate: entries and derived hits are filtered wit"
     ]
   },
   "perLens": [
@@ -258,9 +267,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -272,9 +281,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -286,7 +295,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-378-fe5f361158d1",
+    "runId": "ci-swcstudiospace/substrate-378-5325a9fb3368",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

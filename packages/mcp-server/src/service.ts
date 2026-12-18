@@ -4631,7 +4631,7 @@ export class Substrate {
 		const linked = await ledgerLinks(this.greptime, reply.entries, ledger);
 		return {
 			...reply,
-			entries: linked.entries,
+			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: [reply.reason, ...linked.reasons].filter((part) => part !== undefined).join("; ") } : {}),
 		};
@@ -5036,7 +5036,7 @@ export class Substrate {
 		const linked = await ledgerLinks(this.greptime, visiblePage.entries, links);
 		return {
 			...visiblePage,
-			entries: linked.entries,
+			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: linked.reasons.join("; ") } : {}),
 		};
