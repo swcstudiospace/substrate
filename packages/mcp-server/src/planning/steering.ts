@@ -69,10 +69,14 @@ export const STEERING_AGENT_HAZARD_RE =
  * sees this form; the stored body is the author's own, unchanged.
  */
 function normaliseAgentBodyForHazardScan(body: string): string {
-	return body
-		.normalize("NFKC")
-		.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
-		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, " ");
+	const folded = body.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
+	let scanned = "";
+	for (const ch of folded) {
+		const code = ch.codePointAt(0) ?? 0;
+		const control = (code < 0x20 && ch !== "\t" && ch !== "\n" && ch !== "\r") || (code >= 0x7f && code <= 0x9f);
+		scanned += control ? " " : ch;
+	}
+	return scanned;
 }
 
 /** One attempt plus one retry for every audit write. */
