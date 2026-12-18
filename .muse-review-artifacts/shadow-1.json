@@ -1,28 +1,61 @@
 {
-  "briefHash": "b88f8e0945e48f7de44fa44c115b8a34eced2ee107df8905f660392661271f28",
+  "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
   "verdict": {
-    "briefHash": "b88f8e0945e48f7de44fa44c115b8a34eced2ee107df8905f660392661271f28",
+    "briefHash": "170fa6b91611f9c46fbb1b8d97c6136408acba1d2fcf30f305c7cb78019b6907",
     "repo": "swcstudiospace/substrate",
-    "pr": 367,
-    "headSha": "1f55e78f429713b7845810e7e57b601788ad5af5",
+    "pr": 378,
+    "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 378,
+        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries a",
+        "body": "packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/derived, then ledgerLinks expands from filtered seed and returns linked.entries and linked.fields without re-filtering, so an unscoped memory_search with graph_linked/causal=true by a surface without a read grant can receive entries from a registered scope owned by another surface via ledger expansion",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 378,
+        "headSha": "5325a9fb33680bd68ca9fdeddd3a94b3af08d2af",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_",
+        "body": "packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage.entries) returns linked.entries/fields unfiltered, so a paged search with graph_linked/causal=true leaks registered-scope entries without re-running memoryScopeAllows",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -32,7 +65,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 2 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -61,8 +94,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,34 +194,34 @@
         }
       ]
     },
-    "synthesisAt": 1797428537286,
-    "signature": "434124921b3fba0b3e268abc6477d8e07f7b8183f1ad53860b749c8a8c09cb45"
+    "synthesisAt": 1797578748381,
+    "signature": "724f701ed767831e886994ccad181b1e6f10d356f31f783c5cacebe9ff4f2635"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
+    "openBlockers": 2,
     "openMajors": 0,
-    "openMinors": 2,
-    "openNits": 1,
-    "minorDeduction": 1,
-    "caps": [],
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [
+      "2 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -215,11 +248,13 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|packages/mcp-server/src/service.ts searchMemory: post-cache memoryScopeAllows filter is applied to mergedReply.entries/d",
+      "|correctness|packages/mcp-server/src/service.ts searchMemoryPage: same pattern, visiblePage is filtered then ledgerLinks(visiblePage."
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/canary-golden-ports.ts|correctness|Every bank failure collapses into the generic 'hindsight recall failed' error, discarding the bank name and the underlyi",
-      "packages/mcp-server/src/canary-golden-ports.ts|correctness|Golden-set ids are trimmed on parse, but the live id returned here is the untrimmed chunk.sourceUrl, so a source URL wit",
-      "packages/mcp-server/src/canary-golden-set.ts|runtime|The size cap is enforced by statSync(path).size before readFileSync, so a file that grows between the two calls bypasses"
+      "packages/mcp-server/src/service.ts|security|Paged search has the same ledger-expansion bypass: visiblePage is filtered with memoryScopeAllows but ledgerLinks expans",
+      "packages/mcp-server/src/service.ts|security|Unscoped search with ledger expansion bypasses the registered-scope read gate: entries and derived hits are filtered wit"
     ]
   },
   "perLens": [
@@ -232,9 +267,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +295,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-367-1f55e78f4297",
+    "runId": "ci-swcstudiospace/substrate-378-5325a9fb3368",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
