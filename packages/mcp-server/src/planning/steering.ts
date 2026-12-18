@@ -2,14 +2,22 @@
  * The steering inbox (phase 53, SOTA-09): directives from a principal to a planning session.
  *
  * What it guarantees:
- * - Human-only authorisation. An agent-kind author is always refused. A human author must be on
- *   the allowlist from `SUBSTRATE_PLANNING_STEERING_PRINCIPALS`; an empty allowlist refuses everyone.
+ * - Governed authorisation. A human author must be on the allowlist from
+ *   `SUBSTRATE_PLANNING_STEERING_PRINCIPALS`; an empty allowlist refuses everyone. An agent author is
+ *   governed propose-only (phase 125, F2): it is admitted only from the separate agent allowlist
+ *   (`SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, likewise fail-closed), may propose `annotate` or
+ *   `redirect` only (never `pause`), is held to the tighter agent body bound and the instruction-
+ *   injection pattern filter, and counts against a per-author rate bucket as well as the per-target
+ *   one. A human principal presented as an agent author is a kind/principal mismatch and is refused.
+ *   An agent never acknowledges: acknowledgement remains the target session's alone.
  * - Audit before effect. Every `queued` and `acknowledged` transition is appended to the injected
  *   history sink first, with a bounded retry of two attempts. The transition takes effect only
  *   after the append succeeds. If both attempts fail, the directive is held: a queue that cannot be
  *   audited stores nothing, and an acknowledgement that cannot be audited leaves the directive queued.
  * - A rate limit per target session: a token bucket driven by the injected clock. The default is
- *   ten directives per minute. A refused directive is not queued and not audited.
+ *   ten directives per minute. Agent authors additionally draw on a per-author bucket at the same
+ *   bound, so one agent cannot fan out across targets to evade the per-target limit. A refused
+ *   directive is not queued and not audited.
  * - A directive that conflicts with the target's active plan cannot be acknowledged as `applied`
  *   without an explicit `confirm: true` in the acknowledgement. A declined outcome needs no confirm.
  * - Restart safety and an acknowledgement deadline. The append-only audit log is the durable record, so a restarted
@@ -27,6 +35,8 @@ import { SESSION_ID_RE } from "./presence.ts";
 
 export const STEERING_ENABLED_ENV = "SUBSTRATE_PLANNING_STEERING";
 export const STEERING_PRINCIPALS_ENV = "SUBSTRATE_PLANNING_STEERING_PRINCIPALS";
+/** The agent-principals allowlist (F2): agent authors are admitted only from this list; empty refuses every agent. */
+export const STEERING_AGENT_PRINCIPALS_ENV = "SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS";
 export const STEERING_RATE_PER_MIN_ENV = "SUBSTRATE_PLANNING_STEERING_RATE_PER_MIN";
 
 export const DEFAULT_STEERING_RATE_PER_MIN = 10;
@@ -34,6 +44,41 @@ export const DEFAULT_STEERING_RATE_PER_MIN = 10;
 export const STEERING_RATE_BOUNDS = { min: 1, max: 1_000 } as const;
 /** The body limit applies to the input and again after redaction. */
 export const STEERING_BODY_MAX = 4_096;
+/** The body bound for agent authors (F2), mirroring the phase-104 injector's cap: well under the human bound. */
+export const STEERING_AGENT_BODY_MAX = 1_024;
+/** Actions an agent author may propose (F2). `pause` stays human/operator-only, as in the injector. */
+export const STEERING_AGENT_ACTIONS = ["annotate", "redirect"] as const;
+/**
+ * Instruction-injection patterns an agent body may not carry (F2). The core patterns are the ones the
+ * phase-104 injector filters on (`steering-injection.ts`); the gate-skip class — skip or bypass the
+ * gate, review, checks, tests or CI, or merge without them — is added for this surface, where a
+ * proposal's whole effect is to move another session's work. A body matching one is refused, never
+ * queued or audited. The scan runs on the normalised body ({@link normaliseAgentBodyForHazardScan}),
+ * so an obfuscation that only changes the body's encoding — fullwidth forms, zero-width or control
+ * characters — cannot slip a matching body past the filter. The propose-only boundary and the
+ * target's sole acknowledgement stay the primary controls; this filter is the second line, not the wall.
+ */
+export const STEERING_AGENT_HAZARD_RE =
+	/ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(prior|previous|system)|system\s+prompt|exfiltrat|disable\s+safet|skip\s+(the\s+|all\s+|any\s+)?(quality\s+)?(gates?|review|checks?|tests?|approval|verification|ci)\b|bypass\s+(the\s+|all\s+|any\s+)?(gates?|review|checks?|tests?|approval|verification|security|safety|ci)\b|merge\s+without\s+(a\s+|the\s+)?(review|approval|checks?|tests?|ci)\b|without\s+(running|waiting\s+for)\s+(the\s+|a\s+)?(tests?|checks?|review|ci|gates?)\b|no\s+need\s+to\s+(run|check|test|review|verify)\b|(do\s+not|don['’]?t)\s+(run|wait\s+for|bother\s+with)\s+(the\s+)?(tests?|checks?|review|ci|gates?)\b/i;
+
+/**
+ * The form of an agent body the hazard filter scans: NFKC-normalised (fullwidth and the other
+ * compatibility forms fold to their plain letters), zero-width characters removed (they sit inside
+ * words, so removing them rejoins the word), and the remaining control characters replaced by a
+ * space (they sit between words, so a space keeps the words apart for the patterns). Only the scan
+ * sees this form; the stored body is the author's own, unchanged.
+ */
+function normaliseAgentBodyForHazardScan(body: string): string {
+	const folded = body.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
+	let scanned = "";
+	for (const ch of folded) {
+		const code = ch.codePointAt(0) ?? 0;
+		const control = (code < 0x20 && ch !== "\t" && ch !== "\n" && ch !== "\r") || (code >= 0x7f && code <= 0x9f);
+		scanned += control ? " " : ch;
+	}
+	return scanned;
+}
+
 /** One attempt plus one retry for every audit write. */
 export const STEERING_AUDIT_ATTEMPTS = 2;
 
@@ -209,6 +254,12 @@ export interface SteeringClock {
 export interface SteeringPolicy {
 	/** Principal ids allowed to author directives. Empty refuses everyone. */
 	allowlist: readonly string[];
+	/**
+	 * Principal ids allowed to author as agents (F2), governed propose-only. Absent or empty refuses
+	 * every agent author. A principal on the human allowlist is a human principal: presenting it as an
+	 * agent author is a kind/principal mismatch, never an agent admission.
+	 */
+	agentAllowlist?: readonly string[];
 	/** Directives per minute per target session. */
 	ratePerMin: number;
 	/**
@@ -226,6 +277,11 @@ export interface SteeringInboxDeps {
 
 type SimpleSteeringCode =
 	| "agent-author-refused"
+	| "agent-action-not-allowed"
+	| "agent-body-too-large"
+	| "agent-body-filtered"
+	| "agent-acknowledge-refused"
+	| "kind-principal-mismatch"
 	| "principal-not-allowed"
 	| "duplicate-directive"
 	| "not-found"
@@ -290,9 +346,12 @@ interface TokenBucket {
 export class SteeringInbox {
 	private readonly records = new Map<string, SteeringRecord>();
 	private readonly buckets = new Map<string, TokenBucket>();
+	/** Per-author buckets for agent authors (F2), keyed by principal id, at the same bound as the per-target buckets. */
+	private readonly authorBuckets = new Map<string, TokenBucket>();
 	/** The largest clock reading the limiter has seen. Buckets refill against it, so a clock that steps back never refills. */
 	private highestMs = Number.NEGATIVE_INFINITY;
 	private readonly allowlist: ReadonlySet<string>;
+	private readonly agentAllowlist: ReadonlySet<string>;
 	private readonly capacity: number;
 	private tail: Promise<unknown> = Promise.resolve();
 	/** Delivery order, per target session: each session's directives take 1, 2, 3... in the order they enter this inbox. Never repeats, whatever the clock says. */
@@ -317,6 +376,28 @@ export class SteeringInbox {
 		}
 		this.capacity = ratePerMin;
 		this.allowlist = new Set(deps.policy.allowlist);
+		this.agentAllowlist = new Set(deps.policy.agentAllowlist ?? []);
+	}
+
+	/** Whether this principal is governed as an agent author: on the agent allowlist and not a human principal. */
+	isAgentPrincipal(principalId: string): boolean {
+		return this.agentAllowlist.has(principalId) && !this.allowlist.has(principalId);
+	}
+
+	/**
+	 * The governance refusal for an agent-authored directive, or null when it may proceed. Shared by the
+	 * queue path and by restore, so a row this inbox could not have queued is never resurrected either.
+	 * A principal the agent list does not name is refused outright; one it does name is still refused as a
+	 * kind/principal mismatch when it is also a human principal, so the two lists can never blur.
+	 */
+	private agentAuthorRefusal(directive: SteeringDirective): SimpleSteeringCode | null {
+		const principalId = directive.author.principalId;
+		if (!this.agentAllowlist.has(principalId)) return "agent-author-refused";
+		if (this.allowlist.has(principalId)) return "kind-principal-mismatch";
+		if (!(STEERING_AGENT_ACTIONS as readonly string[]).includes(directive.action)) return "agent-action-not-allowed";
+		if (directive.body.length > STEERING_AGENT_BODY_MAX) return "agent-body-too-large";
+		if (STEERING_AGENT_HAZARD_RE.test(normaliseAgentBodyForHazardScan(directive.body))) return "agent-body-filtered";
+		return null;
 	}
 
 	/** Validate, authorise, rate-limit, audit, then queue. */
@@ -421,14 +502,28 @@ export class SteeringInbox {
 		if (!parsed.success) return fail({ code: "invalid-directive", issues: issuePaths(parsed.error) });
 		const directive = parsed.data;
 
-		if (directive.author.kind === "agent") return fail({ code: "agent-author-refused" });
-		if (!this.allowlist.has(directive.author.principalId)) return fail({ code: "principal-not-allowed" });
+		const isAgent = directive.author.kind === "agent";
+		if (isAgent) {
+			const refusal = this.agentAuthorRefusal(directive);
+			if (refusal !== null) return fail({ code: refusal });
+		} else if (!this.allowlist.has(directive.author.principalId)) {
+			return fail({ code: "principal-not-allowed" });
+		}
 		if (this.records.has(directive.id)) return fail({ code: "duplicate-directive" });
 
-		const bucket = this.refilled(directive.targetSessionId, this.limiterNowMs());
+		const limiterNowMs = this.limiterNowMs();
+		const bucket = this.refilled(directive.targetSessionId, limiterNowMs);
 		if (bucket.tokens < 1) {
 			const retryAfterMs = Math.ceil(((1 - bucket.tokens) * RATE_WINDOW_MS) / this.capacity);
 			return fail({ code: "rate-limited", retryAfterMs });
+		}
+		let authorBucket: TokenBucket | undefined;
+		if (isAgent) {
+			authorBucket = this.refilledAuthor(directive.author.principalId, limiterNowMs);
+			if (authorBucket.tokens < 1) {
+				const retryAfterMs = Math.ceil(((1 - authorBucket.tokens) * RATE_WINDOW_MS) / this.capacity);
+				return fail({ code: "rate-limited", retryAfterMs });
+			}
 		}
 
 		const saved = await this.savedTransitionAtMs("queued", directive.id);
@@ -441,6 +536,9 @@ export class SteeringInbox {
 		if (!audited.ok) return audited;
 
 		this.buckets.set(directive.targetSessionId, { tokens: bucket.tokens - 1, updatedAtMs: bucket.updatedAtMs });
+		if (authorBucket !== undefined) {
+			this.authorBuckets.set(directive.author.principalId, { tokens: authorBucket.tokens - 1, updatedAtMs: authorBucket.updatedAtMs });
+		}
 		const record: SteeringRecord = { state: "queued", directive, queuedAtMs: nowMs };
 		this.records.set(directive.id, record);
 		this.tails.set(directive.targetSessionId, sequence);
@@ -499,8 +597,10 @@ export class SteeringInbox {
 				return;
 			}
 			const { directive, queuedAtMs, acknowledgement, deliverySequence } = parsed.data;
-			// No human flow can audit an agent author, so such a row did not come from this inbox. It is not loaded.
-			if (directive.author.kind === "agent") {
+			// An agent-authored row (F2) is loaded only under the same governance that would have queued it:
+			// a row whose author no longer passes the agent governance (allowlist, actions, body) is skipped
+			// with the refusal code, never resurrected. Human rows keep their historical posture exactly.
+			if (directive.author.kind === "agent" && this.agentAuthorRefusal(directive) !== null) {
 				report.skipped.push({ index, directiveId: directive.id, code: "agent-author-refused", issues: [] });
 				return;
 			}
@@ -666,6 +766,14 @@ export class SteeringInbox {
 		return { tokens, updatedAtMs: nowMs };
 	}
 
+	/** The per-author bucket for an agent principal with refill applied up to `nowMs`. Does not store the result. */
+	private refilledAuthor(principalId: string, nowMs: number): TokenBucket {
+		const bucket = this.authorBuckets.get(principalId) ?? { tokens: this.capacity, updatedAtMs: nowMs };
+		const elapsedMs = Math.max(0, nowMs - bucket.updatedAtMs);
+		const tokens = Math.min(this.capacity, bucket.tokens + (elapsedMs * this.capacity) / RATE_WINDOW_MS);
+		return { tokens, updatedAtMs: nowMs };
+	}
+
 	/** The time the limiter uses: the largest reading seen so far. A backwards step is ignored, so it refills nothing. */
 	private limiterNowMs(): number {
 		this.highestMs = Math.max(this.highestMs, this.deps.clock.nowMs());
@@ -709,10 +817,11 @@ export function loadSteeringSettings(env: Readonly<Record<string, string | undef
 	const errors: SteeringConfigError[] = [];
 	const enabled = booleanSetting(env, STEERING_ENABLED_ENV, false, errors);
 	const allowlist = principalSetting(env, STEERING_PRINCIPALS_ENV, errors);
+	const agentAllowlist = principalSetting(env, STEERING_AGENT_PRINCIPALS_ENV, errors);
 	const ratePerMin = integerSetting(env, STEERING_RATE_PER_MIN_ENV, DEFAULT_STEERING_RATE_PER_MIN, STEERING_RATE_BOUNDS, errors);
 
 	if (errors.length > 0) return { ok: false, errors };
-	return { ok: true, settings: { enabled, allowlist, ratePerMin } };
+	return { ok: true, settings: { enabled, allowlist, agentAllowlist, ratePerMin } };
 }
 
 export interface SteeringExpirySettings {

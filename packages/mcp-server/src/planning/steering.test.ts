@@ -284,7 +284,7 @@ describe("loadSteeringSettings", () => {
 	test("an empty environment is off, refuses everyone, and uses the default rate", () => {
 		expect(loadSteeringSettings({})).toEqual({
 			ok: true,
-			settings: { enabled: false, allowlist: [], ratePerMin: DEFAULT_STEERING_RATE_PER_MIN },
+			settings: { enabled: false, allowlist: [], agentAllowlist: [], ratePerMin: DEFAULT_STEERING_RATE_PER_MIN },
 		});
 		expect(DEFAULT_STEERING_RATE_PER_MIN).toBe(10);
 	});

@@ -176,7 +176,7 @@ describe("canonical live updates and truthful committed receipts", () => {
 describe("real registered MCP tools", () => {
 	test("strict schemas refuse author/id spoofing without an inbox effect", async () => {
 		const h = await fixture(); const client = await h.connect(OPERATOR);
-		for (const extra of [{ principal_id: "omp" }, { author_kind: "human" }, { id: "caller-chosen" }]) expect((await client.callTool({ name: "steering_queue", arguments: { ...queue(h.row.sessionId), ...extra } })).isError).toBe(true);
+		for (const extra of [{ principal_id: "omp" }, { author_kind: "agent" }, { id: "caller-chosen" }]) expect((await client.callTool({ name: "steering_queue", arguments: { ...queue(h.row.sessionId), ...extra } })).isError).toBe(true);
 		expect(h.history.entries).toEqual([]);
 	});
 
