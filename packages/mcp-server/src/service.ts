@@ -4641,16 +4641,15 @@ export class Substrate {
 		// F14: an unscoped search must not carry entries or derived hits from a registered scope the
 		// caller holds no read grant for. Applied after the cache, like the recall filter, so a cached
 		// reply is judged under the grants in force now.
+		const filteredEntries = mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		const reply: MemorySearchReply = {
 			...mergedReply,
-			entries: mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
+			entries: filteredEntries,
 			derived: mergedReply.derived.filter((hit) => this.memoryScopeAllows(surface, hit.scope, "read")),
-			// `because` walks source events of the unfiltered set; drop it when the
-			// scope filter pruned entries so it cannot carry another scope's metadata.
-			...(mergedReply.entries.length !== mergedReply.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")).length && mergedReply.because !== undefined
-				? { because: undefined }
-				: {}),
 		};
+		// `because` walks source events of the unfiltered set; drop it when the scope filter
+		// pruned entries so it cannot carry another scope's metadata.
+		if (filteredEntries.length !== mergedReply.entries.length) delete reply.because;
 		if (ledger.graphLinked !== true && ledger.causal !== true) return reply;
 		const linked = await ledgerLinks(this.greptime, mergedReply.entries, ledger, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
