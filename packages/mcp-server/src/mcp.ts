@@ -2899,6 +2899,47 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 
 	server.registerTool(
+		"memory_scope_status",
+		{
+			title: "Memory scope status (operator only)",
+			description:
+				"Operator-only, read-only: whether any memory scope is registered (enforced), each registered scope with its kind, " +
+				"owning surface and mapped Hindsight bank, every surface and its grant records (including surfaces granted nothing), " +
+				"and the in-process refusal counts by reason and route. Names and counts only: no memory body and no credential is " +
+				"ever in the reply. Refused to non-operators. A read: it changes nothing. (F14, SPE-51519)",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			const reply = substrate.memoryScopeStatus(callerSurface, isOperator);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"memory_scope_grant",
+		{
+			title: "Grant a memory scope (operator only)",
+			description:
+				"Operator-only: issue a sharing grant so a surface may read or write a registered memory scope it does not own. " +
+				"Grants are owner-only in posture: a non-operator attempt is refused and writes no grant, and a grant for an " +
+				"unregistered scope is refused and writes nothing. The reply carries the full grant record (scope, grantee, " +
+				"access, granted_by, granted_at). Without a grant, a surface's access to another surface's registered scope is " +
+				"refused at memory_write, memory_search and memory_recall. (F14, SPE-51519)",
+			inputSchema: {
+				scope: z.string().describe("The registered scope, in its canonical form (agent:<surface> | repo:<name> | graph:<id> | global | person:<name>)."),
+				grantee: z.string().describe("The surface the grant is issued to."),
+				access: z.enum(["read", "write", "read-write"]).describe("What the grant covers."),
+			},
+			annotations: { destructiveHint: false, idempotentHint: false },
+		},
+		async (args) => {
+			const reply = await substrate.memoryScopeGrant(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
 		"corpus_status",
 		{
 			title: "Status of the corpus manifest",

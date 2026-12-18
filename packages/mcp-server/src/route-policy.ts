@@ -82,6 +82,8 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	cross_repo_status: GATED("crossRepoStatusReply: the operation is returned only when every repository it names is granted to the caller's surface and session"),
 	cross_repo_compensate: GATED("crossRepoCompensateReply: operator only, refused to a non-operator before the store is read; every repository the operation names must be granted to the caller's surface and listed in its session allowlist"),
 	repo_scope_status: GATED("repoScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registries, grants and allowlist presence only"),
+	memory_scope_status: GATED("memoryScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registered scopes, owners, banks and grants only"),
+	memory_scope_grant: GATED("memoryScopeGrant: operator only, refused to a non-operator before anything is written; a grant for an unregistered scope is refused and writes nothing"),
 	railway_cost: GLOBAL("read-only cost of the configured Railway projects; no repository content"),
 	railway_list: GLOBAL("read-only list of Railway projects and services; no repository content"),
 	railway_monitor: GLOBAL("read-only status of one Railway service; no repository content"),
