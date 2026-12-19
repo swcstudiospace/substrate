@@ -68,6 +68,9 @@ import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F5:begin
 import { type CourtMode, parseCourtMode } from "./court.ts";
 // phase-F5:end
+// phase-F23:begin
+import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
+// phase-F23:end
 // phase-F2:begin
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 // phase-F2:end
@@ -875,6 +878,10 @@ export interface SubstrateConfig {
 	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
 	planningCoedit: boolean;
 	// phase-F18:end
+	// phase-F23:begin
+	/** F23 (SPE-51541): lease fencing for writes that are not lease calls. Off by default (`SUBSTRATE_LEASE_FENCE`). */
+	leaseFence: FenceMode;
+	// phase-F23:end
 	// phase-F8:begin
 	/** F8 (SPE-51536): governed forgetting (plan, commit, per-layer receipt). Off by default (`SUBSTRATE_GOVERNED_FORGET`). */
 	governedForget: boolean;
@@ -1656,6 +1663,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:begin
 		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
 		// phase-F18:end
+		// phase-F23:begin
+		leaseFence: parseFenceMode(env.SUBSTRATE_LEASE_FENCE),
+		// phase-F23:end
 		// phase-F8:begin
 		governedForget: (env.SUBSTRATE_GOVERNED_FORGET?.trim().toLowerCase() ?? "") === "on",
 		// phase-F8:end

@@ -722,6 +722,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): planning-doc co-editing.
 	"planning_section_write",
 	"planning_section_read",
+	// F23 (SPE-51541): lease fencing.
+	"graph_fence",
 	// F8 (SPE-51536): governed forgetting.
 	"memory_forget_plan",
 	"memory_forget_commit",

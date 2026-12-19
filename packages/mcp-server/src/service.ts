@@ -182,7 +182,7 @@ import {
 	type QueueTask,
 } from "./orchestration.ts";
 import { FreshnessAlerter, LinearClient } from "./linear.ts";
-import { holderOf, leaseView, normalizeTtlSeconds, type LeaseView } from "./lease.ts";
+import { holderOf, leaseView, normalizeTtlSeconds, type LeaseSnapshot, type LeaseView } from "./lease.ts";
 import { createMirror, type EdgeOutcome, type EdgeRelation, type Mirror, type MirrorContext, type MirrorFailure, type MirrorOp, type MirrorSuccess } from "./mirror.ts";
 import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
@@ -499,6 +499,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F23:begin
+import { decideFence, fenceStamp, parsePresented } from "./lease-fence.ts";
+// phase-F23:end
 // phase-F8:begin
 import { buildReceipt, parseNote, parseSelector, planDigest, planEntry, type ForgetSelector, type PlanEntry, FORGET_NOT_REACHED } from "./governed-forget.ts";
 // phase-F8:end
@@ -11742,6 +11745,50 @@ export class Substrate {
 	}
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
+
+	// phase-F23:begin
+	/** The node's lease as the fence reads it, or null when the node or the index is not there. */
+	private async fenceSnapshot(graphId: string, nodeId: string): Promise<LeaseSnapshot | null> {
+		if (this.index === null) return null;
+		const node = await this.index.readNode(graphId, nodeId).catch(() => null);
+		return node === null ? null : leaseSnapshot(node);
+	}
+
+	/** `graph_fence` (F23, SPE-51541): is the caller's lease on a node still the node's? A read: it does not extend the lease, so a driver can check before an external side effect. Never returns a lease id. */
+	async graphFence(callerSurface: Surface | null, input: { graph_id?: unknown; node_id?: unknown; session_id?: unknown; epoch?: unknown; lease_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.leaseFence === "off") return { status: 503, body: { ok: false, error: "lease-fence.disabled", problem: "lease fencing is off: set SUBSTRATE_LEASE_FENCE=shadow or enforce" } };
+		const presented = parsePresented({ epoch: input.epoch, lease_id: input.lease_id });
+		if (typeof input.graph_id !== "string" || typeof input.node_id !== "string" || typeof input.session_id !== "string" || presented === null) return { status: 400, body: { ok: false, error: "fence.invalid", problem: "graph_id, node_id, session_id and a non-negative integer epoch are required" } };
+		const graphGate = await this.scopedGraphRefusal("graph_fence", callerSurface, input.graph_id);
+		if (graphGate !== null) return { status: 403, body: graphGate.body };
+		const snapshot = await this.fenceSnapshot(input.graph_id, input.node_id);
+		if (snapshot === null) return { status: 404, body: { ok: false, error: "not-found" } };
+		const verdict = decideFence(snapshot, presented, { surface: callerSurface, session_id: normalizeIdentifier(input.session_id) }, Date.now());
+		return { status: 200, body: { ok: true, mode: this.config.leaseFence, fence: verdict.ok ? "current" : "stale", ...(verdict.ok ? { expires_in_seconds: verdict.expires_in_seconds } : { reason: verdict.reason }), epoch: verdict.epoch, presented_epoch: presented.epoch, holder: verdict.holder } };
+	}
+
+	/**
+	 * The fence an `events_emit` may carry. Off: an emit without a fence is untouched, one with a fence is refused (a writer must not believe a write is fenced when it is not). Shadow: the
+	 * verdict is evaluated and stamped, the event is always stored. Enforce: a stale fence refuses and stores nothing; an index that cannot answer refuses (`fence.unavailable`). An emit without a fence is
+	 * unchanged in every mode. The stamp (`payload.lease_fence`) is the server's and overrides any caller-supplied key of that name.
+	 */
+	async emitFenceCheck(surface: Surface, input: { graph_id?: string | undefined; node_id?: string | undefined; session_id?: string | undefined; fence?: { epoch?: unknown; lease_id?: unknown } | undefined }): Promise<{ refusal?: Record<string, unknown>; stamp?: { epoch: number; verdict: string }; wouldRefuse?: boolean }> {
+		if (input.fence === undefined) return {};
+		if (this.config.leaseFence === "off") return { refusal: { error: "lease-fence.disabled", message: "this emit carries a fence but lease fencing is off (SUBSTRATE_LEASE_FENCE); nothing was stored" } };
+		const presented = parsePresented(input.fence);
+		if (presented === null || input.graph_id === undefined || input.node_id === undefined || input.session_id === undefined) return { refusal: { error: "fence.invalid", message: "a fence needs graph_id, node_id and session_id on the emit and a non-negative integer epoch; nothing was stored" } };
+		const snapshot = await this.fenceSnapshot(input.graph_id, input.node_id);
+		if (snapshot === null) {
+			if (this.config.leaseFence === "enforce") return { refusal: { error: "fence.unavailable", message: "the node's lease could not be read, so the fence cannot be checked; nothing was stored" } };
+			return { stamp: { epoch: presented.epoch, verdict: "unavailable" } };
+		}
+		const verdict = decideFence(snapshot, presented, { surface, session_id: normalizeIdentifier(input.session_id) }, Date.now());
+		const stamp = fenceStamp(presented, verdict);
+		if (verdict.ok) return { stamp };
+		if (this.config.leaseFence === "enforce") return { refusal: { error: "fence.stale", reason: verdict.reason, epoch: verdict.epoch, presented_epoch: presented.epoch, holder: verdict.holder, message: "the writer's lease on this node is no longer current; nothing was stored" } };
+		return { stamp, wouldRefuse: true };
+	}
+	// phase-F23:end
 
 	// phase-F8:begin
 	/** The ids a governed-forget selector names (a subject selector resolves to the entries in force at that scope and subject) and each one's state. */
