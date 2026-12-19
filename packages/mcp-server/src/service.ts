@@ -217,7 +217,7 @@ import { receiptBankFor, type MemoryReceiptWiring } from "./memory-receipts.ts";
 import { anchorPortsOver, attachAnchorProvenance, ANCHOR_LOOKUP_DEADLINE_MS, type AnchorableItem } from "./anchor-provenance.ts";
 import { entryDigestMatches, RECEIPT_STORE_NOT_WIRED, verifyMemoryReceipt, type MemoryReceiptVerifyResult, type ReceiptVerifyInput } from "./memory-receipt-verify.ts";
 import { answerMemoryRecall, type AsOfAnswer, type AsOfCandidate, type AsOfDeps, type AsOfSupersession } from "./memory-time-travel.ts";
-import { isForgetMarker } from "./memory-forget.ts";
+import { ForgetError, isForgetMarker } from "./memory-forget.ts";
 import type { MemoryCaller } from "./memory-policy.ts";
 /** Candidate entries a time-travel recall searches: superseded ones included, as the index holds them. */
 const ASOF_CANDIDATE_LIMIT = 500;
@@ -499,6 +499,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F8:begin
+import { buildReceipt, parseNote, parseSelector, planDigest, planEntry, type ForgetSelector, type PlanEntry, FORGET_NOT_REACHED } from "./governed-forget.ts";
+// phase-F8:end
 // phase-F6:begin
 import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
 // phase-F6:end
@@ -11613,6 +11616,77 @@ export class Substrate {
 	}
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
+
+	// phase-F8:begin
+	/** The ids a governed-forget selector names (a subject selector resolves to the entries in force at that scope and subject) and each one's state. */
+	private async forgetPlanFor(selector: ForgetSelector): Promise<{ ok: true; entries: PlanEntry[] } | { ok: false; reply: { status: number; body: Record<string, unknown> } }> {
+		const index = this.index;
+		if (index === null) return { ok: false, reply: { status: 503, body: { ok: false, error: "governed-forget-unavailable", problem: "governed forgetting needs the index (SUBSTRATE_PG_URL)" } } };
+		let ids: string[];
+		if (selector.by === "ids") ids = selector.entry_ids;
+		else {
+			const scope = canonicalMemoryScope(selector.scope);
+			const subject = normalizeSubject(selector.subject);
+			if (scope === null || subject === null) return { ok: false, reply: { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: "scope must be a memory scope and subject a subject" } } };
+			const page = await index.searchMemoryPage({ query: "", scope, subjectPrefix: subject, limit: 100, includeSuperseded: false });
+			ids = page.entries.filter((entry) => normalizeSubject(entry.subject) === subject && entry.scope === scope).map((entry) => entry.id).sort();
+			if (ids.length === 0) return { ok: false, reply: { status: 404, body: { ok: false, error: "not-found", problem: "no entry in force at that scope and subject" } } };
+		}
+		const entries: PlanEntry[] = [];
+		for (let at = 0; at < ids.length; at += 20) {
+			const chunk = ids.slice(at, at + 20);
+			const rows = await Promise.all(chunk.map((id) => index.readEntry(id).catch(() => null)));
+			for (const [i, id] of chunk.entries()) entries.push(planEntry(id, rows[i] ?? null, isForgetMarker));
+		}
+		return { ok: true, entries };
+	}
+
+	private governedForgetGate(callerSurface: Surface | null, isOperator: boolean): { status: number; body: Record<string, unknown> } | null {
+		if (!this.config.governedForget) return { status: 503, body: { ok: false, error: "governed-forget-disabled", problem: "governed forgetting is off: set SUBSTRATE_GOVERNED_FORGET=on" } };
+		if (callerSurface === null || !isOperator) return { status: 403, body: { ok: false, error: "operator-required", problem: "governed forgetting is operator-only; nothing was read or forgotten" } };
+		return null;
+	}
+
+	/** `memory_forget_plan` (F8, SPE-51536): operator-only, read-only. What would be forgotten, each entry's state, and the `plan_digest` the commit must present. */
+	async memoryForgetPlan(callerSurface: Surface | null, isOperator: boolean, input: { entry_ids?: unknown; scope?: unknown; subject?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.governedForgetGate(callerSurface, isOperator);
+		if (gate !== null) return gate;
+		const selector = parseSelector(input);
+		if (!selector.ok) return { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: selector.problem } };
+		const plan = await this.forgetPlanFor(selector.value);
+		if (!plan.ok) return plan.reply;
+		const inForce = plan.entries.filter((entry) => entry.state === "in-force").length;
+		return { status: 200, body: { ok: true, plan_digest: planDigest(plan.entries), will_forget: inForce, left_alone: plan.entries.length - inForce, entries: plan.entries, not_reached: FORGET_NOT_REACHED, notice: "Tombstone only: rows and the ledger stay for audit. Commit with the plan_digest to forget these entries." } };
+	}
+
+	/**
+	 * `memory_forget_commit` (F8): operator-only. Recomputes the plan and refuses `stale-plan` (forgetting nothing) unless its digest is the one presented, then runs the
+	 * forget primitive with reason `operator` and returns the per-layer receipt. A re-run after a pending plane deletion needs a fresh plan by `entry_ids`: the same ids are the same forget.
+	 */
+	async memoryForgetCommit(callerSurface: Surface | null, isOperator: boolean, input: { entry_ids?: unknown; scope?: unknown; subject?: unknown; plan_digest?: unknown; note?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.governedForgetGate(callerSurface, isOperator);
+		if (gate !== null || callerSurface === null) return gate ?? { status: 403, body: { ok: false, error: "operator-required" } };
+		const selector = parseSelector(input);
+		if (!selector.ok) return { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: selector.problem } };
+		if (typeof input.plan_digest !== "string" || input.plan_digest === "") return { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: "plan_digest is required: plan first with memory_forget_plan" } };
+		const plan = await this.forgetPlanFor(selector.value);
+		if (!plan.ok) return plan.reply;
+		const digest = planDigest(plan.entries);
+		if (digest !== input.plan_digest) return { status: 409, body: { ok: false, error: "stale-plan", problem: "the selection changed since the plan; nothing was forgotten. Plan again.", plan_digest: digest } };
+		const ids = plan.entries.filter((entry) => entry.state === "in-force" || entry.state === "already-forgotten").map((entry) => entry.id);
+		if (ids.length === 0) return { status: 409, body: { ok: false, error: "nothing-to-forget", problem: "no entry in this plan is in force; nothing was forgotten" } };
+		try {
+			const report = await this.memoryForget({ reason: "operator", entry_ids: ids, actor: "human" }, { surface: callerSurface });
+			const receipt = buildReceipt(report, digest);
+			await this.emit({ surface: callerSurface, kind: "note", summary: `governed forget ${report.forget_id}: ${report.entry_count} entries`, payload: { action: "memory.forget-governed", forget_id: report.forget_id, plan_digest: digest, entry_count: report.entry_count, note: parseNote(input.note), complete: receipt.complete } }).catch(() => undefined);
+			return { status: 200, body: { ok: true, receipt } };
+		} catch (error) {
+			if (error instanceof ForgetError) return { status: 400, body: { ok: false, error: "governed-forget-invalid", problem: error.message } };
+			if (error instanceof ForgetUnavailableError) return { status: 503, body: { ok: false, error: "governed-forget-unavailable", problem: "governed forgetting needs the index (SUBSTRATE_PG_URL)" } };
+			throw error;
+		}
+	}
+	// phase-F8:end
 
 	// phase-F4:begin
 	/** The sender's newest ledger event ids for its session within the handoff's graph, read by the substrate: the receipts a v2 packet carries, scoped so the receiver can look each up under that graph. No graph or a ledger that cannot answer is no receipts, never a guess. */
