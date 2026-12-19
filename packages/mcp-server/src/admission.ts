@@ -350,6 +350,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-F15:begin
 	memory_subscribe: "write",
 	// phase-F15:end
+	// phase-F13:begin
+	session_shadow_grant: "write",
+	session_shadow_read: "read",
+	// phase-F13:end
 	memory_scope_status: "read",
 	// phase-F1:begin
 	presence_publish: "write",
