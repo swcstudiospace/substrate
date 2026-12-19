@@ -3235,7 +3235,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				expected_version: z.number().int().min(0).optional().describe("The version you are replacing; omit for the first write."),
 				idempotency_key: z.string().optional().describe("Makes the write exactly-once."),
 			},
-			annotations: { destructiveHint: false, idempotentHint: true },
+			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async (args) => {
 			const reply = await substrate.planningSectionWrite(callerSurface, args);

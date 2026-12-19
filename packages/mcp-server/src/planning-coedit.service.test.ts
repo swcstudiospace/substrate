@@ -105,6 +105,15 @@ describeLive("planning co-edit against a live index", () => {
 		expect((await on.planningSectionRead("muse", { scope, doc: DOC, section: "plan" })).status).toBe(404);
 	});
 
+	test("a document over 100 sections lists the newest 100, sorted by id, and says it was truncated", async () => {
+		const scope = `${SCOPE}-many`;
+		for (let n = 0; n <= 100; n++) expect((await write("omp", { scope, section: `s${String(n).padStart(3, "0")}`, text: `section ${n}` })).status).toBe(200);
+		const listing = await on.planningSectionRead("muse", { scope, doc: DOC });
+		const ids = (listing.body.sections as Array<{ section: string }>).map((s) => s.section);
+		expect(listing.body.truncated).toBe(true);
+		expect(ids).toEqual(Array.from({ length: 100 }, (_, i) => `s${String(i + 1).padStart(3, "0")}`));
+	}, 60_000);
+
 	test("a plain fact under the same subject prefix is not versioned by this path: only the co-edit tool opts the namespace in", async () => {
 		const plain = await on.writeMemory({ scope: SCOPE, kind: "fact", subject: `planning-doc:${DOC}#plain`, text: "one", writer: "omp", idempotency_key: key() }, "omp");
 		const again = await on.writeMemory({ scope: SCOPE, kind: "fact", subject: `planning-doc:${DOC}#plain`, text: "two", writer: "omp", idempotency_key: key() }, "omp");

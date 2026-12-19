@@ -8233,6 +8233,7 @@ export class Substrate {
 	async planningSectionWrite(callerSurface: Surface | null, input: { scope?: unknown; doc?: unknown; section?: unknown; text?: unknown; expected_version?: unknown; idempotency_key?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		const gate = this.planningCoeditGate(callerSurface, input.scope, "write", "planning_section_write");
 		if (!("scope" in gate)) return gate;
+		if (this.index === null) return { status: 503, body: { ok: false, error: "planning-coedit-unavailable", problem: "planning co-editing needs the index (SUBSTRATE_PG_URL)" } };
 		const ref = parseSectionRef(input);
 		if (!ref.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: ref.problem } };
 		const text = parseSectionText(input.text);
@@ -8277,8 +8278,9 @@ export class Substrate {
 		if (!doc.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: doc.problem } };
 		// The same scope and visibility rules as a section read, so the listing never names a section the read would refuse.
 		if (!(await this.sectionScopeLive(gate.scope))) return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections: [], truncated: false } };
-		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100 or the end: the list is
-		// exactly the newest 100 visible sections, and the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
+		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100 or the end. `searchMemoryPage`
+		// pages newest first (`created desc, id desc`), so the first 100 visible rows are exactly the newest 100 visible sections, sorted by id only after the cut, and
+		// the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
 		// absent query matches every body (`MemorySearch.query`), so the page is every in-force fact under the document's subject prefix. `updated` is as above.
 		const visible: Array<{ section: string; version: number; writer: string; updated: string; chars: number }> = [];
 		let cursor: { before: string; before_id: string } | null = null;
