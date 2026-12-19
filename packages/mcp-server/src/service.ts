@@ -8208,15 +8208,21 @@ export class Substrate {
 		return this.index === null || key === null ? null : this.index.standingEntry(key);
 	}
 
-	/**
-	 * The standing section at `scope` as the listing would serve it to `surface`, or null: an `agent:` row is hidden from a read that names no
-	 * repo, and a `graph:` row is served only while its graph is registered, the rules `searchMemoryPage` applies to the listing.
-	 */
+	/** Whether `surface` sees a section row: an `agent:` row is hidden from a read that names no repo, the rule `searchMemoryPage` applies to the listing. */
+	private sectionVisible(entry: MemoryEntry, surface: Surface): boolean {
+		return visibleToCaller(entry.scope, entry.repo, { surface, repo: null });
+	}
+
+	/** Whether sections at `scope` are served at all: a `graph:` scope only while its graph is registered, as `searchMemoryPage` serves a `graph:` row. */
+	private async sectionScopeLive(scope: string): Promise<boolean> {
+		return this.index !== null && (!scope.startsWith("graph:") || (await this.index.graphLifetime({ scope })) !== null);
+	}
+
+	/** The standing section at `scope` as the listing would serve it to `surface`, or null: both read paths apply `sectionVisible` and `sectionScopeLive`. */
 	private async readableSection(scope: string, subject: string, surface: Surface): Promise<MemoryEntry | null> {
 		const entry = await this.standingSection(scope, subject);
-		if (entry === null || this.index === null || !visibleToCaller(entry.scope, entry.repo, { surface, repo: null })) return null;
-		if (entry.scope.startsWith("graph:") && (await this.index.graphLifetime({ scope: entry.scope })) === null) return null;
-		return entry;
+		if (entry === null || !this.sectionVisible(entry, surface)) return null;
+		return (await this.sectionScopeLive(entry.scope)) ? entry : null;
 	}
 
 	/**
@@ -8233,8 +8239,10 @@ export class Substrate {
 		if (!text.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: `${text.problem}; nothing was written` } };
 		const expected = input.expected_version;
 		if (expected !== undefined && (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0)) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: "expected_version must be a non-negative integer" } };
+		const key = input.idempotency_key;
+		if (key !== undefined && typeof key !== "string") return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: "idempotency_key must be a string; nothing was written" } };
 		const result = await this.writeMemory(
-			{ scope: gate.scope, kind: "fact", subject: ref.value.subject, text: text.value, writer: gate.surface, ...(expected !== undefined ? { expected_version: expected } : {}), ...(typeof input.idempotency_key === "string" ? { idempotency_key: input.idempotency_key } : {}) },
+			{ scope: gate.scope, kind: "fact", subject: ref.value.subject, text: text.value, writer: gate.surface, ...(expected !== undefined ? { expected_version: expected } : {}), ...(key !== undefined ? { idempotency_key: key } : {}) },
 			gate.surface,
 			{ versionedSubjects: [PLANNING_DOC_PREFIX] },
 		);
@@ -8266,13 +8274,15 @@ export class Substrate {
 		}
 		const doc = parseSectionRef({ doc: input.doc, section: "x" });
 		if (!doc.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: doc.problem } };
+		// The same scope and visibility rules as a section read, so the listing never names a section the read would refuse.
+		if (!(await this.sectionScopeLive(gate.scope))) return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections: [], truncated: false } };
 		// One row past the cap tells a document of exactly 100 sections from a longer one; `truncated` says the list is the newest 100, not the whole document.
 		const page = await this.index.searchMemoryPage({ query: "", scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false }, { surface: gate.surface });
 		const sections = page.entries
 			.slice(0, 100)
 			.flatMap((entry) => {
 				const section = sectionOfSubject(doc.value.doc, entry.subject);
-				return section === null || entry.scope !== gate.scope ? [] : [{ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length }];
+				return section === null || entry.scope !== gate.scope || !this.sectionVisible(entry, gate.surface) ? [] : [{ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length }];
 			})
 			.sort((a, b) => (a.section < b.section ? -1 : a.section > b.section ? 1 : 0));
 		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections, truncated: page.next !== null } };
