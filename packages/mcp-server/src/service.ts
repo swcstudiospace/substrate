@@ -186,7 +186,7 @@ import { createMirror, type EdgeOutcome, type EdgeRelation, type Mirror, type Mi
 import { runDodGate, type DodEvidence } from "./dod-gate.ts";
 import { nodeArtifact, type NodeArtifact } from "./node-artifact.ts";
 import { CAUSAL_WINDOW, LINKED_EVENTS, causalChain, graphLinks, type ReducedEvent } from "./memory-graph.ts";
-import { grantedToCaller, memoryExpiry, normalizeSubject, visibleToCaller } from "./memory-policy.ts";
+import { conflictKey, grantedToCaller, memoryExpiry, normalizeSubject, parseScope, visibleToCaller } from "./memory-policy.ts";
 import { briefFanoutOf, fanOutBriefRecall, recallMemories, resolveRecallBanks, UNTRUSTED_MEMORY_NOTICE, type BankAnswer, type DerivedMemoryHit, type RecallReply } from "./memory-recall.ts";
 // phase-113b:begin
 import { buildCausalChain, CAUSAL_DEADLINE_MS, CAUSAL_MAX_ROOTS, fitBecauseUnits, renderBecauseLines, type CausalReader } from "./brief-causal.ts";
@@ -501,6 +501,9 @@ import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot }
 // phase-F6:begin
 import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
 // phase-F6:end
+// phase-F18:begin
+import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
+// phase-F18:end
 // phase-F12:begin
 import { ArtefactStore, BlobStoreError, parsePut } from "./artefact-store.ts";
 // phase-F12:end
@@ -4200,8 +4203,8 @@ export class Substrate {
 	 * including an outage, because "memory.write raised" is not something an agent
 	 * mid-turn can act on and `denied: store.unavailable` is.
 	 */
-	async writeMemory(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<MemoryWriteResult> {
-		return (await this.writeMemoryWithLeg(request, callerSurface)).result;
+	async writeMemory(request: MemoryWriteRequest, callerSurface: string | null = null, governance: Pick<GovernanceDeps, "versionedSubjects"> = {}): Promise<MemoryWriteResult> {
+		return (await this.writeMemoryWithLeg(request, callerSurface, governance)).result;
 	}
 
 	/**
@@ -4209,7 +4212,7 @@ export class Substrate {
 	 * is null when no forward was started (nothing accepted and verified). {@link writeMemory} returns the result alone and never
 	 * waits for the leg; a caller that must report the delivery (a digest) waits for it under its own bound.
 	 */
-	private async writeMemoryWithLeg(request: MemoryWriteRequest, callerSurface: string | null = null): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
+	private async writeMemoryWithLeg(request: MemoryWriteRequest, callerSurface: string | null = null, governance: Pick<GovernanceDeps, "versionedSubjects"> = {}): Promise<{ result: MemoryWriteResult; leg: Promise<ForwardOutcome> | null }> {
 		// Reported on every reply, including the ones the gate never sees, so a caller
 		// always learns which surface its write was attributed to.
 		const writer = typeof request.writer === "string" ? request.writer.trim() : "";
@@ -4255,6 +4258,7 @@ export class Substrate {
 		try {
 			result = await governMemoryWrite(request, {
 				...this.governanceBase(this.index),
+				...governance,
 				// phase-116b:begin
 				...this.memoryAdmissionDeps(this.index),
 				// phase-116b:end
@@ -8186,6 +8190,115 @@ export class Substrate {
 		this.capabilityRefusals.set(key, (this.capabilityRefusals.get(key) ?? 0) + 1);
 	}
 	// phase-F6:end
+	// phase-F18:begin
+	private planningCoeditGate(callerSurface: Surface | null, rawScope: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { scope: string; surface: Surface } {
+		if (!this.config.planningCoedit) return { status: 503, body: { ok: false, error: "planning-coedit-disabled", problem: "planning co-editing is off: set SUBSTRATE_PLANNING_COEDIT=on" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "planning-coedit-unauthenticated", problem: "planning co-editing needs an authenticated surface" } };
+		const canonical = canonicalMemoryScope(rawScope);
+		if (canonical === null) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: "scope must be a memory scope such as graph:<id> or repo:<name>" } };
+		const refusal = this.memoryScopeGate(route, callerSurface, canonical, access);
+		if (refusal !== null) return { status: 403, body: { ok: false, error: refusal, problem: MEMORY_SCOPE_REFUSAL_MESSAGES[refusal] } };
+		return { scope: canonical, surface: callerSurface };
+	}
+
+	/** The standing section entry at `scope`, or null: a versioned fact's conflict identity is (scope, fact, subject). */
+	private async standingSection(scope: string, subject: string): Promise<MemoryEntry | null> {
+		const parsed = parseScope(scope);
+		const key = parsed === null ? null : conflictKey(parsed, "fact", subject);
+		return this.index === null || key === null ? null : this.index.standingEntry(key);
+	}
+
+	/** Whether `surface` sees a section row: an `agent:` row is hidden from a read that names no repo, the rule `searchMemoryPage` applies to the listing. */
+	private sectionVisible(entry: MemoryEntry, surface: Surface): boolean {
+		return visibleToCaller(entry.scope, entry.repo, { surface, repo: null });
+	}
+
+	/** Whether sections at `scope` are served at all: a `graph:` scope only while its graph is registered, as `searchMemoryPage` serves a `graph:` row. */
+	private async sectionScopeLive(scope: string): Promise<boolean> {
+		return this.index !== null && (!scope.startsWith("graph:") || (await this.index.graphLifetime({ scope })) !== null);
+	}
+
+	/** The standing section at `scope` as the listing would serve it to `surface`, or null: both read paths apply `sectionVisible` and `sectionScopeLive`. */
+	private async readableSection(scope: string, subject: string, surface: Surface): Promise<MemoryEntry | null> {
+		const entry = await this.standingSection(scope, subject);
+		if (entry === null || !this.sectionVisible(entry, surface)) return null;
+		return (await this.sectionScopeLive(entry.scope)) ? entry : null;
+	}
+
+	/**
+	 * `planning_section_write` (F18, SPE-51532): compare-and-set of one planning-doc section. `expected_version` names the version replaced (omit it for the first
+	 * write). A stale or missing expectation is a 409 `planning-conflict` that returns the section as it now stands, so the writer merges and retries. Rides the memory
+	 * gate (RBAC, scope grants, redaction, receipts) with the `versioned` strategy opted in for the `planning-doc:` namespace only.
+	 */
+	async planningSectionWrite(callerSurface: Surface | null, input: { scope?: unknown; doc?: unknown; section?: unknown; text?: unknown; expected_version?: unknown; idempotency_key?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.planningCoeditGate(callerSurface, input.scope, "write", "planning_section_write");
+		if (!("scope" in gate)) return gate;
+		if (this.index === null) return { status: 503, body: { ok: false, error: "planning-coedit-unavailable", problem: "planning co-editing needs the index (SUBSTRATE_PG_URL)" } };
+		const ref = parseSectionRef(input);
+		if (!ref.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: ref.problem } };
+		const text = parseSectionText(input.text);
+		if (!text.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: `${text.problem}; nothing was written` } };
+		const expected = input.expected_version;
+		if (expected !== undefined && (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0)) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: "expected_version must be a non-negative integer" } };
+		const key = input.idempotency_key;
+		if (key !== undefined && typeof key !== "string") return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: "idempotency_key must be a string; nothing was written" } };
+		const result = await this.writeMemory(
+			{ scope: gate.scope, kind: "fact", subject: ref.value.subject, text: text.value, writer: gate.surface, ...(expected !== undefined ? { expected_version: expected } : {}), ...(key !== undefined ? { idempotency_key: key } : {}) },
+			gate.surface,
+			{ versionedSubjects: [PLANNING_DOC_PREFIX] },
+		);
+		if (result.outcome === "accepted" && result.verified_persisted && result.entry !== undefined) {
+			return { status: 200, body: { ok: true, doc: ref.value.doc, section: ref.value.section, version: result.entry.version, entry_id: result.entry.id, scope: gate.scope } };
+		}
+		if (result.outcome === "conflict") {
+			// The write gate does not imply read: a caller that may write the scope but not read it learns only that its write conflicted.
+			const reader = authorizeMemoryScope(this.memoryScopeState(), gate.surface, gate.scope, "read").ok;
+			const current = reader ? await this.readableSection(gate.scope, ref.value.subject, gate.surface) : null;
+			return { status: 409, body: { ok: false, error: "planning-conflict", reason: result.reason, remedy: result.remedy, ...(current === null ? {} : { current: { version: current.version, text: current.text, writer: current.writer, entry_id: current.id } }) } };
+		}
+		if (result.outcome === "accepted") return { status: 503, body: { ok: false, error: "planning-unverified", reason: result.reason, remedy: result.remedy, problem: "the write was accepted but its read-back did not confirm it: read the section and retry against the version it shows" } };
+		if (result.outcome === "denied") return { status: 403, body: { ok: false, error: "planning-denied", reason: result.reason, remedy: result.remedy } };
+		return { status: 422, body: { ok: false, error: "planning-quarantined", reason: result.reason, remedy: result.remedy } };
+	}
+
+	/** `planning_section_read` (F18): one section's current text and version, or (no `section`) the document's sections with version, writer and size. A read, gated like a memory read. */
+	async planningSectionRead(callerSurface: Surface | null, input: { scope?: unknown; doc?: unknown; section?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.planningCoeditGate(callerSurface, input.scope, "read", "planning_section_read");
+		if (!("scope" in gate)) return gate;
+		if (this.index === null) return { status: 503, body: { ok: false, error: "planning-coedit-unavailable", problem: "planning co-editing needs the index (SUBSTRATE_PG_URL)" } };
+		if (input.section !== undefined) {
+			const ref = parseSectionRef(input);
+			if (!ref.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: ref.problem } };
+			const entry = await this.readableSection(gate.scope, ref.value.subject, gate.surface);
+			if (entry === null) return { status: 404, body: { ok: false, error: "not-found" } };
+			// Each version is its own row (the in-force one supersedes the last), so the row's `created` is when this version was written: the last modification.
+			return { status: 200, body: { ok: true, doc: ref.value.doc, section: ref.value.section, version: entry.version, text: entry.text, writer: entry.writer, updated: entry.created, entry_id: entry.id } };
+		}
+		const doc = parseSectionRef({ doc: input.doc, section: "x" });
+		if (!doc.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: doc.problem } };
+		// The same scope and visibility rules as a section read, so the listing never names a section the read would refuse.
+		if (!(await this.sectionScopeLive(gate.scope))) return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections: [], truncated: false } };
+		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100, the end, or
+		// `PLANNING_LIST_MAX_PAGES` pages: a document whose rows are mostly hidden is not scanned in full, and a listing cut by that budget says `truncated`.
+		// `searchMemoryPage` pages newest first (`created desc, id desc`), so the first 100 visible rows are exactly the newest 100 visible sections, sorted by
+		// id only after the cut, and the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
+		// absent query matches every body (`MemorySearch.query`), so the page is every in-force fact under the document's subject prefix. `updated` is as above.
+		const visible: Array<{ section: string; version: number; writer: string; updated: string; chars: number }> = [];
+		let cursor: { before: string; before_id: string } | null = null;
+		let pages = 0;
+		do {
+			const page = await this.index.searchMemoryPage({ scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false, ...(cursor === null ? {} : { before: cursor.before, beforeId: cursor.before_id }) }, { surface: gate.surface });
+			for (const entry of page.entries) {
+				const section = sectionOfSubject(doc.value.doc, entry.subject);
+				if (section !== null && entry.scope === gate.scope && this.sectionVisible(entry, gate.surface)) visible.push({ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length });
+			}
+			cursor = page.next;
+			pages += 1;
+		} while (cursor !== null && visible.length <= 100 && pages < PLANNING_LIST_MAX_PAGES);
+		const sections = visible.slice(0, 100).sort((a, b) => (a.section < b.section ? -1 : a.section > b.section ? 1 : 0));
+		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections, truncated: visible.length > 100 || cursor !== null } };
+	}
+	// phase-F18:end
 
 	// phase-F12:begin
 	private artefactStore(): ArtefactStore | null {

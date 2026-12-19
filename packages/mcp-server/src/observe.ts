@@ -711,6 +711,9 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"worktree_list",
 	// F6 (SPE-51534): capability-aware routing.
 	"capability_route",
+	// F18 (SPE-51532): planning-doc co-editing.
+	"planning_section_write",
+	"planning_section_read",
 	// F12 (SPE-51530): binary artefacts.
 	"artefact_put",
 	"artefact_get",

@@ -362,6 +362,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-F6:begin
 	capability_route: "read",
 	// phase-F6:end
+	// phase-F18:begin
+	planning_section_write: "write",
+	planning_section_read: "read",
+	// phase-F18:end
 	// phase-F12:begin
 	artefact_put: "write",
 	artefact_get: "read",

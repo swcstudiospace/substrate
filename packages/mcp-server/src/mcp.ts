@@ -3217,6 +3217,53 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F18:begin
+	server.registerTool(
+		"planning_section_write",
+		{
+			title: "Write one section of a shared planning document",
+			description:
+				"Concurrent planning-doc co-editing (F18, SPE-51532): a planning document is a set of sections, each a versioned memory fact. Name the `expected_version` you are replacing " +
+				"(omit it for the first write of a section). A stale or missing expectation is a `planning-conflict` that returns the section as it now stands (`current.version`, " +
+				"`current.text`): merge and retry, never overwrite. Compare-and-set per section, not a CRDT: different sections never conflict. A section holds at most 4000 characters. The " +
+				"fabric is the source of truth; nothing is written to a checkout. Answers `planning-coedit-disabled` while SUBSTRATE_PLANNING_COEDIT is off.",
+			inputSchema: {
+				scope: z.string().describe("The memory scope the document lives at: graph:<id> | repo:<name> | agent:<surface>."),
+				doc: z.string().describe("The document id: lower-case letters, digits, dots, underscores, hyphens."),
+				section: z.string().describe("The section id, same rules."),
+				text: z.string().describe("The section text, at most 4000 characters."),
+				expected_version: z.number().int().min(0).optional().describe("The version you are replacing; omit for the first write."),
+				idempotency_key: z.string().optional().describe("Makes the write exactly-once."),
+			},
+			annotations: { destructiveHint: false, idempotentHint: false },
+		},
+		async (args) => {
+			const reply = await substrate.planningSectionWrite(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"planning_section_read",
+		{
+			title: "Read a shared planning document",
+			description:
+				"Read one section (`section` given: its current text and version, the version to name as `expected_version` when you write) or, without `section`, list the document's " +
+				"sections with version, writer and size (F18, SPE-51532). Answers `planning-coedit-disabled` while SUBSTRATE_PLANNING_COEDIT is off.",
+			inputSchema: {
+				scope: z.string().describe("The memory scope the document lives at."),
+				doc: z.string().describe("The document id."),
+				section: z.string().optional().describe("The section id; omit to list the sections."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.planningSectionRead(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F18:end
+
 	// phase-F12:begin
 	server.registerTool(
 		"artefact_put",

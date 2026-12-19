@@ -101,6 +101,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-F6:begin
 	capability_route: GATED("capabilityRoute: reads the operator-declared registry only; no repository or scoped data is returned"),
 	// phase-F6:end
+	// phase-F18:begin
+	planning_section_write: GATED("planningSectionWrite: the F14 memory-scope gate (write) plus the memory write gate's RBAC; compare-and-set on the section's version"),
+	planning_section_read: GATED("planningSectionRead: the F14 memory-scope gate (read) on the scope the section lives at"),
+	// phase-F18:end
 	// phase-F12:begin
 	artefact_put: GATED("artefactPut: the F14 memory-scope gate (write) on the target scope before anything is stored"),
 	artefact_get: GATED("artefactGet: the F14 memory-scope gate (read); a digest the scope does not hold is not-found whichever scope holds it"),
