@@ -3676,19 +3676,18 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		{
 			title: "Acknowledge a handoff you received",
 			description:
-				"Handoff v2 (F4, SPE-51529): the receiver confirms it took a handoff. The packet must exist, verify and name you as its receiver; past the flag, " +
-				"authentication and argument checks, every other case answers the same not-found. " +
-				"The acknowledgement is a ledger note signed with the same key as the packet, so the sender and any reader can verify it. Answers `handoff-v2-disabled` while SUBSTRATE_HANDOFF_V2 is off.",
+				"Handoff v2 (F4, SPE-51529): the receiver confirms it took a handoff. The packet must exist, verify and name you as its receiver (your surface, " +
+				"and your session_id when the packet names one); past the flag, authentication, argument and repository-scope checks, every other case answers the same not-found. " +
+				"The acknowledgement is a ledger note signed with the same key as the packet, so the sender and any reader can verify it. Idempotent: a repeat returns the existing acknowledgement. Answers `handoff-v2-disabled` while SUBSTRATE_HANDOFF_V2 is off.",
 			inputSchema: {
 				graph_id: z.string().describe("The graph the handoff was recorded under."),
 				handoff_id: z.string().describe("The packet's handoff_id."),
+				session_id: z.string().optional().describe("Your session id; required when the packet names a receiving session (its to_session_id)."),
 				note: z.string().optional().describe("A short acknowledgement note, up to 400 characters."),
 			},
-			annotations: { destructiveHint: false, idempotentHint: false },
+			annotations: { destructiveHint: false, idempotentHint: true },
 		},
 		async (args) => {
-			const graphGate = await substrate.scopedGraphRefusal("coord_handoff_ack", callerSurface, args.graph_id);
-			if (graphGate !== null) return { ...json(graphGate.body), isError: true };
 			const reply = await substrate.handoffAck(callerSurface, args);
 			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
 		},

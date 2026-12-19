@@ -110,6 +110,19 @@ describe("acknowledgement", () => {
 		expect(written.at(-1)?.payload).toMatchObject({ action: "handoff.ack", signature: null });
 	});
 
+	test("a packet that names a receiving session is acknowledged only by that session, and concurrent acknowledgements write one note", async () => {
+		const { substrate, written } = service({ SUBSTRATE_HANDOFF_V2: "on" });
+		const sent = await substrate.handoff({ to: { surface: "muse", session_id: "s-muse" }, goal: "ship F4", graph_id: "g-1", from: { surface: "omp", session_id: "s-omp" } });
+		const id = sent.packet.handoff_id;
+		expect(await substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: id })).toEqual({ status: 404, body: { ok: false, error: "not-found" } });
+		expect(await substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: id, session_id: "s-other" })).toEqual({ status: 404, body: { ok: false, error: "not-found" } });
+		const before = written.length;
+		const [first, second] = await Promise.all([substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: id, session_id: "s-muse" }), substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: id, session_id: "s-muse" })]);
+		expect(written.length).toBe(before + 1);
+		expect(first.body.event_id).toBe(second.body.event_id);
+		expect([first.body.already_acked, second.body.already_acked].filter((flag) => flag === true)).toHaveLength(1);
+	});
+
 	test("off, an acknowledgement answers handoff-v2-disabled", async () => {
 		const { substrate } = service({});
 		expect(await substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: "x" })).toMatchObject({ status: 503, body: { error: "handoff-v2-disabled" } });

@@ -106,7 +106,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	planning_section_read: GATED("planningSectionRead: the F14 memory-scope gate (read) on the scope the section lives at"),
 	// phase-F18:end
 	// phase-F4:begin
-	coord_handoff_ack: GATED("handoffAck: the graph's repository must be granted (scopedGraphRefusal); the packet must verify and name the caller as its receiver, every other case answers not-found"),
+	coord_handoff_ack: GATED("handoffAck: after the authentication check, the graph's repository must be granted (scopedGraphRefusal); the packet must verify and name the caller as its receiver (surface, and session when the packet names one), every other case answers not-found"),
 	// phase-F4:end
 	// phase-F12:begin
 	artefact_put: GATED("artefactPut: the F14 memory-scope gate (write) on the target scope before anything is stored"),

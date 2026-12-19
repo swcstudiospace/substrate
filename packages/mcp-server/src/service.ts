@@ -2124,6 +2124,8 @@ export class Substrate {
 	private planningStop: (() => void) | null = null;
 	/** `graphId/nodeId` → tail of that node's gated-completion chain. */
 	private readonly completionChains = new Map<string, Promise<void>>();
+	/** `graphId/handoffId/receiver` → tail of that receiver's acknowledgement chain for one handoff packet. */
+	private readonly handoffAckChains = new Map<string, Promise<void>>();
 	// uplift-2 R1 — brief fast path. The options `composeBrief` runs under, read
 	// once from config so a brief does not re-derive them per call.
 	private readonly briefOptions: { budgetMs: number; recentWindowDays: number; graphRead: "full" | "lite" };
@@ -8891,17 +8893,21 @@ export class Substrate {
 	 * state the first one left.
 	 */
 	private async serializedCompletion<T>(graphId: string, nodeId: string, fn: () => Promise<T>): Promise<T> {
-		const key = `${graphId}/${nodeId}`;
-		const prev = this.completionChains.get(key) ?? Promise.resolve();
+		return this.serializedOn(this.completionChains, `${graphId}/${nodeId}`, fn);
+	}
+
+	/** Run `fn` after every earlier call chained on `key` in `chains` has settled, one at a time per key. */
+	private async serializedOn<T>(chains: Map<string, Promise<void>>, key: string, fn: () => Promise<T>): Promise<T> {
+		const prev = chains.get(key) ?? Promise.resolve();
 		const { promise: gate, resolve: done } = Promise.withResolvers<void>();
 		const tail = prev.then(() => gate);
-		this.completionChains.set(key, tail);
+		chains.set(key, tail);
 		await prev;
 		try {
 			return await fn();
 		} finally {
 			done();
-			if (this.completionChains.get(key) === tail) this.completionChains.delete(key);
+			if (chains.get(key) === tail) chains.delete(key);
 		}
 	}
 
@@ -11519,28 +11525,35 @@ export class Substrate {
 
 	/**
 	 * `coord_handoff_ack` (F4): the receiver confirms it took a handoff. Off, it answers handoff-v2-disabled; an unauthenticated caller is refused
-	 * (handoff-ack-unauthenticated) and a request without graph_id and handoff_id is invalid (handoff-ack-invalid). Past those, the packet must exist,
-	 * verify (a forged or altered one is not acked) and name the caller as its receiver; every other case answers the same not-found. The ack is a
+	 * (handoff-ack-unauthenticated) and a request without graph_id and handoff_id is invalid (handoff-ack-invalid). Past those, the graph's repository
+	 * must be granted (scopedGraphRefusal), then the packet must exist, verify (a forged or altered one is not acked) and name the caller as its
+	 * receiver: its surface, and its session when the packet names one; every other case answers the same not-found. The ack is a
 	 * signed ledger note (same key as the packet; unsigned when that key is missing), so the sender and any reader can verify it. It is idempotent:
-	 * a receiver that already acknowledged the packet gets its existing ack back and nothing new is written.
+	 * a receiver that already acknowledged the packet gets its existing ack back and nothing new is written. The lookup and the write run one at a
+	 * time per packet and receiver, so concurrent acks from one receiver write one note.
 	 */
-	async handoffAck(callerSurface: Surface | null, input: { graph_id?: unknown; handoff_id?: unknown; note?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+	async handoffAck(callerSurface: Surface | null, input: { graph_id?: unknown; handoff_id?: unknown; session_id?: unknown; note?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.handoffV2) return { status: 503, body: { ok: false, error: "handoff-v2-disabled", problem: "handoff acknowledgements are off: set SUBSTRATE_HANDOFF_V2=on" } };
 		if (callerSurface === null) return { status: 401, body: { ok: false, error: "handoff-ack-unauthenticated", problem: "acknowledging a handoff needs an authenticated surface" } };
 		if (typeof input.graph_id !== "string" || typeof input.handoff_id !== "string") return { status: 400, body: { ok: false, error: "handoff-ack-invalid", problem: "graph_id and handoff_id are required" } };
-		const listed = (await this.handoffsForGraph(input.graph_id)).find((entry) => entry.packet?.handoff_id === input.handoff_id);
+		const graphId = input.graph_id;
+		const graphGate = await this.scopedGraphRefusal("coord_handoff_ack", callerSurface, graphId);
+		if (graphGate !== null) return { status: graphGate.status, body: graphGate.body };
+		const listed = (await this.handoffsForGraph(graphId)).find((entry) => entry.packet?.handoff_id === input.handoff_id);
 		const packet = listed?.packet ?? null;
-		if (listed === undefined || packet === null || !listed.verdict.ok || packet.to.surface !== callerSurface) return { status: 404, body: { ok: false, error: "not-found" } };
-		const existing = await this.existingHandoffAck(input.graph_id, packet.handoff_id, callerSurface, listed.event_id);
-		if (existing !== null) return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: existing.signed, event_id: existing.event_id, already_acked: true } };
-		const note = typeof input.note === "string" ? redact(input.note.trim()).slice(0, 400) : "";
-		const key = this.config.handoffKeyId === null ? undefined : this.config.handoffKeys.get(this.config.handoffKeyId);
-		const signer = this.config.handoffKeyId !== null && key ? { key_id: this.config.handoffKeyId, key } : null;
-		const unsignedAck: { action: "handoff.ack"; handoff_id: string; from: Surface; acked_by: Surface; packet_event_id: string; note: string; signature: HandoffSignature | null } = { action: "handoff.ack", handoff_id: packet.handoff_id, from: packet.from.surface, acked_by: callerSurface, packet_event_id: listed.event_id, note, signature: null };
-		const ack = signHandoff(unsignedAck, signer);
-		const stored = await this.emit({ surface: callerSurface, kind: "note", summary: `handoff ${packet.handoff_id} acknowledged by ${callerSurface}`, graph_id: input.graph_id, payload: { ...ack } }).catch(() => null);
-		if (stored === null || !stored.stored) return { status: 503, body: { ok: false, error: "handoff-ack-unavailable", problem: "the acknowledgement could not be recorded" } };
-		return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: ack.signature !== null, event_id: stored.event.id } };
+		if (listed === undefined || packet === null || !listed.verdict.ok || packet.to.surface !== callerSurface || (packet.to.session_id !== null && input.session_id !== packet.to.session_id)) return { status: 404, body: { ok: false, error: "not-found" } };
+		return this.serializedOn(this.handoffAckChains, `${graphId}/${packet.handoff_id}/${callerSurface}`, async () => {
+			const existing = await this.existingHandoffAck(graphId, packet.handoff_id, callerSurface, listed.event_id);
+			if (existing !== null) return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: existing.signed, event_id: existing.event_id, already_acked: true } };
+			const note = typeof input.note === "string" ? redact(input.note.trim()).slice(0, 400) : "";
+			const key = this.config.handoffKeyId === null ? undefined : this.config.handoffKeys.get(this.config.handoffKeyId);
+			const signer = this.config.handoffKeyId !== null && key ? { key_id: this.config.handoffKeyId, key } : null;
+			const unsignedAck: { action: "handoff.ack"; handoff_id: string; from: Surface; acked_by: Surface; packet_event_id: string; note: string; signature: HandoffSignature | null } = { action: "handoff.ack", handoff_id: packet.handoff_id, from: packet.from.surface, acked_by: callerSurface, packet_event_id: listed.event_id, note, signature: null };
+			const ack = signHandoff(unsignedAck, signer);
+			const stored = await this.emit({ surface: callerSurface, kind: "note", summary: `handoff ${packet.handoff_id} acknowledged by ${callerSurface}`, graph_id: graphId, session_id: packet.to.session_id ?? undefined, payload: { ...ack } }).catch(() => null);
+			if (stored === null || !stored.stored) return { status: 503, body: { ok: false, error: "handoff-ack-unavailable", problem: "the acknowledgement could not be recorded" } };
+			return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: ack.signature !== null, event_id: stored.event.id } };
+		});
 	}
 
 	/** The caller's own earlier acknowledgement of one handoff packet under a graph, or null when there is none (or the ledger cannot say). */
