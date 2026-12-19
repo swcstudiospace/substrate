@@ -18,6 +18,7 @@ import {
 	type SteeringClock,
 	type SteeringHistorySink,
 	type SteeringKeyedRequest,
+	type SteeringOpenReadResult,
 } from "./steering.ts";
 import {
 	SteeringAuditConflictError,
@@ -652,6 +653,59 @@ describe("acknowledgement deadline", () => {
 		expect(first.expired).toEqual(["d-1", "d-2"]);
 		expect(second).toEqual({ ttlMs: TTL, checked: 0, expired: [], adopted: [], failed: [], deferred: 0 });
 		expect(sql.rows).toHaveLength(rows);
+	});
+
+	test("an expiry pass reads back an open directive this process never restored, and closes it at its deadline", async () => {
+		const sql = new DurableSql();
+		await queuedAt(sql, new ManualClock(T0));
+		// A second process over the same log whose boot restore never loaded the directive (the restore read
+		// failed, or was cut short): its inbox starts empty even though the log holds the directive open.
+		const stranded = processOver(sql, new ManualClock(T0 + 1));
+		expect(stranded.inbox.pendingFor(WORKER)).toEqual([]);
+
+		const before = await stranded.inbox.expireStale(T0 + TTL - 1);
+		expect(before).toEqual({ ttlMs: TTL, checked: 1, expired: [], adopted: [], failed: [], deferred: 0 });
+		expect(stranded.inbox.pendingFor(WORKER)).toHaveLength(1);
+
+		const report = await stranded.inbox.expireStale(T0 + TTL);
+		expect(report.expired).toEqual(["d-1"]);
+		expect(stranded.inbox.get("d-1")).toMatchObject({ state: "acknowledged", outcome: "declined", confirmed: false, reason: "timeout", acknowledgedAtMs: T0 + TTL });
+		expect(sql.acknowledgedRows()).toHaveLength(1);
+		expect(sql.acknowledgedRows()[0]?.recordedAt.getTime()).toBe(T0 + TTL);
+	});
+
+	test("a sink built without a read port has nothing to read back, and the pass still closes what the inbox holds", async () => {
+		const sql = new DurableSql();
+		const sink = new SteeringAuditSink(sql);
+		const inbox = new SteeringInbox({ history: sink, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		expect((await inbox.enqueue(directive({ id: "d-1" }))).ok).toBe(true);
+
+		const report = await inbox.expireStale(T0 + TTL);
+
+		expect(report.expired).toEqual(["d-1"]);
+		expect(sql.acknowledgedRows()).toHaveLength(1);
+	});
+
+	test("a read-back failure fails the pass loudly, closes nothing, and the next pass tries again", async () => {
+		const appended: SteeringAuditEntry[] = [];
+		let failRead = true;
+		const history: SteeringHistorySink = {
+			append: async (entry) => {
+				appended.push(entry);
+			},
+			readOpenDirectives: async (): Promise<SteeringOpenReadResult> =>
+				failRead ? { ok: false, error: { code: "ECONNRESET" } } : { ok: true, value: { entries: [], truncated: false } },
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		await inbox.restore([{ directive: directive(), queuedAtMs: T0 }]);
+
+		await expect(inbox.expireStale(T0 + TTL)).rejects.toThrow("ECONNRESET");
+		expect(inbox.pendingFor(WORKER)).toHaveLength(1);
+		expect(appended).toEqual([]);
+
+		failRead = false;
+		const report = await inbox.expireStale(T0 + TTL);
+		expect(report.expired).toEqual(["d-1"]);
 	});
 
 	test("two processes expiring one directive write one row; the second sees a same-payload repeat and succeeds", async () => {
