@@ -1,10 +1,10 @@
 {
-  "briefHash": "20cf8583f7bdd6bf2bdd6d1f2822a2ea7d89c39ba9bc1e7e8b1d2bd2fe3af026",
+  "briefHash": "99b3601422d7125314e232f78bd26761418542e477680f0b0545bc09f3770d4e",
   "verdict": {
-    "briefHash": "20cf8583f7bdd6bf2bdd6d1f2822a2ea7d89c39ba9bc1e7e8b1d2bd2fe3af026",
+    "briefHash": "99b3601422d7125314e232f78bd26761418542e477680f0b0545bc09f3770d4e",
     "repo": "swcstudiospace/substrate",
     "pr": 392,
-    "headSha": "f62aee5443e540cf55755ffc982e7ff3d7ed22a6",
+    "headSha": "6cfcb7e70da911fd633a8d6c65598048405aae13",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 12 files"
+        "detail": "4 parts across 13 files"
       },
       {
         "stage": "ember",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797683416881,
-    "signature": "17f12a4c54ef6352a4017570ac6465533f3c1a318d8c8ad290cf6ce9a35de7fd"
+    "synthesisAt": 1797683778851,
+    "signature": "aaabbfd64b2b74fa0acf680e0fd7d6a7a382f6fab6ba4c423237b4612f00cdbf"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -217,7 +217,7 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/loop-state-as-of.ts|security|The `as_of` (timestamp) cut orders events by `wall_ts`, which is supplied by whoever wrote the `loop.transition` event. "
+      "packages/mcp-server/src/service.ts|correctness|graphIngestTimes builds the event-id-to-ingest map with `new Map(records.map(...))`. For an event_id with several ingest"
     ]
   },
   "perLens": [
@@ -258,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-392-f62aee5443e5",
+    "runId": "ci-swcstudiospace/substrate-392-6cfcb7e70da9",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

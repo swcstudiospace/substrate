@@ -11722,7 +11722,12 @@ export class Substrate {
 		if (!this.greptime) return null;
 		try {
 			const records = await this.greptime.graphIngest(normalizeIdentifier(graphId) ?? graphId);
-			return new Map(records.map((record) => [record.event_id, record.ingested_at]));
+			const first = new Map<string, number>();
+			for (const record of records) {
+				const seen = first.get(record.event_id);
+				if (seen === undefined || record.ingested_at < seen) first.set(record.event_id, record.ingested_at);
+			}
+			return first;
 		} catch {
 			return null;
 		}
