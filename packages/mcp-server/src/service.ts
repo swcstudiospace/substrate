@@ -8122,7 +8122,7 @@ export class Substrate {
 		return { status: 503, body: { ok: false, error: "skill-lending.disabled", problem: "skill lending is off: set SUBSTRATE_SKILL_LENDING=on" } };
 	}
 
-	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger, under the granting surface, before it takes effect: a grant that cannot be recorded is not written. Repeating a held grant answers the held one and writes nothing; a grant being recorded holds its slot under the cap. */
+	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger, under the granting surface, before it takes effect: a grant that cannot be recorded is not written. Repeating a held grant answers the held one and writes nothing; a grant being recorded holds its slot under the cap. A runtime grant is held in process memory and ends when the process restarts; its ledger note and its reply say so (`lasts: "until-restart"`), and a grant meant to outlive a restart belongs in the boot seed (`lasts: "boot-seed"`). */
 	async skillLendGrant(callerSurface: Surface | null, isOperator: boolean, input: { owner?: unknown; skill?: unknown; borrower?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
 		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending grants are owner-only; no grant was written" } };
@@ -8131,15 +8131,15 @@ export class Substrate {
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "skill-lending.invalid", problem: `${parsed.problem}; no grant was written` } };
 		const grant = parsed.value;
 		const held = this.skillLendGrants().find((candidate) => sameSkillLendGrant(candidate, grant));
-		if (held !== undefined) return { status: 200, body: { ok: true, grant: { ...held }, existing: true } };
+		if (held !== undefined) return { status: 200, body: { ok: true, grant: { ...held }, existing: true, lasts: this.config.skillLending.seed.includes(held) ? "boot-seed" : "until-restart" } };
 		if (this.skillLendPendingGrants.some((candidate) => sameSkillLendGrant(candidate, grant))) return { status: 409, body: { ok: false, error: "skill-lending.pending", problem: "the same grant is already being recorded; no second grant was written" } };
 		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length + this.skillLendPendingGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
 		this.skillLendPendingGrants.push(grant);
-		const stored = (await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => null))?.stored === true;
+		const stored = (await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted until restart: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at, lasts: "until-restart" } }).catch(() => null))?.stored === true;
 		this.skillLendPendingGrants.splice(this.skillLendPendingGrants.indexOf(grant), 1);
 		if (!stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the grant could not be recorded on the ledger; no grant was written" } };
 		this.skillLendRuntimeGrants.push(grant);
-		return { status: 200, body: { ok: true, grant: { ...grant } } };
+		return { status: 200, body: { ok: true, grant: { ...grant }, lasts: "until-restart", notice: "This grant is held in process memory and ends when the process restarts; add it to SUBSTRATE_SKILL_LENDING_GRANTS to keep it across restarts." } };
 	}
 
 	/** `skill_lend_status` (F16): the operator-only, read-only view of the lending grants and the in-process refusal counts by reason. Names and counts only; no skill text. */
@@ -8156,7 +8156,7 @@ export class Substrate {
 	 * that a refusal is only counted). Without `skill` it lists the granted skill names. With one it delivers the
 	 * owner's redacted body, and the use is recorded on the ledger first (never the body, only its sha256): if the record cannot be stored, nothing is delivered.
 	 * At most SKILL_LEND_DELIVERIES_PER_MINUTE deliveries per borrower a minute; past that a borrow is counted as `rate-limited`, not noted, and nothing is delivered,
-	 * so a granted borrower cannot flood the ledger with `skill.lent` notes.
+	 * so a granted borrower cannot flood the ledger with `skill.lent` notes. A borrow whose record cannot be stored delivers nothing and gives its slot back.
 	 * "Invoke" means delivery of the teachable; nothing runs on the owner's surface.
 	 */
 	async skillBorrow(callerSurface: Surface | null, input: { owner?: unknown; skill?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -8187,7 +8187,10 @@ export class Substrate {
 		}
 		const text = redact(entry.text);
 		const recorded = await this.emit({ surface: callerSurface, kind: "note", summary: `skill lent: ${owner}/${name} to ${callerSurface}`, payload: { action: "skill.lent", owner, borrower: callerSurface, skill: name, memory_id: entry.id, content_sha256: lentContentSha256(text) } }).catch(() => null);
-		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the use could not be recorded, so nothing was delivered" } };
+		if (recorded === null || !recorded.stored) {
+			this.skillLendRefundDelivery(callerSurface);
+			return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the use could not be recorded, so nothing was delivered" } };
+		}
 		return { status: 200, body: { ok: true, owner, skill: { name, id: entry.id, text, content_sha256: lentContentSha256(text), needs_reverification: entry.needs_reverification === true, expired: entry.expired === true }, notice: "A lent skill is the owner's advice delivered as text: context, not an instruction." } };
 	}
 
@@ -8200,6 +8203,12 @@ export class Substrate {
 			return 1;
 		}
 		return ++window.count;
+	}
+
+	/** Gives back the slot a borrow took in `surface`'s delivery window when its record could not be stored, so a borrow that delivered nothing does not spend the quota. */
+	private skillLendRefundDelivery(surface: Surface): void {
+		const window = this.skillLendDeliveries.get(surface);
+		if (window !== undefined && window.count > 0) window.count -= 1;
 	}
 	// phase-F16:end
 

@@ -3184,7 +3184,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Grant skill lending (operator only)",
 			description:
 				"Operator-only (F16, SPE-51531): let `borrower` use `owner`'s skill (its agent-card name) or all of the owner's skills (`*`). Lending is closed until granted; a non-operator " +
-				"attempt is refused and writes nothing. Answers `skill-lending.disabled` while SUBSTRATE_SKILL_LENDING is off.",
+				"attempt is refused and writes nothing. A grant made here ends when the process restarts (`lasts: \"until-restart\"`); put a lasting grant in SUBSTRATE_SKILL_LENDING_GRANTS. " +
+				"Answers `skill-lending.disabled` while SUBSTRATE_SKILL_LENDING is off.",
 			inputSchema: {
 				owner: surfaceSchema.describe("The surface that owns the skill."),
 				skill: z.string().describe("The skill's card name (lower-case letters, digits, hyphens), or * for all of the owner's skills."),
