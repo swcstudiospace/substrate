@@ -714,6 +714,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): planning-doc co-editing.
 	"planning_section_write",
 	"planning_section_read",
+	// F4 (SPE-51529): handoff acknowledgements.
+	"coord_handoff_ack",
 	// F12 (SPE-51530): binary artefacts.
 	"artefact_put",
 	"artefact_get",

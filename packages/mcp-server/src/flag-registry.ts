@@ -311,6 +311,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F18:begin
 	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
 	// phase-F18:end
+	// phase-F4:begin
+	{ name: "SUBSTRATE_HANDOFF_V2", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: coord_handoff refuses decisions and open_threads (handoff-v2-disabled), writes the v1 packet as before, and coord_handoff_ack answers handoff-v2-disabled", readBy: "mcp-server/config.ts, mcp-server/handoff.ts", documented: true, doc: "docs/handoff-v2.md" },
+	// phase-F4:end
 	// phase-F12:begin
 	{ name: "SUBSTRATE_ARTEFACTS", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: artefact_put, artefact_get and artefact_list answer artefacts-disabled and nothing is stored; on needs SUBSTRATE_ARTEFACT_DIR", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
 	{ name: "SUBSTRATE_ARTEFACT_DIR", kind: "path", plane: "identity", default: "none", allowed: "an absolute directory the server may write", unset: "no artefact store: with SUBSTRATE_ARTEFACTS=on an unset or relative value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
