@@ -54,6 +54,9 @@ import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
 // phase-F13:begin
 import { parseShadowGrantSeed, type SessionShadowSettings } from "./session-shadow.ts";
 // phase-F13:end
+// phase-F11:begin
+import { steeringMessagingFromEnv, type SteeringMessagingSettings } from "./steering-messaging.ts";
+// phase-F11:end
 // phase-F19:begin
 import { htilFromEnv, type HtilSettings } from "./htil-settings.ts";
 // phase-F19:end
@@ -925,6 +928,10 @@ export interface SubstrateConfig {
 	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
 	sessionShadow: SessionShadowSettings;
 	// phase-F13:end
+	// phase-F11:begin
+	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
+	steeringMessaging: SteeringMessagingSettings;
+	// phase-F11:end
 	// phase-F19:begin
 	/** F19 (SPE-51527): HTIL escalation and routing. Both off by default. */
 	htil: HtilSettings;
@@ -1660,6 +1667,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F13:begin
 		sessionShadow: sessionShadowOrRefuse(env),
 		// phase-F13:end
+		// phase-F11:begin
+		steeringMessaging: steeringMessagingFromEnv(env),
+		// phase-F11:end
 		// phase-F19:begin
 		htil: htilFromEnv(env),
 		// phase-F19:end

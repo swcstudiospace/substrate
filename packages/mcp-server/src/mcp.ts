@@ -35,6 +35,9 @@ import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
+// phase-F11:begin
+import { SESSION_ID_RE } from "./planning/presence.ts";
+// phase-F11:end
 import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
@@ -3970,6 +3973,64 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				return steeringReply(queued);
 			},
 		);
+		// phase-F11:begin
+		if (substrate.config.steeringMessaging.enabled) {
+			const messageReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+			server.registerTool(
+				"steering_message",
+				{
+					title: "Send a message to another agent's live session",
+					description:
+						"Agent-to-agent messaging (F11, SPE-51524): send a short message to another agent's live session in your repository. You prove your own live session with " +
+						"proposer_session_id and proposer_session_binding; the target must be live in the same repository; every refusal about the target answers not-found. The message rides " +
+						"the steering queue, so the inbox's agent rules apply: your principal must be on SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS, kind is annotate or redirect, the body is at " +
+						"most 1,024 bytes and is hazard-filtered, and each session has a rate limit. The reply carries directive_id: ask steering_receipts with it for delivery and read receipts.",
+					inputSchema: {
+						to_session_id: z.string().regex(SESSION_ID_RE).describe("The live session to message, in your repository."),
+						body: z.string().min(1).max(1024),
+						kind: z.enum(["annotate", "redirect"]),
+						proposer_session_id: z.string().regex(SESSION_ID_RE).describe("Your own live session id."),
+						proposer_session_binding: SESSION_BINDING_INPUT.describe("Your own session binding, proving the session is yours."),
+					},
+					annotations: { destructiveHint: false, idempotentHint: false },
+				},
+				async (args) => messageReply(await substrate.steeringMessage(steeringCaller, args)),
+			);
+			server.registerTool(
+				"steering_receipts",
+				{
+					title: "Receipts for a message you sent",
+					description:
+						"The receipt trail of one agent message (F11): queued, delivered (the target's directives read first served it), read (the target's owner said so with steering_mark_read), " +
+						"applied or declined (the target's acknowledgement). Only the sender (proved by its own session binding) or an operator may ask; anyone else gets not-found. A kind with no " +
+						"evidence is absent. With a coord_handoff key the receipt is signed (key id k1) and verifiable through coord_handoff_verify. A read: it changes nothing.",
+					inputSchema: {
+						directive_id: z.string(),
+						proposer_session_id: z.string().regex(SESSION_ID_RE).optional().describe("The sending session; needed unless you are an operator."),
+						proposer_session_binding: SESSION_BINDING_INPUT.describe("The sending session's binding."),
+					},
+					annotations: { readOnlyHint: true },
+				},
+				async (args) => messageReply(await substrate.steeringReceipts(steeringCaller, args)),
+			);
+			server.registerTool(
+				"steering_mark_read",
+				{
+					title: "Say you read an agent message",
+					description:
+						"Agent-to-agent messaging (F11): the target's owner records that it read a message queued to its session, which is what the sender's read receipt rests on. You prove your own " +
+						"session with session_binding; the directive must be an agent message queued to that session. Idempotent per message. This is not an acknowledgement: use steering_acknowledge to apply or decline.",
+					inputSchema: {
+						directive_id: z.string(),
+						session_id: z.string().regex(SESSION_ID_RE).describe("Your own live session id, the message's target."),
+						session_binding: SESSION_BINDING_INPUT.describe("Your own session binding."),
+					},
+					annotations: { destructiveHint: false, idempotentHint: true },
+				},
+				async (args) => messageReply(await substrate.steeringMarkRead(steeringCaller, args)),
+			);
+		}
+		// phase-F11:end
 		server.registerTool(
 			"steering_acknowledge",
 			{

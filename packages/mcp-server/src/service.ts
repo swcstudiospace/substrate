@@ -337,6 +337,11 @@ import { FileBaselineStore } from "./planning/baseline-store.ts";
 import { PlanningReader } from "./planning/read.ts";
 import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
+// phase-F11:begin
+import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+import { SESSION_ID_RE as MESSAGE_SESSION_ID_RE } from "./planning/presence.ts";
+import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta } from "./steering-messaging.ts";
+// phase-F11:end
 import { DOCS_SEARCH_INPUT, LIVE_SESSION_TARGET_INPUT, LIVE_SESSION_UPDATE_INPUT, LiveSessionBoundary, LiveSessionBoundaryError, liveSessionNotFound, SESSION_BINDING_INPUT, STEERING_ACKNOWLEDGE_INPUT, STEERING_LIST_INPUT, STEERING_QUEUE_INPUT, type LiveCallFailure, type LiveSessionAuditPort, type LiveSessionInvocation, type PreparedLiveCall, type PreparedLiveDispatch, type SteeringWiring } from "./planning/steering-tools.ts";
 import { SteeringInbox, steeringRecordsFromEntries, type SteeringHistorySink } from "./planning/steering.ts";
 import { DEFAULT_STEERING_RESTORE_LIMIT, DEFAULT_STEERING_RESTORE_MAX_PAGES, STEERING_RESTORE_DEADLINE_MS, STEERING_RESTORE_TIMEOUT_CODE, restoreSteeringInboxPaged, type SteeringAuditSink, type SteeringRestoreStop } from "./planning/steering-store.ts";
@@ -1852,6 +1857,11 @@ export class Substrate {
 	private readonly shadowRuntimeGrants: ShadowGrant[] = [];
 	private readonly shadowObservations = new ObservationLog();
 	// phase-F13:end
+	// phase-F11:begin
+	/** F11 (SPE-51524): the messages this process sent, and the reads already noted, so a receipt note is written once. */
+	private readonly messageIndex = new MessageIndex();
+	private readonly messagesRead = new Set<string>();
+	// phase-F11:end
 	// phase-F3:begin
 	/** F3 (SPE-51523): the per-session push cache; in-process, so a restart recomputes. */
 	private readonly memoryPushCache = new MemoryPushCache();
@@ -2845,6 +2855,9 @@ export class Substrate {
 			// phase-F3:begin
 			const pushed = await this.steeringDirectivesWithMemoryPush(prepared, query, directives);
 			// phase-F3:end
+			// phase-F11:begin
+			await this.noteMessagesDelivered(prepared, query, pushed);
+			// phase-F11:end
 			return { directives: pushed, history: durable.history, history_truncated: durable.truncated };
 		});
 	}
@@ -7968,6 +7981,114 @@ export class Substrate {
 		if (repos !== null) entries = entries.filter((entry) => entry.repo !== null && repos.includes(entry.repo.toLowerCase()));
 		return { ok: true, snapshot: { ...snapshot, entries, conflicts: detectSessionConflicts(entries) }, ...withAttestation };
 	}
+
+	// phase-F11:begin
+	private messageNotFound() {
+		return { status: 404, body: { ok: false, error: "not-found" } };
+	}
+
+	/** One ledger note on a message's own chain (`steering-msg:<directive id>`), so each message's receipts verify as their own chain. Resolves whether it was stored. */
+	private async emitMessageNote(surface: string, meta: Pick<MessageMeta, "directive_id" | "repo">, summary: string, payload: Record<string, unknown>): Promise<boolean> {
+		const written = await this.emit({ surface: surface as Surface, kind: "note", summary, session_id: `steering-msg:${meta.directive_id}`, repo: meta.repo, payload: { directive_id: meta.directive_id, ...payload } }).catch(() => null);
+		return written?.stored === true;
+	}
+
+	/**
+	 * `steering_message` (F11, SPE-51524): an agent sends a message to another agent's live session in its repository. The sender proves its own
+	 * session (binding), the target must be live in the same repository, and the message rides the steering queue, so the inbox's agent rules
+	 * apply (principal allowlist, annotate and redirect only, 1,024 bytes, hazard filter, per-session rate limit). Every refusal about the target
+	 * answers the same not-found. Off unless `SUBSTRATE_STEERING_MESSAGING` and steering are on.
+	 */
+	async steeringMessage(caller: { surface: Surface | null; isOperator: boolean }, input: { to_session_id?: unknown; body?: unknown; kind?: unknown; proposer_session_id?: unknown; proposer_session_binding?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { status: 503, body: { ok: false, error: "steering-messaging.disabled", problem: "agent messaging is off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-messaging.unauthenticated", problem: "messaging needs an authenticated surface" } };
+		const to = typeof input.to_session_id === "string" ? input.to_session_id : "";
+		const from = typeof input.proposer_session_id === "string" ? input.proposer_session_id : "";
+		const binding = typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined;
+		const kind = MESSAGE_KINDS.find((candidate) => candidate === input.kind);
+		if (!MESSAGE_SESSION_ID_RE.test(to) || !MESSAGE_SESSION_ID_RE.test(from) || kind === undefined || typeof input.body !== "string" || input.body.length === 0) {
+			return { status: 400, body: { ok: false, error: "steering-messaging.invalid", problem: "to_session_id and proposer_session_id must be session ids, kind annotate or redirect, and body non-empty" } };
+		}
+		const own = await this.liveBoundary.resolveOwnSession({ surface: caller.surface, isOperator: caller.isOperator }, from, binding);
+		if (own === null || to === from || !authorizeRepo(this.config.repoScope, caller.surface, own.repoId).ok) return this.messageNotFound();
+		const target = await this.liveBoundary.liveSessionIn(own.repoId, to);
+		if (target === null) return this.messageNotFound();
+		const result = await enqueueAgentMessage(this.steering, own.ownerSurface, { target_session_id: to, action: kind, body: input.body });
+		if (result.status !== "queued") {
+			if (result.status === "refused") return { status: 403, body: { ok: false, error: result.error.code } };
+			return { status: 503, body: { ok: false, error: result.status } };
+		}
+		const meta: MessageMeta = { directive_id: result.directive_id, from_surface: own.ownerSurface, from_session: from, to_surface: target.surface, to_session: to, repo: own.repoId, kind, queued_at: new Date(result.queued_at_ms).toISOString() };
+		this.messageIndex.remember(meta);
+		await this.emitMessageNote(own.ownerSurface, meta, `steering message queued to ${to}`, { action: MESSAGE_QUEUED_ACTION, from_surface: meta.from_surface, from_session: from, to_surface: meta.to_surface, to_session: to, repo: meta.repo, kind, queued_at: meta.queued_at });
+		return { status: 200, body: { ok: true, directive_id: meta.directive_id, to_session_id: to, to_surface: meta.to_surface, queued_at: meta.queued_at } };
+	}
+
+	/** The first time a message this process sent is served by its target's directives read, notes `delivered` on the message's chain. Fail-open: a read is never held for a receipt. */
+	private async noteMessagesDelivered(prepared: PreparedLiveCall, query: DirectivesQuery, directives: RestDirective[]): Promise<void> {
+		if (!this.config.steeringMessaging.enabled || query.status === "acknowledged") return;
+		const owner = this.liveBoundary.checked(prepared)?.snapshot.ownerSurface;
+		if (owner === undefined) return;
+		for (const directive of directives) {
+			if (directive.status !== "queued") continue;
+			const meta = this.messageIndex.get(directive.id);
+			if (meta === undefined || meta.to_session !== query.sessionId || !this.messageIndex.firstDelivery(directive.id)) continue;
+			await this.emitMessageNote(owner, meta, `steering message delivered to ${meta.to_session}`, { action: MESSAGE_DELIVERED_ACTION, to_session: meta.to_session });
+		}
+	}
+
+	/**
+	 * `steering_mark_read` (F11): the target's owner says it read a message. The recipient proves its own session (binding) and the directive must be
+	 * an agent-authored one queued to that session. Idempotent per message; refused with nothing noted if the receipt cannot be stored.
+	 */
+	async steeringMarkRead(caller: { surface: Surface | null; isOperator: boolean }, input: { directive_id?: unknown; session_id?: unknown; session_binding?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { status: 503, body: { ok: false, error: "steering-messaging.disabled", problem: "agent messaging is off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-messaging.unauthenticated", problem: "messaging needs an authenticated surface" } };
+		const id = typeof input.directive_id === "string" ? input.directive_id : "";
+		const session = typeof input.session_id === "string" ? input.session_id : "";
+		const binding = typeof input.session_binding === "string" ? input.session_binding : undefined;
+		if (id === "" || !MESSAGE_SESSION_ID_RE.test(session)) return { status: 400, body: { ok: false, error: "steering-messaging.invalid", problem: "directive_id and session_id are required" } };
+		const own = await this.liveBoundary.resolveOwnSession({ surface: caller.surface, isOperator: caller.isOperator }, session, binding);
+		const record = this.steering.inbox?.get(id) ?? null;
+		if (own === null || record === null || record.directive.targetSessionId !== session || record.directive.author.kind !== "agent") return this.messageNotFound();
+		if (this.messagesRead.has(id)) return { status: 200, body: { ok: true, directive_id: id, already: true } };
+		const noted = await this.emitMessageNote(own.ownerSurface, { directive_id: id, repo: own.repoId }, `steering message read in ${session}`, { action: MESSAGE_READ_ACTION, to_session: session });
+		if (!noted) return { status: 503, body: { ok: false, error: "steering-messaging.unavailable", problem: "the read receipt could not be recorded" } };
+		this.messagesRead.add(id);
+		return { status: 200, body: { ok: true, directive_id: id, read_at: new Date().toISOString() } };
+	}
+
+	/**
+	 * `steering_receipts` (F11): the receipt trail of one message, for its sender (proved by its own session binding) or an operator. The timeline is
+	 * rebuilt from the message's ledger chain and the inbox's acknowledgement, never inferred; a kind with no evidence is absent. With a
+	 * coord_handoff key the body is signed (key id `k1`), so any tool can verify it through `coord_handoff_verify`.
+	 */
+	async steeringReceipts(caller: { surface: Surface | null; isOperator: boolean }, input: { directive_id?: unknown; proposer_session_id?: unknown; proposer_session_binding?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.steeringMessaging.enabled || !this.steering.enabled) return { status: 503, body: { ok: false, error: "steering-messaging.disabled", problem: "agent messaging is off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_MESSAGING=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-messaging.unauthenticated", problem: "messaging needs an authenticated surface" } };
+		const id = typeof input.directive_id === "string" ? input.directive_id : "";
+		if (id === "") return { status: 400, body: { ok: false, error: "steering-messaging.invalid", problem: "directive_id is required" } };
+		const chain = await this.queryEvents({ session_id: `steering-msg:${id}`, order: "asc", include_payload: true, limit: 50 });
+		const queued = chain.events.find((event) => event.payload?.["action"] === MESSAGE_QUEUED_ACTION);
+		let meta = this.messageIndex.get(id);
+		if (meta === undefined && queued?.payload !== undefined) {
+			const p = queued.payload;
+			meta = { directive_id: id, from_surface: String(p["from_surface"]), from_session: String(p["from_session"]), to_surface: String(p["to_surface"]), to_session: String(p["to_session"]), repo: String(p["repo"]), kind: p["kind"] === "redirect" ? "redirect" : "annotate", queued_at: String(p["queued_at"]) };
+		}
+		if (meta === undefined) return this.messageNotFound();
+		if (!caller.isOperator) {
+			const from = typeof input.proposer_session_id === "string" ? input.proposer_session_id : "";
+			const binding = typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined;
+			const own = MESSAGE_SESSION_ID_RE.test(from) ? await this.liveBoundary.resolveOwnSession({ surface: caller.surface, isOperator: false }, from, binding) : null;
+			if (own === null || own.ownerSurface !== meta.from_surface || from !== meta.from_session) return this.messageNotFound();
+		}
+		const events = chain.events.flatMap((event) => (typeof event.payload?.["action"] === "string" ? [{ action: String(event.payload["action"]), ts: event.ts }] : []));
+		const receipts = buildReceipts(events, this.steering.inbox?.get(id) ?? null);
+		const body = receiptBody(meta, receipts, new Date().toISOString());
+		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
+		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
+	}
+	// phase-F11:end
 
 	// phase-F15:begin
 	private digestBoardOf(): DigestBoard {

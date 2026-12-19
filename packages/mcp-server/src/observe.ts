@@ -712,6 +712,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F13 (SPE-51525): session shadowing.
 	"session_shadow_grant",
 	"session_shadow_read",
+	// F11 (SPE-51524): agent messaging.
+	"steering_message",
+	"steering_mark_read",
+	"steering_receipts",
 	// F19 (SPE-51527): HTIL escalation.
 	"htil_escalate",
 	"htil_sweep",
