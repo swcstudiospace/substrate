@@ -153,6 +153,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// F1 (SPE-51522): presence is advisory. Publishing costs one in-process board entry and who is a read, so neither may stop a turn on an unwritable audit file.
 	"presence_publish",
 	"presence_who",
+	// F7 (SPE-51535): a read of a graph's recorded transitions folded to a cut; inspection only, like `graph_get`.
+	"graph_state_as_of",
 	// F11 (SPE-51524): the receipt trail of one message is a read of its own chain, like `steering_list`.
 	"steering_receipts",
 	// F15 (SPE-51526): a subscription is advisory and in-process, so an unwritable audit file must not refuse it; the set is trailed on the ledger as a note.

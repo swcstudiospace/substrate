@@ -103,6 +103,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	skill_lend_status: GATED("skillLendStatus: operator only; names grants and refusal counts, never a skill's text"),
 	skill_borrow: GATED("skillBorrow: closed until the owner's grant; every refusal about the owner or the skill answers the same not-found"),
 	// phase-F16:end
+	// phase-F7:begin
+	graph_state_as_of: GATED("graph_state_as_of: the graph's repository must be granted to the caller's surface (scopedGraphRefusal), and the ledger read is repository-scoped"),
+	// phase-F7:end
 	memory_scope_status: GATED("memoryScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registered scopes, owners, banks and grants only"),
 	memory_scope_grant: GATED("memoryScopeGrant: operator only, refused to a non-operator before anything is written; a grant for an unregistered scope is refused and writes nothing"),
 	railway_cost: GLOBAL("read-only cost of the configured Railway projects; no repository content"),

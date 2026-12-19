@@ -2228,7 +2228,6 @@ export class GreptimeClient {
 	 * `ingested_at` here (D27-10 first-record rule), so a retried record can
 	 * never move an event into a later hour.
 	 */
-
 	async graphIngest(storedGraphId: string): Promise<GraphIngestRecord[]> {
 		const rows = await this.sql(
 			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)}`,
@@ -2245,6 +2244,32 @@ export class GreptimeClient {
 			if (!seen || ingested_at < seen.ingested_at) first.set(event_id, { event_id, event_ts, ingested_at });
 		}
 		return [...first.values()];
+	}
+
+	/**
+	 * The first ingest time (epoch ms) of each of `eventIds`, keyed by the
+	 * `event_id` each record carries, for a `graph_state_as_of` timestamp cut.
+	 * Read by the stored (normalised) graph id as well as the ids, as
+	 * {@link graphIngest} is, so ids from outside the graph never match a record.
+	 * Looked up by id in batches of {@link IN_BATCH}, so the read is bounded by
+	 * the ids asked for, not by the graph's ingest history. Duplicate records
+	 * collapse to the earliest (D27-10 first-record rule); an id with no record
+	 * is absent from the map.
+	 */
+	async firstIngestTimes(storedGraphId: string, eventIds: readonly string[]): Promise<Map<string, number>> {
+		const first = new Map<string, number>();
+		for (let i = 0; i < eventIds.length; i += IN_BATCH) {
+			const batch = eventIds.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
+			const rows = await this.sql(`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)} AND "event_id" IN (${batch})`);
+			for (const row of rows) {
+				const event_id = String(row.event_id);
+				const ingested_at = epochMs(row.ingested_at);
+				if (!Number.isFinite(ingested_at)) throw new GreptimeError(`ingest record for ${event_id} has a time that is not a number`);
+				const seen = first.get(event_id);
+				if (seen === undefined || ingested_at < seen) first.set(event_id, ingested_at);
+			}
+		}
+		return first;
 	}
 
 	/**

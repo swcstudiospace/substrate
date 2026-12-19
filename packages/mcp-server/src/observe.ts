@@ -713,6 +713,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"skill_lend_grant",
 	"skill_lend_status",
 	"skill_borrow",
+	// F7 (SPE-51535): loop state as of a cut.
+	"graph_state_as_of",
 	// F13 (SPE-51525): session shadowing.
 	"session_shadow_grant",
 	"session_shadow_read",

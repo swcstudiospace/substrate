@@ -364,6 +364,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	skill_borrow: "write",
 	skill_lend_status: "read",
 	// phase-F16:end
+	// phase-F7:begin
+	graph_state_as_of: "read",
+	// phase-F7:end
 	memory_scope_status: "read",
 	// phase-F1:begin
 	presence_publish: "write",

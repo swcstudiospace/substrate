@@ -113,7 +113,7 @@ export type AsOfAnswer = AsOfResult | { state: "absent" };
 export const ASOF_CANDIDATE_LIMIT = 500;
 
 /** Strict ISO 8601 with a time and a zone. A date alone is not an instant to time-travel to. */
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * Answers one `memory_recall` request that may carry `as_of`. Absent `as_of` is `absent`, which keeps the live path byte-identical.
