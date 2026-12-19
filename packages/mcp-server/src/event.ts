@@ -638,6 +638,16 @@ export function compareToAnchoredHead(events: readonly ChainLink[], leaves: read
 }
 
 /**
+ * SPE-51559: an htil-bus emission written before the bus carried a session (payload runtime `htil-bus`, no session, no predecessor). Such events were
+ * emitted unchained by design, so a graph holding more than one of them has several prev-null heads in its session-less bucket and chain verification
+ * failed at the second head although nothing was altered. They are checked one by one for content (their own hash) and reported as `unchained`, never
+ * folded into a chain they were never part of. Anything else without a session still verifies as a chain.
+ */
+export function isUnchainedHtilEmission(event: Pick<SubstrateEvent, "session_id" | "prev" | "payload">): boolean {
+	return !event.session_id && event.prev === null && event.payload?.runtime === "htil-bus";
+}
+
+/**
  * Recompute a chain and report the first event that does not verify.
  * Used by `substrate verify <graph_id>`.
  */

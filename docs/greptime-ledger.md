@@ -1242,3 +1242,7 @@ knowingly accepts that a colliding event may be dropped:
 ```sh
 SUBSTRATE_ALLOW_DEDUPLICATING_LEDGER=true bun run smoke:greptime
 ```
+
+## Unchained htil-bus emissions in `events_verify` (SPE-51559)
+
+`events_verify` walks a graph's events as one chain per session. Session-less `htil-bus` emissions (payload `runtime: "htil-bus"`, no session, no predecessor) were written unchained by design, so a graph holding two or more of them had several prev-null heads in its session-less bucket and verification failed at the second head although nothing had been altered. Such events are now checked one by one for content (each must still hash to its stored hash) and left out of the chain walk; the verdict reports them as `chain.unchained: { count, ids }` (up to 20 ids). A tampered one still fails, naming it. Any other session-less event is still walked as a chain, and new htil-bus emissions carry a session (`htil:<question id>`), so they chain normally. Ledger history is not rewritten.

@@ -127,7 +127,7 @@ import {
 } from "./drift.ts";
 import { analyzeMigrationHealth, readMigrationDigests, type MigrationHealthReport } from "./migration-health.ts";
 import { createEventBus, type EventBus, type EventBusClient, type EventBusStats, type EventHint } from "./event-bus.ts";
-import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
+import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
 import {
 	DEFAULT_TIMEOUT_MS,
@@ -1037,7 +1037,8 @@ export interface VerifyVerdict {
 	events: number;
 	brokenAt?: string;
 	reason?: string;
-	chain: { ok: boolean; brokenAt?: string; reason?: string };
+	/** `unchained`: SPE-51559, session-less htil-bus emissions checked by content only and left out of the chain walk (count, and up to 20 ids). */
+	chain: { ok: boolean; brokenAt?: string; reason?: string; unchained?: { count: number; ids: string[] } };
 	hours: HourReport[];
 	uncovered: { count: number; ids: string[] };
 	legacy: { count: number; ids: string[] };
@@ -12514,8 +12515,17 @@ export class Substrate {
 		const rows = await this.greptime.readEvents("graph_id", stored);
 
 		const bySession = new Map<string, SubstrateEvent[]>();
+		// phase-SPE-51559:begin
+		const unchained: SubstrateEvent[] = [];
+		// phase-SPE-51559:end
 		for (const row of rows) {
 			const event = rowToEvent(row);
+			// phase-SPE-51559:begin
+			if (isUnchainedHtilEmission(event)) {
+				unchained.push(event);
+				continue;
+			}
+			// phase-SPE-51559:end
 			const key = event.session_id ?? "";
 			const bucket = bySession.get(key);
 			if (bucket) bucket.push(event);
@@ -12523,7 +12533,19 @@ export class Substrate {
 		}
 
 		const chain: VerifyVerdict["chain"] = { ok: true };
-		for (const events of bySession.values()) {
+		// phase-SPE-51559:begin
+		if (unchained.length > 0) chain.unchained = { count: unchained.length, ids: unchained.slice(0, 20).map((event) => event.id) };
+		for (const event of unchained) {
+			const { hash, ...rest } = event;
+			if (eventHash(rest) !== hash) {
+				chain.ok = false;
+				chain.brokenAt = event.id;
+				chain.reason = "hash does not match contents";
+				break;
+			}
+		}
+		// phase-SPE-51559:end
+		for (const events of chain.ok ? bySession.values() : []) {
 			const result = verifyChain(inChainOrder(events));
 			if (!result.ok) {
 				chain.ok = false;
