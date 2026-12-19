@@ -500,7 +500,7 @@ import {
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
 // phase-F16:begin
 import { buildAgentCard } from "./agent-card.ts";
-import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
+import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, sameSkillLendGrant, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
 // phase-F16:end
 // phase-F9:begin
 import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
@@ -1856,8 +1856,9 @@ export class Substrate {
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
 	// phase-F16:begin
-	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), the refusal counts `skill_lend_status` reports, and each borrower's refusal-note window (bounded by the surface list). */
+	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), the grants whose ledger note is still being written (they hold a slot under the cap), the refusal counts `skill_lend_status` reports, and each borrower's refusal-note window (bounded by the surface list). */
 	private readonly skillLendRuntimeGrants: SkillLendGrant[] = [];
+	private readonly skillLendPendingGrants: SkillLendGrant[] = [];
 	private readonly skillLendRefusals = new Map<string, number>();
 	private readonly skillLendRefusalNotes = new Map<Surface, { since: number; count: number }>();
 	// phase-F16:end
@@ -8120,16 +8121,22 @@ export class Substrate {
 		return { status: 503, body: { ok: false, error: "skill-lending.disabled", problem: "skill lending is off: set SUBSTRATE_SKILL_LENDING=on" } };
 	}
 
-	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger before it takes effect: a grant that cannot be recorded is not written. */
+	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger, under the granting surface, before it takes effect: a grant that cannot be recorded is not written. Repeating a held grant answers the held one and writes nothing; a grant being recorded holds its slot under the cap. */
 	async skillLendGrant(callerSurface: Surface | null, isOperator: boolean, input: { owner?: unknown; skill?: unknown; borrower?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
 		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending grants are owner-only; no grant was written" } };
-		const parsed = parseSkillLendGrant({ ...input, granted_by: callerSurface ?? "operator", granted_at: new Date().toISOString() });
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "skill-lending.unauthenticated", problem: "a grant is recorded under the granting surface; no grant was written" } };
+		const parsed = parseSkillLendGrant({ ...input, granted_by: callerSurface, granted_at: new Date().toISOString() });
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "skill-lending.invalid", problem: `${parsed.problem}; no grant was written` } };
-		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
 		const grant = parsed.value;
-		const recorded = callerSurface === null ? null : await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => null);
-		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the grant could not be recorded on the ledger; no grant was written" } };
+		const held = this.skillLendGrants().find((candidate) => sameSkillLendGrant(candidate, grant));
+		if (held !== undefined) return { status: 200, body: { ok: true, grant: { ...held }, existing: true } };
+		if (this.skillLendPendingGrants.some((candidate) => sameSkillLendGrant(candidate, grant))) return { status: 409, body: { ok: false, error: "skill-lending.pending", problem: "the same grant is already being recorded; no second grant was written" } };
+		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length + this.skillLendPendingGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
+		this.skillLendPendingGrants.push(grant);
+		const stored = (await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => null))?.stored === true;
+		this.skillLendPendingGrants.splice(this.skillLendPendingGrants.indexOf(grant), 1);
+		if (!stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the grant could not be recorded on the ledger; no grant was written" } };
 		this.skillLendRuntimeGrants.push(grant);
 		return { status: 200, body: { ok: true, grant: { ...grant } } };
 	}

@@ -4,8 +4,8 @@ Substrate 40, SPE-51531. An agent uses a skill another surface owns, through the
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `SUBSTRATE_SKILL_LENDING` | off | `on` enables `skill_lend_grant`, `skill_lend_status` and `skill_borrow`. |
-| `SUBSTRATE_SKILL_LENDING_GRANTS` | none | Boot seed: a JSON array of `{owner, skill, borrower, granted_by, granted_at}`; `skill` is a card name or `*`. A malformed value refuses the boot. |
+| `SUBSTRATE_SKILL_LENDING` | off | `on` (case-insensitive, surrounding whitespace ignored) enables `skill_lend_grant`, `skill_lend_status` and `skill_borrow`. |
+| `SUBSTRATE_SKILL_LENDING_GRANTS` | none | Boot seed: a JSON array of `{owner, skill, borrower, granted_by, granted_at}`; `skill` is a card name or `*`. A malformed value, or one that repeats a grant for the same owner, skill and borrower, refuses the boot. |
 
 ## What is lent
 
@@ -13,7 +13,7 @@ The owner's teachables: the `fact` entries whose subject carries `teachable:`, w
 
 ## Tools
 
-- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing. At most 200 grants are held, seed included; past that a grant answers `skill-lending.full` (409) and writes nothing. The grant is noted on the ledger (`skill.lend-granted`) before it takes effect; if the note cannot be stored, no grant is written (`skill-lending.unavailable`, 503).
+- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing; so is an operator without an authenticated surface (`skill-lending.unauthenticated`, 401), because the grant is recorded under the granting surface. Repeating a held grant for the same owner, skill and borrower answers the held grant (`existing: true`) and writes nothing; the same grant while its note is still being written answers `skill-lending.pending` (409). At most 200 grants are held, seed and grants still being recorded included; past that a grant answers `skill-lending.full` (409) and writes nothing. The grant is noted on the ledger (`skill.lend-granted`) before it takes effect; if the note cannot be stored, no grant is written (`skill-lending.unavailable`, 503).
 - `skill_lend_status`: operator-only, read-only: the grants and the in-process refusal counts by reason. No skill text.
 - `skill_borrow { owner, skill? }`: without `skill`, the skill names the owner granted the caller. With one, `{name, id, text, content_sha256, needs_reverification, expired}`: the owner's body, redacted, as context rather than an instruction. A stale teachable is delivered with its flag, never silently.
 

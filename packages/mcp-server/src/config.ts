@@ -1313,7 +1313,7 @@ function sessionShadowOrRefuse(env: Record<string, string | undefined>): Session
 // phase-F13:end
 
 // phase-F16:begin
-/** `SUBSTRATE_SKILL_LENDING` (off unless exactly `on`) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
+/** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
 function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
 	const parsed = parseSkillLendSeed(env.SUBSTRATE_SKILL_LENDING_GRANTS);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);

@@ -23,7 +23,7 @@ export const LEND_LIST_MAX = 100;
 /** Per borrowing surface, at most this many `skill.lend-refused` notes reach the ledger in a minute; past it a refusal is still counted, not noted. */
 export const SKILL_LEND_REFUSAL_NOTES_PER_MINUTE = 10;
 
-/** `SUBSTRATE_SKILL_LENDING` (off unless exactly `on`) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`. */
+/** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`. */
 export interface SkillLendingSettings {
 	enabled: boolean;
 	seed: readonly SkillLendGrant[];
@@ -53,6 +53,11 @@ export function parseSkillLendGrant(input: { owner?: unknown; skill?: unknown; b
 	return { ok: true, value: { owner: input.owner, skill: input.skill, borrower: input.borrower, granted_by: input.granted_by, granted_at: input.granted_at } };
 }
 
+/** Two grants are the same grant when they name the same owner, skill and borrower; who granted it and when do not make another. */
+export function sameSkillLendGrant(a: SkillLendGrant, b: SkillLendGrant): boolean {
+	return a.owner === b.owner && a.skill === b.skill && a.borrower === b.borrower;
+}
+
 /** Parses `SUBSTRATE_SKILL_LENDING_GRANTS`: a JSON array of grant records. Every problem is reported, never skipped. */
 export function parseSkillLendSeed(raw: string | undefined): ParseOutcome<SkillLendGrant[]> {
 	if (raw === undefined || raw.trim() === "") return { ok: true, value: [] };
@@ -68,6 +73,7 @@ export function parseSkillLendSeed(raw: string | undefined): ParseOutcome<SkillL
 		if (item === null || typeof item !== "object" || Array.isArray(item)) return { ok: false, problem: `${SKILL_LENDING_GRANTS_ENV}[${index}] must be an object` };
 		const one = parseSkillLendGrant(item as Record<string, unknown>);
 		if (!one.ok) return { ok: false, problem: `${SKILL_LENDING_GRANTS_ENV}[${index}]: ${one.problem}` };
+		if (grants.some((grant) => sameSkillLendGrant(grant, one.value))) return { ok: false, problem: `${SKILL_LENDING_GRANTS_ENV}[${index}] repeats an earlier grant for the same owner, skill and borrower` };
 		grants.push(one.value);
 	}
 	return { ok: true, value: grants };

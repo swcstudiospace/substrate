@@ -90,7 +90,7 @@ describe("closed until granted", () => {
 
 	test("runtime grants share the seed's cap: past it a grant is refused and nothing is written", async () => {
 		const { substrate, ledger } = world({ ...ON, SUBSTRATE_SKILL_LENDING_GRANTS: GRANT("retain-hygiene") }, ENTRIES);
-		for (let i = 1; i < SKILL_LEND_MAX_GRANTS; i++) expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).status).toBe(200);
+		for (let i = 1; i < SKILL_LEND_MAX_GRANTS; i++) expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: `skill-${i}`, borrower: "muse" })).status).toBe(200);
 		expect(await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).toMatchObject({ status: 409, body: { ok: false, error: "skill-lending.full" } });
 		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(SKILL_LEND_MAX_GRANTS);
 		expect(ledger.byAction("skill.lend-granted")).toHaveLength(SKILL_LEND_MAX_GRANTS - 1);
