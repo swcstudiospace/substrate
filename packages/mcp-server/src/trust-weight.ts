@@ -5,7 +5,8 @@
  * The track record is the one F17's identity attestation already counts: conformance verdicts on a surface's submissions, pass or fail.
  * A hit's score is multiplied by a smoothed pass-rate factor in [0.75, 1.25] and the hits are re-sorted; no hit is ever dropped, a surface
  * with no verdicts keeps factor 1, and every served hit whose author is known carries an additive `trust` block so the reader can see why.
- * Pure: the factor, the record and the re-rank test without a service. The service reads the verdicts and fails open to no re-rank.
+ * Pure: the factor, the record and the re-rank test without a service. The service reads the per-surface verdict counts; a read that fails
+ * is never taken for an empty record: the hits are served unweighted and carry no `trust` block.
  */
 
 /** `SUBSTRATE_RECALL_TRUST_WEIGHT`: off unless exactly `on`, so a typo never switches it on. */
@@ -25,22 +26,15 @@ export interface SurfaceRecord {
 	n: number;
 }
 
-/** The record of one surface from its verdict outcomes. Any outcome but `pass` counts as a fail. */
-export function surfaceRecordOf(outcomes: readonly string[]): SurfaceRecord {
-	const pass = outcomes.filter((outcome) => outcome === "pass").length;
-	return { pass, fail: outcomes.length - pass, n: outcomes.length };
-}
-
-/** Groups verdict outcomes by the surface that submitted the table they evaluated. A verdict whose submission names no surface is not counted. */
-export function recordsBySurface(verdicts: ReadonlyArray<{ submitted_by: string | null; outcome: string }>): Map<string, SurfaceRecord> {
-	const grouped = new Map<string, string[]>();
-	for (const verdict of verdicts) {
-		if (verdict.submitted_by === null || verdict.submitted_by === "") continue;
-		const list = grouped.get(verdict.submitted_by) ?? [];
-		list.push(verdict.outcome);
-		grouped.set(verdict.submitted_by, list);
+/** The per-surface records from the store's per-submitter verdict counts. A row that names no surface is not counted. */
+export function recordsBySurface(counts: ReadonlyArray<{ submitted_by: string | null; pass: number; fail: number }>): Map<string, SurfaceRecord> {
+	const records = new Map<string, SurfaceRecord>();
+	for (const row of counts) {
+		if (row.submitted_by === null || row.submitted_by === "") continue;
+		const prior = records.get(row.submitted_by) ?? { pass: 0, fail: 0, n: 0 };
+		records.set(row.submitted_by, { pass: prior.pass + row.pass, fail: prior.fail + row.fail, n: prior.n + row.pass + row.fail });
 	}
-	return new Map([...grouped].map(([surface, outcomes]) => [surface, surfaceRecordOf(outcomes)]));
+	return records;
 }
 
 /** The multiplier for a record: `0.5 + (pass + 1) / (n + 2)`, a Laplace-smoothed pass rate, clamped to [0.75, 1.25]. No verdicts is exactly 1. */
@@ -60,7 +54,8 @@ export interface TrustBlock {
 
 /**
  * Multiplies each hit's score by its author's factor and re-sorts, best first and stable. Never drops a hit, never reorders when no factor
- * differs from 1, and leaves a hit whose author is unknown (or that carries no score) as it was.
+ * differs from 1, and leaves a hit whose author is unknown (or that carries no score) as it was. `records` must come from a read that
+ * answered: an author it does not name is shown as having no verdicts.
  */
 export function applyTrust<T extends { score?: number | undefined }>(hits: readonly T[], records: ReadonlyMap<string, SurfaceRecord>, authorOf: (hit: T) => string | null): Array<T & { trust?: TrustBlock }> {
 	const weighted = hits.map((hit, index) => {

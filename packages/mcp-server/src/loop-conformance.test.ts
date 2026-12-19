@@ -150,6 +150,22 @@ describe("submission intake + hosted evaluation (SB-3.2/SB-3.3)", () => {
 		expect(records.filter((record) => record.action === "loop.conformance.submit").length).toBe(1);
 	});
 
+	test("verdict counts aggregate per submitting surface, and a submission naming no surface is not counted", async () => {
+		const { conformance } = await makeHosted();
+		const anonymous = await conformance.submitTable({ project: "claude-ultrathink", table_name: "loop-contract", contract_id: "loop-contract", table_version: "1", table: UT_LOOP_CONTRACT });
+		await conformance.evaluate(anonymous.submission_id, CORPUS_REF);
+		const muse = await conformance.submitTable({
+			project: "agent-substrate",
+			table_name: "loop-phase-states",
+			contract_id: "loop-contract",
+			table_version: "1",
+			table: substrateMappedTable(),
+			submitted_by: "muse",
+		});
+		await conformance.evaluate(muse.submission_id, CORPUS_REF);
+		expect(await conformance.verdictCountsBySubmitter()).toEqual([{ submitted_by: "muse", pass: 0, fail: 1 }]);
+	});
+
 	test("a table whose declared digest does not recompute is refused digest_mismatch, nothing stored", async () => {
 		const { conformance } = await makeHosted();
 		const tampered = { ...UT_LOOP_CONTRACT, transitions: [] };

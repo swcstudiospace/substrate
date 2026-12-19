@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyTrust, recordsBySurface, surfaceRecordOf, TRUST_FACTOR_MAX, TRUST_FACTOR_MIN, trustFactor, trustWeightFromEnv } from "./trust-weight.ts";
+import { applyTrust, recordsBySurface, TRUST_FACTOR_MAX, TRUST_FACTOR_MIN, trustFactor, trustWeightFromEnv } from "./trust-weight.ts";
 
 describe("trustWeightFromEnv", () => {
 	test("off unless exactly `on`", () => {
@@ -10,17 +10,16 @@ describe("trustWeightFromEnv", () => {
 });
 
 describe("records and factor", () => {
-	test("verdicts group by the surface that submitted, ignoring submissions with no surface", () => {
+	test("per-submitter counts become per-surface records, ignoring rows that name no surface", () => {
 		const records = recordsBySurface([
-			{ submitted_by: "omp", outcome: "pass" },
-			{ submitted_by: "omp", outcome: "fail" },
-			{ submitted_by: "muse", outcome: "pass" },
-			{ submitted_by: null, outcome: "pass" },
+			{ submitted_by: "omp", pass: 1, fail: 1 },
+			{ submitted_by: "muse", pass: 1, fail: 0 },
+			{ submitted_by: null, pass: 5, fail: 0 },
+			{ submitted_by: "", pass: 0, fail: 5 },
 		]);
 		expect(records.get("omp")).toEqual({ pass: 1, fail: 1, n: 2 });
 		expect(records.get("muse")).toEqual({ pass: 1, fail: 0, n: 1 });
 		expect(records.size).toBe(2);
-		expect(surfaceRecordOf(["pass", "weird"])).toEqual({ pass: 1, fail: 1, n: 2 });
 	});
 	test("no verdicts is exactly 1; a clean record rises and a failing one falls, both clamped", () => {
 		expect(trustFactor({ pass: 0, fail: 0, n: 0 })).toBe(1);

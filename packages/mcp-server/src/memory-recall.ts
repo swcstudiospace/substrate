@@ -551,7 +551,7 @@ export async function recallMemories(
 		results = attachQuality(results, provenance, Date.now(), deps.qualityLifetimes);
 	}
 	// phase-F9:begin
-	// F9: weight the ranking by the author surface's verdict track record. Fail-open: a record that cannot be read leaves the ranking as the plane gave it.
+	// F9: weight the ranking by the author surface's verdict track record. Fail-open: a record that cannot be read leaves the ranking as the plane gave it, with no `trust` block on any hit.
 	if (deps.trust !== undefined && results.length > 0) {
 		try {
 			const records = await deps.trust();

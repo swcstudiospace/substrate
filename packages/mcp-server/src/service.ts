@@ -1852,8 +1852,10 @@ export class Substrate {
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
 	// phase-F9:begin
-	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. */
+	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. Only a read that answered is kept. */
 	private trustRecords: { at: number; records: ReadonlyMap<string, SurfaceRecord> } | null = null;
+	/** F9: the verdict-count read in flight, shared by every recall that misses the cache while it runs. */
+	private trustRecordsLoad: Promise<ReadonlyMap<string, SurfaceRecord>> | null = null;
 	// phase-F9:end
 	// phase-F15:begin
 	/** F15 (SPE-51526): the in-process subscription board, built on first use from the boot seed. */
@@ -8102,24 +8104,22 @@ export class Substrate {
 	// phase-F9:begin
 	/**
 	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over the verdicts on its submissions (the
-	 * record F17's identity attestation counts). Read at most once a minute; no index, or a read that fails, is an empty record: no re-rank, never a failed recall.
+	 * record F17's identity attestation counts), aggregated by the store. Read at most once a minute, and recalls that miss the cache together share one read.
+	 * No index, or a read that fails, rejects and is not cached: recall serves the plane's order with no `trust` block rather than a false empty record.
 	 */
-	private async surfaceVerdictRecords(): Promise<ReadonlyMap<string, SurfaceRecord>> {
-		const now = Date.now();
-		if (this.trustRecords !== null && now - this.trustRecords.at < TRUST_RECORD_TTL_MS) return this.trustRecords.records;
-		let records: ReadonlyMap<string, SurfaceRecord> = new Map();
-		if (this.index !== null) {
-			try {
-				const conformance = this.index.conformance({});
-				const submitters = new Map((await conformance.submissions()).map((submission) => [submission.submission_id, submission.submitted_by]));
-				const verdicts = await conformance.verdicts({});
-				records = recordsBySurface(verdicts.map((verdict) => ({ submitted_by: submitters.get(verdict.submission_id) ?? null, outcome: verdict.outcome })));
-			} catch {
-				records = new Map();
-			}
-		}
-		this.trustRecords = { at: now, records };
-		return records;
+	private surfaceVerdictRecords(): Promise<ReadonlyMap<string, SurfaceRecord>> {
+		if (this.trustRecords !== null && Date.now() - this.trustRecords.at < TRUST_RECORD_TTL_MS) return Promise.resolve(this.trustRecords.records);
+		if (this.trustRecordsLoad !== null) return this.trustRecordsLoad;
+		const index = this.index;
+		if (index === null) return Promise.reject(new Error("trust weighting: no index, so no verdict record"));
+		this.trustRecordsLoad = (async () => {
+			const records = recordsBySurface(await index.conformance({}).verdictCountsBySubmitter());
+			this.trustRecords = { at: Date.now(), records };
+			return records;
+		})().finally(() => {
+			this.trustRecordsLoad = null;
+		});
+		return this.trustRecordsLoad;
 	}
 	// phase-F9:end
 

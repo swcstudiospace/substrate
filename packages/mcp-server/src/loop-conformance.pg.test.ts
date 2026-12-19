@@ -82,5 +82,10 @@ describeLive("the conformance runner against a live index", () => {
 		const byProject = await conformance.verdicts({ project: "claude-ultrathink", submission_id: reference.submission_id });
 		expect(byProject.map((verdict) => verdict.verdict_id)).toContain(pass.verdict_id);
 		expect(byProject.every((verdict) => verdict.outcome === "pass")).toBe(true);
+
+		// The per-surface aggregate runs in SQL: one row per named submitter, integer counts, never a submission without a surface.
+		const counts = await conformance.verdictCountsBySubmitter();
+		expect(counts.every((row) => row.submitted_by !== "" && Number.isInteger(row.pass) && Number.isInteger(row.fail) && row.pass + row.fail > 0)).toBe(true);
+		expect(new Set(counts.map((row) => row.submitted_by)).size).toBe(counts.length);
 	});
 });
