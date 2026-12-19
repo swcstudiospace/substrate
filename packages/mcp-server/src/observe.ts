@@ -709,6 +709,9 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F1 (SPE-51522): presence & attention.
+	"presence_publish",
+	"presence_who",
 	"worktree_report",
 	"corpus_status",
 	"corpus_ingest",

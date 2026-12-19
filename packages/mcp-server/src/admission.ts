@@ -344,6 +344,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	cross_repo_compensate: "write",
 	repo_scope_status: "read",
 	memory_scope_status: "read",
+	// phase-F1:begin
+	presence_publish: "write",
+	presence_who: "read",
+	// phase-F1:end
 	skills_propose: "write",
 	docs_steering_session: "write",
 	steering_session_heartbeat: "write",
