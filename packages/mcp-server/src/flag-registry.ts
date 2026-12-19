@@ -304,6 +304,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F9:begin
 	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
 	// phase-F9:end
+	// phase-F6:begin
+	{ name: "SUBSTRATE_CAPABILITY_ROUTING", kind: "mode", plane: "identity", default: "off", allowed: "off | advisory | enforce (case- and space-insensitive; anything else is off)", unset: "off: capability_route answers capability-routing-disabled and no work-order claim is checked; advisory: the claim reply names missing capabilities; enforce: a claim by a surface lacking a required capability is refused", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
+	{ name: "SUBSTRATE_CAPABILITY_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number|string}}", unset: "no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
+	// phase-F6:end
 	// phase-F12:begin
 	{ name: "SUBSTRATE_ARTEFACTS", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: artefact_put, artefact_get and artefact_list answer artefacts-disabled and nothing is stored; on needs SUBSTRATE_ARTEFACT_DIR", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
 	{ name: "SUBSTRATE_ARTEFACT_DIR", kind: "path", plane: "identity", default: "none", allowed: "an absolute directory the server may write", unset: "no artefact store: with SUBSTRATE_ARTEFACTS=on an unset or relative value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },

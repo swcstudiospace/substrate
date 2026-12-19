@@ -2129,11 +2129,27 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				const existing = await queue.get(args.order_id);
 				const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
 				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+				// phase-F6:begin
+				// `trigger_evidence` is written once by `open`; claim and close update only status, claimant and result, so the
+				// requirements read from `existing` cannot go stale before `queue.claim`. Claimability can: this check reads the
+				// order, then `queue.claim` takes it with its own conditional update, and a concurrent claim or close may land in
+				// between. A refusal never writes, so the race cannot take or lose an order, but `claim_checks.refused` counts a
+				// claim on an order that was claimable when read, and may count one the queue would by then have refused. An
+				// order already unclaimable at the read (missing, terminal, or held by a claim younger than the stale window) is
+				// not checked: `queue.claim` answers it with its own error, and it is not counted.
+				const staleCutoff = new Date(Date.now() - (args.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS)).toISOString();
+				const claimable = existing !== null && (existing.status === "open" || (existing.status === "claimed" && existing.claimed_at !== null && existing.claimed_at <= staleCutoff));
+				const capability: { refusal?: Record<string, unknown>; advisory?: Record<string, unknown>; ungated?: true } = claimable ? substrate.capabilityClaimCheck(callerSurface, existing.trigger_evidence) : {};
+				if (capability.refusal !== undefined) return { ...json(capability.refusal), isError: true };
+				// phase-F6:end
 				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
 					order_id: args.order_id,
 					claimed_by: memoryToolWriter(callerSurface, undefined),
 					...(args.stale_after_ms !== undefined ? { stale_after_ms: args.stale_after_ms } : {}),
 				});
+				// phase-F6:begin
+				if (capability.ungated) substrate.countCapabilityUngatedClaim();
+				// phase-F6:end
 				return json({
 					order_id: order.order_id,
 					status: order.status,
@@ -2141,6 +2157,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					claimed_at: order.claimed_at,
 					reclaimed,
 					previous_claimed_by,
+					// phase-F6:begin
+					...(capability.advisory !== undefined ? { capability_advisory: capability.advisory } : {}),
+					// phase-F6:end
 					...(emit_error !== undefined ? { emit_error } : {}),
 				});
 			} catch (error) {
@@ -2149,6 +2168,27 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			}
 		},
 	);
+
+	// phase-F6:begin
+	server.registerTool(
+		"capability_route",
+		{
+			title: "Rank surfaces for required capabilities",
+			description:
+				"Capability-aware routing (F6, SPE-51534): given the capability tokens a piece of work needs, rank the surfaces from the operator-declared registry: `eligible` (hold every one), " +
+				"`partial` (fewest missing first, with what is missing) and `undeclared` (no profile: unknown, not incapable). A work order names its needs as `trigger.evidence.requires` on " +
+				"actions_work_order_open (stored on the order as `trigger_evidence.requires`); under " +
+				"SUBSTRATE_CAPABILITY_ROUTING=advisory the claim reply names what the claimant lacks, under enforce a claim by a surface lacking one is refused. Answers " +
+				"`capability-routing-disabled` while the mode is off. A read: it changes nothing.",
+			inputSchema: { requires: z.array(z.string()).optional().describe("Capability tokens (lower-case), for example [\"shell\", \"browser\"].") },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = substrate.capabilityRoute(args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F6:end
 
 	const closeWorkOrder = (tool: "actions_work_order_complete" | "actions_work_order_fail") =>
 		async (args: { order_id: string; result: { summary: string; urls?: string[] | undefined; verdict?: string | undefined } }) => {

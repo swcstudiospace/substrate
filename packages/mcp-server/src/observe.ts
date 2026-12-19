@@ -709,6 +709,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F6 (SPE-51534): capability-aware routing.
+	"capability_route",
 	// F12 (SPE-51530): binary artefacts.
 	"artefact_put",
 	"artefact_get",

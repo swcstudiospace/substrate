@@ -98,6 +98,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F6:begin
+	capability_route: GATED("capabilityRoute: reads the operator-declared registry only; no repository or scoped data is returned"),
+	// phase-F6:end
 	// phase-F12:begin
 	artefact_put: GATED("artefactPut: the F14 memory-scope gate (write) on the target scope before anything is stored"),
 	artefact_get: GATED("artefactGet: the F14 memory-scope gate (read); a digest the scope does not hold is not-found whichever scope holds it"),
