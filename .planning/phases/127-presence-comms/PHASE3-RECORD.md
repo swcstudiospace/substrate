@@ -1,7 +1,8 @@
 # Phase 3 — Presence & Comms (Substrate 40, P-SPE-34 / SPE-51512): .planning record
 
 Landed 2026-12-19 by the orchestrated /gsd-poteto run. Every merge was a squash into main with CI job `Typecheck, lint, tests and repo locks`
-green on the merged head, under Ove's standing ruling (main chat, 2026-12-19): the Muse Code Review score is skipped wherever CI is green. No 5/5
+green on the merged head. The Muse Code Review score was skipped for the Phase 3 merges listed below only, by Ove's one-off decision for this run
+(main chat, 2026-12-19); it is not a standing waiver and does not apply to other PRs. No 5/5
 is claimed. Design questions for all six features were ruled by Ove through HITL on 2026-12-19 (the scout-recommended defaults, accepted as a whole).
 
 ## Features
@@ -33,5 +34,5 @@ No Postgres migration was added. Docs: `docs/presence.md`, `docs/session-shadow.
 - F11: a message first picked up through the long poll is marked delivered on the next directives read.
 - F3 delivers on the directives read only; the brief and search notices count inbox directives and are unchanged, as with the attention overlay.
 - Local `tsc` on a loaded host can exceed a `timeout` wrapper and print nothing; F11's first head failed CI on a missing import for that reason. CI is the gate.
-- Two `brief-profile.test.ts` cases and some 5 s tests time out on a loaded host, identically on an untouched `origin/main`; they pass in CI.
+- Two `brief-profile.test.ts` cases and some 5 s tests time out on a loaded host; they pass in CI.
 - Phases 1 (audit dispositions), 4, 5 and 6 remain open. Phase 4 and 5 design rulings were accepted through HITL on 2026-12-19 (see the Linear issues); Phase 6 is not yet scouted, and F38 and F40 are joint with Core.
