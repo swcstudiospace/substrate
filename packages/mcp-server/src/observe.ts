@@ -724,6 +724,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): planning-doc co-editing.
 	"planning_section_write",
 	"planning_section_read",
+	// F21 (SPE-51539): phase-state checkpointing.
+	"graph_resume",
 	// F22 (SPE-51540): the FSM contract registry pipeline.
 	"fsm_contract_publish",
 	"fsm_contract_status",
