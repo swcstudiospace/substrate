@@ -1998,6 +1998,31 @@ describe("graphIngest", () => {
 	});
 });
 
+describe("firstIngestTimes", () => {
+	const H10 = Date.UTC(2026, 8, 26, 10);
+
+	test("reads only the asked ids within the stored graph id, in IN batches, and keys each first record by its event_id", async () => {
+		const held: unknown[][] = [
+			["evt_1", H10 + 5_000],
+			["evt_1", H10 + 2_000],
+			["evt_2", H10 + 4_000],
+		];
+		const { sql } = stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"') ? records(["event_id", "ingested_at"], held.filter((row) => statement.includes(`'${String(row[0])}'`))) : defaultReply(statement),
+		);
+		const ids = ["evt_1", "evt_2", "evt_none", ...Array.from({ length: 500 }, (_, i) => `evt_pad_${i}`)];
+		const first = await new GreptimeClient(config).firstIngestTimes("g1", ids);
+		expect(first).toEqual(new Map([["evt_1", H10 + 2_000], ["evt_2", H10 + 4_000]]));
+		const reads = sql.filter((s) => s.includes('FROM "event_ingest"'));
+		expect(reads).toHaveLength(2);
+		for (const read of reads) {
+			expect(read).toContain(`"graph_id" = 'g1' AND "event_id" IN (`);
+			expect(() => assertAppendOnly(read)).not.toThrow();
+		}
+		expect(await new GreptimeClient(config).firstIngestTimes("g1", [])).toEqual(new Map());
+	});
+});
+
 describe("stream reads are bounded in time (uplift-2 R5)", () => {
 	const T0 = Date.UTC(2026, 9, 13, 12);
 

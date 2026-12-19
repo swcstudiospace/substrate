@@ -11715,6 +11715,22 @@ export class Substrate {
 	}
 
 	/**
+	 * F7: the first ingest time (epoch ms, the server's clock) of each of `eventIds`, keyed by the `event_id` its `event_ingest` record carries,
+	 * which is the event's own id (`recordIngest` writes `event.id`). For a `graph_state_as_of` timestamp cut over the transitions one capped
+	 * ledger read fetched: looked up by those ids within `graphId` (read by its stored form, as {@link verifyGraph} reads it), so the read is
+	 * bounded by them, never the graph's whole ingest history, and never matches another graph's records. An id with no record is absent; null
+	 * when the ledger is not configured or the read failed.
+	 */
+	async firstIngestTimes(graphId: string, eventIds: readonly string[]): Promise<Map<string, number> | null> {
+		if (!this.greptime) return null;
+		try {
+			return await this.greptime.firstIngestTimes(normalizeIdentifier(graphId) ?? graphId, eventIds);
+		} catch {
+			return null;
+		}
+	}
+
+	/**
 	 * The graph's teachable moments (E-D2), for the evidence bundle: each accepted and verified
 	 * teachable event the ledger holds for the graph, with the start of the hour its ingest record
 	 * falls in. That hour's anchor covers the event, so the hour's verdict is the event's verdict.

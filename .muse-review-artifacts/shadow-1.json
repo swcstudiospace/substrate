@@ -1,74 +1,33 @@
 {
-  "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+  "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
   "verdict": {
-    "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+    "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
     "repo": "swcstudiospace/substrate",
-    "pr": 378,
-    "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+    "pr": 392,
+    "headSha": "47640a77564a98eb19c92ff5916994d9af90ecbb",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 2,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1,
-      "caps": [],
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged",
-        "body": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged set plus an allows predicate, but it only excludes graph/session ids shared with denied entries present in this result set, and the returned linked.fields (graph/session events, which carry no scope) is spread into the reply unfiltered. An allowed seed entry that shares a graph or session with a victim entry outside the result set therefore pulls the victim's cross-scope content into the reply.\n\nChain: 1. Attacker is surface S with no read grant for registered scope T owned by victim V. 2. Attacker calls memory_search with no scope argument, graph_linked=true or causal=true, and a query matching an S-visible entry that shares a graph_id/session_id with a T entry not in the result set. 3. Pre-cache memoryScopeGate passes (undefined scope), post-cache filter removes direct T entries from entries/derived but seeds ledgerLinks with the mixed set. 4. ledgerLinks filters the seed via allows but only drops ids shared with denied entries in this result set, so the non-shared victim graph/session is fetched and its scope-less events populate linked.fields. 5. Reply is {...reply, entries: linked.entries.filter(...), ...linked.fields}: entries are re-filtered but fields are not, exfiltrating T memory content/metadata the caller was refused.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ledgerLinks shared-graph/session exclusion plus unfiltered ...linked.fields spread in searchMemory in the diff, independently described by shadow artifact F-1 in the diff\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visibleP",
-        "body": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visiblePage, entries: linked.entries.filter(...), ...linked.fields}. linked.fields is returned unfiltered and contains scope-less ledger events, so a paged search over an allowed entry linked to a victim registered scope discloses cross-scope content despite the visible-page filter.\n\nChain: 1. Attacker (surface S, no read grant for registered scope T) calls memory_search paged with graph_linked/causal and no named scope. 2. Named-scope gate does not trigger; visiblePage filter applies to page.entries. 3. ledgerLinks expands from the page entries (filtered only via the allows predicate and the result-set-local shared-id exclusion) into T graph/session events not present in the page. 4. Returned entries are re-filtered but ...linked.fields is spread into the reply unchanged, leaking T memory body/metadata to S.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: searchMemoryPage visiblePage filter followed by ledgerLinks expansion and unfiltered ...linked.fields spread in the diff, independently described by shadow artifact F-2 in the diff\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 14 files"
+        "detail": "4 parts across 15 files"
       },
       {
         "stage": "ember",
@@ -83,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -93,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -202,34 +161,34 @@
         }
       ]
     },
-    "synthesisAt": 1797582779488,
-    "signature": "c753d93e855987b6b6203f62985cd37503c8556bca03f7f1db4185d5048f8b20"
+    "synthesisAt": 1797684924919,
+    "signature": "49b06167a2a46013f721693b214944f533b730bbd27e6f98ff66b1e5baecc0a7"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3,
     "rubricVersion": "v2",
-    "openBlockers": 2,
-    "openMajors": 2,
-    "openMinors": 0,
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "2 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 2,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -246,25 +205,22 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows fil",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with "
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, an unscoped search skips the named-scope gate, entries/derived are filtered by memoryScopeAllows, but l",
-      "packages/mcp-server/src/service.ts|security|In searchMemoryPage the same bypass exists on the paged path: the visible page is filtered, ledgerLinks expands from the",
-      "packages/mcp-server/src/service.ts|security|searchMemory filters entries/derived with memoryScopeAllows after the cache but returns ledger expansion fields unfilter",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage has the same ledger-expansion bypass: visiblePage entries are filtered with memoryScopeAllows, then led"
+      "packages/mcp-server/src/greptime.ts|correctness|The new `graphIngest` doc comment says a read cut short can only drop later records. This read has no LIMIT and no trunc",
+      "packages/mcp-server/src/greptime.ts|security|`firstIngestTimes` queries `event_ingest` by `event_id` alone, with no `graph_id` or repository filter. The ids come fro",
+      "packages/mcp-server/src/greptime.ts|security|firstIngestTimes looks up event_ingest rows by event_id alone, with no graph_id predicate. A timestamp cut takes each tr",
+      "packages/mcp-server/src/loop-state-as-of.ts|correctness|`skipped_transitions` counts every refused row in the fetched window, but the reply's other fields describe only the eve"
     ]
   },
   "perLens": [
@@ -291,9 +247,9 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -305,7 +261,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-378-3409d48735ac",
+    "runId": "ci-swcstudiospace/substrate-392-47640a77564a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
