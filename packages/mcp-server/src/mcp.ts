@@ -2129,6 +2129,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				const existing = await queue.get(args.order_id);
 				const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
 				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+				// phase-F6:begin
+				const capability = substrate.capabilityClaimCheck(callerSurface, existing?.trigger_evidence);
+				if (capability.refusal !== undefined) return { ...json(capability.refusal), isError: true };
+				// phase-F6:end
 				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
 					order_id: args.order_id,
 					claimed_by: memoryToolWriter(callerSurface, undefined),
@@ -2141,6 +2145,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					claimed_at: order.claimed_at,
 					reclaimed,
 					previous_claimed_by,
+					// phase-F6:begin
+					...(capability.advisory !== undefined ? { capability_advisory: capability.advisory } : {}),
+					// phase-F6:end
 					...(emit_error !== undefined ? { emit_error } : {}),
 				});
 			} catch (error) {
@@ -2149,6 +2156,26 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			}
 		},
 	);
+
+	// phase-F6:begin
+	server.registerTool(
+		"capability_route",
+		{
+			title: "Rank surfaces for required capabilities",
+			description:
+				"Capability-aware routing (F6, SPE-51534): given the capability tokens a piece of work needs, rank the surfaces from the operator-declared registry: `eligible` (hold every one), " +
+				"`partial` (fewest missing first, with what is missing) and `undeclared` (no profile: unknown, not incapable). A work order names its needs as `trigger.evidence.requires`; under " +
+				"SUBSTRATE_CAPABILITY_ROUTING=advisory the claim reply names what the claimant lacks, under enforce a claim by a surface lacking one is refused. Answers " +
+				"`capability-routing-disabled` while the mode is off. A read: it changes nothing.",
+			inputSchema: { requires: z.array(z.string()).optional().describe("Capability tokens (lower-case), for example [\"shell\", \"browser\"].") },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = substrate.capabilityRoute(args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F6:end
 
 	const closeWorkOrder = (tool: "actions_work_order_complete" | "actions_work_order_fail") =>
 		async (args: { order_id: string; result: { summary: string; urls?: string[] | undefined; verdict?: string | undefined } }) => {

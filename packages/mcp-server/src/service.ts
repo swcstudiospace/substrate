@@ -498,6 +498,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F6:begin
+import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
+// phase-F6:end
 // phase-F12:begin
 import { ArtefactStore, BlobStoreError, parsePut } from "./artefact-store.ts";
 // phase-F12:end
@@ -1858,6 +1861,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F6:begin
+	/** F6 (SPE-51534): refusal counts of enforced claims, by surface, for `capability_route`'s status line. */
+	private readonly capabilityRefusals = new Map<string, number>();
+	// phase-F6:end
 	// phase-F12:begin
 	/** F12 (SPE-51530): the artefact store, built on first use from `config.artefacts` (a directory the flag names). */
 	private artefactStoreHandle: ArtefactStore | null = null;
@@ -8120,6 +8127,36 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F6:begin
+	/** `capability_route` (F6, SPE-51534): ranks surfaces for a set of required capability tokens from the operator-declared registry. Advisory: it changes nothing. */
+	capabilityRoute(input: { requires?: unknown }): { status: number; body: Record<string, unknown> } {
+		const settings = this.config.capabilityRouting;
+		if (settings.mode === "off") return { status: 503, body: { ok: false, error: "capability-routing-disabled", problem: "capability routing is off: set SUBSTRATE_CAPABILITY_ROUTING=advisory or enforce" } };
+		const requires = requirementsOf({ requires: input.requires ?? [] });
+		if (!requires.ok) return { status: 400, body: { ok: false, error: "capability-invalid", problem: requires.problem } };
+		return { status: 200, body: { ok: true, mode: settings.mode, ...routeFor(settings.registry, requires.value), notice: "Profiles are operator-declared, not surface-reported; an undeclared surface is unknown, not incapable." } };
+	}
+
+	/**
+	 * The capability check for one work-order claim, from the order's `trigger_evidence.requires`. Off: no check. Advisory: the claim proceeds and
+	 * the reply names what the claimant lacks. Enforce: a claimant lacking a required capability (an undeclared surface lacks them all) is refused
+	 * before the claim is taken, counted by surface. An order whose `requires` is malformed is not gated: a typo in an emitter must not freeze the queue.
+	 */
+	capabilityClaimCheck(surface: Surface | null, evidence: Record<string, unknown> | undefined): { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } {
+		const settings = this.config.capabilityRouting;
+		if (settings.mode === "off") return {};
+		const requires = requirementsOf(evidence);
+		if (!requires.ok || requires.value.length === 0) return {};
+		const verdict = claimVerdict(settings.registry, surface, requires.value);
+		if (verdict.ok) return {};
+		const detail = { requires: requires.value, missing: verdict.missing, eligible: routeFor(settings.registry, requires.value).eligible };
+		if (settings.mode === "advisory") return { advisory: { ...detail, note: "the claimant's declared capabilities do not cover this order; claim proceeds in advisory mode" } };
+		const key = surface ?? "anonymous";
+		this.capabilityRefusals.set(key, (this.capabilityRefusals.get(key) ?? 0) + 1);
+		return { refusal: { error: "capability-mismatch", message: "this order needs capabilities the claimant's declared profile lacks; claim it from an eligible surface", ...detail } };
+	}
+	// phase-F6:end
+
 	// phase-F12:begin
 	private artefactStore(): ArtefactStore | null {
 		const settings = this.config.artefacts;

@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F6:begin
+import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
+// phase-F6:end
 // phase-F12:begin
 import { type ArtefactSettings, parseArtefactSettings } from "./artefact-store.ts";
 // phase-F12:end
@@ -850,6 +853,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F6:begin
+	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
+	capabilityRouting: CapabilitySettings;
+	// phase-F6:end
 	// phase-F12:begin
 	/** F12 (SPE-51530): the binary artefact store. Off by default (`SUBSTRATE_ARTEFACTS`). */
 	artefacts: ArtefactSettings;
@@ -1319,6 +1326,15 @@ function sessionShadowOrRefuse(env: Record<string, string | undefined>): Session
 }
 // phase-F13:end
 
+// phase-F6:begin
+/** The routing mode and the operator-declared registry; a malformed registry refuses the boot, a mode with an empty registry is allowed (every surface is then undeclared). */
+function capabilityRoutingOrRefuse(env: Record<string, string | undefined>): CapabilitySettings {
+	const registry = parseCapabilityRegistry(env.SUBSTRATE_CAPABILITY_REGISTRY);
+	if (!registry.ok) throw new ConfigError(`${registry.problem}; fix it or unset it`);
+	return { mode: parseCapabilityMode(env.SUBSTRATE_CAPABILITY_ROUTING), registry: registry.value };
+}
+// phase-F6:end
+
 // phase-F12:begin
 /** The artefact settings from the environment; a malformed value (or `on` without an absolute directory) refuses the boot. */
 function artefactsOrRefuse(env: Record<string, string | undefined>): ArtefactSettings {
@@ -1602,6 +1618,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F6:begin
+		capabilityRouting: capabilityRoutingOrRefuse(env),
+		// phase-F6:end
 		// phase-F12:begin
 		artefacts: artefactsOrRefuse(env),
 		// phase-F12:end

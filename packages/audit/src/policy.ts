@@ -72,6 +72,8 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F14 (SPE-51519): the memory scope status names registered scopes, owners, banks and grants, and a grant
 	// changes who may read or write another surface's memories — both operator-only, both recorded before they run.
 	"memory_scope_status",
+	// F6 (SPE-51534): reads the operator-declared capability registry and ranks surfaces; inspection only.
+	"capability_route",
 	// F12 (SPE-51530): a put stores shared bytes, a get and a list read them; all recorded before they run.
 	"artefact_put",
 	"artefact_get",

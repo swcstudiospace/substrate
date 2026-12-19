@@ -359,6 +359,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	steering_mark_read: "write",
 	steering_receipts: "read",
 	// phase-F11:end
+	// phase-F6:begin
+	capability_route: "read",
+	// phase-F6:end
 	// phase-F12:begin
 	artefact_put: "write",
 	artefact_get: "read",
