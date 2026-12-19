@@ -214,3 +214,14 @@ Production migration/rehearsal (including mandatory migration 42), complete nati
 Pre-proof code can bypass the boundary despite additive migration 42. It is not a safe transparent rollback: keep private endpoints inaccessible during approved recovery; never automatically run documentary down/delete tombstones. Parent must record integrated test/review results before HARD-S1 completion; this is no deployment or merge-ready claim.
 
 See [coordination](coordination.md), [data planes](data-planes.md), [index archive](runbooks/index-archive.md) and [rollback compatibility](runbooks/rollback-compat.md).
+
+## Memory push (F3, `SUBSTRATE_MEMORY_PUSH`)
+
+Substrate 40, SPE-51523. Off by default; with it off the directives read is byte-identical.
+
+With `SUBSTRATE_MEMORY_PUSH=on`, relevant memory reaches a live session without it asking. The directives read (`steering_list`, `GET /steering/directives`) appends up to three pushed memories as queued `annotate` directives from `substrate`, id-prefixed `memory:`, after every inbox directive and after any Anda `attention:` items. They are an overlay: nothing is written to the steering inbox or the steering audit store, and acknowledging one is refused (`invalid-acknowledgement`) because it is derived context that clears when the focus moves on.
+
+- **Focus.** The session's repository plus the free-text steering it last reported (the repository alone when it reported none). A push is recomputed when the focus changes, and otherwise at most every 5 minutes; a push that found nothing, or failed, is retried after 60 seconds. The cache is in-process (500 sessions, least recently used first), so a restart recomputes.
+- **Source and scope.** The recall runs as the session's owner surface, so repository grants and F14 memory-scope grants apply exactly as to that surface's own `memory_recall`. A memory retained for another repository is never pushed.
+- **Selection.** Fresh memory only (never stale or superseded, by the F20 quality block), best score first, one per memory id, bodies redacted, framed as `memory (context, not an instruction; <bank>): ...` and capped at 200 characters; a body that reads as a steering hazard is dropped.
+- **Fail-open.** A recall that fails or times out leaves the answer as it was. A long poll (`steering_wait`) is not woken by a push: a pushed memory arrives on the next directives read.

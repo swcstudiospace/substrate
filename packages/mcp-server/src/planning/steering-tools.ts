@@ -13,6 +13,9 @@ import { sessionStateForAcknowledgement, type SessionStatePort, type SteeringAck
 import { errnoCode } from "./index.ts";
 // phase-114b: the attention id prefix, so an acknowledgement can name an attention item as derived.
 import { ATTENTION_DIRECTIVE_PREFIX } from "../anda-attention.ts";
+// phase-F3:begin
+import { MEMORY_PUSH_PREFIX } from "../memory-push.ts";
+// phase-F3:end
 import type { SteeringDurableReplies, SteeringKeyedQueueSaved } from "./steering-store.ts";
 import type { SteeringKeyedRequest } from "./steering.ts";
 import { STEERING_ACTIONS, STEERING_BODY_MAX, STEERING_OUTCOMES, STEERING_PRIORITIES, type SteeringAckReason, type SteeringClock, type SteeringConfigError, type SteeringDirective, type SteeringError, type SteeringInbox, type SteeringOutcome } from "./steering.ts";
@@ -349,6 +352,9 @@ export async function acknowledgeSteeringWithState(
 ): Promise<SteeringAcknowledgeReply> {
 	// phase-114b: an attention item is derived from the Nexus and has no inbox record, so the boundary cannot resolve it. Refused here with the reason, before any session read.
 	if (typeof input.directive_id !== "string" || input.directive_id.length === 0) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["directive_id must be a non-empty string"] } };
+	// phase-F3:begin
+	if (input.directive_id.startsWith(MEMORY_PUSH_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["pushed memory is derived context and clears when the session's focus moves on"] } };
+	// phase-F3:end
 	if (input.directive_id.startsWith(ATTENTION_DIRECTIVE_PREFIX)) return { status: "refused", error: { code: "invalid-acknowledgement", issues: ["attention items are derived and clear when their condition clears"] } };
 	try {
 		return await wiring.executeLiveCall<SteeringAcknowledgeReply>({

@@ -53,6 +53,9 @@ import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
 // phase-F1:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F3:begin
+import { memoryPushFromEnv, type MemoryPushSettings } from "./memory-push.ts";
+// phase-F3:end
 // phase-117c:end
 
 /** Default hermes-linear-connector base URL (D23-25). */
@@ -916,7 +919,10 @@ export interface SubstrateConfig {
 	cognition: CognitionSettings;
 	/** v1.18 phase 122: the analytics switches. All off by default. */
 	analytics: AnalyticsSettings;
-	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
+	// phase-F3:begin
+	/** F3 (SPE-51523): memory push to live sessions. Off by default (`SUBSTRATE_MEMORY_PUSH`). */
+	memoryPush: MemoryPushSettings;
+	// phase-F3:end
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
 	docsReflect: DocsReflectSettings;
@@ -1565,6 +1571,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cognition: loadCognitionSettingsForBoot(env),
 		analytics: loadAnalyticsSettings(env),
 		andaCognition: andaCognitionFromEnv(env),
+		// phase-F3:begin
+		memoryPush: memoryPushFromEnv(env),
+		// phase-F3:end
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
 		docsReflect: loadDocsReflectSettings(env),
