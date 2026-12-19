@@ -72,6 +72,10 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F14 (SPE-51519): the memory scope status names registered scopes, owners, banks and grants, and a grant
 	// changes who may read or write another surface's memories — both operator-only, both recorded before they run.
 	"memory_scope_status",
+	// F12 (SPE-51530): a put stores shared bytes, a get and a list read them; all recorded before they run.
+	"artefact_put",
+	"artefact_get",
+	"artefact_list",
 	// F16 (SPE-51531): a grant opens an owner's skills to another surface, a borrow delivers them, and the status names the grants: all recorded before they run, like `memory_scope_grant`.
 	"skill_lend_grant",
 	"skill_lend_status",
