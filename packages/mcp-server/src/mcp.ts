@@ -35,6 +35,9 @@ import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
+// phase-F7:begin
+import { assembleAsOf, stampedTransitions } from "./loop-state-as-of.ts";
+// phase-F7:end
 // phase-F11:begin
 import { SESSION_ID_RE } from "./planning/presence.ts";
 // phase-F11:end
@@ -1545,6 +1548,44 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		return { ok: true as const, graph: toLoopGraph(graph) };
 	};
 	const refusalReply = (body: unknown) => ({ ...json(body), isError: true });
+
+	// phase-F7:begin
+	server.registerTool(
+		"graph_state_as_of",
+		{
+			title: "Get a graph's node states as of a time or transition",
+			description:
+				"Time-travel for loop state (F7, SPE-51535, with F36 folded in): each node's state and phase as of `as_of` (an ISO instant) or `as_of_seq` (a transition number), " +
+				"folded from the graph's recorded transitions with the same projection the live graph uses. With `compare_to` (another cut) the reply carries a `diff` of the nodes " +
+				"whose state changed since. The reply names its `cut.basis`: a timestamp cut reads when the ledger recorded each transition, not the writer-supplied `wall_ts`. Structure is not " +
+				"included. A graph with more transitions than one read holds is refused as as-of-unavailable, as is a timestamp cut over a transition with no ingest record read. Part of the one as-of surface: answers `as-of-disabled` while " +
+				"SUBSTRATE_RECALL_AS_OF is off. A read: it changes nothing.",
+			inputSchema: {
+				graph_id: z.string(),
+				as_of: z.string().optional().describe("ISO 8601 instant with a time zone, not in the future."),
+				as_of_seq: z.number().int().optional().describe("A transition number: the state after transition N."),
+				compare_to: z.object({ as_of: z.string().optional(), as_of_seq: z.number().int().optional() }).optional().describe("An earlier cut: the reply adds the nodes whose state changed from it to the cut."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			if (!substrate.config.recallAsOf) return refusalReply({ error: "as-of-disabled", problem: "graph_state_as_of needs SUBSTRATE_RECALL_AS_OF=on" });
+			const found = await loopGraphFor("graph_state_as_of", args.graph_id);
+			if (!found.ok) return found.reply;
+			const outcome = await substrate.queryEventsFor({ graph_id: args.graph_id, order: "asc", limit: MAX_QUERY_LIMIT, include_payload: true }, callerSurface);
+			if (!outcome.ok) return refusalReply(outcome.body);
+			if (outcome.result.error !== undefined) return refusalReply({ error: "as-of-unavailable", problem: "the ledger could not answer" });
+			let ingest: ReadonlyMap<string, number> | null = null;
+			if (args.as_of !== undefined || args.compare_to?.as_of !== undefined) {
+				ingest = await substrate.graphIngestTimes(args.graph_id);
+				if (ingest === null) return refusalReply({ error: "as-of-unavailable", problem: "the ledger's ingest records could not be read, so a timestamp cut cannot be answered" });
+			}
+			const { events, skipped } = stampedTransitions(outcome.result.events, ingest);
+			const reply = assembleAsOf(args.graph_id, events, outcome.result.truncated, skipped, args, Date.now());
+			return reply.ok ? json(reply.body) : refusalReply({ error: reply.error, problem: reply.problem });
+		},
+	);
+	// phase-F7:end
 
 	server.registerTool(
 		"graph_frontier",
