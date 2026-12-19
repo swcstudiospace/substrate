@@ -2,8 +2,9 @@
  * Capability-aware routing (Substrate 40 F6, SPE-51534): the fabric knows what each surface can do and routes work to one that can carry it.
  *
  * The profiles are operator-declared (`SUBSTRATE_CAPABILITY_REGISTRY`), not surface-reported: a surface cannot grant itself a capability, so a
- * profile is trustworthy exactly as far as the operator who wrote it. A work order names what it needs as `trigger.evidence.requires`, a list
- * of capability tokens. `SUBSTRATE_CAPABILITY_ROUTING` is off, `advisory` (the claim reply says when the claimant lacks a capability; the
+ * profile is trustworthy exactly as far as the operator who wrote it. A work order names what it needs as a list of capability tokens, set on
+ * open as the input field `trigger.evidence.requires` and read at claim from the stored order's `trigger_evidence.requires`.
+ * `SUBSTRATE_CAPABILITY_ROUTING` is off, `advisory` (the claim reply says when the claimant lacks a capability; the
  * `capability_route` tool ranks surfaces) or `enforce` (a claim by a surface that lacks one is refused at the claim, before it is taken).
  *
  * Pure: the registry parse, the requirement read and the ranking test without a service. A surface with no declared profile is `undeclared`,

@@ -2173,7 +2173,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Rank surfaces for required capabilities",
 			description:
 				"Capability-aware routing (F6, SPE-51534): given the capability tokens a piece of work needs, rank the surfaces from the operator-declared registry: `eligible` (hold every one), " +
-				"`partial` (fewest missing first, with what is missing) and `undeclared` (no profile: unknown, not incapable). A work order names its needs as `trigger.evidence.requires`; under " +
+				"`partial` (fewest missing first, with what is missing) and `undeclared` (no profile: unknown, not incapable). A work order names its needs as `trigger.evidence.requires` on " +
+				"actions_work_order_open (stored on the order as `trigger_evidence.requires`); under " +
 				"SUBSTRATE_CAPABILITY_ROUTING=advisory the claim reply names what the claimant lacks, under enforce a claim by a surface lacking one is refused. Answers " +
 				"`capability-routing-disabled` while the mode is off. A read: it changes nothing.",
 			inputSchema: { requires: z.array(z.string()).optional().describe("Capability tokens (lower-case), for example [\"shell\", \"browser\"].") },
