@@ -792,7 +792,6 @@ A surface subscribes itself to a memory scope with `memory_subscribe { action: s
 - **Storage.** In-process, no migration: a restart empties the board, and a surface subscribes again. Each set or cleared subscription is trailed on the ledger as a note (`memory.subscription-set`, `memory.subscription-cleared`). `SUBSTRATE_MEMORY_SUBSCRIPTIONS` optionally seeds subscriptions at boot (`{"<surface>": [{"scope": "...", "kinds": ["decision"], "subject_prefix": "..."}]}`); a malformed value refuses the boot. A seeded subscription's window starts at boot.
 - **Read.** One bounded index query over `memory_entries` (superseded rows excluded). The digest is appended live to the brief and is never cached; a late or failed read leaves it out.
 
-
 ## Trust-weighted recall (F9, `SUBSTRATE_RECALL_TRUST_WEIGHT`)
 
 Substrate 40, SPE-51537. Off by default; with it off recall ranks as the plane scores it, no verdict is read, and replies and cache keys are unchanged. No new tool, no migration.
@@ -806,6 +805,5 @@ When the verdict record was read, every served hit whose author is known carries
 Substrate 40, SPE-51535 (F36, state time-travel, is folded in: one as-of surface, one flag). `memory_recall`'s `as_of` (MF20) already answers "what did the fabric believe at time T" for memory. `graph_state_as_of { graph_id, as_of | as_of_seq, compare_to? }` is the loop-state half: each node's state and phase as of an ISO instant or after transition N, folded from the graph's recorded `loop.transition` events with the same projection the live graph uses. With `compare_to` (an earlier cut) the reply adds a `diff` of the nodes whose state changed. It rides `SUBSTRATE_RECALL_AS_OF` (default off; off answers `as-of-disabled`); no migration; nothing is written.
 
 - The reply names its `cut.basis`. An event's timestamp is supplied by its collector and can skew, so a timestamp cut trusts that clock; a `seq` cut is exact. An `as_of` in the future is refused.
-- A graph with more transitions than one read holds is refused as `as-of-unavailable`: a cut over a partial window would be wrong, so it is never answered from one.
+- A graph with more transitions than one read holds is refused as `as-of-unavailable`: a cut over a partial window would be wrong, so it is never answered from one. A recorded transition the parser refuses is left out of the fold, as the live projection leaves it out, and the reply counts it in `skipped_transitions`.
 - The graph's repository must be granted to the caller (`scopedGraphRefusal`). Structure (edges) is not part of the answer, only each node's state and phase.
-

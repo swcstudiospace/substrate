@@ -1575,7 +1575,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const outcome = await substrate.queryEventsFor({ graph_id: args.graph_id, order: "asc", limit: MAX_QUERY_LIMIT, include_payload: true }, callerSurface);
 			if (!outcome.ok) return refusalReply(outcome.body);
 			if (outcome.result.error !== undefined) return refusalReply({ error: "as-of-unavailable", problem: "the ledger could not answer" });
-			const reply = assembleAsOf(args.graph_id, transitionEventsFromLedger(outcome.result.events).events, outcome.result.truncated, args, Date.now());
+			const { events, skipped } = transitionEventsFromLedger(outcome.result.events);
+			const reply = assembleAsOf(args.graph_id, events, outcome.result.truncated, skipped, args, Date.now());
 			return reply.ok ? json(reply.body) : refusalReply({ error: reply.error, problem: reply.problem });
 		},
 	);

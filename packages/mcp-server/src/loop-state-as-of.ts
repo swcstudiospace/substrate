@@ -98,9 +98,10 @@ export type AsOfReply = { ok: true; body: Record<string, unknown> } | { ok: fals
 
 /**
  * The reply for one request over a graph's fetched transitions. `truncated` is whether the fetch hit its cap: a cut over a partial window would
- * be wrong, so it is refused. `compare_to` names the earlier cut the `diff` runs from.
+ * be wrong, so it is refused. `skipped` counts the recorded transitions the parser refused; they are not in the fold, and the reply says how many.
+ * `compare_to` names the earlier cut the `diff` runs from.
  */
-export function assembleAsOf(graphId: string, events: readonly LoopTransition[], truncated: boolean, request: AsOfRequest, nowMs: number): AsOfReply {
+export function assembleAsOf(graphId: string, events: readonly LoopTransition[], truncated: boolean, skipped: number, request: AsOfRequest, nowMs: number): AsOfReply {
 	const cut = parseCut(request, nowMs);
 	if (!cut.ok) return { ok: false, error: "as-of-invalid", problem: cut.problem };
 	let compare: AsOfCut | null = null;
@@ -116,8 +117,9 @@ export function assembleAsOf(graphId: string, events: readonly LoopTransition[],
 		cut: { basis: cut.value.basis, value: cut.value.value, through_seq: at.through_seq },
 		nodes: at.nodes,
 		events_in_cut: at.events_in_cut,
+		skipped_transitions: skipped,
 		notice: "State is folded from the graph's recorded transitions; a timestamp cut trusts each event's collector-supplied time, so a seq cut is exact. Structure is not included.",
 	};
-	if (compare !== null) body.diff = { from: { basis: compare.basis, value: compare.basis === "ts" ? compare.value : compare.value }, changes: diffStates(stateAsOf(events, compare).nodes, at.nodes) };
+	if (compare !== null) body.diff = { from: { basis: compare.basis, value: compare.value }, changes: diffStates(stateAsOf(events, compare).nodes, at.nodes) };
 	return { ok: true, body };
 }
