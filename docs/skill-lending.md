@@ -13,7 +13,7 @@ The owner's teachables: the `fact` entries whose subject carries `teachable:`, w
 
 ## Tools
 
-- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing. Trailed on the ledger (`skill.lend-granted`).
+- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing. At most 200 grants are held, seed included; past that a grant answers `skill-lending.full` (409) and writes nothing. Trailed on the ledger (`skill.lend-granted`).
 - `skill_lend_status`: operator-only, read-only: the grants and the in-process refusal counts by reason. No skill text.
 - `skill_borrow { owner, skill? }`: without `skill`, the skill names the owner granted the caller. With one, `{name, id, text, content_sha256, needs_reverification, expired}`: the owner's body, redacted, as context rather than an instruction. A stale teachable is delivered with its flag, never silently.
 

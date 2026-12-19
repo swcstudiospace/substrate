@@ -1,20 +1,22 @@
 {
-  "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+  "briefHash": "f5b172071f6ebaf9def91084c4eb015e73f24477ba99baab97be6473f19206fc",
   "verdict": {
-    "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+    "briefHash": "f5b172071f6ebaf9def91084c4eb015e73f24477ba99baab97be6473f19206fc",
     "repo": "swcstudiospace/substrate",
-    "pr": 378,
-    "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+    "pr": 393,
+    "headSha": "eb076ebbfa9df95ef8e153f0f24eda73e70fcde5",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 2,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 1,
-      "caps": [],
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
@@ -24,38 +26,17 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+        "pr": 393,
+        "headSha": "eb076ebbfa9df95ef8e153f0f24eda73e70fcde5",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/service.ts"
         },
-        "title": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged",
-        "body": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged set plus an allows predicate, but it only excludes graph/session ids shared with denied entries present in this result set, and the returned linked.fields (graph/session events, which carry no scope) is spread into the reply unfiltered. An allowed seed entry that shares a graph or session with a victim entry outside the result set therefore pulls the victim's cross-scope content into the reply.\n\nChain: 1. Attacker is surface S with no read grant for registered scope T owned by victim V. 2. Attacker calls memory_search with no scope argument, graph_linked=true or causal=true, and a query matching an S-visible entry that shares a graph_id/session_id with a T entry not in the result set. 3. Pre-cache memoryScopeGate passes (undefined scope), post-cache filter removes direct T entries from entries/derived but seeds ledgerLinks with the mixed set. 4. ledgerLinks filters the seed via allows but only drops ids shared with denied entries in this result set, so the non-shared victim graph/session is fetched and its scope-less events populate linked.fields. 5. Reply is {...reply, entries: linked.entries.filter(...), ...linked.fields}: entries are re-filtered but fields are not, exfiltrating T memory content/metadata the caller was refused.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ledgerLinks shared-graph/session exclusion plus unfiltered ...linked.fields spread in searchMemory in the diff, independently described by shadow artifact F-1 in the diff\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visibleP",
-        "body": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visiblePage, entries: linked.entries.filter(...), ...linked.fields}. linked.fields is returned unfiltered and contains scope-less ledger events, so a paged search over an allowed entry linked to a victim registered scope discloses cross-scope content despite the visible-page filter.\n\nChain: 1. Attacker (surface S, no read grant for registered scope T) calls memory_search paged with graph_linked/causal and no named scope. 2. Named-scope gate does not trigger; visiblePage filter applies to page.entries. 3. ledgerLinks expands from the page entries (filtered only via the allows predicate and the result-set-local shared-id exclusion) into T graph/session events not present in the page. 4. Returned entries are re-filtered but ...linked.fields is spread into the reply unchanged, leaking T memory body/metadata to S.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: searchMemoryPage visiblePage filter followed by ledgerLinks expansion and unfiltered ...linked.fields spread in the diff, independently described by shadow artifact F-2 in the diff\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via this.emit, and nothing rate-limits this. A surface can repeatedly call skill_borro",
+        "body": "Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via this.emit, and nothing rate-limits this. A surface can repeatedly call skill_borrow with invalid owners or skills to flood the ledger with skill.lend-refused events. The refusal counter is bounded to a fixed set of reasons, so the damage is ledger/log amplification rather than memory growth.\n\nChain: 1. Any authenticated surface (no grant needed) calls skill_borrow with an invalid owner or a nonexistent skill. 2. notFound() calls this.emit for each call. 3. Repeated calls produce unbounded ledger writes, crowding out real audit events and increasing storage cost.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"description: no deterministic finding this round; a single independent observation from reading the diff\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -68,7 +49,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 14 files"
+        "detail": "3 parts across 13 files"
       },
       {
         "stage": "ember",
@@ -83,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -93,12 +74,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
@@ -202,34 +183,34 @@
         }
       ]
     },
-    "synthesisAt": 1797582779488,
-    "signature": "c753d93e855987b6b6203f62985cd37503c8556bca03f7f1db4185d5048f8b20"
+    "synthesisAt": 1797684994819,
+    "signature": "5c3ac09671bd13ebeaefe37877f244a04cf161eda35a4eb38ed0afe5b87f5905"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 4.5,
     "rubricVersion": "v2",
-    "openBlockers": 2,
-    "openMajors": 2,
-    "openMinors": 0,
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "2 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 0.5,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -246,25 +227,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows fil",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with "
+      "packages/mcp-server/src/service.ts|security|Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via th"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, an unscoped search skips the named-scope gate, entries/derived are filtered by memoryScopeAllows, but l",
-      "packages/mcp-server/src/service.ts|security|In searchMemoryPage the same bypass exists on the paged path: the visible page is filtered, ledgerLinks expands from the",
-      "packages/mcp-server/src/service.ts|security|searchMemory filters entries/derived with memoryScopeAllows after the cache but returns ledger expansion fields unfilter",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage has the same ledger-expansion bypass: visiblePage entries are filtered with memoryScopeAllows, then led"
+      "packages/mcp-server/src/service.ts|correctness|`SKILL_LEND_MAX_GRANTS` caps only the boot seed in `parseSkillLendSeed`. `skillLendGrant` pushes into `skillLendRuntimeG"
     ]
   },
   "perLens": [
@@ -291,7 +268,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 1,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -305,7 +282,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-378-3409d48735ac",
+    "runId": "ci-swcstudiospace/substrate-393-eb076ebbfa9d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

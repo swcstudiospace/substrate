@@ -500,7 +500,7 @@ import {
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
 // phase-F16:begin
 import { buildAgentCard } from "./agent-card.ts";
-import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, type SkillLendGrant } from "./skill-lending.ts";
+import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, SKILL_LEND_MAX_GRANTS, type SkillLendGrant } from "./skill-lending.ts";
 // phase-F16:end
 // phase-F9:begin
 import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
@@ -8125,6 +8125,7 @@ export class Substrate {
 		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending grants are owner-only; no grant was written" } };
 		const parsed = parseSkillLendGrant({ ...input, granted_by: callerSurface ?? "operator", granted_at: new Date().toISOString() });
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "skill-lending.invalid", problem: `${parsed.problem}; no grant was written` } };
+		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
 		const grant = parsed.value;
 		this.skillLendRuntimeGrants.push(grant);
 		if (callerSurface !== null) {

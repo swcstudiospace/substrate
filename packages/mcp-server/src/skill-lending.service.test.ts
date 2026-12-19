@@ -9,7 +9,7 @@ import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
-import { lentContentSha256 } from "./skill-lending.ts";
+import { lentContentSha256, SKILL_LEND_MAX_GRANTS } from "./skill-lending.ts";
 import type { MemoryEntry } from "./types.ts";
 
 const SECRET = `ghp_${"a".repeat(40)}`;
@@ -69,6 +69,14 @@ describe("closed until granted", () => {
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "retain-hygiene" })).status).toBe(404);
 		expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "Bad Name", borrower: "muse" })).status).toBe(400);
 		expect(substrate.skillLendStatus(false).status).toBe(403);
+	});
+
+	test("runtime grants share the seed's cap: past it a grant is refused and nothing is written", async () => {
+		const { substrate, ledger } = world({ ...ON, SUBSTRATE_SKILL_LENDING_GRANTS: GRANT("retain-hygiene") }, ENTRIES);
+		for (let i = 1; i < SKILL_LEND_MAX_GRANTS; i++) expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).status).toBe(200);
+		expect(await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).toMatchObject({ status: 409, body: { ok: false, error: "skill-lending.full" } });
+		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(SKILL_LEND_MAX_GRANTS);
+		expect(ledger.byAction("skill.lend-granted")).toHaveLength(SKILL_LEND_MAX_GRANTS - 1);
 	});
 });
 
