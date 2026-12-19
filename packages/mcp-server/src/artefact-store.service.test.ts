@@ -52,7 +52,8 @@ describe("round trip and the ledger note", () => {
 		expect(notes[0]?.payload).toMatchObject({ scope: "agent:omp", digest, bytes: 11 });
 		expect(JSON.stringify(notes[0])).not.toContain("secret-plan");
 		expect(JSON.stringify(notes[0])).not.toContain("hello bytes");
-		expect((await substrate.artefactPut("omp", { name: "again", media_type: "text/plain", content_base64: b64("hello bytes") })).body).toMatchObject({ deduped: true });
+		const again = await substrate.artefactPut("omp", { name: "again", media_type: "text/plain", content_base64: b64("hello bytes") });
+		expect(again.body).toEqual({ ok: true, digest, bytes: 11, scope: "agent:omp", deduped: true });
 		expect(ledger.byAction("artefact.stored")).toHaveLength(1);
 	});
 	test("over the cap, bad input and a bad scope store nothing", async () => {

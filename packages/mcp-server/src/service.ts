@@ -8164,7 +8164,9 @@ export class Substrate {
 			noted = { noted: written?.stored === true };
 			if (!noted.noted) process.stderr.write(`[substrate] artefacts: ${m.digest} at ${m.scope} is stored but its artefact.stored event was not; a repeat put dedupes and emits nothing, so record it by hand\n`);
 		}
-		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: outcome.deduped, ...noted } };
+		// A dedupe answers only what the caller already sent: the first manifest's name, media type and owner stay with readers of the scope.
+		if (outcome.deduped) return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, deduped: true } };
+		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: false, ...noted } };
 	}
 
 	/** `artefact_get` (F12): the bytes of one digest at a scope the caller may read. A digest this scope does not hold is not-found whichever scope holds it. A blob that fails its digest check is refused, never served. */

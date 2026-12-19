@@ -100,6 +100,12 @@ export class ArtefactStore {
 	readonly #queues = new Map<string, Promise<unknown>>();
 	/** Per-scope bytes held, read from disk once on the first quota check and kept current by each put after it. */
 	readonly #used = new Map<string, number>();
+	/**
+	 * Per-scope manifests, newest first, read from disk once on the first list and kept current by each put after it (the server is the directory's only
+	 * writer), so a list reads no manifest file after the first. The entry is set before the directory is read, so a put that lands during the load
+	 * either is on disk before the read or finds the entry and adds itself.
+	 */
+	readonly #index = new Map<string, Promise<ArtefactManifest[]>>();
 
 	constructor(dir: string, options: { maxBytes: number; quotaBytes: number | null }) {
 		this.#blobs = new LocalBlobStore(join(dir, "blobs"), { maxBytes: options.maxBytes });
@@ -136,10 +142,14 @@ export class ArtefactStore {
 		return rows;
 	}
 
-	/** The manifests of `scope`, newest first, at most `limit` (capped at ARTEFACT_LIST_MAX). */
+	/** The manifests of `scope`, newest first, at most `limit` (capped at ARTEFACT_LIST_MAX), from the scope's index. */
 	async list(scope: string, limit = ARTEFACT_LIST_MAX): Promise<ArtefactManifest[]> {
-		const rows = await this.#rows(scope);
-		return rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)).slice(0, Math.max(1, Math.min(limit, ARTEFACT_LIST_MAX)));
+		let rows = this.#index.get(scope);
+		if (rows === undefined) {
+			rows = this.#rows(scope).then((all) => all.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)));
+			this.#index.set(scope, rows);
+		}
+		return (await rows).slice(0, Math.max(1, Math.min(limit, ARTEFACT_LIST_MAX)));
 	}
 
 	/**
@@ -188,6 +198,14 @@ export class ArtefactStore {
 			await unlink(temp).catch(() => undefined);
 		}
 		if (this.#quota !== null) this.#used.set(scope, used + size);
+		const indexed = this.#index.get(scope);
+		if (indexed !== undefined) {
+			const rows = await indexed;
+			if (!rows.some((row) => row.digest === digest)) {
+				const at = rows.findIndex((row) => row.created_at < manifest.created_at);
+				rows.splice(at === -1 ? rows.length : at, 0, manifest);
+			}
+		}
 		return { ok: true, manifest, deduped: false };
 	}
 

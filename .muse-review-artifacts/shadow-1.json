@@ -1,22 +1,20 @@
 {
-  "briefHash": "869ac71a458efc204fa8587266f1630931f5bd11a2326440acf6fbd05e7d41df",
+  "briefHash": "cd2b247cbdf1f929eb85ef58599072201f0080fd1891530a64690d5212c008b6",
   "verdict": {
-    "briefHash": "869ac71a458efc204fa8587266f1630931f5bd11a2326440acf6fbd05e7d41df",
+    "briefHash": "cd2b247cbdf1f929eb85ef58599072201f0080fd1891530a64690d5212c008b6",
     "repo": "swcstudiospace/substrate",
     "pr": 394,
-    "headSha": "ad36f9a7a0e2177f86b671b894b8c96559b71d0b",
+    "headSha": "24c966a98fcbc3cf56591e280dcce9b8d1d29644",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,16 +25,37 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 394,
-        "headSha": "ad36f9a7a0e2177f86b671b894b8c96559b71d0b",
+        "headSha": "24c966a98fcbc3cf56591e280dcce9b8d1d29644",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/artefact-store.ts"
         },
-        "title": "The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest manifests. Once a scope holds more than 200 artefacts, older artefacts drop out",
-        "body": "The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest manifests. Once a scope holds more than 200 artefacts, older artefacts drop out of the `used` sum, so the quota is undercounted and can be exceeded. Re-putting bytes whose manifest is older than the newest 200 also misses the dedupe and overwrites the original manifest, which contradicts the documented 'first manifest stands'.\n\nChain: 1) An authenticated surface with write access to a scope (an unregistered scope is open to any authenticated surface) stores 200 or more distinct artefacts. 2) `put` computes `used` from `existing`, which holds only the newest 200 manifests, so the bytes of older artefacts are no longer counted. 3) Each further put passes the quota check, and the total stored bytes grow without bound past SUBSTRATE_ARTEFACT_QUOTA_BYTES. 4) Re-putting the bytes of an old artefact is not detected as a dedupe, so it writes a new manifest over the existing key with a new owner and time, and emits a second `artefact.stored` note.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the code reads the 200-row-capped list for both quota accounting and dedupe, while the docs promise a per-scope total and first-manifest-wins semantics.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Per-scope quota does not bound total disk use. Quota is keyed by scope, and any authenticated surface can write to an unregistered scope, so a caller can spread bytes across many new scope names and e",
+        "body": "Per-scope quota does not bound total disk use. Quota is keyed by scope, and any authenticated surface can write to an unregistered scope, so a caller can spread bytes across many new scope names and each one gets a fresh quota. With SUBSTRATE_ARTEFACT_QUOTA_BYTES unset (the default), nothing caps total storage.\n\nChain: 1) An authenticated surface picks an unregistered scope name, e.g. graph:x1. 2) It puts distinct artefacts there until that scope's quota is reached. 3) It repeats with graph:x2, graph:x3, and so on; each scope has its own quota and no global or per-caller cap exists. 4) Total bytes on the artefact disk grow without bound, and every artefact_list on a large scope reads every manifest file.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"A description of a second independent signal: the docs state that an unregistered scope is open to any authenticated surface, and the quota is per-scope with no global cap; no deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 394,
+        "headSha": "24c966a98fcbc3cf56591e280dcce9b8d1d29644",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "A caller with only a write grant on a registered scope can use artefact_put's `deduped` flag to test whether specific bytes exist in that scope, even though it has no read grant.",
+        "body": "A caller with only a write grant on a registered scope can use artefact_put's `deduped` flag to test whether specific bytes exist in that scope, even though it has no read grant.\n\nChain: 1) A surface holds a write grant on a registered scope but no read grant. 2) It guesses candidate content, such as a known document, and calls artefact_put with it in that scope. 3) The reply has deduped:true only if the scope already holds those exact bytes; deduped:false means it does not, and the bytes are stored. 4) artefact_get and artefact_list are refused for this caller, so the dedupe reply is the only signal, and it confirms the existence of specific content the caller cannot read.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"A description of a second independent signal: the route policy and docs say reads need a read grant, while the put reply exposes scope-level dedupe state to write-only callers; no deterministic finding corroborates this.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -49,7 +68,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 13 files"
+        "detail": "5 parts across 15 files"
       },
       {
         "stage": "ember",
@@ -64,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -74,12 +93,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+        "detail": "2 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
@@ -183,32 +202,30 @@
         }
       ]
     },
-    "synthesisAt": 1797692545761,
-    "signature": "b69dd3c87285c09036bfcb7f9ada243631ea72cd01d9640cc25eff2b32e667ee"
+    "synthesisAt": 1797692965647,
+    "signature": "ac555bb9f1520dd9bb56a2e799decd9fece498411746e1900f95f474ffd23fbc"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 0,
     "openMinors": 4,
-    "openNits": 1,
+    "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -227,26 +244,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      "detail": "2 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/artefact-store.ts|security|The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest"
+      "packages/mcp-server/src/artefact-store.ts|security|Per-scope quota does not bound total disk use. Quota is keyed by scope, and any authenticated surface can write to an un",
+      "packages/mcp-server/src/service.ts|security|A caller with only a write grant on a registered scope can use artefact_put's `deduped` flag to test whether specific by"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/artefact-store.ts|correctness|ArtefactStore.put() builds `existing` from list(scope, ARTEFACT_LIST_MAX), which caps the result at 200 rows. Both the q",
-      "packages/mcp-server/src/artefact-store.ts|correctness|Two concurrent artefact_put calls with the same bytes in the same scope can both pass the dedupe check before either wri",
-      "packages/mcp-server/src/artefact-store.ts|optimisation|list() reads the refs directory and filters by a scope-hash prefix, but `readdir` returns every manifest across all scop",
-      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|The flag-registry rows for SUBSTRATE_ARTEFACTS, SUBSTRATE_ARTEFACT_DIR, SUBSTRATE_ARTEFACT_MAX_BYTES and SUBSTRATE_ARTEF",
-      "packages/mcp-server/src/service.ts|correctness|The artefact.stored ledger note is sent with `.catch(() => undefined)`, so a failed ledger write is silent. The bytes an",
-      "packages/mcp-server/src/service.ts|security|artefact_put returns scope-level state to a caller that holds only a write grant on a registered scope. The dedupe flag "
+      "packages/mcp-server/src/artefact-store.ts|optimisation|artefact_list and artefact_get read every manifest in the scope directory on each call (#rows reads all files, then sort",
+      "packages/mcp-server/src/service.ts|security|An unregistered scope is open to any authenticated surface, and SUBSTRATE_ARTEFACT_QUOTA_BYTES defaults to unlimited, so",
+      "packages/mcp-server/src/service.ts|security|On a dedupe, artefact_put returns the original manifest's name, media_type, bytes, scope and deduped: true to any caller",
+      "packages/mcp-server/src/service.ts|security|On a deduped put, artefact_put returns the name of the existing manifest, so a caller holding only a write grant on a go"
     ]
   },
   "perLens": [
@@ -273,7 +289,7 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -287,7 +303,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-394-ad36f9a7a0e2",
+    "runId": "ci-swcstudiospace/substrate-394-24c966a98fcb",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
