@@ -1,20 +1,22 @@
 {
-  "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+  "briefHash": "63845c04b27af3ec6b4bfc7662cbe6a506bd92811e642d32c8681affec10c834",
   "verdict": {
-    "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
+    "briefHash": "63845c04b27af3ec6b4bfc7662cbe6a506bd92811e642d32c8681affec10c834",
     "repo": "swcstudiospace/substrate",
-    "pr": 378,
-    "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+    "pr": 381,
+    "headSha": "240239aec056a21272dfcb735e629c9f5ed51424",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 2,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 1,
-      "caps": [],
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
@@ -24,38 +26,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+        "pr": 381,
+        "headSha": "240239aec056a21272dfcb735e629c9f5ed51424",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/service.ts"
+          "path": "packages/mcp-server/src/planning/steering.ts",
+          "lineStart": 710,
+          "side": "RIGHT"
         },
-        "title": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged",
-        "body": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged set plus an allows predicate, but it only excludes graph/session ids shared with denied entries present in this result set, and the returned linked.fields (graph/session events, which carry no scope) is spread into the reply unfiltered. An allowed seed entry that shares a graph or session with a victim entry outside the result set therefore pulls the victim's cross-scope content into the reply.\n\nChain: 1. Attacker is surface S with no read grant for registered scope T owned by victim V. 2. Attacker calls memory_search with no scope argument, graph_linked=true or causal=true, and a query matching an S-visible entry that shares a graph_id/session_id with a T entry not in the result set. 3. Pre-cache memoryScopeGate passes (undefined scope), post-cache filter removes direct T entries from entries/derived but seeds ledgerLinks with the mixed set. 4. ledgerLinks filters the seed via allows but only drops ids shared with denied entries in this result set, so the non-shared victim graph/session is fetched and its scope-less events populate linked.fields. 5. Reply is {...reply, entries: linked.entries.filter(...), ...linked.fields}: entries are re-filtered but fields are not, exfiltrating T memory content/metadata the caller was refused.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ledgerLinks shared-graph/session exclusion plus unfiltered ...linked.fields spread in searchMemory in the diff, independently described by shadow artifact F-1 in the diff\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/substrate",
-        "pr": 378,
-        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visibleP",
-        "body": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visiblePage, entries: linked.entries.filter(...), ...linked.fields}. linked.fields is returned unfiltered and contains scope-less ledger events, so a paged search over an allowed entry linked to a victim registered scope discloses cross-scope content despite the visible-page filter.\n\nChain: 1. Attacker (surface S, no read grant for registered scope T) calls memory_search paged with graph_linked/causal and no named scope. 2. Named-scope gate does not trigger; visiblePage filter applies to page.entries. 3. ledgerLinks expands from the page entries (filtered only via the allows predicate and the result-set-local shared-id exclusion) into T graph/session events not present in the page. 4. Returned entries are re-filtered but ...linked.fields is spread into the reply unchanged, leaking T memory body/metadata to S.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: searchMemoryPage visiblePage filter followed by ledgerLinks expansion and unfiltered ...linked.fields spread in the diff, independently described by shadow artifact F-2 in the diff\" is not driver-verifiable and does not lift the ceiling",
+        "title": "expireStale now feeds rows read back from the durable log into doRestore, but the read result is typed as `readonly unknown[]` and the `truncated` flag is ignored. If the log holds more than STEERING_",
+        "body": "expireStale now feeds rows read back from the durable log into doRestore, but the read result is typed as `readonly unknown[]` and the `truncated` flag is ignored. If the log holds more than STEERING_READ_BACK_LIMIT open directives, the pass silently closes only the first batch and never reports the rest. Whether an unvalidated row can alter inbox state depends on doRestore's validation, which is not in this diff.\n\nChain: 1) An attacker who can write to the durable steering log (outside this diff's trust boundary) inserts many open directive rows or malformed rows. 2) On each expiry pass, readBackOpenDirectives takes at most 1000 entries and ignores `truncated`, so the operator sees no signal that directives beyond the limit are stranded. 3) Malformed entries reach doRestore as `unknown`; if its validation is weak, they could be restored as queued directives and then closed or reported under a system acknowledgement. Only the truncation effect is shown by this diff; the injection step depends on doRestore, which is not shown.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the diff itself shows the `truncated` flag is returned by the port but never read, and the entries are typed `unknown` before reaching doRestore.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -68,7 +51,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 14 files"
+        "detail": "1 parts across 2 files"
       },
       {
         "stage": "ember",
@@ -83,7 +66,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -93,12 +76,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (2 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
@@ -202,34 +185,34 @@
         }
       ]
     },
-    "synthesisAt": 1797582779488,
-    "signature": "c753d93e855987b6b6203f62985cd37503c8556bca03f7f1db4185d5048f8b20"
+    "synthesisAt": 1797701257939,
+    "signature": "37ce08c14bf518fecc544f210c65ae4c255488e5bb7ebc2a4466b1d64e7465e5"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 2.5,
     "rubricVersion": "v2",
-    "openBlockers": 2,
-    "openMajors": 2,
-    "openMinors": 0,
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "2 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 1.5,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -246,25 +229,24 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (2 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows fil",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with "
+      "packages/mcp-server/src/planning/steering.ts|security|expireStale now feeds rows read back from the durable log into doRestore, but the read result is typed as `readonly unkn"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|security|In searchMemory, an unscoped search skips the named-scope gate, entries/derived are filtered by memoryScopeAllows, but l",
-      "packages/mcp-server/src/service.ts|security|In searchMemoryPage the same bypass exists on the paged path: the visible page is filtered, ledgerLinks expands from the",
-      "packages/mcp-server/src/service.ts|security|searchMemory filters entries/derived with memoryScopeAllows after the cache but returns ledger expansion fields unfilter",
-      "packages/mcp-server/src/service.ts|security|searchMemoryPage has the same ledger-expansion bypass: visiblePage entries are filtered with memoryScopeAllows, then led"
+      "packages/mcp-server/src/planning/steering.ts|correctness|The read-back calls `this.doRestore(result.value.entries)` on every expiry pass, and the doc comment promises that direc",
+      "packages/mcp-server/src/planning/steering.ts|correctness|`readBackOpenDirectives` ignores the `truncated` flag from the read. When the log holds more than STEERING_READ_BACK_LIM",
+      "packages/mcp-server/src/planning/steering.ts|optimisation|Every expiry pass, including the default 60-second sweep, now issues a bounded read of up to 1,000 rows from the durable",
+      "packages/mcp-server/src/planning/steering.ts|security|The read-back in expireStale ignores the `truncated` flag from readOpenDirectives. When more than STEERING_READ_BACK_LIM"
     ]
   },
   "perLens": [
@@ -291,7 +273,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 1,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -305,7 +287,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-378-3409d48735ac",
+    "runId": "ci-swcstudiospace/substrate-381-240239aec056",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

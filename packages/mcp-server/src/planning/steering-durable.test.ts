@@ -12,6 +12,7 @@ import {
 	STEERING_EXPIRY_BATCH,
 	STEERING_EXPIRY_SWEEP_BOUNDS_S,
 	STEERING_EXPIRY_SWEEP_ENV,
+	STEERING_READ_BACK_LIMIT,
 	SteeringInbox,
 	loadSteeringExpirySettings,
 	type SteeringAuditEntry,
@@ -578,7 +579,7 @@ describe("acknowledgement deadline", () => {
 		const clock = new ManualClock(T0);
 		const { inbox } = await queuedAt(sql, clock);
 
-		expect(await inbox.expireStale(T0 + TTL - 1)).toEqual({ ttlMs: TTL, checked: 1, expired: [], adopted: [], failed: [], deferred: 0 });
+		expect(await inbox.expireStale(T0 + TTL - 1)).toEqual({ ttlMs: TTL, checked: 1, expired: [], adopted: [], failed: [], deferred: 0, readBackTruncated: false });
 		expect(inbox.pendingFor(WORKER)).toHaveLength(1);
 		expect(sql.acknowledgedRows()).toHaveLength(0);
 
@@ -651,7 +652,7 @@ describe("acknowledgement deadline", () => {
 		const second = await inbox.expireStale(T0 + TTL + 5_000);
 
 		expect(first.expired).toEqual(["d-1", "d-2"]);
-		expect(second).toEqual({ ttlMs: TTL, checked: 0, expired: [], adopted: [], failed: [], deferred: 0 });
+		expect(second).toEqual({ ttlMs: TTL, checked: 0, expired: [], adopted: [], failed: [], deferred: 0, readBackTruncated: false });
 		expect(sql.rows).toHaveLength(rows);
 	});
 
@@ -664,7 +665,7 @@ describe("acknowledgement deadline", () => {
 		expect(stranded.inbox.pendingFor(WORKER)).toEqual([]);
 
 		const before = await stranded.inbox.expireStale(T0 + TTL - 1);
-		expect(before).toEqual({ ttlMs: TTL, checked: 1, expired: [], adopted: [], failed: [], deferred: 0 });
+		expect(before).toEqual({ ttlMs: TTL, checked: 1, expired: [], adopted: [], failed: [], deferred: 0, readBackTruncated: false });
 		expect(stranded.inbox.pendingFor(WORKER)).toHaveLength(1);
 
 		const report = await stranded.inbox.expireStale(T0 + TTL);
@@ -706,6 +707,34 @@ describe("acknowledgement deadline", () => {
 		failRead = false;
 		const report = await inbox.expireStale(T0 + TTL);
 		expect(report.expired).toEqual(["d-1"]);
+	});
+
+	test("the read-back runs once per interval; a truncated read is reported and read again on the next pass", async () => {
+		const limits: number[] = [];
+		const answers = [
+			{ entries: [{ directive: directive({ id: "d-1" }), queuedAtMs: T0 }], truncated: true },
+			{ entries: [{ directive: directive({ id: "d-1" }), queuedAtMs: T0 + 5 }, { directive: directive({ id: "d-2" }), queuedAtMs: T0 }], truncated: false },
+		];
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async ({ limit }): Promise<SteeringOpenReadResult> => {
+				limits.push(limit);
+				return { ok: true, value: answers[Math.min(limits.length, answers.length) - 1] ?? { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+
+		expect((await inbox.expireStale(T0)).readBackTruncated).toBe(true);
+		expect(inbox.pendingFor(WORKER)).toHaveLength(1);
+		expect((await inbox.expireStale(T0 + 1)).readBackTruncated).toBe(false);
+		expect(inbox.pendingFor(WORKER)).toHaveLength(2);
+		expect(inbox.get("d-1")).toMatchObject({ state: "queued", queuedAtMs: T0 });
+		expect(limits).toEqual([STEERING_READ_BACK_LIMIT, STEERING_READ_BACK_LIMIT]);
+
+		await inbox.expireStale(T0 + 2);
+		expect(limits).toHaveLength(2);
+		await inbox.expireStale(T0 + 1 + TTL);
+		expect(limits).toHaveLength(3);
 	});
 
 	test("two processes expiring one directive write one row; the second sees a same-payload repeat and succeeds", async () => {
@@ -793,7 +822,7 @@ describe("acknowledgement deadline", () => {
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10 } });
 		await inbox.restore([{ directive: directive(), queuedAtMs: T0 }]);
 
-		expect(await inbox.expireStale(T0 + 10 * TTL)).toEqual({ ttlMs: null, checked: 1, expired: [], adopted: [], failed: [], deferred: 0 });
+		expect(await inbox.expireStale(T0 + 10 * TTL)).toEqual({ ttlMs: null, checked: 1, expired: [], adopted: [], failed: [], deferred: 0, readBackTruncated: false });
 		expect(history.appended).toEqual([]);
 	});
 
