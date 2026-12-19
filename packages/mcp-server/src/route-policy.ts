@@ -98,6 +98,11 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F16:begin
+	skill_lend_grant: GATED("skillLendGrant: operator only, refused to a non-operator before anything is written"),
+	skill_lend_status: GATED("skillLendStatus: operator only; names grants and refusal counts, never a skill's text"),
+	skill_borrow: GATED("skillBorrow: closed until the owner's grant; every refusal about the owner or the skill answers the same not-found"),
+	// phase-F16:end
 	// phase-F7:begin
 	graph_state_as_of: GATED("graph_state_as_of: the graph's repository must be granted to the caller's surface (scopedGraphRefusal), and the ledger read is repository-scoped"),
 	// phase-F7:end

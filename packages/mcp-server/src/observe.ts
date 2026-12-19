@@ -709,6 +709,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F16 (SPE-51531): cross-agent skill lending.
+	"skill_lend_grant",
+	"skill_lend_status",
+	"skill_borrow",
 	// F7 (SPE-51535): loop state as of a cut.
 	"graph_state_as_of",
 	// F13 (SPE-51525): session shadowing.

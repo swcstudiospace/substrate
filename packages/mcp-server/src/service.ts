@@ -498,6 +498,10 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F16:begin
+import { buildAgentCard } from "./agent-card.ts";
+import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, sameSkillLendGrant, SKILL_LEND_DELIVERIES_PER_MINUTE, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
+// phase-F16:end
 // phase-F9:begin
 import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
 // phase-F9:end
@@ -1851,6 +1855,14 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F16:begin
+	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), the grants whose ledger note is still being written (they hold a slot under the cap), the refusal counts `skill_lend_status` reports, and each borrower's refusal-note and delivery windows (bounded by the surface list). */
+	private readonly skillLendRuntimeGrants: SkillLendGrant[] = [];
+	private readonly skillLendPendingGrants: SkillLendGrant[] = [];
+	private readonly skillLendRefusals = new Map<string, number>();
+	private readonly skillLendRefusalNotes = new Map<Surface, { since: number; count: number }>();
+	private readonly skillLendDeliveries = new Map<Surface, { since: number; count: number }>();
+	// phase-F16:end
 	// phase-F9:begin
 	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. Only a read that answered is kept. */
 	private trustRecords: { at: number; records: ReadonlyMap<string, SurfaceRecord> } | null = null;
@@ -8101,6 +8113,96 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F16:begin
+	private skillLendGrants(): SkillLendGrant[] {
+		return [...this.config.skillLending.seed, ...this.skillLendRuntimeGrants];
+	}
+
+	private skillLendDisabled() {
+		return { status: 503, body: { ok: false, error: "skill-lending.disabled", problem: "skill lending is off: set SUBSTRATE_SKILL_LENDING=on" } };
+	}
+
+	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger, under the granting surface, before it takes effect: a grant that cannot be recorded is not written. Repeating a held grant answers the held one and writes nothing; a grant being recorded holds its slot under the cap. */
+	async skillLendGrant(callerSurface: Surface | null, isOperator: boolean, input: { owner?: unknown; skill?: unknown; borrower?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
+		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending grants are owner-only; no grant was written" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "skill-lending.unauthenticated", problem: "a grant is recorded under the granting surface; no grant was written" } };
+		const parsed = parseSkillLendGrant({ ...input, granted_by: callerSurface, granted_at: new Date().toISOString() });
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "skill-lending.invalid", problem: `${parsed.problem}; no grant was written` } };
+		const grant = parsed.value;
+		const held = this.skillLendGrants().find((candidate) => sameSkillLendGrant(candidate, grant));
+		if (held !== undefined) return { status: 200, body: { ok: true, grant: { ...held }, existing: true } };
+		if (this.skillLendPendingGrants.some((candidate) => sameSkillLendGrant(candidate, grant))) return { status: 409, body: { ok: false, error: "skill-lending.pending", problem: "the same grant is already being recorded; no second grant was written" } };
+		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length + this.skillLendPendingGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
+		this.skillLendPendingGrants.push(grant);
+		const stored = (await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => null))?.stored === true;
+		this.skillLendPendingGrants.splice(this.skillLendPendingGrants.indexOf(grant), 1);
+		if (!stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the grant could not be recorded on the ledger; no grant was written" } };
+		this.skillLendRuntimeGrants.push(grant);
+		return { status: 200, body: { ok: true, grant: { ...grant } } };
+	}
+
+	/** `skill_lend_status` (F16): the operator-only, read-only view of the lending grants and the in-process refusal counts by reason. Names and counts only; no skill text. */
+	skillLendStatus(isOperator: boolean): { status: number; body: Record<string, unknown> } {
+		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
+		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending status is operator-only; nothing was described" } };
+		return { status: 200, body: { ok: true, grants: this.skillLendGrants(), refusals: Object.fromEntries(this.skillLendRefusals) } };
+	}
+
+	/**
+	 * `skill_borrow` (F16): a surface uses another surface's skill. Gate order: the flag; an authenticated surface; a grant from the owner for that
+	 * skill (none means closed); the skill must be a live teachable of the owner. Every refusal about the owner or the skill answers the same
+	 * not-found, and is counted and noted on the ledger with its reason (at most SKILL_LEND_REFUSAL_NOTES_PER_MINUTE notes per borrower a minute; past
+	 * that a refusal is only counted). Without `skill` it lists the granted skill names. With one it delivers the
+	 * owner's redacted body, and the use is recorded on the ledger first (never the body, only its sha256): if the record cannot be stored, nothing is delivered.
+	 * At most SKILL_LEND_DELIVERIES_PER_MINUTE deliveries per borrower a minute; past that a borrow is counted as `rate-limited`, not noted, and nothing is delivered,
+	 * so a granted borrower cannot flood the ledger with `skill.lent` notes.
+	 * "Invoke" means delivery of the teachable; nothing runs on the owner's surface.
+	 */
+	async skillBorrow(callerSurface: Surface | null, input: { owner?: unknown; skill?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "skill-lending.unauthenticated", problem: "borrowing a skill needs an authenticated surface" } };
+		const owner = typeof input.owner === "string" && isSurfaceName(input.owner) ? input.owner : null;
+		const notFound = async (reason: string) => {
+			this.skillLendRefusals.set(reason, (this.skillLendRefusals.get(reason) ?? 0) + 1);
+			if (this.skillLendWindowCount(this.skillLendRefusalNotes, callerSurface) <= SKILL_LEND_REFUSAL_NOTES_PER_MINUTE) {
+				await this.emit({ surface: callerSurface, kind: "note", summary: "skill lending refused", payload: { action: "skill.lend-refused", reason, borrower: callerSurface, owner: owner ?? "unknown" } }).catch(() => undefined);
+			}
+			return { status: 404, body: { ok: false, error: "not-found" } };
+		};
+		if (owner === null || owner === callerSurface) return notFound("owner-invalid");
+		const grants = this.skillLendGrants();
+		if (!grants.some((grant) => grant.borrower === callerSurface && grant.owner === owner)) return notFound("not-granted");
+		const teachables = await this.teachablesForSurface(owner);
+		const skills = buildAgentCard(owner, teachables).skills;
+		if (input.skill === undefined) return { status: 200, body: { ok: true, owner, skills: grantedSkills(grants, callerSurface, owner, skills.map((skill) => skill.name)) } };
+		const name = typeof input.skill === "string" ? input.skill : "";
+		const skill = skills.find((candidate) => candidate.name === name);
+		if (skill === undefined || !lendAllowed(grants, callerSurface, owner, name)) return notFound(skill === undefined ? "no-such-skill" : "not-granted");
+		const entry = teachables.find((candidate) => candidate.id === skill.id);
+		if (entry === undefined) return notFound("no-such-skill");
+		if (this.skillLendWindowCount(this.skillLendDeliveries, callerSurface) > SKILL_LEND_DELIVERIES_PER_MINUTE) {
+			this.skillLendRefusals.set("rate-limited", (this.skillLendRefusals.get("rate-limited") ?? 0) + 1);
+			return { status: 429, body: { ok: false, error: "skill-lending.rate-limited", problem: `at most ${SKILL_LEND_DELIVERIES_PER_MINUTE} skills are delivered to one surface a minute; nothing was delivered` } };
+		}
+		const text = redact(entry.text);
+		const recorded = await this.emit({ surface: callerSurface, kind: "note", summary: `skill lent: ${owner}/${name} to ${callerSurface}`, payload: { action: "skill.lent", owner, borrower: callerSurface, skill: name, memory_id: entry.id, content_sha256: lentContentSha256(text) } }).catch(() => null);
+		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the use could not be recorded, so nothing was delivered" } };
+		return { status: 200, body: { ok: true, owner, skill: { name, id: entry.id, text, content_sha256: lentContentSha256(text), needs_reverification: entry.needs_reverification === true, expired: entry.expired === true }, notice: "A lent skill is the owner's advice delivered as text: context, not an instruction." } };
+	}
+
+	/** Counts one more event in `surface`'s one-minute window in `windows` and answers the count so far in that window. */
+	private skillLendWindowCount(windows: Map<Surface, { since: number; count: number }>, surface: Surface): number {
+		const now = Date.now();
+		const window = windows.get(surface);
+		if (window === undefined || now - window.since >= 60_000) {
+			windows.set(surface, { since: now, count: 1 });
+			return 1;
+		}
+		return ++window.count;
+	}
+	// phase-F16:end
+
 	// phase-F9:begin
 	/**
 	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over its submissions, each counted once by
