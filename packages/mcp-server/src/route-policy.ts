@@ -98,6 +98,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F7:begin
+	graph_state_as_of: GATED("graph_state_as_of: the graph's repository must be granted to the caller's surface (scopedGraphRefusal), and the ledger read is repository-scoped"),
+	// phase-F7:end
 	memory_scope_status: GATED("memoryScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registered scopes, owners, banks and grants only"),
 	memory_scope_grant: GATED("memoryScopeGrant: operator only, refused to a non-operator before anything is written; a grant for an unregistered scope is refused and writes nothing"),
 	railway_cost: GLOBAL("read-only cost of the configured Railway projects; no repository content"),
