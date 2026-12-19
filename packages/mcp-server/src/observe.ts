@@ -709,6 +709,9 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F19 (SPE-51527): HTIL escalation.
+	"htil_escalate",
+	"htil_sweep",
 	// F1 (SPE-51522): presence & attention.
 	"presence_publish",
 	"presence_who",
