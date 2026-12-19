@@ -329,7 +329,7 @@ export interface ConformanceVerdictFilter {
 	outcome?: "pass" | "fail" | undefined;
 }
 
-/** The verdict counts on one surface's submissions: one row per `submitted_by` that has at least one verdict. Submissions naming no surface are not counted. */
+/** The verdict counts on one surface's submissions, each submission counted once by its latest verdict: one row per `submitted_by` that has at least one verdict. Submissions naming no surface are not counted. */
 export interface SubmitterVerdictCounts {
 	submitted_by: string;
 	pass: number;
@@ -394,8 +394,13 @@ export class InMemoryConformanceDriver implements ConformanceDriver {
 	}
 
 	async countVerdictsBySubmitter(): Promise<SubmitterVerdictCounts[]> {
-		const counts = new Map<string, SubmitterVerdictCounts>();
+		const latest = new Map<string, ConformanceVerdictRow>();
 		for (const verdict of this.#verdicts.values()) {
+			const prior = latest.get(verdict.submission_id);
+			if (prior === undefined || prior.evaluated_at.localeCompare(verdict.evaluated_at) < 0 || (prior.evaluated_at === verdict.evaluated_at && prior.verdict_id < verdict.verdict_id)) latest.set(verdict.submission_id, verdict);
+		}
+		const counts = new Map<string, SubmitterVerdictCounts>();
+		for (const verdict of latest.values()) {
 			const surface = this.#submissions.get(verdict.submission_id)?.submitted_by;
 			if (surface === undefined || surface === null || surface === "") continue;
 			const row = counts.get(surface) ?? { submitted_by: surface, pass: 0, fail: 0 };
@@ -587,7 +592,8 @@ export class PostgresConformanceDriver implements ConformanceDriver {
 		const rows = await this.#query<SqlRow>("count verdicts by submitter", () =>
 			this.#sql.unsafe(
 				`SELECT s.submitted_by, (count(*) FILTER (WHERE v.outcome = 'pass'))::int AS pass, (count(*) FILTER (WHERE v.outcome <> 'pass'))::int AS fail
-				 FROM conformance_verdicts v JOIN conformance_submissions s ON s.submission_id = v.submission_id
+				 FROM (SELECT DISTINCT ON (submission_id) submission_id, outcome FROM conformance_verdicts ORDER BY submission_id, evaluated_at DESC, verdict_id DESC) v
+				 JOIN conformance_submissions s ON s.submission_id = v.submission_id
 				 WHERE s.submitted_by IS NOT NULL AND s.submitted_by <> '' GROUP BY s.submitted_by ORDER BY s.submitted_by`,
 			),
 		);
@@ -818,7 +824,7 @@ export class LoopConformance {
 		return this.#driver.listVerdicts(filter);
 	}
 
-	/** Pass and fail verdict counts per submitting surface, aggregated in the store: one row per surface, whatever the table sizes. */
+	/** Pass and fail counts per submitting surface, each submission counted once by its latest verdict, aggregated in the store: one row per surface, whatever the table sizes. */
 	async verdictCountsBySubmitter(): Promise<SubmitterVerdictCounts[]> {
 		return this.#driver.countVerdictsBySubmitter();
 	}

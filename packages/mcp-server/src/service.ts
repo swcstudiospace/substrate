@@ -8103,8 +8103,8 @@ export class Substrate {
 	// phase-F11:end
 	// phase-F9:begin
 	/**
-	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over the verdicts on its submissions (the
-	 * record F17's identity attestation counts), aggregated by the store. Read at most once a minute, and recalls that miss the cache together share one read.
+	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over its submissions, each counted once by
+	 * its latest verdict, aggregated by the store. Read at most once a minute, and recalls that miss the cache together share one read.
 	 * No index, or a read that fails, rejects and is not cached: recall serves the plane's order with no `trust` block rather than a false empty record.
 	 */
 	private surfaceVerdictRecords(): Promise<ReadonlyMap<string, SurfaceRecord>> {
