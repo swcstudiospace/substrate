@@ -14,8 +14,10 @@ This is compare-and-set on a section, not a CRDT. Two agents editing different s
 
 ## Tools
 
-- `planning_section_read { scope, doc, section? }`: with `section`, the current text, version, writer and time (the version to name when writing); without it, the document's sections with version, writer and size. A `graph:` scope lists only while the graph is registered, as every memory read does.
-- `planning_section_write { scope, doc, section, text, expected_version?, idempotency_key? }`: omit `expected_version` for the first write of a section. A stale or missing expectation is a 409 `planning-conflict` (`version.stale` or `version.required`) that returns `current` (`version`, `text`, `writer`, `entry_id`): merge and retry, never overwrite.
+- `planning_section_read { scope, doc, section? }`: with `section`, the current text, version, writer and time (the version to name when writing); without it, the document's sections with version, writer and size, at most the newest 100, with `truncated: true` when the document holds more. Both forms serve what a memory read serves: a `graph:` scope only while the graph is registered, and an `agent:` scope's rows not at all.
+- `planning_section_write { scope, doc, section, text, expected_version?, idempotency_key? }`: omit `expected_version` for the first write of a section. A stale or missing expectation is a 409 `planning-conflict` (`version.stale` or `version.required`) that returns `current` (`version`, `text`, `writer`, `entry_id`) to a caller that may also read the scope: merge and retry, never overwrite. A caller that may write the scope but not read it gets the conflict without `current`.
+
+Errors: `planning-coedit-disabled` (503, the flag is off), `planning-coedit-unauthenticated` (401), `planning-coedit-invalid` (400), `planning-coedit-unavailable` (503, no index), a memory-scope refusal (403), `not-found` (404, no such section), `planning-conflict` (409), `planning-denied` (403, the memory gate refused the write), `planning-quarantined` (422, the memory gate parked the write for review), and `planning-unverified` (503, the write was accepted but its read-back did not confirm it: read the section before retrying).
 
 ## Rides the memory gate
 

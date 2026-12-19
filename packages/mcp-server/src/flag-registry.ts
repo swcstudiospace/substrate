@@ -309,7 +309,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_CAPABILITY_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number|string}}", unset: "no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
 	// phase-F6:end
 	// phase-F18:begin
-	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/planning-coedit.ts", documented: false, doc: "docs/planning-coedit.md" },
+	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
 	// phase-F18:end
 	// phase-F12:begin
 	{ name: "SUBSTRATE_ARTEFACTS", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: artefact_put, artefact_get and artefact_list answer artefacts-disabled and nothing is stored; on needs SUBSTRATE_ARTEFACT_DIR", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },

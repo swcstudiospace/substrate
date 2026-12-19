@@ -8209,6 +8209,17 @@ export class Substrate {
 	}
 
 	/**
+	 * The standing section at `scope` as the listing would serve it to `surface`, or null: an `agent:` row is hidden from a read that names no
+	 * repo, and a `graph:` row is served only while its graph is registered, the rules `searchMemoryPage` applies to the listing.
+	 */
+	private async readableSection(scope: string, subject: string, surface: Surface): Promise<MemoryEntry | null> {
+		const entry = await this.standingSection(scope, subject);
+		if (entry === null || this.index === null || !visibleToCaller(entry.scope, entry.repo, { surface, repo: null })) return null;
+		if (entry.scope.startsWith("graph:") && (await this.index.graphLifetime({ scope: entry.scope })) === null) return null;
+		return entry;
+	}
+
+	/**
 	 * `planning_section_write` (F18, SPE-51532): compare-and-set of one planning-doc section. `expected_version` names the version replaced (omit it for the first
 	 * write). A stale or missing expectation is a 409 `planning-conflict` that returns the section as it now stands, so the writer merges and retries. Rides the memory
 	 * gate (RBAC, scope grants, redaction, receipts) with the `versioned` strategy opted in for the `planning-doc:` namespace only.
@@ -8231,10 +8242,14 @@ export class Substrate {
 			return { status: 200, body: { ok: true, doc: ref.value.doc, section: ref.value.section, version: result.entry.version, entry_id: result.entry.id, scope: gate.scope } };
 		}
 		if (result.outcome === "conflict") {
-			const current = await this.standingSection(gate.scope, ref.value.subject);
+			// The write gate does not imply read: a caller that may write the scope but not read it learns only that its write conflicted.
+			const reader = authorizeMemoryScope(this.memoryScopeState(), gate.surface, gate.scope, "read").ok;
+			const current = reader ? await this.readableSection(gate.scope, ref.value.subject, gate.surface) : null;
 			return { status: 409, body: { ok: false, error: "planning-conflict", reason: result.reason, remedy: result.remedy, ...(current === null ? {} : { current: { version: current.version, text: current.text, writer: current.writer, entry_id: current.id } }) } };
 		}
-		return { status: result.outcome === "denied" ? 403 : 422, body: { ok: false, error: `planning-${result.outcome}`, reason: result.reason, remedy: result.remedy } };
+		if (result.outcome === "accepted") return { status: 503, body: { ok: false, error: "planning-unverified", reason: result.reason, remedy: result.remedy, problem: "the write was accepted but its read-back did not confirm it: read the section and retry against the version it shows" } };
+		if (result.outcome === "denied") return { status: 403, body: { ok: false, error: "planning-denied", reason: result.reason, remedy: result.remedy } };
+		return { status: 422, body: { ok: false, error: "planning-quarantined", reason: result.reason, remedy: result.remedy } };
 	}
 
 	/** `planning_section_read` (F18): one section's current text and version, or (no `section`) the document's sections with version, writer and size. A read, gated like a memory read. */
@@ -8245,20 +8260,22 @@ export class Substrate {
 		if (input.section !== undefined) {
 			const ref = parseSectionRef(input);
 			if (!ref.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: ref.problem } };
-			const entry = await this.standingSection(gate.scope, ref.value.subject);
+			const entry = await this.readableSection(gate.scope, ref.value.subject, gate.surface);
 			if (entry === null) return { status: 404, body: { ok: false, error: "not-found" } };
 			return { status: 200, body: { ok: true, doc: ref.value.doc, section: ref.value.section, version: entry.version, text: entry.text, writer: entry.writer, updated: entry.created, entry_id: entry.id } };
 		}
 		const doc = parseSectionRef({ doc: input.doc, section: "x" });
 		if (!doc.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: doc.problem } };
-		const page = await this.index.searchMemoryPage({ query: "", scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 100, includeSuperseded: false }, { surface: gate.surface });
+		// One row past the cap tells a document of exactly 100 sections from a longer one; `truncated` says the list is the newest 100, not the whole document.
+		const page = await this.index.searchMemoryPage({ query: "", scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false }, { surface: gate.surface });
 		const sections = page.entries
+			.slice(0, 100)
 			.flatMap((entry) => {
 				const section = sectionOfSubject(doc.value.doc, entry.subject);
 				return section === null || entry.scope !== gate.scope ? [] : [{ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length }];
 			})
 			.sort((a, b) => (a.section < b.section ? -1 : a.section > b.section ? 1 : 0));
-		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections } };
+		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections, truncated: page.next !== null } };
 	}
 	// phase-F18:end
 
