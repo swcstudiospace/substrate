@@ -3185,7 +3185,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			description:
 				"Content-addressed artefact store (F12, SPE-51530): store bytes (base64, up to 4 MiB in one call) at a memory scope you may write (your own agent scope by default) and get back " +
 				"their sha256 `digest` for another agent to fetch with artefact_get. The same bytes again in the scope dedupe. Governed scopes need a write grant (F14). Answers " +
-				"`artefacts-disabled` while SUBSTRATE_ARTEFACTS is off; refused over the size cap or the scope quota, storing nothing.",
+				"`artefacts-disabled` while SUBSTRATE_ARTEFACTS is off; refused over the size cap, the scope quota or the store total, storing nothing.",
 			inputSchema: {
 				name: z.string().describe("A label for the artefact, 1-128 printable characters."),
 				media_type: z.string().describe("type/subtype, lower-case, for example application/pdf."),

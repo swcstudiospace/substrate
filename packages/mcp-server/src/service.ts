@@ -8124,7 +8124,7 @@ export class Substrate {
 	private artefactStore(): ArtefactStore | null {
 		const settings = this.config.artefacts;
 		if (!settings.enabled || settings.dir === null) return null;
-		this.artefactStoreHandle ??= new ArtefactStore(settings.dir, { maxBytes: settings.maxBytes, quotaBytes: settings.quotaBytes });
+		this.artefactStoreHandle ??= new ArtefactStore(settings.dir, { maxBytes: settings.maxBytes, quotaBytes: settings.quotaBytes, totalBytes: settings.totalBytes });
 		return this.artefactStoreHandle;
 	}
 
@@ -8158,12 +8158,16 @@ export class Substrate {
 		if (outcome === null || outcome instanceof BlobStoreError) return { status: 503, body: { ok: false, error: "artefacts-unavailable", problem: "the artefact store could not write it; nothing was stored" } };
 		if (!outcome.ok) return { status: 413, body: { ok: false, error: outcome.error, problem: outcome.problem } };
 		const m = outcome.manifest;
+		// A caller that may write the scope but not read it learns only that its put was accepted: every accepted put of its is noted on the ledger and
+		// answered alike, so neither the reply nor its own ledger rows tell new bytes from bytes the scope already held.
+		const reader = authorizeMemoryScope(this.memoryScopeState(), callerSurface, target.scope, "read").ok;
 		let noted: { noted: boolean } | null = null;
-		if (!outcome.deduped) {
-			const written = await this.emit({ surface: callerSurface, kind: "note", summary: `artefact stored at ${m.scope}`, payload: { action: "artefact.stored", scope: m.scope, digest: m.digest, bytes: m.bytes, media_type: m.media_type } }).catch(() => null);
+		if (!outcome.deduped || !reader) {
+			const written = await this.emit({ surface: callerSurface, kind: "note", summary: `artefact stored at ${m.scope}`, payload: { action: "artefact.stored", scope: m.scope, digest: m.digest, bytes: m.bytes, media_type: parsed.value.media_type } }).catch(() => null);
 			noted = { noted: written?.stored === true };
-			if (!noted.noted) process.stderr.write(`[substrate] artefacts: ${m.digest} at ${m.scope} is stored but its artefact.stored event was not; a repeat put dedupes and emits nothing, so record it by hand\n`);
+			if (!noted.noted) process.stderr.write(`[substrate] artefacts: ${m.digest} at ${m.scope} is stored but its artefact.stored event was not; a repeat put by a reader of the scope dedupes and emits nothing, so record it by hand\n`);
 		}
+		if (!reader) return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, ...noted } };
 		// A dedupe answers only what the caller already sent: the first manifest's name, media type and owner stay with readers of the scope.
 		if (outcome.deduped) return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, deduped: true } };
 		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: false, ...noted } };

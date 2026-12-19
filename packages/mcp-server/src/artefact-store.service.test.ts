@@ -84,6 +84,17 @@ describe("scopes", () => {
 		expect((await substrate.artefactPut("muse", { scope: "graph:team", name: "b", media_type: "text/plain", content_base64: b64("x") })).status).toBe(403);
 		expect((await substrate.artefactList("omp", { scope: "graph:team" })).body.artefacts).toHaveLength(1);
 	});
+	test("a write-only grantee gets the same answer and ledger note for bytes the scope already holds as for new bytes", async () => {
+		const grants = JSON.stringify([{ scope: "graph:team", grantee: "muse", access: "write", granted_by: "omp", granted_at: "2026-12-18T00:00:00.000Z" }]);
+		const { substrate, ledger } = world({ SUBSTRATE_MEMORY_SCOPE_REGISTRY: REGISTRY, SUBSTRATE_MEMORY_SCOPE_GRANTS: grants });
+		const held = await substrate.artefactPut("omp", { scope: "graph:team", name: "plan", media_type: "text/plain", content_base64: b64("held bytes") });
+		const repeat = await substrate.artefactPut("muse", { scope: "graph:team", name: "probe", media_type: "text/plain", content_base64: b64("held bytes") });
+		const fresh = await substrate.artefactPut("muse", { scope: "graph:team", name: "probe", media_type: "text/plain", content_base64: b64("new bytes!") });
+		expect(repeat).toEqual({ status: 200, body: { ok: true, digest: held.body.digest, bytes: 10, scope: "graph:team", noted: true } });
+		expect(fresh).toEqual({ status: 200, body: { ok: true, digest: fresh.body.digest, bytes: 10, scope: "graph:team", noted: true } });
+		expect(ledger.byAction("artefact.stored").filter((note) => note.surface === "muse")).toHaveLength(2);
+		expect((await substrate.artefactPut("omp", { scope: "graph:team", name: "again", media_type: "text/plain", content_base64: b64("held bytes") })).body).toMatchObject({ deduped: true });
+	});
 	test("a digest held only by another scope is not-found, indistinguishable from a digest nobody holds", async () => {
 		const { substrate } = world();
 		const put = await substrate.artefactPut("omp", { name: "a", media_type: "text/plain", content_base64: b64("mine") });

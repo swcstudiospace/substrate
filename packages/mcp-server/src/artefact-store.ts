@@ -18,7 +18,10 @@ import { assertDigest, BlobStoreError, LocalBlobStore, sha256Digest } from "./bl
 import type { ParseOutcome } from "./repo-scope.ts";
 
 export const ARTEFACT_MAX_BYTES_DEFAULT = 4 * 1024 * 1024;
+export const ARTEFACT_TOTAL_BYTES_DEFAULT = 1024 * 1024 * 1024;
 export const ARTEFACT_LIST_MAX = 200;
+/** Scopes whose newest manifests the list index holds at once; the least recently listed is dropped past it and read from disk again on its next list. */
+export const ARTEFACT_INDEX_SCOPES = 64;
 const NAME_MAX = 128;
 const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
 
@@ -29,6 +32,8 @@ export interface ArtefactSettings {
 	maxBytes: number;
 	/** Per-scope total of distinct artefact bytes; null is unlimited. */
 	quotaBytes: number | null;
+	/** Store-wide total of artefact bytes, every scope's manifests counted (a scope repeating another scope's bytes counts them again). */
+	totalBytes: number;
 }
 
 export interface ArtefactManifest {
@@ -41,7 +46,7 @@ export interface ArtefactManifest {
 	created_at: string;
 }
 
-/** `SUBSTRATE_ARTEFACTS` (off unless exactly `on`), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`. */
+/** `SUBSTRATE_ARTEFACTS` (off unless exactly `on`), `SUBSTRATE_ARTEFACT_DIR`, `SUBSTRATE_ARTEFACT_MAX_BYTES`, `SUBSTRATE_ARTEFACT_QUOTA_BYTES`, `SUBSTRATE_ARTEFACT_TOTAL_BYTES`. */
 export function parseArtefactSettings(env: Record<string, string | undefined>): ParseOutcome<ArtefactSettings> {
 	const enabled = (env.SUBSTRATE_ARTEFACTS?.trim().toLowerCase() ?? "") === "on";
 	const dir = env.SUBSTRATE_ARTEFACT_DIR?.trim() || null;
@@ -56,8 +61,10 @@ export function parseArtefactSettings(env: Record<string, string | undefined>): 
 	if (!max.ok) return max;
 	const quota = number("SUBSTRATE_ARTEFACT_QUOTA_BYTES", null);
 	if (!quota.ok) return quota;
+	const total = number("SUBSTRATE_ARTEFACT_TOTAL_BYTES", ARTEFACT_TOTAL_BYTES_DEFAULT);
+	if (!total.ok) return total;
 	if (enabled && (dir === null || !dir.startsWith("/"))) return { ok: false, problem: "SUBSTRATE_ARTEFACTS=on needs SUBSTRATE_ARTEFACT_DIR set to an absolute directory" };
-	return { ok: true, value: { enabled, dir, maxBytes: max.value ?? ARTEFACT_MAX_BYTES_DEFAULT, quotaBytes: quota.value } };
+	return { ok: true, value: { enabled, dir, maxBytes: max.value ?? ARTEFACT_MAX_BYTES_DEFAULT, quotaBytes: quota.value, totalBytes: total.value ?? ARTEFACT_TOTAL_BYTES_DEFAULT } };
 }
 
 export interface PutInput {
@@ -110,21 +117,30 @@ export class ArtefactStore {
 	readonly #blobs: LocalBlobStore;
 	readonly #refs: string;
 	readonly #quota: number | null;
+	readonly #totalCap: number;
 	/** Per-scope tail of the put queue: puts to one scope run one at a time, so check-then-write cannot interleave. */
 	readonly #queues = new Map<string, Promise<unknown>>();
 	/** Per-scope bytes held, read from disk once on the first quota check and kept current by each put after it. */
 	readonly #used = new Map<string, number>();
 	/**
-	 * Per-scope manifests, newest first, read from disk once on the first list and kept current by each put after it (the server is the directory's only
-	 * writer), so a list reads no manifest file after the first. The entry is set before the directory is read, so a put that lands during the load
-	 * either is on disk before the read or finds the entry and adds itself.
+	 * Bytes held across every scope, read from disk once before the first write and kept current by each put after it. Every put awaits the load before
+	 * it writes, and reserves its size synchronously once loaded, so puts to different scopes cannot pass the total together.
+	 */
+	#total: number | null = null;
+	#totalLoad: Promise<void> | null = null;
+	/**
+	 * The newest ARTEFACT_LIST_MAX manifests of at most ARTEFACT_INDEX_SCOPES scopes, newest first, read from disk on a scope's first list and kept current
+	 * by each put after it (the server is the directory's only writer), so a repeat list reads no manifest file. Least recently listed scopes are dropped
+	 * first. The entry is set before the directory is read, so a put that lands during the load either is on disk before the read or finds the entry and
+	 * adds itself.
 	 */
 	readonly #index = new Map<string, Promise<ArtefactManifest[]>>();
 
-	constructor(dir: string, options: { maxBytes: number; quotaBytes: number | null }) {
+	constructor(dir: string, options: { maxBytes: number; quotaBytes: number | null; totalBytes?: number }) {
 		this.#blobs = new LocalBlobStore(join(dir, "blobs"), { maxBytes: options.maxBytes });
 		this.#refs = join(dir, "refs");
 		this.#quota = options.quotaBytes;
+		this.#totalCap = options.totalBytes ?? ARTEFACT_TOTAL_BYTES_DEFAULT;
 	}
 
 	#scopeDir(scope: string): string {
@@ -157,19 +173,49 @@ export class ArtefactStore {
 		return rows;
 	}
 
+	/** Loads the store-wide total once: the bytes of every manifest under every scope directory. */
+	async #loadTotal(): Promise<void> {
+		this.#totalLoad ??= (async () => {
+			let scopes: string[];
+			try {
+				scopes = await readdir(this.#refs);
+			} catch {
+				scopes = [];
+			}
+			let sum = 0;
+			for (const scope of scopes) {
+				let files: string[];
+				try {
+					files = await readdir(join(this.#refs, scope));
+				} catch {
+					continue;
+				}
+				for (const file of files) {
+					if (!file.endsWith(".json") || file.startsWith(".")) continue;
+					sum += (await this.#readManifest(join(this.#refs, scope, file)))?.bytes ?? 0;
+				}
+			}
+			this.#total = sum;
+		})();
+		await this.#totalLoad;
+	}
+
 	/** The manifests of `scope`, newest first, at most `limit` (capped at ARTEFACT_LIST_MAX), from the scope's index. */
 	async list(scope: string, limit = ARTEFACT_LIST_MAX): Promise<ArtefactManifest[]> {
 		let rows = this.#index.get(scope);
 		if (rows === undefined) {
-			rows = this.#rows(scope).then((all) => all.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)));
-			this.#index.set(scope, rows);
+			rows = this.#rows(scope).then((all) => all.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)).slice(0, ARTEFACT_LIST_MAX));
+			if (this.#index.size >= ARTEFACT_INDEX_SCOPES) this.#index.delete(this.#index.keys().next().value as string);
+		} else {
+			this.#index.delete(scope);
 		}
+		this.#index.set(scope, rows);
 		return (await rows).slice(0, Math.max(1, Math.min(limit, ARTEFACT_LIST_MAX)));
 	}
 
 	/**
 	 * Stores the bytes and a manifest for (scope, digest). The same bytes again in the same scope is a dedupe: the first manifest stands and nothing is
-	 * added to the quota. The dedupe is a direct lookup of (scope, digest) and the quota counts every manifest of the scope, however many it holds.
+	 * added to the quota. The dedupe is a direct lookup of (scope, digest) and the quotas count every manifest, however many a scope holds.
 	 */
 	async put(scope: string, owner: string, input: { name: string; media_type: string; bytes: Uint8Array }, now: Date): Promise<PutOutcome> {
 		const run = (this.#queues.get(scope) ?? Promise.resolve()).then(() => this.#putNow(scope, owner, input, now));
@@ -193,35 +239,48 @@ export class ArtefactStore {
 		if (this.#quota !== null) {
 			used = this.#used.get(scope) ?? (await this.#rows(scope)).reduce((sum, row) => sum + row.bytes, 0);
 			this.#used.set(scope, used);
-			if (used + size > this.#quota) return { ok: false, error: "artefact-quota", problem: `this scope holds ${used} of its ${this.#quota} artefact bytes; ${size} more does not fit` };
+			// The problem names no held total: a caller that may write the scope but not read it must not learn what it holds.
+			if (used + size > this.#quota) return { ok: false, error: "artefact-quota", problem: `this scope's ${this.#quota}-byte artefact quota has no room for ${size} more bytes` };
 		}
-		await this.#blobs.put(input.bytes);
-		const manifest: ArtefactManifest = { scope, digest, name: input.name, media_type: input.media_type, bytes: size, owner, created_at: now.toISOString() };
-		await mkdir(dir, { recursive: true, mode: 0o700 });
-		const temp = join(dir, `.tmp-${randomBytes(8).toString("hex")}`);
+		await this.#loadTotal();
+		const total = this.#total ?? 0;
+		if (total + size > this.#totalCap) return { ok: false, error: "artefact-quota", problem: `the artefact store's ${this.#totalCap}-byte total has no room for ${size} more bytes` };
+		this.#total = total + size;
+		let stored = false;
 		try {
-			await writeFile(temp, JSON.stringify(manifest), { mode: 0o600 });
-			// link, not rename: it fails rather than replace a manifest already in place, so the first one always stands.
-			await link(temp, path);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-				const first = await this.#readManifest(path);
-				if (first !== null && first.scope === scope) return { ok: true, manifest: first, deduped: true };
+			await this.#blobs.put(input.bytes);
+			const manifest: ArtefactManifest = { scope, digest, name: input.name, media_type: input.media_type, bytes: size, owner, created_at: now.toISOString() };
+			await mkdir(dir, { recursive: true, mode: 0o700 });
+			const temp = join(dir, `.tmp-${randomBytes(8).toString("hex")}`);
+			try {
+				await writeFile(temp, JSON.stringify(manifest), { mode: 0o600 });
+				// link, not rename: it fails rather than replace a manifest already in place, so the first one always stands.
+				await link(temp, path);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+					const first = await this.#readManifest(path);
+					if (first !== null && first.scope === scope) return { ok: true, manifest: first, deduped: true };
+				}
+				throw error;
+			} finally {
+				await unlink(temp).catch(() => undefined);
 			}
-			throw error;
+			stored = true;
+			if (this.#quota !== null) this.#used.set(scope, used + size);
+			const indexed = this.#index.get(scope);
+			if (indexed !== undefined) {
+				const rows = await indexed;
+				if (!rows.some((row) => row.digest === digest)) {
+					const at = rows.findIndex((row) => row.created_at < manifest.created_at);
+					rows.splice(at === -1 ? rows.length : at, 0, manifest);
+					if (rows.length > ARTEFACT_LIST_MAX) rows.length = ARTEFACT_LIST_MAX;
+				}
+			}
+			return { ok: true, manifest, deduped: false };
 		} finally {
-			await unlink(temp).catch(() => undefined);
+			// A put that stored no manifest gives its reservation back.
+			if (!stored && this.#total !== null) this.#total -= size;
 		}
-		if (this.#quota !== null) this.#used.set(scope, used + size);
-		const indexed = this.#index.get(scope);
-		if (indexed !== undefined) {
-			const rows = await indexed;
-			if (!rows.some((row) => row.digest === digest)) {
-				const at = rows.findIndex((row) => row.created_at < manifest.created_at);
-				rows.splice(at === -1 ? rows.length : at, 0, manifest);
-			}
-		}
-		return { ok: true, manifest, deduped: false };
 	}
 
 	/**

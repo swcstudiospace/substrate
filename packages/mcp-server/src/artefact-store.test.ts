@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTEFACT_LIST_MAX, ArtefactStore, BlobStoreError, parseArtefactSettings, parsePut } from "./artefact-store.ts";
+import { ARTEFACT_INDEX_SCOPES, ARTEFACT_LIST_MAX, ArtefactStore, BlobStoreError, parseArtefactSettings, parsePut } from "./artefact-store.ts";
 
 let dir = "";
 beforeEach(async () => {
@@ -76,6 +76,24 @@ describe("store", () => {
 		expect(await store.put("agent:omp", "omp", put("b", "6789"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
 		expect((await store.put("agent:muse", "muse", put("b", "6789"), NOW)).ok).toBe(true);
 		expect(await store.list("agent:omp")).toHaveLength(1);
+	});
+
+	test("the store total bounds every scope together, so new scope names cannot add room; a refused put gives its reservation back", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: 8, totalBytes: 10 });
+		expect((await store.put("graph:a", "omp", put("a", "12345"), NOW)).ok).toBe(true);
+		expect((await store.put("graph:b", "omp", put("b", "12345"), NOW)).ok).toBe(true);
+		expect(await store.put("graph:c", "omp", put("c", "x"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
+		const reopened = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: 8, totalBytes: 11 });
+		expect(await reopened.put("graph:c", "omp", put("c", "xy"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
+		expect((await reopened.put("graph:c", "omp", put("c", "x"), NOW)).ok).toBe(true);
+	});
+
+	test("the list index holds a bounded number of scopes; a scope dropped from it lists its puts from disk", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		expect(await store.list("graph:first")).toEqual([]);
+		for (let i = 0; i < ARTEFACT_INDEX_SCOPES; i++) await store.list(`graph:s${i}`);
+		const stored = await store.put("graph:first", "omp", put("a", "late"), NOW);
+		expect((await store.list("graph:first")).map((row) => row.digest)).toEqual([stored.ok ? stored.manifest.digest : ""]);
 	});
 
 	test("past the list cap the quota still counts every artefact and the dedupe still finds the first manifest", async () => {
