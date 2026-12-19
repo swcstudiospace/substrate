@@ -54,6 +54,9 @@ import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
 // phase-F19:begin
 import { htilFromEnv, type HtilSettings } from "./htil-settings.ts";
 // phase-F19:end
+// phase-F15:begin
+import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-digest.ts";
+// phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F3:begin
@@ -919,6 +922,11 @@ export interface SubstrateConfig {
 	/** F19 (SPE-51527): HTIL escalation and routing. Both off by default. */
 	htil: HtilSettings;
 	// phase-F19:end
+	// phase-F15:begin
+	/** F15 (SPE-51526): subscription digests in the brief. Off by default (`SUBSTRATE_MEMORY_DIGEST`). */
+	memoryDigest: MemoryDigestSettings;
+	// phase-F15:end
+	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
 	extraPlanes: ExtraPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
 	recallEnhance: RecallEnhanceSettings;
@@ -930,6 +938,7 @@ export interface SubstrateConfig {
 	/** F3 (SPE-51523): memory push to live sessions. Off by default (`SUBSTRATE_MEMORY_PUSH`). */
 	memoryPush: MemoryPushSettings;
 	// phase-F3:end
+	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
 	docsReflect: DocsReflectSettings;
@@ -1258,6 +1267,15 @@ function repoScopeOrRefuse(env: Record<string, string | undefined>): RepoScope {
 }
 
 /** The memory scope from the environment. A problem is a boot refusal: a registry that cannot be read must not default to ungoverned. */
+// phase-F15:begin
+/** `SUBSTRATE_MEMORY_DIGEST` (off unless exactly `on`) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
+function memoryDigestOrRefuse(env: Record<string, string | undefined>): MemoryDigestSettings {
+	const parsed = parseSubscriptionSeed(env.SUBSTRATE_MEMORY_SUBSCRIPTIONS, new Date().toISOString());
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return { enabled: (env.SUBSTRATE_MEMORY_DIGEST?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+}
+// phase-F15:end
+
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
@@ -1627,6 +1645,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F19:begin
 		htil: htilFromEnv(env),
 		// phase-F19:end
+		// phase-F15:begin
+		memoryDigest: memoryDigestOrRefuse(env),
+		// phase-F15:end
 		// Phase 68
 		worktreeRegistry: {
 			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",
