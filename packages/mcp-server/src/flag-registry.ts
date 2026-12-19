@@ -320,6 +320,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F18:begin
 	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
 	// phase-F18:end
+	// phase-F34:begin
+	{ name: "SUBSTRATE_CREW_LOOPS", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_claim on a <loop>/<phase> node is unchanged and crew_status and crew_declare answer crew-loops-disabled; shadow: the claim reply carries crew.would_refuse and the reasons; enforce: a claim lacking the phase capability or a satisfying handoff packet is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/crew-loops.ts", documented: false, doc: "docs/crew-loops.md" },
+	{ name: "SUBSTRATE_CREW_PHASE_REQUIRES", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by loop phase (discuss, plan, execute, verify, ship) to capability tokens, matched against SUBSTRATE_CAPABILITY_REGISTRY", unset: "no phase needs a capability; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/crew-loops.ts", documented: false, doc: "docs/crew-loops.md" },
+	// phase-F34:end
 	// phase-F23:begin
 	{ name: "SUBSTRATE_LEASE_FENCE", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_fence answers lease-fence.disabled and an events_emit carrying a fence is refused; shadow: the fence is evaluated and stamped on the event, which is always stored; enforce: an emit whose fence is stale is refused and stores nothing", readBy: "mcp-server/config.ts, mcp-server/lease-fence.ts", documented: false, doc: "docs/lease-fencing.md" },
 	// phase-F23:end

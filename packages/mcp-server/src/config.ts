@@ -68,6 +68,10 @@ import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F5:begin
 import { type CourtMode, parseCourtMode } from "./court.ts";
 // phase-F5:end
+// phase-F34:begin
+import { type CrewMode, parseCrewMode, parseCrewPhaseRequires } from "./crew-loops.ts";
+import type { LoopPhase } from "./loop-event.ts";
+// phase-F34:end
 // phase-F23:begin
 import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
 // phase-F23:end
@@ -882,6 +886,11 @@ export interface SubstrateConfig {
 	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
 	planningCoedit: boolean;
 	// phase-F18:end
+	// phase-F34:begin
+	/** F34 (SPE-51552): multi-agent loop crews. Off by default (`SUBSTRATE_CREW_LOOPS`); the operator-declared per-phase capability requirements (`SUBSTRATE_CREW_PHASE_REQUIRES`). */
+	crewLoops: CrewMode;
+	crewPhaseRequires: ReadonlyMap<LoopPhase, string[]>;
+	// phase-F34:end
 	// phase-F23:begin
 	/** F23 (SPE-51541): lease fencing for writes that are not lease calls. Off by default (`SUBSTRATE_LEASE_FENCE`). */
 	leaseFence: FenceMode;
@@ -1390,6 +1399,15 @@ function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLen
 }
 // phase-F16:end
 
+// phase-F34:begin
+/** The per-phase requirements from the environment; a malformed value refuses the boot. */
+function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map<LoopPhase, string[]> {
+	const parsed = parseCrewPhaseRequires(env.SUBSTRATE_CREW_PHASE_REQUIRES);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F34:end
+
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
@@ -1670,6 +1688,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:begin
 		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
 		// phase-F18:end
+		// phase-F34:begin
+		crewLoops: parseCrewMode(env.SUBSTRATE_CREW_LOOPS),
+		crewPhaseRequires: crewPhaseRequiresOrRefuse(env),
+		// phase-F34:end
 		// phase-F23:begin
 		leaseFence: parseFenceMode(env.SUBSTRATE_LEASE_FENCE),
 		// phase-F23:end
