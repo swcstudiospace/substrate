@@ -35,7 +35,7 @@ Every feature ships **dark**: behind an env flag whose default is off, no Postgr
 | Feature | Linear | PR | Merge | Flag(s), default off |
 | --- | --- | --- | --- | --- |
 | F23 Loop leases with fencing (delta: fence non-lease writes) | SPE-51541 | #401 | `aee83015` | `SUBSTRATE_LEASE_FENCE` (off\|shadow\|enforce) |
-| F37 Semantic phase retrieval (memory legs) | SPE-51555 | #402 | see Linear | `SUBSTRATE_PHASE_RETRIEVAL` |
+| F37 Semantic phase retrieval (memory legs) | SPE-51555 | #402 | `f9c0c6a9` | `SUBSTRATE_PHASE_RETRIEVAL` |
 
 Not built:
 
