@@ -304,6 +304,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F9:begin
 	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
 	// phase-F9:end
+	// phase-F37:begin
+	{ name: "SUBSTRATE_PHASE_RETRIEVAL", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: phase_find answers phase-retrieval-disabled and runs no search", readBy: "mcp-server/config.ts, mcp-server/phase-retrieval.ts", documented: false, doc: "docs/phase-retrieval.md" },
+	// phase-F37:end
 	// phase-F5:begin
 	{ name: "SUBSTRATE_MEMORY_COURT", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: court_file, court_rule and court_cases answer court-disabled; shadow: cases are filed and ruled and recorded, no precedent decision is written and search marks nothing; enforce: a ruling also writes the precedent decision and search marks the entries an open case names (disputed_by)", readBy: "mcp-server/config.ts, mcp-server/court.ts", documented: false, doc: "docs/contradiction-court.md" },
 	// phase-F5:end

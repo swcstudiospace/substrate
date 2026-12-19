@@ -709,6 +709,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F37 (SPE-51555): semantic phase retrieval.
+	"phase_find",
 	// F5 (SPE-51533): the contradiction court.
 	"court_file",
 	"court_rule",
