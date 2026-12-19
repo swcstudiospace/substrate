@@ -98,6 +98,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F37:begin
+	phase_find: GATED("phaseFind: scopedRepoRefusal, the F14 read gate on a named scope, and memoryReplyInGrant on the search; labels never decide access"),
+	// phase-F37:end
 	// phase-F5:begin
 	court_file: GATED("courtFile: the F14 memory-scope gate (write) on the case's scope; every ref must name something the caller may read, else not-found"),
 	court_rule: GATED("courtRule: operator-only, refused before anything is read or written; compare-and-set on the case so only one ruling lands"),

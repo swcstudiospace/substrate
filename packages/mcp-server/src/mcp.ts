@@ -3234,6 +3234,31 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F37:begin
+	server.registerTool(
+		"phase_find",
+		{
+			title: "Find past phases by meaning",
+			description:
+				"Semantic phase retrieval (F37, SPE-51555): search what past programmes left behind, so a proven phase is reused instead of reinvented. It runs the ordinary memory search (lexical and the plane's semantic leg) under " +
+				"every existing gate and returns the results that are phase artefacts: promoted blackboard entries (F2) and planning-doc sections (F18), as cards with programme, phase, scope, snippet and `corroborated`. " +
+				"Programme and phase labels are descriptive: a writer controls its own subject and footer text, so a label is not evidence that a board was closed out. Answers `phase-retrieval-disabled` while SUBSTRATE_PHASE_RETRIEVAL is off. A read.",
+			inputSchema: {
+				query: z.string().describe("What you are looking for, 3-500 characters."),
+				programme: z.string().optional().describe("Only cards labelled with this programme id."),
+				repo: z.string().optional().describe("The repository you work in; applies repository scoping and agent-scope visibility."),
+				scope: z.string().optional().describe("Search only this memory scope."),
+				limit: z.number().int().optional().describe("At most this many cards, 1-20 (default 8)."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.phaseFind(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F37:end
+
 	// phase-F5:begin
 	server.registerTool(
 		"court_file",
