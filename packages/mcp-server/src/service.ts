@@ -11715,19 +11715,15 @@ export class Substrate {
 	}
 
 	/**
-	 * F7: the first ingest time (epoch ms, the server's clock) of each of the graph's events, by event id, for a `graph_state_as_of`
-	 * timestamp cut; null when the ledger is not configured or the read failed. Read by the stored graph id, as {@link verifyGraph} reads it.
+	 * F7: the first ingest time (epoch ms, the server's clock) of each of `eventIds`, keyed by the `event_id` its `event_ingest` record carries,
+	 * which is the event's own id (`recordIngest` writes `event.id`). For a `graph_state_as_of` timestamp cut over the transitions one capped
+	 * ledger read fetched: looked up by those ids, so the read is bounded by them, never the graph's whole ingest history. An id with no record is
+	 * absent; null when the ledger is not configured or the read failed.
 	 */
-	async graphIngestTimes(graphId: string): Promise<Map<string, number> | null> {
+	async firstIngestTimes(eventIds: readonly string[]): Promise<Map<string, number> | null> {
 		if (!this.greptime) return null;
 		try {
-			const records = await this.greptime.graphIngest(normalizeIdentifier(graphId) ?? graphId);
-			const first = new Map<string, number>();
-			for (const record of records) {
-				const seen = first.get(record.event_id);
-				if (seen === undefined || record.ingested_at < seen) first.set(record.event_id, record.ingested_at);
-			}
-			return first;
+			return await this.greptime.firstIngestTimes(eventIds);
 		} catch {
 			return null;
 		}

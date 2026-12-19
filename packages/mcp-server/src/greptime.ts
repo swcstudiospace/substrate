@@ -2221,8 +2221,7 @@ export class GreptimeClient {
 	}
 
 	/**
-	 * One event's first ingest record, for verify's hour report and a
-	 * `graph_state_as_of` timestamp cut.
+	 * One event's first ingest record, for verify's hour report.
 	 *
 	 * Read by the stored (normalised) graph id; an event's hour is its first
 	 * record's. Duplicate records for one event collapse to the earliest
@@ -2247,6 +2246,30 @@ export class GreptimeClient {
 			if (!seen || ingested_at < seen.ingested_at) first.set(event_id, { event_id, event_ts, ingested_at });
 		}
 		return [...first.values()];
+	}
+
+	/**
+	 * The first ingest time (epoch ms) of each of `eventIds`, keyed by the
+	 * `event_id` each record carries, for a `graph_state_as_of` timestamp cut.
+	 * Looked up by id in batches of {@link IN_BATCH}, so the read is bounded by
+	 * the ids asked for, not by the graph's ingest history. Duplicate records
+	 * collapse to the earliest (D27-10 first-record rule); an id with no record
+	 * is absent from the map.
+	 */
+	async firstIngestTimes(eventIds: readonly string[]): Promise<Map<string, number>> {
+		const first = new Map<string, number>();
+		for (let i = 0; i < eventIds.length; i += IN_BATCH) {
+			const batch = eventIds.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
+			const rows = await this.sql(`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" IN (${batch})`);
+			for (const row of rows) {
+				const event_id = String(row.event_id);
+				const ingested_at = epochMs(row.ingested_at);
+				if (!Number.isFinite(ingested_at)) throw new GreptimeError(`ingest record for ${event_id} has a time that is not a number`);
+				const seen = first.get(event_id);
+				if (seen === undefined || ingested_at < seen) first.set(event_id, ingested_at);
+			}
+		}
+		return first;
 	}
 
 	/**

@@ -107,7 +107,7 @@ async function connect(env: Record<string, string>, surface: "omp" | "claude-cod
 	};
 	const substrate = new Substrate(loadConfig(env), { index: index as never, greptime: null });
 	const ledger = spyOn(substrate, "queryEventsFor");
-	const ingest = spyOn(substrate, "graphIngestTimes");
+	const ingest = spyOn(substrate, "firstIngestTimes");
 	const server = createMcpServer(substrate, surface);
 	const client = new Client({ name: "substrate-test", version: "0.0.0" });
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -162,10 +162,13 @@ describe("graph_state_as_of handler", () => {
 		const forged = { ...events[4], wall_ts: "2026-12-19T00:30:00.000Z" } as AsOfEvent;
 		const rows = [...events.slice(0, 4), forged].map(ledgerRow);
 		w.ledger.mockResolvedValue({ ok: true, result: { events: rows, count: rows.length, truncated: false } } as never);
-		w.ingest.mockResolvedValue(new Map(events.map((event) => [`e${event.seq}`, event.ingested_ms ?? 0])));
+		// Answer from the ids the handler asks for, as the ledger does: a stamp lands only if the handler looks records up by each row's event id.
+		const ingestedBySeq = new Map(events.map((event) => [event.seq, event.ingested_ms ?? 0]));
+		w.ingest.mockImplementation(async (ids) => new Map(ids.flatMap((id) => (id.startsWith("e") ? [[id, ingestedBySeq.get(Number(id.slice(1))) ?? 0] as [string, number]] : []))));
 		const reply = await w.call({ graph_id: "g1", as_of: "2026-12-19T04:30:00Z" });
 		expect(reply.body).toMatchObject({ cut: { basis: "ts", through_seq: 4 }, events_in_cut: 4 });
 		expect(reply.body.nodes).toEqual([{ node_id: "A", state: "done", phase: "verify" }, { node_id: "B", state: "running", phase: "execute" }]);
+		expect(w.ingest).toHaveBeenCalledWith(rows.map((row) => row.id));
 	});
 
 	test("a timestamp cut whose ingest records cannot be read is as-of-unavailable; a seq cut does not read them", async () => {

@@ -45,7 +45,8 @@ export function parseCut(input: CutInput | undefined, nowMs: number): ParseOutco
 export type AsOfEvent = LoopTransition & { ingested_ms: number | null };
 
 /**
- * The ledger rows' transitions, each stamped from `ingest` (event id → first ingest epoch ms) by its row's id; null `ingest` stamps none.
+ * The ledger rows' transitions, each stamped from `ingest` (event id → first ingest epoch ms) by its row's id: the event id, which is what an
+ * `event_ingest` record carries as `event_id` and what the handler looks the records up by. Null `ingest` stamps none.
  * `skipped` counts the transition rows the parser refused.
  */
 export function stampedTransitions(rows: readonly unknown[], ingest: ReadonlyMap<string, number> | null): { events: AsOfEvent[]; skipped: number } {
