@@ -500,7 +500,7 @@ import {
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
 // phase-F16:begin
 import { buildAgentCard } from "./agent-card.ts";
-import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, SKILL_LEND_MAX_GRANTS, type SkillLendGrant } from "./skill-lending.ts";
+import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
 // phase-F16:end
 // phase-F9:begin
 import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
@@ -1856,9 +1856,10 @@ export class Substrate {
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
 	// phase-F16:begin
-	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), and the refusal counts `skill_lend_status` reports. */
+	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), the refusal counts `skill_lend_status` reports, and each borrower's refusal-note window (bounded by the surface list). */
 	private readonly skillLendRuntimeGrants: SkillLendGrant[] = [];
 	private readonly skillLendRefusals = new Map<string, number>();
+	private readonly skillLendRefusalNotes = new Map<Surface, { since: number; count: number }>();
 	// phase-F16:end
 	// phase-F9:begin
 	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. Only a read that answered is kept. */
@@ -8119,7 +8120,7 @@ export class Substrate {
 		return { status: 503, body: { ok: false, error: "skill-lending.disabled", problem: "skill lending is off: set SUBSTRATE_SKILL_LENDING=on" } };
 	}
 
-	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Trailed on the ledger. */
+	/** `skill_lend_grant` (F16, SPE-51531): an operator lets `borrower` use `owner`'s skill (a card name) or all of them (`*`). Closed until granted; a non-operator is refused and writes nothing. Recorded on the ledger before it takes effect: a grant that cannot be recorded is not written. */
 	async skillLendGrant(callerSurface: Surface | null, isOperator: boolean, input: { owner?: unknown; skill?: unknown; borrower?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.skillLending.enabled) return this.skillLendDisabled();
 		if (!isOperator) return { status: 403, body: { ok: false, reason: "operator-required", problem: "skill lending grants are owner-only; no grant was written" } };
@@ -8127,10 +8128,9 @@ export class Substrate {
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "skill-lending.invalid", problem: `${parsed.problem}; no grant was written` } };
 		if (this.config.skillLending.seed.length + this.skillLendRuntimeGrants.length >= SKILL_LEND_MAX_GRANTS) return { status: 409, body: { ok: false, error: "skill-lending.full", problem: `at most ${SKILL_LEND_MAX_GRANTS} lending grants are held; no grant was written` } };
 		const grant = parsed.value;
+		const recorded = callerSurface === null ? null : await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => null);
+		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "skill-lending.unavailable", problem: "the grant could not be recorded on the ledger; no grant was written" } };
 		this.skillLendRuntimeGrants.push(grant);
-		if (callerSurface !== null) {
-			await this.emit({ surface: callerSurface, kind: "note", summary: `skill lending granted: ${grant.borrower} may use ${grant.owner}'s ${grant.skill}`, payload: { action: "skill.lend-granted", owner: grant.owner, skill: grant.skill, borrower: grant.borrower, granted_by: grant.granted_by, granted_at: grant.granted_at } }).catch(() => undefined);
-		}
 		return { status: 200, body: { ok: true, grant: { ...grant } } };
 	}
 
@@ -8144,7 +8144,8 @@ export class Substrate {
 	/**
 	 * `skill_borrow` (F16): a surface uses another surface's skill. Gate order: the flag; an authenticated surface; a grant from the owner for that
 	 * skill (none means closed); the skill must be a live teachable of the owner. Every refusal about the owner or the skill answers the same
-	 * not-found, and is counted and noted on the ledger with its reason. Without `skill` it lists the granted skill names. With one it delivers the
+	 * not-found, and is counted and noted on the ledger with its reason (at most SKILL_LEND_REFUSAL_NOTES_PER_MINUTE notes per borrower a minute; past
+	 * that a refusal is only counted). Without `skill` it lists the granted skill names. With one it delivers the
 	 * owner's redacted body, and the use is recorded on the ledger first (never the body, only its sha256): if the record cannot be stored, nothing is delivered.
 	 * "Invoke" means delivery of the teachable; nothing runs on the owner's surface.
 	 */
@@ -8154,7 +8155,13 @@ export class Substrate {
 		const owner = typeof input.owner === "string" && isSurfaceName(input.owner) ? input.owner : null;
 		const notFound = async (reason: string) => {
 			this.skillLendRefusals.set(reason, (this.skillLendRefusals.get(reason) ?? 0) + 1);
-			await this.emit({ surface: callerSurface, kind: "note", summary: "skill lending refused", payload: { action: "skill.lend-refused", reason, borrower: callerSurface, owner: owner ?? "unknown" } }).catch(() => undefined);
+			const now = Date.now();
+			const window = this.skillLendRefusalNotes.get(callerSurface);
+			if (window === undefined || now - window.since >= 60_000) this.skillLendRefusalNotes.set(callerSurface, { since: now, count: 1 });
+			else window.count++;
+			if ((this.skillLendRefusalNotes.get(callerSurface)?.count ?? 0) <= SKILL_LEND_REFUSAL_NOTES_PER_MINUTE) {
+				await this.emit({ surface: callerSurface, kind: "note", summary: "skill lending refused", payload: { action: "skill.lend-refused", reason, borrower: callerSurface, owner: owner ?? "unknown" } }).catch(() => undefined);
+			}
 			return { status: 404, body: { ok: false, error: "not-found" } };
 		};
 		if (owner === null || owner === callerSurface) return notFound("owner-invalid");

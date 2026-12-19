@@ -13,12 +13,12 @@ The owner's teachables: the `fact` entries whose subject carries `teachable:`, w
 
 ## Tools
 
-- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing. At most 200 grants are held, seed included; past that a grant answers `skill-lending.full` (409) and writes nothing. Trailed on the ledger (`skill.lend-granted`).
+- `skill_lend_grant { owner, skill, borrower }`: operator-only. Lets `borrower` use `owner`'s skill (its card name) or all of them (`*`). A non-operator is refused and writes nothing. At most 200 grants are held, seed included; past that a grant answers `skill-lending.full` (409) and writes nothing. The grant is noted on the ledger (`skill.lend-granted`) before it takes effect; if the note cannot be stored, no grant is written (`skill-lending.unavailable`, 503).
 - `skill_lend_status`: operator-only, read-only: the grants and the in-process refusal counts by reason. No skill text.
 - `skill_borrow { owner, skill? }`: without `skill`, the skill names the owner granted the caller. With one, `{name, id, text, content_sha256, needs_reverification, expired}`: the owner's body, redacted, as context rather than an instruction. A stale teachable is delivered with its flag, never silently.
 
 ## Gates and the record
 
-In order: the flag; an authenticated surface (401); a grant from the owner (none means closed); the skill must be a live teachable of the owner. Every refusal about the owner or the skill answers the same `not-found` (404); each is counted and noted on the ledger as `skill.lend-refused` with its reason (`owner-invalid`, `not-granted`, `no-such-skill`).
+In order: the flag; an authenticated surface (401); a grant from the owner (none means closed); the skill must be a live teachable of the owner. Every refusal about the owner or the skill answers the same `not-found` (404); each is counted by its reason (`owner-invalid`, `not-granted`, `no-such-skill`) and noted on the ledger as `skill.lend-refused`. At most 10 refusal notes per borrowing surface reach the ledger in a minute; past that a refusal is counted but not noted, so a refused caller cannot flood the ledger.
 
 The use is recorded first: `skill.lent` carries the owner, borrower, skill, memory id and the body's sha256, never the body. If the note cannot be stored, nothing is delivered (`skill-lending.unavailable`). All three tools are recorded before they run (audit fail-closed). No migration.

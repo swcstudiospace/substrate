@@ -9,7 +9,7 @@ import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
-import { lentContentSha256, SKILL_LEND_MAX_GRANTS } from "./skill-lending.ts";
+import { lentContentSha256, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE } from "./skill-lending.ts";
 import type { MemoryEntry } from "./types.ts";
 
 const SECRET = `ghp_${"a".repeat(40)}`;
@@ -59,6 +59,15 @@ describe("closed until granted", () => {
 		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "not-granted": 2, "no-such-skill": 1, "owner-invalid": 2 });
 	});
 
+	test("refusal notes are capped per borrower: a refusal loop stays counted but stops writing to the ledger", async () => {
+		const { substrate, ledger } = world(ON, ENTRIES);
+		for (let i = 0; i < SKILL_LEND_REFUSAL_NOTES_PER_MINUTE + 5; i++) expect((await substrate.skillBorrow("hermes", { owner: "omp" })).status).toBe(404);
+		expect(await substrate.skillBorrow("muse", { owner: "omp" })).toMatchObject({ status: 404 });
+		expect(ledger.byAction("skill.lend-refused").filter((event) => event.payload["borrower"] === "hermes")).toHaveLength(SKILL_LEND_REFUSAL_NOTES_PER_MINUTE);
+		expect(ledger.byAction("skill.lend-refused").filter((event) => event.payload["borrower"] === "muse")).toHaveLength(1);
+		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "not-granted": SKILL_LEND_REFUSAL_NOTES_PER_MINUTE + 6 });
+	});
+
 	test("grant is operator-only: a non-operator writes nothing; an operator's grant opens exactly the skill it names", async () => {
 		const { substrate, ledger } = world(ON, ENTRIES);
 		expect((await substrate.skillLendGrant("muse", false, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).body).toMatchObject({ reason: "operator-required" });
@@ -69,6 +78,14 @@ describe("closed until granted", () => {
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "retain-hygiene" })).status).toBe(404);
 		expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "Bad Name", borrower: "muse" })).status).toBe(400);
 		expect(substrate.skillLendStatus(false).status).toBe(403);
+	});
+
+	test("a grant that cannot be recorded on the ledger is not written", async () => {
+		const { substrate, ledger } = world(ON, ENTRIES);
+		ledger.failInsertFor = (event) => event.payload["action"] === "skill.lend-granted";
+		expect(await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: "lease-fencing", borrower: "muse" })).toMatchObject({ status: 503, body: { error: "skill-lending.unavailable" } });
+		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(0);
+		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(404);
 	});
 
 	test("runtime grants share the seed's cap: past it a grant is refused and nothing is written", async () => {

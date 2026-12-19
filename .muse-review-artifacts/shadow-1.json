@@ -1,10 +1,10 @@
 {
-  "briefHash": "f5b172071f6ebaf9def91084c4eb015e73f24477ba99baab97be6473f19206fc",
+  "briefHash": "acef5765ecd91ddfabdd6ad573dd7c0a42142b1fa1dfacf769a2fac547aec8ba",
   "verdict": {
-    "briefHash": "f5b172071f6ebaf9def91084c4eb015e73f24477ba99baab97be6473f19206fc",
+    "briefHash": "acef5765ecd91ddfabdd6ad573dd7c0a42142b1fa1dfacf769a2fac547aec8ba",
     "repo": "swcstudiospace/substrate",
     "pr": 393,
-    "headSha": "eb076ebbfa9df95ef8e153f0f24eda73e70fcde5",
+    "headSha": "feb8539afea19d4484e837e93e67c79fd28de1f4",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,16 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 393,
-        "headSha": "eb076ebbfa9df95ef8e153f0f24eda73e70fcde5",
+        "headSha": "feb8539afea19d4484e837e93e67c79fd28de1f4",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/service.ts"
         },
-        "title": "Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via this.emit, and nothing rate-limits this. A surface can repeatedly call skill_borro",
-        "body": "Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via this.emit, and nothing rate-limits this. A surface can repeatedly call skill_borrow with invalid owners or skills to flood the ledger with skill.lend-refused events. The refusal counter is bounded to a fixed set of reasons, so the damage is ledger/log amplification rather than memory growth.\n\nChain: 1. Any authenticated surface (no grant needed) calls skill_borrow with an invalid owner or a nonexistent skill. 2. notFound() calls this.emit for each call. 3. Repeated calls produce unbounded ledger writes, crowding out real audit events and increasing storage cost.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"description: no deterministic finding this round; a single independent observation from reading the diff\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how often a surface can trigger one. A surface holding no grant can call skill_borro",
+        "body": "Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how often a surface can trigger one. A surface holding no grant can call skill_borrow in a loop with invalid owners or nonexistent skills, flooding the ledger with skill.lend-refused events. The refusal counter is keyed by a fixed set of reasons, so the impact is ledger and storage amplification that can crowd out real audit events, not memory growth.\n\nChain: 1. Any authenticated surface, with no grant, calls skill_borrow with an invalid owner or a nonexistent skill. 2. skillBorrow reaches notFound(), which awaits this.emit for every call. 3. Nothing throttles the calls, so the ledger fills with skill.lend-refused notes, pushing out audit entries and raising storage cost.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"none: no deterministic D-ref this round; single signal from reading the diff\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -49,7 +49,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 13 files"
+        "detail": "4 parts across 14 files"
       },
       {
         "stage": "ember",
@@ -74,7 +74,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1797684994819,
-    "signature": "5c3ac09671bd13ebeaefe37877f244a04cf161eda35a4eb38ed0afe5b87f5905"
+    "synthesisAt": 1797685469970,
+    "signature": "2ffe7a6dcb3d233c8bc3559ad3cf4f222636773dfdc1168f9dc93b76290197d5"
   },
   "panelScore": {
     "score": 4,
@@ -203,13 +203,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 1,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -227,21 +227,24 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|Every skill_borrow refusal, including from authenticated surfaces that hold no grant at all, writes a ledger note via th"
+      "packages/mcp-server/src/service.ts|security|Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how "
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/service.ts|correctness|`SKILL_LEND_MAX_GRANTS` caps only the boot seed in `parseSkillLendSeed`. `skillLendGrant` pushes into `skillLendRuntimeG"
+      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|The SUBSTRATE_SKILL_LENDING and SUBSTRATE_SKILL_LENDING_GRANTS rows are added to docs/config-reference.md as documented,",
+      "packages/mcp-server/src/service.ts|correctness|skillLendGrant mutates state (pushes to skillLendRuntimeGrants) before the skill.lend-granted ledger note, and that note",
+      "packages/mcp-server/src/service.ts|runtime|skill_borrow refusals (owner-invalid, not-granted, no-such-skill) each call this.emit to write a ledger note, and the pa",
+      "packages/mcp-server/src/service.ts|security|skill_borrow writes a ledger note via this.emit on every refusal (owner-invalid, not-granted, no-such-skill) before retu"
     ]
   },
   "perLens": [
@@ -282,7 +285,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-393-eb076ebbfa9d",
+    "runId": "ci-swcstudiospace/substrate-393-feb8539afea1",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

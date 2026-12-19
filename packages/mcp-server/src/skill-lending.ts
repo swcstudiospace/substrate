@@ -20,6 +20,8 @@ export const SKILL_LENDING_GRANTS_ENV = "SUBSTRATE_SKILL_LENDING_GRANTS";
 export const LEND_ANY_SKILL = "*";
 export const SKILL_LEND_MAX_GRANTS = 200;
 export const LEND_LIST_MAX = 100;
+/** Per borrowing surface, at most this many `skill.lend-refused` notes reach the ledger in a minute; past it a refusal is still counted, not noted. */
+export const SKILL_LEND_REFUSAL_NOTES_PER_MINUTE = 10;
 
 /** `SUBSTRATE_SKILL_LENDING` (off unless exactly `on`) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`. */
 export interface SkillLendingSettings {
