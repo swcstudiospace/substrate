@@ -3611,6 +3611,10 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					.string()
 					.optional()
 					.describe("Your lease on node_id. With release_lease, it is dropped once the packet is durable. Never put in the packet."),
+				// phase-F4:begin
+				decisions: z.array(z.string()).optional().describe("Handoff v2: decisions already taken, one line each (needs SUBSTRATE_HANDOFF_V2). Signed with the packet."),
+				open_threads: z.array(z.string()).optional().describe("Handoff v2: open threads the receiver should pick up, one line each (needs SUBSTRATE_HANDOFF_V2). Signed with the packet."),
+				// phase-F4:end
 				release_lease: z
 					.boolean()
 					.optional()
@@ -3622,7 +3626,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					),
 			},
 		},
-		async ({ to, to_session_id, session_id, lease_id, release_lease, ...rest }) => {
+		async ({ to, to_session_id, session_id, lease_id, release_lease, decisions, open_threads, ...rest }) => {
 			// This tool has no sender argument. On the bridge an untokened caller
 			// would otherwise be signed as claude-code. REST /handoff can still name
 			// a surface that has no token; this path cannot, so it refuses.
@@ -3630,9 +3634,16 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (blocked) return refusal(blocked);
 			const handoffScope = await substrate.scopedWriteRefusal("handoff", callerSurface, { repo: rest.repo, graph_id: rest.graph_id });
 			if (handoffScope !== null) return { ...json(handoffScope.body), isError: true };
+			// phase-F4:begin
+			const wantsV2 = decisions !== undefined || open_threads !== undefined;
+			if (wantsV2 && !substrate.config.handoffV2) return { ...json({ error: "handoff-v2-disabled", problem: "decisions and open_threads need SUBSTRATE_HANDOFF_V2=on; nothing was recorded" }), isError: true };
+			// phase-F4:end
 			return json(
 				await substrate.handoff({
 					...rest,
+					// phase-F4:begin
+					...(wantsV2 ? { v2: { decisions, open_threads } } : {}),
+					// phase-F4:end
 					// The sender is the authenticated caller. There is no argument for it:
 					// a packet naming someone else as sender would carry a valid signature
 					// over a false identity, which is worse than an unsigned packet.
@@ -3658,6 +3669,30 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
+
+	// phase-F4:begin
+	server.registerTool(
+		"coord_handoff_ack",
+		{
+			title: "Acknowledge a handoff you received",
+			description:
+				"Handoff v2 (F4, SPE-51529): the receiver confirms it took a handoff. The packet must exist, verify and name you as its receiver; every other case answers the same not-found. " +
+				"The acknowledgement is a ledger note signed with the same key as the packet, so the sender and any reader can verify it. Answers `handoff-v2-disabled` while SUBSTRATE_HANDOFF_V2 is off.",
+			inputSchema: {
+				graph_id: z.string().describe("The graph the handoff was recorded under."),
+				handoff_id: z.string().describe("The packet's handoff_id."),
+				note: z.string().optional().describe("A short acknowledgement note, up to 400 characters."),
+			},
+			annotations: { destructiveHint: false, idempotentHint: false },
+		},
+		async (args) => {
+			const graphGate = await substrate.scopedGraphRefusal("coord_handoff_ack", callerSurface, args.graph_id);
+			if (graphGate !== null) return { ...json(graphGate.body), isError: true };
+			const reply = await substrate.handoffAck(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F4:end
 
 	server.registerTool(
 		"coord_handoff_list",
