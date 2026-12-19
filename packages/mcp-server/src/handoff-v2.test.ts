@@ -53,11 +53,16 @@ describe("acknowledgement", () => {
 				written.push(event);
 			},
 			recordIngest: async () => {},
-			queryEvents: async () => written.slice(-5).reverse().map((event) => ({ id: event.id })),
+			queryEvents: async (query: { match?: Partial<Record<"session_id" | "graph_id", string>> }) =>
+				written
+					.filter((event) => Object.entries(query.match ?? {}).every(([column, value]) => event[column as "session_id" | "graph_id"] === value))
+					.slice(-5)
+					.reverse()
+					.map((event) => ({ id: event.id })),
 			readEvents: async (column: "session_id" | "graph_id", value: string) =>
 				written.filter((event) => event[column] === value).map((event) => ({ ...event, ts: Date.parse(event.ts), payload: JSON.stringify(event.payload), step: null })),
 		};
-		return { substrate: new Substrate(loadConfig({ ...ENV, ...extra }), { index: null, greptime: greptime as never }), written };
+		return { substrate: new Substrate(loadConfig({ ...ENV, ...extra }), { index: null, greptime: greptime as never }), written, greptime };
 	}
 	const give = (substrate: Substrate) => substrate.handoff({ to: { surface: "muse", session_id: null }, goal: "ship F4", graph_id: "g-1", from: { surface: "omp", session_id: "s-omp" }, v2: { decisions: ["use CAS"], open_threads: ["docs owner"] } });
 
@@ -66,6 +71,10 @@ describe("acknowledgement", () => {
 		const sent = await give(on.substrate);
 		expect(sent.packet.v2).toMatchObject({ decisions: ["use CAS"], open_threads: ["docs owner"] });
 		expect(sent.packet.v2?.receipts.every((id) => typeof id === "string")).toBe(true);
+		const elsewhere = await on.substrate.emit({ surface: "omp", kind: "note", summary: "other graph", graph_id: "g-2", session_id: "s-omp" });
+		const again = await give(on.substrate);
+		expect(again.packet.v2?.receipts).not.toContain(elsewhere.event.id);
+		expect(again.packet.v2?.receipts).toContain(sent.event?.id);
 		const off = service({});
 		const refused = await give(off.substrate);
 		expect(refused).toMatchObject({ stored: false, signed: false, error: "handoff-v2-disabled" });
@@ -88,6 +97,17 @@ describe("acknowledgement", () => {
 		expect(note?.payload).toMatchObject({ action: "handoff.ack", handoff_id: id, acked_by: "muse", note: "taking it" });
 		const keys = new Map([["k1", "a-test-signing-key"]]);
 		expect(verifyHandoff(note?.payload, keys).ok).toBe(true);
+		const repeat = await substrate.handoffAck("muse", { graph_id: "g-1", handoff_id: id, note: "again" });
+		expect(repeat).toEqual({ status: 200, body: { ok: true, handoff_id: id, acked_by: "muse", signed: true, event_id: acked.body.event_id, already_acked: true } });
+		expect(written.length).toBe(before + 1);
+	});
+
+	test("a configured key id with no key behind it acknowledges unsigned rather than signing with an empty secret", async () => {
+		const { substrate, written, greptime } = service({ SUBSTRATE_HANDOFF_V2: "on" });
+		const id = (await give(substrate)).packet.handoff_id;
+		const keyless = new Substrate({ ...substrate.config, handoffKeyId: "k2" }, { index: null, greptime: greptime as never });
+		expect(await keyless.handoffAck("muse", { graph_id: "g-1", handoff_id: id })).toMatchObject({ status: 200, body: { ok: true, signed: false } });
+		expect(written.at(-1)?.payload).toMatchObject({ action: "handoff.ack", signature: null });
 	});
 
 	test("off, an acknowledgement answers handoff-v2-disabled", async () => {
