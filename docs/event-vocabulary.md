@@ -523,6 +523,7 @@ An agent-to-agent message (`steering_message`, behind `SUBSTRATE_STEERING_MESSAG
 - `steering.message.queued` (kind `note`): the message was queued. Payload: `action`, `directive_id`, `from_surface`, `from_session`, `to_surface`, `to_session`, `repo`, `kind` (`annotate` or `redirect`), `queued_at`. Never the body.
 - `steering.message.delivered` (kind `note`): the target's directives read first served the message (once per message). Payload: `action`, `directive_id`, `to_session`.
 - `steering.message.read` (kind `note`): the target's owner said it read the message (`steering_mark_read`). Payload: `action`, `directive_id`, `to_session`.
+- `loop.phase_snapshot` (kind `note`, F21): the state of every node of a loop graph after a transition, written by the service under the session `loop-snapshot:<graph>`. Payload: `action`, `snapshot_graph`, `snapshot` (the phase-snapshot JSON: node states and the cursor), `phases`, `through_seq`, `source_event_id`, `node_count`. It carries no `graph_id` column; readers find it by `snapshot_graph`.
 
 `applied` and `declined` are the existing acknowledgement, read from the steering inbox, not a note. `steering_receipts` rebuilds the timeline from these notes plus the inbox record; a kind with no evidence is absent.
 

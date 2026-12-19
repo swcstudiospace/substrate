@@ -499,6 +499,10 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F21:begin
+import { buildSnapshotNote, parseSnapshotNote, resumeFrom } from "./loop-phase-checkpoint.ts";
+import { stampedTransitions, stateAsOf } from "./loop-state-as-of.ts";
+// phase-F21:end
 // phase-F22:begin
 import { canonicalContractJson, contractArtefactDigest } from "./loop-contract-registry.ts";
 import { claimDecision, DEFAULT_CONTRACT_ID, publicationStatus, versionPolicy, type PublicationStatus, type SubmissionFacts } from "./fsm-contract-gate.ts";
@@ -3868,6 +3872,9 @@ export class Substrate {
 		if (result.stored) this.noteDocsCanary(result.event);
 		if (result.stored) this.publishHint(result.event);
 		if (result.stored) this.noteAnchorFormation(result.event);
+		// phase-F21:begin
+		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
+		// phase-F21:end
 		return result;
 	}
 
@@ -11821,6 +11828,97 @@ export class Substrate {
 	}
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
+
+	// phase-F21:begin
+	private readonly snapshotChains = new Map<string, Promise<void>>();
+	private readonly snapshotCounts = new Map<string, number>();
+
+	private countSnapshot(outcome: string): void {
+		this.snapshotCounts.set(outcome, (this.snapshotCounts.get(outcome) ?? 0) + 1);
+	}
+
+	/** Resolves when every queued phase snapshot has settled. For tests and an orderly shutdown; an emit never waits on it. */
+	async drainLoopSnapshots(): Promise<void> {
+		while (this.snapshotChains.size > 0) await Promise.all([...this.snapshotChains.values()]);
+	}
+
+	/** One snapshot after an accepted transition, serialised per graph so snapshots land in transition order. Fail-open: a failure is counted and never reaches the emit. */
+	private queueLoopSnapshot(graphId: string, sourceEventId: string): void {
+		const previous = this.snapshotChains.get(graphId) ?? Promise.resolve();
+		const next: Promise<void> = previous
+			.then(() => this.writeLoopSnapshot(graphId, sourceEventId))
+			.catch((cause: unknown) => {
+				this.countSnapshot("error");
+				process.stderr.write(`[substrate] loop snapshot ${graphId} failed: ${redact(String(cause))}\n`);
+			})
+			.finally(() => {
+				if (this.snapshotChains.get(graphId) === next) this.snapshotChains.delete(graphId);
+			});
+		this.snapshotChains.set(graphId, next);
+	}
+
+	/** The graph's transitions from the ledger as parsed events, oldest first, and whether the one read hit its cap. */
+	private async loopTransitionsOf(graphId: string, since?: string): Promise<{ events: ReturnType<typeof stampedTransitions>["events"]; truncated: boolean }> {
+		const greptime = this.greptime;
+		if (greptime === null) throw new Error("the ledger is not configured");
+		const rows = await greptime.queryEvents({ match: { graph_id: normalizeIdentifier(graphId) ?? graphId }, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(since === undefined ? {} : { since }) });
+		return { events: stampedTransitions(rows.map((row) => rowToEvent(row)), null).events, truncated: rows.length >= MAX_QUERY_LIMIT };
+	}
+
+	private async writeLoopSnapshot(graphId: string, sourceEventId: string): Promise<void> {
+		const mode = this.config.loopCheckpoint;
+		if (mode === "off" || this.greptime === null) return;
+		const { events, truncated } = await this.loopTransitionsOf(graphId);
+		if (truncated) return this.countSnapshot("skipped-long");
+		const note = buildSnapshotNote(graphId, stateAsOf(events, { basis: "seq", value: Number.MAX_SAFE_INTEGER }), sourceEventId, new Date().toISOString());
+		if (note === null) return this.countSnapshot("skipped-empty-or-large");
+		if (mode === "shadow") return this.countSnapshot("would-write");
+		const written = await this.emit({ surface: "substrate", kind: "note", summary: note.summary, session_id: note.session_id, idempotency_key: note.idempotency_key, payload: note.payload });
+		this.countSnapshot(written.stored ? "written" : "not-stored");
+	}
+
+	/**
+	 * `graph_resume` (F21, SPE-51539): a loop's current state for an agent resuming it mid-phase. The newest persisted snapshot plus only the transitions after its cursor; with no usable snapshot, a fold of the graph's
+	 * transitions (refused when the graph is longer than one read holds). `tail.complete: false` means a transition number is missing or the tail read was capped: the state may be partial. It does not claim the node:
+	 * the caller then uses graph_claim. Ids, states, phases and transition numbers only.
+	 */
+	async graphResume(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.loopCheckpoint === "off") return { status: 503, body: { ok: false, error: "loop-checkpoint.disabled", problem: "phase checkpointing is off: set SUBSTRATE_LOOP_CHECKPOINT=shadow or enforce" } };
+		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "loop-checkpoint.invalid", problem: "graph_id is required" } };
+		const gate = await this.scopedGraphRefusal("graph_resume", callerSurface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const greptime = this.greptime;
+		if (greptime === null) return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: "the ledger is not configured" } };
+		try {
+			const stored = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+			const candidates = await greptime.queryEvents({ match: { kind: "note" }, payloadPair: { key: "snapshot_graph", value: stored }, order: "desc", limit: 5, includePayload: true });
+			let snapshot: ReturnType<typeof parseSnapshotNote> = null;
+			let snapshotEvent: { id: string; ts: string; surface: string } | null = null;
+			for (const row of candidates) {
+				const event = rowToEvent(row);
+				const parsed = parseSnapshotNote(event.payload, stored);
+				if (parsed !== null) {
+					snapshot = parsed;
+					snapshotEvent = { id: event.id, ts: event.ts, surface: event.surface };
+					break;
+				}
+			}
+			if (snapshot !== null && snapshotEvent !== null) {
+				const slack = Date.parse(snapshot.captured_at);
+				const { events, truncated } = await this.loopTransitionsOf(stored, Number.isFinite(slack) ? new Date(slack - 3_600_000).toISOString() : undefined);
+				const resumed = resumeFrom(snapshot, events);
+				const complete = resumed.complete && !truncated;
+				return { status: 200, body: { ok: true, graph_id: input.graph_id, source: "snapshot", snapshot: { event_id: snapshotEvent.id, through_seq: snapshot.cursor, captured_at: snapshot.captured_at }, nodes: resumed.nodes, through_seq: resumed.through_seq, tail: { applied: resumed.applied, gap_seqs: resumed.gap_seqs, complete, ...(truncated ? { truncated: true } : {}) }, notice: complete ? "State is the newest snapshot plus the transitions after it. Resume does not claim the node: use graph_claim." : "The tail is incomplete (a transition number is missing or the read was capped): treat this state as partial. Resume does not claim the node: use graph_claim." } };
+			}
+			const { events, truncated } = await this.loopTransitionsOf(stored);
+			if (truncated) return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: "the graph has no usable snapshot and more transitions than one read holds, so its state cannot be answered exactly" } };
+			const folded = stateAsOf(events, { basis: "seq", value: Number.MAX_SAFE_INTEGER });
+			return { status: 200, body: { ok: true, graph_id: input.graph_id, source: "fold", snapshot: null, nodes: folded.nodes, through_seq: folded.through_seq, tail: { applied: folded.events_in_cut, gap_seqs: [], complete: true }, notice: "No snapshot exists for this graph; the state is folded from its recorded transitions. Resume does not claim the node: use graph_claim." } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)) } };
+		}
+	}
+	// phase-F21:end
 
 	// phase-F22:begin
 	private readonly fsmRefusals = new Map<string, number>();

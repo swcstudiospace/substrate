@@ -68,6 +68,9 @@ import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F5:begin
 import { type CourtMode, parseCourtMode } from "./court.ts";
 // phase-F5:end
+// phase-F21:begin
+import { type CheckpointMode, parseCheckpointMode } from "./loop-phase-checkpoint.ts";
+// phase-F21:end
 // phase-F22:begin
 import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
 // phase-F22:end
@@ -889,6 +892,10 @@ export interface SubstrateConfig {
 	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
 	planningCoedit: boolean;
 	// phase-F18:end
+	// phase-F21:begin
+	/** F21 (SPE-51539): phase-state checkpointing. Off by default (`SUBSTRATE_LOOP_CHECKPOINT`). */
+	loopCheckpoint: CheckpointMode;
+	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
 	fsmContract: FsmMode;
@@ -1705,6 +1712,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:begin
 		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
 		// phase-F18:end
+		// phase-F21:begin
+		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
+		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
 		fsmContractBindings: fsmBindingsOrRefuse(env),

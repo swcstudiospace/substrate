@@ -13,7 +13,7 @@ const ACTIONS = [...RESERVED_NOTE_ACTIONS];
 describe("reserved note actions", () => {
 	test("the one list names every action a reader treats as authoritative", () => {
 		expect(ACTIONS.sort()).toEqual(
-			["actions.work_order.claimed", "actions.work_order.completed", "actions.work_order.failed", "actions.work_order.opened", "anchor.reanchor", "anchor.signer.rotate", "docs.canary", "docs.corpus.root", "loop.conformance.submit", "loop.conformance.verdict", "loop.htil.answer", "loop.htil.ask", "loop.htil.escalated", "loop.htil.expired", "memory.forget", "reconcile.applied", "reconcile.plan", "session.checkpoint", "session.rollback", "session.rollback.forget_batch", "session.rollback.refused", "steering.message.delivered", "steering.message.queued", "steering.message.read"].sort(),
+			["actions.work_order.claimed", "actions.work_order.completed", "actions.work_order.failed", "actions.work_order.opened", "anchor.reanchor", "anchor.signer.rotate", "docs.canary", "docs.corpus.root", "loop.conformance.submit", "loop.conformance.verdict", "loop.htil.answer", "loop.htil.ask", "loop.htil.escalated", "loop.htil.expired", "loop.phase_snapshot", "memory.forget", "reconcile.applied", "reconcile.plan", "session.checkpoint", "session.rollback", "session.rollback.forget_batch", "session.rollback.refused", "steering.message.delivered", "steering.message.queued", "steering.message.read"].sort(),
 		);
 		expect(reservedActionOf({ action: "session.checkpoint" })).toBe("session.checkpoint");
 		expect(reservedActionOf({ action: "docs.ingest" })).toBeNull();

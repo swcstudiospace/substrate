@@ -79,6 +79,8 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	"fsm_contract_publish",
 	// F34 (SPE-51552): declaring a crew writes graph nodes and edges; recorded before it runs. crew_status is a read below.
 	"crew_declare",
+	// F21 (SPE-51539): a read of a loop's resumable state; inspection only, like `graph_get`.
+	"graph_resume",
 	// F22 (SPE-51540): a read of a table's publication status; inspection only.
 	"fsm_contract_status",
 	// F34 (SPE-51552): a read of a crew's phases, holders and seams; inspection only, like `graph_get`.

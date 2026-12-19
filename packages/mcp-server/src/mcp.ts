@@ -3818,6 +3818,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
 
+	// phase-F21:begin
+	server.registerTool(
+		"graph_resume",
+		{
+			title: "Resume a loop: its current state from the newest snapshot",
+			description:
+				"Phase-state checkpointing (F21, SPE-51539): a loop graph's current node states and phases for an agent picking it up mid-phase. Under SUBSTRATE_LOOP_CHECKPOINT=enforce every accepted loop transition " +
+				"persists a snapshot of the whole loop's state; this reads the newest one and applies only the transitions after it (`source: snapshot`, with `tail.complete`: false meaning a transition number is missing, " +
+				"so treat the state as partial). With no usable snapshot it folds the graph's transitions (`source: fold`). It does not claim the node: use graph_claim. Answers `loop-checkpoint.disabled` while the flag is off. A read.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.graphResume(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F21:end
+
 	// phase-F22:begin
 	server.registerTool(
 		"fsm_contract_publish",

@@ -30,6 +30,7 @@ import { CONFORMANCE_SUBMIT_ACTION, CONFORMANCE_VERDICT_ACTION } from "./loop-co
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
 import { FORGET_BATCH_ACTION } from "./session-rollback.ts";
+import { LOOP_PHASE_SNAPSHOT_ACTION } from "./loop-phase-checkpoint.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ANCHOR_SIGNER_ROTATE_ACTION,
@@ -67,6 +68,8 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ACTIONS_WORK_ORDER_CLAIMED_ACTION,
 	ACTIONS_WORK_ORDER_COMPLETED_ACTION,
 	ACTIONS_WORK_ORDER_FAILED_ACTION,
+	// F21 (SPE-51539): a phase snapshot is the state a resuming agent starts from, so it is written only by the service itself.
+	LOOP_PHASE_SNAPSHOT_ACTION,
 ]);
 
 /**
