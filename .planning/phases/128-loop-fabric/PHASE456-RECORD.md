@@ -4,7 +4,7 @@ Landed 2026-12-19 by the orchestrated /gsd-poteto run, continuing `.planning/pha
 `Typecheck, lint, tests and repo locks` green on the merged head. The Muse Code Review check (`Ultrathink Muse Review`) did not produce a passing score on these PRs and was
 not waited for: Ove ruled on 2026-12-19, in the main chat, to merge to main on green CI and skip Muse Code Review. That ruling is not recorded as a waiver in this repository
 or on the PRs; until one is recorded there or the review runs, the merges below are open review-gate debt. This is not a waiver and does not apply to other PRs. No 5/5 is claimed.
-Muse's review bot pushed fix commits onto some branches (adopted before merging); those commits are in the squashes. Design questions for every feature were ruled by Ove through HITL
+Muse's review bot pushed fix commits onto some branches (adopted before merging); those commits are in the squashes. PR #392 (F7) was squash-merged by the Muse ship flow itself (`muse-code-review[bot]`) after its own fix rounds, on a head whose CI job was green; its merged code therefore includes bot changes to `greptime.ts`, `service.ts`, `mcp.ts` and the F7 module and tests beyond what the author verified locally. Design questions for every feature were ruled by Ove through HITL
 on 2026-12-19: the scout-recommended defaults, accepted as a whole for Phases 3 to 6, and "Phase 6: build the Substrate-only extension items, leave the joint-with-Core items for a joint
 design session".
 
