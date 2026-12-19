@@ -71,6 +71,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	docs_search: GATED("scopedDocsRefusal: refused to a scoped caller, since the docs corpus spans every repository"),
 	docs_lightrag_query: GATED("scopedDocsRefusal: refused to a scoped caller, since the LightRAG corpus spans every repository"),
 	worktree_list: GATED("listWorktrees: a named repository must be granted; otherwise the store reads granted rows only"),
+	// phase-F1:begin
+	presence_publish: GATED("presencePublish: the named repository must be granted to the caller's surface; the entry is keyed by the authenticated surface"),
+	presence_who: GATED("presenceWho: a named repository must be granted; otherwise granted repositories only"),
+	// phase-F1:end
 	session_registry: GATED("sessionRegistrySnapshot: a named repository must be granted; otherwise granted rows only"),
 	coord_drift_scan: GATED("scopedDriftScan: the repository and any path must be granted"),
 	coord_handoff: GATED("scopedWriteRefusal: the named repository and any named graph's repository must be granted and agree"),

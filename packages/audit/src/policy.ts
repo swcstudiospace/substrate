@@ -137,6 +137,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// Phase 68 (FLEET-02): the worktree registry read, as an MCP tool and the `GET /worktrees` route under one name. Inspection only.
 	"worktree_list",
 	// Phase 83 (E1): the live-session registry read. Inspection only, and a failed read degrades to last-known instead of refusing.
+	// F1 (SPE-51522): presence is advisory. Publishing costs one in-process board entry and who is a read, so neither may stop a turn on an unwritable audit file.
+	"presence_publish",
+	"presence_who",
 	"session_registry",
 	// Phase 103 (F4): the multi-worktree session snapshot read. Inspection only; refused scopes and stale sources degrade, never throw.
 	"session_snapshot",

@@ -48,6 +48,9 @@ import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES,
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
+// phase-F1:begin
+import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
+// phase-F1:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-117c:end
@@ -902,7 +905,10 @@ export interface SubstrateConfig {
 	corpus: CorpusSettings;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
-	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
+	// phase-F1:begin
+	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
+	presence: PresenceSettings;
+	// phase-F1:end
 	extraPlanes: ExtraPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
 	recallEnhance: RecallEnhanceSettings;
@@ -1599,6 +1605,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		repoScope: repoScopeOrRefuse(env),
 		// F14 (SPE-51519)
 		memoryScope: memoryScopeOrRefuse(env),
+		// phase-F1:begin
+		presence: presenceFromEnv(env),
+		// phase-F1:end
 		// Phase 68
 		worktreeRegistry: {
 			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",
