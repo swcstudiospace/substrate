@@ -75,6 +75,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): a section write is a governed memory write, a read is gated like a memory read; both recorded before they run.
 	"planning_section_write",
 	"planning_section_read",
+	// F8 (SPE-51536): an operator forget (plan reads memory, commit tombstones it); both recorded before they run.
+	"memory_forget_plan",
+	"memory_forget_commit",
 	// F4 (SPE-51529): an acknowledgement is a signed ledger note by the receiver; recorded before it runs.
 	"coord_handoff_ack",
 	// F12 (SPE-51530): a put stores shared bytes, a get and a list read them; all recorded before they run.

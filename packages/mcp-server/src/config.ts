@@ -868,6 +868,10 @@ export interface SubstrateConfig {
 	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
 	planningCoedit: boolean;
 	// phase-F18:end
+	// phase-F8:begin
+	/** F8 (SPE-51536): governed forgetting (plan, commit, per-layer receipt). Off by default (`SUBSTRATE_GOVERNED_FORGET`). */
+	governedForget: boolean;
+	// phase-F8:end
 	// phase-F4:begin
 	/** F4 (SPE-51529): handoff protocol v2 (decisions, open threads, receipts, acknowledgements). Off by default (`SUBSTRATE_HANDOFF_V2`). */
 	handoffV2: boolean;
@@ -1642,6 +1646,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:begin
 		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
 		// phase-F18:end
+		// phase-F8:begin
+		governedForget: (env.SUBSTRATE_GOVERNED_FORGET?.trim().toLowerCase() ?? "") === "on",
+		// phase-F8:end
 		// phase-F4:begin
 		handoffV2: (env.SUBSTRATE_HANDOFF_V2?.trim().toLowerCase() ?? "") === "on",
 		// phase-F4:end

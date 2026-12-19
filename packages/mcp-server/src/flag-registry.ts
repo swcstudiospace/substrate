@@ -314,6 +314,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F18:begin
 	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
 	// phase-F18:end
+	// phase-F8:begin
+	{ name: "SUBSTRATE_GOVERNED_FORGET", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: memory_forget_plan and memory_forget_commit answer governed-forget-disabled and nothing is read or forgotten", readBy: "mcp-server/config.ts, mcp-server/governed-forget.ts", documented: false, doc: "docs/governed-forget.md" },
+	// phase-F8:end
 	// phase-F4:begin
 	{ name: "SUBSTRATE_HANDOFF_V2", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: coord_handoff refuses decisions and open_threads (handoff-v2-disabled), writes the v1 packet as before, and coord_handoff_ack answers handoff-v2-disabled", readBy: "mcp-server/config.ts, mcp-server/handoff.ts", documented: true, doc: "docs/handoff-v2.md" },
 	// phase-F4:end

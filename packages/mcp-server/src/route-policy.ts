@@ -110,6 +110,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	planning_section_write: GATED("planningSectionWrite: the F14 memory-scope gate (write) plus the memory write gate's RBAC; compare-and-set on the section's version"),
 	planning_section_read: GATED("planningSectionRead: the F14 memory-scope gate (read) on the scope the section lives at"),
 	// phase-F18:end
+	// phase-F8:begin
+	memory_forget_plan: GATED("memoryForgetPlan: operator-only, refused before any entry is read; read-only"),
+	memory_forget_commit: GATED("memoryForgetCommit: operator-only, refused before any entry is read; the plan digest must match or nothing is forgotten"),
+	// phase-F8:end
 	// phase-F4:begin
 	coord_handoff_ack: GATED("handoffAck: after the authentication check, the graph's repository must be granted (scopedGraphRefusal); the packet must verify and name the caller as its receiver (surface, and session when the packet names one), every other case answers not-found"),
 	// phase-F4:end

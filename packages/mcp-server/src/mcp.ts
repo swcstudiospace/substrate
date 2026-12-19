@@ -3727,6 +3727,42 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
 
+	// phase-F8:begin
+	server.registerTool(
+		"memory_forget_plan",
+		{
+			title: "Plan a governed memory forget (operator only)",
+			description:
+				"Operator-only, read-only (F8, SPE-51536): name the memory to forget by `entry_ids` (1-200) or by `scope` + `subject` (the entries in force there) and see exactly what a forget would do: each " +
+				"entry's state (in-force | already-forgotten | superseded | missing) and the `plan_digest` memory_forget_commit must present. Tombstone only: rows and the ledger stay for audit. " +
+				"Answers `governed-forget-disabled` while SUBSTRATE_GOVERNED_FORGET is off.",
+			inputSchema: { entry_ids: z.array(z.string()).optional(), scope: z.string().optional(), subject: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.memoryForgetPlan(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"memory_forget_commit",
+		{
+			title: "Commit a governed memory forget (operator only)",
+			description:
+				"Operator-only (F8, SPE-51536): forget the entries a plan named, presenting its `plan_digest`. The plan is recomputed; a selection that changed answers `stale-plan` and forgets nothing. The index " +
+				"mark makes recall stop serving the entries at once, their plane documents are deleted, one ledger note is written, and the reply is a per-layer receipt that also names the layers NOT reached " +
+				"(derived summaries, warehouse rows, sibling banks). `complete: false` means a plane deletion is pending: plan again by `entry_ids` and re-commit to finish exactly that.",
+			inputSchema: { entry_ids: z.array(z.string()).optional(), scope: z.string().optional(), subject: z.string().optional(), plan_digest: z.string(), note: z.string().optional().describe("Why, up to 300 characters; goes on the ledger note.") },
+			annotations: { destructiveHint: true, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.memoryForgetCommit(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F8:end
+
 	// phase-F4:begin
 	server.registerTool(
 		"coord_handoff_ack",
