@@ -690,7 +690,7 @@ describe("acknowledgement deadline", () => {
 		expect(sql.acknowledgedRows()).toHaveLength(1);
 	});
 
-	test("a read-back failure is reported, the pass still closes what the inbox holds, and the next pass reads again", async () => {
+	test("a read-back failure is reported, the pass still closes what the inbox holds, and the read is retried only after the interval", async () => {
 		const appended: SteeringAuditEntry[] = [];
 		let reads = 0;
 		const history: SteeringHistorySink = {
@@ -699,7 +699,9 @@ describe("acknowledgement deadline", () => {
 			},
 			readOpenDirectives: async (): Promise<SteeringOpenReadResult> => {
 				reads += 1;
-				return reads === 1 ? { ok: false, error: { code: "ECONNRESET" } } : { ok: true, value: { entries: [], truncated: false } };
+				if (reads === 1) throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+				if (reads === 2) return { ok: false, error: { code: "relation steering_audit does not exist\n[substrate] forged line" } };
+				return { ok: true, value: { entries: [], truncated: false } };
 			},
 		};
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
@@ -709,9 +711,18 @@ describe("acknowledgement deadline", () => {
 		expect(failed).toMatchObject({ expired: ["d-1"], readBackErrorCode: "ECONNRESET" });
 		expect(appended).toHaveLength(1);
 
-		const next = await inbox.expireStale(T0 + TTL + 1);
+		// A sink that throws waits out the interval (here the TTL) like a complete read.
+		expect((await inbox.expireStale(T0 + TTL + 1)).readBackErrorCode).toBeNull();
+		expect(reads).toBe(1);
+
+		// An answered failure is throttled too, and a code that is not a short identifier is not passed through.
+		expect((await inbox.expireStale(T0 + 2 * TTL)).readBackErrorCode).toBe("UNKNOWN");
 		expect(reads).toBe(2);
-		expect(next.readBackErrorCode).toBeNull();
+		await inbox.expireStale(T0 + 2 * TTL + 1);
+		expect(reads).toBe(2);
+
+		expect((await inbox.expireStale(T0 + 3 * TTL)).readBackErrorCode).toBeNull();
+		expect(reads).toBe(3);
 	});
 
 	test("a truncated read-back walks on page by page, so open directives past a page of held ones are reached", async () => {

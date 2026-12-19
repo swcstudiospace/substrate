@@ -98,8 +98,12 @@ export const DEFAULT_STEERING_EXPIRY_SWEEP_S = 60;
 export const STEERING_EXPIRY_SWEEP_BOUNDS_S = { min: 1, max: 3_600 } as const;
 /** One expiry pass closes at most this many directives, so the inbox lock is never held for an unbounded run. */
 export const STEERING_EXPIRY_BATCH = 100;
-/** The most still-open directives one read-back takes from the durable log, oldest first, before the pass closes what is due. */
-export const STEERING_READ_BACK_LIMIT = 1_000;
+/**
+ * The most still-open directives one read-back takes from the durable log, oldest first, before the pass closes what is due.
+ * The page is read and parsed under the inbox lock, so it is held to the expiry batch: one pass never reads, restores, or
+ * closes more than {@link STEERING_EXPIRY_BATCH} directives. A longer log is walked one page per pass.
+ */
+export const STEERING_READ_BACK_LIMIT = STEERING_EXPIRY_BATCH;
 /**
  * The longest an expiry pass goes without reading the durable log back (capped at the TTL). Passes in between close
  * only what the inbox holds, so the steady-state sweep costs no database round trip; a directive this process never
@@ -376,7 +380,8 @@ export interface SteeringExpiryReport {
 	readBackTruncated: boolean;
 	/**
 	 * The read-back's failure code when the durable log could not be read, else null. The pass still closes what the
-	 * inbox holds; only directives it never loaded wait, and the next pass reads again.
+	 * inbox holds; only directives it never loaded wait, and the read is retried after {@link STEERING_READ_BACK_INTERVAL_MS}.
+	 * A code that is not a short upper-case identifier is reported as `UNKNOWN`.
 	 */
 	readBackErrorCode: string | null;
 }
@@ -542,7 +547,7 @@ export class SteeringInbox {
 	 * so the pass also closes directives this process never loaded. Only directives already past their deadline are taken
 	 * from the log: one another process queued and still serves stays with it until its deadline, and closing a due one is
 	 * the same idempotent write every process makes (or adopts). A read-back failure does not stop the pass: what the inbox
-	 * holds is still closed, the failure is reported as `readBackErrorCode`, and the next pass reads again.
+	 * holds is still closed, the failure is reported as `readBackErrorCode`, and the read is retried after the interval.
 	 */
 	expireStale(nowMs: number): Promise<SteeringExpiryReport> {
 		if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new RangeError("nowMs must be a non-negative integer");
@@ -758,7 +763,9 @@ export class SteeringInbox {
 	 * A truncated page that names no cursor past the previous one keeps that cursor, answers {@link STEERING_READ_BACK_NO_CURSOR_CODE},
 	 * and is read again only after the interval.
 	 * A sink with no read port — or one built without a reader, which answers `READ_UNAVAILABLE` — has nothing to read
-	 * back. Any other failure is returned as its code and the next pass reads again; the caller still closes what it holds.
+	 * back. Any other failure, answered or thrown, is returned as its code (`UNKNOWN` unless a short upper-case identifier)
+	 * and waits out the interval like a complete read, so a failing sink is not queried on every pass; the caller still
+	 * closes what it holds.
 	 */
 	private async readBackOpenDirectives(nowMs: number, ttlMs: number): Promise<{ truncated: boolean; errorCode: string | null }> {
 		const read = this.deps.history.readOpenDirectives;
@@ -770,12 +777,13 @@ export class SteeringInbox {
 		try {
 			result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT, ...(after === null ? {} : { after }) });
 		} catch (cause) {
+			this.lastReadBackMs = nowMs;
 			return { truncated: false, errorCode: errnoCode(cause) };
 		}
 		if (!result.ok) {
-			if (result.error.code !== STEERING_READ_UNAVAILABLE_CODE) return { truncated: false, errorCode: result.error.code };
 			this.lastReadBackMs = nowMs;
-			return { truncated: false, errorCode: null };
+			const code = errnoCode(result.error);
+			return { truncated: false, errorCode: code === STEERING_READ_UNAVAILABLE_CODE ? null : code };
 		}
 		const { entries, truncated } = result.value;
 		// The id, queue-time and deadline checks below only choose which entries to offer; they are not the validation.
