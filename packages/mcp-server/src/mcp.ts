@@ -3818,6 +3818,42 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
 
+	// phase-F34:begin
+	server.registerTool(
+		"crew_status",
+		{
+			title: "Show a loop crew's phases, holders and seams",
+			description:
+				"Multi-agent loop crews (F34, SPE-51552): per phase node `<loop>/<phase>` of a graph, its state, holder (never a lease id), the capabilities the phase needs and which surfaces are eligible, and whether " +
+				"`as_surface` (default you) could cross each seam into it now (`met`, or why not: no-packet, packet-unverified, wrong-receiver, contract-gaps, sender-not-holder, unacked). A seam needs a handoff packet from " +
+				"the upstream phase addressed to the claimant (coord_handoff, then complete the upstream node; never release_lease at a seam). Answers `crew-loops-disabled` while SUBSTRATE_CREW_LOOPS is off. A read.",
+			inputSchema: { graph_id: z.string(), loop: z.string().optional(), as_surface: z.string().optional(), as_session: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.crewStatus(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"crew_declare",
+		{
+			title: "Declare a loop crew's phases",
+			description:
+				"Register the phase nodes `<loop>/<phase>` (2-5 phases, strictly increasing: discuss, plan, execute, verify, ship; a subset is allowed) and a `requires` edge from each later phase to the one before it, merged with the graph's " +
+				"existing edges (F34, SPE-51552). Idempotent; existing node state is kept. A convenience: the gates key on the node ids and real edges, so a graph built with graph_register behaves the same. " +
+				"Answers `crew-loops-disabled` while SUBSTRATE_CREW_LOOPS is off.",
+			inputSchema: { graph_id: z.string(), loop: z.string(), phases: z.array(z.enum(["discuss", "plan", "execute", "verify", "ship"])) },
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.crewDeclare(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F34:end
+
 	// phase-F23:begin
 	server.registerTool(
 		"graph_fence",

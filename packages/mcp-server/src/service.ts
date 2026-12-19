@@ -499,6 +499,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F34:begin
+import { crewPhaseOf, planCrew, seamsFor, seamVerdict, type PacketFacts } from "./crew-loops.ts";
+// phase-F34:end
 // phase-F23:begin
 import { decideFence, fenceStamp, parsePresented } from "./lease-fence.ts";
 // phase-F23:end
@@ -1284,6 +1287,10 @@ export interface ClaimResult {
 	prerequisite: { kind: "requires" | "gated_by"; node_id: string; linear_identifier: string | null; state: NodeState | null } | null;
 	/** v1.18 NF18: what the Nexus knows about the claimed node (`SUBSTRATE_PLAN_HINT=on`, granted claims only). Absent otherwise. */
 	plan_hint?: PlanHint;
+	// phase-F34:begin
+	/** F34 (SPE-51552): the crew gate's finding on a phase node: why a claim was refused (enforce), or what would have refused it (shadow). Absent when nothing is found or the gate is off. */
+	crew?: { would_refuse?: boolean; reasons: string[]; detail?: Record<string, unknown> };
+	// phase-F34:end
 }
 
 /** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
@@ -9362,6 +9369,13 @@ export class Substrate {
 				ttl_seconds: null,
 			};
 		}
+		// phase-F34:begin
+		const crew = graph && subject ? await this.crewClaimCheck(graph, subject, surface, sessionId, caller) : {};
+		if (subject && crew.refusal !== undefined) {
+			this.observer.claimed?.({ surface, graph_id: graphId, node_id: nodeId, decision: "contended", action: "refused", reason: crew.refusal.reason, quarantineReason: null });
+			return { claimed: false, node: { ...subject, lease_id: null }, lease: leaseView(leaseSnapshot(subject)), action: "refused", evicted: null, decision: "contended", reason: crew.refusal.reason, prerequisite: null, ttl_seconds: null, crew: { reasons: crew.refusal.reasons, ...(crew.refusal.detail === undefined ? {} : { detail: crew.refusal.detail }) } };
+		}
+		// phase-F34:end
 		const result = await this.index.claimNode(graphId, nodeId, surface, sessionId, caller, ttl);
 		const { decision } = result;
 		const identifier = result.node.linear_identifier;
@@ -9493,6 +9507,9 @@ export class Substrate {
 			reason,
 			ttl_seconds: granted ? ttl : null,
 			prerequisite: null,
+			// phase-F34:begin
+			...(crew.advisory === undefined ? {} : { crew: crew.advisory }),
+			// phase-F34:end
 			// phase-121b:begin
 			...(granted && this.cognition !== null && this.config.cognition.planHint ? await this.planHintFor(surface, result.node) : {}),
 			// phase-121b:end
@@ -11785,6 +11802,135 @@ export class Substrate {
 	}
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
+
+	// phase-F34:begin
+	/** The refusal counts of enforced crew gates, by reason, in process. */
+	private readonly crewRefusals = new Map<string, number>();
+
+	/** What one handoff packet at a seam says about the claimant, from the ledger. Reads are bounded; any failure throws to the caller, which fails closed under enforce. */
+	private async crewSeamPackets(graphId: string, upstream: string, claimant: { surface: string; session_id: string }): Promise<PacketFacts[]> {
+		const greptime = this.greptime;
+		if (greptime === null) throw new Error("the ledger is not configured");
+		const rows = await greptime.queryEvents({ match: { graph_id: graphId, node_id: upstream, kind: "handoff" }, includePayload: true, limit: 20, order: "desc" });
+		const senderClaims = new Map<string, boolean>();
+		let acks: Array<Record<string, unknown>> | null = null;
+		const facts: PacketFacts[] = [];
+		for (const row of rows) {
+			const event = rowToEvent(row);
+			const packet: unknown = event.payload.handoff;
+			if (!isStoredHandoff(packet)) continue;
+			const sender = packet.from.surface;
+			if (!senderClaims.has(sender)) senderClaims.set(sender, (await greptime.queryEvents({ match: { graph_id: graphId, node_id: upstream, surface: sender, kind: "claim" }, includePayload: false, limit: 1, order: "desc" })).length > 0);
+			if (this.config.handoffV2 && acks === null) acks = await greptime.queryEvents({ match: { graph_id: graphId, surface: claimant.surface, kind: "note" }, includePayload: true, limit: 100, order: "desc" });
+			const acked = (acks ?? []).some((ackRow) => {
+				const payload = rowToEvent(ackRow).payload;
+				return payload.action === "handoff.ack" && payload.packet_event_id === event.id && payload.acked_by === claimant.surface;
+			});
+			facts.push({ event_id: event.id, verified: this.verifyHandoffPacket(packet).ok, to_surface: packet.to.surface, to_session: packet.to.session_id, dod_count: packet.dod.length, anchored: packet.prev_event_hash !== null, from_surface: sender, sender_claimed: senderClaims.get(sender) === true, acked });
+		}
+		return facts;
+	}
+
+	/**
+	 * The crew gate on a claim of a phase node (`<loop>/<phase>`). Off: nothing. A node that is not a phase node, and a renewal by the holder of a live lease, are never gated. Otherwise two checks:
+	 * the operator-declared capabilities the phase needs against F6's registry (whatever F6's own mode), and, for each seam into this phase, a handoff packet that satisfies the contract (see
+	 * `crew-loops.ts`). Shadow reports what would refuse and refuses nothing; enforce refuses before the lease is taken. An evidence read that fails refuses under enforce (`crew-seam-unavailable`).
+	 */
+	private async crewClaimCheck(graph: GraphView, subject: GraphNode, surface: Surface, sessionId: string, caller: Surface | null): Promise<{ refusal?: { reason: string; reasons: string[]; detail?: Record<string, unknown> }; advisory?: { would_refuse: true; reasons: string[]; detail?: Record<string, unknown> } }> {
+		const mode = this.config.crewLoops;
+		if (mode === "off") return {};
+		const phase = crewPhaseOf(subject.node_id);
+		if (phase === null) return {};
+		const live = subject.claimed_by === surface && subject.claim_session === sessionId && subject.lease_expires_at != null && Date.parse(String(subject.lease_expires_at)) > Date.now();
+		if (live) return {};
+		const reasons: string[] = [];
+		const detail: Record<string, unknown> = {};
+		const requires = this.config.crewPhaseRequires.get(phase.phase) ?? [];
+		if (requires.length > 0) {
+			const verdict = claimVerdict(this.config.capabilityRouting.registry, caller, requires);
+			if (!verdict.ok) {
+				reasons.push("crew-capability-mismatch");
+				detail.requires = requires;
+				detail.missing = verdict.missing;
+				detail.eligible = routeFor(this.config.capabilityRouting.registry, requires).eligible;
+			}
+		}
+		const seams = seamsFor(graph.edges, subject.node_id);
+		const claimant = { surface, session_id: sessionId };
+		const seamFindings: Array<{ from_node: string; status: string }> = [];
+		for (const upstream of seams) {
+			try {
+				const verdict = seamVerdict(await this.crewSeamPackets(graph.graph_id, upstream, claimant), claimant, this.config.handoffV2);
+				seamFindings.push({ from_node: upstream, status: verdict.ok ? "met" : verdict.reason });
+				if (!verdict.ok) reasons.push(`crew-seam-${verdict.reason}`);
+			} catch (cause) {
+				process.stderr.write(`[substrate] crew seam ${graph.graph_id}/${upstream} unreadable: ${redact(String(cause))}\n`);
+				seamFindings.push({ from_node: upstream, status: "unavailable" });
+				if (mode === "enforce") reasons.push("crew-seam-unavailable");
+			}
+		}
+		if (seamFindings.length > 0) detail.seams = seamFindings;
+		if (reasons.length === 0) return {};
+		for (const reason of reasons) this.crewRefusals.set(`${mode}:${reason}`, (this.crewRefusals.get(`${mode}:${reason}`) ?? 0) + 1);
+		return mode === "enforce" ? { refusal: { reason: reasons[0] as string, reasons, detail } } : { advisory: { would_refuse: true, reasons, detail } };
+	}
+
+	/** `crew_status` (F34): per phase of a loop, its state and holder (never a lease id), what it requires and who is eligible, and whether `as_surface` (default the caller) could cross each seam into it now. A read. */
+	async crewStatus(callerSurface: Surface | null, input: { graph_id?: unknown; loop?: unknown; as_surface?: unknown; as_session?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.crewLoops === "off") return { status: 503, body: { ok: false, error: "crew-loops-disabled", problem: "crew loops are off: set SUBSTRATE_CREW_LOOPS=shadow or enforce" } };
+		if (typeof input.graph_id !== "string" || (input.loop !== undefined && typeof input.loop !== "string")) return { status: 400, body: { ok: false, error: "crew-invalid", problem: "graph_id is required and loop, when given, is a string" } };
+		const gate = await this.scopedGraphRefusal("crew_status", callerSurface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "crew-unavailable", problem: "crew loops need the index (SUBSTRATE_PG_URL)" } };
+		const graph = await this.index.getGraph(input.graph_id).catch(() => null);
+		if (graph === null) return { status: 404, body: { ok: false, error: "not-found" } };
+		const asSurface = typeof input.as_surface === "string" ? input.as_surface : callerSurface;
+		const claimant = asSurface === null ? null : { surface: asSurface, session_id: typeof input.as_session === "string" ? input.as_session : "" };
+		const phases = [];
+		for (const node of graph.nodes) {
+			const phase = crewPhaseOf(node.node_id);
+			if (phase === null || (typeof input.loop === "string" && phase.loop !== input.loop)) continue;
+			const requires = this.config.crewPhaseRequires.get(phase.phase) ?? [];
+			const seams = [];
+			for (const upstream of seamsFor(graph.edges, node.node_id)) {
+				let status = "no-claimant";
+				if (claimant !== null) {
+					try {
+						const verdict = seamVerdict(await this.crewSeamPackets(graph.graph_id, upstream, claimant), claimant, this.config.handoffV2);
+						status = verdict.ok ? "met" : verdict.reason;
+					} catch {
+						status = "unavailable";
+					}
+				}
+				const up = graph.nodes.find((candidate) => candidate.node_id === upstream);
+				seams.push({ from_node: upstream, upstream_state: up?.state ?? null, status });
+			}
+			phases.push({ node_id: node.node_id, loop: phase.loop, phase: phase.phase, state: node.state ?? null, holder: node.claimed_by === null || node.claimed_by === undefined ? null : { surface: node.claimed_by, session_id: node.claim_session ?? null, expires_at: node.lease_expires_at ?? null }, requires, eligible: requires.length === 0 ? null : routeFor(this.config.capabilityRouting.registry, requires).eligible, seams });
+		}
+		return { status: 200, body: { ok: true, mode: this.config.crewLoops, ack_required: this.config.handoffV2, phases, refusals: Object.fromEntries(this.crewRefusals), notice: "A seam needs a verifying handoff packet addressed to the claimant, with a Definition of Done and an anchor, from a surface that held the upstream node; with SUBSTRATE_HANDOFF_V2 on, the claimant's acknowledgement too. Do not use release_lease at a seam: complete the upstream node." } };
+	}
+
+	/** `crew_declare` (F34): registers the phase nodes `<loop>/<phase>` and a `requires` edge from each later phase to the one before, merged with the graph's existing edges. Idempotent; state is kept. A convenience: enforcement keys on the node ids and real edges. */
+	async crewDeclare(callerSurface: Surface | null, input: { graph_id?: unknown; loop?: unknown; phases?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.crewLoops === "off") return { status: 503, body: { ok: false, error: "crew-loops-disabled", problem: "crew loops are off: set SUBSTRATE_CREW_LOOPS=shadow or enforce" } };
+		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "crew-invalid", problem: "graph_id is required" } };
+		const plan = planCrew(input.loop, input.phases);
+		if (!plan.ok) return { status: 400, body: { ok: false, error: "crew-invalid", problem: plan.problem } };
+		const writeGate = await this.scopedWriteRefusal("crew_declare", callerSurface, { graph_id: input.graph_id });
+		if (writeGate !== null) return { status: 403, body: writeGate.body };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "crew-unavailable", problem: "crew loops need the index (SUBSTRATE_PG_URL)" } };
+		const existing = await this.index.getGraph(input.graph_id).catch(() => null);
+		const kept = (existing?.edges ?? []).map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind }));
+		const have = new Set(kept.map((edge) => `${edge.from_node}|${edge.to_node}|${edge.kind}`));
+		const edges = [...kept, ...plan.value.edges.filter((edge) => !have.has(`${edge.from_node}|${edge.to_node}|${edge.kind}`))];
+		try {
+			await this.registerGraph({ graph_id: input.graph_id, nodes: plan.value.nodes.map((node_id) => ({ node_id })), edges });
+		} catch (cause) {
+			return { status: 409, body: { ok: false, error: "crew-refused", problem: redact(String(cause instanceof Error ? cause.message : cause)) } };
+		}
+		return { status: 200, body: { ok: true, graph_id: input.graph_id, nodes: plan.value.nodes, edges: plan.value.edges.length } };
+	}
+	// phase-F34:end
 
 	// phase-F23:begin
 	/** The node's lease as the fence reads it, or null when the node or the index is not there. */
