@@ -8270,6 +8270,7 @@ export class Substrate {
 			if (!ref.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: ref.problem } };
 			const entry = await this.readableSection(gate.scope, ref.value.subject, gate.surface);
 			if (entry === null) return { status: 404, body: { ok: false, error: "not-found" } };
+			// Each version is its own row (the in-force one supersedes the last), so the row's `created` is when this version was written: the last modification.
 			return { status: 200, body: { ok: true, doc: ref.value.doc, section: ref.value.section, version: entry.version, text: entry.text, writer: entry.writer, updated: entry.created, entry_id: entry.id } };
 		}
 		const doc = parseSectionRef({ doc: input.doc, section: "x" });
@@ -8277,11 +8278,12 @@ export class Substrate {
 		// The same scope and visibility rules as a section read, so the listing never names a section the read would refuse.
 		if (!(await this.sectionScopeLive(gate.scope))) return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections: [], truncated: false } };
 		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100 or the end: the list is
-		// exactly the newest 100 visible sections, and the extra row is what tells a document of exactly 100 from a longer one (`truncated`).
+		// exactly the newest 100 visible sections, and the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
+		// absent query matches every body (`MemorySearch.query`), so the page is every in-force fact under the document's subject prefix. `updated` is as above.
 		const visible: Array<{ section: string; version: number; writer: string; updated: string; chars: number }> = [];
 		let cursor: { before: string; before_id: string } | null = null;
 		do {
-			const page = await this.index.searchMemoryPage({ query: "", scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false, ...(cursor === null ? {} : { before: cursor.before, beforeId: cursor.before_id }) }, { surface: gate.surface });
+			const page = await this.index.searchMemoryPage({ scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false, ...(cursor === null ? {} : { before: cursor.before, beforeId: cursor.before_id }) }, { surface: gate.surface });
 			for (const entry of page.entries) {
 				const section = sectionOfSubject(doc.value.doc, entry.subject);
 				if (section !== null && entry.scope === gate.scope && this.sectionVisible(entry, gate.surface)) visible.push({ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length });
