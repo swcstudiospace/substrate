@@ -42,14 +42,21 @@ describe("claim check", () => {
 		expect(enforce.capabilityClaimCheck(null, needs).refusal).toBeDefined();
 		expect(enforce.capabilityClaimCheck("omp", needs)).toEqual({});
 	});
-	test("an order with no requirements is never gated; a malformed one is not gated either, but is counted and named in the reply", () => {
+	test("an order with no requirements is never gated; a malformed one is refused under enforce, even for a capable claimant", () => {
 		const enforce = service({ SUBSTRATE_CAPABILITY_ROUTING: "enforce", SUBSTRATE_CAPABILITY_REGISTRY: REGISTRY });
 		expect(enforce.capabilityClaimCheck("cursor", undefined)).toEqual({});
 		expect(enforce.capabilityClaimCheck("cursor", {})).toEqual({});
-		const malformed = enforce.capabilityClaimCheck("cursor", { requires: "shell" });
+		for (const requires of ["shell", Array.from({ length: 21 }, (_, i) => `cap${i}`), ["Shell"]]) {
+			expect(enforce.capabilityClaimCheck("omp", { requires }).refusal).toMatchObject({ error: "capability-requires-invalid" });
+		}
+		enforce.capabilityClaimCheck("muse", needs);
+		expect(enforce.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: { omp: 3, muse: 1 }, ungated_malformed: 0 } });
+	});
+	test("under advisory a malformed requires is not gated, but is counted and named in the reply", () => {
+		const advisory = service({ SUBSTRATE_CAPABILITY_ROUTING: "advisory", SUBSTRATE_CAPABILITY_REGISTRY: REGISTRY });
+		const malformed = advisory.capabilityClaimCheck("cursor", { requires: "shell" });
 		expect(malformed.refusal).toBeUndefined();
 		expect(malformed.advisory).toMatchObject({ error: "capability-requires-invalid" });
-		enforce.capabilityClaimCheck("muse", needs);
-		expect(enforce.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: { muse: 1 }, ungated_malformed: 1 } });
+		expect(advisory.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: {}, ungated_malformed: 1 } });
 	});
 });

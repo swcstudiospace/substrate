@@ -2131,9 +2131,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 				// phase-F6:begin
 				// `trigger_evidence` is written once by `open`; claim and close update only status, claimant and result, so the
-				// requirements read from `existing` are the ones the order still carries when `queue.claim` takes it. An order the
-				// queue would refuse anyway (missing, terminal, or held by a claim younger than the stale window) is not checked:
-				// `queue.claim` answers it with its own error, and `claim_checks.refused` counts only claims the queue would take.
+				// requirements read from `existing` cannot go stale before `queue.claim`. Claimability can: this check reads the
+				// order, then `queue.claim` takes it with its own conditional update, and a concurrent claim or close may land in
+				// between. A refusal never writes, so the race cannot take or lose an order, but `claim_checks.refused` counts a
+				// claim on an order that was claimable when read, and may count one the queue would by then have refused. An
+				// order already unclaimable at the read (missing, terminal, or held by a claim younger than the stale window) is
+				// not checked: `queue.claim` answers it with its own error, and it is not counted.
 				const staleCutoff = new Date(Date.now() - (args.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS)).toISOString();
 				const claimable = existing !== null && (existing.status === "open" || (existing.status === "claimed" && existing.claimed_at !== null && existing.claimed_at <= staleCutoff));
 				const capability: { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } = claimable ? substrate.capabilityClaimCheck(callerSurface, existing.trigger_evidence) : {};

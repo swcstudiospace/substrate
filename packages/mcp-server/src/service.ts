@@ -1862,7 +1862,7 @@ export class Substrate {
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
 	// phase-F6:begin
-	/** F6 (SPE-51534): in-process claim-check counts, reported by `capability_route`: enforced refusals by surface, and claims an order's malformed `requires` left ungated. */
+	/** F6 (SPE-51534): in-process claim-check counts, reported by `capability_route`: enforced refusals by surface (a malformed `requires` included), and claims an order's malformed `requires` left ungated in advisory mode. */
 	private readonly capabilityRefusals = new Map<string, number>();
 	private capabilityUngatedClaims = 0;
 	// phase-F6:end
@@ -8150,16 +8150,21 @@ export class Substrate {
 	/**
 	 * The capability check for one work-order claim, from the order's `trigger_evidence.requires`. Off: no check. Advisory: the claim proceeds and
 	 * the reply names what the claimant lacks. Enforce: a claimant lacking a required capability (an undeclared surface lacks them all) is refused
-	 * before the claim is taken, counted by surface. An order whose `requires` is malformed is not gated (a typo in an emitter must not freeze the
-	 * queue), but it is never silent: the claim is counted, logged to stderr, and the reply carries `capability-requires-invalid` as its advisory.
+	 * before the claim is taken, counted by surface. An order whose `requires` is malformed fails closed under enforce: `requires` is set by whoever
+	 * opens the order, so leaving it ungated would let any opener bypass enforcement; the claim is refused with `capability-requires-invalid`, counted
+	 * by surface and logged to stderr. Under advisory it is not gated, but it is never silent: counted, logged, and named in the reply's advisory.
 	 */
 	capabilityClaimCheck(surface: Surface | null, evidence: Record<string, unknown> | undefined): { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } {
 		const settings = this.config.capabilityRouting;
 		if (settings.mode === "off") return {};
 		const requires = requirementsOf(evidence);
 		if (!requires.ok) {
+			process.stderr.write(`[substrate] capability ${settings.mode}: work-order claim by ${surface ?? "anonymous"} ${settings.mode === "enforce" ? "refused" : "not gated"}: ${requires.problem}\n`);
+			if (settings.mode === "enforce") {
+				this.countCapabilityRefusal(surface);
+				return { refusal: { error: "capability-requires-invalid", message: "this order's requires is malformed, so no surface can be shown to hold it; reopen the order with valid capability tokens", problem: requires.problem } };
+			}
 			this.capabilityUngatedClaims += 1;
-			process.stderr.write(`[substrate] capability ${settings.mode}: work-order claim by ${surface ?? "anonymous"} not gated: ${requires.problem}\n`);
 			return { advisory: { error: "capability-requires-invalid", problem: requires.problem, note: "the order's requires is malformed, so the claim is not capability-checked" } };
 		}
 		if (requires.value.length === 0) return {};
@@ -8167,9 +8172,13 @@ export class Substrate {
 		if (verdict.ok) return {};
 		const detail = { requires: requires.value, missing: verdict.missing, eligible: routeFor(settings.registry, requires.value).eligible };
 		if (settings.mode === "advisory") return { advisory: { ...detail, note: "the claimant's declared capabilities do not cover this order; claim proceeds in advisory mode" } };
+		this.countCapabilityRefusal(surface);
+		return { refusal: { error: "capability-mismatch", message: "this order needs capabilities the claimant's declared profile lacks; claim it from an eligible surface", ...detail } };
+	}
+
+	private countCapabilityRefusal(surface: Surface | null): void {
 		const key = surface ?? "anonymous";
 		this.capabilityRefusals.set(key, (this.capabilityRefusals.get(key) ?? 0) + 1);
-		return { refusal: { error: "capability-mismatch", message: "this order needs capabilities the claimant's declared profile lacks; claim it from an eligible surface", ...detail } };
 	}
 	// phase-F6:end
 
