@@ -2130,6 +2130,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				const writeGate = await substrate.scopedWriteRefusal("actions_work_order_claim", callerSurface, existing ? { repo: existing.repo } : {});
 				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 				// phase-F6:begin
+				// `trigger_evidence` is written once by `open`; claim and close update only status, claimant and result, so the
+				// requirements read from `existing` are the ones the order still carries when `queue.claim` takes it.
 				const capability = substrate.capabilityClaimCheck(callerSurface, existing?.trigger_evidence);
 				if (capability.refusal !== undefined) return { ...json(capability.refusal), isError: true };
 				// phase-F6:end

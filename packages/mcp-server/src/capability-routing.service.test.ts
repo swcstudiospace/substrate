@@ -42,10 +42,14 @@ describe("claim check", () => {
 		expect(enforce.capabilityClaimCheck(null, needs).refusal).toBeDefined();
 		expect(enforce.capabilityClaimCheck("omp", needs)).toEqual({});
 	});
-	test("an order with no requirements, or a malformed one, is never gated: an emitter typo must not freeze the queue", () => {
+	test("an order with no requirements is never gated; a malformed one is not gated either, but is counted and named in the reply", () => {
 		const enforce = service({ SUBSTRATE_CAPABILITY_ROUTING: "enforce", SUBSTRATE_CAPABILITY_REGISTRY: REGISTRY });
 		expect(enforce.capabilityClaimCheck("cursor", undefined)).toEqual({});
 		expect(enforce.capabilityClaimCheck("cursor", {})).toEqual({});
-		expect(enforce.capabilityClaimCheck("cursor", { requires: "shell" })).toEqual({});
+		const malformed = enforce.capabilityClaimCheck("cursor", { requires: "shell" });
+		expect(malformed.refusal).toBeUndefined();
+		expect(malformed.advisory).toMatchObject({ error: "capability-requires-invalid" });
+		enforce.capabilityClaimCheck("muse", needs);
+		expect(enforce.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: { muse: 1 }, ungated_malformed: 1 } });
 	});
 });

@@ -1862,8 +1862,9 @@ export class Substrate {
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
 	// phase-F6:begin
-	/** F6 (SPE-51534): refusal counts of enforced claims, by surface, for `capability_route`'s status line. */
+	/** F6 (SPE-51534): in-process claim-check counts, reported by `capability_route`: enforced refusals by surface, and claims an order's malformed `requires` left ungated. */
 	private readonly capabilityRefusals = new Map<string, number>();
+	private capabilityUngatedClaims = 0;
 	// phase-F6:end
 	// phase-F12:begin
 	/** F12 (SPE-51530): the artefact store, built on first use from `config.artefacts` (a directory the flag names). */
@@ -8134,19 +8135,34 @@ export class Substrate {
 		if (settings.mode === "off") return { status: 503, body: { ok: false, error: "capability-routing-disabled", problem: "capability routing is off: set SUBSTRATE_CAPABILITY_ROUTING=advisory or enforce" } };
 		const requires = requirementsOf({ requires: input.requires ?? [] });
 		if (!requires.ok) return { status: 400, body: { ok: false, error: "capability-invalid", problem: requires.problem } };
-		return { status: 200, body: { ok: true, mode: settings.mode, ...routeFor(settings.registry, requires.value), notice: "Profiles are operator-declared, not surface-reported; an undeclared surface is unknown, not incapable." } };
+		return {
+			status: 200,
+			body: {
+				ok: true,
+				mode: settings.mode,
+				...routeFor(settings.registry, requires.value),
+				claim_checks: { refused: Object.fromEntries(this.capabilityRefusals), ungated_malformed: this.capabilityUngatedClaims },
+				notice: "Profiles are operator-declared, not surface-reported; an undeclared surface is unknown, not incapable.",
+			},
+		};
 	}
 
 	/**
 	 * The capability check for one work-order claim, from the order's `trigger_evidence.requires`. Off: no check. Advisory: the claim proceeds and
 	 * the reply names what the claimant lacks. Enforce: a claimant lacking a required capability (an undeclared surface lacks them all) is refused
-	 * before the claim is taken, counted by surface. An order whose `requires` is malformed is not gated: a typo in an emitter must not freeze the queue.
+	 * before the claim is taken, counted by surface. An order whose `requires` is malformed is not gated (a typo in an emitter must not freeze the
+	 * queue), but it is never silent: the claim is counted, logged to stderr, and the reply carries `capability-requires-invalid` as its advisory.
 	 */
 	capabilityClaimCheck(surface: Surface | null, evidence: Record<string, unknown> | undefined): { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } {
 		const settings = this.config.capabilityRouting;
 		if (settings.mode === "off") return {};
 		const requires = requirementsOf(evidence);
-		if (!requires.ok || requires.value.length === 0) return {};
+		if (!requires.ok) {
+			this.capabilityUngatedClaims += 1;
+			process.stderr.write(`[substrate] capability ${settings.mode}: work-order claim by ${surface ?? "anonymous"} not gated: ${requires.problem}\n`);
+			return { advisory: { error: "capability-requires-invalid", problem: requires.problem, note: "the order's requires is malformed, so the claim is not capability-checked" } };
+		}
+		if (requires.value.length === 0) return {};
 		const verdict = claimVerdict(settings.registry, surface, requires.value);
 		if (verdict.ok) return {};
 		const detail = { requires: requires.value, missing: verdict.missing, eligible: routeFor(settings.registry, requires.value).eligible };

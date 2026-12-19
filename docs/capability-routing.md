@@ -13,9 +13,9 @@ A surface cannot grant itself a capability: the registry is the operator's. A su
 
 ## Requirements
 
-A work order names what it needs as `trigger.evidence.requires`, a list of up to 20 capability tokens, set by the emitter on `actions_work_order_open` (the existing `trigger.evidence` object, so no schema change). An order without `requires`, or with a malformed one, is never gated: an emitter typo must not freeze the queue.
+A work order names what it needs as `trigger.evidence.requires`, a list of up to 20 capability tokens, set by the emitter on `actions_work_order_open` (the existing `trigger.evidence` object, so no schema change). An order without `requires` is never gated. An order with a malformed one is not gated either, so an emitter typo cannot freeze the queue, but it is never silent: the claim reply carries `capability_advisory` with `capability-requires-invalid`, the server logs it to stderr, and `capability_route` counts it.
 
 ## Tools and behaviour
 
-- `capability_route { requires? }`: `eligible` (hold every token), `partial` (fewest missing first, with what is missing) and `undeclared`. Off answers `capability-routing-disabled`. Read-only.
-- `actions_work_order_claim`: advisory adds `capability_advisory` (`requires`, `missing`, `eligible`) to the claim reply and the claim proceeds. Enforce refuses with `capability-mismatch` (naming the missing tokens and the eligible surfaces) before the claim is taken; refusals are counted by surface in-process.
+- `capability_route { requires? }`: `eligible` (hold every token), `partial` (fewest missing first, with what is missing) and `undeclared`, plus `claim_checks`: the in-process counts of enforced refusals by surface (`refused`) and of claims a malformed `requires` left ungated (`ungated_malformed`). Off answers `capability-routing-disabled`. Read-only, and fail-open in the audit: an unwritable audit file does not refuse it.
+- `actions_work_order_claim`: advisory adds `capability_advisory` (`requires`, `missing`, `eligible`) to the claim reply and the claim proceeds. Enforce refuses with `capability-mismatch` (naming the missing tokens and the eligible surfaces) before the claim is taken; refusals are counted by surface in-process and reported by `capability_route`.
