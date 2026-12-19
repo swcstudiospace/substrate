@@ -498,6 +498,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F9:begin
+import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
+// phase-F9:end
 // phase-F15:begin
 import { DIGEST_CANDIDATE_LIMIT, DigestBoard, digestSince, parseSubscription, selectDigest, type DigestSubscription } from "./memory-digest.ts";
 import type { BriefDigestInput } from "./brief-sessions.ts";
@@ -1848,6 +1851,12 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F9:begin
+	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. Only a read that answered is kept. */
+	private trustRecords: { at: number; records: ReadonlyMap<string, SurfaceRecord> } | null = null;
+	/** F9: the verdict-count read in flight, shared by every recall that misses the cache while it runs. */
+	private trustRecordsLoad: Promise<ReadonlyMap<string, SurfaceRecord>> | null = null;
+	// phase-F9:end
 	// phase-F15:begin
 	/** F15 (SPE-51526): the in-process subscription board, built on first use from the boot seed. */
 	private digestBoard: DigestBoard | null = null;
@@ -5428,6 +5437,9 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					// phase-F9:begin
+					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
+					// phase-F9:end
 					// F20 (SPE-51521): the quality block's provenance lookup — the governed index entry behind
 					// each hit's `entry_id`, read at recall time. No index: an empty map, and each hit is
 					// judged on its own retain metadata. The memory-receipt store is never read (Q-F20-1).
@@ -5457,7 +5469,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
@@ -8089,6 +8101,27 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F9:begin
+	/**
+	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over its submissions, each counted once by
+	 * its latest verdict, aggregated by the store. Read at most once a minute, and recalls that miss the cache together share one read.
+	 * No index, or a read that fails, rejects and is not cached: recall serves the plane's order with no `trust` block rather than a false empty record.
+	 */
+	private surfaceVerdictRecords(): Promise<ReadonlyMap<string, SurfaceRecord>> {
+		if (this.trustRecords !== null && Date.now() - this.trustRecords.at < TRUST_RECORD_TTL_MS) return Promise.resolve(this.trustRecords.records);
+		if (this.trustRecordsLoad !== null) return this.trustRecordsLoad;
+		const index = this.index;
+		if (index === null) return Promise.reject(new Error("trust weighting: no index, so no verdict record"));
+		this.trustRecordsLoad = (async () => {
+			const records = recordsBySurface(await index.conformance({}).verdictCountsBySubmitter());
+			this.trustRecords = { at: Date.now(), records };
+			return records;
+		})().finally(() => {
+			this.trustRecordsLoad = null;
+		});
+		return this.trustRecordsLoad;
+	}
+	// phase-F9:end
 
 	// phase-F15:begin
 	private digestBoardOf(): DigestBoard {
