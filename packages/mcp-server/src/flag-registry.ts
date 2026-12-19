@@ -304,6 +304,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F9:begin
 	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
 	// phase-F9:end
+	// phase-F2:begin
+	{ name: "SUBSTRATE_BLACKBOARD", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: blackboard_post, blackboard_read and blackboard_close answer blackboard-disabled; shadow: posts and reads work and close plans the promotion and writes nothing; enforce: close promotes and marks the board closed", readBy: "mcp-server/config.ts, mcp-server/blackboard.ts", documented: false, doc: "docs/blackboards.md" },
+	// phase-F2:end
 	// phase-F6:begin
 	{ name: "SUBSTRATE_CAPABILITY_ROUTING", kind: "mode", plane: "identity", default: "off", allowed: "off | advisory | enforce (case- and space-insensitive; anything else is off)", unset: "off: capability_route answers capability-routing-disabled and no work-order claim is checked; advisory: the claim reply names missing capabilities; enforce: a claim by a surface lacking a required capability is refused", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
 	{ name: "SUBSTRATE_CAPABILITY_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number|string}}", unset: "no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },

@@ -98,6 +98,11 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F2:begin
+	blackboard_post: GATED("blackboardPost: the F14 memory-scope gate (write) on a registered programme scope, then the memory write gate; closed boards take no posts"),
+	blackboard_read: GATED("blackboardRead: the F14 memory-scope gate (read); an unregistered or non-programme scope is not-found"),
+	blackboard_close: GATED("blackboardClose: the board's owner or an operator only, refused before anything is written; the destination write rides the memory gate"),
+	// phase-F2:end
 	// phase-F6:begin
 	capability_route: GATED("capabilityRoute: reads the operator-declared registry only; no repository or scoped data is returned"),
 	// phase-F6:end

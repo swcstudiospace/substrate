@@ -502,6 +502,9 @@ import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot }
 // phase-F6:begin
 import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
 // phase-F6:end
+// phase-F2:begin
+import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
+// phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
 // phase-F18:end
@@ -8193,6 +8196,106 @@ export class Substrate {
 		this.capabilityRefusals.set(key, (this.capabilityRefusals.get(key) ?? 0) + 1);
 	}
 	// phase-F6:end
+	// phase-F2:begin
+	/**
+	 * The board a blackboard call acts on, or the refusal. Off refuses everything; the scope must be canonical and registered as a `programme` scope (F14),
+	 * which is what makes it a board and not an ordinary scope; the F14 gate decides post (write) and read.
+	 */
+	private blackboardGate(callerSurface: Surface | null, rawBoard: unknown, access: MemoryAccess, route: string, operatorOverride = false): { status: number; body: Record<string, unknown> } | { board: string; surface: Surface; owner: string } {
+		if (this.config.blackboard === "off") return { status: 503, body: { ok: false, error: "blackboard-disabled", problem: "blackboards are off: set SUBSTRATE_BLACKBOARD=shadow or enforce" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "blackboard-unauthenticated", problem: "a blackboard needs an authenticated surface" } };
+		const canonical = canonicalMemoryScope(rawBoard);
+		const registration = canonical === null ? undefined : this.config.memoryScope.registry.get(canonical);
+		if (canonical === null || registration === undefined || registration.kind !== "programme") return { status: 404, body: { ok: false, error: "not-found" } };
+		const refusal = operatorOverride ? null : this.memoryScopeGate(route, callerSurface, canonical, access);
+		if (refusal !== null) return { status: 403, body: { ok: false, error: refusal, problem: MEMORY_SCOPE_REFUSAL_MESSAGES[refusal] } };
+		return { board: canonical, surface: callerSurface, owner: registration.owner };
+	}
+
+	private async blackboardEntries(board: string, surface: Surface): Promise<MemoryEntry[]> {
+		if (this.index === null) return [];
+		const out: MemoryEntry[] = [];
+		let before: string | undefined;
+		let beforeId: string | undefined;
+		for (let pages = 0; pages < 20; pages++) {
+			const page = await this.index.searchMemoryPage({ query: "", scope: board, limit: 100, includeSuperseded: false, ...(before === undefined || beforeId === undefined ? {} : { before, beforeId }) }, { surface });
+			out.push(...page.entries.filter((entry) => entry.scope === board));
+			if (!page.next) break;
+			before = page.next.before;
+			beforeId = page.next.before_id;
+		}
+		return out;
+	}
+
+	private async blackboardClosed(board: string, surface: Surface): Promise<boolean> {
+		return (await this.blackboardEntries(board, surface)).some((entry) => entry.subject === CLOSED_SUBJECT);
+	}
+
+	/** `blackboard_post` (F2, SPE-51528): a governed memory write at the board's scope, forced to `ttl: graph`, attributed to the authenticated caller. A closed board takes no more posts. */
+	async blackboardPost(callerSurface: Surface | null, input: { board?: unknown; kind?: unknown; text?: unknown; subject?: unknown; expected_version?: unknown; idempotency_key?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.blackboardGate(callerSurface, input.board, "write", "blackboard_post");
+		if (!("board" in gate)) return gate;
+		if (!isBlackboardKind(input.kind) || typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "blackboard-invalid", problem: "kind must be decision, fact, warning or todo, and text is required" } };
+		if (typeof input.subject === "string" && input.subject === CLOSED_SUBJECT) return { status: 400, body: { ok: false, error: "blackboard-invalid", problem: "that subject is reserved" } };
+		if (await this.blackboardClosed(gate.board, gate.surface)) return { status: 409, body: { ok: false, error: "blackboard-closed", problem: "this board has been closed out; it takes no more posts" } };
+		const result = await this.writeMemory(
+			{ scope: gate.board, kind: input.kind, text: input.text, writer: gate.surface, ttl: "graph", ...(typeof input.subject === "string" ? { subject: input.subject } : {}), ...(typeof input.expected_version === "number" ? { expected_version: input.expected_version } : {}), ...(typeof input.idempotency_key === "string" ? { idempotency_key: input.idempotency_key } : {}) },
+			gate.surface,
+		);
+		if (result.outcome === "accepted" && result.verified_persisted && result.entry !== undefined) return { status: 200, body: { ok: true, board: gate.board, entry_id: result.entry.id, version: result.entry.version } };
+		return { status: result.outcome === "conflict" ? 409 : result.outcome === "denied" ? 403 : 422, body: { ok: false, error: `blackboard-${result.outcome}`, reason: result.reason, remedy: result.remedy } };
+	}
+
+	/** `blackboard_read` (F2): the board's entries in force with their provenance (writer, actor, session, source event, version, time), newest first. Gated as a memory read. */
+	async blackboardRead(callerSurface: Surface | null, input: { board?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.blackboardGate(callerSurface, input.board, "read", "blackboard_read");
+		if (!("board" in gate)) return gate;
+		if (this.index === null) return { status: 503, body: { ok: false, error: "blackboard-unavailable", problem: "blackboards need the index (SUBSTRATE_PG_URL)" } };
+		const limit = Math.max(1, Math.min(typeof input.limit === "number" ? Math.trunc(input.limit) : 50, BLACKBOARD_READ_MAX));
+		const entries = await this.blackboardEntries(gate.board, gate.surface);
+		const closed = entries.some((entry) => entry.subject === CLOSED_SUBJECT);
+		const rows = entries.filter((entry) => entry.subject !== CLOSED_SUBJECT).slice(0, limit);
+		return { status: 200, body: { ok: true, board: gate.board, owner: gate.owner, closed, entries: rows.map((e) => ({ id: e.id, kind: e.kind, subject: e.subject ?? null, text: e.text, writer: e.writer, actor: e.actor, session_id: e.session_id ?? null, source_event: e.source_event ?? null, version: e.version, created: e.created })) } };
+	}
+
+	/**
+	 * `blackboard_close` (F2): the board's owner or an operator promotes the board's durable content to `destination` (a repo or agent scope the caller may write).
+	 * Deterministic: the newest entry of each (kind, subject), each with a source footer and an idempotency key, so a re-run is safe. `dry_run` and `shadow` mode plan and
+	 * write nothing. The board is marked closed only when every promotion landed; a partial run leaves it open and a re-run completes it. Call it before the graph goes terminal.
+	 */
+	async blackboardClose(callerSurface: Surface | null, isOperator: boolean, input: { board?: unknown; destination?: unknown; dry_run?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.blackboardGate(callerSurface, input.board, "read", "blackboard_close", isOperator);
+		if (!("board" in gate)) return gate;
+		if (!isOperator && gate.owner !== gate.surface) return { status: 403, body: { ok: false, error: "blackboard-owner-required", problem: "only the board's owner or an operator may close it; nothing was written" } };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "blackboard-unavailable", problem: "blackboards need the index (SUBSTRATE_PG_URL)" } };
+		const destination = canonicalMemoryScope(input.destination);
+		const destinationClass = destination === null ? null : parseScope(destination)?.class;
+		if (destination === null || (destinationClass !== "repo" && destinationClass !== "agent") || destination === gate.board) return { status: 400, body: { ok: false, error: "blackboard-invalid", problem: "destination must be a repo: or agent: memory scope" } };
+		const entries = await this.blackboardEntries(gate.board, gate.surface);
+		if (entries.some((entry) => entry.subject === CLOSED_SUBJECT)) return { status: 409, body: { ok: false, error: "blackboard-closed", problem: "this board is already closed out" } };
+		const boardId = gate.board.slice("graph:".length);
+		const plan = distil(boardId, gate.board, entries);
+		const planned = plan.promotions.map(({ source_id, kind, subject, truncated }) => ({ source_id, kind, subject, truncated }));
+		if (this.config.blackboard === "shadow" || input.dry_run === true) {
+			return { status: 200, body: { ok: true, board: gate.board, destination, mode: this.config.blackboard, wrote: false, promotions: planned, skipped: plan.skipped } };
+		}
+		const outcomes: Array<{ source_id: string; outcome: string; entry_id?: string; reason?: string }> = [];
+		for (const promotion of plan.promotions) {
+			const result = await this.writeMemory(
+				{ scope: destination, kind: promotion.kind as "decision" | "fact" | "warning", text: promotion.text, writer: gate.surface, ttl: "permanent", idempotency_key: promotion.idempotency_key, ...(promotion.subject === null ? {} : { subject: promotion.subject }) },
+				gate.surface,
+			);
+			const landed = result.outcome === "accepted" && result.verified_persisted && result.entry !== undefined;
+			outcomes.push({ source_id: promotion.source_id, outcome: landed ? "promoted" : result.outcome, ...(landed && result.entry !== undefined ? { entry_id: result.entry.id } : { reason: result.reason }) });
+		}
+		const failed = outcomes.filter((outcome) => outcome.outcome !== "promoted");
+		if (failed.length > 0) return { status: 409, body: { ok: false, error: "blackboard-partial", problem: `${failed.length} of ${outcomes.length} promotions did not land; the board stays open and a re-run completes it`, outcomes } };
+		const marker = await this.writeMemory({ scope: gate.board, kind: "fact", subject: CLOSED_SUBJECT, text: `closed out to ${destination} by ${gate.surface}`, writer: gate.surface, ttl: "graph" }, gate.surface);
+		await this.emit({ surface: gate.surface, kind: "note", summary: `blackboard ${gate.board} closed out to ${destination}`, payload: { action: "blackboard.closed", board: gate.board, destination, promoted: outcomes.length, skipped: plan.skipped } }).catch(() => undefined);
+		return { status: 200, body: { ok: true, board: gate.board, destination, mode: this.config.blackboard, wrote: true, closed_marked: marker.outcome === "accepted", promotions: outcomes, skipped: plan.skipped } };
+	}
+	// phase-F2:end
+
 	// phase-F18:begin
 	private planningCoeditGate(callerSurface: Surface | null, rawScope: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { scope: string; surface: Surface } {
 		if (!this.config.planningCoedit) return { status: 503, body: { ok: false, error: "planning-coedit-disabled", problem: "planning co-editing is off: set SUBSTRATE_PLANNING_COEDIT=on" } };

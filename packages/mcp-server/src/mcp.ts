@@ -3217,6 +3217,63 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F2:begin
+	server.registerTool(
+		"blackboard_post",
+		{
+			title: "Post to a programme blackboard",
+			description:
+				"Programme blackboards (F2, SPE-51528): a shared, ephemeral working board for a programme's agents. A board is a memory scope `graph:<programme>` an operator registered with kind `programme` " +
+				"(F14); you post if the registry or a grant lets you. The entry is a governed memory write attributed to you, kept `ttl: graph` (it lives as long as the programme's graph). " +
+				"Kinds: decision | fact | warning | todo. A closed board takes no more posts. Answers `blackboard-disabled` while SUBSTRATE_BLACKBOARD is off.",
+			inputSchema: {
+				board: z.string().describe("The board's scope, graph:<programme>."),
+				kind: z.enum(["decision", "fact", "warning", "todo"]),
+				text: z.string(),
+				subject: z.string().optional().describe("A stable name: a later post with the same subject is the same claim over time."),
+				expected_version: z.number().int().min(0).optional().describe("For a decision with a subject: the version you are replacing."),
+				idempotency_key: z.string().optional(),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.blackboardPost(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"blackboard_read",
+		{
+			title: "Read a programme blackboard",
+			description: "Read a board's entries in force, newest first, each with its provenance (writer, actor, session, source event, version, time) and whether the board is closed (F2, SPE-51528). Gated as a memory read.",
+			inputSchema: { board: z.string(), limit: z.number().int().optional().describe("At most this many entries, up to 200.") },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.blackboardRead(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"blackboard_close",
+		{
+			title: "Close out a programme blackboard",
+			description:
+				"Owner or operator only (F2, SPE-51528): promote the board's durable content to `destination` (a repo: or agent: scope you may write). Deterministic: the newest entry of each (kind, subject) " +
+				"is kept with a footer naming its source and written under an idempotency key, so a re-run is safe; todos do not outlive the board. `dry_run` (and shadow mode) plans and writes nothing. " +
+				"The board is marked closed only when every promotion landed. Call it before the programme's graph goes terminal: after that nothing is left to promote.",
+			inputSchema: { board: z.string(), destination: z.string().describe("repo:<name> or agent:<surface>."), dry_run: z.boolean().optional() },
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.blackboardClose(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F2:end
+
 	// phase-F18:begin
 	server.registerTool(
 		"planning_section_write",
