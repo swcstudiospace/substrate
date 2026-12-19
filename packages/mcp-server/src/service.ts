@@ -8152,9 +8152,10 @@ export class Substrate {
 	 * the reply names what the claimant lacks. Enforce: a claimant lacking a required capability (an undeclared surface lacks them all) is refused
 	 * before the claim is taken, counted by surface. An order whose `requires` is malformed fails closed under enforce: `requires` is set by whoever
 	 * opens the order, so leaving it ungated would let any opener bypass enforcement; the claim is refused with `capability-requires-invalid`, counted
-	 * by surface and logged to stderr. Under advisory it is not gated, but it is never silent: counted, logged, and named in the reply's advisory.
+	 * by surface and logged to stderr. Under advisory it is not gated, but it is never silent: logged, named in the reply's advisory, and marked
+	 * `ungated` so the caller counts it with `countCapabilityUngatedClaim` once the claim is actually taken.
 	 */
-	capabilityClaimCheck(surface: Surface | null, evidence: Record<string, unknown> | undefined): { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } {
+	capabilityClaimCheck(surface: Surface | null, evidence: Record<string, unknown> | undefined): { refusal?: Record<string, unknown>; advisory?: Record<string, unknown>; ungated?: true } {
 		const settings = this.config.capabilityRouting;
 		if (settings.mode === "off") return {};
 		const requires = requirementsOf(evidence);
@@ -8164,8 +8165,7 @@ export class Substrate {
 				this.countCapabilityRefusal(surface);
 				return { refusal: { error: "capability-requires-invalid", message: "this order's requires is malformed, so no surface can be shown to hold it; reopen the order with valid capability tokens", problem: requires.problem } };
 			}
-			this.capabilityUngatedClaims += 1;
-			return { advisory: { error: "capability-requires-invalid", problem: requires.problem, note: "the order's requires is malformed, so the claim is not capability-checked" } };
+			return { advisory: { error: "capability-requires-invalid", problem: requires.problem, note: "the order's requires is malformed, so the claim is not capability-checked" }, ungated: true };
 		}
 		if (requires.value.length === 0) return {};
 		const verdict = claimVerdict(settings.registry, surface, requires.value);
@@ -8174,6 +8174,11 @@ export class Substrate {
 		if (settings.mode === "advisory") return { advisory: { ...detail, note: "the claimant's declared capabilities do not cover this order; claim proceeds in advisory mode" } };
 		this.countCapabilityRefusal(surface);
 		return { refusal: { error: "capability-mismatch", message: "this order needs capabilities the claimant's declared profile lacks; claim it from an eligible surface", ...detail } };
+	}
+
+	/** Counts one claim a malformed `requires` left ungated under advisory; called only after the queue took the claim, so a failed claim is not counted. */
+	countCapabilityUngatedClaim(): void {
+		this.capabilityUngatedClaims += 1;
 	}
 
 	private countCapabilityRefusal(surface: Surface | null): void {

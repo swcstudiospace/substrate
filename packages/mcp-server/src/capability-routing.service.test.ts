@@ -52,11 +52,14 @@ describe("claim check", () => {
 		enforce.capabilityClaimCheck("muse", needs);
 		expect(enforce.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: { omp: 3, muse: 1 }, ungated_malformed: 0 } });
 	});
-	test("under advisory a malformed requires is not gated, but is counted and named in the reply", () => {
+	test("under advisory a malformed requires is not gated, is named in the reply, and counts only once the claim is taken", () => {
 		const advisory = service({ SUBSTRATE_CAPABILITY_ROUTING: "advisory", SUBSTRATE_CAPABILITY_REGISTRY: REGISTRY });
 		const malformed = advisory.capabilityClaimCheck("cursor", { requires: "shell" });
 		expect(malformed.refusal).toBeUndefined();
+		expect(malformed.ungated).toBe(true);
 		expect(malformed.advisory).toMatchObject({ error: "capability-requires-invalid" });
+		expect(advisory.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: {}, ungated_malformed: 0 } });
+		advisory.countCapabilityUngatedClaim();
 		expect(advisory.capabilityRoute({}).body).toMatchObject({ claim_checks: { refused: {}, ungated_malformed: 1 } });
 	});
 });

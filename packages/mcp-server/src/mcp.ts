@@ -2139,7 +2139,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				// not checked: `queue.claim` answers it with its own error, and it is not counted.
 				const staleCutoff = new Date(Date.now() - (args.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS)).toISOString();
 				const claimable = existing !== null && (existing.status === "open" || (existing.status === "claimed" && existing.claimed_at !== null && existing.claimed_at <= staleCutoff));
-				const capability: { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } = claimable ? substrate.capabilityClaimCheck(callerSurface, existing.trigger_evidence) : {};
+				const capability: { refusal?: Record<string, unknown>; advisory?: Record<string, unknown>; ungated?: true } = claimable ? substrate.capabilityClaimCheck(callerSurface, existing.trigger_evidence) : {};
 				if (capability.refusal !== undefined) return { ...json(capability.refusal), isError: true };
 				// phase-F6:end
 				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
@@ -2147,6 +2147,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					claimed_by: memoryToolWriter(callerSurface, undefined),
 					...(args.stale_after_ms !== undefined ? { stale_after_ms: args.stale_after_ms } : {}),
 				});
+				// phase-F6:begin
+				if (capability.ungated) substrate.countCapabilityUngatedClaim();
+				// phase-F6:end
 				return json({
 					order_id: order.order_id,
 					status: order.status,
