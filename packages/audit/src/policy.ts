@@ -171,6 +171,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"session_registry",
 	// Phase 103 (F4): the multi-worktree session snapshot read. Inspection only; refused scopes and stale sources degrade, never throw.
 	"session_snapshot",
+	// F2 (SPE-51528): a post and a close are governed memory writes and a read is gated like a memory read; all recorded before they run.
+	"blackboard_post",
+	"blackboard_read",
+	"blackboard_close",
 	// F6 (SPE-51534): reads the operator-declared capability registry and ranks surfaces; inspection only, like `session_snapshot`.
 	"capability_route",
 	// The one write that is fail-open on purpose: an event costs a line in the trail,

@@ -709,6 +709,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F2 (SPE-51528): programme blackboards.
+	"blackboard_post",
+	"blackboard_read",
+	"blackboard_close",
 	// F6 (SPE-51534): capability-aware routing.
 	"capability_route",
 	// F18 (SPE-51532): planning-doc co-editing.

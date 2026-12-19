@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F2:begin
+import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
+// phase-F2:end
 // phase-F6:begin
 import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
 // phase-F6:end
@@ -853,6 +856,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F2:begin
+	/** F2 (SPE-51528): programme blackboards. Off by default (`SUBSTRATE_BLACKBOARD`). */
+	blackboard: BlackboardMode;
+	// phase-F2:end
 	// phase-F6:begin
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
 	capabilityRouting: CapabilitySettings;
@@ -1626,6 +1633,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F2:begin
+		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
+		// phase-F2:end
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
 		// phase-F6:end
