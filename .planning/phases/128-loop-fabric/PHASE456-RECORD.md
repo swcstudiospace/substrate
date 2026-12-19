@@ -1,5 +1,7 @@
 # Phases 4, 5 and 6 — Substrate 40 (P-SPE-34): .planning record
 
+(Updated after F34, F22 and the SPE-51559 fix landed.)
+
 Landed 2026-12-19 by the orchestrated /gsd-poteto run, continuing `.planning/phases/127-presence-comms/PHASE3-RECORD.md`. Every merge was a squash into main with CI job
 `Typecheck, lint, tests and repo locks` green on the merged head. The Muse Code Review check (`Ultrathink Muse Review`) did not produce a passing score on these PRs and was
 not waited for: Ove ruled on 2026-12-19, in the main chat, to merge to main on green CI and skip Muse Code Review. That ruling is not recorded as a waiver in this repository
@@ -36,14 +38,18 @@ Every feature ships **dark**: behind an env flag whose default is off, no Postgr
 | --- | --- | --- | --- | --- |
 | F23 Loop leases with fencing (delta: fence non-lease writes) | SPE-51541 | #401 | `aee83015` | `SUBSTRATE_LEASE_FENCE` (off\|shadow\|enforce) |
 | F37 Semantic phase retrieval (memory legs) | SPE-51555 | #402 | `f9c0c6a9` | `SUBSTRATE_PHASE_RETRIEVAL` |
+| F34 Multi-agent loop crews (delta: phase gates at claim) | SPE-51552 | #405 | `04a94dfd` | `SUBSTRATE_CREW_LOOPS` (off\|shadow\|enforce), `SUBSTRATE_CREW_PHASE_REQUIRES` |
+| F22 FSM contract registry (publish pipeline, status, claim run gate) | SPE-51540 | #406 | `6e12059d` | `SUBSTRATE_FSM_CONTRACT` (off\|shadow\|enforce), `SUBSTRATE_FSM_CONTRACT_BINDINGS` |
+
+Also landed: **#404** (`38fb2f49`) fixes SPE-51559, `events_verify` failing on session-less htil-bus emissions (checked by content, reported as `chain.unchained`; no flag, weakens no check).
 
 Not built:
 
-- **Substrate-only extension items, scouted** (designs kept verbatim in `design-backlog/`): F21 phase-state checkpointing (SPE-51539, `F21.md`), F22 FSM contract registry (SPE-51540, `F22.md`), F24 phase-aware steering (SPE-51542, `F24.md`), F34 multi-agent loop crews (SPE-51552, `F34.md`). Each design follows the same dark-flag conventions and names its files, tests and owner questions.
+- **Substrate-only extension items, scouted and not built** (designs kept verbatim in `design-backlog/`): F21 phase-state checkpointing (SPE-51539, `F21.md`: a producer hook on the core `Substrate.emit` path plus `graph_resume`) and F24 phase-aware steering (SPE-51542, `F24.md`: phase-addressed directives staged out of the inbox until a seam). F22 and F34 were built from their designs (see the table); the `design-backlog/F22.md` and `F34.md` files remain as the scouts' reasoning. F34 omits the design's completion-side check (`graph_complete` requiring the sender's packet): the claim-side seam gate is what binds the contract.
 - **Joint with Core, deliberately not built** (a Substrate-only build was ruled out): F10, F25, F26, F27, F28, F29, F30, F31, F32, F33, F35, F38, F40. They need a joint design session with the Core repository (Substrate owns the store/fabric object, Core owns the run-side consumer).
 - **Folded** into other issues: F36 into F7, F39 into F5.
 - **F37 corpus leg**: `.planning/phases/*` through the corpus/LightRAG plane needs a per-citation repository filter that does not exist; stated in `docs/phase-retrieval.md`.
-- **Phase 1 audit dispositions** (SPE-51516/17/18) and the incidents SPE-51559 (partly addressed by F19's `htil:<id>` sessions), SPE-51560 (LightRAG hang) and SPE-51561 (db-endpoint-policy-enforce) were not worked in this run.
+- **Phase 1 audit dispositions and incidents:** SPE-51516 closed as complete; SPE-51517 left open (handoff signing key and the missing `graph_transition` tool not worked); SPE-51518 (closing proof) not started, as it needs a deployed build; SPE-51559 fixed (#404); SPE-51560 (LightRAG plane, infra) and SPE-51561 (db-endpoint-policy-enforce, an operator restart sequence) deliberately got no code.
 
 ## Notes for the next reader
 
