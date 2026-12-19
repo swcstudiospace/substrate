@@ -2339,7 +2339,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"lifecycles + transitions, with its publisher digest) to the hosted conformance runner. Intake " +
 				"recomputes the digest and refuses a mismatch; resubmitting the same table is idempotent. " +
 				"Dialect mapping is the submitter's job (via the contract registry's mappings); the runner " +
-				"never translates dialects.",
+				"never translates dialects. The submission is recorded as the caller's own (its token's surface, " +
+				"`unknown` untokened, whatever `submitted_by` says); a tokened caller naming another surface is refused.",
 			inputSchema: {
 				project: z.string(),
 				table_name: z.string(),
@@ -2356,13 +2357,20 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 			const conformance = conformanceFor(callerSurface ?? "claude-code");
 			if (!conformance) return text("Conformance lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			// The submitter is the bearer, never the argument: trust-weighted recall keys a surface's verdict
+			// record on `submitted_by`, so a caller naming another surface could demote that surface's memories.
+			// The key is the memory writer's own, so the record counts exactly the submissions of the surface
+			// whose memories it weighs.
+			const refusedSurface = surfaceClaimRefusal(callerSurface, args.submitted_by);
+			if (refusedSurface !== null) return refusal(refusedSurface);
 			try {
-				const submission = await conformance.submitTable(args);
+				const submission = await conformance.submitTable({ ...args, submitted_by: memoryToolWriter(callerSurface, undefined) });
 				return json({
 					submission_id: submission.submission_id,
 					project: submission.project,
 					table_name: submission.table_name,
 					table_digest: submission.table_digest,
+					submitted_by: submission.submitted_by,
 				});
 			} catch (error) {
 				if (error instanceof ConformanceError) return { ...json({ error: error.rule, message: error.message }), isError: true };

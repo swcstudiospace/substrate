@@ -1,22 +1,20 @@
 {
-  "briefHash": "7112a0f14a072243924dd3bf12db93f92655527ddf27a5ad4853e960a8e3d29a",
+  "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
   "verdict": {
-    "briefHash": "7112a0f14a072243924dd3bf12db93f92655527ddf27a5ad4853e960a8e3d29a",
+    "briefHash": "504f32f9f1d671382c8f271f30ac5da5e1ad773c90ce909da132002a7e93e045",
     "repo": "swcstudiospace/substrate",
-    "pr": 391,
-    "headSha": "b15d66198213d24d7593faf391c2ad038cfbe698",
+    "pr": 378,
+    "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -26,19 +24,38 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 391,
-        "headSha": "b15d66198213d24d7593faf391c2ad038cfbe698",
+        "pr": 378,
+        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/loop-conformance.ts",
-          "lineStart": 585,
-          "side": "RIGHT"
+          "path": "packages/mcp-server/src/service.ts"
         },
-        "title": "The trust factor is computed from conformance verdicts grouped by `submitted_by`. The diff does not show that this field is set server-side from the authenticated caller rather than supplied by the su",
-        "body": "The trust factor is computed from conformance verdicts grouped by `submitted_by`. The diff does not show that this field is set server-side from the authenticated caller rather than supplied by the submitting surface. If a surface can name itself or another surface as submitter, it can inflate or deflate a target's ranking weight.\n\nChain: 1) A surface submits conformance tables and sets submitted_by to its own name, or to another surface's name, since the diff does not show it is bound to the caller. 2) Verdicts recorded against those submissions are counted per submitted_by by countVerdictsBySubmitter. 3) recordsBySurface and trustFactor raise or lower that surface's factor toward the 1.25 or 0.75 clamp. 4) applyTrust multiplies recall scores and re-sorts, so the targeted surface's memories gain or lose rank for up to a minute per cache window. This is ranking manipulation, not a direct data breach.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"No deterministic finding or kb-pack corroborates this; it rests on the diff not showing how submitted_by is bound to the authenticated caller.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged",
+        "body": "In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows filter only prunes entries/derived. ledgerLinks is then called with the full merged set plus an allows predicate, but it only excludes graph/session ids shared with denied entries present in this result set, and the returned linked.fields (graph/session events, which carry no scope) is spread into the reply unfiltered. An allowed seed entry that shares a graph or session with a victim entry outside the result set therefore pulls the victim's cross-scope content into the reply.\n\nChain: 1. Attacker is surface S with no read grant for registered scope T owned by victim V. 2. Attacker calls memory_search with no scope argument, graph_linked=true or causal=true, and a query matching an S-visible entry that shares a graph_id/session_id with a T entry not in the result set. 3. Pre-cache memoryScopeGate passes (undefined scope), post-cache filter removes direct T entries from entries/derived but seeds ledgerLinks with the mixed set. 4. ledgerLinks filters the seed via allows but only drops ids shared with denied entries in this result set, so the non-shared victim graph/session is fetched and its scope-less events populate linked.fields. 5. Reply is {...reply, entries: linked.entries.filter(...), ...linked.fields}: entries are re-filtered but fields are not, exfiltrating T memory content/metadata the caller was refused.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ledgerLinks shared-graph/session exclusion plus unfiltered ...linked.fields spread in searchMemory in the diff, independently described by shadow artifact F-1 in the diff\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 378,
+        "headSha": "3409d48735aca452b3098ac42a9bdb2cbadf8700",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/service.ts"
+        },
+        "title": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visibleP",
+        "body": "searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with the unfiltered page.entries and an allows predicate, then merged as {...visiblePage, entries: linked.entries.filter(...), ...linked.fields}. linked.fields is returned unfiltered and contains scope-less ledger events, so a paged search over an allowed entry linked to a victim registered scope discloses cross-scope content despite the visible-page filter.\n\nChain: 1. Attacker (surface S, no read grant for registered scope T) calls memory_search paged with graph_linked/causal and no named scope. 2. Named-scope gate does not trigger; visiblePage filter applies to page.entries. 3. ledgerLinks expands from the page entries (filtered only via the allows predicate and the result-set-local shared-id exclusion) into T graph/session events not present in the page. 4. Returned entries are re-filtered but ...linked.fields is spread into the reply unchanged, leaking T memory body/metadata to S.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: searchMemoryPage visiblePage filter followed by ledgerLinks expansion and unfiltered ...linked.fields spread in the diff, independently described by shadow artifact F-2 in the diff\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -51,7 +68,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 13 files"
+        "detail": "4 parts across 14 files"
       },
       {
         "stage": "ember",
@@ -66,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -76,12 +93,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -185,34 +202,34 @@
         }
       ]
     },
-    "synthesisAt": 1797681386871,
-    "signature": "ff8abfda32a2dd407765085c8b89794d4d3622de07692aa8d24883e1e657e27b"
+    "synthesisAt": 1797582779488,
+    "signature": "c753d93e855987b6b6203f62985cd37503c8556bca03f7f1db4185d5048f8b20"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 3,
-    "openNits": 1,
-    "minorDeduction": 1.5,
-    "caps": [],
+    "openBlockers": 2,
+    "openMajors": 2,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [
+      "2 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -229,24 +246,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/loop-conformance.ts|security|The trust factor is computed from conformance verdicts grouped by `submitted_by`. The diff does not show that this field"
+      "packages/mcp-server/src/service.ts|security|In searchMemory, the pre-cache memoryScopeGate is skipped for unscoped searches and the post-cache memoryScopeAllows fil",
+      "packages/mcp-server/src/service.ts|security|searchMemoryPage replicates the same pattern: page.entries are filtered to visiblePage, but ledgerLinks is invoked with "
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|The new flag is registered with documented: false, but a row for it was also added to the documented config reference. T",
-      "packages/mcp-server/src/loop-conformance.ts|security|The trust record keys on `submitted_by`, a free-text field on conformance submissions that the diff does not show being ",
-      "packages/mcp-server/src/service.ts|security|Verdicts are counted by the submitting surface's own submissions (submitted_by), and the submitter chooses which tables ",
-      "packages/mcp-server/src/trust-weight.ts|correctness|applyTrust gives unscored hits (score undefined) an adjusted value of 0 for sorting, so when any other hit moves, an uns"
+      "packages/mcp-server/src/service.ts|security|In searchMemory, an unscoped search skips the named-scope gate, entries/derived are filtered by memoryScopeAllows, but l",
+      "packages/mcp-server/src/service.ts|security|In searchMemoryPage the same bypass exists on the paged path: the visible page is filtered, ledgerLinks expands from the",
+      "packages/mcp-server/src/service.ts|security|searchMemory filters entries/derived with memoryScopeAllows after the cache but returns ledger expansion fields unfilter",
+      "packages/mcp-server/src/service.ts|security|searchMemoryPage has the same ledger-expansion bypass: visiblePage entries are filtered with memoryScopeAllows, then led"
     ]
   },
   "perLens": [
@@ -273,7 +291,7 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -287,7 +305,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-391-b15d66198213",
+    "runId": "ci-swcstudiospace/substrate-378-3409d48735ac",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
