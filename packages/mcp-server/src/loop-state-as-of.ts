@@ -120,7 +120,8 @@ export type AsOfReply = { ok: true; body: Record<string, unknown> } | { ok: fals
  * The reply for one request over a graph's fetched transitions. `truncated` is whether the fetch hit its cap: a cut over a partial window would
  * be wrong, so it is refused. A timestamp cut (the cut or `compare_to`) is refused the same way when a fetched transition has no ingest time:
  * its ingest record is missing or was not read, so where it falls against the cut is unknown. `skipped` counts the recorded transitions the
- * parser refused; they are not in the fold, and the reply says how many. `compare_to` names the earlier cut the `diff` runs from.
+ * parser refused across the whole fetched window, not only the cut: a refused row has no transition to place against the cut. They are not in
+ * the fold, and the reply reports the count as `skipped_transitions_fetched`. `compare_to` names the earlier cut the `diff` runs from.
  */
 export function assembleAsOf(graphId: string, events: readonly AsOfEvent[], truncated: boolean, skipped: number, request: AsOfRequest, nowMs: number): AsOfReply {
 	const cut = parseCut(request, nowMs);
@@ -142,8 +143,8 @@ export function assembleAsOf(graphId: string, events: readonly AsOfEvent[], trun
 		cut: { basis: cut.value.basis, value: cut.value.value, through_seq: at.through_seq },
 		nodes: at.nodes,
 		events_in_cut: at.events_in_cut,
-		skipped_transitions: skipped,
-		notice: "State is folded from the graph's recorded transitions; a timestamp cut reads when the ledger recorded each transition, not the writer-supplied wall_ts. Structure is not included.",
+		skipped_transitions_fetched: skipped,
+		notice: "State is folded from the graph's recorded transitions; a timestamp cut reads when the ledger recorded each transition, not the writer-supplied wall_ts. skipped_transitions_fetched counts the refused transition rows in the whole fetched history, not only those in the cut. Structure is not included.",
 	};
 	if (compare !== null) body.diff = { from: { basis: compare.basis, value: compare.value }, changes: diffStates(stateAsOf(events, compare).nodes, at.nodes) };
 	return { ok: true, body };

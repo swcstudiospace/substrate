@@ -1577,7 +1577,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (outcome.result.error !== undefined) return refusalReply({ error: "as-of-unavailable", problem: "the ledger could not answer" });
 			let ingest: ReadonlyMap<string, number> | null = null;
 			if (args.as_of !== undefined || args.compare_to?.as_of !== undefined) {
-				ingest = await substrate.firstIngestTimes(outcome.result.events.map((event) => event.id));
+				ingest = await substrate.firstIngestTimes(args.graph_id, outcome.result.events.map((event) => event.id));
 				if (ingest === null) return refusalReply({ error: "as-of-unavailable", problem: "the ledger's ingest records could not be read, so a timestamp cut cannot be answered" });
 			}
 			const { events, skipped } = stampedTransitions(outcome.result.events, ingest);

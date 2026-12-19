@@ -146,13 +146,13 @@ describe("graph_state_as_of handler", () => {
 		expect(await w.call({ graph_id: "g1", as_of_seq: 1 })).toMatchObject({ isError: true, body: { error: "as-of-unavailable" } });
 	});
 
-	test("a cut is folded from the ledger rows, and a refused transition row is counted in skipped_transitions", async () => {
+	test("a cut is folded from the ledger rows, and a refused transition row is counted in skipped_transitions_fetched", async () => {
 		const w = await connect({ SUBSTRATE_RECALL_AS_OF: "on" });
 		const rows = [...events.map(ledgerRow), { payload: { action: "loop.transition", graph_id: "g1", junk: true } }];
 		w.ledger.mockResolvedValue({ ok: true, result: { events: rows, count: rows.length, truncated: false } } as never);
 		const reply = await w.call({ graph_id: "g1", as_of_seq: 3 });
 		expect(reply.isError).toBe(false);
-		expect(reply.body).toMatchObject({ graph_id: "g1", cut: { basis: "seq", value: 3, through_seq: 3 }, events_in_cut: 3, skipped_transitions: 1 });
+		expect(reply.body).toMatchObject({ graph_id: "g1", cut: { basis: "seq", value: 3, through_seq: 3 }, events_in_cut: 3, skipped_transitions_fetched: 1 });
 		expect(reply.body.nodes).toEqual([{ node_id: "A", state: "verifying", phase: "verify" }, { node_id: "B", state: "running", phase: "execute" }]);
 	});
 
@@ -164,11 +164,11 @@ describe("graph_state_as_of handler", () => {
 		w.ledger.mockResolvedValue({ ok: true, result: { events: rows, count: rows.length, truncated: false } } as never);
 		// Answer from the ids the handler asks for, as the ledger does: a stamp lands only if the handler looks records up by each row's event id.
 		const ingestedBySeq = new Map(events.map((event) => [event.seq, event.ingested_ms ?? 0]));
-		w.ingest.mockImplementation(async (ids) => new Map(ids.flatMap((id) => (id.startsWith("e") ? [[id, ingestedBySeq.get(Number(id.slice(1))) ?? 0] as [string, number]] : []))));
+		w.ingest.mockImplementation(async (_graphId, ids) => new Map(ids.flatMap((id) => (id.startsWith("e") ? [[id, ingestedBySeq.get(Number(id.slice(1))) ?? 0] as [string, number]] : []))));
 		const reply = await w.call({ graph_id: "g1", as_of: "2026-12-19T04:30:00Z" });
 		expect(reply.body).toMatchObject({ cut: { basis: "ts", through_seq: 4 }, events_in_cut: 4 });
 		expect(reply.body.nodes).toEqual([{ node_id: "A", state: "done", phase: "verify" }, { node_id: "B", state: "running", phase: "execute" }]);
-		expect(w.ingest).toHaveBeenCalledWith(rows.map((row) => row.id));
+		expect(w.ingest).toHaveBeenCalledWith("g1", rows.map((row) => row.id));
 	});
 
 	test("a timestamp cut whose ingest records cannot be read is as-of-unavailable; a seq cut does not read them", async () => {

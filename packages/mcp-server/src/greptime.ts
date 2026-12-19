@@ -2226,13 +2226,11 @@ export class GreptimeClient {
 	 * Read by the stored (normalised) graph id; an event's hour is its first
 	 * record's. Duplicate records for one event collapse to the earliest
 	 * `ingested_at` here (D27-10 first-record rule), so a retried record can
-	 * never move an event into a later hour. Read in `ingested_at` order, so a
-	 * read cut short anywhere can only drop an event's later records, never its
-	 * first: an event is either stamped with its first record or not stamped.
+	 * never move an event into a later hour.
 	 */
 	async graphIngest(storedGraphId: string): Promise<GraphIngestRecord[]> {
 		const rows = await this.sql(
-			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)} ORDER BY "ingested_at" ASC, "event_id" ASC`,
+			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)}`,
 		);
 		const first = new Map<string, GraphIngestRecord>();
 		for (const row of rows) {
@@ -2251,16 +2249,18 @@ export class GreptimeClient {
 	/**
 	 * The first ingest time (epoch ms) of each of `eventIds`, keyed by the
 	 * `event_id` each record carries, for a `graph_state_as_of` timestamp cut.
+	 * Read by the stored (normalised) graph id as well as the ids, as
+	 * {@link graphIngest} is, so ids from outside the graph never match a record.
 	 * Looked up by id in batches of {@link IN_BATCH}, so the read is bounded by
 	 * the ids asked for, not by the graph's ingest history. Duplicate records
 	 * collapse to the earliest (D27-10 first-record rule); an id with no record
 	 * is absent from the map.
 	 */
-	async firstIngestTimes(eventIds: readonly string[]): Promise<Map<string, number>> {
+	async firstIngestTimes(storedGraphId: string, eventIds: readonly string[]): Promise<Map<string, number>> {
 		const first = new Map<string, number>();
 		for (let i = 0; i < eventIds.length; i += IN_BATCH) {
 			const batch = eventIds.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
-			const rows = await this.sql(`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "event_id" IN (${batch})`);
+			const rows = await this.sql(`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)} AND "event_id" IN (${batch})`);
 			for (const row of rows) {
 				const event_id = String(row.event_id);
 				const ingested_at = epochMs(row.ingested_at);
