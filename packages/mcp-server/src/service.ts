@@ -502,7 +502,7 @@ import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot }
 import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
 // phase-F6:end
 // phase-F18:begin
-import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, sectionOfSubject } from "./planning-coedit.ts";
+import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
 // phase-F18:end
 // phase-F12:begin
 import { ArtefactStore, BlobStoreError, parsePut } from "./artefact-store.ts";
@@ -8278,12 +8278,14 @@ export class Substrate {
 		if (!doc.ok) return { status: 400, body: { ok: false, error: "planning-coedit-invalid", problem: doc.problem } };
 		// The same scope and visibility rules as a section read, so the listing never names a section the read would refuse.
 		if (!(await this.sectionScopeLive(gate.scope))) return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections: [], truncated: false } };
-		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100 or the end. `searchMemoryPage`
-		// pages newest first (`created desc, id desc`), so the first 100 visible rows are exactly the newest 100 visible sections, sorted by id only after the cut, and
-		// the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
+		// Filter before the cap, paging past rows the filter drops (an expired row, a malformed subject), until one visible row past 100, the end, or
+		// `PLANNING_LIST_MAX_PAGES` pages: a document whose rows are mostly hidden is not scanned in full, and a listing cut by that budget says `truncated`.
+		// `searchMemoryPage` pages newest first (`created desc, id desc`), so the first 100 visible rows are exactly the newest 100 visible sections, sorted by
+		// id only after the cut, and the extra row is what tells a document of exactly 100 from a longer one (`truncated`). No `query`: an
 		// absent query matches every body (`MemorySearch.query`), so the page is every in-force fact under the document's subject prefix. `updated` is as above.
 		const visible: Array<{ section: string; version: number; writer: string; updated: string; chars: number }> = [];
 		let cursor: { before: string; before_id: string } | null = null;
+		let pages = 0;
 		do {
 			const page = await this.index.searchMemoryPage({ scope: gate.scope, subjectPrefix: `${PLANNING_DOC_PREFIX}${doc.value.doc}#`, kind: "fact", limit: 101, includeSuperseded: false, ...(cursor === null ? {} : { before: cursor.before, beforeId: cursor.before_id }) }, { surface: gate.surface });
 			for (const entry of page.entries) {
@@ -8291,9 +8293,10 @@ export class Substrate {
 				if (section !== null && entry.scope === gate.scope && this.sectionVisible(entry, gate.surface)) visible.push({ section, version: entry.version, writer: entry.writer, updated: entry.created, chars: entry.text.length });
 			}
 			cursor = page.next;
-		} while (cursor !== null && visible.length <= 100);
+			pages += 1;
+		} while (cursor !== null && visible.length <= 100 && pages < PLANNING_LIST_MAX_PAGES);
 		const sections = visible.slice(0, 100).sort((a, b) => (a.section < b.section ? -1 : a.section > b.section ? 1 : 0));
-		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections, truncated: visible.length > 100 } };
+		return { status: 200, body: { ok: true, doc: doc.value.doc, scope: gate.scope, sections, truncated: visible.length > 100 || cursor !== null } };
 	}
 	// phase-F18:end
 

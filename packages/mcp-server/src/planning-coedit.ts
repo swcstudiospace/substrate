@@ -16,6 +16,8 @@ import type { ParseOutcome } from "./repo-scope.ts";
 export const PLANNING_DOC_PREFIX = "planning-doc:";
 /** The memory gate's own text cap. A section over it is refused here rather than silently cut by the gate. */
 export const PLANNING_SECTION_MAX_CHARS = 4000;
+/** The most index pages one document listing reads. A document whose rows are mostly hidden stops here and is reported `truncated`, never scanned in full. */
+export const PLANNING_LIST_MAX_PAGES = 10;
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface SectionRef {
@@ -43,8 +45,10 @@ export function parseSectionText(text: unknown): ParseOutcome<string> {
 	return { ok: true, value: text };
 }
 
-/** The section id of a planning-doc subject for `doc`, or null when the subject belongs to another document or namespace. */
+/** The section id of a planning-doc subject for `doc`, or null when the subject belongs to another document or namespace, or its section is not a valid id. */
 export function sectionOfSubject(doc: string, subject: string | undefined): string | null {
 	const prefix = `${PLANNING_DOC_PREFIX}${doc}#`;
-	return subject?.startsWith(prefix) ? subject.slice(prefix.length) : null;
+	if (subject === undefined || !subject.startsWith(prefix)) return null;
+	const section = subject.slice(prefix.length);
+	return ID.test(section) ? section : null;
 }
