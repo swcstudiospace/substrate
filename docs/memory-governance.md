@@ -781,3 +781,13 @@ nowhere to forget them from.
 - SPE-4789 (Greptime memory projection) and SPE-4792 (leases) are separate.
 - Rejecting a proposal explicitly, rather than leaving it pending, has no API yet.
 - The quarantine and review tables are not pruned.
+
+## Subscription digests (F15, `SUBSTRATE_MEMORY_DIGEST`)
+
+Substrate 40, SPE-51526. Off by default; with it off the brief is byte-identical and `memory_subscribe` answers `memory-digest.disabled`.
+
+A surface subscribes itself to a memory scope with `memory_subscribe { action: subscribe | unsubscribe | list, scope, kinds?, subject_prefix? }`. A topic is a kind and a subject prefix (a memory entry has no tag field). When the surface asks for a brief, it carries a `digest` section: what other surfaces wrote to those scopes since the subscription was set, at most 24 hours back, newest first, at most 8 entries, bodies redacted and framed as context rather than instructions. The surface's own writes are not echoed back.
+
+- **Access.** A subscriber can only act on its own subscriptions (up to 20). Subscribing needs read access to the scope under the memory-scope registry (F14) and, for a `repo:` scope, the repository granted to it. Both are checked again when a digest is built, so a grant revoked after subscribing stops the digest at once.
+- **Storage.** In-process, no migration: a restart empties the board, and a surface subscribes again. Each set or cleared subscription is trailed on the ledger as a note (`memory.subscription-set`, `memory.subscription-cleared`). `SUBSTRATE_MEMORY_SUBSCRIPTIONS` optionally seeds subscriptions at boot (`{"<surface>": [{"scope": "...", "kinds": ["decision"], "subject_prefix": "..."}]}`); a malformed value refuses the boot. A seeded subscription's window starts at boot.
+- **Read.** One bounded index query over `memory_entries` (superseded rows excluded). The digest is appended live to the brief and is never cached; a late or failed read leaves it out.

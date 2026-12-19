@@ -3373,6 +3373,30 @@ export class IndexStore implements MemoryStore {
 		});
 	}
 
+	// phase-F15:begin
+	/**
+	 * F15 (SPE-51526): the live (not superseded) entries written to any of `scopes` after `afterIso`, newest first, bounded. The
+	 * digest's read: one query, no session or graph filter, and the caller filters each row by its own subscription and grants.
+	 */
+	async memoryEntriesInScopesSince(scopes: readonly string[], afterIso: string, limit: number): Promise<MemoryEntry[]> {
+		if (scopes.length === 0) return [];
+		const afterMs = Date.parse(afterIso);
+		if (Number.isNaN(afterMs)) throw new Error(`memoryEntriesInScopesSince: "${afterIso.slice(0, 40)}" is not an instant`);
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("memoryEntriesInScopesSince: limit must be an integer from 1 to 1000");
+		const after = new Date(afterMs).toISOString();
+		return this.plane("memory.digest.select", async () => {
+			const rows = (await this.sql`
+				select * from memory_entries
+				where scope in ${this.sql([...scopes])}
+				  and superseded_by is null
+				  and date_trunc('milliseconds', created) > ${after}::timestamptz
+				order by created desc, id asc
+				limit ${limit}`) as Array<Record<string, unknown>>;
+			return rows.map((row) => toMemoryEntry(row));
+		});
+	}
+	// phase-F15:end
+
 	/**
 	 * C12: every memory entry in id order, bounded. The capsule export reads
 	 * through here; `truncated` at the limit refuses rather than exporting a

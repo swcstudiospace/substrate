@@ -143,6 +143,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// F1 (SPE-51522): presence is advisory. Publishing costs one in-process board entry and who is a read, so neither may stop a turn on an unwritable audit file.
 	"presence_publish",
 	"presence_who",
+	// F15 (SPE-51526): a subscription is advisory and in-process, so an unwritable audit file must not refuse it; the set is trailed on the ledger as a note.
+	"memory_subscribe",
 	"session_registry",
 	// Phase 103 (F4): the multi-worktree session snapshot read. Inspection only; refused scopes and stale sources degrade, never throw.
 	"session_snapshot",

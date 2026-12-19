@@ -712,6 +712,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F19 (SPE-51527): HTIL escalation.
 	"htil_escalate",
 	"htil_sweep",
+	// F15 (SPE-51526): subscription digests.
+	"memory_subscribe",
 	// F1 (SPE-51522): presence & attention.
 	"presence_publish",
 	"presence_who",

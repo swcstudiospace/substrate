@@ -493,6 +493,10 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F15:begin
+import { DIGEST_CANDIDATE_LIMIT, DigestBoard, digestSince, parseSubscription, selectDigest, type DigestSubscription } from "./memory-digest.ts";
+import type { BriefDigestInput } from "./brief-sessions.ts";
+// phase-F15:end
 // phase-F1:begin
 import { PRESENCE_MAX_FILE_LENGTH, PRESENCE_MAX_FILES, PRESENCE_MAX_INTENT, PresenceBoard, normalizePresencePath, pathsOverlap, type PresenceHolder } from "./presence.ts";
 // phase-F1:end
@@ -1836,6 +1840,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F15:begin
+	/** F15 (SPE-51526): the in-process subscription board, built on first use from the boot seed. */
+	private digestBoard: DigestBoard | null = null;
+	// phase-F15:end
 	// phase-F3:begin
 	/** F3 (SPE-51523): the per-session push cache; in-process, so a restart recomputes. */
 	private readonly memoryPushCache = new MemoryPushCache();
@@ -5854,7 +5862,7 @@ export class Substrate {
 	 */
 	private async liveBriefSections(request: BriefRequest, prepared?: PreparedLiveCall): Promise<BriefSection[]> {
 		const sessionsOn = this.config.briefSessions;
-		if (!sessionsOn && this.config.worktreeRegistry.mode !== "on") return [];
+		if (!sessionsOn && this.config.worktreeRegistry.mode !== "on" && !this.config.memoryDigest.enabled) return [];
 		const nowMs = Date.now();
 		const budgetMs = this.briefOptions.budgetMs > 0 ? this.briefOptions.budgetMs : SESSION_CONTEXT_BUDGET_MS;
 		const deadline = sharedDeadline(budgetMs, "brief live sections");
@@ -5892,6 +5900,9 @@ export class Substrate {
 									});
 								},
 					worktrees: repo === null || sessionId === undefined || sessionId === "" ? null : this.worktreeBriefSource(repo, sessionId),
+					// phase-F15:begin
+					digest: this.memoryDigestSource(isSurfaceName(request.surface) ? request.surface : null),
+					// phase-F15:end
 				},
 				deadline.race,
 				nowMs,
@@ -7949,6 +7960,70 @@ export class Substrate {
 		if (repos !== null) entries = entries.filter((entry) => entry.repo !== null && repos.includes(entry.repo.toLowerCase()));
 		return { ok: true, snapshot: { ...snapshot, entries, conflicts: detectSessionConflicts(entries) }, ...withAttestation };
 	}
+
+	// phase-F15:begin
+	private digestBoardOf(): DigestBoard {
+		if (this.digestBoard === null) this.digestBoard = new DigestBoard(this.config.memoryDigest.seed);
+		return this.digestBoard;
+	}
+
+	/**
+	 * `memory_subscribe` (F15, SPE-51526): a surface subscribes itself to a memory scope (optionally narrowed to kinds and a subject
+	 * prefix), unsubscribes, or lists its own subscriptions. A subscriber can only ever act on itself. Subscribing needs read access
+	 * to the scope under the memory-scope registry and, for a `repo:` scope, the repository granted to the caller. Off unless
+	 * `SUBSTRATE_MEMORY_DIGEST` is on. A set subscription is trailed on the ledger as a note.
+	 */
+	async memorySubscribe(callerSurface: Surface | null, input: { action?: unknown; scope?: unknown; kinds?: unknown; subject_prefix?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.memoryDigest.enabled) return { status: 503, body: { ok: false, error: "memory-digest.disabled", problem: "subscription digests are off: set SUBSTRATE_MEMORY_DIGEST=on" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "memory-digest.unauthenticated", problem: "subscribing needs an authenticated surface" } };
+		const board = this.digestBoardOf();
+		const describe = () => board.list(callerSurface).map((sub) => ({ scope: sub.scope, kinds: [...sub.kinds], subject_prefix: sub.subject_prefix, since: sub.since }));
+		if (input.action === "list") return { status: 200, body: { ok: true, subscriptions: describe() } };
+		if (input.action !== "subscribe" && input.action !== "unsubscribe") return { status: 400, body: { ok: false, error: "memory-digest.invalid", problem: "action must be subscribe, unsubscribe or list" } };
+		const sinceIso = new Date().toISOString();
+		const parsed = parseSubscription(input, sinceIso);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "memory-digest.invalid", problem: parsed.problem } };
+		const sub = parsed.value;
+		if (input.action === "unsubscribe") {
+			const removed = board.unsubscribe(callerSurface, sub.scope, input.kinds === undefined && input.subject_prefix === undefined ? undefined : { kinds: sub.kinds, subject_prefix: sub.subject_prefix });
+			if (removed > 0) await this.emitDigestNote(callerSurface, "memory.subscription-cleared", sub, removed);
+			return { status: 200, body: { ok: true, removed, subscriptions: describe() } };
+		}
+		const refusal = this.memoryScopeGate("memory_subscribe", callerSurface, sub.scope, "read");
+		if (refusal !== null) return { status: 403, body: { ok: false, error: refusal, problem: MEMORY_SCOPE_REFUSAL_MESSAGES[refusal] } };
+		if (sub.scope.startsWith("repo:")) {
+			const repoRefusal = await this.scopedRepoRefusal("memory_subscribe", callerSurface, sub.scope.slice("repo:".length), true);
+			if (repoRefusal !== null) return { status: repoRefusal.status, body: repoRefusal.body };
+		}
+		if (!board.subscribe(callerSurface, sub)) return { status: 429, body: { ok: false, error: "memory-digest.capacity", problem: "this surface is at its subscription limit; unsubscribe one first" } };
+		await this.emitDigestNote(callerSurface, "memory.subscription-set", sub, 1);
+		return { status: 200, body: { ok: true, subscriptions: describe() } };
+	}
+
+	private async emitDigestNote(surface: Surface, action: string, sub: DigestSubscription, count: number): Promise<void> {
+		await this.emit({ surface, kind: "note", summary: `memory subscription ${action === "memory.subscription-set" ? "set" : "cleared"}: ${sub.scope}`, payload: { action, scope: sub.scope, kinds: [...sub.kinds], subject_prefix: sub.subject_prefix, count } }).catch(() => undefined);
+	}
+
+	/**
+	 * The brief's digest read for `surface` (F15): null when the digest is off, the surface is unknown or has no subscription, or there
+	 * is no index. Access is checked again here, so a grant revoked after subscribing stops the digest at once. The surface's own writes
+	 * are not echoed back. Entries are redacted.
+	 */
+	private memoryDigestSource(surface: Surface | null): (() => Promise<BriefDigestInput[]>) | null {
+		if (!this.config.memoryDigest.enabled || surface === null || this.index === null) return null;
+		const subscriptions = this.digestBoardOf().list(surface);
+		if (subscriptions.length === 0) return null;
+		const index = this.index;
+		return async () => {
+			const nowMs = Date.now();
+			const live = subscriptions.filter((sub) => this.memoryScopeAllows(surface, sub.scope, "read") && (!sub.scope.startsWith("repo:") || authorizeRepo(this.config.repoScope, surface, sub.scope.slice("repo:".length)).ok));
+			if (live.length === 0) return [];
+			const rows = await index.memoryEntriesInScopesSince([...new Set(live.map((sub) => sub.scope))], digestSince(live, nowMs), DIGEST_CANDIDATE_LIMIT);
+			const visible = rows.filter((entry) => String(entry.writer) !== surface && this.memoryScopeAllows(surface, entry.scope, "read"));
+			return selectDigest(visible, live, nowMs).map((entry) => ({ kind: entry.kind, subject: entry.subject ?? null, text: redact(entry.text), writer: String(entry.writer), scope: entry.scope, createdAtMs: Date.parse(entry.created) }));
+		};
+	}
+	// phase-F15:end
 
 	// phase-F1:begin
 	/**
