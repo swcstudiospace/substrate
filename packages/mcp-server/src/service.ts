@@ -161,6 +161,14 @@ import {
 	type HandoffVerdict,
 } from "./handoff.ts";
 import {
+	RECEIPTS_WINDOW,
+	buildAttestation,
+	buildTrackRecord,
+	signAttestation,
+	verifyAttestation,
+	type IdentityAttestation,
+} from "./attestation.ts";
+import {
 	agentNamespace,
 	checkDelegationPermission,
 	DelegationQueue,
@@ -7827,28 +7835,34 @@ export class Substrate {
 	 * The live-session registry (phase 83, E1): a read-only view over `graph_nodes` leases, `live_session_bindings` and the `worktrees` registry. Never throws: a missing or failing index degrades to last-known with `degraded: true` (the ambient tree is a read, so an empty answer loses nothing and a refusal would cost every caller).
 	 */
 	async sessionRegistrySnapshot(
-		query: { repo: string | null },
+		query: { repo: string | null; surface?: Surface | null },
 		callerSurface: Surface | null = null,
-	): Promise<{ ok: true; snapshot: SessionRegistrySnapshot } | WorktreeRefusal> {
+	): Promise<{ ok: true; snapshot: SessionRegistrySnapshot; attestation?: IdentityAttestation } | WorktreeRefusal> {
 		if (query.repo !== null) {
 			const gate = authorizeRepo(this.config.repoScope, callerSurface, query.repo);
 			if (!gate.ok) return this.repoRefusal("session_registry", callerSurface, gate.reason, query.repo);
 		}
 		// A scoped caller reads only its own repositories, and a caller granted none reads nothing.
 		const repos = grantedRepos(this.config.repoScope, callerSurface);
-		const empty = (): { ok: true; snapshot: SessionRegistrySnapshot } => ({
+		// F17 (SPE-51520): a named surface adds its signed identity attestation to the
+		// registry read. It is not repo-scoped — it attests the surface, not a repository —
+		// so it rides on every non-refused answer, including the empty and degraded ones.
+		const attestation = query.surface ? await this.identityAttestation(query.surface) : undefined;
+		const withAttestation = attestation ? { attestation } : {};
+		const empty = (): { ok: true; snapshot: SessionRegistrySnapshot; attestation?: IdentityAttestation } => ({
 			ok: true,
 			snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: false },
+			...withAttestation,
 		});
 		if (repos !== null && repos.length === 0) return empty();
-		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: true } };
+		if (this.index === null) return { ok: true, snapshot: { entries: [], conflicts: [], as_of: new Date().toISOString(), degraded: true }, ...withAttestation };
 		if (this.sessionRegistryReader === null) this.sessionRegistryReader = new SessionRegistry(this.index.sessionRegistry());
 		const snapshot = await this.sessionRegistryReader.current();
 		let entries = snapshot.entries;
 		const namedRepo = query.repo;
 		if (namedRepo !== null) entries = entries.filter((entry) => entry.repo !== null && entry.repo.toLowerCase() === namedRepo.toLowerCase());
 		if (repos !== null) entries = entries.filter((entry) => entry.repo !== null && repos.includes(entry.repo.toLowerCase()));
-		return { ok: true, snapshot: { ...snapshot, entries, conflicts: detectSessionConflicts(entries) } };
+		return { ok: true, snapshot: { ...snapshot, entries, conflicts: detectSessionConflicts(entries) }, ...withAttestation };
 	}
 
 	/**
@@ -10770,6 +10784,83 @@ export class Substrate {
 
 	verifyHandoffPacket(packet: unknown): HandoffVerdict {
 		return verifyHandoff(packet, this.config.handoffKeys);
+	}
+
+	/**
+	 * F17 (SPE-51520): the identity attestation for one surface, computed at issuance
+	 * from the fabric's own stores and signed with the coord_handoff key (see
+	 * `attestation.ts`). The track record's three sections are:
+	 *
+	 * - **verdicts** — conformance verdicts on the submissions this surface made
+	 *   (`conformance_submissions.submitted_by` = the surface), through the hosted
+	 *   conformance facade's own reads;
+	 * - **actions** — Session Lane work orders this surface claimed
+	 *   (`claimed_by` = the surface), through the queue's own read;
+	 * - **receipts** — the surface's ledger events, newest window first
+	 *   ({@link RECEIPTS_WINDOW} events, the event query's cap).
+	 *
+	 * No caller input reaches the counts: the only input is the surface name. A
+	 * store that cannot answer marks the attestation `degraded` rather than
+	 * quietly attesting a smaller record — and the flag is inside the signed
+	 * body, so a degraded attestation cannot be passed off as a complete one.
+	 */
+	async identityAttestation(surface: Surface): Promise<IdentityAttestation> {
+		let degraded = false;
+		let verdictIds: string[] = [];
+		let actionIds: string[] = [];
+		if (this.index === null) {
+			degraded = true;
+		} else {
+			try {
+				const conformance = this.index.conformance({});
+				const submissions = await conformance.submissions();
+				const verdicts: Array<{ id: string; at: string }> = [];
+				for (const submission of submissions) {
+					if (submission.submitted_by !== surface) continue;
+					for (const verdict of await conformance.verdicts({ submission_id: submission.submission_id })) {
+						verdicts.push({ id: verdict.verdict_id, at: verdict.evaluated_at });
+					}
+				}
+				verdicts.sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.at < b.at ? -1 : 1));
+				verdictIds = verdicts.map((verdict) => verdict.id);
+			} catch {
+				degraded = true;
+			}
+			try {
+				const model = await this.index.actionsQueue({}).queue({});
+				actionIds = model.orders
+					.filter((order) => order.claimed_by === surface)
+					.sort((a, b) => (a.opened_at === b.opened_at ? (a.order_id < b.order_id ? -1 : a.order_id > b.order_id ? 1 : 0) : a.opened_at < b.opened_at ? -1 : 1))
+					.map((order) => order.order_id);
+			} catch {
+				degraded = true;
+			}
+		}
+		const ledger = await this.queryEvents({ surface, order: "desc", limit: RECEIPTS_WINDOW });
+		if (ledger.error !== undefined || ledger.truncated) degraded = true;
+		const receiptIds = ledger.events.map((event) => event.id).reverse();
+		const signer = this.config.handoffKeyId
+			? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" }
+			: null;
+		const now = new Date();
+		const unsigned = buildAttestation({
+			surface,
+			track_record: buildTrackRecord({ verdict_ids: verdictIds, action_ids: actionIds, receipt_ids: receiptIds }),
+			degraded,
+			key_id: signer?.key_id ?? null,
+			now,
+		});
+		return signAttestation(unsigned, signer, now);
+	}
+
+	/**
+	 * Verify an identity attestation through the handoff verification machinery —
+	 * the same verifier `coord_handoff_verify` uses (see `attestation.ts`). Any
+	 * tool holding an attestation object can check it here, or through
+	 * `coord_handoff_verify` itself: the signature form is the handoff form.
+	 */
+	verifyAttestationObject(value: unknown): HandoffVerdict {
+		return verifyAttestation(value, this.config.handoffKeys);
 	}
 
 	/**

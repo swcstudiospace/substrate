@@ -3448,17 +3448,21 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"The live-session registry (phase 83, E1): which sessions are live for which worktree, as a view over the graph_nodes leases, the live_session_bindings and the worktrees registry — no new table. " +
 				"`entries` has one row per live session per worktree with its graph, lease state and the files it touches; `conflicts` names every (worktree, file) pair two or more live sessions touch, sorted. " +
 				"`degraded` is true when the index could not answer and the rows are last-known instead (an empty ambient answer loses nothing). " +
+				"Pass `surface` to add that surface's identity attestation (F17): its identity plus a track record computed at issuance from the fabric's own stores " +
+				"(conformance verdicts on its submissions, Session Lane work orders it claimed, its ledger events), signed with the coord_handoff HMAC key (key id `k1`) " +
+				"so any tool can verify it through `coord_handoff_verify`. The attestation says `degraded` when a store could not answer. " +
 				"A read: it changes nothing. Entries never carry a lease id.",
 			inputSchema: {
 				repo: z.string().optional().describe("owner/name, to read one repository's entries and conflicts."),
+				surface: surfaceSchema.optional().describe("a surface name, to add that surface's signed identity attestation to the answer."),
 			},
 			annotations: { readOnlyHint: true },
 		},
 		async (request) => {
 			const repo = typeof request.repo === "string" && request.repo.length > 0 ? request.repo : null;
-			const outcome = await substrate.sessionRegistrySnapshot({ repo }, callerSurface);
+			const outcome = await substrate.sessionRegistrySnapshot({ repo, surface: request.surface ?? null }, callerSurface);
 			if (!outcome.ok) return { ...json(outcome.body), isError: true };
-			return json(outcome.snapshot);
+			return json(outcome.attestation ? { ...outcome.snapshot, attestation: outcome.attestation } : outcome.snapshot);
 		},
 	);
 
