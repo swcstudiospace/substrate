@@ -296,6 +296,13 @@ export interface GovernanceDeps {
 	 * (the `lww` plan). Absent, nothing changes. Set only by a caller that owns the namespace, such as the lessons writer (MF30).
 	 */
 	supersedingSubjects?: readonly string[];
+	// phase-F18:begin
+	/**
+	 * Subject prefixes whose `fact` writes are versioned like a decision: the writer names the version it replaces (`expected_version`) and a stale one is a
+	 * `conflict`. Absent, nothing changes. Set only by a caller that owns the namespace, such as the planning-doc co-edit (F18).
+	 */
+	versionedSubjects?: readonly string[];
+	// phase-F18:end
 	// phase-123a:begin
 	/** `SUBSTRATE_WRITE_GUARD` (NF28): shadow records each verdict; enforce refuses a flagged text as `guard.injection`. Absent is off. */
 	guard?: WriteGuardDeps;
@@ -948,6 +955,11 @@ async function decide(
 		if (kind === "fact" && subject !== null && (subject.startsWith("corpus-digest:") || (deps.supersedingSubjects ?? []).some((prefix) => subject.startsWith(prefix)))) {
 			plan = { ...plan, resolve: "lww" };
 		}
+		// phase-F18:begin
+		if (kind === "fact" && subject !== null && (deps.versionedSubjects ?? []).some((prefix) => subject.startsWith(prefix))) {
+			plan = { ...plan, resolve: "versioned" };
+		}
+		// phase-F18:end
 		// Only a `verified-by-test` claim standing on a source event needs the ledger
 		// consulted, and only when no reviewer vouched for it — so an ordinary write pays
 		// nothing for this.

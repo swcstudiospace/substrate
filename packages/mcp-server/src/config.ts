@@ -857,6 +857,10 @@ export interface SubstrateConfig {
 	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
 	capabilityRouting: CapabilitySettings;
 	// phase-F6:end
+	// phase-F18:begin
+	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
+	planningCoedit: boolean;
+	// phase-F18:end
 	// phase-F12:begin
 	/** F12 (SPE-51530): the binary artefact store. Off by default (`SUBSTRATE_ARTEFACTS`). */
 	artefacts: ArtefactSettings;
@@ -1621,6 +1625,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F6:begin
 		capabilityRouting: capabilityRoutingOrRefuse(env),
 		// phase-F6:end
+		// phase-F18:begin
+		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
+		// phase-F18:end
 		// phase-F12:begin
 		artefacts: artefactsOrRefuse(env),
 		// phase-F12:end
