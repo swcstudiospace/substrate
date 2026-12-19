@@ -46,5 +46,5 @@ export function parseSectionText(text: unknown): ParseOutcome<string> {
 /** The section id of a planning-doc subject for `doc`, or null when the subject belongs to another document or namespace. */
 export function sectionOfSubject(doc: string, subject: string | undefined): string | null {
 	const prefix = `${PLANNING_DOC_PREFIX}${doc}#`;
-	return subject !== undefined && subject.startsWith(prefix) ? subject.slice(prefix.length) : null;
+	return subject?.startsWith(prefix) ? subject.slice(prefix.length) : null;
 }
