@@ -1,19 +1,19 @@
 {
-  "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
+  "briefHash": "869ac71a458efc204fa8587266f1630931f5bd11a2326440acf6fbd05e7d41df",
   "verdict": {
-    "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
+    "briefHash": "869ac71a458efc204fa8587266f1630931f5bd11a2326440acf6fbd05e7d41df",
     "repo": "swcstudiospace/substrate",
-    "pr": 392,
-    "headSha": "47640a77564a98eb19c92ff5916994d9af90ecbb",
+    "pr": 394,
+    "headSha": "ad36f9a7a0e2177f86b671b894b8c96559b71d0b",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,12 +22,34 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 394,
+        "headSha": "ad36f9a7a0e2177f86b671b894b8c96559b71d0b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/artefact-store.ts"
+        },
+        "title": "The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest manifests. Once a scope holds more than 200 artefacts, older artefacts drop out",
+        "body": "The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest manifests. Once a scope holds more than 200 artefacts, older artefacts drop out of the `used` sum, so the quota is undercounted and can be exceeded. Re-putting bytes whose manifest is older than the newest 200 also misses the dedupe and overwrites the original manifest, which contradicts the documented 'first manifest stands'.\n\nChain: 1) An authenticated surface with write access to a scope (an unregistered scope is open to any authenticated surface) stores 200 or more distinct artefacts. 2) `put` computes `used` from `existing`, which holds only the newest 200 manifests, so the bytes of older artefacts are no longer counted. 3) Each further put passes the quota check, and the total stored bytes grow without bound past SUBSTRATE_ARTEFACT_QUOTA_BYTES. 4) Re-putting the bytes of an old artefact is not detected as a dedupe, so it writes a new manifest over the existing key with a new owner and time, and emits a second `artefact.stored` note.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the code reads the 200-row-capped list for both quota accounting and dedupe, while the docs promise a per-scope total and first-manifest-wins semantics.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 15 files"
+        "detail": "3 parts across 13 files"
       },
       {
         "stage": "ember",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +74,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1797684924919,
-    "signature": "49b06167a2a46013f721693b214944f533b730bbd27e6f98ff66b1e5baecc0a7"
+    "synthesisAt": 1797692545761,
+    "signature": "b69dd3c87285c09036bfcb7f9ada243631ea72cd01d9640cc25eff2b32e667ee"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,12 +203,12 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 1,
     "openMinors": 4,
-    "openNits": 0,
+    "openNits": 1,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -205,7 +227,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,12 +237,16 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/artefact-store.ts|security|The per-scope quota and the dedupe check both read `store.list(scope, ARTEFACT_LIST_MAX)`, which is capped at 200 newest"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/greptime.ts|correctness|The new `graphIngest` doc comment says a read cut short can only drop later records. This read has no LIMIT and no trunc",
-      "packages/mcp-server/src/greptime.ts|security|`firstIngestTimes` queries `event_ingest` by `event_id` alone, with no `graph_id` or repository filter. The ids come fro",
-      "packages/mcp-server/src/greptime.ts|security|firstIngestTimes looks up event_ingest rows by event_id alone, with no graph_id predicate. A timestamp cut takes each tr",
-      "packages/mcp-server/src/loop-state-as-of.ts|correctness|`skipped_transitions` counts every refused row in the fetched window, but the reply's other fields describe only the eve"
+      "packages/mcp-server/src/artefact-store.ts|correctness|ArtefactStore.put() builds `existing` from list(scope, ARTEFACT_LIST_MAX), which caps the result at 200 rows. Both the q",
+      "packages/mcp-server/src/artefact-store.ts|correctness|Two concurrent artefact_put calls with the same bytes in the same scope can both pass the dedupe check before either wri",
+      "packages/mcp-server/src/artefact-store.ts|optimisation|list() reads the refs directory and filters by a scope-hash prefix, but `readdir` returns every manifest across all scop",
+      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|The flag-registry rows for SUBSTRATE_ARTEFACTS, SUBSTRATE_ARTEFACT_DIR, SUBSTRATE_ARTEFACT_MAX_BYTES and SUBSTRATE_ARTEF",
+      "packages/mcp-server/src/service.ts|correctness|The artefact.stored ledger note is sent with `.catch(() => undefined)`, so a failed ledger write is silent. The bytes an",
+      "packages/mcp-server/src/service.ts|security|artefact_put returns scope-level state to a caller that holds only a write grant on a registered scope. The dedupe flag "
     ]
   },
   "perLens": [
@@ -247,9 +273,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -261,7 +287,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-392-47640a77564a",
+    "runId": "ci-swcstudiospace/substrate-394-ad36f9a7a0e2",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

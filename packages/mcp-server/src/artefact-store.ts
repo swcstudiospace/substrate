@@ -2,17 +2,19 @@
  * Binary artefact store (Substrate 40 F12, SPE-51530): content-addressed bytes an agent hands to another through the fabric, scoped like memory.
  *
  * Bytes live in the existing `LocalBlobStore` (sha256-addressed, digest re-checked on every read, atomic fsynced writes). What this adds is the
- * reference: a manifest per (scope, digest) holding the name, media type, size, owner and time, so two scopes can hold the same bytes without
- * either learning the other has them, and a read is answered from the caller's scope only. A manifest is one small file written atomically
- * (temp + rename), so a crash leaves a whole manifest or none. Bytes without a manifest are unreachable. v1 is a single call capped at 4 MiB,
- * local disk only; there is no chunked upload and no remote store.
+ * reference: a manifest per (scope, digest) holding the name, media type, size, owner and time, under `refs/<scope hash>/<digest>.json`, so two
+ * scopes can hold the same bytes without either learning the other has them, a read is answered from the caller's scope only, and a list or put
+ * touches only its own scope's directory. A manifest is one small file written to a temp name and hard-linked into place, so a crash leaves a whole
+ * manifest or none and an existing manifest is never replaced: the first one for (scope, digest) stands. Puts to one scope are serialised in this
+ * process, so the dedupe and quota checks and the write are one step; the server is the directory's only writer. Bytes without a manifest are
+ * unreachable. v1 is a single call capped at 4 MiB, local disk only; there is no chunked upload and no remote store.
  *
  * The scope gate, the flag and the ledger note are the service's; this module is the storage and the input rules, and tests against a temp dir.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assertDigest, BlobStoreError, LocalBlobStore } from "./blob-store.ts";
+import { assertDigest, BlobStoreError, LocalBlobStore, sha256Digest } from "./blob-store.ts";
 import type { ParseOutcome } from "./repo-scope.ts";
 
 export const ARTEFACT_MAX_BYTES_DEFAULT = 4 * 1024 * 1024;
@@ -94,6 +96,10 @@ export class ArtefactStore {
 	readonly #blobs: LocalBlobStore;
 	readonly #refs: string;
 	readonly #quota: number | null;
+	/** Per-scope tail of the put queue: puts to one scope run one at a time, so check-then-write cannot interleave. */
+	readonly #queues = new Map<string, Promise<unknown>>();
+	/** Per-scope bytes held, read from disk once on the first quota check and kept current by each put after it. */
+	readonly #used = new Map<string, number>();
 
 	constructor(dir: string, options: { maxBytes: number; quotaBytes: number | null }) {
 		this.#blobs = new LocalBlobStore(join(dir, "blobs"), { maxBytes: options.maxBytes });
@@ -101,59 +107,87 @@ export class ArtefactStore {
 		this.#quota = options.quotaBytes;
 	}
 
-	#key(scope: string, digest: string): string {
-		return `${createHash("sha256").update(scope).digest("hex").slice(0, 24)}.${digest}.json`;
+	#scopeDir(scope: string): string {
+		return join(this.#refs, createHash("sha256").update(scope).digest("hex").slice(0, 24));
 	}
 
-	#prefix(scope: string): string {
-		return `${createHash("sha256").update(scope).digest("hex").slice(0, 24)}.`;
-	}
-
-	async #readManifest(file: string): Promise<ArtefactManifest | null> {
+	async #readManifest(path: string): Promise<ArtefactManifest | null> {
 		try {
-			return JSON.parse(await readFile(join(this.#refs, file), "utf8")) as ArtefactManifest;
+			return JSON.parse(await readFile(path, "utf8")) as ArtefactManifest;
 		} catch {
 			return null;
 		}
 	}
 
-	/** Every manifest of `scope`, newest first. The scope in the manifest is re-checked, so a prefix collision can never leak another scope's row. */
-	async list(scope: string, limit = ARTEFACT_LIST_MAX): Promise<ArtefactManifest[]> {
+	/** Every manifest of `scope`, unordered and uncapped. The scope in the manifest is re-checked, so a hash collision can never leak another scope's row. */
+	async #rows(scope: string): Promise<ArtefactManifest[]> {
+		const dir = this.#scopeDir(scope);
 		let files: string[];
 		try {
-			files = (await readdir(this.#refs)).filter((file) => file.startsWith(this.#prefix(scope)) && file.endsWith(".json"));
+			files = (await readdir(dir)).filter((file) => file.endsWith(".json") && !file.startsWith("."));
 		} catch {
 			return [];
 		}
 		const rows: ArtefactManifest[] = [];
 		for (const file of files) {
-			const row = await this.#readManifest(file);
+			const row = await this.#readManifest(join(dir, file));
 			if (row !== null && row.scope === scope) rows.push(row);
 		}
+		return rows;
+	}
+
+	/** The manifests of `scope`, newest first, at most `limit` (capped at ARTEFACT_LIST_MAX). */
+	async list(scope: string, limit = ARTEFACT_LIST_MAX): Promise<ArtefactManifest[]> {
+		const rows = await this.#rows(scope);
 		return rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)).slice(0, Math.max(1, Math.min(limit, ARTEFACT_LIST_MAX)));
 	}
 
-	/** Stores the bytes and a manifest for (scope, digest). The same bytes again in the same scope is a dedupe: the first manifest stands and nothing is added to the quota. */
+	/**
+	 * Stores the bytes and a manifest for (scope, digest). The same bytes again in the same scope is a dedupe: the first manifest stands and nothing is
+	 * added to the quota. The dedupe is a direct lookup of (scope, digest) and the quota counts every manifest of the scope, however many it holds.
+	 */
 	async put(scope: string, owner: string, input: { name: string; media_type: string; bytes: Uint8Array }, now: Date): Promise<PutOutcome> {
-		const existing = await this.list(scope, ARTEFACT_LIST_MAX);
-		const digestHint = new Bun.CryptoHasher("sha256").update(input.bytes).digest("hex");
-		const prior = existing.find((row) => row.digest === digestHint);
-		if (prior !== undefined) return { ok: true, manifest: prior, deduped: true };
-		if (this.#quota !== null) {
-			const used = existing.reduce((sum, row) => sum + row.bytes, 0);
-			if (used + input.bytes.byteLength > this.#quota) return { ok: false, error: "artefact-quota", problem: `this scope holds ${used} of its ${this.#quota} artefact bytes; ${input.bytes.byteLength} more does not fit` };
+		const run = (this.#queues.get(scope) ?? Promise.resolve()).then(() => this.#putNow(scope, owner, input, now));
+		const tail = run.catch(() => undefined);
+		this.#queues.set(scope, tail);
+		try {
+			return await run;
+		} finally {
+			if (this.#queues.get(scope) === tail) this.#queues.delete(scope);
 		}
-		const digest = await this.#blobs.put(input.bytes);
-		const manifest: ArtefactManifest = { scope, digest, name: input.name, media_type: input.media_type, bytes: input.bytes.byteLength, owner, created_at: now.toISOString() };
-		await mkdir(this.#refs, { recursive: true, mode: 0o700 });
-		const temp = join(this.#refs, `.tmp-${randomBytes(8).toString("hex")}`);
+	}
+
+	async #putNow(scope: string, owner: string, input: { name: string; media_type: string; bytes: Uint8Array }, now: Date): Promise<PutOutcome> {
+		const dir = this.#scopeDir(scope);
+		const digest = sha256Digest(input.bytes);
+		const path = join(dir, `${digest}.json`);
+		const prior = await this.#readManifest(path);
+		if (prior !== null && prior.scope === scope) return { ok: true, manifest: prior, deduped: true };
+		const size = input.bytes.byteLength;
+		let used = 0;
+		if (this.#quota !== null) {
+			used = this.#used.get(scope) ?? (await this.#rows(scope)).reduce((sum, row) => sum + row.bytes, 0);
+			this.#used.set(scope, used);
+			if (used + size > this.#quota) return { ok: false, error: "artefact-quota", problem: `this scope holds ${used} of its ${this.#quota} artefact bytes; ${size} more does not fit` };
+		}
+		await this.#blobs.put(input.bytes);
+		const manifest: ArtefactManifest = { scope, digest, name: input.name, media_type: input.media_type, bytes: size, owner, created_at: now.toISOString() };
+		await mkdir(dir, { recursive: true, mode: 0o700 });
+		const temp = join(dir, `.tmp-${randomBytes(8).toString("hex")}`);
 		try {
 			await writeFile(temp, JSON.stringify(manifest), { mode: 0o600 });
-			await rename(temp, join(this.#refs, this.#key(scope, digest)));
+			// link, not rename: it fails rather than replace a manifest already in place, so the first one always stands.
+			await link(temp, path);
 		} catch (error) {
-			await unlink(temp).catch(() => undefined);
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+				const first = await this.#readManifest(path);
+				if (first !== null && first.scope === scope) return { ok: true, manifest: first, deduped: true };
+			}
 			throw error;
+		} finally {
+			await unlink(temp).catch(() => undefined);
 		}
+		if (this.#quota !== null) this.#used.set(scope, used + size);
 		return { ok: true, manifest, deduped: false };
 	}
 
@@ -163,7 +197,7 @@ export class ArtefactStore {
 	 */
 	async get(scope: string, digest: string): Promise<{ manifest: ArtefactManifest; bytes: Uint8Array } | null> {
 		assertDigest(digest);
-		const manifest = await this.#readManifest(this.#key(scope, digest));
+		const manifest = await this.#readManifest(join(this.#scopeDir(scope), `${digest}.json`));
 		if (manifest === null || manifest.scope !== scope) return null;
 		const bytes = await this.#blobs.get(digest);
 		return bytes === null ? null : { manifest, bytes };

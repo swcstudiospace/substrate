@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ArtefactStore, BlobStoreError, parseArtefactSettings, parsePut } from "./artefact-store.ts";
+import { ARTEFACT_LIST_MAX, ArtefactStore, BlobStoreError, parseArtefactSettings, parsePut } from "./artefact-store.ts";
 
 let dir = "";
 beforeEach(async () => {
@@ -76,6 +76,26 @@ describe("store", () => {
 		expect(await store.put("agent:omp", "omp", put("b", "6789"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
 		expect((await store.put("agent:muse", "muse", put("b", "6789"), NOW)).ok).toBe(true);
 		expect(await store.list("agent:omp")).toHaveLength(1);
+	});
+
+	test("past the list cap the quota still counts every artefact and the dedupe still finds the first manifest", async () => {
+		const count = ARTEFACT_LIST_MAX + 50;
+		const first = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: count * 3 });
+		for (let i = 0; i < count; i++) expect((await first.put("agent:omp", "omp", put(`n${i}`, String(i).padStart(3, "0")), new Date(NOW.getTime() + i * 1000))).ok).toBe(true);
+		const reopened = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: count * 3 });
+		expect(await reopened.put("agent:omp", "omp", put("over", "zzz"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
+		expect(await reopened.put("agent:omp", "muse", put("again", "000"), new Date(NOW.getTime() + 10_000_000))).toMatchObject({ ok: true, deduped: true, manifest: { name: "n0", created_at: NOW.toISOString() } });
+	});
+
+	test("concurrent puts of the same bytes store one manifest, and concurrent distinct puts never pass the quota", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: 10 });
+		const same = await Promise.all(Array.from({ length: 5 }, (_, i) => store.put("agent:omp", "omp", put(`same${i}`, "12345"), new Date(NOW.getTime() + i * 1000))));
+		expect(same.filter((outcome) => outcome.ok && !outcome.deduped)).toHaveLength(1);
+		const kept = (await store.list("agent:omp"))[0];
+		expect(same.every((outcome) => outcome.ok && outcome.manifest.created_at === kept?.created_at)).toBe(true);
+		const distinct = await Promise.all(["aaaa", "bbbb", "cccc"].map((text) => store.put("agent:omp", "omp", put(text, text), NOW)));
+		expect(distinct.filter((outcome) => outcome.ok)).toHaveLength(1);
+		expect((await store.list("agent:omp")).reduce((sum, row) => sum + row.bytes, 0)).toBe(9);
 	});
 
 	test("a blob tampered on disk is refused on read, never served", async () => {

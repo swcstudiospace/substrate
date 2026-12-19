@@ -42,7 +42,7 @@ describe("round trip and the ledger note", () => {
 	test("a put at the caller's own scope is read back by digest; the note carries the digest and size, never the name or bytes", async () => {
 		const { substrate, ledger } = world();
 		const put = await substrate.artefactPut("omp", { name: "secret-plan.txt", media_type: "text/plain", content_base64: b64("hello bytes") });
-		expect(put).toMatchObject({ status: 200, body: { ok: true, scope: "agent:omp", bytes: 11, deduped: false } });
+		expect(put).toMatchObject({ status: 200, body: { ok: true, scope: "agent:omp", bytes: 11, deduped: false, noted: true } });
 		const digest = put.body.digest as string;
 		const got = await substrate.artefactGet("omp", { digest });
 		expect(Buffer.from(got.body.content_base64 as string, "base64").toString()).toBe("hello bytes");

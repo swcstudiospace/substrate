@@ -8158,10 +8158,13 @@ export class Substrate {
 		if (outcome === null || outcome instanceof BlobStoreError) return { status: 503, body: { ok: false, error: "artefacts-unavailable", problem: "the artefact store could not write it; nothing was stored" } };
 		if (!outcome.ok) return { status: 413, body: { ok: false, error: outcome.error, problem: outcome.problem } };
 		const m = outcome.manifest;
+		let noted: { noted: boolean } | null = null;
 		if (!outcome.deduped) {
-			await this.emit({ surface: callerSurface, kind: "note", summary: `artefact stored at ${m.scope}`, payload: { action: "artefact.stored", scope: m.scope, digest: m.digest, bytes: m.bytes, media_type: m.media_type } }).catch(() => undefined);
+			const written = await this.emit({ surface: callerSurface, kind: "note", summary: `artefact stored at ${m.scope}`, payload: { action: "artefact.stored", scope: m.scope, digest: m.digest, bytes: m.bytes, media_type: m.media_type } }).catch(() => null);
+			noted = { noted: written?.stored === true };
+			if (!noted.noted) process.stderr.write(`[substrate] artefacts: ${m.digest} at ${m.scope} is stored but its artefact.stored event was not; a repeat put dedupes and emits nothing, so record it by hand\n`);
 		}
-		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: outcome.deduped } };
+		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: outcome.deduped, ...noted } };
 	}
 
 	/** `artefact_get` (F12): the bytes of one digest at a scope the caller may read. A digest this scope does not hold is not-found whichever scope holds it. A blob that fails its digest check is refused, never served. */
