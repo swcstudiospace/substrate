@@ -68,6 +68,9 @@ import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F5:begin
 import { type CourtMode, parseCourtMode } from "./court.ts";
 // phase-F5:end
+// phase-F22:begin
+import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
+// phase-F22:end
 // phase-F34:begin
 import { type CrewMode, parseCrewMode, parseCrewPhaseRequires } from "./crew-loops.ts";
 import type { LoopPhase } from "./loop-event.ts";
@@ -886,6 +889,11 @@ export interface SubstrateConfig {
 	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
 	planningCoedit: boolean;
 	// phase-F18:end
+	// phase-F22:begin
+	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
+	fsmContract: FsmMode;
+	fsmContractBindings: ReadonlyMap<string, FsmBinding>;
+	// phase-F22:end
 	// phase-F34:begin
 	/** F34 (SPE-51552): multi-agent loop crews. Off by default (`SUBSTRATE_CREW_LOOPS`); the operator-declared per-phase capability requirements (`SUBSTRATE_CREW_PHASE_REQUIRES`). */
 	crewLoops: CrewMode;
@@ -1399,6 +1407,15 @@ function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLen
 }
 // phase-F16:end
 
+// phase-F22:begin
+/** The repository to table bindings from the environment; a malformed value refuses the boot. */
+function fsmBindingsOrRefuse(env: Record<string, string | undefined>): Map<string, FsmBinding> {
+	const parsed = parseFsmBindings(env.SUBSTRATE_FSM_CONTRACT_BINDINGS);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F22:end
+
 // phase-F34:begin
 /** The per-phase requirements from the environment; a malformed value refuses the boot. */
 function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map<LoopPhase, string[]> {
@@ -1688,6 +1705,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:begin
 		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
 		// phase-F18:end
+		// phase-F22:begin
+		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
+		fsmContractBindings: fsmBindingsOrRefuse(env),
+		// phase-F22:end
 		// phase-F34:begin
 		crewLoops: parseCrewMode(env.SUBSTRATE_CREW_LOOPS),
 		crewPhaseRequires: crewPhaseRequiresOrRefuse(env),

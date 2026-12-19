@@ -75,8 +75,12 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): a section write is a governed memory write, a read is gated like a memory read; both recorded before they run.
 	"planning_section_write",
 	"planning_section_read",
+	// F22 (SPE-51540): publishing stores a submission, a verdict and a pin; recorded before it runs. fsm_contract_status is a read below.
+	"fsm_contract_publish",
 	// F34 (SPE-51552): declaring a crew writes graph nodes and edges; recorded before it runs. crew_status is a read below.
 	"crew_declare",
+	// F22 (SPE-51540): a read of a table's publication status; inspection only.
+	"fsm_contract_status",
 	// F34 (SPE-51552): a read of a crew's phases, holders and seams; inspection only, like `graph_get`.
 	"crew_status",
 	// F23 (SPE-51541): a read of whether a lease is still current; inspection only, like `graph_get`.
