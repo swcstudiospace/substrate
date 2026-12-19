@@ -3676,7 +3676,8 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		{
 			title: "Acknowledge a handoff you received",
 			description:
-				"Handoff v2 (F4, SPE-51529): the receiver confirms it took a handoff. The packet must exist, verify and name you as its receiver; every other case answers the same not-found. " +
+				"Handoff v2 (F4, SPE-51529): the receiver confirms it took a handoff. The packet must exist, verify and name you as its receiver; past the flag, " +
+				"authentication and argument checks, every other case answers the same not-found. " +
 				"The acknowledgement is a ledger note signed with the same key as the packet, so the sender and any reader can verify it. Answers `handoff-v2-disabled` while SUBSTRATE_HANDOFF_V2 is off.",
 			inputSchema: {
 				graph_id: z.string().describe("The graph the handoff was recorded under."),

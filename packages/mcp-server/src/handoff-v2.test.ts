@@ -61,13 +61,16 @@ describe("acknowledgement", () => {
 	}
 	const give = (substrate: Substrate) => substrate.handoff({ to: { surface: "muse", session_id: null }, goal: "ship F4", graph_id: "g-1", from: { surface: "omp", session_id: "s-omp" }, v2: { decisions: ["use CAS"], open_threads: ["docs owner"] } });
 
-	test("with the flag on the packet carries decisions, threads and server-read receipts; off it is the v1 packet", async () => {
+	test("with the flag on the packet carries decisions, threads and server-read receipts; off a v2 handoff is refused and nothing is recorded", async () => {
 		const on = service({ SUBSTRATE_HANDOFF_V2: "on" });
 		const sent = await give(on.substrate);
 		expect(sent.packet.v2).toMatchObject({ decisions: ["use CAS"], open_threads: ["docs owner"] });
 		expect(sent.packet.v2?.receipts.every((id) => typeof id === "string")).toBe(true);
 		const off = service({});
-		expect("v2" in (await give(off.substrate)).packet).toBe(false);
+		const refused = await give(off.substrate);
+		expect(refused).toMatchObject({ stored: false, signed: false, error: "handoff-v2-disabled" });
+		expect("v2" in refused.packet).toBe(false);
+		expect(off.written).toEqual([]);
 	});
 
 	test("only the named receiver may acknowledge: anyone else, an unknown id and an unauthenticated caller get the same refusal or not-found", async () => {

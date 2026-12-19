@@ -4,7 +4,7 @@ Substrate 40, SPE-51529. A handoff packet that carries what a receiver needs bey
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `SUBSTRATE_HANDOFF_V2` | off | `on` lets `coord_handoff` carry `decisions` and `open_threads` and enables `coord_handoff_ack`. Off, `coord_handoff` refuses those arguments (`handoff-v2-disabled`, nothing recorded) and writes the v1 packet exactly as before. |
+| `SUBSTRATE_HANDOFF_V2` | off | `on` lets `coord_handoff` (and REST `POST /handoff`) carry `decisions` and `open_threads` and enables `coord_handoff_ack`. Off, a handoff carrying those arguments is refused (`handoff-v2-disabled`, nothing recorded); one without them writes the v1 packet exactly as before. |
 
 ## The packet
 
@@ -18,4 +18,4 @@ A packet without a `v2` block is the v1 packet byte for byte (no `v2` field), so
 
 ## Acknowledgement
 
-`coord_handoff_ack { graph_id, handoff_id, note? }`: the receiver confirms it took the handoff. The packet must exist under the graph, verify (a forged or altered packet is not acknowledged) and name the caller as its receiver; every other case answers the same `not-found`. The acknowledgement is a ledger `note` (`action: "handoff.ack"`) signed with the same key as the packet, so the sender and any reader can verify it with `coord_handoff_verify`. The graph's repository must be granted to the caller.
+`coord_handoff_ack { graph_id, handoff_id, note? }`: the receiver confirms it took the handoff. With the flag off it answers `handoff-v2-disabled`; an unauthenticated caller is refused (`handoff-ack-unauthenticated`) and a request without `graph_id` and `handoff_id` is invalid (`handoff-ack-invalid`). Past those checks, the packet must exist under the graph, verify (a forged or altered packet is not acknowledged) and name the caller as its receiver; every other case answers the same `not-found`. An acknowledgement the ledger will not take answers `handoff-ack-unavailable`. The acknowledgement is a ledger `note` (`action: "handoff.ack"`) signed with the same key as the packet, so the sender and any reader can verify it with `coord_handoff_verify`. The graph's repository must be granted to the caller.

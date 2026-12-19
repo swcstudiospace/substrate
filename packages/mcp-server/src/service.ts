@@ -11504,6 +11504,40 @@ export class Substrate {
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
 
+	// phase-F4:begin
+	/** The sender's newest ledger event ids for its session, read by the substrate: the receipts a v2 packet carries. A ledger that cannot answer is no receipts, never a guess. */
+	private async handoffReceipts(sessionId: string | null): Promise<string[]> {
+		if (this.greptime === null || sessionId === null) return [];
+		try {
+			const rows = await this.greptime.queryEvents({ match: { session_id: sessionId }, includePayload: false, limit: 5, order: "desc" });
+			return rows.flatMap((row) => (typeof row.id === "string" ? [row.id] : []));
+		} catch {
+			return [];
+		}
+	}
+
+	/**
+	 * `coord_handoff_ack` (F4): the receiver confirms it took a handoff. Off, it answers handoff-v2-disabled; an unauthenticated caller is refused
+	 * (handoff-ack-unauthenticated) and a request without graph_id and handoff_id is invalid (handoff-ack-invalid). Past those, the packet must exist,
+	 * verify (a forged or altered one is not acked) and name the caller as its receiver; every other case answers the same not-found. The ack is a
+	 * signed ledger note (same key as the packet), so the sender and any reader can verify it.
+	 */
+	async handoffAck(callerSurface: Surface | null, input: { graph_id?: unknown; handoff_id?: unknown; note?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.handoffV2) return { status: 503, body: { ok: false, error: "handoff-v2-disabled", problem: "handoff acknowledgements are off: set SUBSTRATE_HANDOFF_V2=on" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "handoff-ack-unauthenticated", problem: "acknowledging a handoff needs an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || typeof input.handoff_id !== "string") return { status: 400, body: { ok: false, error: "handoff-ack-invalid", problem: "graph_id and handoff_id are required" } };
+		const listed = (await this.handoffsForGraph(input.graph_id)).find((entry) => entry.packet?.handoff_id === input.handoff_id);
+		const packet = listed?.packet ?? null;
+		if (listed === undefined || packet === null || !listed.verdict.ok || packet.to.surface !== callerSurface) return { status: 404, body: { ok: false, error: "not-found" } };
+		const note = typeof input.note === "string" ? redact(input.note.trim()).slice(0, 400) : "";
+		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
+		const ack = signHandoff({ action: "handoff.ack", handoff_id: packet.handoff_id, from: packet.from.surface, acked_by: callerSurface, packet_event_id: listed.event_id, note, signature: null as HandoffPacket["signature"] }, signer);
+		const stored = await this.emit({ surface: callerSurface, kind: "note", summary: `handoff ${packet.handoff_id} acknowledged by ${callerSurface}`, graph_id: input.graph_id, payload: { ...ack } }).catch(() => null);
+		if (stored === null || !stored.stored) return { status: 503, body: { ok: false, error: "handoff-ack-unavailable", problem: "the acknowledgement could not be recorded" } };
+		return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: ack.signature !== null, event_id: stored.event.id } };
+	}
+	// phase-F4:end
+
 	/**
 	 * Record a signed handoff packet.
 	 *
@@ -11534,38 +11568,6 @@ export class Substrate {
 	 * take the event, `lease_released` reports the release that actually happened,
 	 * and `gaps` names what a receiver will find missing.
 	 */
-	// phase-F4:begin
-	/** The sender's newest ledger event ids for its session, read by the substrate: the receipts a v2 packet carries. A ledger that cannot answer is no receipts, never a guess. */
-	private async handoffReceipts(sessionId: string | null): Promise<string[]> {
-		if (this.greptime === null || sessionId === null) return [];
-		try {
-			const rows = await this.greptime.queryEvents({ match: { session_id: sessionId }, includePayload: false, limit: 5, order: "desc" });
-			return rows.flatMap((row) => (typeof row.id === "string" ? [row.id] : []));
-		} catch {
-			return [];
-		}
-	}
-
-	/**
-	 * `coord_handoff_ack` (F4): the receiver confirms it took a handoff. The packet must exist, verify (a forged or altered one is not acked) and name the caller as its
-	 * receiver; everything else answers the same not-found. The ack is a signed ledger note (same key as the packet), so the sender and any reader can verify it.
-	 */
-	async handoffAck(callerSurface: Surface | null, input: { graph_id?: unknown; handoff_id?: unknown; note?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
-		if (!this.config.handoffV2) return { status: 503, body: { ok: false, error: "handoff-v2-disabled", problem: "handoff acknowledgements are off: set SUBSTRATE_HANDOFF_V2=on" } };
-		if (callerSurface === null) return { status: 401, body: { ok: false, error: "handoff-ack-unauthenticated", problem: "acknowledging a handoff needs an authenticated surface" } };
-		if (typeof input.graph_id !== "string" || typeof input.handoff_id !== "string") return { status: 400, body: { ok: false, error: "handoff-ack-invalid", problem: "graph_id and handoff_id are required" } };
-		const listed = (await this.handoffsForGraph(input.graph_id)).find((entry) => entry.packet?.handoff_id === input.handoff_id);
-		const packet = listed?.packet ?? null;
-		if (listed === undefined || packet === null || !listed.verdict.ok || packet.to.surface !== callerSurface) return { status: 404, body: { ok: false, error: "not-found" } };
-		const note = typeof input.note === "string" ? redact(input.note.trim()).slice(0, 400) : "";
-		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
-		const ack = signHandoff({ action: "handoff.ack", handoff_id: packet.handoff_id, from: packet.from.surface, acked_by: callerSurface, packet_event_id: listed.event_id, note, signature: null as HandoffPacket["signature"] }, signer);
-		const stored = await this.emit({ surface: callerSurface, kind: "note", summary: `handoff ${packet.handoff_id} acknowledged by ${callerSurface}`, graph_id: input.graph_id, payload: { ...ack } }).catch(() => null);
-		if (stored === null || !stored.stored) return { status: 503, body: { ok: false, error: "handoff-ack-unavailable", problem: "the acknowledgement could not be recorded" } };
-		return { status: 200, body: { ok: true, handoff_id: packet.handoff_id, acked_by: callerSurface, signed: ack.signature !== null, event_id: stored.event.id } };
-	}
-	// phase-F4:end
-
 	async handoff(
 		input: Omit<HandoffInput, "prev_event_hash" | "from"> & {
 			/** The authenticated sender. The transport supplies this, not the request body. */
@@ -11598,7 +11600,9 @@ export class Substrate {
 		}
 
 		// phase-F4:begin
-		const v2 = this.config.handoffV2 && input.v2 !== undefined ? { ...input.v2, receipts: await this.handoffReceipts(sessionId) } : undefined;
+		// Off, a v2 block is refused rather than silently dropped, as coord_handoff refuses it: nothing is signed, stored or released.
+		const v2Refused = input.v2 !== undefined && !this.config.handoffV2;
+		const v2 = !v2Refused && input.v2 !== undefined ? { ...input.v2, receipts: await this.handoffReceipts(sessionId) } : undefined;
 		// phase-F4:end
 		const built = buildHandoff({
 			...input,
@@ -11608,7 +11612,7 @@ export class Substrate {
 			prev_event_hash: prev,
 			handover_lease_id: input.handover_lease_id ?? null,
 		});
-		if (tipError !== null) {
+		if (tipError !== null || v2Refused) {
 			// Nothing is signed, stored or released: the packet is handed back unsigned, as on any
 			// refused write, and the sender keeps its lease.
 			const unsigned = signHandoff(built, null);
@@ -11618,7 +11622,7 @@ export class Substrate {
 				stored: false,
 				event: null,
 				gaps: handoffGaps(unsigned),
-				error: `chain tip unreadable: ${tipError}`,
+				error: v2Refused ? "handoff-v2-disabled" : `chain tip unreadable: ${tipError}`,
 			};
 		}
 		const signer = this.config.handoffKeyId
