@@ -774,6 +774,10 @@ export class SteeringInbox {
 			return { truncated: false, errorCode: null };
 		}
 		const { entries, truncated } = result.value;
+		// The id, queue-time and deadline checks below only choose which entries to offer; they are not the validation.
+		// doRestore parses every offered entry with SteeringRestoreEntrySchema (the strict SteeringDirectiveSchema, body
+		// redaction, the acknowledgement shape) and skips any that fails, and it re-applies the agent-author governance,
+		// so a malformed or no-longer-permitted row from the log is skipped, never loaded into the inbox.
 		this.doRestore(
 			entries.filter((entry) => {
 				const id = wellFormedDirectiveId(entry);
@@ -781,7 +785,8 @@ export class SteeringInbox {
 				return id !== null && !this.records.has(id) && queuedAtMs !== null && nowMs - queuedAtMs >= ttlMs;
 			}),
 		);
-		// A page whose last directive names no new cursor cannot be walked past; the next pass starts again from the oldest.
+		// The next pass reads after the page's last entry that names a cursor, so a malformed tail row does not send the walk back
+		// to the oldest and strand every directive after it. Only a page in which no entry names one starts again from the oldest.
 		this.readBackCursor = truncated ? cursorAfter(entries, after) : null;
 		if (!truncated) this.lastReadBackMs = nowMs;
 		return { truncated, errorCode: null };
@@ -1054,17 +1059,24 @@ function entryQueuedAtMs(entry: unknown): number | null {
 	return Number.isSafeInteger(entry.queuedAtMs) ? (entry.queuedAtMs as number) : null;
 }
 
-/** The cursor after the last entry of a read page, or null when that entry names none or it does not move past `previous`. */
+/**
+ * The cursor after the last entry of a read page that names one (a well-formed id and a non-negative integer creation time),
+ * or null when no entry does or the one found does not move past `previous`. A malformed entry at the page's end is passed
+ * over, so the next page starts after the last sound entry and reaches the rows beyond the malformed one.
+ */
 function cursorAfter(entries: readonly unknown[], previous: SteeringOpenReadCursor | null): SteeringOpenReadCursor | null {
-	const last = entries[entries.length - 1];
-	const directiveId = wellFormedDirectiveId(last);
-	if (directiveId === null || typeof last !== "object" || last === null || !("directive" in last)) return null;
-	const { directive } = last;
-	if (typeof directive !== "object" || directive === null || !("createdAtMs" in directive)) return null;
-	const { createdAtMs } = directive;
-	if (typeof createdAtMs !== "number" || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) return null;
-	if (previous !== null && previous.createdAtMs === createdAtMs && previous.directiveId === directiveId) return null;
-	return { createdAtMs, directiveId };
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index];
+		const directiveId = wellFormedDirectiveId(entry);
+		if (directiveId === null || typeof entry !== "object" || entry === null || !("directive" in entry)) continue;
+		const { directive } = entry;
+		if (typeof directive !== "object" || directive === null || !("createdAtMs" in directive)) continue;
+		const { createdAtMs } = directive;
+		if (typeof createdAtMs !== "number" || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) continue;
+		if (previous !== null && previous.createdAtMs === createdAtMs && previous.directiveId === directiveId) return null;
+		return { createdAtMs, directiveId };
+	}
+	return null;
 }
 
 function fail<T>(error: SteeringError): SteeringResult<T> {

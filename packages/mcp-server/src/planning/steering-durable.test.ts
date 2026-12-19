@@ -753,6 +753,28 @@ describe("acknowledgement deadline", () => {
 		expect(reads[2]).toEqual({ limit: STEERING_READ_BACK_LIMIT });
 	});
 
+	test("a malformed row at the end of a truncated page does not send the read-back walk back to the oldest", async () => {
+		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
+		const held = directive({ id: "d-1" });
+		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
+			{ entries: [{ directive: held, queuedAtMs: T0 + TTL }, { directive: { id: "not a valid id" }, queuedAtMs: T0 }], truncated: true },
+			{ entries: [{ directive: directive({ id: "d-2" }), queuedAtMs: T0 }], truncated: false },
+		];
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async (options): Promise<SteeringOpenReadResult> => {
+				reads.push(options);
+				return { ok: true, value: answers[reads.length - 1] ?? { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
+
+		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ expired: [], readBackTruncated: true });
+		expect(await inbox.expireStale(T0 + TTL + 1)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
+		expect(reads[1]).toEqual({ limit: STEERING_READ_BACK_LIMIT, after: { createdAtMs: 1_000, directiveId: "d-1" } });
+	});
+
 	test("two processes expiring one directive write one row; the second sees a same-payload repeat and succeeds", async () => {
 		const sql = new DurableSql();
 		const clock = new ManualClock(T0);
