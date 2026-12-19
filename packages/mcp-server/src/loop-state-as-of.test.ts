@@ -83,6 +83,12 @@ describe("assembleAsOf", () => {
 		expect(assembleAsOf("g1", events, false, 0, { as_of_seq: 1, compare_to: { as_of: "nope" } }, NOW)).toMatchObject({ ok: false, error: "as-of-invalid" });
 		expect(assembleAsOf("g1", events, true, 0, { as_of_seq: 1 }, NOW)).toMatchObject({ ok: false, error: "as-of-unavailable" });
 	});
+	test("a timestamp cut over a transition with no ingest time is unavailable; a seq cut still answers", () => {
+		const unrecorded = [...events, tr("D", 6, "new", "running", "2026-12-19T00:00:00.000Z", "execute", null)];
+		expect(assembleAsOf("g1", unrecorded, false, 0, { as_of: "2026-12-19T04:30:00Z" }, NOW)).toMatchObject({ ok: false, error: "as-of-unavailable" });
+		expect(assembleAsOf("g1", unrecorded, false, 0, { as_of_seq: 6, compare_to: { as_of: "2026-12-19T04:30:00Z" } }, NOW)).toMatchObject({ ok: false, error: "as-of-unavailable" });
+		expect(assembleAsOf("g1", unrecorded, false, 0, { as_of_seq: 6 }, NOW)).toMatchObject({ ok: true, body: { events_in_cut: 6 } });
+	});
 });
 
 // ── graph_state_as_of through a real MCP client ─────────────────────────────

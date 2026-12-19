@@ -117,8 +117,9 @@ export type AsOfReply = { ok: true; body: Record<string, unknown> } | { ok: fals
 
 /**
  * The reply for one request over a graph's fetched transitions. `truncated` is whether the fetch hit its cap: a cut over a partial window would
- * be wrong, so it is refused. `skipped` counts the recorded transitions the parser refused; they are not in the fold, and the reply says how many.
- * `compare_to` names the earlier cut the `diff` runs from.
+ * be wrong, so it is refused. A timestamp cut (the cut or `compare_to`) is refused the same way when a fetched transition has no ingest time:
+ * its ingest record is missing or was not read, so where it falls against the cut is unknown. `skipped` counts the recorded transitions the
+ * parser refused; they are not in the fold, and the reply says how many. `compare_to` names the earlier cut the `diff` runs from.
  */
 export function assembleAsOf(graphId: string, events: readonly AsOfEvent[], truncated: boolean, skipped: number, request: AsOfRequest, nowMs: number): AsOfReply {
 	const cut = parseCut(request, nowMs);
@@ -130,6 +131,10 @@ export function assembleAsOf(graphId: string, events: readonly AsOfEvent[], trun
 		compare = parsed.value;
 	}
 	if (truncated) return { ok: false, error: "as-of-unavailable", problem: "the graph has more transitions than one read holds, so a state as of a cut cannot be answered exactly" };
+	if (cut.value.basis === "ts" || compare?.basis === "ts") {
+		const unstamped = events.filter((event) => event.ingested_ms === null).length;
+		if (unstamped > 0) return { ok: false, error: "as-of-unavailable", problem: `${unstamped} transition${unstamped === 1 ? " has" : "s have"} no ingest record read, so a timestamp cut cannot be answered exactly; as_of_seq can` };
+	}
 	const at = stateAsOf(events, cut.value);
 	const body: Record<string, unknown> = {
 		graph_id: graphId,

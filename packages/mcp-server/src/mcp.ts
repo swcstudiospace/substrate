@@ -1558,7 +1558,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				"Time-travel for loop state (F7, SPE-51535, with F36 folded in): each node's state and phase as of `as_of` (an ISO instant) or `as_of_seq` (a transition number), " +
 				"folded from the graph's recorded transitions with the same projection the live graph uses. With `compare_to` (another cut) the reply carries a `diff` of the nodes " +
 				"whose state changed since. The reply names its `cut.basis`: a timestamp cut reads when the ledger recorded each transition, not the writer-supplied `wall_ts`. Structure is not " +
-				"included. A graph with more transitions than one read holds is refused as as-of-unavailable. Part of the one as-of surface: answers `as-of-disabled` while " +
+				"included. A graph with more transitions than one read holds is refused as as-of-unavailable, as is a timestamp cut over a transition with no ingest record read. Part of the one as-of surface: answers `as-of-disabled` while " +
 				"SUBSTRATE_RECALL_AS_OF is off. A read: it changes nothing.",
 			inputSchema: {
 				graph_id: z.string(),
