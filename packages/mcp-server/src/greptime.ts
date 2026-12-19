@@ -2221,17 +2221,19 @@ export class GreptimeClient {
 	}
 
 	/**
-	 * One event's first ingest record, for verify's hour report.
+	 * One event's first ingest record, for verify's hour report and a
+	 * `graph_state_as_of` timestamp cut.
 	 *
 	 * Read by the stored (normalised) graph id; an event's hour is its first
 	 * record's. Duplicate records for one event collapse to the earliest
 	 * `ingested_at` here (D27-10 first-record rule), so a retried record can
-	 * never move an event into a later hour.
+	 * never move an event into a later hour. Read in `ingested_at` order, so a
+	 * read cut short anywhere can only drop an event's later records, never its
+	 * first: an event is either stamped with its first record or not stamped.
 	 */
-
 	async graphIngest(storedGraphId: string): Promise<GraphIngestRecord[]> {
 		const rows = await this.sql(
-			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)}`,
+			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)} ORDER BY "ingested_at" ASC, "event_id" ASC`,
 		);
 		const first = new Map<string, GraphIngestRecord>();
 		for (const row of rows) {
