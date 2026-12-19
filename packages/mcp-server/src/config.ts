@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F5:begin
+import { type CourtMode, parseCourtMode } from "./court.ts";
+// phase-F5:end
 // phase-F2:begin
 import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
 // phase-F2:end
@@ -856,6 +859,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F5:begin
+	/** F5 (SPE-51533): the contradiction court. Off by default (`SUBSTRATE_MEMORY_COURT`). */
+	memoryCourt: CourtMode;
+	// phase-F5:end
 	// phase-F2:begin
 	/** F2 (SPE-51528): programme blackboards. Off by default (`SUBSTRATE_BLACKBOARD`). */
 	blackboard: BlackboardMode;
@@ -1637,6 +1644,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F5:begin
+		memoryCourt: parseCourtMode(env.SUBSTRATE_MEMORY_COURT),
+		// phase-F5:end
 		// phase-F2:begin
 		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
 		// phase-F2:end

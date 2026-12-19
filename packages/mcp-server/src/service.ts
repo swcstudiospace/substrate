@@ -505,6 +505,9 @@ import { buildReceipt, parseNote, parseSelector, planDigest, planEntry, type For
 // phase-F6:begin
 import { claimVerdict, requirementsOf, routeFor } from "./capability-routing.ts";
 // phase-F6:end
+// phase-F5:begin
+import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds, encodeCase, isCaseId, outcomeText, parseOutcome, parseQuestion, parseRefs, PRECEDENT_SUBJECT_PREFIX, precedentText, REASON_MAX, refText, type CaseRecord } from "./court.ts";
+// phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
 // phase-F2:end
@@ -5161,14 +5164,14 @@ export class Substrate {
 		});
 		const links: LedgerLinkOptions = { graphLinked: request.graph_linked, causal: request.causal };
 		// F14: a page must not carry entries from a registered scope the caller holds no read grant for.
-		const visiblePage: MemorySearchPageReply = { ...page, entries: page.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")) };
+		const visiblePage: MemorySearchPageReply = { ...page, entries: await this.annotateDisputed(page.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"))) };
 		if (links.graphLinked !== true && links.causal !== true) return visiblePage;
 		// F-5: same off-page disclosure via scope-less ledger events — drop expansion when any registered scope is unreadable.
 		if (this.memoryScopeDropsLedger(surface)) return visiblePage;
 		const linked = await ledgerLinks(this.greptime, page.entries, links, (entry) => this.memoryScopeAllows(surface, entry.scope, "read"));
 		return {
 			...visiblePage,
-			entries: linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read")),
+			entries: await this.annotateDisputed(linked.entries.filter((entry) => this.memoryScopeAllows(surface, entry.scope, "read"))),
 			...linked.fields,
 			...(linked.reasons.length > 0 ? { degraded: true, reason: linked.reasons.join("; ") } : {}),
 		};
@@ -8199,6 +8202,129 @@ export class Substrate {
 		this.capabilityRefusals.set(key, (this.capabilityRefusals.get(key) ?? 0) + 1);
 	}
 	// phase-F6:end
+	// phase-F5:begin
+	/** Entry id -> open case id, per scope, for the `disputed_by` mark. Short-lived: a case filed or ruled drops its scope's row at once. */
+	private readonly courtDisputes = new Map<string, { at: number; byEntry: Map<string, string> }>();
+
+	private courtGate(callerSurface: Surface | null, rawScope: unknown, access: MemoryAccess, route: string, operatorOverride = false): { status: number; body: Record<string, unknown> } | { scope: string; surface: Surface } {
+		if (this.config.memoryCourt === "off") return { status: 503, body: { ok: false, error: "court-disabled", problem: "the contradiction court is off: set SUBSTRATE_MEMORY_COURT=shadow or enforce" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "court-unauthenticated", problem: "the court needs an authenticated surface" } };
+		const canonical = canonicalMemoryScope(rawScope);
+		if (canonical === null) return { status: 400, body: { ok: false, error: "court-invalid", problem: "scope must be a memory scope such as repo:<name> or graph:<id>" } };
+		const refusal = operatorOverride ? null : this.memoryScopeGate(route, callerSurface, canonical, access);
+		if (refusal !== null) return { status: 403, body: { ok: false, error: refusal, problem: MEMORY_SCOPE_REFUSAL_MESSAGES[refusal] } };
+		return { scope: canonical, surface: callerSurface };
+	}
+
+	private async courtCasesAt(scope: string, surface: Surface): Promise<Array<{ id: string; version: number; record: CaseRecord }>> {
+		if (this.index === null) return [];
+		const page = await this.index.searchMemoryPage({ query: "", scope, subjectPrefix: CASE_SUBJECT_PREFIX, kind: "fact", limit: 100, includeSuperseded: false }, { surface });
+		return page.entries.flatMap((entry) => {
+			const record = entry.scope === scope ? decodeCase(entry.text) : null;
+			return record === null || entry.subject === undefined ? [] : [{ id: entry.subject.slice(CASE_SUBJECT_PREFIX.length), version: entry.version, record }];
+		});
+	}
+
+	/** Marks search results whose entry an open case names. Only under `enforce`; a read that fails leaves the results unmarked, never fails the search. */
+	private async annotateDisputed(entries: MemoryEntry[]): Promise<MemoryEntry[]> {
+		if (this.config.memoryCourt !== "enforce" || this.index === null || entries.length === 0) return entries;
+		try {
+			const byEntry = new Map<string, string>();
+			for (const scope of new Set(entries.map((entry) => entry.scope))) {
+				let held = this.courtDisputes.get(scope);
+				if (held === undefined || Date.now() - held.at > 15_000) {
+					const open = new Map<string, string>();
+					for (const found of await this.courtCasesAt(scope, "claude-code")) {
+						if (found.record.status === "open") for (const id of disputedEntryIds(found.record)) open.set(id, found.id);
+					}
+					held = { at: Date.now(), byEntry: open };
+					this.courtDisputes.set(scope, held);
+				}
+				for (const [id, caseOf] of held.byEntry) byEntry.set(id, caseOf);
+			}
+			return byEntry.size === 0 ? entries : entries.map((entry) => (byEntry.has(entry.id) ? { ...entry, disputed_by: byEntry.get(entry.id) as string } : entry));
+		} catch {
+			return entries;
+		}
+	}
+
+	/**
+	 * `court_file` (F5, SPE-51533): file a contradiction between 2-4 claims (memory entries the caller may read, or a loop node's claimed state) as a case at a scope the caller may write.
+	 * The same dispute filed twice is the same case. Nothing is changed or quarantined: the entries stay in force, and under `enforce` search marks them `disputed_by` while the case is open.
+	 */
+	async courtFile(callerSurface: Surface | null, input: { scope?: unknown; refs?: unknown; question?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.courtGate(callerSurface, input.scope, "write", "court_file");
+		if (!("scope" in gate)) return gate;
+		const refs = parseRefs(input.refs);
+		const question = parseQuestion(input.question);
+		if (!refs.ok || !question.ok) return { status: 400, body: { ok: false, error: "court-invalid", problem: !refs.ok ? refs.problem : (question as { problem: string }).problem } };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "court-unavailable", problem: "the court needs the index (SUBSTRATE_PG_URL)" } };
+		for (const ref of refs.value) {
+			if (ref.kind === "memory") {
+				const entry = await this.index.readEntry(ref.entry_id).catch(() => null);
+				if (entry === null || !this.memoryScopeAllows(gate.surface, entry.scope, "read")) return { status: 404, body: { ok: false, error: "not-found", problem: "a ref names nothing you can read" } };
+			} else {
+				const refusal = await this.scopedGraphRefusal("court_file", gate.surface, ref.graph_id);
+				if (refusal !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "a ref names nothing you can read" } };
+			}
+		}
+		const id = caseId(gate.scope, refs.value, question.value);
+		const standing = await this.standingSection(gate.scope, caseSubject(id));
+		if (standing !== null) {
+			const existing = decodeCase(standing.text);
+			return { status: 200, body: { ok: true, case_id: id, already_filed: true, status: existing?.status ?? "unknown" } };
+		}
+		const record: CaseRecord = { v: 1, status: "open", question: question.value, refs: refs.value.map(refText), filed_by: gate.surface, filed_at: new Date().toISOString() };
+		const result = await this.writeMemory({ scope: gate.scope, kind: "fact", subject: caseSubject(id), text: encodeCase(record), writer: gate.surface }, gate.surface, { versionedSubjects: [CASE_SUBJECT_PREFIX] });
+		if (!(result.outcome === "accepted" && result.verified_persisted)) return { status: result.outcome === "denied" ? 403 : 422, body: { ok: false, error: `court-${result.outcome}`, reason: result.reason, remedy: result.remedy } };
+		this.courtDisputes.delete(gate.scope);
+		await this.emit({ surface: gate.surface, kind: "note", summary: `court case ${id} filed at ${gate.scope}`, payload: { action: "court.filed", case_id: id, scope: gate.scope, refs: record.refs.length } }).catch(() => undefined);
+		return { status: 200, body: { ok: true, case_id: id, already_filed: false, status: "open", refs: record.refs } };
+	}
+
+	/**
+	 * `court_rule` (F5): an operator rules an open case once: uphold one claim, merge, or dismiss. The case is updated by compare-and-set (a second ruler gets a conflict), and under
+	 * `enforce` the ruling is also stored as a `decision` at the same scope: the binding precedent later agents read in their brief. Neither claim is rewritten or retired.
+	 * Shadow mode records the ruled case and writes no precedent.
+	 */
+	async courtRule(callerSurface: Surface | null, isOperator: boolean, input: { scope?: unknown; case_id?: unknown; outcome?: unknown; reason?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.courtGate(callerSurface, input.scope, "write", "court_rule", isOperator);
+		if (!("scope" in gate)) return gate;
+		if (!isOperator) return { status: 403, body: { ok: false, error: "operator-required", problem: "only an operator rules a case; nothing was changed" } };
+		if (!isCaseId(input.case_id)) return { status: 400, body: { ok: false, error: "court-invalid", problem: "case_id is the ct_… id court_file returned" } };
+		const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+		if (reason === "" || reason.length > REASON_MAX) return { status: 400, body: { ok: false, error: "court-invalid", problem: `reason must be 1 to ${REASON_MAX} characters` } };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "court-unavailable", problem: "the court needs the index (SUBSTRATE_PG_URL)" } };
+		const standing = await this.standingSection(gate.scope, caseSubject(input.case_id));
+		const record = standing === null ? null : decodeCase(standing.text);
+		if (standing === null || record === null) return { status: 404, body: { ok: false, error: "not-found" } };
+		if (record.status === "ruled") return { status: 409, body: { ok: false, error: "court-already-ruled", ruling: record.ruling ?? null } };
+		const outcome = parseOutcome(input.outcome, record.refs.length);
+		if (!outcome.ok) return { status: 400, body: { ok: false, error: "court-invalid", problem: outcome.problem } };
+		const ruled: CaseRecord = { ...record, status: "ruled", ruling: { outcome: outcomeText(outcome.value), reason, ruled_by: gate.surface, ruled_at: new Date().toISOString() } };
+		const result = await this.writeMemory({ scope: gate.scope, kind: "fact", subject: caseSubject(input.case_id), text: encodeCase(ruled), writer: gate.surface, expected_version: standing.version }, gate.surface, { versionedSubjects: [CASE_SUBJECT_PREFIX] });
+		if (!(result.outcome === "accepted" && result.verified_persisted)) return { status: result.outcome === "conflict" ? 409 : result.outcome === "denied" ? 403 : 422, body: { ok: false, error: result.outcome === "conflict" ? "court-already-ruled" : `court-${result.outcome}`, reason: result.reason, remedy: result.remedy } };
+		this.courtDisputes.delete(gate.scope);
+		let precedent: string | null = null;
+		if (this.config.memoryCourt === "enforce") {
+			const decision = await this.writeMemory({ scope: gate.scope, kind: "decision", subject: `${PRECEDENT_SUBJECT_PREFIX}${input.case_id}`, text: precedentText(input.case_id, record, outcome.value, reason), writer: gate.surface }, gate.surface);
+			precedent = decision.outcome === "accepted" && decision.entry !== undefined ? decision.entry.id : `not-written: ${decision.reason}`;
+		}
+		await this.emit({ surface: gate.surface, kind: "note", summary: `court case ${input.case_id} ruled: ${outcomeText(outcome.value)}`, payload: { action: "court.ruled", case_id: input.case_id, scope: gate.scope, outcome: outcomeText(outcome.value), precedent } }).catch(() => undefined);
+		return { status: 200, body: { ok: true, case_id: input.case_id, outcome: outcomeText(outcome.value), mode: this.config.memoryCourt, precedent: precedent ?? "not written (shadow mode)" } };
+	}
+
+	/** `court_cases` (F5): the cases at a scope the caller may read, open or ruled, newest first; with their claims, question and ruling. */
+	async courtCases(callerSurface: Surface | null, input: { scope?: unknown; status?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.courtGate(callerSurface, input.scope, "read", "court_cases");
+		if (!("scope" in gate)) return gate;
+		if (this.index === null) return { status: 503, body: { ok: false, error: "court-unavailable", problem: "the court needs the index (SUBSTRATE_PG_URL)" } };
+		const wanted = input.status === "open" || input.status === "ruled" ? input.status : null;
+		const cases = (await this.courtCasesAt(gate.scope, gate.surface)).filter((found) => wanted === null || found.record.status === wanted);
+		return { status: 200, body: { ok: true, scope: gate.scope, mode: this.config.memoryCourt, cases: cases.map((found) => ({ case_id: found.id, status: found.record.status, question: found.record.question, claims: found.record.refs, filed_by: found.record.filed_by, filed_at: found.record.filed_at, ruling: found.record.ruling ?? null })) } };
+	}
+	// phase-F5:end
+
 	// phase-F2:begin
 	/**
 	 * The board a blackboard call acts on, or the refusal. Off refuses everything; the scope must be canonical and registered as a `programme` scope (F14),
