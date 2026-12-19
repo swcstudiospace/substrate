@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F12:begin
+import { type ArtefactSettings, parseArtefactSettings } from "./artefact-store.ts";
+// phase-F12:end
 // phase-F16:begin
 import { parseSkillLendSeed, type SkillLendingSettings } from "./skill-lending.ts";
 // phase-F16:end
@@ -847,6 +850,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F12:begin
+	/** F12 (SPE-51530): the binary artefact store. Off by default (`SUBSTRATE_ARTEFACTS`). */
+	artefacts: ArtefactSettings;
+	// phase-F12:end
 	// phase-F16:begin
 	/** F16 (SPE-51531): cross-agent skill lending. Off by default (`SUBSTRATE_SKILL_LENDING`). */
 	skillLending: SkillLendingSettings;
@@ -1312,6 +1319,15 @@ function sessionShadowOrRefuse(env: Record<string, string | undefined>): Session
 }
 // phase-F13:end
 
+// phase-F12:begin
+/** The artefact settings from the environment; a malformed value (or `on` without an absolute directory) refuses the boot. */
+function artefactsOrRefuse(env: Record<string, string | undefined>): ArtefactSettings {
+	const parsed = parseArtefactSettings(env);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F12:end
+
 // phase-F16:begin
 /** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
 function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
@@ -1586,6 +1602,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F12:begin
+		artefacts: artefactsOrRefuse(env),
+		// phase-F12:end
 		// phase-F16:begin
 		skillLending: skillLendingOrRefuse(env),
 		// phase-F16:end

@@ -498,6 +498,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F12:begin
+import { ArtefactStore, BlobStoreError, parsePut } from "./artefact-store.ts";
+// phase-F12:end
 // phase-F16:begin
 import { buildAgentCard } from "./agent-card.ts";
 import { grantedSkills, lendAllowed, lentContentSha256, parseSkillLendGrant, sameSkillLendGrant, SKILL_LEND_DELIVERIES_PER_MINUTE, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE, type SkillLendGrant } from "./skill-lending.ts";
@@ -1855,6 +1858,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F12:begin
+	/** F12 (SPE-51530): the artefact store, built on first use from `config.artefacts` (a directory the flag names). */
+	private artefactStoreHandle: ArtefactStore | null = null;
+	// phase-F12:end
 	// phase-F16:begin
 	/** F16 (SPE-51531): lending grants issued at runtime (the boot seed is in `config.skillLending`), the grants whose ledger note is still being written (they hold a slot under the cap), the refusal counts `skill_lend_status` reports, and each borrower's refusal-note and delivery windows (bounded by the surface list). */
 	private readonly skillLendRuntimeGrants: SkillLendGrant[] = [];
@@ -8113,6 +8120,82 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F12:begin
+	private artefactStore(): ArtefactStore | null {
+		const settings = this.config.artefacts;
+		if (!settings.enabled || settings.dir === null) return null;
+		this.artefactStoreHandle ??= new ArtefactStore(settings.dir, { maxBytes: settings.maxBytes, quotaBytes: settings.quotaBytes });
+		return this.artefactStoreHandle;
+	}
+
+	/** The scope an artefact call acts on (the caller's own when omitted) and the F14 gate for it; a refusal is the memory-scope refusal, counted, and nothing is stored or read. */
+	private artefactScope(route: string, surface: Surface, scope: unknown, access: MemoryAccess): { ok: true; scope: string } | { ok: false; reply: { status: number; body: Record<string, unknown> } } {
+		const raw = scope === undefined ? `agent:${surface}` : scope;
+		const canonical = canonicalMemoryScope(raw);
+		if (canonical === null) return { ok: false, reply: { status: 400, body: { ok: false, error: "artefact-scope-invalid", problem: "scope must be a memory scope such as agent:<surface>, repo:<name> or graph:<name>" } } };
+		const refusal = this.memoryScopeGate(route, surface, canonical, access);
+		if (refusal !== null) return { ok: false, reply: { status: 403, body: { ok: false, error: refusal, problem: MEMORY_SCOPE_REFUSAL_MESSAGES[refusal] } } };
+		return { ok: true, scope: canonical };
+	}
+
+	private artefactsUnavailable(callerSurface: Surface | null): { status: number; body: Record<string, unknown> } | null {
+		if (this.artefactStore() === null) return { status: 503, body: { ok: false, error: "artefacts-disabled", problem: "artefacts are off: set SUBSTRATE_ARTEFACTS=on and SUBSTRATE_ARTEFACT_DIR" } };
+		if (callerSurface === null) return { status: 401, body: { ok: false, error: "artefacts-unauthenticated", problem: "artefacts need an authenticated surface" } };
+		return null;
+	}
+
+	/** `artefact_put` (F12): stores the bytes at a scope the caller may write (its own by default) and notes it on the ledger (digest, size, scope; never the name or bytes). Over the size cap or the scope quota is refused and stores nothing. */
+	async artefactPut(callerSurface: Surface | null, input: { scope?: unknown; name?: unknown; media_type?: unknown; content_base64?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const unavailable = this.artefactsUnavailable(callerSurface);
+		if (unavailable !== null || callerSurface === null) return unavailable ?? { status: 401, body: { ok: false, error: "artefacts-unauthenticated" } };
+		const store = this.artefactStore();
+		if (store === null) return { status: 503, body: { ok: false, error: "artefacts-disabled" } };
+		const target = this.artefactScope("artefact_put", callerSurface, input.scope, "write");
+		if (!target.ok) return target.reply;
+		const parsed = parsePut(input, this.config.artefacts.maxBytes);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "artefact-invalid", problem: `${parsed.problem}; nothing was stored` } };
+		const outcome = await store.put(target.scope, callerSurface, parsed.value, new Date()).catch((error: unknown) => (error instanceof BlobStoreError ? error : null));
+		if (outcome === null || outcome instanceof BlobStoreError) return { status: 503, body: { ok: false, error: "artefacts-unavailable", problem: "the artefact store could not write it; nothing was stored" } };
+		if (!outcome.ok) return { status: 413, body: { ok: false, error: outcome.error, problem: outcome.problem } };
+		const m = outcome.manifest;
+		if (!outcome.deduped) {
+			await this.emit({ surface: callerSurface, kind: "note", summary: `artefact stored at ${m.scope}`, payload: { action: "artefact.stored", scope: m.scope, digest: m.digest, bytes: m.bytes, media_type: m.media_type } }).catch(() => undefined);
+		}
+		return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, scope: m.scope, name: m.name, media_type: m.media_type, deduped: outcome.deduped } };
+	}
+
+	/** `artefact_get` (F12): the bytes of one digest at a scope the caller may read. A digest this scope does not hold is not-found whichever scope holds it. A blob that fails its digest check is refused, never served. */
+	async artefactGet(callerSurface: Surface | null, input: { scope?: unknown; digest?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const unavailable = this.artefactsUnavailable(callerSurface);
+		if (unavailable !== null || callerSurface === null) return unavailable ?? { status: 401, body: { ok: false, error: "artefacts-unauthenticated" } };
+		const store = this.artefactStore();
+		if (store === null) return { status: 503, body: { ok: false, error: "artefacts-disabled" } };
+		const target = this.artefactScope("artefact_get", callerSurface, input.scope, "read");
+		if (!target.ok) return target.reply;
+		try {
+			const found = await store.get(target.scope, typeof input.digest === "string" ? input.digest : "");
+			if (found === null) return { status: 404, body: { ok: false, error: "not-found" } };
+			const m = found.manifest;
+			return { status: 200, body: { ok: true, digest: m.digest, bytes: m.bytes, name: m.name, media_type: m.media_type, scope: m.scope, owner: m.owner, created_at: m.created_at, content_base64: Buffer.from(found.bytes).toString("base64") } };
+		} catch (error) {
+			if (error instanceof BlobStoreError && error.rule === "bad_digest") return { status: 400, body: { ok: false, error: "artefact-invalid", problem: error.message } };
+			return { status: 503, body: { ok: false, error: "artefacts-unavailable", problem: "the artefact could not be read or failed its integrity check; nothing was served" } };
+		}
+	}
+
+	/** `artefact_list` (F12): the manifests (never bytes) at a scope the caller may read, newest first. */
+	async artefactList(callerSurface: Surface | null, input: { scope?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const unavailable = this.artefactsUnavailable(callerSurface);
+		if (unavailable !== null || callerSurface === null) return unavailable ?? { status: 401, body: { ok: false, error: "artefacts-unauthenticated" } };
+		const store = this.artefactStore();
+		if (store === null) return { status: 503, body: { ok: false, error: "artefacts-disabled" } };
+		const target = this.artefactScope("artefact_list", callerSurface, input.scope, "read");
+		if (!target.ok) return target.reply;
+		const rows = await store.list(target.scope, typeof input.limit === "number" ? input.limit : undefined);
+		return { status: 200, body: { ok: true, scope: target.scope, artefacts: rows.map(({ digest, name, media_type, bytes, owner, created_at }) => ({ digest, name, media_type, bytes, owner, created_at })) } };
+	}
+	// phase-F12:end
+
 	// phase-F16:begin
 	private skillLendGrants(): SkillLendGrant[] {
 		return [...this.config.skillLending.seed, ...this.skillLendRuntimeGrants];

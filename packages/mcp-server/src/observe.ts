@@ -709,6 +709,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F12 (SPE-51530): binary artefacts.
+	"artefact_put",
+	"artefact_get",
+	"artefact_list",
 	// F16 (SPE-51531): cross-agent skill lending.
 	"skill_lend_grant",
 	"skill_lend_status",

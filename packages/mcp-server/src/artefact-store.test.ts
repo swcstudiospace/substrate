@@ -1,0 +1,88 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ArtefactStore, BlobStoreError, parseArtefactSettings, parsePut } from "./artefact-store.ts";
+
+let dir = "";
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), "artefacts-"));
+});
+afterEach(async () => {
+	await rm(dir, { recursive: true, force: true });
+});
+
+const NOW = new Date("2026-12-19T12:00:00.000Z");
+const b64 = (text: string) => Buffer.from(text).toString("base64");
+const put = (name = "a.txt", text = "hello", media = "text/plain") => {
+	const parsed = parsePut({ name, media_type: media, content_base64: b64(text) }, 1024);
+	if (!parsed.ok) throw new Error(parsed.problem);
+	return parsed.value;
+};
+
+describe("settings", () => {
+	test("off by default; on needs an absolute dir; sizes must be positive integers", () => {
+		expect(parseArtefactSettings({})).toMatchObject({ ok: true, value: { enabled: false, maxBytes: 4 * 1024 * 1024, quotaBytes: null } });
+		expect(parseArtefactSettings({ SUBSTRATE_ARTEFACTS: "on" }).ok).toBe(false);
+		expect(parseArtefactSettings({ SUBSTRATE_ARTEFACTS: "on", SUBSTRATE_ARTEFACT_DIR: "rel" }).ok).toBe(false);
+		expect(parseArtefactSettings({ SUBSTRATE_ARTEFACTS: "on", SUBSTRATE_ARTEFACT_DIR: "/data/a", SUBSTRATE_ARTEFACT_QUOTA_BYTES: "100" })).toMatchObject({ ok: true, value: { enabled: true, quotaBytes: 100 } });
+		expect(parseArtefactSettings({ SUBSTRATE_ARTEFACT_MAX_BYTES: "0" }).ok).toBe(false);
+		expect(parseArtefactSettings({ SUBSTRATE_ARTEFACT_MAX_BYTES: "1.5" }).ok).toBe(false);
+	});
+});
+
+describe("parsePut", () => {
+	test("refuses a bad name, media type, base64, empty content, and anything over the cap at the boundary", () => {
+		const ok = { name: "a", media_type: "text/plain", content_base64: b64("x") };
+		expect(parsePut(ok, 10).ok).toBe(true);
+		for (const bad of [{ ...ok, name: "" }, { ...ok, name: "a\nb" }, { ...ok, media_type: "Text/Plain" }, { ...ok, media_type: "text" }, { ...ok, content_base64: "!!!!" }, { ...ok, content_base64: "" }, { ...ok, content_base64: 5 }]) {
+			expect(parsePut(bad, 10).ok).toBe(false);
+		}
+		expect(parsePut({ ...ok, content_base64: b64("x".repeat(10)) }, 10).ok).toBe(true);
+		expect(parsePut({ ...ok, content_base64: b64("x".repeat(11)) }, 10).ok).toBe(false);
+	});
+});
+
+describe("store", () => {
+	test("put then get round-trips the bytes; the same bytes again in the scope dedupes and keeps the first manifest", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		const first = await store.put("agent:omp", "omp", put("a.txt", "hello"), NOW);
+		expect(first).toMatchObject({ ok: true, deduped: false, manifest: { name: "a.txt", bytes: 5, owner: "omp" } });
+		const again = await store.put("agent:omp", "muse", put("renamed.txt", "hello"), new Date(NOW.getTime() + 1000));
+		expect(again).toMatchObject({ ok: true, deduped: true, manifest: { name: "a.txt", owner: "omp" } });
+		const got = await store.get("agent:omp", first.ok ? first.manifest.digest : "");
+		expect(Buffer.from(got?.bytes ?? []).toString()).toBe("hello");
+	});
+
+	test("a scope never reads another scope's artefact, even by its digest, and the miss looks like any other", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		const stored = await store.put("agent:omp", "omp", put(), NOW);
+		const digest = stored.ok ? stored.manifest.digest : "";
+		expect(await store.get("agent:muse", digest)).toBeNull();
+		expect(await store.get("agent:omp", "0".repeat(64))).toBeNull();
+		expect(await store.list("agent:muse")).toEqual([]);
+		expect((await store.list("agent:omp")).map((row) => row.digest)).toEqual([digest]);
+	});
+
+	test("a malformed digest is refused before any path is built", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		await expect(store.get("agent:omp", "../../etc/passwd")).rejects.toBeInstanceOf(BlobStoreError);
+	});
+
+	test("the quota counts distinct bytes per scope; a dedupe costs nothing and another scope has its own", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: 8 });
+		expect((await store.put("agent:omp", "omp", put("a", "12345"), NOW)).ok).toBe(true);
+		expect((await store.put("agent:omp", "omp", put("a2", "12345"), NOW)).ok).toBe(true);
+		expect(await store.put("agent:omp", "omp", put("b", "6789"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
+		expect((await store.put("agent:muse", "muse", put("b", "6789"), NOW)).ok).toBe(true);
+		expect(await store.list("agent:omp")).toHaveLength(1);
+	});
+
+	test("a blob tampered on disk is refused on read, never served", async () => {
+		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: null });
+		const stored = await store.put("agent:omp", "omp", put("a", "hello"), NOW);
+		const digest = stored.ok ? stored.manifest.digest : "";
+		await writeFile(join(dir, "blobs", digest.slice(0, 2), digest), "tampered");
+		await expect(store.get("agent:omp", digest)).rejects.toBeInstanceOf(BlobStoreError);
+	});
+});

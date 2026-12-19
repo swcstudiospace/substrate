@@ -3177,6 +3177,66 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F12:begin
+	server.registerTool(
+		"artefact_put",
+		{
+			title: "Store a binary artefact",
+			description:
+				"Content-addressed artefact store (F12, SPE-51530): store bytes (base64, up to 4 MiB in one call) at a memory scope you may write (your own agent scope by default) and get back " +
+				"their sha256 `digest` for another agent to fetch with artefact_get. The same bytes again in the scope dedupe. Governed scopes need a write grant (F14). Answers " +
+				"`artefacts-disabled` while SUBSTRATE_ARTEFACTS is off; refused over the size cap or the scope quota, storing nothing.",
+			inputSchema: {
+				name: z.string().describe("A label for the artefact, 1-128 printable characters."),
+				media_type: z.string().describe("type/subtype, lower-case, for example application/pdf."),
+				content_base64: z.string().describe("The bytes, base64-encoded."),
+				scope: z.string().optional().describe("The memory scope to store at; default agent:<your surface>."),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.artefactPut(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"artefact_get",
+		{
+			title: "Fetch a binary artefact",
+			description:
+				"Fetch an artefact by its sha256 `digest` at a scope you may read (your own by default): name, media type, size and `content_base64`. The bytes are verified against the digest. A digest the " +
+				"scope does not hold is not-found, whichever scope holds it. Answers `artefacts-disabled` while SUBSTRATE_ARTEFACTS is off.",
+			inputSchema: {
+				digest: z.string().describe("The artefact's sha256 digest: 64 lower-case hex characters."),
+				scope: z.string().optional().describe("The memory scope to read; default agent:<your surface>."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.artefactGet(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"artefact_list",
+		{
+			title: "List binary artefacts",
+			description: "List the artefacts at a scope you may read (your own by default), newest first: digest, name, media type, size, owner, time. Manifests only, never bytes.",
+			inputSchema: {
+				scope: z.string().optional().describe("The memory scope to list; default agent:<your surface>."),
+				limit: z.number().int().optional().describe("At most this many rows, up to 200."),
+			},
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.artefactList(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F12:end
+
 	// phase-F16:begin
 	server.registerTool(
 		"skill_lend_grant",
