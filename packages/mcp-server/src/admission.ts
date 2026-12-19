@@ -354,6 +354,11 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	session_shadow_grant: "write",
 	session_shadow_read: "read",
 	// phase-F13:end
+	// phase-F11:begin
+	steering_message: "write",
+	steering_mark_read: "write",
+	steering_receipts: "read",
+	// phase-F11:end
 	memory_scope_status: "read",
 	// phase-F1:begin
 	presence_publish: "write",

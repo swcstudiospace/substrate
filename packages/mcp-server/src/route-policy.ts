@@ -93,6 +93,11 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	session_shadow_grant: GATED("sessionShadowGrant: operator only, refused to a non-operator before anything is written"),
 	session_shadow_read: GATED("sessionShadowRead: the target must be live in the caller's own repository-scoped registry view and shadow-granted; every refusal answers the same not-found"),
 	// phase-F13:end
+	// phase-F11:begin
+	steering_message: GATED("steeringMessage: the sender's own session must be live in a repository granted to its surface, and the target live in that same repository; every refusal about the target answers the same not-found"),
+	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
+	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
+	// phase-F11:end
 	memory_scope_status: GATED("memoryScopeStatus: operator only, refused to a non-operator before anything is described; the reply names registered scopes, owners, banks and grants only"),
 	memory_scope_grant: GATED("memoryScopeGrant: operator only, refused to a non-operator before anything is written; a grant for an unregistered scope is refused and writes nothing"),
 	railway_cost: GLOBAL("read-only cost of the configured Railway projects; no repository content"),

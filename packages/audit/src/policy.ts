@@ -75,6 +75,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F13 (SPE-51525): a shadow read exposes another session's recorded activity and a grant opens that door, so both are recorded before they run, like `memory_scope_grant`.
 	"session_shadow_grant",
 	"session_shadow_read",
+	// F11 (SPE-51524): a message writes into another session's inbox and a read receipt is evidence the sender relies on, so both are recorded before they run.
+	"steering_message",
+	"steering_mark_read",
 	"memory_scope_grant",
 	"cross_repo_compensate",
 	// Phase 76: dead letters. The list reads another session's parked event content and the replay writes it to the ledger, both operator-only, so an unrecorded call is refused — like `repo_scope_status`, not a turn-blocking read.
@@ -146,6 +149,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// F1 (SPE-51522): presence is advisory. Publishing costs one in-process board entry and who is a read, so neither may stop a turn on an unwritable audit file.
 	"presence_publish",
 	"presence_who",
+	// F11 (SPE-51524): the receipt trail of one message is a read of its own chain, like `steering_list`.
+	"steering_receipts",
 	// F15 (SPE-51526): a subscription is advisory and in-process, so an unwritable audit file must not refuse it; the set is trailed on the ledger as a note.
 	"memory_subscribe",
 	"session_registry",

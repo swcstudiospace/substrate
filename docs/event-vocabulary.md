@@ -516,6 +516,16 @@ only the bus's own server-side emits write them (through the `htil_ask`
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.
 
+## Agent message receipts (Substrate 40 F11, SPE-51524)
+
+An agent-to-agent message (`steering_message`, behind `SUBSTRATE_STEERING_MESSAGING`) is a steering directive; its receipts are three notes on the message's own session chain, `steering-msg:<directive id>`, so each message's trail verifies as its own chain. No new `EVENT_KIND`. All three are reserved (`RESERVED_NOTE_ACTIONS`): a sender relies on them, so `events_emit` and `POST /events` refuse them and only the service writes them.
+
+- `steering.message.queued` (kind `note`): the message was queued. Payload: `action`, `directive_id`, `from_surface`, `from_session`, `to_surface`, `to_session`, `repo`, `kind` (`annotate` or `redirect`), `queued_at`. Never the body.
+- `steering.message.delivered` (kind `note`): the target's directives read first served the message (once per message). Payload: `action`, `directive_id`, `to_session`.
+- `steering.message.read` (kind `note`): the target's owner said it read the message (`steering_mark_read`). Payload: `action`, `directive_id`, `to_session`.
+
+`applied` and `declined` are the existing acknowledgement, read from the steering inbox, not a note. `steering_receipts` rebuilds the timeline from these notes plus the inbox record; a kind with no evidence is absent.
+
 ## Conformance submissions and verdicts (FSM Program SB-3, SPE-45219)
 
 A conformance submission or verdict is not a new `EVENT_KIND` either.
