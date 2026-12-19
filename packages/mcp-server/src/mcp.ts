@@ -3818,6 +3818,41 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
 
+	// phase-F22:begin
+	server.registerTool(
+		"fsm_contract_publish",
+		{
+			title: "Publish an FSM contract table (operator only)",
+			description:
+				"Operator-only (F22, SPE-51540): publish a loop state machine as a versioned contract. The version policy runs first (a published version is immutable, `version_immutable`, and versions only move forward, " +
+				"`version_not_forward`); the table is submitted and evaluated against the newest registered conformance corpus, and pinned at the newest admitted contract version only when the verdict passes. A failing table keeps " +
+				"its submission and verdict as evidence and pins nothing. Answers `fsm-contract.disabled` while SUBSTRATE_FSM_CONTRACT is off.",
+			inputSchema: { project: z.string(), table_name: z.string(), table_version: z.string().describe("A dotted version such as 1 or 1.2."), table: z.record(z.string(), z.unknown()).describe("The FSM table artefact in the contract dialect, with its publisher digest."), contract_id: z.string().optional().describe("Default loop-contract."), notes: z.array(z.string()).optional() },
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.fsmContractPublish(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"fsm_contract_status",
+		{
+			title: "Show an FSM contract table's publication status",
+			description:
+				"F22 (SPE-51540): a table's pin joined to the evidence behind it: `status` (unpublished, contract-stale, unverified-pin, unevaluated, corpus-stale, non-conformant, conformant), `allowed_to_run` (only conformant), the pin, " +
+				"and each stored version with its latest verdict. Name `project` and `table_name`, or a `repo` bound by SUBSTRATE_FSM_CONTRACT_BINDINGS. Ids, digests and counts only. A read. Answers `fsm-contract.disabled` while SUBSTRATE_FSM_CONTRACT is off.",
+			inputSchema: { project: z.string().optional(), table_name: z.string().optional(), repo: z.string().optional(), contract_id: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.fsmContractStatus(args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F22:end
+
 	// phase-F34:begin
 	server.registerTool(
 		"crew_status",

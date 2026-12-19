@@ -724,6 +724,9 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): planning-doc co-editing.
 	"planning_section_write",
 	"planning_section_read",
+	// F22 (SPE-51540): the FSM contract registry pipeline.
+	"fsm_contract_publish",
+	"fsm_contract_status",
 	// F34 (SPE-51552): multi-agent loop crews.
 	"crew_status",
 	"crew_declare",

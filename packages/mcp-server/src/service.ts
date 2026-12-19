@@ -499,6 +499,10 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F22:begin
+import { canonicalContractJson, contractArtefactDigest } from "./loop-contract-registry.ts";
+import { claimDecision, DEFAULT_CONTRACT_ID, publicationStatus, versionPolicy, type PublicationStatus, type SubmissionFacts } from "./fsm-contract-gate.ts";
+// phase-F22:end
 // phase-F34:begin
 import { crewPhaseOf, planCrew, seamsFor, seamVerdict, type PacketFacts } from "./crew-loops.ts";
 // phase-F34:end
@@ -1291,6 +1295,10 @@ export interface ClaimResult {
 	/** F34 (SPE-51552): the crew gate's finding on a phase node: why a claim was refused (enforce), or what would have refused it (shadow). Absent when nothing is found or the gate is off. */
 	crew?: { would_refuse?: boolean; reasons: string[]; detail?: Record<string, unknown> };
 	// phase-F34:end
+	// phase-F22:begin
+	/** F22 (SPE-51540): under shadow, the bound table's publication status when it is not conformant. */
+	fsm_contract_advisory?: { status: string; project: string; table_name: string };
+	// phase-F22:end
 }
 
 /** Re-exported from `loop-event.ts`, which owns the definition (it needs the pattern at module-init). */
@@ -9369,6 +9377,14 @@ export class Substrate {
 				ttl_seconds: null,
 			};
 		}
+		// phase-F22:begin
+		const fsm = graph ? await this.fsmContractClaimCheck(graph.repo) : {};
+		if (fsm.refusal !== undefined) {
+			this.observer.claimed?.({ surface, graph_id: graphId, node_id: nodeId, decision: "contended", action: "refused", reason: fsm.refusal.reason, quarantineReason: null });
+			const row: GraphNode = subject ?? { graph_id: graphId, node_id: nodeId, linear_issue_id: null, linear_identifier: null, notion_page: null, state: null, claimed_by: null, claimed_at: null, claim_session: null, lease_id: null, lease_expires_at: null, lease_heartbeat_at: null, lease_epoch: 0 };
+			return { claimed: false, node: { ...row, lease_id: null }, lease: leaseView(leaseSnapshot(row)), action: "refused", evicted: null, decision: "contended", reason: fsm.refusal.reason, prerequisite: null, ttl_seconds: null, fsm_contract_advisory: fsm.refusal.detail };
+		}
+		// phase-F22:end
 		// phase-F34:begin
 		const crew = graph && subject ? await this.crewClaimCheck(graph, subject, surface, sessionId, caller) : {};
 		if (subject && crew.refusal !== undefined) {
@@ -9510,6 +9526,9 @@ export class Substrate {
 			// phase-F34:begin
 			...(crew.advisory === undefined ? {} : { crew: crew.advisory }),
 			// phase-F34:end
+			// phase-F22:begin
+			...(fsm.advisory === undefined ? {} : { fsm_contract_advisory: fsm.advisory }),
+			// phase-F22:end
 			// phase-121b:begin
 			...(granted && this.cognition !== null && this.config.cognition.planHint ? await this.planHintFor(surface, result.node) : {}),
 			// phase-121b:end
@@ -11802,6 +11821,139 @@ export class Substrate {
 	}
 
 	// ── handoffs ───────────────────────────────────────────────────────────────
+
+	// phase-F22:begin
+	private readonly fsmRefusals = new Map<string, number>();
+
+	/** The conformance evidence for one table: its pin, the newest contract major and corpus, and each stored submission of the pinned version with its newest verdict. Throws when the index cannot answer. */
+	private async fsmEvidence(project: string, tableName: string, contractId: string): Promise<{ status: PublicationStatus; pin: { table_version: string; contract_major: number; contract_minor: number; digest: string } | null; newestMajor: number | null; newestCorpus: number | null; submissions: Array<SubmissionFacts & { submission_id: string }> }> {
+		const index = this.index;
+		if (index === null) throw new Error("the index is not configured");
+		const registry = index.contractRegistry();
+		const conformance = index.conformance();
+		const pin = await registry.getPin(project, tableName).catch((cause: unknown) => (cause instanceof Error && (cause as { rule?: string }).rule === "not_found" ? null : Promise.reject(cause)));
+		const versions = await registry.listVersions(contractId);
+		const corpora = await registry.corpora(contractId);
+		const newestMajor = versions.length === 0 ? null : Math.max(...versions.map((row) => row.major));
+		const newestCorpus = corpora.length === 0 ? null : Math.max(...corpora.map((row) => row.corpus_version));
+		const submissions: Array<SubmissionFacts & { submission_id: string }> = [];
+		if (pin !== null) {
+			for (const submission of (await conformance.submissions(project)).filter((row) => row.table_name === tableName)) {
+				let matches = false;
+				try {
+					matches = contractArtefactDigest(canonicalContractJson(submission.table_body)) === pin.digest;
+				} catch {
+					matches = false;
+				}
+				const verdicts = await conformance.verdicts({ submission_id: submission.submission_id });
+				const latest = [...verdicts].sort((a, b) => (a.evaluated_at < b.evaluated_at ? 1 : a.evaluated_at > b.evaluated_at ? -1 : a.verdict_id < b.verdict_id ? 1 : -1))[0];
+				submissions.push({ submission_id: submission.submission_id, table_version: submission.table_version, digest_matches_pin: matches, latest_verdict: latest === undefined ? null : { outcome: latest.outcome, corpus_version: latest.corpus_version } });
+			}
+		}
+		const status = publicationStatus({ pin: pin === null ? null : { table_version: pin.table_version, contract_major: pin.contract_major, digest: pin.digest }, newest_contract_major: newestMajor, newest_corpus_version: newestCorpus, submissions });
+		return { status, pin: pin === null ? null : { table_version: pin.table_version, contract_major: pin.contract_major, contract_minor: pin.contract_minor, digest: pin.digest }, newestMajor, newestCorpus, submissions };
+	}
+
+	/**
+	 * The run gate on a claim, for the graph's repository. Off, a graph with no repository and a repository with no binding are never gated. Shadow reports a table that is not conformant and
+	 * refuses nothing; enforce refuses before the lease is taken (`fsm-contract-not-conformant`), and an evidence read that fails refuses (`fsm-contract-unreadable`) rather than running blind.
+	 */
+	private async fsmContractClaimCheck(repo: string | null): Promise<{ refusal?: { reason: string; detail: { status: string; project: string; table_name: string } }; advisory?: { status: string; project: string; table_name: string } }> {
+		const mode = this.config.fsmContract;
+		if (mode === "off" || repo === null || this.index === null) return {};
+		const binding = this.config.fsmContractBindings.get(repo.toLowerCase());
+		if (binding === undefined) return {};
+		const count = (key: string) => this.fsmRefusals.set(key, (this.fsmRefusals.get(key) ?? 0) + 1);
+		let evidence: Awaited<ReturnType<Substrate["fsmEvidence"]>>;
+		try {
+			evidence = await this.fsmEvidence(binding.project, binding.table_name, binding.contract_id);
+		} catch (cause) {
+			process.stderr.write(`[substrate] fsm contract ${binding.project}/${binding.table_name} unreadable: ${redact(String(cause))}\n`);
+			if (mode === "enforce") {
+				count("enforce:unreadable");
+				return { refusal: { reason: "fsm-contract-unreadable", detail: { status: "unreadable", project: binding.project, table_name: binding.table_name } } };
+			}
+			return {};
+		}
+		const decision = claimDecision(mode, evidence.status);
+		const detail = { status: evidence.status, project: binding.project, table_name: binding.table_name };
+		if (!decision.proceed) {
+			count(`enforce:${evidence.status}`);
+			return { refusal: { reason: "fsm-contract-not-conformant", detail } };
+		}
+		if (decision.advisory !== undefined) {
+			count(`shadow:${evidence.status}`);
+			return { advisory: detail };
+		}
+		return {};
+	}
+
+	/**
+	 * `fsm_contract_publish` (F22): operator-only. Version policy first (a published version is immutable and forward-only), then the submission, then the evaluation against the newest registered
+	 * corpus, and the table is pinned only when the verdict passes, as the canonical artefact under its digest at the newest admitted contract version. A failing table keeps its submission and verdict as evidence and pins nothing.
+	 */
+	async fsmContractPublish(callerSurface: Surface | null, isOperator: boolean, input: { project?: unknown; table_name?: unknown; table_version?: unknown; table?: unknown; contract_id?: unknown; notes?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.fsmContract === "off") return { status: 503, body: { ok: false, error: "fsm-contract.disabled", problem: "the FSM contract registry pipeline is off: set SUBSTRATE_FSM_CONTRACT=shadow or enforce" } };
+		if (callerSurface === null || !isOperator) return { status: 403, body: { ok: false, error: "operator-required", problem: "publishing an FSM contract table is operator-only; nothing was stored" } };
+		const index = this.index;
+		if (index === null) return { status: 503, body: { ok: false, error: "fsm-contract.unavailable", problem: "the contract registry needs the index (SUBSTRATE_PG_URL)" } };
+		const { project, table_name: tableName, table_version: tableVersion, table } = input;
+		const contractId = typeof input.contract_id === "string" ? input.contract_id : DEFAULT_CONTRACT_ID;
+		if (typeof project !== "string" || typeof tableName !== "string" || typeof tableVersion !== "string" || table === null || typeof table !== "object" || Array.isArray(table)) {
+			return { status: 400, body: { ok: false, error: "fsm-contract.invalid", problem: "project, table_name, table_version and the table artefact (an object) are required" } };
+		}
+		const registry = index.contractRegistry();
+		const conformance = index.conformance();
+		try {
+			const artefact = canonicalContractJson(table);
+			const digest = contractArtefactDigest(artefact);
+			const current = await registry.getPin(project, tableName).catch((cause: unknown) => ((cause as { rule?: string }).rule === "not_found" ? null : Promise.reject(cause)));
+			const policy = versionPolicy(current === null ? null : { table_version: current.table_version, digest: current.digest }, { table_version: tableVersion, digest });
+			if (!policy.ok) return { status: 409, body: { ok: false, error: policy.reason, problem: `${policy.reason}: nothing was stored`, current_version: current?.table_version ?? null } };
+			const submission = await conformance.submitTable({ project, table_name: tableName, contract_id: contractId, table_version: tableVersion, table: table as Record<string, unknown>, ...(Array.isArray(input.notes) ? { notes: input.notes.filter((note): note is string => typeof note === "string").slice(0, 10) } : {}), submitted_by: callerSurface });
+			const corpora = await registry.corpora(contractId);
+			const newestCorpus = corpora.length === 0 ? null : Math.max(...corpora.map((row) => row.corpus_version));
+			if (newestCorpus === null) return { status: 409, body: { ok: false, error: "fsm-contract.no-corpus", problem: "no conformance corpus is registered for this contract; the table was submitted and not evaluated", submission_id: submission.submission_id } };
+			const verdict = await conformance.evaluate(submission.submission_id, { contract_id: contractId, corpus_version: newestCorpus });
+			let pinned = false;
+			if (verdict.outcome === "pass") {
+				const versions = (await registry.listVersions(contractId)).filter((row) => row.status === "admitted").sort((a, b) => b.major - a.major || b.minor - a.minor);
+				const newest = versions[0];
+				if (newest === undefined) return { status: 409, body: { ok: false, error: "fsm-contract.no-contract", problem: "no admitted contract version is registered; the table passed and was not pinned", submission_id: submission.submission_id, verdict_id: verdict.verdict_id } };
+				await registry.pinTableVersion({ project, table_name: tableName, table_version: tableVersion, contract_id: contractId, contract_major: newest.major, contract_minor: newest.minor, artefact, digest }, callerSurface);
+				pinned = true;
+			}
+			await this.emit({ surface: callerSurface, kind: "note", summary: `fsm contract ${project}/${tableName}@${tableVersion}: ${verdict.outcome}${pinned ? ", pinned" : ""}`, payload: { action: "fsm.contract.published", project, table_name: tableName, table_version: tableVersion, outcome: verdict.outcome, pinned, verdict_id: verdict.verdict_id } }).catch(() => undefined);
+			return { status: 200, body: { ok: true, published: pinned, outcome: verdict.outcome, republish: policy.republish, submission_id: submission.submission_id, verdict_id: verdict.verdict_id, walks_total: verdict.walks_total, walks_passed: verdict.walks_passed, failing_walk_ids: verdict.failing_walks.map((failure) => failure.walk_id), corpus_version: verdict.corpus_version } };
+		} catch (cause) {
+			const rule = (cause as { rule?: string; code?: string }).rule ?? (cause as { code?: string }).code;
+			return { status: rule === "digest_mismatch" || rule === "bad_request" ? 400 : 409, body: { ok: false, error: `fsm-contract.${rule ?? "refused"}`, problem: redact(cause instanceof Error ? cause.message : String(cause)) } };
+		}
+	}
+
+	/** `fsm_contract_status` (F22): a table's pin joined to the evidence behind it, its publication status and whether it is allowed to run, with the stored versions. Ids, digests and counts only. */
+	async fsmContractStatus(input: { project?: unknown; table_name?: unknown; repo?: unknown; contract_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.fsmContract === "off") return { status: 503, body: { ok: false, error: "fsm-contract.disabled", problem: "the FSM contract registry pipeline is off: set SUBSTRATE_FSM_CONTRACT=shadow or enforce" } };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "fsm-contract.unavailable", problem: "the contract registry needs the index (SUBSTRATE_PG_URL)" } };
+		let project = typeof input.project === "string" ? input.project : null;
+		let tableName = typeof input.table_name === "string" ? input.table_name : null;
+		let contractId = typeof input.contract_id === "string" ? input.contract_id : DEFAULT_CONTRACT_ID;
+		let bound = false;
+		if (typeof input.repo === "string") {
+			const binding = this.config.fsmContractBindings.get(input.repo.toLowerCase());
+			if (binding === undefined) return { status: 404, body: { ok: false, error: "not-found" } };
+			({ project, table_name: tableName, contract_id: contractId } = { project: binding.project, table_name: binding.table_name, contract_id: binding.contract_id });
+			bound = true;
+		}
+		if (project === null || tableName === null) return { status: 400, body: { ok: false, error: "fsm-contract.invalid", problem: "name project and table_name, or a bound repo" } };
+		try {
+			const evidence = await this.fsmEvidence(project, tableName, contractId);
+			return { status: 200, body: { ok: true, mode: this.config.fsmContract, bound, project, table_name: tableName, contract_id: contractId, status: evidence.status, allowed_to_run: evidence.status === "conformant", pin: evidence.pin, newest_contract_major: evidence.newestMajor, newest_corpus_version: evidence.newestCorpus, versions: evidence.submissions.map((row) => ({ table_version: row.table_version, submission_id: row.submission_id, pinned_artefact: row.digest_matches_pin, latest_outcome: row.latest_verdict?.outcome ?? null, corpus_version: row.latest_verdict?.corpus_version ?? null })), refusals: Object.fromEntries(this.fsmRefusals) } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "fsm-contract.unreadable", problem: redact(cause instanceof Error ? cause.message : String(cause)) } };
+		}
+	}
+	// phase-F22:end
 
 	// phase-F34:begin
 	/** The refusal counts of enforced crew gates, by reason, in process. */

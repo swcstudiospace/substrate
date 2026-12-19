@@ -118,6 +118,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	planning_section_write: GATED("planningSectionWrite: the F14 memory-scope gate (write) plus the memory write gate's RBAC; compare-and-set on the section's version"),
 	planning_section_read: GATED("planningSectionRead: the F14 memory-scope gate (read) on the scope the section lives at"),
 	// phase-F18:end
+	// phase-F22:begin
+	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
+	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),
+	// phase-F22:end
 	// phase-F34:begin
 	crew_status: GATED("crewStatus: the graph's repository must be granted (scopedGraphRefusal); never returns a lease id"),
 	crew_declare: GATED("crewDeclare: scopedWriteRefusal on the graph; edges are checked for cycles before anything is written"),
