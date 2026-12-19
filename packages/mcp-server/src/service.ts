@@ -11636,7 +11636,7 @@ export class Substrate {
 		for (let at = 0; at < ids.length; at += 20) {
 			const chunk = ids.slice(at, at + 20);
 			const rows = await Promise.all(chunk.map((id) => index.readEntry(id).catch(() => null)));
-			chunk.forEach((id, i) => entries.push(planEntry(id, rows[i] ?? null, isForgetMarker)));
+			for (const [i, id] of chunk.entries()) entries.push(planEntry(id, rows[i] ?? null, isForgetMarker));
 		}
 		return { ok: true, entries };
 	}
