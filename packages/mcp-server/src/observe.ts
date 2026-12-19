@@ -709,6 +709,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F5 (SPE-51533): the contradiction court.
+	"court_file",
+	"court_rule",
+	"court_cases",
 	// F2 (SPE-51528): programme blackboards.
 	"blackboard_post",
 	"blackboard_read",

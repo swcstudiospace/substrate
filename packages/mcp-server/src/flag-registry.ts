@@ -304,6 +304,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F9:begin
 	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
 	// phase-F9:end
+	// phase-F5:begin
+	{ name: "SUBSTRATE_MEMORY_COURT", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: court_file, court_rule and court_cases answer court-disabled; shadow: cases are filed and ruled and recorded, no precedent decision is written and search marks nothing; enforce: a ruling also writes the precedent decision and search marks the entries an open case names (disputed_by)", readBy: "mcp-server/config.ts, mcp-server/court.ts", documented: false, doc: "docs/contradiction-court.md" },
+	// phase-F5:end
 	// phase-F2:begin
 	{ name: "SUBSTRATE_BLACKBOARD", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: blackboard_post, blackboard_read and blackboard_close answer blackboard-disabled; shadow: posts and reads work and close plans the promotion and writes nothing; enforce: close promotes and marks the board closed", readBy: "mcp-server/config.ts, mcp-server/blackboard.ts", documented: false, doc: "docs/blackboards.md" },
 	// phase-F2:end

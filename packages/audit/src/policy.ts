@@ -174,6 +174,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"session_registry",
 	// Phase 103 (F4): the multi-worktree session snapshot read. Inspection only; refused scopes and stale sources degrade, never throw.
 	"session_snapshot",
+	// F5 (SPE-51533): filing and ruling are governed memory writes and a listing is gated like a memory read; all recorded before they run.
+	"court_file",
+	"court_rule",
+	"court_cases",
 	// F2 (SPE-51528): a post and a close are governed memory writes and a read is gated like a memory read; all recorded before they run.
 	"blackboard_post",
 	"blackboard_read",

@@ -3217,6 +3217,55 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F5:begin
+	server.registerTool(
+		"court_file",
+		{
+			title: "File a contradiction with the court",
+			description:
+				"Contradiction court (F5, SPE-51533, loop state folded in): file 2-4 claims that cannot all be true as a case at a memory scope you may write. A claim is `memory:<entry id>` (an entry you may read) " +
+				"or `loop:<graph>#<node>=<claimed state>` (two agents' conflicting claims about a node). The same dispute filed twice is the same case. Nothing is changed or quarantined: the entries stay in force " +
+				"and, under SUBSTRATE_MEMORY_COURT=enforce, search marks them `disputed_by` while the case is open. Answers `court-disabled` while the flag is off.",
+			inputSchema: { scope: z.string().describe("The memory scope the case lives at."), refs: z.array(z.string()).describe("2-4 claims: memory:<entry id> or loop:<graph>#<node>=<state>."), question: z.string().describe("What is in dispute, up to 400 characters.") },
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.courtFile(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"court_rule",
+		{
+			title: "Rule on a contradiction case (operator only)",
+			description:
+				"Operator-only (F5, SPE-51533): rule an open case once: `uphold:<n>` (claim n by its position in the case's claims), `merge` or `dismiss`, with a reason. A second ruling is refused (compare-and-set). Under enforce the ruling " +
+				"is also stored as a `decision` at the case's scope, the binding precedent later agents read in their brief; neither claim is rewritten or retired. Shadow mode records the ruling and writes no precedent.",
+			inputSchema: { scope: z.string(), case_id: z.string(), outcome: z.string().describe("uphold:<n> | merge | dismiss"), reason: z.string().describe("Why, up to 800 characters.") },
+			annotations: { destructiveHint: false, idempotentHint: false },
+		},
+		async (args) => {
+			const reply = await substrate.courtRule(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"court_cases",
+		{
+			title: "List contradiction cases",
+			description: "List the court's cases at a memory scope you may read, newest first: claims, question, who filed, and the ruling when there is one (F5, SPE-51533). Filter by `status` open | ruled.",
+			inputSchema: { scope: z.string(), status: z.enum(["open", "ruled"]).optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.courtCases(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F5:end
+
 	// phase-F2:begin
 	server.registerTool(
 		"blackboard_post",

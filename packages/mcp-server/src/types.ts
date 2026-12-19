@@ -236,6 +236,11 @@ export interface MemoryEntry extends MemoryEntryInput {
 	expired?: boolean;
 	/** When a `30d` entry expires, ISO. A `graph` entry's end is an event and carries none. */
 	expires_at?: string;
+	/**
+	 * The contradiction court (F5): the id of an open case naming this entry, set on search results only while `SUBSTRATE_MEMORY_COURT=enforce`. The entry is still in force; the
+	 * mark says its claim is contested.
+	 */
+	disputed_by?: string;
 	idempotency_key?: string;
 }
 
