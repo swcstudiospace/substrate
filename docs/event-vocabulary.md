@@ -486,11 +486,32 @@ is encoded in `packages/mcp-server/src/loop-htil-bus.ts` (`HtilBus`).
   Payload: `action`, `question_id`, `fingerprint`, `project`,
   `graph_id`, `node_id` (when named), `severity`, `due_at`.
 
-All three actions are reserved (`RESERVED_NOTE_ACTIONS` in
+- `loop.htil.escalated` (kind `warning`, F19, SPE-51527): an open question
+  was escalated a step, by `htil_escalate` or by the escalating
+  `htil_sweep` (both behind `SUBSTRATE_HTIL_ESCALATION`). Payload:
+  `action`, `question_id`, `fingerprint`, `project`, `graph_id`,
+  `node_id` (when named), `from_severity`, `to_severity`, `level`,
+  `escalated_by`, `escalated_to` (the surfaces that may now answer),
+  `due_at` (the restarted SLA), `reason` (when given). An escalation never
+  answers a question and never applies its default.
+
+Every bus record is emitted with a per-question session id
+(`htil:<question_id>`), so the ledger's per-session chain check verifies
+each question's records as their own chain (the fix for SPE-51559: a
+session-less record fell into the shared empty-session bucket).
+
+With `SUBSTRATE_HTIL_ROUTING=on`, `htil_ask` accepts `route_to` (up to 8
+surfaces, recorded inside the first asker's jsonb, so there is no new
+column); `htil_answer` then records the authenticated surface as
+`answered_by` and accepts an answer only from an operator or a surface the
+question was routed or escalated to (an unrouted question is operator-only).
+With the flag off the answer rule is unchanged.
+
+All four actions are reserved (`RESERVED_NOTE_ACTIONS` in
 `packages/mcp-server/src/reserved-actions.ts`): a reader trusts them by
 their action alone, so `events_emit` and `POST /events` refuse them;
 only the bus's own server-side emits write them (through the `htil_ask`
-/ `htil_answer` MCP tools and the operator-run bus sweep). The
+/ `htil_answer` / `htil_escalate` / `htil_sweep` MCP tools and the operator-run bus sweep). The
 `htil_questions` table in the index (migration step 58) is the queue's
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.

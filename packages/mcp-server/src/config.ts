@@ -51,6 +51,9 @@ import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
 // phase-F1:begin
 import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
 // phase-F1:end
+// phase-F19:begin
+import { htilFromEnv, type HtilSettings } from "./htil-settings.ts";
+// phase-F19:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
 // phase-F3:begin
@@ -912,6 +915,10 @@ export interface SubstrateConfig {
 	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
 	presence: PresenceSettings;
 	// phase-F1:end
+	// phase-F19:begin
+	/** F19 (SPE-51527): HTIL escalation and routing. Both off by default. */
+	htil: HtilSettings;
+	// phase-F19:end
 	extraPlanes: ExtraPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
 	recallEnhance: RecallEnhanceSettings;
@@ -1617,6 +1624,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F1:begin
 		presence: presenceFromEnv(env),
 		// phase-F1:end
+		// phase-F19:begin
+		htil: htilFromEnv(env),
+		// phase-F19:end
 		// Phase 68
 		worktreeRegistry: {
 			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",

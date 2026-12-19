@@ -327,6 +327,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	events_emit: "write",
 	htil_ask: "write",
 	htil_answer: "write",
+	// phase-F19:begin
+	htil_escalate: "write",
+	htil_sweep: "write",
+	// phase-F19:end
 	actions_work_order_open: "write",
 	actions_work_order_claim: "write",
 	actions_work_order_complete: "write",

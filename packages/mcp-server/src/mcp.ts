@@ -34,7 +34,7 @@ import { TrainError } from "./loop-train.ts";
 import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
-import { HtilBusError } from "./loop-htil-bus.ts";
+import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
 import { ACTIONS_CLAIM_STALE_MS, ACTIONS_QUEUE_SESSION_ID, ActionsQueueError } from "./loop-actions-queue.ts";
 import { ConformanceError } from "./loop-conformance.ts";
 import { MemoryVerifyError } from "./memory-verify.ts";
@@ -1790,14 +1790,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	const htilBusFor = (surface: Surface) =>
 		substrate.index?.htilBus({
 			emit: async (record) => {
-				await substrate.emit({
-					surface,
-					kind: record.kind,
-					summary: `htil ${record.action.replace("loop.htil.", "")}: ${record.question_id}`,
-					graph_id: record.graph_id,
-					...(record.node_id !== null ? { node_id: record.node_id } : {}),
-					payload: { runtime: "htil-bus", ...record.payload },
-				});
+				// phase-F19:begin
+				await substrate.emit(htilEventInput(surface, record));
+				// phase-F19:end
 			},
 		});
 
@@ -1824,12 +1819,18 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				default: z.string().optional(),
 				blocking: z.boolean().optional(),
 				severity: z.enum(["critical", "high", "normal"]).optional(),
+				// phase-F19:begin
+				route_to: z.array(z.string()).optional().describe("Surfaces (up to 8) that may answer this question besides an operator. Needs SUBSTRATE_HTIL_ROUTING=on; recorded on the first ask only."),
+				// phase-F19:end
 			},
 		},
 		async (args) => {
 			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			const writeGate = await substrate.scopedWriteRefusal("htil_ask", callerSurface, { graph_id: args.graph_id });
 			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			// phase-F19:begin
+			if (args.route_to !== undefined && !substrate.config.htil.routing) return { ...json({ error: "htil.routing-disabled", message: "route_to needs SUBSTRATE_HTIL_ROUTING=on" }), isError: true };
+			// phase-F19:end
 			const bus = htilBusFor(callerSurface ?? "claude-code");
 			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			try {
@@ -1871,6 +1872,13 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			const bus = htilBusFor(callerSurface ?? "claude-code");
 			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
 			try {
+				// phase-F19:begin
+				// Routing on: `answered_by` is the authenticated surface, never a body field, and only an operator or a routed surface may answer.
+				if (substrate.config.htil.routing) {
+					const answered = await bus.answer({ question_id: args.question_id, answer: args.answer, answered_by: memoryToolWriter(callerSurface, undefined) }, { lock: { isOperator } });
+					return json({ question_id: answered.question_id, status: answered.status, answered_at: answered.answered_at, answered_by: answered.answered_by });
+				}
+				// phase-F19:end
 				const item = await bus.answer({ ...args, answered_by: args.answered_by ?? memoryToolWriter(callerSurface, undefined) });
 				return json({ question_id: item.question_id, status: item.status, answered_at: item.answered_at });
 			} catch (error) {
@@ -1879,6 +1887,65 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			}
 		},
 	);
+
+	// phase-F19:begin
+	server.registerTool(
+		"htil_escalate",
+		{
+			title: "Escalate an open question on the HTIL bus",
+			description:
+				"Escalate one open HTIL bus question a step (F19, SPE-51527): its severity rises (normal to high to critical), its SLA clock restarts at the new " +
+				"threshold and the surfaces in `to` may answer it too. Allowed to an operator or a surface the question was routed or escalated to. Emits one " +
+				"`loop.htil.escalated` warning. It never answers the question and never applies its default. Answers `htil.escalation-disabled` while SUBSTRATE_HTIL_ESCALATION is off.",
+			inputSchema: {
+				question_id: z.string(),
+				to: z.array(z.string()).optional().describe("Surfaces (up to 8) that may answer from now on."),
+				reason: z.string().optional(),
+			},
+		},
+		async (args) => {
+			if (!substrate.config.htil.escalation) return { ...json({ error: "htil.escalation-disabled", message: "htil_escalate needs SUBSTRATE_HTIL_ESCALATION=on" }), isError: true };
+			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const writeGate = await substrate.scopedWriteRefusal("htil_escalate", callerSurface, {});
+			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			const bus = htilBusFor(callerSurface ?? "claude-code");
+			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const item = await bus.escalate({ question_id: args.question_id, escalated_by: memoryToolWriter(callerSurface, undefined), isOperator, to: args.to, reason: args.reason });
+				return json({ question_id: item.question_id, status: item.status, severity: item.severity, due_at: item.due_at, level: item.askers[0]?.route?.level ?? 0 });
+			} catch (error) {
+				if (error instanceof HtilBusError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+
+	server.registerTool(
+		"htil_sweep",
+		{
+			title: "Sweep overdue HTIL bus questions (operator only)",
+			description:
+				"Operator-only (F19, SPE-51527): one escalating sweep without a scheduler. Every open question past its SLA is escalated one step and its clock restarts; " +
+				"one already critical and overdue is flipped to expired. No default answer is ever applied. Idempotent within a window. Answers " +
+				"`htil.escalation-disabled` while SUBSTRATE_HTIL_ESCALATION is off, and is refused to a non-operator.",
+			inputSchema: {},
+		},
+		async () => {
+			if (!substrate.config.htil.escalation) return { ...json({ error: "htil.escalation-disabled", message: "htil_sweep needs SUBSTRATE_HTIL_ESCALATION=on" }), isError: true };
+			if (!isOperator) return { ...json({ ok: false, reason: "operator-required", problem: "the HTIL sweep is operator-only; nothing was changed" }), isError: true };
+			if (!substrate.index) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			const bus = htilBusFor(callerSurface ?? "claude-code");
+			if (!bus) return text("The HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured.");
+			try {
+				const swept = await bus.sweepEscalating(Date.now());
+				return json({ escalated: swept.escalated.map((item) => ({ question_id: item.question_id, severity: item.severity, due_at: item.due_at })), expired: swept.expired.map((item) => item.question_id) });
+			} catch (error) {
+				if (error instanceof HtilBusError) return { ...json({ error: error.rule, message: error.message }), isError: true };
+				throw error;
+			}
+		},
+	);
+	// phase-F19:end
 
 	server.registerTool(
 		"htil_queue",

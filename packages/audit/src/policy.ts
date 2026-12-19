@@ -22,6 +22,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// recorded before they run, like `graph_register`.
 	"htil_ask",
 	"htil_answer",
+	// F19 (SPE-51527): an escalation changes a question's severity and who may answer it, and the sweep changes every overdue question: recorded before they run, like `htil_answer`.
+	"htil_escalate",
+	"htil_sweep",
 	// FSM Program SB-3: conformance writes change the shared verdict record other programs read, so they are
 	// recorded before they run, like `htil_ask`.
 	"conformance_submit",

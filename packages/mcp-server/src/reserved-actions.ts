@@ -24,7 +24,7 @@ import {
 	ACTIONS_WORK_ORDER_FAILED_ACTION,
 	ACTIONS_WORK_ORDER_OPENED_ACTION,
 } from "./loop-actions-queue.ts";
-import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
+import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_ESCALATED_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
 import { CONFORMANCE_SUBMIT_ACTION, CONFORMANCE_VERDICT_ACTION } from "./loop-conformance.ts";
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
@@ -48,6 +48,8 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	HTIL_ASK_ACTION,
 	HTIL_ANSWER_ACTION,
 	HTIL_EXPIRED_ACTION,
+	// F19 (SPE-51527): an escalation raises a question's severity and widens who may answer it, so it is written only by the bus.
+	HTIL_ESCALATED_ACTION,
 	// FSM Program SB-3: the conformance runner's records. A verdict is the hosted evaluation's word on a
 	// project's table, so both actions are written only by the conformance facade itself (server-side emits
 	// through the `conformance_submit` / `conformance_evaluate` tools and the operator seed).
