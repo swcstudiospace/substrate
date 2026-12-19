@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F16:begin
+import { parseSkillLendSeed, type SkillLendingSettings } from "./skill-lending.ts";
+// phase-F16:end
 // phase-F9:begin
 import { trustWeightFromEnv } from "./trust-weight.ts";
 // phase-F9:end
@@ -844,6 +847,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F16:begin
+	/** F16 (SPE-51531): cross-agent skill lending. Off by default (`SUBSTRATE_SKILL_LENDING`). */
+	skillLending: SkillLendingSettings;
+	// phase-F16:end
 	// phase-F9:begin
 	/** F9 (SPE-51537): recall is ranked by the author surface's verdict track record. Off by default (`SUBSTRATE_RECALL_TRUST_WEIGHT`). */
 	recallTrustWeight: boolean;
@@ -1305,6 +1312,15 @@ function sessionShadowOrRefuse(env: Record<string, string | undefined>): Session
 }
 // phase-F13:end
 
+// phase-F16:begin
+/** `SUBSTRATE_SKILL_LENDING` (off unless exactly `on`) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
+function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
+	const parsed = parseSkillLendSeed(env.SUBSTRATE_SKILL_LENDING_GRANTS);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return { enabled: (env.SUBSTRATE_SKILL_LENDING?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+}
+// phase-F16:end
+
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
@@ -1570,6 +1586,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F16:begin
+		skillLending: skillLendingOrRefuse(env),
+		// phase-F16:end
 		// phase-F9:begin
 		recallTrustWeight: trustWeightFromEnv(env),
 		// phase-F9:end

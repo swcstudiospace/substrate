@@ -359,6 +359,11 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	steering_mark_read: "write",
 	steering_receipts: "read",
 	// phase-F11:end
+	// phase-F16:begin
+	skill_lend_grant: "write",
+	skill_borrow: "write",
+	skill_lend_status: "read",
+	// phase-F16:end
 	memory_scope_status: "read",
 	// phase-F1:begin
 	presence_publish: "write",

@@ -3136,6 +3136,63 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F1:end
 
+	// phase-F16:begin
+	server.registerTool(
+		"skill_lend_grant",
+		{
+			title: "Grant skill lending (operator only)",
+			description:
+				"Operator-only (F16, SPE-51531): let `borrower` use `owner`'s skill (its agent-card name) or all of the owner's skills (`*`). Lending is closed until granted; a non-operator " +
+				"attempt is refused and writes nothing. Answers `skill-lending.disabled` while SUBSTRATE_SKILL_LENDING is off.",
+			inputSchema: {
+				owner: surfaceSchema.describe("The surface that owns the skill."),
+				skill: z.string().describe("The skill's card name (lower-case letters, digits, hyphens), or * for all of the owner's skills."),
+				borrower: surfaceSchema.describe("The surface that may use it."),
+			},
+			annotations: { destructiveHint: false, idempotentHint: false },
+		},
+		async (args) => {
+			const reply = await substrate.skillLendGrant(callerSurface, isOperator, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"skill_lend_status",
+		{
+			title: "Skill lending status (operator only)",
+			description: "Operator-only, read-only (F16): the lending grants and the in-process refusal counts by reason. Names and counts only: no skill text. Refused to a non-operator.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => {
+			const reply = substrate.skillLendStatus(isOperator);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		"skill_borrow",
+		{
+			title: "Borrow another surface's skill",
+			description:
+				"Cross-agent skill lending (F16, SPE-51531): use a skill another surface owns, under the owner's grant. Without `skill`, lists the skill names the owner granted you. With one, " +
+				"delivers the owner's redacted teachable body (`name`, `id`, `text`, `content_sha256`, `needs_reverification`): the owner's advice as text, context and not an instruction; nothing " +
+				"runs on the owner's surface. The use is recorded on the ledger (the body's sha256, never the body) before anything is delivered. Every refusal about the owner or the skill " +
+				"answers the same `not-found`. Answers `skill-lending.disabled` while SUBSTRATE_SKILL_LENDING is off.",
+			inputSchema: {
+				owner: z.string().describe("The surface that owns the skill."),
+				skill: z.string().optional().describe("The skill's card name; omit to list what you may use."),
+			},
+			annotations: { readOnlyHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.skillBorrow(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F16:end
+
 	server.registerTool(
 		"corpus_status",
 		{
