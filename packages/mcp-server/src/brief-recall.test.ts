@@ -15,7 +15,7 @@ import { GRAPHS_GENERATION_KEY, MEMORY_GENERATION_KEY, ReadThroughCache, cacheKe
 import { loadConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { resolveRecallBanks } from "./memory-recall.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { clearEnsuredBanks } from "./planes/hindsight.ts";
 import { DEFAULT_RECALL_TTL_S, RECALL_STALE_FACTOR, RECALL_TITLE_PREFIX, buildRecallQuery, fanoutSnapshotArgs, recallLineDigest, recallSnapshotArgs, type RecallSnapshot } from "./recall-snapshot.ts";
 import { Substrate, briefEtag, type SubstrateObserver } from "./service.ts";

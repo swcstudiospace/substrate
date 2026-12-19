@@ -19,7 +19,7 @@ import { formatMemo, hourEnd, merkleRootHex } from "@substrate/ledger";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { eventHash } from "./event.ts";
 import { loadConfig } from "./config.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { Substrate } from "./service.ts";
 import { ACCEPTED_TEACHABLE } from "./teachable.fixtures.ts";
 import { defined, withoutHindsightEnv } from "./test-support.ts";

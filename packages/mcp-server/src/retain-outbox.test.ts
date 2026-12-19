@@ -17,7 +17,7 @@ import { CircuitBreaker } from "@substrate/observability";
 import { loadConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { forwardRetain, retainDocumentId, type RetainDeps } from "./memory-retain.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { clearEnsuredBanks, type FetchLike, type HindsightConfig } from "./planes/hindsight.ts";
 import {
 	DEFAULT_RETAIN_MAX_ATTEMPTS,

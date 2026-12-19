@@ -13,7 +13,7 @@ import { buildGraphHeads, DEVNET_GENESIS_HASH } from "./anchor.ts";
 import type { StoredLeaf } from "./event.ts";
 import { loadConfig } from "./config.ts";
 import { buildGraphEvidence, createObservability } from "./observe.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { Substrate } from "./service.ts";
 import { ACCEPTED_TEACHABLE } from "./teachable.fixtures.ts";
 import type { MemorySearch, MemorySearchPage, MemoryWriteRequest, SubstrateEvent } from "./types.ts";

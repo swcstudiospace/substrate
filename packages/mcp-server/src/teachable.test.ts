@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { loadConfig } from "./config.ts";
 import { EVENT_SOURCES } from "./event-sources.ts";
 import { governMemoryWrite } from "./memory-write.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { Substrate } from "./service.ts";
 import {
 	isTeachable,

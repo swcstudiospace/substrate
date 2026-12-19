@@ -15,7 +15,7 @@ import { GRAPHS_GENERATION_KEY, MEMORY_GENERATION_KEY, RECALL_GENERATION_KEY, Re
 import { loadConfig, requestPathConfigWarnings, type SubstrateConfig } from "./config.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
 import { IndexStore, type IndexCapacity } from "./index-store.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { createObservability } from "./observe.ts";
 import { clearEnsuredBanks } from "./planes/hindsight.ts";
 import { createHttpServer } from "./server.ts";

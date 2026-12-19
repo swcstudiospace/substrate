@@ -37,7 +37,7 @@ import { loadConfig } from "./config.ts";
 import { clearEnsuredBanks, type FetchLike } from "./planes/hindsight.ts";
 import { recordDragonflyGateVerdict, resetDragonflyGateVerdict, type DragonflyReadinessVerdict } from "./fabric/dragonfly-readiness.ts";
 import { HindsightFake } from "./hindsight-fake.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { createObservability } from "./observe.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
 import { createHttpServer } from "./server.ts";

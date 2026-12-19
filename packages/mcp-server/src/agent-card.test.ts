@@ -17,7 +17,7 @@ import {
 } from "./agent-card.ts";
 import { AGENT_CARD_FIXTURES, VALID_CARD } from "./agent-card.fixtures.ts";
 import { loadConfig } from "./config.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { createObservability } from "./observe.ts";
 import { Substrate } from "./service.ts";
 import { createHttpServer } from "./server.ts";

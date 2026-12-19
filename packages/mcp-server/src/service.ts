@@ -8258,7 +8258,10 @@ export class Substrate {
 		}
 		if (result.outcome === "accepted") return { status: 503, body: { ok: false, error: "planning-unverified", reason: result.reason, remedy: result.remedy, problem: "the write was accepted but its read-back did not confirm it: read the section and retry against the version it shows" } };
 		if (result.outcome === "denied") return { status: 403, body: { ok: false, error: "planning-denied", reason: result.reason, remedy: result.remedy } };
-		return { status: 422, body: { ok: false, error: "planning-quarantined", reason: result.reason, remedy: result.remedy } };
+		if (result.outcome === "quarantined") return { status: 422, body: { ok: false, error: "planning-quarantined", reason: result.reason, remedy: result.remedy } };
+		// The gate's outcomes are exhausted above (`result` is `never` here); anything else is an outcome this route does not know, so it is reported as such, never as a quarantine.
+		const unhandled: { outcome: string } = result;
+		return { status: 500, body: { ok: false, error: "planning-write-failed", problem: `the memory gate returned an outcome this route does not handle (${unhandled.outcome}): read the section before retrying` } };
 	}
 
 	/** `planning_section_read` (F18): one section's current text and version, or (no `section`) the document's sections with version, writer and size. A read, gated like a memory read. */

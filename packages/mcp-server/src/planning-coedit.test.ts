@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "./config.ts";
 import type { GraphLifetime } from "./memory-policy.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { parseSectionRef, parseSectionText, PLANNING_LIST_MAX_PAGES, PLANNING_SECTION_MAX_CHARS, sectionOfSubject, sectionSubject } from "./planning-coedit.ts";
 import { Substrate } from "./service.ts";
 import type { MemorySearch, MemorySearchPage, SubstrateEvent } from "./types.ts";

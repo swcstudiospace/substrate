@@ -18,7 +18,7 @@ import { HindsightFake } from "./hindsight-fake.ts";
 import { ForgetError, isForgetMarker, type ForgetRequest } from "./memory-forget.ts";
 import { ForgetUnavailableError } from "./memory-forget-plane.ts";
 import { retainDocumentId } from "./memory-retain.ts";
-import { FakeStore } from "./memory-write.test.ts";
+import { FakeStore } from "./memory-write.testkit.ts";
 import { clearEnsuredBanks, type FetchLike } from "./planes/hindsight.ts";
 import { Substrate, type ForgetCaller } from "./service.ts";
 import type { MemoryEntry, MemoryWriteResult, SubstrateEvent } from "./types.ts";
