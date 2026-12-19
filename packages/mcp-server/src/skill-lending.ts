@@ -34,7 +34,7 @@ export interface SkillLendGrant {
 	/** A skill's card name (lower-case, letters, digits and hyphens), or `*`. */
 	skill: string;
 	borrower: Surface;
-	granted_by: string;
+	granted_by: Surface;
 	granted_at: string;
 }
 
@@ -48,7 +48,7 @@ export function parseSkillLendGrant(input: { owner?: unknown; skill?: unknown; b
 	if (typeof input.skill !== "string" || (input.skill !== LEND_ANY_SKILL && !(input.skill.length <= 64 && SKILL_NAME.test(input.skill)))) {
 		return { ok: false, problem: "skill must be a skill's card name (lower-case letters, digits and hyphens) or *" };
 	}
-	if (typeof input.granted_by !== "string" || input.granted_by === "") return { ok: false, problem: "granted_by is missing" };
+	if (!isSurface(input.granted_by)) return { ok: false, problem: "granted_by must name a surface" };
 	if (typeof input.granted_at !== "string" || !Number.isFinite(Date.parse(input.granted_at))) return { ok: false, problem: "granted_at must be a timestamp" };
 	return { ok: true, value: { owner: input.owner, skill: input.skill, borrower: input.borrower, granted_by: input.granted_by, granted_at: input.granted_at } };
 }

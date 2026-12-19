@@ -9,8 +9,8 @@ describe("parseSkillLendGrant", () => {
 		expect(parseSkillLendGrant({ ...grant() })).toEqual({ ok: true, value: grant() });
 		expect(parseSkillLendGrant({ ...grant({ skill: LEND_ANY_SKILL }) })).toMatchObject({ ok: true });
 	});
-	test("a non-surface, self-lending, a bad skill name and a missing stamp are refused", () => {
-		for (const bad of [{ ...grant(), owner: "nobody" }, { ...grant(), borrower: "omp" }, { ...grant(), skill: "Lease Fencing" }, { ...grant(), skill: "" }, { ...grant(), granted_by: "" }, { ...grant(), granted_at: "never" }]) {
+	test("a non-surface, self-lending, a bad skill name, a non-surface grantor and a missing stamp are refused", () => {
+		for (const bad of [{ ...grant(), owner: "nobody" }, { ...grant(), borrower: "omp" }, { ...grant(), skill: "Lease Fencing" }, { ...grant(), skill: "" }, { ...grant(), granted_by: "" }, { ...grant(), granted_by: "someone" }, { ...grant(), granted_at: "never" }]) {
 			expect(parseSkillLendGrant(bad).ok).toBe(false);
 		}
 	});

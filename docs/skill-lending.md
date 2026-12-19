@@ -5,7 +5,7 @@ Substrate 40, SPE-51531. An agent uses a skill another surface owns, through the
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `SUBSTRATE_SKILL_LENDING` | off | `on` (case-insensitive, surrounding whitespace ignored) enables `skill_lend_grant`, `skill_lend_status` and `skill_borrow`. |
-| `SUBSTRATE_SKILL_LENDING_GRANTS` | none | Boot seed: a JSON array of `{owner, skill, borrower, granted_by, granted_at}`; `skill` is a card name or `*`. A malformed value, or one that repeats a grant for the same owner, skill and borrower, refuses the boot. |
+| `SUBSTRATE_SKILL_LENDING_GRANTS` | none | Boot seed: a JSON array of `{owner, skill, borrower, granted_by, granted_at}`; `skill` is a card name or `*`; `owner`, `borrower` and `granted_by` each name a surface. A malformed value, or one that repeats a grant for the same owner, skill and borrower, refuses the boot. |
 
 ## What is lent
 

@@ -88,6 +88,25 @@ describe("closed until granted", () => {
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(404);
 	});
 
+	test("repeating a held grant answers it with existing: true and writes nothing; the same grant while its note is being written answers skill-lending.pending", async () => {
+		const { substrate, ledger } = world(ON, ENTRIES);
+		const insert = ledger.insertEvent.bind(ledger);
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		ledger.insertEvent = async (event) => {
+			if (event.payload["action"] === "skill.lend-granted") await gate;
+			return insert(event);
+		};
+		const input = { owner: "omp", skill: "lease-fencing", borrower: "muse" };
+		const first = substrate.skillLendGrant("claude-code", true, input);
+		expect(await substrate.skillLendGrant("claude-code", true, input)).toMatchObject({ status: 409, body: { ok: false, error: "skill-lending.pending" } });
+		release();
+		expect(await first).toMatchObject({ status: 200, body: { ok: true, grant: input } });
+		const again = await substrate.skillLendGrant("cursor", true, input);
+		expect(again).toMatchObject({ status: 200, body: { ok: true, existing: true, grant: { ...input, granted_by: "claude-code" } } });
+		expect(ledger.byAction("skill.lend-granted")).toHaveLength(1);
+		expect(substrate.skillLendStatus(true).body.grants).toHaveLength(1);
+	});
+
 	test("runtime grants share the seed's cap: past it a grant is refused and nothing is written", async () => {
 		const { substrate, ledger } = world({ ...ON, SUBSTRATE_SKILL_LENDING_GRANTS: GRANT("retain-hygiene") }, ENTRIES);
 		for (let i = 1; i < SKILL_LEND_MAX_GRANTS; i++) expect((await substrate.skillLendGrant("claude-code", true, { owner: "omp", skill: `skill-${i}`, borrower: "muse" })).status).toBe(200);
