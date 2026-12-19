@@ -1,19 +1,19 @@
 {
-  "briefHash": "acef5765ecd91ddfabdd6ad573dd7c0a42142b1fa1dfacf769a2fac547aec8ba",
+  "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
   "verdict": {
-    "briefHash": "acef5765ecd91ddfabdd6ad573dd7c0a42142b1fa1dfacf769a2fac547aec8ba",
+    "briefHash": "b3ece1e21ebf61239d0e21017c1d195ed08c1e5249e92a02c318f81d5e1dde2f",
     "repo": "swcstudiospace/substrate",
-    "pr": 393,
-    "headSha": "feb8539afea19d4484e837e93e67c79fd28de1f4",
+    "pr": 392,
+    "headSha": "47640a77564a98eb19c92ff5916994d9af90ecbb",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,34 +22,12 @@
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 393,
-        "headSha": "feb8539afea19d4484e837e93e67c79fd28de1f4",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/service.ts"
-        },
-        "title": "Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how often a surface can trigger one. A surface holding no grant can call skill_borro",
-        "body": "Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how often a surface can trigger one. A surface holding no grant can call skill_borrow in a loop with invalid owners or nonexistent skills, flooding the ledger with skill.lend-refused events. The refusal counter is keyed by a fixed set of reasons, so the impact is ledger and storage amplification that can crowd out real audit events, not memory growth.\n\nChain: 1. Any authenticated surface, with no grant, calls skill_borrow with an invalid owner or a nonexistent skill. 2. skillBorrow reaches notFound(), which awaits this.emit for every call. 3. Nothing throttles the calls, so the ledger fills with skill.lend-refused notes, pushing out audit entries and raising storage cost.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"none: no deterministic D-ref this round; single signal from reading the diff\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 14 files"
+        "detail": "4 parts across 15 files"
       },
       {
         "stage": "ember",
@@ -64,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -74,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+        "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -183,17 +161,17 @@
         }
       ]
     },
-    "synthesisAt": 1797685469970,
-    "signature": "2ffe7a6dcb3d233c8bc3559ad3cf4f222636773dfdc1168f9dc93b76290197d5"
+    "synthesisAt": 1797684924919,
+    "signature": "49b06167a2a46013f721693b214944f533b730bbd27e6f98ff66b1e5baecc0a7"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -203,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 3,
+    "openMajors": 0,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -227,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -237,14 +215,12 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "packages/mcp-server/src/service.ts|security|Every skill_borrow refusal from an authenticated surface writes a ledger note through this.emit, and nothing limits how "
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/flag-registry.ts|pattern-consistency|The SUBSTRATE_SKILL_LENDING and SUBSTRATE_SKILL_LENDING_GRANTS rows are added to docs/config-reference.md as documented,",
-      "packages/mcp-server/src/service.ts|correctness|skillLendGrant mutates state (pushes to skillLendRuntimeGrants) before the skill.lend-granted ledger note, and that note",
-      "packages/mcp-server/src/service.ts|runtime|skill_borrow refusals (owner-invalid, not-granted, no-such-skill) each call this.emit to write a ledger note, and the pa",
-      "packages/mcp-server/src/service.ts|security|skill_borrow writes a ledger note via this.emit on every refusal (owner-invalid, not-granted, no-such-skill) before retu"
+      "packages/mcp-server/src/greptime.ts|correctness|The new `graphIngest` doc comment says a read cut short can only drop later records. This read has no LIMIT and no trunc",
+      "packages/mcp-server/src/greptime.ts|security|`firstIngestTimes` queries `event_ingest` by `event_id` alone, with no `graph_id` or repository filter. The ids come fro",
+      "packages/mcp-server/src/greptime.ts|security|firstIngestTimes looks up event_ingest rows by event_id alone, with no graph_id predicate. A timestamp cut takes each tr",
+      "packages/mcp-server/src/loop-state-as-of.ts|correctness|`skipped_transitions` counts every refused row in the fetched window, but the reply's other fields describe only the eve"
     ]
   },
   "perLens": [
@@ -271,9 +247,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -285,7 +261,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-393-feb8539afea1",
+    "runId": "ci-swcstudiospace/substrate-392-47640a77564a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

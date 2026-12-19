@@ -9,7 +9,7 @@ import type { GreptimeClient } from "./greptime.ts";
 import type { IndexStore } from "./index-store.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
-import { lentContentSha256, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE } from "./skill-lending.ts";
+import { lentContentSha256, SKILL_LEND_DELIVERIES_PER_MINUTE, SKILL_LEND_MAX_GRANTS, SKILL_LEND_REFUSAL_NOTES_PER_MINUTE } from "./skill-lending.ts";
 import type { MemoryEntry } from "./types.ts";
 
 const SECRET = `ghp_${"a".repeat(40)}`;
@@ -145,6 +145,17 @@ describe("borrowing", () => {
 		expect(await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).toMatchObject({ status: 503, body: { error: "skill-lending.unavailable" } });
 		ledger.failInsertFor = null;
 		expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(200);
+	});
+
+	test("deliveries are capped per borrower: past the cap a borrow is refused, counted, writes no skill.lent note and delivers nothing", async () => {
+		const { substrate, ledger } = world({ ...ON, SUBSTRATE_SKILL_LENDING_GRANTS: GRANT("*") }, ENTRIES);
+		for (let i = 0; i < SKILL_LEND_DELIVERIES_PER_MINUTE; i++) expect((await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" })).status).toBe(200);
+		const limited = await substrate.skillBorrow("muse", { owner: "omp", skill: "lease-fencing" });
+		expect(limited).toMatchObject({ status: 429, body: { ok: false, error: "skill-lending.rate-limited" } });
+		expect(limited.body.skill).toBeUndefined();
+		expect(ledger.byAction("skill.lent")).toHaveLength(SKILL_LEND_DELIVERIES_PER_MINUTE);
+		expect(substrate.skillLendStatus(true).body.refusals).toMatchObject({ "rate-limited": 1 });
+		expect((await substrate.skillBorrow("muse", { owner: "omp" })).status).toBe(200);
 	});
 
 	test("a stale teachable is delivered with its warning flag, never silently", async () => {
