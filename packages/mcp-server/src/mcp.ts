@@ -2131,8 +2131,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				if (writeGate !== null) return { ...json(writeGate.body), isError: true };
 				// phase-F6:begin
 				// `trigger_evidence` is written once by `open`; claim and close update only status, claimant and result, so the
-				// requirements read from `existing` are the ones the order still carries when `queue.claim` takes it.
-				const capability = substrate.capabilityClaimCheck(callerSurface, existing?.trigger_evidence);
+				// requirements read from `existing` are the ones the order still carries when `queue.claim` takes it. An order the
+				// queue would refuse anyway (missing, terminal, or held by a claim younger than the stale window) is not checked:
+				// `queue.claim` answers it with its own error, and `claim_checks.refused` counts only claims the queue would take.
+				const staleCutoff = new Date(Date.now() - (args.stale_after_ms ?? ACTIONS_CLAIM_STALE_MS)).toISOString();
+				const claimable = existing !== null && (existing.status === "open" || (existing.status === "claimed" && existing.claimed_at !== null && existing.claimed_at <= staleCutoff));
+				const capability: { refusal?: Record<string, unknown>; advisory?: Record<string, unknown> } = claimable ? substrate.capabilityClaimCheck(callerSurface, existing.trigger_evidence) : {};
 				if (capability.refusal !== undefined) return { ...json(capability.refusal), isError: true };
 				// phase-F6:end
 				const { order, reclaimed, previous_claimed_by, emit_error } = await queue.claim({
