@@ -27,6 +27,9 @@ import { redactValue } from "./redact.ts";
 import { SURFACES } from "./types.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
 import { attachQuality, type MemoryQuality, type QualityEvidence } from "./memory-quality.ts";
+// phase-F9:begin
+import { applyTrust, type SurfaceRecord, type TrustBlock } from "./trust-weight.ts";
+// phase-F9:end
 
 /** The known surfaces as plain strings, for bank-set membership checks. */
 const KNOWN_SURFACES: readonly string[] = SURFACES;
@@ -95,6 +98,10 @@ export interface DerivedMemoryHit {
 	 * provenance lookup (the service always gives one); absent on the brief's fan-out path.
 	 */
 	quality?: MemoryQuality;
+	// phase-F9:begin
+	/** F9 (SPE-51537): the author surface's verdict track record and the factor the hit's score was multiplied by. Present only with trust weighting on. */
+	trust?: TrustBlock;
+	// phase-F9:end
 }
 
 /** Phase 105 F6: the ledger verification vocabulary a hit may surface. Closed: anything else stays absent. */
@@ -159,6 +166,10 @@ export interface RecallDeps {
 	quality?: (entryIds: readonly string[]) => Promise<ReadonlyMap<string, QualityEvidence>>;
 	/** F20: per-kind lifetime overrides for the quality block; absent, `MEMORY_KIND_LIFETIME_DAYS`. */
 	qualityLifetimes?: Partial<Record<string, number>>;
+	// phase-F9:begin
+	/** F9 (SPE-51537): the per-surface verdict records the ranking is weighted by. A lookup that throws leaves the ranking as it was. Absent means no weighting. */
+	trust?: () => Promise<ReadonlyMap<string, SurfaceRecord>>;
+	// phase-F9:end
 }
 
 /**
@@ -523,11 +534,13 @@ export async function recallMemories(
 		if (answer.failure.timedOut) timedOut = true;
 	}
 	let results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
+	// phase-F9:begin
+	let provenance: ReadonlyMap<string, QualityEvidence> = new Map();
+	// phase-F9:end
 	if (deps.quality !== undefined && results.length > 0) {
 		// F20: the quality block is computed here, at recall time, from the provenance lookup plus each
 		// hit's own retain metadata. A failing lookup degrades to metadata-only evidence, never a failed recall.
 		const entryIds = [...new Set(results.flatMap((hit) => (hit.entry_id !== undefined ? [hit.entry_id] : [])))];
-		let provenance: ReadonlyMap<string, QualityEvidence> = new Map();
 		if (entryIds.length > 0) {
 			try {
 				provenance = await deps.quality(entryIds);
@@ -537,6 +550,17 @@ export async function recallMemories(
 		}
 		results = attachQuality(results, provenance, Date.now(), deps.qualityLifetimes);
 	}
+	// phase-F9:begin
+	// F9: weight the ranking by the author surface's verdict track record. Fail-open: a record that cannot be read leaves the ranking as the plane gave it.
+	if (deps.trust !== undefined && results.length > 0) {
+		try {
+			const records = await deps.trust();
+			results = applyTrust(results, records, (hit) => authorSurfaceOf(hit, hit.entry_id === undefined ? undefined : provenance.get(hit.entry_id)));
+		} catch {
+			// no re-rank
+		}
+	}
+	// phase-F9:end
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the
@@ -546,6 +570,14 @@ export async function recallMemories(
 	}
 	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE };
 }
+
+// phase-F9:begin
+/** The surface a hit's author is: the provenance record's writer or surface, else the surface its bank is named for; null when none is a known surface. */
+function authorSurfaceOf(hit: DerivedMemoryHit, evidence: QualityEvidence | undefined): string | null {
+	const known = (value: string | undefined): string | null => (value !== undefined && (SURFACES as readonly string[]).includes(value) ? value : null);
+	return known(evidence?.writer) ?? known(evidence?.surface) ?? known(hit.bank.replace(/^sub-/, ""));
+}
+// phase-F9:end
 
 /** What the brief's recall read takes from one fan-out: the banks that answered and their hits. */
 export interface BriefFanout {

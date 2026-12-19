@@ -498,6 +498,9 @@ import {
 	type WorktreeReportOutcome,
 } from "./worktree-registry.ts";
 import { detectSessionConflicts, SessionRegistry, type SessionRegistrySnapshot } from "./session-registry.ts";
+// phase-F9:begin
+import { recordsBySurface, TRUST_RECORD_TTL_MS, type SurfaceRecord } from "./trust-weight.ts";
+// phase-F9:end
 // phase-F15:begin
 import { DIGEST_CANDIDATE_LIMIT, DigestBoard, digestSince, parseSubscription, selectDigest, type DigestSubscription } from "./memory-digest.ts";
 import type { BriefDigestInput } from "./brief-sessions.ts";
@@ -1848,6 +1851,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F9:begin
+	/** F9 (SPE-51537): the per-surface verdict records, read at most once per `TRUST_RECORD_TTL_MS`. */
+	private trustRecords: { at: number; records: ReadonlyMap<string, SurfaceRecord> } | null = null;
+	// phase-F9:end
 	// phase-F15:begin
 	/** F15 (SPE-51526): the in-process subscription board, built on first use from the boot seed. */
 	private digestBoard: DigestBoard | null = null;
@@ -5428,6 +5435,9 @@ export class Substrate {
 					budgetMs: budgetMs ?? this.config.hindsightBudgets.recallBudgetMs,
 					...(index === null ? {} : { forgotten: (ids: readonly string[]) => index.forgottenEntryIds(ids) }),
 					...(decay === null ? {} : { decay }),
+					// phase-F9:begin
+					...(this.config.recallTrustWeight ? { trust: () => this.surfaceVerdictRecords() } : {}),
+					// phase-F9:end
 					// F20 (SPE-51521): the quality block's provenance lookup — the governed index entry behind
 					// each hit's `entry_id`, read at recall time. No index: an empty map, and each hit is
 					// judged on its own retain metadata. The memory-receipt store is never read (Q-F20-1).
@@ -5457,7 +5467,7 @@ export class Substrate {
 		const reply = privateLive ? await load() : await this.cache.getOrLoad({
 			klass: "memory-search",
 			surface,
-			args: { recall: true, query, banks: banks ?? null, repo: callerRepo },
+			args: { recall: true, query, banks: banks ?? null, repo: callerRepo, ...(this.config.recallTrustWeight ? { trustWeight: "on" as const } : {}) },
 			// An accepted memory write bumps the memory generation, so a fresh
 			// retain is never hidden behind a stale recall (D26-06a). The retain
 			// itself lands later: under `narrow` it bumps the recall generation,
@@ -8089,6 +8099,29 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F9:begin
+	/**
+	 * F9: the verdict track record of every surface that has submitted a conformance table: pass and fail counts over the verdicts on its submissions (the
+	 * record F17's identity attestation counts). Read at most once a minute; no index, or a read that fails, is an empty record: no re-rank, never a failed recall.
+	 */
+	private async surfaceVerdictRecords(): Promise<ReadonlyMap<string, SurfaceRecord>> {
+		const now = Date.now();
+		if (this.trustRecords !== null && now - this.trustRecords.at < TRUST_RECORD_TTL_MS) return this.trustRecords.records;
+		let records: ReadonlyMap<string, SurfaceRecord> = new Map();
+		if (this.index !== null) {
+			try {
+				const conformance = this.index.conformance({});
+				const submitters = new Map((await conformance.submissions()).map((submission) => [submission.submission_id, submission.submitted_by]));
+				const verdicts = await conformance.verdicts({});
+				records = recordsBySurface(verdicts.map((verdict) => ({ submitted_by: submitters.get(verdict.submission_id) ?? null, outcome: verdict.outcome })));
+			} catch {
+				records = new Map();
+			}
+		}
+		this.trustRecords = { at: now, records };
+		return records;
+	}
+	// phase-F9:end
 
 	// phase-F15:begin
 	private digestBoardOf(): DigestBoard {

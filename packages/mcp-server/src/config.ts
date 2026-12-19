@@ -65,6 +65,9 @@ import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-diges
 // phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F9:begin
+import { trustWeightFromEnv } from "./trust-weight.ts";
+// phase-F9:end
 // phase-F3:begin
 import { memoryPushFromEnv, type MemoryPushSettings } from "./memory-push.ts";
 // phase-F3:end
@@ -841,6 +844,10 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F9:begin
+	/** F9 (SPE-51537): recall is ranked by the author surface's verdict track record. Off by default (`SUBSTRATE_RECALL_TRUST_WEIGHT`). */
+	recallTrustWeight: boolean;
+	// phase-F9:end
 	// phase-116c:end
 	// phase-116a:begin (v117 phase 116, learning loops and cache intelligence; both off by default)
 	/** `SUBSTRATE_CACHE_ADAPTIVE=on`: each adaptive cache class's write cap is learned from its hit and stale telemetry, and each adaptive entry carries its expiry (v117 phase 116, MF22). Off by default. */
@@ -1563,6 +1570,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F9:begin
+		recallTrustWeight: trustWeightFromEnv(env),
+		// phase-F9:end
 		// phase-116c:end
 		// phase-116a:begin (v117 phase 116; off by default)
 		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",

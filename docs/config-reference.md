@@ -262,6 +262,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_RECALL_TRUST_WEIGHT` | toggle | off | on \| off | off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged. See `docs/memory-governance.md` | mcp-server/config.ts, mcp-server/trust-weight.ts | no |
 | `SUBSTRATE_RETAIN_CLASS` | mode | off | off \| shadow \| enforce (a bad value refuses boot) | off: a retained item carries only its writer and kind tags; shadow classifies each entry (decision, gotcha, preference, fact) and counts disagreements between kind and text; enforce also adds a class:<name> tag. The Hindsight bank stays the writer's | mcp-server/memory-retain.ts | no |
 | `SUBSTRATE_CONSOLIDATE` | mode | off | off \| shadow \| enforce (a bad value refuses boot) | off: no consolidation runs; shadow plans one provenance-named summary per group of 3 or more alike recent entries per writer and writes nothing; enforce observes each summary into that writer's own Nexus space (the only v1.18 Nexus write) | mcp-server/cognition-runtime.ts | no |
 | `SUBSTRATE_PLAN_HINT` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: a claim reply has no plan_hint; on: a granted claim carries up to three Nexus assertions that mention its Linear identifier or node id (one read-only recall under 800 ms) | mcp-server/plan-hint.ts | no |
