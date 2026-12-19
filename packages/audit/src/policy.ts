@@ -72,6 +72,9 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F14 (SPE-51519): the memory scope status names registered scopes, owners, banks and grants, and a grant
 	// changes who may read or write another surface's memories — both operator-only, both recorded before they run.
 	"memory_scope_status",
+	// F13 (SPE-51525): a shadow read exposes another session's recorded activity and a grant opens that door, so both are recorded before they run, like `memory_scope_grant`.
+	"session_shadow_grant",
+	"session_shadow_read",
 	"memory_scope_grant",
 	"cross_repo_compensate",
 	// Phase 76: dead letters. The list reads another session's parked event content and the replay writes it to the ledger, both operator-only, so an unrecorded call is refused — like `repo_scope_status`, not a turn-blocking read.

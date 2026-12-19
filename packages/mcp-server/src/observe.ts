@@ -709,6 +709,9 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F13 (SPE-51525): session shadowing.
+	"session_shadow_grant",
+	"session_shadow_read",
 	// F19 (SPE-51527): HTIL escalation.
 	"htil_escalate",
 	"htil_sweep",
