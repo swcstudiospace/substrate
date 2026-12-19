@@ -5,13 +5,15 @@
  *
  * It is a pure fold over the graph's recorded `loop.transition` events: the events at or before the cut are projected with the same
  * `projectLoopTransitions` the live graph uses, so the answer is exactly what the projection would have said then. Nothing is stored and nothing
- * is written. Two cuts are offered because an event's timestamp is supplied by its collector and can skew: `seq` (the transition's own number) is
- * exact, `as_of` is by wall clock, and the reply says which basis it used. Structure (edges) is not part of the answer: only each node's state and phase.
+ * is written. Two cuts are offered: `seq` (the transition's own number) and `as_of` (an instant). A timestamp cut reads when the ledger recorded each
+ * transition (its first `event_ingest` record, stamped by the server's clock), never the writer-supplied `wall_ts`, so a writer cannot move its
+ * transition across a timestamp cut. The reply says which basis it used. Structure (edges) is not part of the answer: only each node's state and phase.
  *
  * Pure: the cut parse, the filter, the fold and the diff test without a service. A read that hit the fetch cap is refused as `unavailable`, never
  * answered from a partial window.
  */
 import { projectLoopTransitions, type LoopTransition } from "./loop-graph.ts";
+import { transitionEventsFromLedger } from "./loop-graph-query.ts";
 import { ISO_INSTANT } from "./memory-time-travel.ts";
 import type { ParseOutcome } from "./repo-scope.ts";
 
@@ -39,13 +41,30 @@ export function parseCut(input: CutInput | undefined, nowMs: number): ParseOutco
 	return { ok: true, value: { basis: "seq", value: seq } };
 }
 
-/** The events at or before the cut. An event with an unreadable timestamp is not in a timestamp cut. */
-export function eventsInCut<T extends Pick<LoopTransition, "seq" | "wall_ts">>(events: readonly T[], cut: AsOfCut): T[] {
+/** A transition with the epoch ms of its first ingest record (the ledger's own clock), or null when it has none or none was read. */
+export type AsOfEvent = LoopTransition & { ingested_ms: number | null };
+
+/**
+ * The ledger rows' transitions, each stamped from `ingest` (event id → first ingest epoch ms) by its row's id; null `ingest` stamps none.
+ * `skipped` counts the transition rows the parser refused.
+ */
+export function stampedTransitions(rows: readonly unknown[], ingest: ReadonlyMap<string, number> | null): { events: AsOfEvent[]; skipped: number } {
+	const events: AsOfEvent[] = [];
+	let skipped = 0;
+	for (const row of rows) {
+		const parsed = transitionEventsFromLedger([row]);
+		skipped += parsed.skipped;
+		const id = typeof row === "object" && row !== null && "id" in row ? row.id : undefined;
+		const ingested_ms = ingest !== null && typeof id === "string" ? (ingest.get(id) ?? null) : null;
+		for (const event of parsed.events) events.push(Object.assign(event, { ingested_ms }));
+	}
+	return { events, skipped };
+}
+
+/** The events at or before the cut. A timestamp cut reads each event's first ingest time, never its writer-supplied `wall_ts`; an event without one is not in it. */
+export function eventsInCut<T extends Pick<AsOfEvent, "seq" | "ingested_ms">>(events: readonly T[], cut: AsOfCut): T[] {
 	if (cut.basis === "seq") return events.filter((event) => event.seq <= cut.value);
-	return events.filter((event) => {
-		const ms = Date.parse(event.wall_ts);
-		return Number.isFinite(ms) && ms <= cut.ms;
-	});
+	return events.filter((event) => event.ingested_ms !== null && event.ingested_ms <= cut.ms);
 }
 
 export interface NodeState {
@@ -62,7 +81,7 @@ export interface StateAsOf {
 }
 
 /** Each node's state and phase after folding the transitions in the cut, sorted by node id. */
-export function stateAsOf(events: readonly LoopTransition[], cut: AsOfCut): StateAsOf {
+export function stateAsOf(events: readonly AsOfEvent[], cut: AsOfCut): StateAsOf {
 	const inCut = eventsInCut(events, cut);
 	const delta = projectLoopTransitions(inCut, null);
 	const nodes = delta.nodes.map((node) => ({ node_id: node.id, state: node.state ?? null, phase: node.phase ?? null })).sort((a, b) => (a.node_id < b.node_id ? -1 : a.node_id > b.node_id ? 1 : 0));
@@ -101,7 +120,7 @@ export type AsOfReply = { ok: true; body: Record<string, unknown> } | { ok: fals
  * be wrong, so it is refused. `skipped` counts the recorded transitions the parser refused; they are not in the fold, and the reply says how many.
  * `compare_to` names the earlier cut the `diff` runs from.
  */
-export function assembleAsOf(graphId: string, events: readonly LoopTransition[], truncated: boolean, skipped: number, request: AsOfRequest, nowMs: number): AsOfReply {
+export function assembleAsOf(graphId: string, events: readonly AsOfEvent[], truncated: boolean, skipped: number, request: AsOfRequest, nowMs: number): AsOfReply {
 	const cut = parseCut(request, nowMs);
 	if (!cut.ok) return { ok: false, error: "as-of-invalid", problem: cut.problem };
 	let compare: AsOfCut | null = null;
@@ -118,7 +137,7 @@ export function assembleAsOf(graphId: string, events: readonly LoopTransition[],
 		nodes: at.nodes,
 		events_in_cut: at.events_in_cut,
 		skipped_transitions: skipped,
-		notice: "State is folded from the graph's recorded transitions; a timestamp cut trusts each event's collector-supplied time, so a seq cut is exact. Structure is not included.",
+		notice: "State is folded from the graph's recorded transitions; a timestamp cut reads when the ledger recorded each transition, not the writer-supplied wall_ts. Structure is not included.",
 	};
 	if (compare !== null) body.diff = { from: { basis: compare.basis, value: compare.value }, changes: diffStates(stateAsOf(events, compare).nodes, at.nodes) };
 	return { ok: true, body };

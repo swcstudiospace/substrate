@@ -1,10 +1,10 @@
 {
-  "briefHash": "7190074300f58a73aa91fe0fb9a06f2963494160b915443a69ee6703289cb28a",
+  "briefHash": "20cf8583f7bdd6bf2bdd6d1f2822a2ea7d89c39ba9bc1e7e8b1d2bd2fe3af026",
   "verdict": {
-    "briefHash": "7190074300f58a73aa91fe0fb9a06f2963494160b915443a69ee6703289cb28a",
+    "briefHash": "20cf8583f7bdd6bf2bdd6d1f2822a2ea7d89c39ba9bc1e7e8b1d2bd2fe3af026",
     "repo": "swcstudiospace/substrate",
     "pr": 392,
-    "headSha": "7949447c51dc1f40005437d45240663f47407ac1",
+    "headSha": "f62aee5443e540cf55755ffc982e7ff3d7ed22a6",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 11 files"
+        "detail": "4 parts across 12 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797683063974,
-    "signature": "616db9e58f1086e2438234e77f5943f226872907f57286d2fb2d75683852a2da"
+    "synthesisAt": 1797683416881,
+    "signature": "17f12a4c54ef6352a4017570ac6465533f3c1a318d8c8ad290cf6ce9a35de7fd"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 4.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
-    "openNits": 2,
-    "minorDeduction": 1.5,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,23 +205,19 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "docs/memory-governance.md|pattern-consistency|An extra blank line is added before the new `## Trust-weighted recall` section, leaving a double blank line in the markd",
-      "packages/mcp-server/src/loop-state-as-of.ts|security|The timestamp cut in graph_state_as_of trusts each event's collector-supplied wall_ts. Whoever can write loop.transition",
-      "packages/mcp-server/src/loop-state-as-of.ts|simplification|The `diff.from` value uses a redundant ternary: `compare.basis === \"ts\" ? compare.value : compare.value` yields the same",
-      "packages/mcp-server/src/mcp.ts|correctness|The handler discards the second return value of `transitionEventsFromLedger` and uses only `.events`. If that function d",
-      "packages/mcp-server/src/mcp.ts|test-quality|The `graph_state_as_of` handler in mcp.ts has no test coverage. The new test file only exercises the pure helpers. The a"
+      "packages/mcp-server/src/loop-state-as-of.ts|security|The `as_of` (timestamp) cut orders events by `wall_ts`, which is supplied by whoever wrote the `loop.transition` event. "
     ]
   },
   "perLens": [
@@ -262,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-392-7949447c51dc",
+    "runId": "ci-swcstudiospace/substrate-392-f62aee5443e5",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
