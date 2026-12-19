@@ -108,6 +108,8 @@ export const STEERING_READ_BACK_LIMIT = 1_000;
 export const STEERING_READ_BACK_INTERVAL_MS = 10 * 60_000;
 /** The failure code a sink built without a read port answers a read with (`steering-store.ts`): nothing to read back, not a failure. */
 const STEERING_READ_UNAVAILABLE_CODE = "READ_UNAVAILABLE";
+/** The read-back's code when a truncated page names no cursor past the previous one, so the walk cannot advance. */
+export const STEERING_READ_BACK_NO_CURSOR_CODE = "READ_BACK_NO_CURSOR";
 
 const RATE_WINDOW_MS = 60_000;
 /** The sequence of the first legacy row a restore loads. Stored sequences are at least 1, so legacy rows count up from here and stay below all of them. */
@@ -753,6 +755,8 @@ export class SteeringInbox {
 	 * The read runs at most once per {@link STEERING_READ_BACK_INTERVAL_MS} (capped at the TTL), so a pass in between
 	 * costs no round trip. A truncated page is reported, and the next pass reads the page after its last directive, so
 	 * open directives beyond a page of held ones are still reached; a complete read starts the next walk from the oldest.
+	 * A truncated page that names no cursor past the previous one keeps that cursor, answers {@link STEERING_READ_BACK_NO_CURSOR_CODE},
+	 * and is read again only after the interval.
 	 * A sink with no read port — or one built without a reader, which answers `READ_UNAVAILABLE` — has nothing to read
 	 * back. Any other failure is returned as its code and the next pass reads again; the caller still closes what it holds.
 	 */
@@ -785,10 +789,21 @@ export class SteeringInbox {
 				return id !== null && !this.records.has(id) && queuedAtMs !== null && nowMs - queuedAtMs >= ttlMs;
 			}),
 		);
+		if (!truncated) {
+			this.readBackCursor = null;
+			this.lastReadBackMs = nowMs;
+			return { truncated, errorCode: null };
+		}
 		// The next pass reads after the page's last entry that names a cursor, so a malformed tail row does not send the walk back
-		// to the oldest and strand every directive after it. Only a page in which no entry names one starts again from the oldest.
-		this.readBackCursor = truncated ? cursorAfter(entries, after) : null;
-		if (!truncated) this.lastReadBackMs = nowMs;
+		// to the oldest and strand every directive after it. A page that names no cursor past the previous one — every entry is
+		// malformed, or the sink ignored `after` — keeps the previous cursor rather than restarting from the oldest, is reported,
+		// and waits out the interval like a complete read, so the stalled page is not read again on every pass.
+		const next = cursorAfter(entries, after);
+		if (next === null) {
+			this.lastReadBackMs = nowMs;
+			return { truncated, errorCode: STEERING_READ_BACK_NO_CURSOR_CODE };
+		}
+		this.readBackCursor = next;
 		return { truncated, errorCode: null };
 	}
 
