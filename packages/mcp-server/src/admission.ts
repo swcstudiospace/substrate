@@ -376,6 +376,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	planning_section_write: "write",
 	planning_section_read: "read",
 	// phase-F18:end
+	// phase-F23:begin
+	graph_fence: "read",
+	// phase-F23:end
 	// phase-F8:begin
 	memory_forget_plan: "read",
 	memory_forget_commit: "write",

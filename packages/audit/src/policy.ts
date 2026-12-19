@@ -75,6 +75,8 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F18 (SPE-51532): a section write is a governed memory write, a read is gated like a memory read; both recorded before they run.
 	"planning_section_write",
 	"planning_section_read",
+	// F23 (SPE-51541): a read of whether a lease is still current; inspection only, like `graph_get`.
+	"graph_fence",
 	// F8 (SPE-51536): an operator forget (plan reads memory, commit tombstones it); both recorded before they run.
 	"memory_forget_plan",
 	"memory_forget_commit",

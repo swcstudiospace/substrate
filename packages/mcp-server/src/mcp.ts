@@ -1353,6 +1353,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				branch: z.string().optional(),
 				actor: z.enum(ACTORS).optional(),
 				payload: z.record(z.string(), z.unknown()).optional(),
+				// phase-F23:begin
+				fence: z
+					.object({ epoch: z.number().int().min(0), lease_id: z.string().optional() })
+					.optional()
+					.describe("F23: the lease epoch you were granted (and optionally your lease id) on graph_id/node_id. Needs session_id. Under SUBSTRATE_LEASE_FENCE=enforce a stale fence stores nothing; the server stamps the verdict on the event."),
+				// phase-F23:end
 			},
 		},
 		async (args) => {
@@ -1366,8 +1372,16 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			if (reserved !== null) return refusal(reserved);
 			const writeGate = await substrate.scopedWriteRefusal("events_emit", callerSurface, { repo: args.repo, graph_id: args.graph_id });
 			if (writeGate !== null) return { ...json(writeGate.body), isError: true };
+			// phase-F23:begin
+			const { fence, ...emitArgs } = args;
+			const fenced = await substrate.emitFenceCheck(attribution.surface, { graph_id: args.graph_id, node_id: args.node_id, session_id: args.session_id, fence });
+			if (fenced.refusal !== undefined) return { ...json({ stored: false, ...fenced.refusal }), isError: true };
+			// phase-F23:end
 			const { event, stored, error, warning, buffered, deadLettered } = await substrate.emit({
-				...args,
+				...emitArgs,
+				// phase-F23:begin
+				...(fenced.stamp === undefined ? {} : { payload: { ...(emitArgs.payload ?? {}), lease_fence: fenced.stamp } }),
+				// phase-F23:end
 				surface: attribution.surface,
 			});
 			return json({
@@ -1379,6 +1393,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				...(warning ? { warning } : {}),
 				...(buffered ? { buffered: true } : {}),
 				...(deadLettered ? { deadLettered: true } : {}),
+				// phase-F23:begin
+				...(fenced.stamp === undefined ? {} : { fence: { verdict: fenced.stamp.verdict, would_refuse: fenced.wouldRefuse === true } }),
+				// phase-F23:end
 			});
 		},
 	);
@@ -3775,6 +3792,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		},
 		async ({ packet }) => json(substrate.verifyHandoffPacket(packet)),
 	);
+
+	// phase-F23:begin
+	server.registerTool(
+		"graph_fence",
+		{
+			title: "Check that your lease on a node is still current",
+			description:
+				"Lease fencing (F23, SPE-51541): ask whether the lease you were granted on a node is still the node's, before an external side effect such as a push or a PR. Present the `epoch` from your claim reply " +
+				"(`lease.epoch`) and your `session_id`; `lease_id` is optional. The reply is `fence: current` (with seconds left) or `stale` with the reason (unheld, not-holder, expired, epoch-stale, lost) and the node's " +
+				"current epoch and holder. A read: it does not extend the lease (a heartbeat does) and never returns a lease id. Writers can carry the same fence on events_emit. Answers `lease-fence.disabled` while SUBSTRATE_LEASE_FENCE is off.",
+			inputSchema: { graph_id: z.string(), node_id: z.string(), session_id: z.string(), epoch: z.number().int().min(0), lease_id: z.string().optional() },
+			annotations: { readOnlyHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.graphFence(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+	// phase-F23:end
 
 	// phase-F8:begin
 	server.registerTool(

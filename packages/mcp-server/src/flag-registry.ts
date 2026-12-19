@@ -317,6 +317,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F18:begin
 	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
 	// phase-F18:end
+	// phase-F23:begin
+	{ name: "SUBSTRATE_LEASE_FENCE", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_fence answers lease-fence.disabled and an events_emit carrying a fence is refused; shadow: the fence is evaluated and stamped on the event, which is always stored; enforce: an emit whose fence is stale is refused and stores nothing", readBy: "mcp-server/config.ts, mcp-server/lease-fence.ts", documented: false, doc: "docs/lease-fencing.md" },
+	// phase-F23:end
 	// phase-F8:begin
 	{ name: "SUBSTRATE_GOVERNED_FORGET", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: memory_forget_plan and memory_forget_commit answer governed-forget-disabled and nothing is read or forgotten", readBy: "mcp-server/config.ts, mcp-server/governed-forget.ts", documented: false, doc: "docs/governed-forget.md" },
 	// phase-F8:end
