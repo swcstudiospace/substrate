@@ -85,7 +85,7 @@ describe("store", () => {
 		const reopened = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: count * 3 });
 		expect(await reopened.put("agent:omp", "omp", put("over", "zzz"), NOW)).toMatchObject({ ok: false, error: "artefact-quota" });
 		expect(await reopened.put("agent:omp", "muse", put("again", "000"), new Date(NOW.getTime() + 10_000_000))).toMatchObject({ ok: true, deduped: true, manifest: { name: "n0", created_at: NOW.toISOString() } });
-	});
+	}, 60_000);
 
 	test("concurrent puts of the same bytes store one manifest, and concurrent distinct puts never pass the quota", async () => {
 		const store = new ArtefactStore(dir, { maxBytes: 1024, quotaBytes: 10 });

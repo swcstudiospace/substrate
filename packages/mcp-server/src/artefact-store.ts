@@ -90,6 +90,20 @@ export function parsePut(input: PutInput, maxBytes: number): ParseOutcome<{ name
 	return { ok: true, value: { name: input.name, media_type: input.media_type, bytes } };
 }
 
+function isManifest(value: unknown): value is ArtefactManifest {
+	if (value === null || typeof value !== "object") return false;
+	const row = value as Record<string, unknown>;
+	return (
+		typeof row.scope === "string" &&
+		typeof row.digest === "string" &&
+		typeof row.name === "string" &&
+		typeof row.media_type === "string" &&
+		typeof row.bytes === "number" &&
+		typeof row.owner === "string" &&
+		typeof row.created_at === "string"
+	);
+}
+
 export type PutOutcome = { ok: true; manifest: ArtefactManifest; deduped: boolean } | { ok: false; error: "artefact-quota"; problem: string };
 
 export class ArtefactStore {
@@ -119,7 +133,8 @@ export class ArtefactStore {
 
 	async #readManifest(path: string): Promise<ArtefactManifest | null> {
 		try {
-			return JSON.parse(await readFile(path, "utf8")) as ArtefactManifest;
+			const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+			return isManifest(parsed) ? parsed : null;
 		} catch {
 			return null;
 		}
