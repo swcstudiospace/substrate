@@ -377,6 +377,9 @@ import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher
 import { PredictivePrefetch } from "./recall-prefetch.ts";
 // phase-116a:end
 // phase-114b:begin
+// phase-F3:begin
+import { focusHash, MemoryPushCache, pushQuery, selectPush } from "./memory-push.ts";
+// phase-F3:end
 import { ATTENTION_DIRECTIVE_PREFIX, attentionSteering, mergeSteeringItems, observeGraphState, type AttentionSteeringOptions, type ScoredAttentionDirective } from "./anda-attention.ts";
 import { createDocFormation, type DocFormation, type DocFormationResult } from "./anda-docs.ts";
 import { settleLaneOutcome, type LaneClaim } from "./anda-playbook.ts";
@@ -1833,6 +1836,10 @@ export class Substrate {
 	private presenceBoard: PresenceBoard | null = null;
 	private readonly presenceStartedMs = Date.now();
 	// phase-F1:end
+	// phase-F3:begin
+	/** F3 (SPE-51523): the per-session push cache; in-process, so a restart recomputes. */
+	private readonly memoryPushCache = new MemoryPushCache();
+	// phase-F3:end
 	private readonly worktreeSeam: WorktreeRegistryStore | null | undefined;
 	private worktreeFromIndex: WorktreeRegistryStore | null = null;
 	readonly greptime: GreptimeClient | null;
@@ -2819,7 +2826,10 @@ export class Substrate {
 			// phase-114b:begin
 			const directives = await this.steeringDirectivesWithAttention(prepared, query, listRestDirectives(inbox, query, durable.records));
 			// phase-114b:end
-			return { directives, history: durable.history, history_truncated: durable.truncated };
+			// phase-F3:begin
+			const pushed = await this.steeringDirectivesWithMemoryPush(prepared, query, directives);
+			// phase-F3:end
+			return { directives: pushed, history: durable.history, history_truncated: durable.truncated };
 		});
 	}
 
@@ -6089,6 +6099,50 @@ export class Substrate {
 		return mergeSteeringItems(directives, attentionDirectives);
 	}
 	// phase-114b:end
+
+	// phase-F3:begin
+	/**
+	 * F3 (SPE-51523): merges memory pushed to the session into a directives answer, every existing directive kept first and
+	 * unchanged. Off, an acknowledged-only read, or a recall that fails (fail-open) returns the answer as it was. A pushed item
+	 * reads as a queued `annotate` directive from `substrate`; it has no inbox record, so acknowledging it is refused. The recall
+	 * runs as the session's owner surface, so repository and memory-scope grants apply exactly as they do to that surface's own recall.
+	 */
+	private async steeringDirectivesWithMemoryPush(prepared: PreparedLiveCall, query: DirectivesQuery, directives: RestDirective[]): Promise<RestDirective[]> {
+		if (!this.config.memoryPush.enabled || query.status === "acknowledged") return directives;
+		const snapshot = this.liveBoundary.checked(prepared)?.snapshot;
+		if (snapshot === undefined) return directives;
+		const focusText = pushQuery(snapshot.session.repo_id, snapshot.session.steering);
+		const focus = focusHash(focusText);
+		const nowMs = Date.now();
+		let items = this.memoryPushCache.get(query.sessionId, focus, nowMs);
+		if (items === null) {
+			try {
+				const reply = await this.recallUncounted({ query: focusText }, snapshot.ownerSurface, this.config.hindsightBudgets.searchRecallBudgetMs, snapshot.session.repo_id, true);
+				items = selectPush(reply.results, snapshot.session.repo_id, redact);
+			} catch {
+				items = [];
+			}
+			this.memoryPushCache.set(query.sessionId, focus, items, nowMs);
+		}
+		if (items.length === 0) return directives;
+		const createdAt = new Date(nowMs).toISOString();
+		const pushedDirectives = items.map((item): RestDirective => ({
+			id: item.id,
+			session_id: query.sessionId,
+			action: "annotate",
+			body: item.body,
+			priority: "normal",
+			status: "queued",
+			author: "substrate",
+			created_at: createdAt,
+			acknowledged_at: null,
+			outcome: null,
+			checkpoint_hint: null,
+			sequence: null,
+		}));
+		return mergeSteeringItems(directives, pushedDirectives);
+	}
+	// phase-F3:end
 
 	/** v1.17 MF5: the outbox lag the fabric's outbox row reads. With the outbox off or no relay running it reports an undrained relay, so the row is unknown and never ok. */
 	async fabricOutboxLag(): Promise<{ pending: number; oldestCreatedAt: string | null; relayDrained: boolean }> {
