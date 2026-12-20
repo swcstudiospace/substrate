@@ -711,6 +711,32 @@ function oneOf<T extends string>(what: string, allowed: readonly T[], value: unk
  * trusted — and a number is refused rather than read as epoch millis, because
  * `new Date(123)` is a silently valid 1970 window that returns nothing.
  */
+// phase-G9:begin
+/** G9: a list filter: 1 to 12 distinct members of a closed set, or a refusal. */
+function manyOf<T extends string>(what: string, allowed: readonly T[], value: unknown): T[] | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (!Array.isArray(value) || value.length < 1 || value.length > 12) throw new InvalidEventError(`${what} must be 1 to 12 values`);
+	return [...new Set(value.map((entry) => oneOf<T>(what, allowed, entry) as T))];
+}
+
+function manyRepos(what: string, value: unknown): string[] | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (!Array.isArray(value) || value.length < 1 || value.length > 12) throw new InvalidEventError(`${what} must be 1 to 12 values`);
+	return [...new Set(value.map((entry) => filterText(what, entry) as string))];
+}
+
+/** G9: `<iso ts>|<event id>`, as `next_cursor` writes it. */
+function cursorOf(value: unknown): { ts: string; id: string } | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string") throw wrongType("after", "a string");
+	const at = value.lastIndexOf("|");
+	const ts = at > 0 ? bound("after", value.slice(0, at)) : undefined;
+	const id = value.slice(at + 1);
+	if (ts === undefined || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new InvalidEventError("after must be a cursor from a previous reply (<ts>|<event id>)");
+	return { ts, id };
+}
+// phase-G9:end
+
 function bound(what: string, value: unknown): string | undefined {
 	if (value === undefined || value === null) return undefined;
 	if (typeof value !== "string") throw wrongType(what, "an ISO date string");
@@ -777,6 +803,14 @@ export interface EventQueryInput {
 	/** With `payload_value`: only events whose payload text contains the JSON pair `"payload_key":"payload_value"`. Both or neither. */
 	payload_key?: string | undefined;
 	payload_value?: string | undefined;
+	// phase-G9:begin
+	/** G9: any of these kinds, surfaces or repositories (1 to 12 each); not combined with the single-value filter of the same name. */
+	kind_in?: string[] | undefined;
+	surface_in?: string[] | undefined;
+	repo_in?: string[] | undefined;
+	/** G9: a keyset cursor, a previous reply's `next_cursor`: only events strictly after it in the read's order. Use with `order: "asc"` to tail. */
+	after?: string | undefined;
+	// phase-G9:end
 }
 
 // phase-G16:begin
@@ -800,6 +834,10 @@ export interface EventQueryResult {
 	 * complete read of a session or graph is `readEvents`, which takes no limit.
 	 */
 	truncated: boolean;
+	// phase-G9:begin
+	/** G9: the `(ts, id)` position of the last event the store returned, to pass as `after` for the next page or a later tail. Absent when the read returned nothing. */
+	next_cursor?: string;
+	// phase-G9:end
 	/** Set when the ledger could not be read. Redacted, as on the write path. */
 	error?: string;
 }
@@ -4343,8 +4381,22 @@ export class Substrate {
 		const limit = rows(input.limit);
 		const includePayload = flag("include_payload", input.include_payload);
 		const payloadPair = payloadPairOf(input.payload_key, input.payload_value);
+		// phase-G9:begin
+		const kindIn = manyOf<EventKind>("kind_in", EVENT_KINDS, input.kind_in);
+		const surfaceIn = manyOf<Surface>("surface_in", SURFACES, input.surface_in);
+		const repoIn = manyRepos("repo_in", input.repo_in);
+		if ((kindIn !== undefined && match.kind !== undefined) || (surfaceIn !== undefined && match.surface !== undefined) || (repoIn !== undefined && match.repo !== undefined)) {
+			throw new InvalidEventError("give a filter as a single value or as a list, not both");
+		}
+		const after = cursorOf(input.after);
+		const matchIn = { ...(kindIn === undefined ? {} : { kind: kindIn }), ...(surfaceIn === undefined ? {} : { surface: surfaceIn }), ...(repoIn === undefined ? {} : { repo: repoIn }) };
+		// phase-G9:end
 		const query: EventQuery = {
 			match,
+			// phase-G9:begin
+			...(Object.keys(matchIn).length === 0 ? {} : { matchIn }),
+			...(after === undefined ? {} : { after }),
+			// phase-G9:end
 			...(since === undefined ? {} : { since }),
 			...(until === undefined ? {} : { until }),
 			limit,
@@ -4367,7 +4419,11 @@ export class Substrate {
 			});
 			const events = held.map((row) => rowToLedgerEvent(row, query.includePayload === true));
 			// `truncated` asks whether the store had more rows, so it counts what the store returned, before the exact check.
-			return { events, count: events.length, truncated: rows.length >= (query.limit ?? 0) };
+			// phase-G9:begin
+			const lastRow = rows.at(-1);
+			const last = lastRow === undefined ? undefined : rowToLedgerEvent(lastRow, false);
+			// phase-G9:end
+			return { events, count: events.length, truncated: rows.length >= (query.limit ?? 0), ...(last === undefined ? {} : { next_cursor: `${last.ts}|${last.id}` }) };
 		} catch (cause) {
 			return { events: [], count: 0, truncated: false, error: redact(String(cause)) };
 		}
@@ -11166,8 +11222,18 @@ export class Substrate {
 	 */
 	async queryEventsFor(input: EventQueryInput = {}, surface: Surface | null): Promise<{ ok: true; result: EventQueryResult } | RepoScopeRefusal> {
 		const scope = this.config.repoScope;
-		const named = await this.scopedRepoRefusal("events_query", surface, input.repo ?? null, true);
+		// phase-G9:begin
+		// A list of repositories names them all: each is checked below, so the "reads every repository" refusal applies only when neither a repository nor a list is named.
+		const listed = input.repo === undefined && (input.repo_in?.length ?? 0) > 0;
+		// phase-G9:end
+		const named = listed ? null : await this.scopedRepoRefusal("events_query", surface, input.repo ?? null, true);
 		if (named !== null) return named;
+		// phase-G9:begin
+		for (const repo of input.repo_in ?? []) {
+			const refused = await this.scopedRepoRefusal("events_query", surface, repo, true);
+			if (refused !== null) return refused;
+		}
+		// phase-G9:end
 		const result = await this.queryEvents(input);
 		if (!scope.enforced) return { ok: true, result };
 		const events = rowsInGrant(result.events, scope, surface);

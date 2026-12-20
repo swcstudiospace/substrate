@@ -211,6 +211,35 @@ describe("assertAppendOnly", () => {
 	});
 });
 
+describe("queryEvents lists and cursor (G9)", () => {
+	test("a list filter is an IN over quoted values, beside the equality filters", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		await new GreptimeClient(config).queryEvents({ match: { session_id: "s-one-0001" }, matchIn: { kind: ["note", "warning"], surface: ["omp", "muse"], repo: ["owner/a", "o'brien/x"] } });
+		const select = sql.find((statement) => statement.startsWith("SELECT") && statement.includes('FROM "agent_events"')) ?? "";
+		expect(select).toContain(`"session_id" = 's-one-0001'`);
+		expect(select).toContain(`"kind" IN ('note', 'warning')`);
+		expect(select).toContain(`"surface" IN ('omp', 'muse')`);
+		expect(select).toContain(`"repo" IN ('owner/a', 'o''brien/x')`);
+	});
+
+	test("the cursor is a keyset on (ts, id), greater-than for asc and less-than for desc, with ties broken by id", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		const client = new GreptimeClient(config);
+		await client.queryEvents({ order: "asc", after: { ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" } });
+		await client.queryEvents({ order: "desc", after: { ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" } });
+		const selects = sql.filter((statement) => statement.includes('FROM "agent_events"'));
+		expect(selects[0]).toContain(`("ts" > '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" > 'evt_aa'))`);
+		expect(selects[0]).toContain(`ORDER BY "ts" ASC, "id" ASC`);
+		expect(selects[1]).toContain(`("ts" < '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" < 'evt_aa'))`);
+	});
+
+	test("an empty list adds no filter", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		await new GreptimeClient(config).queryEvents({ matchIn: { kind: [] } });
+		expect(sql.find((statement) => statement.includes('FROM "agent_events"'))).not.toContain(" IN (");
+	});
+});
+
 describe("insertEvents (G16)", () => {
 	test("sends one INSERT holding every event, then one ingest record each", async () => {
 		const { sql } = stubFetch();
