@@ -220,6 +220,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"consumer_checkpoint",
 	"consumer_resume",
 	"consumer_reset",
+	// G10 (SPE-52827): onboarding reads a graph and writes one checkpoint note; it fails open like `consumer_checkpoint`.
+	"consumer_onboard",
 	// REST routes, named as `server.ts` audits them.
 	"brief",
 	"events",

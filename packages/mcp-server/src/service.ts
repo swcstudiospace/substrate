@@ -4178,6 +4178,40 @@ export class Substrate {
 	}
 	// phase-G7:end
 
+	// phase-G10:begin
+	/**
+	 * `consumer_onboard` (G10, SPE-52827): a new consumer of a loop graph gets the graph's state and a place to tail from, so joining late is not a special case. The head cursor is
+	 * read first and the state second, so any event that lands between them is in both: the tail then repeats it (safe, events carry ids and sequence numbers) and never skips it.
+	 * The head is recorded as the consumer's first checkpoint. A consumer that already has a position is not onboarded again: its position comes back instead.
+	 */
+	async onboardConsumer(caller: { surface: Surface | null }, input: { name?: unknown; graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "onboarding is recorded under an authenticated surface" } };
+		const named = parseConsumerRegister({ name: input.name, programme: "x", purpose: "onboarding this consumer" }, EVENT_KINDS);
+		if (!named.ok || typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "consumers.invalid", problem: !named.ok ? named.problem : "graph_id is required" } };
+		const name = named.value.name;
+		const found = await this.registeredConsumer(caller.surface, name);
+		if (found === "unavailable") return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read" } };
+		if (found === null || found.consumer.retired_at !== null) return { status: 409, body: { ok: false, error: "consumers.not-registered", problem: `${name} is not a registered consumer of ${caller.surface}: register it first` } };
+		const position = await this.consumerPosition(caller.surface, name);
+		if (position === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the position could not be read" } };
+		if (position.cursor !== null) return { status: 200, body: { ok: true, already_onboarded: true, name, ...position, resume_with: { after: position.cursor, order: "asc" } } };
+		const gate = await this.scopedGraphRefusal("consumer_onboard", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const stored = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+		const head = await this.queryEvents({ graph_id: stored, order: "desc", limit: 1 });
+		if (head.error !== undefined) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the graph's newest event could not be read" } };
+		const snapshot = await this.graphResume(caller.surface, { graph_id: input.graph_id });
+		if (snapshot.status !== 200) return { status: snapshot.status, body: { ...snapshot.body, onboarded: false, problem: `the graph's state could not be read, so nothing was recorded: ${String(snapshot.body["problem"] ?? snapshot.body["error"] ?? "")}` } };
+		const cursor = head.next_cursor ?? null;
+		if (cursor !== null) {
+			const recorded = await this.checkpointConsumer(caller, { name, cursor });
+			if (recorded.status !== 200) return { status: recorded.status, body: { ...recorded.body, onboarded: false } };
+		}
+		return { status: 200, body: { ok: true, onboarded: true, name, graph_id: stored, snapshot: snapshot.body, cursor, resume_with: { graph_id: stored, after: cursor, order: "asc" } } };
+	}
+	// phase-G10:end
+
 	// phase-G13:begin
 	/**
 	 * G13: the secret gate. A finding (or a scan that could not run) writes one defect note (rule names and coordinates, never the text) and, under enforce, refuses the
