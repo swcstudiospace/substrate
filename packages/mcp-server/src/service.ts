@@ -142,6 +142,9 @@ import { CONSUMER_READ_LIMIT, CONSUMER_REGISTER_ACTION, CONSUMER_REGISTRY_SESSIO
 // phase-G12:begin
 import { attestationBody, eventIntact, parseIds as parseAttestIds } from "./event-attest.ts";
 // phase-G12:end
+// phase-G1:begin
+import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, SWEEP_BATCH, EVENT_OUTBOX_LOOKBACK_MS } from "./event-outbox.ts";
+// phase-G1:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -2147,6 +2150,12 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	// phase-G1:begin
+	/** G1: announcements this process fed the outbox, the sweep's timer and its place in the ledger's ingest order. */
+	private readonly eventAnnounce: AnnounceStats = newStats();
+	private eventSweepTimer: ReturnType<typeof setInterval> | null = null;
+	private eventSweepCursor: { id: string; ingestedAt: number } | null = null;
+	// phase-G1:end
 	// phase-114b:begin
 	/** v1.17 phase 114 (MF15): whether the attention read runs at all. False keeps the attention path off, with no Nexus read. */
 	private readonly attentionOn: boolean;
@@ -2318,6 +2327,10 @@ export class Substrate {
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
 			docFormationStore?: FabricStore;
+			// phase-G1:begin
+			/** G1: the outbox the ledger's announcements go to, in place of the one built from the Postgres URL (tests). */
+			fabricOutbox?: FabricOutbox | null;
+			// phase-G1:end
 			// phase-114b:end
 			// phase-114c:begin
 			/** MF14: the doc-refresh ingest the producer refreshes through (the CLI builds it over the corpus pipeline). No injection, no producer: the mcp-server cannot import the CLI's writer. */
@@ -2785,9 +2798,11 @@ export class Substrate {
 		// v1.17 phase 112: the outbox store is built only when both flags allow it. Nothing queries it here; only the relay drains it.
 		this.natsMode = config.fabricDataplane.nats;
 		this.fabricOutbox =
-			config.fabricDataplane.fabricOutbox && config.fabricDataplane.nats !== "off" && config.postgresUrl
-				? new FabricOutbox(new PostgresFabricStore(new SQL(config.postgresUrl)))
-				: null;
+			stores?.fabricOutbox !== undefined
+				? stores.fabricOutbox
+				: config.fabricDataplane.fabricOutbox && config.fabricDataplane.nats !== "off" && config.postgresUrl
+					? new FabricOutbox(new PostgresFabricStore(new SQL(config.postgresUrl)))
+					: null;
 		this.retainOutbox = new RetainOutbox({
 			path: config.retainOutbox.path,
 			max: config.retainOutbox.max,
@@ -4249,6 +4264,82 @@ export class Substrate {
 	}
 	// phase-G12:end
 
+	// phase-G1:begin
+	/**
+	 * G1: every stored event is announced through the dataplane's outbox (subject `fabric.ledger.event.<kind>`, payload the id, kind and time, dedupe key `evt:<id>`), from the one
+	 * place every stored event passes: a single emit, each event of a batch and a parked event the buffer finally delivers. Fire-and-forget: an outbox that cannot take the row
+	 * costs the announcement (counted, and repaired by {@link reconcileEventOutbox}), never the emit.
+	 */
+	private announceEvent(event: SubstrateEvent): void {
+		const outbox = this.fabricOutbox;
+		if (outbox === null || !this.config.eventOutbox.enabled) return;
+		const note = announcement(event);
+		void outbox
+			.transaction((tx) => outbox.enqueue(tx, note))
+			.then((inserted) => {
+				if (inserted) this.eventAnnounce.enqueued += 1;
+				else this.eventAnnounce.duplicate += 1;
+			})
+			.catch((cause) => {
+				this.eventAnnounce.failed += 1;
+				this.eventAnnounce.last_error = redact(String(cause)).slice(0, 200);
+			});
+	}
+
+	eventOutboxStats(): AnnounceStats & { enabled: boolean; wired: boolean } {
+		return { ...this.eventAnnounce, enabled: this.config.eventOutbox.enabled, wired: this.fabricOutbox !== null };
+	}
+
+	/**
+	 * G2: the bypass detector and its repair. Walks the ledger's ingest order from the sweep's cursor (the last hour at first), asks the outbox which of those events it holds, and announces
+	 * the rest. An event that reached the ledger by a path that never announced it, or whose announcement was lost to a crash or an unreachable outbox, is one `repaired`; a non-zero
+	 * count is the finding. A ledger or outbox read that fails reports `error` and moves nothing: the cursor only advances over events that were checked.
+	 */
+	async reconcileEventOutbox(options: { limit?: number | undefined } = {}): Promise<{ ok: boolean; examined: number; missing: number; repaired: number; failed: number; error?: string }> {
+		const greptime = this.greptime;
+		const outbox = this.fabricOutbox;
+		if (!this.config.eventOutbox.enabled || outbox === null || greptime === null) return { ok: false, examined: 0, missing: 0, repaired: 0, failed: 0, error: "the event outbox is off or not wired" };
+		const cursor = this.eventSweepCursor ?? { id: "", ingestedAt: Date.now() - EVENT_OUTBOX_LOOKBACK_MS };
+		try {
+			const positions = await greptime.eventIdsAfter(cursor, Math.min(options.limit ?? SWEEP_BATCH, SWEEP_BATCH));
+			const ids = positions.map((position) => position.id);
+			const plan = planSweep(ids, await outbox.existing(ids.map((id) => eventDedupeKey(id))));
+			let repaired = 0;
+			let failed = 0;
+			if (plan.missing.length > 0) {
+				const rows = await greptime.eventsByIds(plan.missing);
+				const byId = new Map(rows.flatMap((row) => (typeof row["id"] === "string" ? [[row["id"], rowToEvent(row)] as const] : [])));
+				for (const id of plan.missing) {
+					const event = byId.get(id);
+					if (event === undefined) {
+						failed += 1;
+						continue;
+					}
+					const inserted = await outbox.transaction((tx) => outbox.enqueue(tx, announcement(event))).catch(() => null);
+					if (inserted === null) failed += 1;
+					else repaired += 1;
+				}
+			}
+			const last = positions.at(-1);
+			if (last !== undefined && failed === 0) this.eventSweepCursor = { id: last.id, ingestedAt: last.ingestedAt };
+			if (plan.missing.length > 0) this.eventAnnounce.last_error = `${plan.missing.length} of ${plan.examined} stored events had no announcement (${repaired} repaired, ${failed} failed)`;
+			return { ok: failed === 0, examined: plan.examined, missing: plan.missing.length, repaired, failed };
+		} catch (cause) {
+			return { ok: false, examined: 0, missing: 0, repaired: 0, failed: 0, error: redact(String(cause)).slice(0, 200) };
+		}
+	}
+
+	/** Starts the sweep timer (the interval from `SUBSTRATE_EVENT_OUTBOX_SWEEP_S`); the relay's own start calls it. */
+	private startEventSweep(): void {
+		const settings = this.config.eventOutbox;
+		if (!settings.enabled || settings.sweepS === 0 || this.fabricOutbox === null || this.eventSweepTimer !== null) return;
+		this.eventSweepTimer = setInterval(() => {
+			void this.reconcileEventOutbox().catch(() => undefined);
+		}, settings.sweepS * 1000);
+		this.eventSweepTimer.unref?.();
+	}
+	// phase-G1:end
+
 	// phase-G13:begin
 	/**
 	 * G13: the secret gate. A finding (or a scan that could not run) writes one defect note (rule names and coordinates, never the text) and, under enforce, refuses the
@@ -4372,6 +4463,9 @@ export class Substrate {
 	 * counted by the bus and never thrown into the emit.
 	 */
 	private publishHint(event: SubstrateEvent): void {
+		// phase-G1:begin
+		this.announceEvent(event);
+		// phase-G1:end
 		const bus = this.eventBus;
 		if (bus === null) return;
 		const hint: EventHint = { v: 1, id: event.id, kind: event.kind, surface: event.surface, graph_id: event.graph_id, ts: event.ts };
@@ -6624,6 +6718,9 @@ export class Substrate {
 		});
 		relay.start();
 		this.fabricRelay = relay;
+		// phase-G1:begin
+		this.startEventSweep();
+		// phase-G1:end
 	}
 
 	/**
@@ -6666,6 +6763,10 @@ export class Substrate {
 		this.canaryTimer = null;
 		if (this.cognitionTimer !== null) clearInterval(this.cognitionTimer);
 		this.cognitionTimer = null;
+		// phase-G1:begin
+		if (this.eventSweepTimer !== null) clearInterval(this.eventSweepTimer);
+		this.eventSweepTimer = null;
+		// phase-G1:end
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
 		await this.fabricRelay?.stop();

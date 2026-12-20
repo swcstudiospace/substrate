@@ -661,6 +661,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"events_emit",
 	"events_emit_batch",
 	"events_attest",
+	"events_outbox_status",
+	"events_outbox_reconcile",
 	"events_ack",
 	"events_acks",
 	"consumer_register",

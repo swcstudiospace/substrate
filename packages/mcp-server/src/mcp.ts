@@ -1610,6 +1610,37 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G12:end
+	// phase-G1:begin
+	if (substrate.config.eventOutbox.enabled) {
+		server.registerTool(
+			"events_outbox_status",
+			{
+				title: "Is every stored event being announced",
+				description:
+					"G1: the ledger's announcement outbox: how many events this process announced (enqueued, already queued, failed), the last problem, whether the outbox is wired (it needs SUBSTRATE_FABRIC_OUTBOX, SUBSTRATE_NATS not off and a Postgres URL), " +
+					"and the dataplane outbox backlog. Announcements go to fabric.ledger.event.<kind> carrying the event's id, kind and time only; fetch the body with events_query. A read.",
+				inputSchema: {},
+				annotations: { readOnlyHint: true },
+			},
+			async () => json({ ...substrate.eventOutboxStats(), backlog: await substrate.fabricOutboxLag().catch(() => null) }),
+		);
+		server.registerTool(
+			"events_outbox_reconcile",
+			{
+				title: "Sweep for stored events that were never announced (operator)",
+				description:
+					"G2: the bypass detector and its repair. Walks the ledger's ingest order from the sweep's position (the last hour at first), compares it with the outbox and announces every stored event the outbox lacks. " +
+					"`missing` above zero is the finding: those events reached the ledger without being announced. Operators only. It announces event ids and nothing else.",
+				inputSchema: { limit: z.number().int().min(1).max(500).optional() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => {
+				if (!isOperator) return { ...json({ ok: false, error: "operator-required", problem: "reconciling the event outbox is an operator action: present a token from SUBSTRATE_OPERATOR_TOKENS" }), isError: true };
+				return json(await substrate.reconcileEventOutbox(args));
+			},
+		);
+	}
+	// phase-G1:end
 
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and

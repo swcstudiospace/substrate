@@ -85,6 +85,9 @@ import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G12:begin
 import { eventSignFromEnv } from "./event-attest.ts";
 // phase-G12:end
+// phase-G1:begin
+import { type EventOutboxSettings, eventOutboxFromEnv } from "./event-outbox.ts";
+// phase-G1:end
 // phase-G14:begin
 import { eventAckFromEnv } from "./event-ack.ts";
 // phase-G14:end
@@ -936,6 +939,10 @@ export interface SubstrateConfig {
 	/** G12: `events_attest`, signed envelopes for events. Off by default (`SUBSTRATE_EVENT_SIGN`); needs the coord_handoff key. */
 	eventSign: boolean;
 	// phase-G12:end
+	// phase-G1:begin
+	/** G1/G2/G3: announce every stored event through the dataplane outbox, and sweep for the ones that were not. Off by default (`SUBSTRATE_EVENT_OUTBOX`). */
+	eventOutbox: EventOutboxSettings;
+	// phase-G1:end
 	// phase-G14:begin
 	/** G14: `events_ack` and `events_acks`. Off by default (`SUBSTRATE_EVENT_ACK`). */
 	eventAck: boolean;
@@ -1782,6 +1789,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G12:begin
 		eventSign: eventSignFromEnv(env.SUBSTRATE_EVENT_SIGN),
 		// phase-G12:end
+		// phase-G1:begin
+		eventOutbox: eventOutboxFromEnv(env),
+		// phase-G1:end
 		// phase-G14:begin
 		eventAck: eventAckFromEnv(env.SUBSTRATE_EVENT_ACK),
 		// phase-G14:end

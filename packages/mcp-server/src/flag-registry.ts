@@ -575,6 +575,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G12:begin
 	{ name: "SUBSTRATE_EVENT_SIGN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_attest is not registered; it also needs SUBSTRATE_HANDOFF_KEY (without a key it answers event-attest.no-key)", readBy: "mcp-server/config.ts, mcp-server/event-attest.ts", documented: false, doc: "docs/event-attest.md" },
 	// phase-G12:end
+	// phase-G1:begin
+	{ name: "SUBSTRATE_EVENT_OUTBOX", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: stored events are not announced through the dataplane outbox and the sweep does not run; it also needs SUBSTRATE_FABRIC_OUTBOX on, SUBSTRATE_NATS not off and a Postgres URL (otherwise it is on but unwired, and events_outbox_status says so)", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
+	{ name: "SUBSTRATE_EVENT_OUTBOX_SWEEP_S", kind: "number", plane: "ledger", default: "300", allowed: "0 (off) or 30 to 86400 seconds", unset: "300: the sweep announces stored events the outbox does not hold every five minutes; a value below 30 is raised to 30", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
+	// phase-G1:end
 	{ name: "SOLANA_CLI", kind: "path", plane: "ledger", default: "the solana CLI install path", allowed: "binary", unset: "the built-in path", readBy: "mcp-server/config.ts", documented: true },
 	{ name: "SUBSTRATE_LOOP_ANCHOR", kind: "toggle", plane: "ledger", default: "on", allowed: "1 | true | yes | on (case-insensitive; anything else is off)", unset: "off: submitAnchorBatch never calls the submitter and answers dryRun: true; on: one gate batch anchors per call through the memo path", readBy: "mcp-server/loop-anchor-submit.ts", documented: false, doc: "docs/config-reference.md" },
 	{ name: "SUBSTRATE_VERIFY_TIMEOUT_MS", kind: "number", plane: "ledger", default: "30000", allowed: "positive ms", unset: "30000 ms", readBy: "mcp-server/config.ts", documented: true },
