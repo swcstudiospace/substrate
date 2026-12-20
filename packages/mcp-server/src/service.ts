@@ -4515,9 +4515,9 @@ export class Substrate {
 		const divergences: Divergence[] = [];
 		let checked = 0;
 		for (const [session, events] of bySession) {
-			if (!events.some((event) => seqOf(event) !== null)) continue;
+			if (!events.some((event) => seqOf({ payload: event.payload ?? {} }) !== null)) continue;
 			checked += 1;
-			divergences.push(...windowSeqGaps(session, inChainOrder(events)));
+			divergences.push(...windowSeqGaps(session, inChainOrder(events).map((event) => ({ id: event.id, payload: event.payload ?? {} }))));
 		}
 		return { drill: name, ok: divergences.length === 0, applicable: true, checked, divergences, at };
 	}
