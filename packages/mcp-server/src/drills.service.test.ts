@@ -8,11 +8,10 @@ import type { GreptimeClient } from "./greptime.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
 
-const GREPTIME = { GREPTIME_URL: "http://greptime.test", GREPTIME_USER: "u", GREPTIME_PASSWORD: "p" };
 
 function make(env: Record<string, string>) {
 	const ledger = new FakeLedger();
-	const substrate = new Substrate(loadConfig({ ...GREPTIME, ...env }), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
+	const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
 	return { substrate, ledger };
 }
 
@@ -63,7 +62,7 @@ describe("drills", () => {
 			}
 		}
 		const ledger = new Vanishing();
-		const env = { ...GREPTIME, SUBSTRATE_CONSUMERS: "on", SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ "graph:search": { kind: "programme", owner: "hermes" } }), SUBSTRATE_MEMORY_SCOPE_GRANTS: JSON.stringify([{ scope: "graph:search", grantee: "omp", access: "read", granted_by: "hermes", granted_at: "2026-12-20T00:00:00.000Z" }]) };
+		const env = { SUBSTRATE_CONSUMERS: "on", SUBSTRATE_MEMORY_SCOPE_REGISTRY: JSON.stringify({ "graph:search": { kind: "programme", owner: "hermes" } }), SUBSTRATE_MEMORY_SCOPE_GRANTS: JSON.stringify([{ scope: "graph:search", grantee: "omp", access: "read", granted_by: "hermes", granted_at: "2026-12-20T00:00:00.000Z" }]) };
 		const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
 		const omp = { surface: "omp", isOperator: false } as const;
 		await substrate.registerConsumer(omp, { name: "indexer", programme: "search", purpose: "indexes notes for search" });
