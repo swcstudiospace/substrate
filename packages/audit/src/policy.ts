@@ -209,6 +209,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_emit",
 	// G16 (SPE-52833): a batch is the same write as `events_emit`, fail-open for the same hook-budget reason.
 	"events_emit_batch",
+	// G12 (SPE-52829): an attestation is a bounded read plus an HMAC; it fails open like `events_query`.
+	"events_attest",
 	// G14 (SPE-52831): an acknowledgement is one ledger note, and its read is a bounded read of one chain; both fail open like `events_emit`.
 	"events_ack",
 	"events_acks",
