@@ -73,6 +73,9 @@ import { type CourtMode, parseCourtMode } from "./court.ts";
 // phase-F5:end
 // phase-F21:begin
 import { type CheckpointMode, parseCheckpointMode } from "./loop-phase-checkpoint.ts";
+// phase-G5:begin
+import { eventSeqFromEnv } from "./event-seq.ts";
+// phase-G5:end
 // phase-F21:end
 // phase-F22:begin
 import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
@@ -898,6 +901,10 @@ export interface SubstrateConfig {
 	// phase-F21:begin
 	/** F21 (SPE-51539): phase-state checkpointing. Off by default (`SUBSTRATE_LOOP_CHECKPOINT`). */
 	loopCheckpoint: CheckpointMode;
+	// phase-G5:begin
+	/** G5: every event of a session carries its own position in the chain as `payload._seq`. Off by default (`SUBSTRATE_EVENT_SEQ`). */
+	eventSeq: boolean;
+	// phase-G5:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1721,6 +1728,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:end
 		// phase-F21:begin
 		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
+		// phase-G5:begin
+		eventSeq: eventSeqFromEnv(env.SUBSTRATE_EVENT_SEQ),
+		// phase-G5:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),

@@ -127,6 +127,9 @@ import {
 } from "./drift.ts";
 import { analyzeMigrationHealth, readMigrationDigests, type MigrationHealthReport } from "./migration-health.ts";
 import { createEventBus, type EventBus, type EventBusClient, type EventBusStats, type EventHint } from "./event-bus.ts";
+// phase-G5:begin
+import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
+// phase-G5:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
 import {
@@ -1054,7 +1057,7 @@ export interface VerifyVerdict {
 	brokenAt?: string;
 	reason?: string;
 	/** `unchained`: SPE-51559, session-less htil-bus emissions checked by content only and left out of the chain walk (count, and up to 20 ids). */
-	chain: { ok: boolean; brokenAt?: string; reason?: string; unchained?: { count: number; ids: string[] } };
+	chain: { ok: boolean; brokenAt?: string; reason?: string; unchained?: { count: number; ids: string[] }; /** G5: sessions whose events carry `_seq`: head, runs and any gap (the first 20 sessions). */ seq?: { sessions: Array<{ session_id: string; numbered: number; first: number | null; last: number | null; runs: number; gaps: number }>; gaps: number } };
 	hours: HourReport[];
 	uncovered: { count: number; ids: string[] };
 	legacy: { count: number; ids: string[] };
@@ -2192,6 +2195,10 @@ export class Substrate {
 	 * leave when their chain settles; different sessions never wait on each other.
 	 */
 	private readonly emitChains = new Map<string, Promise<void>>();
+	// phase-G5:begin
+	/** G5: the number this process last gave each session, with the hash of the event that carries it; used only while that hash is still the chain tip. */
+	private readonly seqTips = new Map<string, { hash: string; seq: number }>();
+	// phase-G5:end
 	/** Phase 50: the Dragonfly wake-up hints; null while `SUBSTRATE_EVENT_BUS` is off, or its endpoint is missing or refused. */
 	readonly eventBus: EventBus | null;
 	/** Phase 52: the planning reads behind `planning_status` and `planning_sessions`. Read-only: they write nothing. Disabled unless `SUBSTRATE_PLANNING_ROOTS` is set. */
@@ -4015,6 +4022,28 @@ export class Substrate {
 		return hit;
 	}
 
+	// phase-G5:begin
+	/** The number a session's next event carries: one more than its tip's, 0 for an empty session or an unnumbered tip. The tip is the process's own last event while it is still the tip, else a parked event, else the stored row. */
+	private async nextEventSeq(sessionId: string, prev: string | null): Promise<number> {
+		if (prev === null) return 0;
+		const known = this.seqTips.get(sessionId);
+		if (known !== undefined && known.hash === prev) return nextSeq(known.seq);
+		const parked = this.eventBuffer.find((event) => event.hash === prev && event.session_id === sessionId);
+		if (parked !== null) return nextSeq(seqOf(parked));
+		return nextSeq(this.greptime === null ? null : await this.greptime.tipSeq(sessionId, prev));
+	}
+
+	private rememberSeq(sessionId: string, hash: string, seq: number): void {
+		this.seqTips.delete(sessionId);
+		this.seqTips.set(sessionId, { hash, seq });
+		while (this.seqTips.size > 5000) {
+			const oldest = this.seqTips.keys().next().value;
+			if (oldest === undefined) break;
+			this.seqTips.delete(oldest);
+		}
+	}
+	// phase-G5:end
+
 	private async appendChained(input: EventInput, sessionId: string | null, idem: IdempotencyPlan | null): Promise<EmitResult> {
 		// A keyed replay is answered from the ledger first: a row that landed is the answer, whatever the buffer holds. Only a replay
 		// the ledger cannot answer is looked for in the buffer, where the event waits for its own write.
@@ -4055,7 +4084,25 @@ export class Substrate {
 				tipError = redact(String(cause));
 			}
 		}
-		const event = idem === null ? normalizeEvent(input, prev) : normalizeEvent(input, prev, { key: idem.key });
+		// phase-G5:begin
+		let seq: number | undefined;
+		let seqError: string | null = null;
+		if (this.config.eventSeq && sessionId !== null && this.greptime && tipError === null) {
+			try {
+				seq = await this.nextEventSeq(sessionId, prev);
+			} catch (cause) {
+				seqError = redact(String(cause));
+			}
+		}
+		// phase-G5:end
+		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, seq);
+		// phase-G5:begin
+		if (seq !== undefined && sessionId !== null) this.rememberSeq(sessionId, event.hash, seq);
+		if (seqError !== null) {
+			process.stderr.write(`[substrate] event ${event.id} not stored — sequence unreadable: ${seqError}\n`);
+			return { event, stored: false, error: `sequence unreadable: ${seqError}` };
+		}
+		// phase-G5:end
 		if (!this.greptime) return { event, stored: false, error: "GREPTIME_URL is not set" };
 		if (parkedTip !== null) return this.parkEvent(event, "an earlier event of this session has not reached the ledger", false);
 		if (tipError !== null) {
@@ -13173,6 +13220,26 @@ export class Substrate {
 			}
 		}
 
+		// phase-G5:begin
+		if (chain.ok) {
+			const sessions: NonNullable<VerifyVerdict["chain"]["seq"]>["sessions"] = [];
+			let gapCount = 0;
+			for (const [sessionId, events] of bySession) {
+				const ordered = inChainOrder(events);
+				const report = seqReport(ordered);
+				if (report.numbered === 0) continue;
+				gapCount += report.gaps.length;
+				if (sessions.length < 20) sessions.push({ session_id: sessionId, numbered: report.numbered, first: report.first, last: report.last, runs: report.runs, gaps: report.gaps.length });
+				const gap = report.gaps[0];
+				if (gap !== undefined && chain.ok) {
+					chain.ok = false;
+					chain.brokenAt = gap.event_id;
+					chain.reason = `sequence gap: expected ${gap.expected}, got ${gap.got}`;
+				}
+			}
+			if (sessions.length > 0) chain.seq = { sessions, gaps: gapCount };
+		}
+		// phase-G5:end
 		const emptyHours: VerifyVerdict = {
 			ok: chain.ok,
 			events: rows.length,

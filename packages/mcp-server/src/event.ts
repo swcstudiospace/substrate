@@ -9,6 +9,9 @@ import { randomUUID } from "node:crypto";
 import { merkleRootHex, type GraphHeadRecord } from "@substrate/ledger";
 import { z } from "zod";
 import { redact, redactValue } from "./redact.ts";
+// phase-G5:begin
+import { withSeq } from "./event-seq.ts";
+// phase-G5:end
 import { EVENT_KINDS, SURFACES, type EventInput, type SubstrateEvent } from "./types.ts";
 
 /**
@@ -431,7 +434,7 @@ export function loopTransitionOrdering(event: SubstrateEvent): LoopTransitionOrd
  * or a session id is agent-supplied too, and there is no second chance once a
  * row is in an append-only log.
  */
-export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency): SubstrateEvent {
+export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency, seq?: number): SubstrateEvent {
 	if (!input || typeof input !== "object") throw new InvalidEventError("event must be an object");
 	if (typeof input.surface !== "string" || !isSurface(input.surface)) {
 		throw new InvalidEventError(`unknown surface: ${String(input.surface)}`);
@@ -468,7 +471,9 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		actor: input.actor === "human" ? "human" : "agent",
 		kind: input.kind,
 		summary: clean(input.summary, MAX_SUMMARY) ?? "",
-		payload: normalizedPayload(input, idempotency),
+		// phase-G5:begin
+		payload: seq === undefined ? normalizedPayload(input, idempotency) : withSeq(normalizedPayload(input, idempotency), seq),
+		// phase-G5:end
 		prev,
 	};
 
