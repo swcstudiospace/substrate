@@ -151,6 +151,9 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 // phase-G19:begin
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
+// phase-J4:begin
+import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph } from "./verdict-graph.ts";
+// phase-J4:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -4610,12 +4613,17 @@ export class Substrate {
 
 	/** Every event of a graph, oldest first, read in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when the graph holds more. */
 	private async graphLedgerRows(graphId: string): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
+		return this.ledgerRowsPaged({ graph_id: normalizeIdentifier(graphId) ?? graphId });
+	}
+
+	/** Every event matching a column filter, oldest first, in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when there are more. */
+	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
 		const greptime = this.greptime;
 		if (greptime === null) throw new Error("the ledger is not configured");
 		const events: SubstrateEvent[] = [];
 		let after: { ts: string; id: string } | undefined;
 		for (let page = 0; page < Substrate.LOOP_HEALTH_PAGE; page++) {
-			const rows = await greptime.queryEvents({ match: { graph_id: normalizeIdentifier(graphId) ?? graphId }, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
+			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
 			for (const row of rows) events.push(rowToEvent(row));
 			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
@@ -4825,6 +4833,87 @@ export class Substrate {
 		}
 	}
 	// phase-J3:end
+
+	// phase-J4:begin
+	/** The graph of verdict records as the chain stands, or null when the ledger could not be read in full. */
+	private async verdictGraph(): Promise<{ graph: VerdictGraph; truncated: boolean }> {
+		const { events, truncated } = await this.ledgerRowsPaged({ session_id: VERDICT_SESSION });
+		return { graph: foldVerdicts(inChainOrder(events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }))), truncated };
+	}
+
+	/** Whether the caller may see a node: a node naming a graph or a PR needs that graph's or PR's repository granted; a node naming neither is visible to any authenticated surface. */
+	private async verdictVisible(surface: Surface, node: { graph_id: string | null; pr_url: string | null }, memo: Map<string, boolean>): Promise<boolean> {
+		const keys: Array<[string, () => Promise<boolean>]> = [];
+		if (node.graph_id !== null) keys.push([`g:${node.graph_id}`, async () => (await this.scopedGraphRefusal("verdict_trace", surface, node.graph_id as string)) === null]);
+		if (node.pr_url !== null) keys.push([`p:${node.pr_url}`, async () => (await this.scopedRepoRefusal("verdict_trace", surface, repoOfPr(node.pr_url as string), false)) === null]);
+		for (const [key, check] of keys) {
+			let allowed = memo.get(key);
+			if (allowed === undefined) {
+				allowed = await check();
+				memo.set(key, allowed);
+			}
+			if (!allowed) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * `verdict_record` (J4, F26): records a finding, a fix or a re-review as one reserved note on the provenance chain, attributed to the caller's surface. A fix and a re-review must name findings that
+	 * exist, and a resolved or unresolved verdict needs a fix awaiting it; recording the same node again is a no-op. A node naming a graph or a PR needs that graph's or PR's repository granted.
+	 */
+	async verdictRecordReply(caller: { surface: Surface | null }, input: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.verdicts) return { status: 503, body: { ok: false, error: "verdicts.disabled", problem: "the verdict provenance graph is off: set SUBSTRATE_VERDICTS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "verdicts.unauthenticated", problem: "a verdict is recorded by an authenticated surface" } };
+		const parsed = parseVerdictRecord(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "verdicts.invalid", problem: parsed.problem } };
+		const fields = parsed.value;
+		if (fields.graph_id !== null && (await this.scopedGraphRefusal("verdict_record", caller.surface, fields.graph_id)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
+		if (fields.pr_url !== null && (await this.scopedRepoRefusal("verdict_record", caller.surface, repoOfPr(fields.pr_url), false)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
+		return this.withSessionTurn("verdict-record", async () => {
+			try {
+				const { graph, truncated } = await this.verdictGraph();
+				if (truncated) return { status: 503, body: { ok: false, error: "verdicts.too-large", problem: "the provenance chain is longer than one bounded read" } };
+				const problem = verdictIntegrityProblem(graph, fields);
+				if (problem !== null) return { status: 409, body: { ok: false, error: "verdicts.integrity", problem } };
+				if (graph.nodes.has(fields.ref)) return { status: 200, body: { ok: true, deduplicated: true, ref: fields.ref } };
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `verdict ${fields.node_kind}: ${fields.ref}`, session_id: VERDICT_SESSION, ...(fields.graph_id === null ? {} : { graph_id: fields.graph_id }), payload: { action: VERDICT_RECORD_ACTION, ...fields } });
+				if (!written.stored) return { status: 503, body: { ok: false, error: "verdicts.unavailable", problem: "the record could not be stored" } };
+				return { status: 200, body: { ok: true, deduplicated: false, ref: fields.ref, node_kind: fields.node_kind } };
+			} catch (cause) {
+				return { status: 503, body: { ok: false, error: "verdicts.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+			}
+		});
+	}
+
+	/**
+	 * `verdict_trace` (J4, F26): the connected provenance around a node (`ref`), a loop (`graph_id`) or a PR (`pr_url`): the findings, fixes and re-reviews with the edges between them, each finding's
+	 * derived status and a summary (counts by status, the loops and PRs it crosses, the open blockers). Nodes of a repository the caller is not granted are left out and counted in `hidden`.
+	 */
+	async verdictTraceReply(caller: { surface: Surface | null }, input: { ref?: unknown; graph_id?: unknown; pr_url?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.verdicts) return { status: 503, body: { ok: false, error: "verdicts.disabled", problem: "the verdict provenance graph is off: set SUBSTRATE_VERDICTS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "verdicts.unauthenticated", problem: "the provenance graph is read under an authenticated surface" } };
+		const named = [input.ref, input.graph_id, input.pr_url].filter((value) => value !== undefined);
+		if (named.length !== 1 || typeof named[0] !== "string" || named[0] === "") return { status: 400, body: { ok: false, error: "verdicts.invalid", problem: "name exactly one of ref, graph_id or pr_url" } };
+		try {
+			const { graph, truncated } = await this.verdictGraph();
+			if (truncated) return { status: 503, body: { ok: false, error: "verdicts.too-large", problem: "the provenance chain is longer than one bounded read" } };
+			const start = typeof input.ref === "string" ? [input.ref] : refsForVerdicts(graph, { graph_id: typeof input.graph_id === "string" ? input.graph_id : undefined, pr_url: typeof input.pr_url === "string" ? input.pr_url : undefined });
+			const memo = new Map<string, boolean>();
+			const visible = new Map<string, boolean>();
+			for (const [ref, node] of graph.nodes) visible.set(ref, await this.verdictVisible(caller.surface, node, memo));
+			// The trace runs over what the caller may see: a hidden node is neither shown nor a bridge to nodes beyond it.
+			// A visible node's own `targets` list names hidden findings too, so it is narrowed to what the caller may see.
+			const seen: VerdictGraph = { nodes: new Map([...graph.nodes].filter(([ref]) => visible.get(ref) === true).map(([ref, node]) => [ref, { ...node, targets: node.targets.filter((target) => visible.get(target) === true) }] as const)), edges: graph.edges.filter((edge) => visible.get(edge.from) === true && visible.get(edge.to) === true) };
+			const trace = traceVerdicts(seen, start.filter((ref) => visible.get(ref) === true));
+			const hidden = start.filter((ref) => visible.get(ref) === false).length;
+			if (typeof input.ref === "string" && !graph.nodes.has(input.ref)) return { status: 404, body: { ok: false, error: "not-found" } };
+			if (typeof input.ref === "string" && hidden > 0) return { status: 404, body: { ok: false, error: "not-found" } };
+			return { status: 200, body: { ok: true, ...trace, hidden } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "verdicts.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J4:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

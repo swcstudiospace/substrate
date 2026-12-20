@@ -227,6 +227,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// G15 (SPE-52832): a lease note is a bounded append on the lease's own chain; it fails open like `consumer_register`.
 	// J1 (SPE-51538, SPE-51543, SPE-51558): a bounded ledger read; loop_health may write one idempotent advice note. Both fail open.
 	// J2 (SPE-51553): a budget note is a bounded append; the status is a bounded ledger read that may write one idempotent advice note. Both fail open.
+	// J4 (SPE-51544): a record is a bounded append on its own chain; a trace is a bounded read. Both fail open.
+	"verdict_record",
+	"verdict_trace",
 	"loop_budget_set",
 	"loop_budget",
 	// J3 (SPE-51547): a bounded ledger read; it fails open.

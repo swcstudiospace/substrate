@@ -94,6 +94,9 @@ import { loopBudgetFromEnv } from "./loop-budget.ts";
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
 // phase-J3:end
+// phase-J4:begin
+import { verdictsFromEnv } from "./verdict-graph.ts";
+// phase-J4:end
 // phase-G11:begin
 import { type EventSchemaMode, parseEventSchemaMode } from "./event-schema.ts";
 // phase-G11:end
@@ -975,6 +978,10 @@ export interface SubstrateConfig {
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
 	loopReplay: boolean;
 	// phase-J3:end
+	// phase-J4:begin
+	/** J4: the verdict provenance graph (F26). Off by default (`SUBSTRATE_VERDICTS`). */
+	verdicts: boolean;
+	// phase-J4:end
 	// phase-G11:begin
 	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
 	eventSchema: EventSchemaMode;
@@ -1858,6 +1865,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
 		// phase-J3:end
+		// phase-J4:begin
+		verdicts: verdictsFromEnv(env.SUBSTRATE_VERDICTS),
+		// phase-J4:end
 		// phase-G11:begin
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
 		// phase-G11:end
