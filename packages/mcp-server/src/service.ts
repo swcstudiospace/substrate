@@ -130,6 +130,9 @@ import { createEventBus, type EventBus, type EventBusClient, type EventBusStats,
 // phase-G5:begin
 import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G5:end
+// phase-G13:begin
+import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
+// phase-G13:end
 // phase-G16:begin
 import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
 // phase-G16:end
@@ -980,6 +983,10 @@ export interface DeadLetterReplayResult {
 /** What `emit` is told about the request, beyond the event: the transport's replay marker (`x-substrate-replay: 1`). */
 export interface EmitOptions {
 	replay?: boolean;
+	// phase-G13:begin
+	/** G13: the emit comes from outside (the `events_emit` tool, `POST /events`), so the secret gate applies. Internal notes never set it. */
+	gate?: boolean;
+	// phase-G13:end
 }
 
 /** Who is forgetting: the authenticated surface (the ledger note's own `surface`) and, when it has one, its session. */
@@ -3858,6 +3865,12 @@ export class Substrate {
 	 * as `stored: false` and is left to the caller to act on or ignore.
 	 */
 	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
+		// phase-G13:begin
+		if (options.gate === true && this.config.eventGate !== "off") {
+			const refused = await this.eventGate(input);
+			if (refused !== null) return refused;
+		}
+		// phase-G13:end
 		const started = performance.now();
 		const idem = this.idempotencyPlan(input, options);
 		// E30: cross-resource correlation without touching the envelope or its hash schema. A
@@ -3912,6 +3925,21 @@ export class Substrate {
 		// phase-F21:end
 	}
 
+	// phase-G13:begin
+	/**
+	 * G13: the secret gate. A finding (or a scan that could not run) writes one defect note (rule names and coordinates, never the text) and, under enforce, refuses the
+	 * emit: the returned result is `stored: false` with the rule names, and nothing reaches the chain. Under shadow the defect is noted and the emit proceeds (null).
+	 */
+	private async eventGate(input: EventInput): Promise<EmitResult | null> {
+		const mode = this.config.eventGate;
+		const verdict = gateScan(input);
+		if (!gateFinding(verdict)) return null;
+		await this.emit({ surface: "substrate", kind: "warning", summary: `event gate: ${gateRefuses(mode, verdict) ? "refused" : "noted"} an event from ${String(input?.surface)}`, session_id: `event-gate:${String(input?.surface)}`, payload: defectPayload(mode, verdict, input) }).catch(() => null);
+		if (!gateRefuses(mode, verdict)) return null;
+		return { event: normalizeEvent(input, null), stored: false, error: gateRefusalText(verdict) };
+	}
+	// phase-G13:end
+
 	// phase-G16:begin
 	/**
 	 * `events_emit_batch` (G16, SPE-52833): several events written as one `INSERT`, all or none. The batch key makes it idempotent as a whole: each event's id is
@@ -3926,6 +3954,16 @@ export class Substrate {
 		if (!greptime) return { ok: false, error: "event-batch.unavailable", problem: "GREPTIME_URL is not set" };
 		if (!IDEMPOTENCY_KEY_PATTERN.test(batchKey)) return { ok: false, error: "event-batch.invalid", problem: "batch_key must be 8 to 128 characters of letters, digits, . _ : -" };
 		if (inputs.length < 1 || inputs.length > EVENT_BATCH_MAX) return { ok: false, error: "event-batch.invalid", problem: `a batch holds 1 to ${EVENT_BATCH_MAX} events` };
+		// phase-G13:begin
+		if (this.config.eventGate !== "off") {
+			for (const [index, input] of inputs.entries()) {
+				const verdict = gateScan(input);
+				if (!gateFinding(verdict)) continue;
+				await this.emit({ surface: "substrate", kind: "warning", summary: `event gate: ${gateRefuses(this.config.eventGate, verdict) ? "refused" : "noted"} an event from ${String(input?.surface)}`, session_id: `event-gate:${String(input?.surface)}`, payload: defectPayload(this.config.eventGate, verdict, input) }).catch(() => null);
+				if (gateRefuses(this.config.eventGate, verdict)) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${gateRefusalText(verdict)}; nothing was written`, failed_index: index };
+			}
+		}
+		// phase-G13:end
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
 		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);

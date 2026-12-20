@@ -1419,7 +1419,7 @@ export function createHttpServer(
 						surface: attribution.surface,
 					} as Parameters<Substrate["emit"]>[0],
 					{
-						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1" }),
+						emit: (input: Parameters<Substrate["emit"]>[0]) => substrate.emit(input, { replay: req.headers["x-substrate-replay"] === "1", gate: true }),
 						writers: loopFanoutStubWriters,
 					},
 				);

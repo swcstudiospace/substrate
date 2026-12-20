@@ -1386,7 +1386,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				...(fenced.stamp === undefined ? {} : { payload: { ...(emitArgs.payload ?? {}), lease_fence: fenced.stamp } }),
 				// phase-F23:end
 				surface: attribution.surface,
-			});
+				// phase-G13:begin
+			}, { gate: true });
+			// phase-G13:end
 			return json({
 				id: event.id,
 				ts: event.ts,
