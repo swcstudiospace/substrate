@@ -1497,6 +1497,49 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G14:end
+	// phase-G6:begin
+	if (substrate.config.consumers) {
+		const consumerReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"consumer_register",
+			{
+				title: "Register a consumer of the ledger",
+				description:
+					"G6: say who your consumer is, which registered programme it serves and what it is for, so no consumer of the ledger is anonymous. One note on the registry chain, attributed to your surface. " +
+					"The programme must be a registered programme board scope, and you its owner, a surface granted on its board, or an operator. purpose is required (8 to 240 characters, redacted); kinds " +
+					"optionally names the event kinds it reads (descriptive). Registering what is recorded writes nothing; a change is a new note and the latest wins. Retire it with consumer_retire.",
+				inputSchema: {
+					name: z.string().describe("Lowercase name, up to 64 characters (letters, digits, . _ -), unique per surface."),
+					programme: z.string().describe("A registered programme name (its board scope is graph:<programme>)."),
+					purpose: z.string(),
+					kinds: z.array(z.enum(EVENT_KINDS)).max(12).optional(),
+				},
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => consumerReply(await substrate.registerConsumer({ surface: callerSurface, isOperator }, args)),
+		);
+		server.registerTool(
+			"consumer_retire",
+			{
+				title: "Retire a registered consumer",
+				description: "G6: withdraw a consumer from the registry (a note; nothing it recorded is erased). Your own consumer, or an operator naming `surface`. Retiring one already retired writes nothing.",
+				inputSchema: { name: z.string(), surface: surfaceSchema.optional().describe("Operators only: the consumer's surface.") },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => consumerReply(await substrate.retireConsumer({ surface: callerSurface, isOperator }, args)),
+		);
+		server.registerTool(
+			"consumer_list",
+			{
+				title: "List registered consumers",
+				description: "G6: the registered consumers (surface, name, programme, purpose, kinds, registered and retired times), optionally of one programme. A consumer whose programme is no longer registered is marked `programme_registered: false` and listed under `orphans`. Retired ones only with include_retired. A read.",
+				inputSchema: { programme: z.string().optional(), include_retired: z.boolean().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => consumerReply(await substrate.listConsumers({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-G6:end
 
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and
