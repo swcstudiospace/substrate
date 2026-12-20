@@ -951,6 +951,10 @@ export interface SubstrateConfig {
 	/** G6: the subscriber registry (`consumer_register`, `consumer_retire`, `consumer_list`). Off by default (`SUBSTRATE_CONSUMERS`). */
 	consumers: boolean;
 	// phase-G6:end
+	// phase-G17:begin
+	/** G17: seconds between consumer-lag samples written to the metric history; 0 is off (`SUBSTRATE_CONSUMER_LAG_SAMPLE_S`). */
+	consumerLagSampleS: number;
+	// phase-G17:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1798,6 +1802,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G6:begin
 		consumers: consumersFromEnv(env.SUBSTRATE_CONSUMERS),
 		// phase-G6:end
+		// phase-G17:begin
+		consumerLagSampleS: boundedInt(env.SUBSTRATE_CONSUMER_LAG_SAMPLE_S, 60, 0, 86_400),
+		// phase-G17:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
