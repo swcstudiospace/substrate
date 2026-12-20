@@ -572,6 +572,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G6:begin
 	{ name: "SUBSTRATE_CONSUMERS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: consumer_register, consumer_retire and consumer_list are not registered and no consumer.* notes are written", readBy: "mcp-server/config.ts, mcp-server/consumer-registry.ts", documented: false, doc: "docs/consumer-registry.md" },
 	// phase-G6:end
+	// phase-G17:begin
+	{ name: "SUBSTRATE_CONSUMER_LAG_SAMPLE_S", kind: "number", plane: "ledger", default: "60", allowed: "0 (off) to 86400 seconds", unset: "60: with SUBSTRATE_CONSUMERS on and the metric history on (SUBSTRATE_METRICS_HISTORY), the worst consumer lag is written to the history every minute; otherwise nothing is sampled", readBy: "mcp-server/config.ts", documented: false, doc: "docs/consumer-lag.md" },
+	// phase-G17:end
 	// phase-G12:begin
 	{ name: "SUBSTRATE_EVENT_SIGN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_attest is not registered; it also needs SUBSTRATE_HANDOFF_KEY (without a key it answers event-attest.no-key)", readBy: "mcp-server/config.ts, mcp-server/event-attest.ts", documented: false, doc: "docs/event-attest.md" },
 	// phase-G12:end

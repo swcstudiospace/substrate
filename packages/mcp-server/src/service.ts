@@ -133,6 +133,9 @@ import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G14:begin
 import { ACK_READ_LIMIT, ackSession, countByOutcome, EVENT_ACK_ACTION, foldAcks, isRepeat, parseAck } from "./event-ack.ts";
 // phase-G14:end
+// phase-G17:begin
+import { type ConsumerLag, lagState, summarizeLags } from "./consumer-lag.ts";
+// phase-G17:end
 // phase-G7:begin
 import { CHECKPOINT_READ_LIMIT, checkpointSession, cleanReason, CONSUMER_CHECKPOINT_ACTION, CONSUMER_RESET_ACTION, decideCheckpoint, foldPosition, parseCursor as parseCheckpointCursor } from "./consumer-checkpoint.ts";
 // phase-G7:end
@@ -2156,6 +2159,9 @@ export class Substrate {
 	private eventSweepTimer: ReturnType<typeof setInterval> | null = null;
 	private eventSweepCursor: { id: string; ingestedAt: number } | null = null;
 	// phase-G1:end
+	// phase-G17:begin
+	private consumerLagTimer: ReturnType<typeof setInterval> | null = null;
+	// phase-G17:end
 	// phase-114b:begin
 	/** v1.17 phase 114 (MF15): whether the attention read runs at all. False keeps the attention path off, with no Nexus read. */
 	private readonly attentionOn: boolean;
@@ -4339,6 +4345,82 @@ export class Substrate {
 		this.eventSweepTimer.unref?.();
 	}
 	// phase-G1:end
+	// phase-G17:begin
+	/**
+	 * G17: each registered consumer's lag from its recorded position: events after its checkpoint (of the kinds it registered for) and how long the oldest has waited. A consumer with no
+	 * position is `no-position`. A ledger read that fails makes the whole answer unavailable (null): it is never reported as caught up.
+	 */
+	async consumerLags(filter: { surface?: string | undefined; name?: string | undefined } = {}): Promise<ConsumerLag[] | null> {
+		const greptime = this.greptime;
+		if (!this.config.consumers || greptime === null) return null;
+		const registry = await this.registryConsumers();
+		if (registry === null) return null;
+		const lags: ConsumerLag[] = [];
+		const now = Date.now();
+		for (const consumer of registry.consumers) {
+			if ((filter.surface !== undefined && consumer.surface !== filter.surface) || (filter.name !== undefined && consumer.name !== filter.name)) continue;
+			const retired = consumer.retired_at !== null;
+			const position = retired ? { cursor: null } : await this.consumerPosition(consumer.surface, consumer.name);
+			if (position === null) return null;
+			if (retired || position.cursor === null) {
+				lags.push({ surface: consumer.surface, name: consumer.name, programme: consumer.programme, state: retired ? "retired" : "no-position", lag_events: null, lag_seconds: null });
+				continue;
+			}
+			const cursor = parseCheckpointCursor(position.cursor);
+			if (cursor === null) return null;
+			try {
+				const after = await greptime.eventsAfterSummary(cursor, consumer.kinds);
+				const waitS = after.oldestTs === null ? 0 : Math.max(0, Math.round((now - after.oldestTs) / 1000));
+				lags.push({ surface: consumer.surface, name: consumer.name, programme: consumer.programme, state: lagState(position, false, after.count, waitS), lag_events: after.count, lag_seconds: waitS });
+			} catch {
+				return null;
+			}
+		}
+		return lags;
+	}
+
+	/** `consumer_lag` (G17): the lag of one consumer (its own surface, or an operator for any) or, for an operator without a name, all of them, with the summary. A read. */
+	async consumerLagReply(caller: { surface: Surface | null; isOperator: boolean }, input: { name?: unknown; surface?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "lag is read under an authenticated surface" } };
+		const name = typeof input.name === "string" ? parseConsumerRegister({ name: input.name, programme: "x", purpose: "reading this consumer's lag" }, EVENT_KINDS) : null;
+		if (name !== null && !name.ok) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: name.problem } };
+		const owner = input.surface === undefined ? (caller.isOperator && name === null ? undefined : caller.surface) : oneOf<Surface>("surface", SURFACES, input.surface);
+		if (owner !== undefined && owner !== caller.surface && !caller.isOperator) return { status: 404, body: { ok: false, error: "not-found" } };
+		const lags = await this.consumerLags({ surface: owner, name: name?.ok ? name.value.name : undefined });
+		if (lags === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the lag could not be read, so no consumer is reported as caught up" } };
+		if (name !== null && lags.length === 0) return { status: 404, body: { ok: false, error: "not-found" } };
+		return { status: 200, body: { ok: true, consumers: lags, summary: summarizeLags(lags) } };
+	}
+
+	/** Starts the lag sampler: the worst lag across consumers written to the metric history on `SUBSTRATE_CONSUMER_LAG_SAMPLE_S`. Needs the registry, the ledger and `SUBSTRATE_METRICS_HISTORY`. */
+	startConsumerLagSampler(): void {
+		const intervalS = this.config.consumerLagSampleS;
+		const greptime = this.greptime;
+		if (!this.config.consumers || intervalS === 0 || greptime === null || !this.config.metricsHistory.enabled || this.consumerLagTimer !== null) return;
+		this.consumerLagTimer = setInterval(() => {
+			void this.sampleConsumerLag().catch(() => undefined);
+		}, intervalS * 1000);
+		this.consumerLagTimer.unref?.();
+	}
+
+	/** One sample: the worst lag in events and seconds, as two gauge rows. Returns what it wrote, or null when the lag could not be read (nothing is written then). */
+	async sampleConsumerLag(): Promise<{ lag_events: number; lag_seconds: number } | null> {
+		const greptime = this.greptime;
+		if (greptime === null || !this.config.metricsHistory.enabled) return null;
+		const lags = await this.consumerLags();
+		if (lags === null || lags.length === 0) return null;
+		const summary = summarizeLags(lags);
+		const tsMs = Date.now();
+		await greptime.recordMetricSamples([{ tsMs, series: "consumer.lag_events", labels: {}, value: summary.max_lag_events, count: 1 }, { tsMs, series: "consumer.lag_seconds", labels: {}, value: summary.max_lag_seconds, count: 1 }], this.config.metricsHistory.ttl);
+		return { lag_events: summary.max_lag_events, lag_seconds: summary.max_lag_seconds };
+	}
+
+	stopConsumerLagSampler(): void {
+		if (this.consumerLagTimer !== null) clearInterval(this.consumerLagTimer);
+		this.consumerLagTimer = null;
+	}
+	// phase-G17:end
 
 	// phase-G13:begin
 	/**
@@ -6767,6 +6849,9 @@ export class Substrate {
 		if (this.eventSweepTimer !== null) clearInterval(this.eventSweepTimer);
 		this.eventSweepTimer = null;
 		// phase-G1:end
+		// phase-G17:begin
+		this.stopConsumerLagSampler();
+		// phase-G17:end
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
 		await this.fabricRelay?.stop();

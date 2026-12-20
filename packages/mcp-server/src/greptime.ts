@@ -1541,6 +1541,27 @@ export class GreptimeClient {
 	}
 	// phase-G16:end
 
+	// phase-G17:begin
+	/**
+	 * G17: what lies after a consumer's position: how many events (of these kinds, when any are named) are strictly after the `(ts, id)` cursor, and the time of the oldest of them.
+	 * A null cursor counts from the start. Throws on a ledger error: a failed read is never taken for a consumer that is caught up.
+	 */
+	async eventsAfterSummary(cursor: { ts: string; id: string } | null, kinds: readonly string[]): Promise<{ count: number; oldestTs: number | null }> {
+		await this.probeDialect().catch(() => undefined);
+		const where: string[] = [];
+		if (cursor !== null) where.push(`("ts" > ${this.q(cursor.ts)} OR ("ts" = ${this.q(cursor.ts)} AND "id" > ${this.q(cursor.id)}))`);
+		if (kinds.length > 0) where.push(`"kind" IN (${kinds.map((kind) => this.q(kind)).join(", ")})`);
+		const clause = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
+		const counted = await this.sql(`SELECT COUNT(*) AS n FROM "agent_events"${clause}`);
+		const count = Number(counted[0]?.["n"] ?? 0);
+		if (!Number.isFinite(count)) throw new GreptimeError("the event count is not a number");
+		if (count === 0) return { count: 0, oldestTs: null };
+		const oldest = await this.sql(`SELECT "ts" FROM "agent_events"${clause} ORDER BY "ts" ASC, "id" ASC LIMIT 1`);
+		const oldestTs = oldest[0] === undefined ? Number.NaN : epochMsAnyUnit(oldest[0]["ts"]);
+		return { count, oldestTs: Number.isFinite(oldestTs) ? oldestTs : null };
+	}
+	// phase-G17:end
+
 	// phase-G5:begin
 	/**
 	 * The `_seq` the session's tip event carries (G5), read from the tip's own row: null when no row has that hash or the row has no number

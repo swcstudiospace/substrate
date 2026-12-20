@@ -79,6 +79,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	consumer_retire: GATED("retireConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),
 	consumer_list: GATED("listConsumers: names, programmes and purposes only, never an event"),
 	// phase-G6:end
+	// phase-G17:begin
+	consumer_lag: GATED("consumerLagReply: the consumer's own surface, or an operator for any; names and counts only, never an event"),
+	// phase-G17:end
 	// phase-G7:begin
 	consumer_checkpoint: GATED("checkpointConsumer: only the consumer's own surface, and only for a registered, active consumer"),
 	consumer_resume: GATED("resumeConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),

@@ -221,6 +221,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"consumer_register",
 	"consumer_retire",
 	"consumer_list",
+	// G17 (SPE-52834): lag is two bounded counts per consumer; it fails open like `consumer_list`.
+	"consumer_lag",
 	// G7 (SPE-52824): a checkpoint, a resume and a reset are one note or one bounded read of the consumer's own chain; all fail open like `events_emit`.
 	"consumer_checkpoint",
 	"consumer_resume",

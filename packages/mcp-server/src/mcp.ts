@@ -38,6 +38,9 @@ import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
 // phase-G16:begin
 import type { EventInput } from "./types.ts";
 // phase-G16:end
+// phase-G17:begin
+import { summarizeLags } from "./consumer-lag.ts";
+// phase-G17:end
 // phase-F7:begin
 import { assembleAsOf, stampedTransitions } from "./loop-state-as-of.ts";
 // phase-F7:end
@@ -1577,6 +1580,21 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			async (args) => consumerReply(await substrate.onboardConsumer({ surface: callerSurface }, args)),
 		);
 		// phase-G10:end
+		// phase-G17:begin
+		server.registerTool(
+			"consumer_lag",
+			{
+				title: "How far behind is a consumer",
+				description:
+					"G17: a registered consumer's lag from its recorded position: events after its checkpoint (of the kinds it registered for) and how long the oldest has waited, with a state: caught-up, behind (over 60 s), " +
+					"stalled (over an hour), no-position (never checkpointed) or retired, and a summary. Your own consumer by name; an operator can name `surface` or leave the name out for every consumer. " +
+					"A ledger read that fails is 503: no consumer is reported as caught up on a guess. The worst lag is also sampled into the metric history (consumer.lag_events, consumer.lag_seconds) and rides on fabric_status. A read.",
+				inputSchema: { name: z.string().optional(), surface: surfaceSchema.optional().describe("Operators only.") },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => consumerReply(await substrate.consumerLagReply({ surface: callerSurface, isOperator }, args)),
+		);
+		// phase-G17:end
 		server.registerTool(
 			"consumer_list",
 			{
@@ -4637,7 +4655,14 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			inputSchema: {},
 			annotations: { readOnlyHint: true },
 		},
-		async () => json((await fabricRead()).status),
+		// phase-G17:begin
+		async () => {
+			const status = (await fabricRead()).status;
+			// Additive: the ten resource rows are unchanged; consumer lag rides beside them when the registry is on.
+			const lags = substrate.config.consumers ? await substrate.consumerLags() : undefined;
+			return json(lags === undefined ? status : { ...status, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });
+		},
+		// phase-G17:end
 	);
 
 	server.registerTool(
