@@ -229,6 +229,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// J2 (SPE-51553): a budget note is a bounded append; the status is a bounded ledger read that may write one idempotent advice note. Both fail open.
 	"loop_budget_set",
 	"loop_budget",
+	// J3 (SPE-51547): a bounded ledger read; it fails open.
+	"loop_replay",
 	"loop_health",
 	"loop_observatory",
 	"aggregate_lease",

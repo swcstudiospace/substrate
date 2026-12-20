@@ -88,6 +88,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
 	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),
 	// phase-J2:end
+	// phase-J3:begin
+	loop_replay: GATED("loopReplayReply: the graph's repository must be granted before its transitions are read"),
+	// phase-J3:end
 	// phase-J1:begin
 	loop_health: GATED("loopHealthReply: the graph's repository must be granted before its events are read"),
 	loop_observatory: GATED("loopObservatoryReply: only loops of a repository the caller is granted are counted"),

@@ -353,6 +353,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	loop_budget_set: "write",
 	loop_budget: "write",
 	// phase-J2:end
+	// phase-J3:begin
+	loop_replay: "read",
+	// phase-J3:end
 	// phase-J1:begin
 	loop_health: "write",
 	loop_observatory: "read",

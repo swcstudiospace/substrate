@@ -569,6 +569,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J2:begin
 	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
 	// phase-J2:end
+	// phase-J3:begin
+	{ name: "SUBSTRATE_LOOP_REPLAY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_replay is not registered", readBy: "mcp-server/config.ts, mcp-server/loop-replay-trace.ts", documented: false, doc: "docs/loop-replay.md" },
+	// phase-J3:end
 	// phase-J1:begin
 	{ name: "SUBSTRATE_LOOP_HEALTH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_health and loop_observatory are not registered and no halt advice is written", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
 	{ name: "SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS", kind: "number", plane: "ledger", default: "5", allowed: "1 to 100", unset: "5: a node executed more than five times without landing is exhausted", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
