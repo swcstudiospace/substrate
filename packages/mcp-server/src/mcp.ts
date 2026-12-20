@@ -4612,6 +4612,88 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			);
 		}
 		// phase-F11:end
+		// phase-F24:begin
+		if (substrate.config.steeringPhases.enabled) {
+			const phaseReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+			const boundaryInput = z.object({ phase: z.enum(["discuss", "plan", "execute", "verify", "ship", "any"]), edge: z.enum(["enter", "exit"]) });
+			server.registerTool(
+				"steering_phase_queue",
+				{
+					title: "Stage a steering directive for a loop-phase boundary",
+					description:
+						"Phase-aware steering (F24, SPE-51542): stage a directive for another live session that is held out of its inbox until that session declares the loop-phase boundary you name " +
+						"(for example, exit execute). Until then it exists nowhere the session can read. An agent author proves its own live session with proposer_session_id and proposer_session_binding " +
+						"(the F11 gates: annotate or redirect only, 1,024 bytes, hazard-filtered, your principal on the agent list); an operator names repo_id instead. The target must be live in the same " +
+						"repository, and every refusal about the target answers not-found. requires can hold the delivery until a loop-graph node is in a given state or the session is in a given steering state. " +
+						"The reply carries staged_id: it becomes the directive id at delivery. Unreached staged directives expire after ttl_s.",
+					inputSchema: {
+						to_session_id: z.string().regex(SESSION_ID_RE).describe("The live session to steer."),
+						body: z.string().min(1).max(4096),
+						kind: z.enum(["annotate", "redirect", "pause"]).describe("pause is for operators only."),
+						priority: z.enum(["low", "normal", "high"]).optional(),
+						at: boundaryInput.describe("The boundary: a loop phase (or any) and the enter or exit edge."),
+						requires: z.object({ graph_id: z.string().optional(), node_id: z.string().optional(), node_state_in: z.array(z.string()).max(10).optional(), session_state_in: z.array(z.string()).max(10).optional() }).strict().optional(),
+						ttl_s: z.number().int().min(60).max(604800).optional(),
+						repo_id: z.string().optional().describe("Operators only: the repository the target is live in."),
+						proposer_session_id: z.string().regex(SESSION_ID_RE).optional().describe("Agent authors: your own live session id."),
+						proposer_session_binding: SESSION_BINDING_INPUT.describe("Agent authors: your own session binding."),
+					},
+					annotations: { destructiveHint: false, idempotentHint: false },
+				},
+				async (args) => phaseReply(await substrate.steeringPhaseQueue(steeringCaller, args)),
+			);
+			server.registerTool(
+				"steering_phase_seam",
+				{
+					title: "Declare that your session is at a loop-phase boundary",
+					description:
+						"Phase-aware steering (F24): your session says it has reached a loop-phase boundary (phase and enter or exit edge). This is the only call that hands staged directives to your inbox: " +
+						"due ones whose preconditions hold are queued as ordinary acknowledgeable directives (steering_list, steering_acknowledge), once each. A repeat call delivers nothing twice. " +
+						"Reasons for a held item are codes only. You prove your own session with session_binding; anyone else gets not-found.",
+					inputSchema: {
+						session_id: z.string().regex(SESSION_ID_RE).describe("Your own live session id."),
+						session_binding: SESSION_BINDING_INPUT.describe("Your own session binding."),
+						phase: z.enum(["discuss", "plan", "execute", "verify", "ship"]),
+						edge: z.enum(["enter", "exit"]),
+					},
+					annotations: { destructiveHint: false, idempotentHint: true },
+				},
+				async (args) => phaseReply(await substrate.steeringPhaseSeam(steeringCaller, args)),
+			);
+			server.registerTool(
+				"steering_phase_list",
+				{
+					title: "List staged phase directives for a session",
+					description:
+						"Phase-aware steering (F24): the staged directives waiting for a session's loop-phase boundaries: staged id, boundary, kind, priority, the keys of requires, the author and the expiry. " +
+						"Never a body. The target's owner proves its own session; an operator names repo_id. A read: it changes nothing.",
+					inputSchema: {
+						session_id: z.string().regex(SESSION_ID_RE),
+						session_binding: SESSION_BINDING_INPUT.describe("Your own session binding (the target's owner)."),
+						repo_id: z.string().optional().describe("Operators only."),
+					},
+					annotations: { readOnlyHint: true },
+				},
+				async (args) => phaseReply(await substrate.steeringPhaseList(steeringCaller, args)),
+			);
+			server.registerTool(
+				"steering_phase_cancel",
+				{
+					title: "Withdraw a staged phase directive",
+					description:
+						"Phase-aware steering (F24): withdraw a staged directive before its seam. Its agent author (proving its own session) or an operator may; anyone else gets not-found. Noted on the ledger.",
+					inputSchema: {
+						staged_id: z.string(),
+						to_session_id: z.string().regex(SESSION_ID_RE),
+						proposer_session_id: z.string().regex(SESSION_ID_RE).optional(),
+						proposer_session_binding: SESSION_BINDING_INPUT.describe("The author's own session binding."),
+					},
+					annotations: { destructiveHint: false, idempotentHint: true },
+				},
+				async (args) => phaseReply(await substrate.steeringPhaseCancel(steeringCaller, args)),
+			);
+		}
+		// phase-F24:end
 		server.registerTool(
 			"steering_acknowledge",
 			{

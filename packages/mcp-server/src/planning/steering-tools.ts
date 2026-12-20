@@ -142,12 +142,12 @@ export class LiveSessionBoundary {
  }
  // phase-F11:begin
  /** F11 (SPE-51524): the caller's own live session, proven by its binding: its owner surface (always the caller) and the repository it is live in; null when the binding does not resolve or belongs to another surface. */
- async resolveOwnSession(caller: LiveSessionCaller, sessionId: string, sessionBinding?: string): Promise<{ ownerSurface: string; repoId: string } | null> {
+ async resolveOwnSession(caller: LiveSessionCaller, sessionId: string, sessionBinding?: string): Promise<{ ownerSurface: string; repoId: string; state: string } | null> {
   if (this.deps.authority === null || caller.surface === null) return null;
   const access: LiveSessionAccess = { caller: { surface: caller.surface, isOperator: caller.isOperator }, sessionId, ...(sessionBinding === undefined ? {} : { sessionBinding }) };
   const found = await this.read(access, "private-read");
   if (!found.ok || found.snapshot.ownerSurface !== caller.surface) return null;
-  return { ownerSurface: found.snapshot.ownerSurface, repoId: found.snapshot.session.repo_id };
+  return { ownerSurface: found.snapshot.ownerSurface, repoId: found.snapshot.session.repo_id, state: found.snapshot.session.state };
  }
  /** F11: the public metadata of a session live in `repoId`, or null when it is not (or the authority cannot say). Proof-free: it names the session's surface and nothing private. */
  async liveSessionIn(repoId: string, sessionId: string): Promise<{ surface: string } | null> {
@@ -245,6 +245,22 @@ export async function enqueueAgentMessage(wiring: SteeringWiring, principal: str
  return queued.reply;
 }
 // phase-F11:end
+// phase-F24:begin
+/**
+ * F24 (SPE-51542): hands a staged phase directive to the inbox at the seam, under the id it was staged with, so a second hand-over is the
+ * inbox's own `duplicate-directive`. The inbox stays the authority on the directive: allowlists, agent kinds, byte cap, hazard filter and rate
+ * limit are applied now, to the author as it is now.
+ */
+export async function enqueueStagedDirective(wiring: SteeringWiring, input: { id: string; author: { principalId: string; kind: "human" | "agent" }; target_session_id: string; action: "annotate" | "redirect" | "pause"; priority: "low" | "normal" | "high"; body: string }): Promise<SteeringWriteResult> {
+ const failure = settingsFailure(wiring); if (failure) return failure;
+ const inbox = wiring.inbox; if (inbox === null) return { status: "not-configured" } as SteeringWriteResult;
+ const queued = await enqueueDirective(wiring, inbox, input.author.principalId, { target_session_id: input.target_session_id, action: input.action, priority: input.priority, body: input.body, conflicts_with_active_plan: false }, input.id, undefined, input.author);
+ if (queued.freshlyQueued && queued.reply.status === "queued") {
+  try { await wiring.onQueued?.(queued.reply.directive_id); } catch { /* The directive stands without its wake-up: the session sees it on its next poll. */ }
+ }
+ return queued.reply;
+}
+// phase-F24:end
 /**
  * A keyed queue (D77-04, L77-03): the directive the key names is replayed when its request fingerprint matches, and the first
  * application carries its sequence. The inbox holds it while it is open; the durable log answers for it after a restart, open or

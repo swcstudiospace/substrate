@@ -756,6 +756,10 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"steering_message",
 	"steering_mark_read",
 	"steering_receipts",
+	"steering_phase_queue",
+	"steering_phase_seam",
+	"steering_phase_list",
+	"steering_phase_cancel",
 	// F19 (SPE-51527): HTIL escalation.
 	"htil_escalate",
 	"htil_sweep",

@@ -301,6 +301,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-F11:begin
 	{ name: "SUBSTRATE_STEERING_MESSAGING", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: steering_message, steering_receipts and steering_mark_read are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-messaging.ts", documented: false, doc: "docs/live-steering.md" },
 	// phase-F11:end
+	// phase-F24:begin
+	{ name: "SUBSTRATE_STEERING_PHASES", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: steering_phase_queue, steering_phase_seam, steering_phase_list and steering_phase_cancel are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
+	{ name: "SUBSTRATE_STEERING_PHASES_TTL_S", kind: "number", plane: "identity", default: "86400", allowed: "60 to 604800 seconds", unset: "86400: a staged directive that no seam reaches expires after a day; a value outside the range is clamped", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
+	// phase-F24:end
 	// phase-F9:begin
 	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
 	// phase-F9:end

@@ -57,6 +57,9 @@ import { parseShadowGrantSeed, type SessionShadowSettings } from "./session-shad
 // phase-F11:begin
 import { steeringMessagingFromEnv, type SteeringMessagingSettings } from "./steering-messaging.ts";
 // phase-F11:end
+// phase-F24:begin
+import { steeringPhasesFromEnv, type SteeringPhasesSettings } from "./steering-phase.ts";
+// phase-F24:end
 // phase-F19:begin
 import { htilFromEnv, type HtilSettings } from "./htil-settings.ts";
 // phase-F19:end
@@ -1021,6 +1024,10 @@ export interface SubstrateConfig {
 	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
 	steeringMessaging: SteeringMessagingSettings;
 	// phase-F11:end
+	// phase-F24:begin
+	/** F24 (SPE-51542): phase-addressed steering directives held until the target's own seam. Off by default (`SUBSTRATE_STEERING_PHASES`). */
+	steeringPhases: SteeringPhasesSettings;
+	// phase-F24:end
 	// phase-F19:begin
 	/** F19 (SPE-51527): HTIL escalation and routing. Both off by default. */
 	htil: HtilSettings;
@@ -1848,6 +1855,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F11:begin
 		steeringMessaging: steeringMessagingFromEnv(env),
 		// phase-F11:end
+		// phase-F24:begin
+		steeringPhases: steeringPhasesFromEnv(env),
+		// phase-F24:end
 		// phase-F19:begin
 		htil: htilFromEnv(env),
 		// phase-F19:end
