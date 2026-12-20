@@ -82,6 +82,9 @@ import { eventIdDeterministicFromEnv } from "./event-id.ts";
 // phase-G13:begin
 import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G13:end
+// phase-G19:begin
+import { type DrillSettings, drillsFromEnv } from "./drills.ts";
+// phase-G19:end
 // phase-G12:begin
 import { eventSignFromEnv } from "./event-attest.ts";
 // phase-G12:end
@@ -935,6 +938,10 @@ export interface SubstrateConfig {
 	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
 	eventGate: EventGateMode;
 	// phase-G13:end
+	// phase-G19:begin
+	/** G19: scheduled reconciliation drills. Off by default (`SUBSTRATE_DRILLS`). */
+	drills: DrillSettings;
+	// phase-G19:end
 	// phase-G12:begin
 	/** G12: `events_attest`, signed envelopes for events. Off by default (`SUBSTRATE_EVENT_SIGN`); needs the coord_handoff key. */
 	eventSign: boolean;
@@ -1790,6 +1797,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
 		// phase-G13:end
+		// phase-G19:begin
+		drills: drillsFromEnv(env),
+		// phase-G19:end
 		// phase-G12:begin
 		eventSign: eventSignFromEnv(env.SUBSTRATE_EVENT_SIGN),
 		// phase-G12:end

@@ -347,6 +347,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-G17:begin
 	consumer_lag: "read",
 	// phase-G17:end
+	// phase-G19:begin
+	drill_status: "read",
+	drill_run: "write",
+	// phase-G19:end
 	// phase-G7:begin
 	consumer_checkpoint: "write",
 	consumer_resume: "read",

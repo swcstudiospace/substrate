@@ -223,6 +223,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"consumer_list",
 	// G17 (SPE-52834): lag is two bounded counts per consumer; it fails open like `consumer_list`.
 	"consumer_lag",
+	// G19 (SPE-52836): a drill status is a read of in-process results; a drill run is an operator's bounded diff that writes at most one warning note. Both fail open.
+	"drill_status",
+	"drill_run",
 	// G7 (SPE-52824): a checkpoint, a resume and a reset are one note or one bounded read of the consumer's own chain; all fail open like `events_emit`.
 	"consumer_checkpoint",
 	"consumer_resume",

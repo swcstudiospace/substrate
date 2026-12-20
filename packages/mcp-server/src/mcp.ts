@@ -1660,6 +1660,35 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	}
 	// phase-G1:end
 
+	// phase-G19:begin
+	server.registerTool(
+		"drill_status",
+		{
+			title: "Reconciliation drill results",
+			description:
+				"G19: the last result of each scheduled reconciliation drill (event-outbox, loop-snapshot, consumer-positions, seq-continuity): whether it was applicable, what it checked, and every divergence (refs only, never event content). " +
+				"Results are in-process since boot, so an empty list means no drill has run yet, not that all is well. The schedule is SUBSTRATE_DRILLS=on. A read.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => json(substrate.drillStatus()),
+	);
+	server.registerTool(
+		"drill_run",
+		{
+			title: "Run a reconciliation drill now (operator)",
+			description:
+				"G19: runs one drill (or all four) now and returns the results. A divergence is also written once per signature per hour as a `drill.divergence` warning note. A drill whose subject is off is applicable:false; one that cannot read what it needs is not ok. Operators only.",
+			inputSchema: { drill: z.enum(["event-outbox", "loop-snapshot", "consumer-positions", "seq-continuity"]).optional() },
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async (args) => {
+			if (!isOperator) return { ...json({ ok: false, error: "operator-required", problem: "running a drill is an operator action: present a token from SUBSTRATE_OPERATOR_TOKENS" }), isError: true };
+			return json({ ok: true, results: await substrate.runDrills(args.drill) });
+		},
+	);
+	// phase-G19:end
+
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and
 	 * replaying it writes to the ledger. Refused with the reason rather than silently empty, so a non-operator
