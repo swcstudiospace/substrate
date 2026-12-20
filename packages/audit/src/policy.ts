@@ -106,6 +106,10 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// F11 (SPE-51524): a message writes into another session's inbox and a read receipt is evidence the sender relies on, so both are recorded before they run.
 	"steering_message",
 	"steering_mark_read",
+	// F24 (SPE-51542): staging writes a directive meant for another session's inbox, a seam hands it over and a cancel withdraws it, so each is recorded before it runs.
+	"steering_phase_queue",
+	"steering_phase_seam",
+	"steering_phase_cancel",
 	"memory_scope_grant",
 	"cross_repo_compensate",
 	// Phase 76: dead letters. The list reads another session's parked event content and the replay writes it to the ledger, both operator-only, so an unrecorded call is refused — like `repo_scope_status`, not a turn-blocking read.
@@ -181,6 +185,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"graph_state_as_of",
 	// F11 (SPE-51524): the receipt trail of one message is a read of its own chain, like `steering_list`.
 	"steering_receipts",
+	// F24 (SPE-51542): the staged-directive list is a metadata read of the caller's own session, like `steering_list`.
+	"steering_phase_list",
 	// F15 (SPE-51526): a subscription is advisory and in-process, so an unwritable audit file must not refuse it; the set is trailed on the ledger as a note.
 	"memory_subscribe",
 	"session_registry",

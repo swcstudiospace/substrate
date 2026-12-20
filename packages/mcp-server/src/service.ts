@@ -340,6 +340,11 @@ import { greptimeMetricSink, stdoutMetricSink } from "./planning/telemetry.ts";
 import { completionStoreView, type CompletionStoreView } from "./planning/checkpoint-store.ts";
 // phase-F11:begin
 import { enqueueAgentMessage } from "./planning/steering-tools.ts";
+// phase-F24:begin
+import { enqueueStagedDirective } from "./planning/steering-tools.ts";
+import { evaluatePreconditions, foldPhaseNotes, framedBody, listView as phaseListView, nodeStateFromRows, parseBoundary, parseRequires, PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EDGES, PHASE_EXPIRED_ACTION, PHASE_HYDRATE_LIMIT, PHASE_KINDS, PHASE_PRIORITIES, PHASE_STAGED_ACTION, PhaseBoard, type PhaseKind, type PhasePriority, type StagedItem } from "./steering-phase.ts";
+import { LOOP_PHASES as PHASE_LOOP_PHASES } from "./loop-event.ts";
+// phase-F24:end
 import { SESSION_ID_RE as MESSAGE_SESSION_ID_RE } from "./planning/presence.ts";
 import { buildReceipts, MESSAGE_DELIVERED_ACTION, MESSAGE_KINDS, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION, MessageIndex, receiptBody, type MessageMeta } from "./steering-messaging.ts";
 // phase-F11:end
@@ -1937,6 +1942,12 @@ export class Substrate {
 	private readonly messageIndex = new MessageIndex();
 	private readonly messagesRead = new Set<string>();
 	// phase-F11:end
+	// phase-F24:begin
+	/** F24 (SPE-51542): staged phase directives this process holds (a cache of the ledger notes), the targets already hydrated from them, and one lock per target. */
+	private readonly phaseBoard = new PhaseBoard();
+	private readonly phaseHydrated = new Set<string>();
+	private readonly phaseLocks = new Map<string, Promise<void>>();
+	// phase-F24:end
 	// phase-F3:begin
 	/** F3 (SPE-51523): the per-session push cache; in-process, so a restart recomputes. */
 	private readonly memoryPushCache = new MemoryPushCache();
@@ -8173,6 +8184,217 @@ export class Substrate {
 		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
 	}
 	// phase-F11:end
+	// phase-F24:begin
+	private phaseNotFound() {
+		return { status: 404, body: { ok: false, error: "not-found" } };
+	}
+
+	private phasesOff(): { status: number; body: Record<string, unknown> } | null {
+		if (this.config.steeringPhases.enabled && this.steering.enabled) return null;
+		return { status: 503, body: { ok: false, error: "steering-phases.disabled", problem: "phase-aware steering is off: it needs SUBSTRATE_PLANNING_STEERING and SUBSTRATE_STEERING_PHASES=on" } };
+	}
+
+	private async withPhaseLock<T>(target: string, run: () => Promise<T>): Promise<T> {
+		const prior = this.phaseLocks.get(target) ?? Promise.resolve();
+		const current = prior.then(run, run);
+		const tail = current.then(() => undefined, () => undefined);
+		this.phaseLocks.set(target, tail);
+		try {
+			return await current;
+		} finally {
+			if (this.phaseLocks.get(target) === tail) this.phaseLocks.delete(target);
+		}
+	}
+
+	/** One ledger note on the target's own chain (`steering-phase:<target>`), so one bounded read rebuilds that target's board. Resolves whether it was stored. */
+	private async emitPhaseNote(surface: string, target: string, repo: string, summary: string, payload: Record<string, unknown>): Promise<boolean> {
+		const written = await this.emit({ surface: surface as Surface, kind: "note", summary, session_id: `steering-phase:${target}`, repo, payload }).catch(() => null);
+		return written?.stored === true;
+	}
+
+	/** Rebuilds the target's board from its note chain once per process: the newest {@link PHASE_HYDRATE_LIMIT} notes, folded. False when the ledger could not answer, so no seam acts on a board it could not rebuild. */
+	private async hydratePhaseBoard(target: string): Promise<boolean> {
+		if (this.phaseHydrated.has(target)) return true;
+		let result: EventQueryResult;
+		try {
+			result = await this.queryEvents({ session_id: `steering-phase:${target}`, order: "desc", include_payload: true, limit: PHASE_HYDRATE_LIMIT });
+		} catch {
+			return false;
+		}
+		if (result.error !== undefined) return false;
+		const rows = result.events.map((event) => ({ action: typeof event.payload?.["action"] === "string" ? String(event.payload["action"]) : "", payload: event.payload ?? {} }));
+		for (const item of foldPhaseNotes(rows)) this.phaseBoard.stage(item);
+		this.phaseHydrated.add(target);
+		return true;
+	}
+
+	private async phaseNodeState(requires: StagedItem["requires"]): Promise<string | null | "unavailable"> {
+		if (requires.node_state_in === undefined || requires.graph_id === undefined || requires.node_id === undefined) return null;
+		try {
+			const read = await this.queryEvents({ graph_id: requires.graph_id, order: "asc", limit: MAX_QUERY_LIMIT, include_payload: true });
+			if (read.error !== undefined) return "unavailable";
+			return nodeStateFromRows(read.events, read.truncated, requires.node_id);
+		} catch {
+			return "unavailable";
+		}
+	}
+
+	/**
+	 * `steering_phase_queue` (F24, SPE-51542): stage a directive for a loop-phase boundary of another live session. An agent author proves its own session (the F11 gates);
+	 * an operator names a granted repository. The directive is held here and reaches the inbox only when the target declares that seam. Every refusal about the target
+	 * answers the same not-found. The staged note is stored before anything is staged.
+	 */
+	async steeringPhaseQueue(caller: { surface: Surface | null; isOperator: boolean }, input: { to_session_id?: unknown; body?: unknown; kind?: unknown; priority?: unknown; at?: unknown; requires?: unknown; ttl_s?: unknown; repo_id?: unknown; proposer_session_id?: unknown; proposer_session_binding?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const off = this.phasesOff();
+		if (off !== null) return off;
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-phases.unauthenticated", problem: "phase steering needs an authenticated surface" } };
+		const surface = caller.surface;
+		const to = typeof input.to_session_id === "string" ? input.to_session_id : "";
+		const kind = PHASE_KINDS.find((candidate) => candidate === input.kind);
+		const priority: PhasePriority | undefined = input.priority === undefined ? "normal" : PHASE_PRIORITIES.find((candidate) => candidate === input.priority);
+		const boundary = parseBoundary(input.at);
+		const requires = parseRequires(input.requires);
+		if (!MESSAGE_SESSION_ID_RE.test(to) || kind === undefined || priority === undefined || typeof input.body !== "string" || input.body.length === 0 || !boundary.ok || !requires.ok) {
+			return { status: 400, body: { ok: false, error: "steering-phases.invalid", problem: !boundary.ok ? boundary.problem : !requires.ok ? requires.problem : "to_session_id must be a session id, kind annotate, redirect or pause, priority low, normal or high, and body non-empty" } };
+		}
+		const ttlRaw = typeof input.ttl_s === "number" && Number.isFinite(input.ttl_s) && input.ttl_s > 0 ? Math.floor(input.ttl_s) : this.config.steeringPhases.ttlS;
+		const ttlS = Math.min(this.config.steeringPhases.ttlS, Math.max(60, ttlRaw));
+		let author: { principal: string; kind: "human" | "agent" };
+		let repo: string;
+		const from = typeof input.proposer_session_id === "string" ? input.proposer_session_id : "";
+		if (from !== "") {
+			const binding = typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined;
+			if (!MESSAGE_SESSION_ID_RE.test(from)) return this.phaseNotFound();
+			const own = await this.liveBoundary.resolveOwnSession({ surface, isOperator: caller.isOperator }, from, binding);
+			if (own === null || to === from || !authorizeRepo(this.config.repoScope, surface, own.repoId).ok) return this.phaseNotFound();
+			if (this.steering.inbox === null || !this.steering.inbox.isAgentPrincipal(own.ownerSurface)) return { status: 403, body: { ok: false, error: "agent-author-refused" } };
+			if (kind === "pause") return { status: 403, body: { ok: false, error: "agent-kind-refused", problem: "an agent may annotate or redirect; pause is human-only" } };
+			author = { principal: own.ownerSurface, kind: "agent" };
+			repo = own.repoId;
+		} else {
+			if (!caller.isOperator || typeof input.repo_id !== "string" || !authorizeRepo(this.config.repoScope, surface, input.repo_id).ok) return this.phaseNotFound();
+			author = { principal: surface, kind: "human" };
+			repo = input.repo_id;
+		}
+		if ((await this.liveBoundary.liveSessionIn(repo, to)) === null) return this.phaseNotFound();
+		if (requires.value.graph_id !== undefined) {
+			if ((await this.scopedGraphRefusal("steering_phase_queue", surface, requires.value.graph_id)) !== null || (await this.graphRepoOf(requires.value.graph_id)) !== repo) return this.phaseNotFound();
+		}
+		const framed = framedBody(input.body, boundary.value, author.kind);
+		if (!framed.ok) return { status: 400, body: { ok: false, error: "steering-phases.body-refused", problem: framed.problem } };
+		const now = this.steering.clock.nowMs();
+		const item: StagedItem = { id: randomUUID(), to_session_id: to, repo, author, action: kind as PhaseKind, priority, body: framed.value, at: boundary.value, requires: requires.value, staged_at_ms: now, expires_at_ms: now + ttlS * 1000 };
+		return this.withPhaseLock(to, async () => {
+			if (!(await this.hydratePhaseBoard(to))) return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the staged-directive ledger could not be read" } };
+			const staged = this.phaseBoard.stage(item);
+			if (!staged.ok) return { status: 429, body: { ok: false, error: "steering-phases.full", reason: staged.reason } };
+			const stored = await this.emitPhaseNote(surface, to, repo, `steering directive staged for ${to}`, { action: PHASE_STAGED_ACTION, staged_id: item.id, to_session_id: to, repo, author_principal: author.principal, author_kind: author.kind, kind: item.action, priority, body: item.body, at: item.at, requires: item.requires, staged_at_ms: item.staged_at_ms, expires_at_ms: item.expires_at_ms });
+			if (!stored) {
+				this.phaseBoard.remove(item.id);
+				return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the staged note could not be stored, so nothing was staged" } };
+			}
+			return { status: 200, body: { ok: true, staged_id: item.id, to_session_id: to, at: item.at, expires_at: new Date(item.expires_at_ms).toISOString() } };
+		});
+	}
+
+	/**
+	 * `steering_phase_seam` (F24): the target session declares it is at a phase boundary. This is the only thing that hands a staged directive to the inbox: due items whose
+	 * preconditions hold are enqueued as their author, under the id they were staged with, so a repeat call delivers nothing twice.
+	 */
+	async steeringPhaseSeam(caller: { surface: Surface | null; isOperator: boolean }, input: { session_id?: unknown; session_binding?: unknown; phase?: unknown; edge?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const off = this.phasesOff();
+		if (off !== null) return off;
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-phases.unauthenticated", problem: "phase steering needs an authenticated surface" } };
+		const sid = typeof input.session_id === "string" ? input.session_id : "";
+		const phase = PHASE_LOOP_PHASES.find((candidate) => candidate === input.phase);
+		const edge = PHASE_EDGES.find((candidate) => candidate === input.edge);
+		if (!MESSAGE_SESSION_ID_RE.test(sid) || phase === undefined || edge === undefined) return { status: 400, body: { ok: false, error: "steering-phases.invalid", problem: "session_id must be a session id, phase a loop phase and edge enter or exit" } };
+		const own = await this.liveBoundary.resolveOwnSession({ surface: caller.surface, isOperator: caller.isOperator }, sid, typeof input.session_binding === "string" ? input.session_binding : undefined);
+		if (own === null || !authorizeRepo(this.config.repoScope, caller.surface, own.repoId).ok) return this.phaseNotFound();
+		return this.withPhaseLock(sid, async () => {
+			if (!(await this.hydratePhaseBoard(sid))) return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the staged-directive ledger could not be read" } };
+			const now = this.steering.clock.nowMs();
+			let expired = 0;
+			for (const gone of this.phaseBoard.expire(sid, now)) {
+				expired += 1;
+				await this.emitPhaseNote(own.ownerSurface, sid, own.repoId, `staged steering directive expired for ${sid}`, { action: PHASE_EXPIRED_ACTION, staged_id: gone.id, to_session_id: sid });
+			}
+			const delivered: Array<Record<string, unknown>> = [];
+			const held: Array<{ staged_id: string; reasons: string[] }> = [];
+			const cancelled: Array<{ staged_id: string; reason: string }> = [];
+			let notesPending = 0;
+			for (const item of this.phaseBoard.due(sid, { phase, edge }, now)) {
+				if (item.repo !== own.repoId) continue;
+				const verdict = evaluatePreconditions(item.requires, { sessionState: own.state, nodeState: await this.phaseNodeState(item.requires) });
+				if (!verdict.met) {
+					held.push({ staged_id: item.id, reasons: verdict.reasons });
+					continue;
+				}
+				const result = await enqueueStagedDirective(this.steering, { id: item.id, author: { principalId: item.author.principal, kind: item.author.kind }, target_session_id: sid, action: item.action, priority: item.priority, body: item.body });
+				if (result.status === "queued" || (result.status === "refused" && result.error.code === "duplicate-directive")) {
+					delivered.push({ directive_id: item.id, boundary: item.at });
+					const stored = await this.emitPhaseNote(own.ownerSurface, sid, own.repoId, `staged steering directive delivered to ${sid}`, { action: PHASE_DELIVERED_ACTION, staged_id: item.id, to_session_id: sid, directive_id: item.id });
+					if (stored) this.phaseBoard.remove(item.id);
+					else notesPending += 1;
+				} else if (result.status === "refused" && result.error.code === "rate-limited") {
+					held.push({ staged_id: item.id, reasons: ["rate-limited"] });
+				} else if (result.status === "refused") {
+					cancelled.push({ staged_id: item.id, reason: result.error.code });
+					await this.emitPhaseNote(own.ownerSurface, sid, own.repoId, `staged steering directive cancelled for ${sid}`, { action: PHASE_CANCELLED_ACTION, staged_id: item.id, to_session_id: sid, reason: result.error.code });
+					this.phaseBoard.remove(item.id);
+				} else {
+					held.push({ staged_id: item.id, reasons: ["steering-unavailable"] });
+				}
+			}
+			return { status: 200, body: { ok: true, seam: { phase, edge }, delivered, held, cancelled, expired, ...(notesPending > 0 ? { notes_pending: notesPending } : {}) } };
+		});
+	}
+
+	/** `steering_phase_list` (F24): the target owner's staged items, metadata only; an operator names a granted repository. A body is never returned. */
+	async steeringPhaseList(caller: { surface: Surface | null; isOperator: boolean }, input: { session_id?: unknown; session_binding?: unknown; repo_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const off = this.phasesOff();
+		if (off !== null) return off;
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-phases.unauthenticated", problem: "phase steering needs an authenticated surface" } };
+		const sid = typeof input.session_id === "string" ? input.session_id : "";
+		if (!MESSAGE_SESSION_ID_RE.test(sid)) return { status: 400, body: { ok: false, error: "steering-phases.invalid", problem: "session_id must be a session id" } };
+		const own = await this.liveBoundary.resolveOwnSession({ surface: caller.surface, isOperator: caller.isOperator }, sid, typeof input.session_binding === "string" ? input.session_binding : undefined);
+		let repo: string | null = own === null ? null : own.repoId;
+		if (repo === null && caller.isOperator && typeof input.repo_id === "string" && authorizeRepo(this.config.repoScope, caller.surface, input.repo_id).ok && (await this.liveBoundary.liveSessionIn(input.repo_id, sid)) !== null) repo = input.repo_id;
+		if (repo === null) return this.phaseNotFound();
+		const scoped = repo;
+		return this.withPhaseLock(sid, async () => {
+			if (!(await this.hydratePhaseBoard(sid))) return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the staged-directive ledger could not be read" } };
+			const now = this.steering.clock.nowMs();
+			return { status: 200, body: { ok: true, session_id: sid, items: this.phaseBoard.listFor(sid).filter((item) => item.repo === scoped).map((item) => phaseListView(item, now)) } };
+		});
+	}
+
+	/** `steering_phase_cancel` (F24): withdraw a staged directive. Its agent author (own session) or an operator in a granted repository may; anyone else gets not-found. */
+	async steeringPhaseCancel(caller: { surface: Surface | null; isOperator: boolean }, input: { staged_id?: unknown; to_session_id?: unknown; proposer_session_id?: unknown; proposer_session_binding?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const off = this.phasesOff();
+		if (off !== null) return off;
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "steering-phases.unauthenticated", problem: "phase steering needs an authenticated surface" } };
+		const surface = caller.surface;
+		const id = typeof input.staged_id === "string" ? input.staged_id : "";
+		const to = typeof input.to_session_id === "string" ? input.to_session_id : "";
+		if (id === "" || !MESSAGE_SESSION_ID_RE.test(to)) return { status: 400, body: { ok: false, error: "steering-phases.invalid", problem: "staged_id and to_session_id are required" } };
+		return this.withPhaseLock(to, async () => {
+			if (!(await this.hydratePhaseBoard(to))) return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the staged-directive ledger could not be read" } };
+			const item = this.phaseBoard.get(id);
+			if (item === undefined || item.to_session_id !== to) return this.phaseNotFound();
+			let allowed = caller.isOperator && authorizeRepo(this.config.repoScope, surface, item.repo).ok;
+			if (!allowed && item.author.kind === "agent" && typeof input.proposer_session_id === "string" && MESSAGE_SESSION_ID_RE.test(input.proposer_session_id)) {
+				const own = await this.liveBoundary.resolveOwnSession({ surface, isOperator: caller.isOperator }, input.proposer_session_id, typeof input.proposer_session_binding === "string" ? input.proposer_session_binding : undefined);
+				allowed = own !== null && own.ownerSurface === item.author.principal && own.repoId === item.repo;
+			}
+			if (!allowed) return this.phaseNotFound();
+			const stored = await this.emitPhaseNote(surface, to, item.repo, `staged steering directive cancelled for ${to}`, { action: PHASE_CANCELLED_ACTION, staged_id: id, to_session_id: to, reason: "withdrawn" });
+			if (!stored) return { status: 503, body: { ok: false, error: "steering-phases.unavailable", problem: "the cancellation note could not be stored, so the directive stays staged" } };
+			this.phaseBoard.remove(id);
+			return { status: 200, body: { ok: true, staged_id: id, cancelled: true } };
+		});
+	}
+	// phase-F24:end
 	// phase-F6:begin
 	/** `capability_route` (F6, SPE-51534): ranks surfaces for a set of required capability tokens from the operator-declared registry. Advisory: it changes nothing. */
 	capabilityRoute(input: { requires?: unknown }): { status: number; body: Record<string, unknown> } {

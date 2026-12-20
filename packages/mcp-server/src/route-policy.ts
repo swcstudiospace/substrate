@@ -98,6 +98,12 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	steering_mark_read: GATED("steeringMarkRead: the recipient proves its own session binding; the directive must be an agent message queued to that session"),
 	steering_receipts: GATED("steeringReceipts: the sender (proved by its own session binding) or an operator only; any other caller gets not-found"),
 	// phase-F11:end
+	// phase-F24:begin
+	steering_phase_queue: GATED("steeringPhaseQueue: an agent author proves its own live session in a granted repository, an operator names a granted repository; the target must be live there and every refusal about the target answers the same not-found; a graph precondition must be in the same repository"),
+	steering_phase_seam: GATED("steeringPhaseSeam: only the target session itself, proved by its own session binding, can declare a seam; anyone else gets not-found"),
+	steering_phase_list: GATED("steeringPhaseList: only the target session's owner (own binding) or an operator; metadata only, never a body"),
+	steering_phase_cancel: GATED("steeringPhaseCancel: the staging author (proved by its own session) or an operator only; any other caller gets not-found"),
+	// phase-F24:end
 	// phase-F37:begin
 	phase_find: GATED("phaseFind: scopedRepoRefusal, the F14 read gate on a named scope, and memoryReplyInGrant on the search; labels never decide access"),
 	// phase-F37:end
