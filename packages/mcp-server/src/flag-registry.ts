@@ -586,6 +586,11 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_EVENT_SIGN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_attest is not registered; it also needs SUBSTRATE_HANDOFF_KEY (without a key it answers event-attest.no-key)", readBy: "mcp-server/config.ts, mcp-server/event-attest.ts", documented: false, doc: "docs/event-attest.md" },
 	// phase-G12:end
 	// phase-G1:begin
+	// phase-G18:begin
+	{ name: "SUBSTRATE_RETENTION_PLAN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: the retention_plan tool is not registered; the ledger is never tiered or expired by the substrate either way (the report is plan-only)", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	{ name: "SUBSTRATE_RETENTION_PLAN_DAYS", kind: "number", plane: "ledger", default: "90", allowed: "1 to 3650 days", unset: "90: events older than 90 days are the plan's tier-out candidates", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	{ name: "SUBSTRATE_RETENTION_PLAN_KINDS", kind: "string", plane: "ledger", default: "none", allowed: "a JSON object of event kind to days, for example {\"tool.call\": 14}", unset: "none: every kind uses SUBSTRATE_RETENTION_PLAN_DAYS", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	// phase-G18:end
 	{ name: "SUBSTRATE_EVENT_OUTBOX", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: stored events are not announced through the dataplane outbox and the sweep does not run; it also needs SUBSTRATE_FABRIC_OUTBOX on, SUBSTRATE_NATS not off and a Postgres URL (otherwise it is on but unwired, and events_outbox_status says so)", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
 	{ name: "SUBSTRATE_EVENT_OUTBOX_SWEEP_S", kind: "number", plane: "ledger", default: "300", allowed: "0 (off) or 30 to 86400 seconds", unset: "300: the sweep announces stored events the outbox does not hold every five minutes; a value below 30 is raised to 30", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
 	// phase-G1:end

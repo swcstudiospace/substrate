@@ -1628,6 +1628,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G12:end
+	// phase-G18:begin
+	if (substrate.config.retentionPlan.enabled) {
+		server.registerTool(
+			"retention_plan",
+			{
+				title: "What the ledger would tier out (operator, plan-only)",
+				description:
+					"G18: per event kind, how many events are older than their hot window (SUBSTRATE_RETENTION_PLAN_DAYS, default 90; per kind in SUBSTRATE_RETENTION_PLAN_KINDS), their oldest time and the share a tiering would move out of the hot ledger. " +
+					"PLAN ONLY: it reads one census and moves, copies and deletes nothing (`destructive: false`); acting on it is a separate reviewed operator change. A ledger that cannot be read is 503, never an empty plan. Operators only. A read.",
+				inputSchema: {},
+				annotations: { readOnlyHint: true },
+			},
+			async () => {
+				const reply = await substrate.retentionPlanReply(isOperator);
+				return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			},
+		);
+	}
+	// phase-G18:end
 	// phase-G1:begin
 	if (substrate.config.eventOutbox.enabled) {
 		server.registerTool(

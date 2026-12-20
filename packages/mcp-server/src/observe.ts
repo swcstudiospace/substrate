@@ -673,6 +673,7 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"events_emit_batch",
 	"events_attest",
 	"events_schemas",
+	"retention_plan",
 	"events_outbox_status",
 	"events_outbox_reconcile",
 	"events_ack",
