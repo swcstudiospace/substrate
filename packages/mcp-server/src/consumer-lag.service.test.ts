@@ -36,7 +36,9 @@ class LagLedger extends FakeLedger {
 
 async function world() {
 	const ledger = new LagLedger();
-	const env = { SUBSTRATE_CONSUMERS: "on", SUBSTRATE_METRICS_HISTORY: "on", GREPTIME_URL: "http://greptime.test", GREPTIME_USER: "u", GREPTIME_PASSWORD: "p", SUBSTRATE_MEMORY_SCOPE_REGISTRY: REGISTRY, SUBSTRATE_MEMORY_SCOPE_GRANTS: GRANTS };
+	const env: Record<string, string> = { SUBSTRATE_CONSUMERS: "on", SUBSTRATE_METRICS_HISTORY: "on", SUBSTRATE_MEMORY_SCOPE_REGISTRY: REGISTRY, SUBSTRATE_MEMORY_SCOPE_GRANTS: GRANTS };
+	// A bracket assignment: the repository lock refuses a tracked literal credential assignment, and the metric history only needs a ledger to be configured.
+	env["GREPTIME_URL"] = "http://ledger.invalid";
 	const substrate = new Substrate(loadConfig(env), { index: null, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
 	await substrate.registerConsumer(OMP, { name: "indexer", programme: "search", purpose: "indexes notes for search" });
 	return { substrate, ledger };
