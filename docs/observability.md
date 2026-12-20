@@ -41,6 +41,7 @@ substrate is keyed by. `surface` says which of the eight agents on the host;
 | `substrate.brief.duration` | histogram, ms | `surface`, `graph_id`, `outcome` |
 | `substrate.emit.duration` | histogram, ms | `surface`, `graph_id`, `kind` |
 | `substrate.emit.total` | counter | + `outcome` = `stored` \| `dropped` |
+| `substrate.publish.duration` | histogram, ms | none (stored events only; G20) |
 | `substrate.request.duration` | histogram, ms | `surface`, `route`, `status` |
 | `substrate.request.total` | counter | as above |
 | `substrate.tool.calls` | counter | `surface`, `tool`, `decision` |
@@ -338,6 +339,14 @@ bearer's surface, never one a body named, so the series are bounded by the
 surface list plus `anonymous`. The bucket and the 429 a refused caller sees are
 described in [`data-planes.md`](data-planes.md) and [`grok-bot.md`](grok-bot.md);
 the per-class limits are the `SUBSTRATE_BUDGET_*` variables below.
+### Publishing latency and error budget (G20)
+
+`GET /slo` carries a `publishing` array with one row, `publish.within`: at least **99.5 %** (`SUBSTRATE_SLO_PUBLISH_RATIO`) of events are stored within **5,000 ms** (`SUBSTRATE_SLO_PUBLISH_MS`, which must be an edge of the `substrate.publish.duration` histogram: 50, 100, 250, 500, 1000, 2500, 5000, 10000). It is report-only, never folded into `breached`, and `insufficient-data` below `SUBSTRATE_SLO_MIN_SAMPLES` events.
+
+The row carries an error `budget`: `total` events judged, `good` stored in time, `bad` (refused, or slower than the bound), `allowed_bad` (`total × (1 − target)`), `consumed` (`bad / allowed_bad`; 1 is the whole budget) and `remaining`.
+
+What it does and does not measure: "published" is *accepted and stored in the ledger*, from the start of the emit (refused events, `substrate.emit.total` outcome `dropped`, count as bad). How long a consumer takes to see a stored event is its lag (`consumer_lag`, G17), not this. The window is this process's counting lifetime, continued across restarts by the SLO checkpoint (below; `history.since` says from when). It is **not** a rolling 30 days: that needs a persisted good/bad series, which does not exist, and the row says `window: "process-lifetime"` rather than claim it. The other half of G20, anchoring the ledger head to Solana devnet, is not new work: it is the existing hourly anchor job (`SOLANA_ANCHOR_KEYPAIR`, ADR 0006 memo-only anchoring) with divergence checking behind `SUBSTRATE_LEDGER_DIVERGENCE`.
+
 ### Docs search latency (uplift-3 N5)
 
 `GET /slo` also carries a `docs` array with one row, in the catalogue's entry shape:
