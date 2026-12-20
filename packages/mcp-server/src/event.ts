@@ -40,6 +40,27 @@ export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
 	return sha256Hex(canonicalJson(event));
 }
 
+// phase-G4:begin
+/** What `normalizeEvent` may be asked beyond the envelope: the session sequence number (G5) and a deterministic id (G4). */
+export interface NormalizeExtras {
+	seq?: number;
+	deterministicId?: boolean;
+}
+
+/**
+ * G4: an event id derived from what the event is instead of drawn at random, so the same event is the same id wherever and however often it is
+ * built. A keyed event (idempotency key present) takes its id from the surface, the session and the key alone: a replay of it, at any chain
+ * position and time, names the row that already holds it, so the write path can look it up by id. An unkeyed event takes its id from the
+ * digest of the rest of its envelope, `prev` and `ts` included, which is the same digest the chain hashes: the same event object (a parked
+ * retry, a collector replaying with its own `ts`) is the same id, and a consumer can drop a redelivery by id. 32 hex characters, like the
+ * random form.
+ */
+export function deriveEventId(body: Omit<SubstrateEvent, "hash" | "id">, key: string | null): string {
+	const digest = key === null ? sha256Hex(canonicalJson(["evt-id/c1", body])) : sha256Hex(canonicalJson(["evt-id/k1", body.surface, body.session_id, key]));
+	return `evt_${digest.slice(0, 32)}`;
+}
+// phase-G4:end
+
 function isSurface(value: string): value is SubstrateEvent["surface"] {
 	return (SURFACES as readonly string[]).includes(value);
 }
@@ -434,7 +455,10 @@ export function loopTransitionOrdering(event: SubstrateEvent): LoopTransitionOrd
  * or a session id is agent-supplied too, and there is no second chance once a
  * row is in an append-only log.
  */
-export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency, seq?: number): SubstrateEvent {
+export function normalizeEvent(input: EventInput, prev: string | null, idempotency?: EventIdempotency, extras: NormalizeExtras = {}): SubstrateEvent {
+	// phase-G5:begin
+	const { seq } = extras;
+	// phase-G5:end
 	if (!input || typeof input !== "object") throw new InvalidEventError("event must be an object");
 	if (typeof input.surface !== "string" || !isSurface(input.surface)) {
 		throw new InvalidEventError(`unknown surface: ${String(input.surface)}`);
@@ -453,8 +477,9 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	const ts = input.ts ? new Date(input.ts) : new Date();
 	if (Number.isNaN(ts.getTime())) throw new InvalidEventError(`invalid ts: ${String(input.ts)}`);
 
-	const unhashed: Omit<SubstrateEvent, "hash"> = {
-		id: `evt_${randomUUID().replace(/-/g, "")}`,
+	// phase-G4:begin
+	const body: Omit<SubstrateEvent, "hash" | "id"> = {
+		// phase-G4:end
 		ts: ts.toISOString(),
 		surface: input.surface,
 		session_id: normalizeIdentifier(input.session_id),
@@ -476,6 +501,10 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		// phase-G5:end
 		prev,
 	};
+	// phase-G4:begin
+	const id = extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`;
+	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body };
+	// phase-G4:end
 
 	return { ...unhashed, hash: eventHash(unhashed) };
 }

@@ -76,6 +76,9 @@ import { type CheckpointMode, parseCheckpointMode } from "./loop-phase-checkpoin
 // phase-G5:begin
 import { eventSeqFromEnv } from "./event-seq.ts";
 // phase-G5:end
+// phase-G4:begin
+import { eventIdDeterministicFromEnv } from "./event-id.ts";
+// phase-G4:end
 // phase-F21:end
 // phase-F22:begin
 import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
@@ -905,6 +908,10 @@ export interface SubstrateConfig {
 	/** G5: every event of a session carries its own position in the chain as `payload._seq`. Off by default (`SUBSTRATE_EVENT_SEQ`). */
 	eventSeq: boolean;
 	// phase-G5:end
+	// phase-G4:begin
+	/** G4: event ids derived from the event instead of drawn at random. Off by default (`SUBSTRATE_EVENT_ID=deterministic`). */
+	eventIdDeterministic: boolean;
+	// phase-G4:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1731,6 +1738,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G5:begin
 		eventSeq: eventSeqFromEnv(env.SUBSTRATE_EVENT_SEQ),
 		// phase-G5:end
+		// phase-G4:begin
+		eventIdDeterministic: eventIdDeterministicFromEnv(env.SUBSTRATE_EVENT_ID),
+		// phase-G4:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),

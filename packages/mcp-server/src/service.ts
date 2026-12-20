@@ -3991,10 +3991,17 @@ export class Substrate {
 		// The callers only look up with a ledger configured; without one there is nothing to replay, which reads as a miss.
 		const greptime = this.greptime;
 		if (!greptime) return null;
-		const probe = normalizeEvent(input, null, { key });
-		let existing: { id: string; hash: string } | null;
+		const probe = normalizeEvent(input, null, { key }, this.config.eventIdDeterministic ? { deterministicId: true } : {});
+		let existing: { id: string; hash: string } | null = null;
 		try {
-			existing = await greptime.findByIdempotencyKey(probe, key);
+			// phase-G4:begin
+			// A keyed event's id is derived from its key, so the row that already holds it is one point read by id; rows written before the flag fall through to the key scan.
+			if (this.config.eventIdDeterministic) {
+				const byId = (await greptime.eventsByIds([probe.id])).find((row) => row["id"] === probe.id);
+				if (byId !== undefined && typeof byId["hash"] === "string") existing = { id: probe.id, hash: byId["hash"] };
+			}
+			// phase-G4:end
+			existing ??= await greptime.findByIdempotencyKey(probe, key);
 		} catch (cause) {
 			const error = redact(String(cause));
 			process.stderr.write(`[substrate] idempotency lookup failed, event not stored — ${error}\n`);
@@ -4055,7 +4062,7 @@ export class Substrate {
 			if (settled !== null) return settled;
 			// A keyed replay whose first attempt is still parked (phase 76) finds no row yet: the parked event answers it,
 			// and nothing is written, so the replay cannot store a second copy.
-			const probe = normalizeEvent(input, null, { key });
+			const probe = normalizeEvent(input, null, { key }, this.config.eventIdDeterministic ? { deterministicId: true } : {});
 			const parked = this.eventBuffer.find(
 				(event) =>
 					event.surface === probe.surface &&
@@ -4095,7 +4102,7 @@ export class Substrate {
 			}
 		}
 		// phase-G5:end
-		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, seq);
+		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, { ...(seq === undefined ? {} : { seq }), ...(this.config.eventIdDeterministic ? { deterministicId: true } : {}) });
 		// phase-G5:begin
 		if (seq !== undefined && sessionId !== null) this.rememberSeq(sessionId, event.hash, seq);
 		if (seqError !== null) {
