@@ -154,6 +154,9 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 // phase-G11:begin
 import { checkPayload, describeSchemas, schemaDefectPayload, schemaRefusalText, schemaRefuses } from "./event-schema.ts";
 // phase-G11:end
+// phase-G18:begin
+import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-plan.ts";
+// phase-G18:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -4357,6 +4360,28 @@ export class Substrate {
 		this.eventSweepTimer.unref?.();
 	}
 	// phase-G1:end
+	// phase-G18:begin
+	/**
+	 * `retention_plan` (G18, SPE-52835): per kind, how many events are older than their hot window and would be tiered out. Plan-only: it reads one census and changes nothing. Operators only.
+	 * A ledger that cannot be read is 503, never an empty plan.
+	 */
+	async retentionPlanReply(isOperator: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
+		const policy = this.config.retentionPlan;
+		if (!policy.enabled) return { status: 503, body: { ok: false, error: "retention-plan.disabled", problem: "the retention plan is off: set SUBSTRATE_RETENTION_PLAN=on" } };
+		if (!isOperator) return { status: 403, body: { ok: false, error: "operator-required", problem: "the retention plan is an operator read: present a token from SUBSTRATE_OPERATOR_TOKENS" } };
+		const greptime = this.greptime;
+		if (greptime === null) return { status: 503, body: { ok: false, error: "retention-plan.unavailable", problem: "the ledger is not configured" } };
+		const now = Date.now();
+		try {
+			const census = await greptime.eventKindCensus((kind) => now - windowDaysFor(policy, kind) * 86_400_000);
+			const plan: RetentionPlan = planRetention(census, policy, now);
+			return { status: 200, body: { ok: true, ...plan } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "retention-plan.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-G18:end
+
 	// phase-G17:begin
 	/**
 	 * G17: each registered consumer's lag from its recorded position: events after its checkpoint (of the kinds it registered for) and how long the oldest has waited. A consumer with no

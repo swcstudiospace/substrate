@@ -1541,6 +1541,33 @@ export class GreptimeClient {
 	}
 	// phase-G16:end
 
+	// phase-G18:begin
+	/**
+	 * G18: the ledger's census per kind: how many events, the oldest `ts`, and how many are older than each kind's cutoff (`cutoffMs` by kind, an ISO instant). Reads only; a kind with no cutoff
+	 * counts none as beyond. Throws on a ledger error: a failed read is never an empty ledger.
+	 */
+	async eventKindCensus(cutoffMs: (kind: string) => number | null): Promise<Array<{ kind: string; total: number; oldestMs: number | null; beyondWindow: number }>> {
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(`SELECT "kind", COUNT(*) AS n, MIN("ts") AS oldest FROM "agent_events" GROUP BY "kind"`);
+		const census: Array<{ kind: string; total: number; oldestMs: number | null; beyondWindow: number }> = [];
+		for (const row of rows) {
+			const kind = String(row["kind"]);
+			const total = Number(row["n"]);
+			if (!Number.isFinite(total)) throw new GreptimeError("the event count is not a number");
+			const oldest = row["oldest"] === null || row["oldest"] === undefined ? Number.NaN : epochMsAnyUnit(row["oldest"]);
+			const cutoff = cutoffMs(kind);
+			let beyondWindow = 0;
+			if (cutoff !== null && total > 0) {
+				const counted = await this.sql(`SELECT COUNT(*) AS n FROM "agent_events" WHERE "kind" = ${this.q(kind)} AND "ts" < ${this.q(new Date(cutoff).toISOString())}`);
+				beyondWindow = Number(counted[0]?.["n"] ?? 0);
+				if (!Number.isFinite(beyondWindow)) throw new GreptimeError("the event count is not a number");
+			}
+			census.push({ kind, total, oldestMs: Number.isFinite(oldest) ? oldest : null, beyondWindow });
+		}
+		return census;
+	}
+	// phase-G18:end
+
 	// phase-G17:begin
 	/**
 	 * G17: what lies after a consumer's position: how many events (of these kinds, when any are named) are strictly after the `(ts, id)` cursor, and the time of the oldest of them.

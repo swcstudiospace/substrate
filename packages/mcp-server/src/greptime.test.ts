@@ -3237,3 +3237,23 @@ describe("the client's transport is the one it was given", () => {
 		expect(globalCalls).toEqual([]);
 	});
 });
+
+describe("the read-only census and lag queries (G17, G18)", () => {
+	test("eventsAfterSummary counts strictly after the keyset cursor, by kind, and reads the oldest waiting event", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("COUNT(*)") ? records(["n"], [[2]]) : statement.startsWith("SELECT") ? records(["ts"], [[Date.parse("2026-12-20T00:00:01.000Z")]]) : defaultReply(statement)));
+		const after = await new GreptimeClient(config).eventsAfterSummary({ ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" }, ["note", "warning"]);
+		expect(after.count).toBe(2);
+		const count = sql.find((statement) => statement.includes("COUNT(*)")) ?? "";
+		expect(count).toContain(`("ts" > '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" > 'evt_aa'))`);
+		expect(count).toContain(`"kind" IN ('note', 'warning')`);
+	});
+
+	test("eventKindCensus groups by kind and counts older than each kind's cutoff; it writes nothing", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("GROUP BY") ? records(["kind", "n", "oldest"], [["note", 10, Date.parse("2026-01-01T00:00:00.000Z")]]) : statement.includes("COUNT(*)") ? records(["n"], [[4]]) : defaultReply(statement)));
+		const census = await new GreptimeClient(config).eventKindCensus(() => Date.parse("2026-06-01T00:00:00.000Z"));
+		expect(census).toEqual([{ kind: "note", total: 10, oldestMs: Date.parse("2026-01-01T00:00:00.000Z"), beyondWindow: 4 }]);
+		const older = sql.find((statement) => statement.includes(`"ts" < '2026-06-01T00:00:00.000Z'`)) ?? "";
+		expect(older).toContain(`"kind" = 'note'`);
+		expect(sql.some((statement) => /^(INSERT|DELETE|ALTER|DROP|UPDATE)/i.test(statement))).toBe(false);
+	});
+});
