@@ -1548,6 +1548,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 					.describe(`rows, default ${DEFAULT_QUERY_LIMIT}, max ${MAX_QUERY_LIMIT}`),
 				order: z.enum(["asc", "desc"]).optional(),
 				include_payload: z.boolean().optional(),
+				// phase-G9:begin
+				kind_in: z.array(z.enum(EVENT_KINDS)).min(1).max(12).optional().describe("any of these kinds (not with kind)"),
+				surface_in: z.array(surfaceSchema).min(1).max(12).optional().describe("any of these surfaces (not with surface)"),
+				repo_in: z.array(z.string()).min(1).max(12).optional().describe("any of these repositories (not with repo); each must be granted"),
+				after: z.string().optional().describe("a previous reply's next_cursor: only events strictly after it in the read's order; with order asc this tails the ledger without repeats or gaps at a shared millisecond"),
+				// phase-G9:end
 			},
 			annotations: { readOnlyHint: true },
 		},

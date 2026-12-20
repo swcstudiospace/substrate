@@ -216,6 +216,12 @@ export interface EventQuery {
 	/** `desc` (the default) reads the newest events first. */
 	order?: "asc" | "desc";
 	includePayload?: boolean;
+	// phase-G9:begin
+	/** G9: a column equal to any of these values (`"col" IN (...)`). Each list is validated and capped by the service. */
+	matchIn?: Partial<Record<"surface" | "kind" | "repo", readonly string[]>>;
+	/** G9: a keyset cursor on `(ts, id)`: only events strictly after it in the read's order (before it, for `desc`). */
+	after?: { ts: string; id: string };
+	// phase-G9:end
 	/**
 	 * Only events whose payload text contains the JSON pair `"key":"value"`. Validated by the service
 	 * and re-checked in {@link GreptimeClient.queryEvents} before it reaches a literal.
@@ -1802,6 +1808,16 @@ export class GreptimeClient {
 		}
 		if (query.since !== undefined) where.push(`"ts" >= ${this.q(query.since)}`);
 		if (query.until !== undefined) where.push(`"ts" <= ${this.q(query.until)}`);
+		// phase-G9:begin
+		for (const column of ["surface", "kind", "repo"] as const) {
+			const values = query.matchIn?.[column];
+			if (values !== undefined && values.length > 0) where.push(`"${column}" IN (${values.map((value) => this.q(value)).join(", ")})`);
+		}
+		if (query.after !== undefined) {
+			const op = query.order === "asc" ? ">" : "<";
+			where.push(`("ts" ${op} ${this.q(query.after.ts)} OR ("ts" = ${this.q(query.after.ts)} AND "id" ${op} ${this.q(query.after.id)}))`);
+		}
+		// phase-G9:end
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
 			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
