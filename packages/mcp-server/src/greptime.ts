@@ -25,6 +25,9 @@
 import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observability";
 import { DEFAULT_LEDGER_SETTINGS, isGreptimeDuration, type GreptimeConfig, type LedgerSettings } from "./config.ts";
 import { redact, redactKnown } from "./redact.ts";
+// phase-G5:begin
+import { seqOf } from "./event-seq.ts";
+// phase-G5:end
 import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, type StoredLeaf } from "./event.ts";
 import { type ArchiveGateWiring, type PeriodArchiveOutcome, ttlWindowMs, verifyTtlWindow } from "./ledger-period-archive.ts";
 import type { SubstrateEvent } from "./types.ts";
@@ -1489,6 +1492,31 @@ export class GreptimeClient {
 		const rows = await this.sql(`SELECT "id" FROM "agent_events" WHERE "id" = ${this.q(id)} LIMIT 1`);
 		return rows.length > 0;
 	}
+
+	// phase-G5:begin
+	/**
+	 * The `_seq` the session's tip event carries (G5), read from the tip's own row: null when no row has that hash or the row has no number
+	 * (an empty session, or a tip written before the flag). Bounded to the chain look-back window first, like `lastHash`, then unbounded.
+	 * Throws on a ledger error: a failed read must never be taken for "unnumbered", which would restart a numbered run at 0.
+	 */
+	async tipSeq(sessionId: string, tipHash: string): Promise<number | null> {
+		if (!/^[0-9a-f]{64}$/.test(tipHash)) throw new GreptimeError("refusing a sequence lookup for a malformed hash");
+		const since = this.q(new Date(this.clock() - this.ledger.chainLookbackDays * DAY_MS).toISOString());
+		const where = `"session_id" = ${this.q(sessionId)} AND "hash" = ${this.q(tipHash)}`;
+		let rows = await this.sql(`SELECT "payload" FROM "agent_events" WHERE ${where} AND "ts" >= ${since} LIMIT 1`);
+		if (rows.length === 0) rows = await this.sql(`SELECT "payload" FROM "agent_events" WHERE ${where} LIMIT 1`);
+		const raw = rows[0]?.["payload"];
+		let payload: unknown = raw;
+		if (typeof raw === "string") {
+			try {
+				payload = JSON.parse(raw);
+			} catch {
+				return null;
+			}
+		}
+		return seqOf({ payload });
+	}
+	// phase-G5:end
 
 	/**
 	 * One event with its payload, by id; null when no row has it. The cross-layer reconcile reads its plan record this way.

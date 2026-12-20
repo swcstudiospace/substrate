@@ -80,6 +80,13 @@ export class FakeLedger {
 
 	async recordIngest(): Promise<void> {}
 
+	/** The `_seq` of the stored event with this hash in the session, null when none or unnumbered (G5). */
+	async tipSeq(sessionId: string, tipHash: string): Promise<number | null> {
+		const found = this.events.find((event) => event.session_id === sessionId && event.hash === tipHash);
+		const seq = found?.payload["_seq"];
+		return typeof seq === "number" ? seq : null;
+	}
+
 	async cursorPosition(id: string): Promise<{ id: string; ingestedAt: number } | null> {
 		const found = this.events.find((event) => event.id === id);
 		return found === undefined ? null : { id, ingestedAt: Date.parse(found.ts) };
