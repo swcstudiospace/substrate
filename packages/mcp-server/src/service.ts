@@ -133,6 +133,9 @@ import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G14:begin
 import { ACK_READ_LIMIT, ackSession, countByOutcome, EVENT_ACK_ACTION, foldAcks, isRepeat, parseAck } from "./event-ack.ts";
 // phase-G14:end
+// phase-G7:begin
+import { CHECKPOINT_READ_LIMIT, checkpointSession, cleanReason, CONSUMER_CHECKPOINT_ACTION, CONSUMER_RESET_ACTION, decideCheckpoint, foldPosition, parseCursor as parseCheckpointCursor } from "./consumer-checkpoint.ts";
+// phase-G7:end
 // phase-G6:begin
 import { CONSUMER_READ_LIMIT, CONSUMER_REGISTER_ACTION, CONSUMER_REGISTRY_SESSION, CONSUMER_RETIRE_ACTION, foldConsumers, isUnchanged as consumerUnchanged, parseRegister as parseConsumerRegister, withOrphans } from "./consumer-registry.ts";
 // phase-G6:end
@@ -4097,6 +4100,83 @@ export class Substrate {
 		return { status: 200, body: { ok: true, consumers: listed, orphans: listed.filter((consumer) => !consumer.programme_registered && consumer.retired_at === null).map((consumer) => `${consumer.surface}/${consumer.name}`), ...(current.partial ? { partial: true } : {}) } };
 	}
 	// phase-G6:end
+
+	// phase-G7:begin
+	private async consumerPosition(surface: string, name: string): Promise<ReturnType<typeof foldPosition> | null> {
+		const read = await this.queryEvents({ session_id: checkpointSession(surface, name), order: "desc", include_payload: true, limit: CHECKPOINT_READ_LIMIT });
+		if (read.error !== undefined) return null;
+		const rows = inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }));
+		return foldPosition(rows, surface, name);
+	}
+
+	private async registeredConsumer(surface: string, name: string): Promise<{ consumer: ReturnType<typeof foldConsumers>[number] } | "unavailable" | null> {
+		const registry = await this.registryConsumers();
+		if (registry === null) return "unavailable";
+		const consumer = registry.consumers.find((candidate) => candidate.surface === surface && candidate.name === name);
+		return consumer === undefined ? null : { consumer };
+	}
+
+	/**
+	 * `consumer_checkpoint` (G7, SPE-52824): a registered consumer says it has taken everything up to a cursor (a `next_cursor` from `events_query`). One note on its own
+	 * chain. The position only moves forward on the consumer's word: the same cursor is a repeat, an earlier one is refused (a replay is an operator's reset).
+	 */
+	async checkpointConsumer(caller: { surface: Surface | null }, input: { name?: unknown; cursor?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "a checkpoint is recorded under an authenticated surface" } };
+		const named = parseConsumerRegister({ name: input.name, programme: "x", purpose: "checkpointing this consumer" }, EVENT_KINDS);
+		const cursor = parseCheckpointCursor(input.cursor);
+		if (!named.ok || cursor === null) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: !named.ok ? named.problem : "cursor must be a next_cursor from events_query (<ts>|<event id>)" } };
+		const name = named.value.name;
+		const found = await this.registeredConsumer(caller.surface, name);
+		if (found === "unavailable") return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read, so nothing was recorded" } };
+		if (found === null || found.consumer.retired_at !== null) return { status: 409, body: { ok: false, error: "consumers.not-registered", problem: `${name} is not a registered consumer of ${caller.surface}: register it first` } };
+		const position = await this.consumerPosition(caller.surface, name);
+		if (position === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the position could not be read, so nothing was recorded" } };
+		const decision = decideCheckpoint(position.cursor, cursor);
+		if (!decision.ok) return { status: 409, body: { ok: false, error: `consumers.${decision.error}`, problem: decision.problem, position: position.cursor } };
+		if (decision.deduplicated) return { status: 200, body: { ok: true, deduplicated: true, name, cursor: position.cursor } };
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `consumer ${name} checkpointed`, session_id: checkpointSession(caller.surface, name), payload: { action: CONSUMER_CHECKPOINT_ACTION, name, cursor: `${cursor.ts}|${cursor.id}` } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the checkpoint could not be stored" } };
+		return { status: 200, body: { ok: true, deduplicated: false, name, cursor: `${cursor.ts}|${cursor.id}` } };
+	}
+
+	/** `consumer_resume` (G7): where a consumer left off: the cursor to pass to `events_query` as `after` with `order: "asc"` (null reads from the start), and whether an operator reset it. Its own surface, or an operator naming `surface`. */
+	async resumeConsumer(caller: { surface: Surface | null; isOperator: boolean }, input: { name?: unknown; surface?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "a position is read under an authenticated surface" } };
+		const named = parseConsumerRegister({ name: input.name, programme: "x", purpose: "resuming this consumer" }, EVENT_KINDS);
+		if (!named.ok) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: named.problem } };
+		const owner = input.surface === undefined ? caller.surface : oneOf<Surface>("surface", SURFACES, input.surface);
+		if (owner === undefined || (owner !== caller.surface && !caller.isOperator)) return { status: 404, body: { ok: false, error: "not-found" } };
+		const found = await this.registeredConsumer(owner, named.value.name);
+		if (found === "unavailable") return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read" } };
+		if (found === null) return { status: 404, body: { ok: false, error: "not-found" } };
+		const position = await this.consumerPosition(owner, named.value.name);
+		if (position === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the position could not be read" } };
+		return { status: 200, body: { ok: true, name: named.value.name, surface: owner, retired: found.consumer.retired_at !== null, ...position, resume_with: { after: position.cursor, order: "asc" } } };
+	}
+
+	/**
+	 * `consumer_reset` (G7): a governed replay. An operator moves a consumer's position back (or to the start with a null cursor) with a reason, and the reset is a note on the
+	 * consumer's chain naming who did it. The consumer must be registered.
+	 */
+	async resetConsumer(caller: { surface: Surface | null; isOperator: boolean }, input: { surface?: unknown; name?: unknown; to_cursor?: unknown; reason?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "a reset is recorded under an authenticated surface" } };
+		if (!caller.isOperator) return { status: 403, body: { ok: false, error: "operator-required", problem: "replaying a consumer is an operator action: present a token from SUBSTRATE_OPERATOR_TOKENS" } };
+		const named = parseConsumerRegister({ name: input.name, programme: "x", purpose: "resetting this consumer" }, EVENT_KINDS);
+		const owner = oneOf<Surface>("surface", SURFACES, input.surface);
+		const target = input.to_cursor === null ? null : parseCheckpointCursor(input.to_cursor);
+		const reason = cleanReason(input.reason);
+		if (!named.ok || owner === undefined || (input.to_cursor !== null && target === null) || reason === null) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: !named.ok ? named.problem : owner === undefined ? "surface is required" : reason === null ? "reason is required (at least 8 characters)" : "to_cursor must be null (the start) or a cursor from events_query" } };
+		const found = await this.registeredConsumer(owner, named.value.name);
+		if (found === "unavailable") return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read, so nothing was recorded" } };
+		if (found === null) return { status: 404, body: { ok: false, error: "not-found" } };
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `consumer ${named.value.name} of ${owner} reset`, session_id: checkpointSession(owner, named.value.name), payload: { action: CONSUMER_RESET_ACTION, name: named.value.name, consumer_surface: owner, to_cursor: target === null ? null : `${target.ts}|${target.id}`, reason } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the reset could not be stored" } };
+		return { status: 200, body: { ok: true, name: named.value.name, surface: owner, to_cursor: target === null ? null : `${target.ts}|${target.id}`, reset_by: caller.surface, reset_event_id: written.event.id } };
+	}
+	// phase-G7:end
 
 	// phase-G13:begin
 	/**
