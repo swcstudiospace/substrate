@@ -81,6 +81,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),
 	// phase-G14:end
 	// phase-G6:begin
+	// phase-G15:begin
+	aggregate_lease: GATED("aggregateLeaseReply: the holder is the authenticated surface; a lease is taken and kept only by that surface, and expires on its own"),
+	// phase-G15:end
 	consumer_register: GATED("registerConsumer: the programme must be a registered programme board scope and the caller its owner, a surface granted on its board, or an operator"),
 	consumer_retire: GATED("retireConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),
 	consumer_list: GATED("listConsumers: names, programmes and purposes only, never an event"),

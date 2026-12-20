@@ -82,6 +82,9 @@ import { eventIdDeterministicFromEnv } from "./event-id.ts";
 // phase-G13:begin
 import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G13:end
+// phase-G15:begin
+import { type LeaseMode, parseLeaseMode } from "./aggregate-lease.ts";
+// phase-G15:end
 // phase-G11:begin
 import { type EventSchemaMode, parseEventSchemaMode } from "./event-schema.ts";
 // phase-G11:end
@@ -944,6 +947,10 @@ export interface SubstrateConfig {
 	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
 	eventGate: EventGateMode;
 	// phase-G13:end
+	// phase-G15:begin
+	/** G15: single-writer leases per aggregate (session): off, shadow or enforce (`SUBSTRATE_AGGREGATE_LEASE`). */
+	aggregateLease: LeaseMode;
+	// phase-G15:end
 	// phase-G11:begin
 	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
 	eventSchema: EventSchemaMode;
@@ -1811,6 +1818,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
 		// phase-G13:end
+		// phase-G15:begin
+		aggregateLease: parseLeaseMode(env.SUBSTRATE_AGGREGATE_LEASE),
+		// phase-G15:end
 		// phase-G11:begin
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
 		// phase-G11:end

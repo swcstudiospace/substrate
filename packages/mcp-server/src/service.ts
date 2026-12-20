@@ -151,6 +151,9 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 // phase-G19:begin
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
+// phase-G15:begin
+import { clampTtl, foldLease, isLive, LEASE_ACQUIRE_ACTION, LEASE_READ_LIMIT, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_SESSION_PREFIX, leaseRefusalText, leaseSessionOf, type LeaseRow, type LeaseState, violationPayload, writerVerdict } from "./aggregate-lease.ts";
+// phase-G15:end
 // phase-G11:begin
 import { checkPayload, describeSchemas, schemaDefectPayload, schemaRefusalText, schemaRefuses } from "./event-schema.ts";
 // phase-G11:end
@@ -3957,6 +3960,12 @@ export class Substrate {
 			if (refused !== null) return refused;
 		}
 		// phase-G11:end
+		// phase-G15:begin
+		if (options.gate === true && this.config.aggregateLease !== "off") {
+			const refused = await this.aggregateLeaseGate(input);
+			if (refused !== null) return refused;
+		}
+		// phase-G15:end
 		const started = performance.now();
 		const idem = this.idempotencyPlan(input, options);
 		// E30: cross-resource correlation without touching the envelope or its hash schema. A
@@ -4572,6 +4581,83 @@ export class Substrate {
 	}
 	// phase-G19:end
 
+	// phase-G15:begin
+	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();
+	private readonly leaseViolationThrottle = new DivergenceThrottle(60_000);
+
+	/** The current lease on an aggregate: the fold of its lease chain. `fresh` skips the two-second memo (a write decides on the chain itself). Null when the ledger could not be read. */
+	private async readLease(aggregate: string, fresh: boolean): Promise<{ state: LeaseState; rows: LeaseRow[] } | null> {
+		const memo = this.leaseMemo.get(aggregate);
+		if (!fresh && memo !== undefined && Date.now() - memo.at < 2000) return { state: memo.state, rows: [] };
+		const read = await this.queryEvents({ session_id: leaseSessionOf(aggregate), order: "desc", include_payload: true, limit: LEASE_READ_LIMIT });
+		if (read.error !== undefined) return null;
+		const rows = inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }));
+		const state = foldLease(rows);
+		this.leaseMemo.set(aggregate, { at: Date.now(), state });
+		return { state, rows };
+	}
+
+	private leaseView(state: LeaseState, now: number): Record<string, unknown> {
+		const live = isLive(state, now);
+		return { holder: live ? state.holder : null, epoch: state.epoch, live, expires_in_s: live && state.expiresAtMs !== null ? Math.max(0, Math.ceil((state.expiresAtMs - now) / 1000)) : null };
+	}
+
+	/**
+	 * `aggregate_lease` (G15, SPE-52832): take, renew, release or read the single-writer lease on a session. The holder is the caller's authenticated surface. Acquire, renew and release decide on the
+	 * lease chain itself inside one turn per aggregate, so two surfaces racing for it cannot both win; a lease expires on its own (`ttl_s`, 10..3600, default 300) and there is no force-break.
+	 */
+	async aggregateLeaseReply(caller: { surface: Surface | null; isOperator: boolean }, input: { action?: unknown; aggregate?: unknown; ttl_s?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.aggregateLease === "off") return { status: 503, body: { ok: false, error: "aggregate-lease.disabled", problem: "aggregate leases are off: set SUBSTRATE_AGGREGATE_LEASE=shadow or enforce" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "aggregate-lease.unauthenticated", problem: "a lease is held by an authenticated surface" } };
+		const surface = caller.surface;
+		const action = input.action;
+		if (action !== "acquire" && action !== "renew" && action !== "release" && action !== "status") return { status: 400, body: { ok: false, error: "aggregate-lease.invalid", problem: "action must be acquire, renew, release or status" } };
+		const aggregate = typeof input.aggregate === "string" ? normalizeIdentifier(input.aggregate) : null;
+		if (aggregate === null || aggregate === undefined || aggregate.startsWith(LEASE_SESSION_PREFIX)) return { status: 400, body: { ok: false, error: "aggregate-lease.invalid", problem: "aggregate must be a session id" } };
+		const ttl = clampTtl(input.ttl_s);
+		if (!ttl.ok) return { status: 400, body: { ok: false, error: "aggregate-lease.invalid", problem: ttl.problem } };
+		const unavailable = { status: 503, body: { ok: false, error: "aggregate-lease.unavailable", problem: "the lease could not be read or written, so nothing was recorded" } };
+		if (action === "status") {
+			const read = await this.readLease(aggregate, true);
+			return read === null ? unavailable : { status: 200, body: { ok: true, aggregate, ...this.leaseView(read.state, Date.now()), mode: this.config.aggregateLease } };
+		}
+		return this.withSessionTurn(`agg-lease:${aggregate}`, async () => {
+			const read = await this.readLease(aggregate, true);
+			if (read === null) return unavailable;
+			const now = Date.now();
+			const live = isLive(read.state, now);
+			const held = live && read.state.holder !== surface;
+			if (held) return { status: 409, body: { ok: false, error: "aggregate-lease.held", aggregate, ...this.leaseView(read.state, now) } };
+			if (action === "renew" && !(live && read.state.holder === surface)) return { status: 409, body: { ok: false, error: "aggregate-lease.not-held", aggregate, problem: "you do not hold a live lease on this aggregate; acquire it", ...this.leaseView(read.state, now) } };
+			if (action === "release" && !(live && read.state.holder === surface)) return { status: 200, body: { ok: true, deduplicated: true, aggregate, ...this.leaseView(read.state, now) } };
+			const act = action === "acquire" ? LEASE_ACQUIRE_ACTION : action === "renew" ? LEASE_RENEW_ACTION : LEASE_RELEASE_ACTION;
+			const written = await this.emit({ surface, kind: "note", summary: `aggregate lease ${action}: ${aggregate}`, session_id: leaseSessionOf(aggregate), payload: { action: act, aggregate, ...(action === "release" ? {} : { ttl_s: ttl.ttlS }) } });
+			if (!written.stored) return unavailable;
+			const state = foldLease([...read.rows, { surface, ts: written.event.ts, payload: { action: act, ...(action === "release" ? {} : { ttl_s: ttl.ttlS }) } }]);
+			this.leaseMemo.set(aggregate, { at: Date.now(), state });
+			return { status: 200, body: { ok: true, deduplicated: false, aggregate, ...this.leaseView(state, Date.now()) } };
+		});
+	}
+
+	/**
+	 * G15: the writer gate. An external emit to a session whose lease is live under another surface writes one violation note (at most once a minute per aggregate and writer) and, under enforce,
+	 * is refused (`stored: false`). Under shadow it is stored. A lease that cannot be read refuses under enforce (as F23's fence does) and passes under shadow. Lease chains are never gated.
+	 */
+	private async aggregateLeaseGate(input: EventInput): Promise<EmitResult | null> {
+		const mode = this.config.aggregateLease;
+		const session = typeof input?.session_id === "string" ? normalizeIdentifier(input.session_id) : null;
+		if (session === null || session === undefined || session.startsWith(LEASE_SESSION_PREFIX)) return null;
+		const read = await this.readLease(session, false);
+		if (read === null) return mode === "enforce" ? { event: normalizeEvent(input, null), stored: false, error: "aggregate-lease.unavailable: the session's lease could not be read, so the event was not stored" } : null;
+		const verdict = writerVerdict(read.state, String(input.surface), Date.now());
+		if (verdict.ok) return null;
+		if (this.leaseViolationThrottle.shouldReport(`${session}|${String(input.surface)}`, Date.now())) {
+			await this.emit({ surface: "substrate", kind: "warning", summary: `aggregate lease: ${mode === "enforce" ? "refused" : "noted"} a write from ${String(input.surface)} to a session ${verdict.holder} holds`, session_id: `aggregate-lease-violation:${String(input.surface)}`, payload: violationPayload(mode, verdict, input) }).catch(() => null);
+		}
+		return mode === "enforce" ? { event: normalizeEvent(input, null), stored: false, error: leaseRefusalText(verdict) } : null;
+	}
+	// phase-G15:end
+
 	// phase-G11:begin
 	/**
 	 * G11: the payload schema gate. A registered `(kind, action)` pair that does not match its schema writes one defect note (paths and rule codes, never values) and, under enforce,
@@ -4641,6 +4727,14 @@ export class Substrate {
 			}
 		}
 		// phase-G11:end
+		// phase-G15:begin
+		if (this.config.aggregateLease !== "off") {
+			for (const [index, input] of inputs.entries()) {
+				const refused = await this.aggregateLeaseGate(input);
+				if (refused !== null) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${refused.error ?? "refused"}; nothing was written`, failed_index: index };
+			}
+		}
+		// phase-G15:end
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
 		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);

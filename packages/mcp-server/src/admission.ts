@@ -346,6 +346,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	events_acks: "read",
 	// phase-G14:end
 	// phase-G6:begin
+	// phase-G15:begin
+	aggregate_lease: "write",
+	// phase-G15:end
 	consumer_register: "write",
 	consumer_retire: "write",
 	consumer_list: "read",

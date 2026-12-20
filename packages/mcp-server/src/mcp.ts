@@ -1628,6 +1628,26 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G12:end
+	// phase-G15:begin
+	if (substrate.config.aggregateLease !== "off") {
+		server.registerTool(
+			"aggregate_lease",
+			{
+				title: "Hold the single-writer lease on a session",
+				description:
+					"G15: take (acquire), keep (renew), give up (release) or read (status) the single-writer lease on an aggregate, which is a session id. While your lease is live, events from any other surface to that session are noted " +
+					"(SUBSTRATE_AGGREGATE_LEASE=shadow) or refused (enforce). The holder is your authenticated surface: two agents on one surface are one writer. A lease expires on its own after ttl_s (10 to 3600, default 300); " +
+					"there is no force-break, so renew while you work and release when done. Acquire while another surface holds it is 409 with the holder and the seconds left. Acquiring and renewing return the epoch, which counts takeovers.",
+				inputSchema: { action: z.enum(["acquire", "renew", "release", "status"]), aggregate: z.string().describe("The session id whose chain you want to be the only writer of."), ttl_s: z.number().int().min(10).max(3600).optional() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => {
+				const reply = await substrate.aggregateLeaseReply({ surface: callerSurface, isOperator }, args);
+				return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			},
+		);
+	}
+	// phase-G15:end
 	// phase-G18:begin
 	if (substrate.config.retentionPlan.enabled) {
 		server.registerTool(
