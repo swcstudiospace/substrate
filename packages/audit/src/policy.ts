@@ -230,6 +230,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// J4 (SPE-51544): a record is a bounded append on its own chain; a trace is a bounded read. Both fail open.
 	"verdict_record",
 	"verdict_trace",
+	// J5 (SPE-51548): a precedent read is a bounded index read; a record is a bounded append. Both fail open.
+	"gate_precedent",
+	"gate_precedent_record",
 	"loop_budget_set",
 	"loop_budget",
 	// J3 (SPE-51547): a bounded ledger read; it fails open.

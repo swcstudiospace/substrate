@@ -569,6 +569,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J4:begin
 	{ name: "SUBSTRATE_VERDICTS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: verdict_record and verdict_trace are not registered", readBy: "mcp-server/config.ts, mcp-server/verdict-graph.ts", documented: false, doc: "docs/verdict-graph.md" },
 	// phase-J4:end
+	// phase-J5:begin
+	{ name: "SUBSTRATE_GATE_PRECEDENT", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: gate_precedent and gate_precedent_record are not registered", readBy: "mcp-server/config.ts, mcp-server/gate-precedent.ts", documented: false, doc: "docs/gate-precedent.md" },
+	// phase-J5:end
 	// phase-J2:begin
 	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
 	// phase-J2:end

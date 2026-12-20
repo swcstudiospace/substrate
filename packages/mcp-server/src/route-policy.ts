@@ -88,6 +88,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	verdict_record: GATED("verdictRecordReply: a node naming a graph or a PR needs that graph's or PR's repository granted; attributed to the caller's surface"),
 	verdict_trace: GATED("verdictTraceReply: nodes of a repository the caller is not granted are left out of the trace"),
 	// phase-J4:end
+	// phase-J5:begin
+	gate_precedent: GATED("gatePrecedentReply: only rulings of a graph whose repository the caller is granted are considered"),
+	gate_precedent_record: GATED("gatePrecedentRecordReply: the graph's repository must be granted and every cited ruling visible to the caller"),
+	// phase-J5:end
 	// phase-J2:begin
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
 	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),

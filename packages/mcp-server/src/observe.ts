@@ -681,6 +681,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"events_acks",
 	"verdict_record",
 	"verdict_trace",
+	"gate_precedent",
+	"gate_precedent_record",
 	"loop_budget_set",
 	"loop_budget",
 	"loop_replay",

@@ -1690,6 +1690,36 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J4:end
+	// phase-J5:begin
+	if (substrate.config.gatePrecedent) {
+		const precedentReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"gate_precedent",
+			{
+				title: "Has this question already been ruled",
+				description:
+					"J5 (F30): before you ask a blocking question on the HTIL bus, look for precedent. Finds answered questions of the same shape (exact: same normalised header, question and option labels) or similar wording (similar: shared content words), " +
+					"each with its rulings (who, when, which project), the count, the agreement and whether the ruling is among the options you offer. recommendation is answer-from-precedent only for a BINDING match: identical shape, ruled at least twice, unanimous, " +
+					"within 180 days, and applicable. The substrate never answers a question; you decide, and record what you did with gate_precedent_record. A read.",
+				inputSchema: { header: z.string().optional(), question: z.string(), options: z.array(z.object({ label: z.string() })).max(12).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => precedentReply(await substrate.gatePrecedentReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"gate_precedent_record",
+			{
+				title: "Record that a ruling was applied or set aside",
+				description:
+					"J5 (F30): record that a loop applied (applied: true) or consulted and set aside (applied: false) a precedent: one reserved gate.precedent.applied note on the loop's precedent chain naming the answered questions (from) it relied on, " +
+					"so a ruling's reach is auditable. Every id in from must be an answered question you may see as precedent.",
+				inputSchema: { graph_id: z.string(), node_id: z.string().optional(), from: z.array(z.string()).min(1).max(10), applied: z.boolean(), answer: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => precedentReply(await substrate.gatePrecedentRecordReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J5:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });

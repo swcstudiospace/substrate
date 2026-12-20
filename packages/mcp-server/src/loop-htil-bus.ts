@@ -982,6 +982,12 @@ export class HtilBus {
 	 * expired questions as findings. An optional `project` filter keeps
 	 * items whose first asker — or any attached asker — is that project.
 	 */
+	/** J5 (F30): the answered questions, newest answer first: the rulings the gate fabric consults as precedent. */
+	async answered(): Promise<HtilQuestionRow[]> {
+		const rows = await this.#driver.listQuestions();
+		return rows.filter((row) => row.status === "answered" && row.answer !== null).sort((a, b) => (b.answered_at ?? "").localeCompare(a.answered_at ?? ""));
+	}
+
 	async queue(nowMs: number, filter?: { project?: string }): Promise<HtilQueue> {
 		const rows = await this.#driver.listQuestions();
 		const matches = (row: HtilQuestionRow): boolean =>
