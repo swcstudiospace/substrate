@@ -73,6 +73,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-G18:begin
 	retention_plan: GATED("retentionPlanReply: operators only; counts and ages per event kind, never an event; plan-only, nothing is moved or deleted"),
 	// phase-G18:end
+	// phase-G8:begin
+	events_stream_read: GATED("readEventStream: each ring entry is an id; the event is resolved through the ledger and an event whose repository the caller may not see is dropped from the answer"),
+	// phase-G8:end
 	events_outbox_status: GATED("eventOutboxStats: counters and ids only, never an event"),
 	events_outbox_reconcile: GATED("reconcileEventOutbox: operators only; it announces event ids and nothing else"),
 	// phase-G1:end

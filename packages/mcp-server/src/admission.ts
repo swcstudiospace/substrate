@@ -338,6 +338,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-G18:begin
 	retention_plan: "read",
 	// phase-G18:end
+	// phase-G8:begin
+	events_stream_read: "read",
+	// phase-G8:end
 	events_outbox_status: "read",
 	events_outbox_reconcile: "write",
 	// phase-G1:end

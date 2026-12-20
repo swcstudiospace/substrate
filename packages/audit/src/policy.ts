@@ -216,6 +216,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// G1/G2 (SPE-52818, SPE-52819): the status is a counters read; the reconcile is an operator sweep that only announces ids. Both fail open.
 	// G18 (SPE-52835): a plan is a bounded census read of the ledger that changes nothing; it fails open.
 	"retention_plan",
+	// G8 (SPE-52825): a bounded read of the ring plus a scoped ledger read; it fails open like `events_query`.
+	"events_stream_read",
 	"events_outbox_status",
 	"events_outbox_reconcile",
 	// G14 (SPE-52831): an acknowledgement is one ledger note, and its read is a bounded read of one chain; both fail open like `events_emit`.

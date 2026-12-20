@@ -1667,6 +1667,27 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G18:end
+	// phase-G8:begin
+	if (substrate.config.eventStream.enabled) {
+		server.registerTool(
+			"events_stream_read",
+			{
+				title: "Read stored events in ingest order from the hot ring",
+				description:
+					"G8: the stored events after a position in a capped Dragonfly Stream, in the order the substrate stored them: a cheap tail that does not scan the ledger, with a position in ingest order (events_query's cursor is ts-ordered). " +
+					"Pass the `next_position` you were given as `after`; leave it out to start at the oldest entry in the ring. `gap: true` means your position is older than the ring's oldest entry, so events between may have been trimmed: " +
+					"resync from the ledger (consumer_onboard, events_query). Each entry is resolved through the ledger under your repository scope; ones you may not see are skipped (`skipped`) and the position moves past them. " +
+					"The ring holds about the last SUBSTRATE_EVENT_STREAM_MAXLEN events; the ledger stays authoritative. A read.",
+				inputSchema: { after: z.string().optional().describe("A position returned by this tool."), count: z.number().int().min(1).max(100).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => {
+				const reply = await substrate.readEventStream({ surface: callerSurface }, args);
+				return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			},
+		);
+	}
+	// phase-G8:end
 	// phase-G1:begin
 	if (substrate.config.eventOutbox.enabled) {
 		server.registerTool(
