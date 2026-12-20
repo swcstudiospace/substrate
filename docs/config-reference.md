@@ -150,6 +150,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_VERDICTS` | toggle | off | on \| off | off: verdict_record and verdict_trace are not registered. See `docs/verdict-graph.md` | mcp-server/config.ts, mcp-server/verdict-graph.ts | no |
 | `SUBSTRATE_GATE_PRECEDENT` | toggle | off | on \| off | off: gate_precedent and gate_precedent_record are not registered. See `docs/gate-precedent.md` | mcp-server/config.ts, mcp-server/gate-precedent.ts | no |
 | `SUBSTRATE_DIFF_RISK` | toggle | off | on \| off | off: diff_risk_record and diff_risk are not registered. See `docs/diff-risk.md` | mcp-server/config.ts, mcp-server/diff-risk.ts | no |
+| `SUBSTRATE_FAILURE_MODES` | toggle | off | on \| off | off: failure_record, failure_preflight and failure_library are not registered. See `docs/failure-modes.md` | mcp-server/config.ts, mcp-server/failure-modes.ts | no |
 | `SUBSTRATE_LOOP_BUDGET` | toggle | off | on \| off | off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised. See `docs/loop-budget.md` | mcp-server/config.ts, mcp-server/loop-budget.ts | no |
 | `SUBSTRATE_LOOP_REPLAY` | toggle | off | on \| off | off: loop_replay is not registered. See `docs/loop-replay.md` | mcp-server/config.ts, mcp-server/loop-replay-trace.ts | no |
 | `SUBSTRATE_LOOP_HEALTH` | toggle | off | on \| off | off: loop_health and loop_observatory are not registered and no halt advice is written. See `docs/loop-health.md` | mcp-server/config.ts, mcp-server/loop-health.ts | no |

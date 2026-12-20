@@ -361,6 +361,11 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	diff_risk_record: "write",
 	diff_risk: "read",
 	// phase-J6:end
+	// phase-J7:begin
+	failure_record: "write",
+	failure_preflight: "read",
+	failure_library: "read",
+	// phase-J7:end
 	// phase-J2:begin
 	loop_budget_set: "write",
 	loop_budget: "write",

@@ -236,6 +236,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// J6 (SPE-51551): a record is a bounded append; the advice is a bounded read. Both fail open.
 	"diff_risk_record",
 	"diff_risk",
+	// J7 (SPE-51550): a record is a bounded append; preflight and the library are bounded reads. All fail open.
+	"failure_record",
+	"failure_preflight",
+	"failure_library",
 	"loop_budget_set",
 	"loop_budget",
 	// J3 (SPE-51547): a bounded ledger read; it fails open.

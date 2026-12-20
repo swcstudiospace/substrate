@@ -160,6 +160,9 @@ import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, typ
 // phase-J6:begin
 import { adviseStrictness as adviseDiffRisk, DIFF_RISK_ACTION, DIFF_RISK_SESSION, DIFF_RISK_WINDOW, foldObservations, type Observation, parseFiles as parseDiffRiskFiles, parseRecordInput as parseDiffRiskInput, shapeOf as shapeOfDiff } from "./diff-risk.ts";
 // phase-J6:end
+// phase-J7:begin
+import { FAILURE_ACTION, FAILURE_CLASSES, FAILURE_SESSION, FAILURE_WINDOW, type FailureRow, foldLibrary as foldFailureLibrary, parseFailure as parseFailureInput, type Pattern, preflight as failurePreflight } from "./failure-modes.ts";
+// phase-J7:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -5064,6 +5067,80 @@ export class Substrate {
 		}
 	}
 	// phase-J6:end
+	// phase-J7:begin
+	/** The library as the newest {@link FAILURE_WINDOW} failure records stand, each visible to the caller (under repository scope a record of a graph the caller is not granted is left out). */
+	private async failureLibrary(surface: Surface | null): Promise<Pattern[] | null> {
+		const read = await this.queryEvents({ session_id: FAILURE_SESSION, order: "desc", include_payload: true, limit: FAILURE_WINDOW });
+		if (read.error !== undefined) return null;
+		const rows = inChainOrder(read.events);
+		const memo = new Map<string, boolean>();
+		const visible: FailureRow[] = [];
+		for (const event of rows) {
+			const graph = event.payload?.["graph_id"];
+			if (typeof graph === "string" && this.config.repoScope.enforced) {
+				let allowed = memo.get(graph);
+				if (allowed === undefined) {
+					allowed = (await this.scopedGraphRefusal("failure_preflight", surface, graph)) === null;
+					memo.set(graph, allowed);
+				}
+				if (!allowed) continue;
+			}
+			visible.push({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} });
+		}
+		return foldFailureLibrary(visible);
+	}
+
+	/**
+	 * `failure_record` (J7, F32): distils a loop failure into the library: its class, where it happened (phase, tool), its message (redacted, then normalised so the same failure from another run is the same
+	 * pattern) and optionally a remedy. One reserved `failure.record` note on the chain `failure-library`, attributed to the caller's surface; a graph named must have its repository granted.
+	 */
+	async failureRecordReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; phase?: unknown; tool?: unknown; class?: unknown; message?: unknown; remedy?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.failureModes) return { status: 503, body: { ok: false, error: "failure-modes.disabled", problem: "the failure-mode library is off: set SUBSTRATE_FAILURE_MODES=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "failure-modes.unauthenticated", problem: "a failure is recorded by an authenticated surface" } };
+		const parsed = parseFailureInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "failure-modes.invalid", problem: parsed.problem } };
+		const f = parsed.value;
+		if (f.graph_id !== null && (await this.scopedGraphRefusal("failure_record", caller.surface, f.graph_id)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `failure ${f.cls}: ${f.pattern}`, session_id: FAILURE_SESSION, ...(f.graph_id === null ? {} : { graph_id: f.graph_id }), payload: { action: FAILURE_ACTION, class: f.cls, pattern: f.pattern, normalised: f.normalised, message: f.message, graph_id: f.graph_id, node_id: f.node_id, phase: f.phase, tool: f.tool, ...(f.remedy === null ? {} : { remedy: f.remedy }) } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "failure-modes.unavailable", problem: "the failure could not be stored" } };
+		return { status: 200, body: { ok: true, pattern: f.pattern, class: f.cls, normalised: f.normalised } };
+	}
+
+	/**
+	 * `failure_preflight` (J7, F32): before a loop runs, which known failure patterns look like what it is about to do. Describe the work (phase, tool, class, a text); the answer is up to five relevant patterns
+	 * (count, loops, where they hit, the latest exemplar, remedies, and why each matched) and a risk: high, medium, low or none. A pattern that is merely frequent is never returned. The newest 500 failure
+	 * records are read; under repository scope records of graphs the caller is not granted are left out.
+	 */
+	async failurePreflightReply(caller: { surface: Surface | null }, input: { phase?: unknown; tool?: unknown; class?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.failureModes) return { status: 503, body: { ok: false, error: "failure-modes.disabled", problem: "the failure-mode library is off: set SUBSTRATE_FAILURE_MODES=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "failure-modes.unauthenticated", problem: "the library is read under an authenticated surface" } };
+		const name = (value: unknown): string | undefined | null => (value === undefined ? undefined : typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(value) ? value : null);
+		const phase = name(input.phase);
+		const tool = name(input.tool);
+		if (phase === null || tool === null) return { status: 400, body: { ok: false, error: "failure-modes.invalid", problem: "phase and tool must be short names" } };
+		if (input.class !== undefined && !FAILURE_CLASSES.includes(input.class as (typeof FAILURE_CLASSES)[number])) return { status: 400, body: { ok: false, error: "failure-modes.invalid", problem: `class must be one of ${FAILURE_CLASSES.join(", ")}` } };
+		if (input.text !== undefined && (typeof input.text !== "string" || input.text.length > 2000)) return { status: 400, body: { ok: false, error: "failure-modes.invalid", problem: "text must be a description of at most 2,000 characters" } };
+		if (phase === undefined && tool === undefined && input.class === undefined && input.text === undefined) return { status: 400, body: { ok: false, error: "failure-modes.invalid", problem: "describe the work: at least one of phase, tool, class or text" } };
+		try {
+			const library = await this.failureLibrary(caller.surface);
+			if (library === null) return { status: 503, body: { ok: false, error: "failure-modes.unavailable", problem: "the library could not be read" } };
+			const result = failurePreflight({ phase, tool, cls: input.class as (typeof FAILURE_CLASSES)[number] | undefined, text: input.text as string | undefined }, library);
+			return { status: 200, body: { ok: true, ...result, window: FAILURE_WINDOW } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "failure-modes.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** The library itself, for a caller that wants to browse it: patterns by count, at most `limit` (default 20, max 100). */
+	async failureLibraryReply(caller: { surface: Surface | null }, input: { limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.failureModes) return { status: 503, body: { ok: false, error: "failure-modes.disabled", problem: "the failure-mode library is off: set SUBSTRATE_FAILURE_MODES=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "failure-modes.unauthenticated", problem: "the library is read under an authenticated surface" } };
+		const limit = typeof input.limit === "number" && Number.isInteger(input.limit) && input.limit >= 1 && input.limit <= 100 ? input.limit : 20;
+		const library = await this.failureLibrary(caller.surface);
+		if (library === null) return { status: 503, body: { ok: false, error: "failure-modes.unavailable", problem: "the library could not be read" } };
+		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
+	}
+	// phase-J7:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();
