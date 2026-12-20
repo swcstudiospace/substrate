@@ -211,6 +211,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_emit_batch",
 	// G12 (SPE-52829): an attestation is a bounded read plus an HMAC; it fails open like `events_query`.
 	"events_attest",
+	// G1/G2 (SPE-52818, SPE-52819): the status is a counters read; the reconcile is an operator sweep that only announces ids. Both fail open.
+	"events_outbox_status",
+	"events_outbox_reconcile",
 	// G14 (SPE-52831): an acknowledgement is one ledger note, and its read is a bounded read of one chain; both fail open like `events_emit`.
 	"events_ack",
 	"events_acks",

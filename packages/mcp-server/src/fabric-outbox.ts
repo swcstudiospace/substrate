@@ -70,6 +70,8 @@ export interface FabricStore {
 	claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean>;
 	/** Writes one dead letter per `(consumer, dedupeKey)`; a second write for the same message is a no-op. */
 	writeDeadLetter(tx: FabricTx, letter: DeadLetter): Promise<void>;
+	/** Which of these dedupe keys the outbox already holds, published or not. Rejects when the store cannot answer: the caller reads that as a failure, never as "none". */
+	existingKeys(keys: readonly string[]): Promise<Set<string>>;
 	/** The unpublished row count and the creation time of the oldest one. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
 	pendingLag(): Promise<PendingLag>;
 }
@@ -127,6 +129,11 @@ export class FabricOutbox {
 	/** The unpublished backlog, read from the store. Rejects when the store cannot answer. */
 	lag(): Promise<PendingLag> {
 		return this.store.pendingLag();
+	}
+
+	/** Which of these dedupe keys the outbox already holds (G2's sweep). Rejects when the store cannot answer. */
+	existing(keys: readonly string[]): Promise<Set<string>> {
+		return this.store.existingKeys(keys);
 	}
 
 	/** Opens a transaction on the outbox's store, for a producer to group its own writes with `enqueue`. */
@@ -295,6 +302,10 @@ export class MemoryFabricStore implements FabricStore {
 			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
 	}
 
+	async existingKeys(keys: readonly string[]): Promise<Set<string>> {
+		return new Set(keys.filter((key) => this.committed.idByKey.has(key)));
+	}
+
 	async markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void> {
 		memoryRow(memoryTx(tx).state, id).publishedAt = publishedAt;
 	}
@@ -409,6 +420,12 @@ export class PostgresFabricStore implements FabricStore {
 			payloadJson: row.payload_json,
 			attempts: Number(row.attempts),
 		}));
+	}
+
+	async existingKeys(keys: readonly string[]): Promise<Set<string>> {
+		if (keys.length === 0) return new Set();
+		const rows = (await this.sql`select dedupe_key from fabric_outbox where dedupe_key in ${this.sql([...keys])}`) as Array<{ dedupe_key: string }>;
+		return new Set(rows.map((row) => row.dedupe_key));
 	}
 
 	async markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void> {

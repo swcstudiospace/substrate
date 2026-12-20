@@ -66,6 +66,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-G12:begin
 	events_attest: GATED("attestEvents: every event must exist and, under scoping, its repository must be granted; any refusal about an id answers the same not-found and signs nothing"),
 	// phase-G12:end
+	// phase-G1:begin
+	events_outbox_status: GATED("eventOutboxStats: counters and ids only, never an event"),
+	events_outbox_reconcile: GATED("reconcileEventOutbox: operators only; it announces event ids and nothing else"),
+	// phase-G1:end
 	// phase-G14:begin
 	events_ack: GATED("ackEvent: the acknowledged event must exist and, under scoping, its repository must be granted; every refusal about the event answers the same not-found"),
 	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),
