@@ -31,7 +31,7 @@ The ledger is GreptimeDB, not Postgres: no shared transaction or trigger with th
 | G11 Payload schema registry | SPE-52828 | #425 | `56e817e9` | `SUBSTRATE_EVENT_SCHEMA` (off\|shadow\|enforce) | `events_schemas` |
 | G18 Tiered retention plan (plan-only) | SPE-52835 | #426 | `9fddc8b8` | `SUBSTRATE_RETENTION_PLAN`, `_DAYS`, `_KINDS` | `retention_plan` |
 | G15 Single-writer aggregate leases | SPE-52832 | #427 | `3bdfc8b2` | `SUBSTRATE_AGGREGATE_LEASE` (off\|shadow\|enforce) | `aggregate_lease` |
-| G8 Dragonfly Stream hot tier | SPE-52825 | #428 | see the PR | `SUBSTRATE_EVENT_STREAM`, `SUBSTRATE_EVENT_STREAM_MAXLEN` | `events_stream_read` |
+| G8 Dragonfly Stream hot tier | SPE-52825 | #428 | `c41c9b26` | `SUBSTRATE_EVENT_STREAM`, `SUBSTRATE_EVENT_STREAM_MAXLEN` | `events_stream_read` |
 
 ## Deviations from the brief, and limits
 
