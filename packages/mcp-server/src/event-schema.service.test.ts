@@ -16,7 +16,7 @@ function make(env: Record<string, string>) {
 
 const BAD_SYNC = { surface: "claude-code", kind: "note", summary: "corpus sync", session_id: "s-sync-0001", payload: { action: "docs.sync", repo: "owner/name" } } as const;
 const GOOD_SYNC = { ...BAD_SYNC, payload: { action: "docs.sync", runtime: "corpus-sync", repo: "owner/name", trigger: "watch", outcome: "ok", lag_s: 1, added: 0, changed: 0, updated: 0, tombstoned: 0, refused: 0, failed: 0, duration_ms: 5 } } as const;
-const notes = (ledger: FakeLedger) => ledger.events.filter((event) => event.session_id.startsWith("event-schema:"));
+const notes = (ledger: FakeLedger) => ledger.events.filter((event) => event.session_id?.startsWith("event-schema:") === true);
 
 describe("SUBSTRATE_EVENT_SCHEMA", () => {
 	test("off stores a mismatching registered event as before and writes no note", async () => {
@@ -53,7 +53,7 @@ describe("SUBSTRATE_EVENT_SCHEMA", () => {
 		const { substrate, ledger } = make({ SUBSTRATE_EVENT_SCHEMA: "enforce", SUBSTRATE_EVENT_BATCH: "on" });
 		const result = await substrate.emitBatch([{ ...GOOD_SYNC }, { ...BAD_SYNC, session_id: "s-sync-0002" }], "batch-key-0001");
 		expect(result).toMatchObject({ ok: false, error: "event-batch.refused", failed_index: 1 });
-		expect(ledger.events.filter((event) => event.session_id.startsWith("s-sync-"))).toHaveLength(0);
+		expect(ledger.events.filter((event) => event.session_id?.startsWith("s-sync-") === true)).toHaveLength(0);
 	});
 
 	test("events_schemas reports the mode and the registry", () => {
