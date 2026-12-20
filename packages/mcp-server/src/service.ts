@@ -4243,7 +4243,7 @@ export class Substrate {
 			const event = row === undefined ? null : rowToEvent(row);
 			if (event === null || (await this.scopedRepoRefusal("events_attest", caller.surface, event.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found" } };
 			if (!eventIntact(event)) return { status: 409, body: { ok: false, error: "event-attest.hash-mismatch", problem: `event ${id} no longer matches its hash; it is not vouched for`, event_id: id } };
-			attestations.push(signHandoff(attestationBody(event), signer, new Date()));
+			attestations.push({ ...signHandoff(attestationBody(event), signer, new Date()) });
 		}
 		return { status: 200, body: { ok: true, attestations, verify_with: "coord_handoff_verify" } };
 	}
