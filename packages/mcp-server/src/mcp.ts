@@ -1648,6 +1648,36 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G15:end
+	// phase-J1:begin
+	if (substrate.config.loopHealth.enabled) {
+		const healthReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"loop_health",
+			{
+				title: "Is this loop converging",
+				description:
+					"J1 (F10, F25): one loop's convergence, churn and spend from the ledger. Per node: executions, reworks (review sent back), blocks, landed, tokens and cost; per loop: totals, gate pass rate, wall and idle time, spend by surface, and a `convergence` verdict " +
+					"(converged, progressing, stalled, churning, exhausted, empty) with a `halt` advice naming the node and the rule: exhausted = a node executed more than max_iterations (default 5) without landing, churning = a node sent back from review churn_limit (3) times, " +
+					"stalled = nothing moved for stall_s (3600) with work unfinished. Override the policy per call. With `advise: true` a halt advice is also written once as a loop.halt.advised note for the runner to act on. A read (the note is idempotent).",
+				inputSchema: { graph_id: z.string(), advise: z.boolean().optional(), max_iterations: z.number().int().min(1).max(100).optional(), churn_limit: z.number().int().min(1).max(100).optional(), stall_s: z.number().int().min(60).max(2_592_000).optional() },
+				annotations: { readOnlyHint: false, idempotentHint: true },
+			},
+			async (args) => healthReply(await substrate.loopHealthReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"loop_observatory",
+			{
+				title: "The estate's loop SLIs",
+				description:
+					"J1 (F40): the loops touched in the last window_days (default 7, max 90), at most limit (25, max 50) newest first, rolled up: convergence rate (landed over decided loops), cost per landed node, gate pass rate, spend, counts by verdict and the loops that need attention. " +
+					"Under repository scope only loops of a granted repository are counted. A loop too large to judge is counted in `skipped`. A read.",
+				inputSchema: { window_days: z.number().int().min(1).max(90).optional(), limit: z.number().int().min(1).max(50).optional(), repo: z.string().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => healthReply(await substrate.loopObservatoryReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J1:end
 	// phase-G18:begin
 	if (substrate.config.retentionPlan.enabled) {
 		server.registerTool(

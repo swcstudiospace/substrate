@@ -2230,6 +2230,14 @@ export class IndexStore implements MemoryStore {
 		return { ...view, removed };
 	}
 
+	/** J1: the graphs touched since `sinceMs`, newest first (graph id and repository only); a read of `graph_index`, no migration. */
+	async recentGraphs(sinceMs: number, limit: number): Promise<Array<{ graph_id: string; repo: string | null }>> {
+		return this.plane("graph.recent", async () => {
+			const rows = (await this.sql`select graph_id, repo from graph_index where updated >= ${new Date(sinceMs)} order by updated desc limit ${Math.min(Math.max(1, Math.floor(limit)), 500)}`) as Array<{ graph_id: string; repo: string | null }>;
+			return rows.map((row) => ({ graph_id: row.graph_id, repo: row.repo }));
+		});
+	}
+
 	async getGraph(graphId: string): Promise<GraphView | null> {
 		return this.plane("graph.get", async () => {
 			const rows = (await this.sql`select * from graph_index where graph_id = ${graphId}`) as GraphIndexRow[];

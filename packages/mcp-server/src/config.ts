@@ -85,6 +85,9 @@ import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G15:begin
 import { type LeaseMode, parseLeaseMode } from "./aggregate-lease.ts";
 // phase-G15:end
+// phase-J1:begin
+import { type LoopHealthSettings, loopHealthFromEnv } from "./loop-health.ts";
+// phase-J1:end
 // phase-G11:begin
 import { type EventSchemaMode, parseEventSchemaMode } from "./event-schema.ts";
 // phase-G11:end
@@ -954,6 +957,10 @@ export interface SubstrateConfig {
 	/** G15: single-writer leases per aggregate (session): off, shadow or enforce (`SUBSTRATE_AGGREGATE_LEASE`). */
 	aggregateLease: LeaseMode;
 	// phase-G15:end
+	// phase-J1:begin
+	/** J1: loop health (F10, F25, F40): `SUBSTRATE_LOOP_HEALTH` and the default convergence policy. Off by default. */
+	loopHealth: LoopHealthSettings;
+	// phase-J1:end
 	// phase-G11:begin
 	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
 	eventSchema: EventSchemaMode;
@@ -1828,6 +1835,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G15:begin
 		aggregateLease: parseLeaseMode(env.SUBSTRATE_AGGREGATE_LEASE),
 		// phase-G15:end
+		// phase-J1:begin
+		loopHealth: loopHealthFromEnv(env),
+		// phase-J1:end
 		// phase-G11:begin
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
 		// phase-G11:end

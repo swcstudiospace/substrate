@@ -84,6 +84,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),
 	// phase-G14:end
 	// phase-G6:begin
+	// phase-J1:begin
+	loop_health: GATED("loopHealthReply: the graph's repository must be granted before its events are read"),
+	loop_observatory: GATED("loopObservatoryReply: only loops of a repository the caller is granted are counted"),
+	// phase-J1:end
 	// phase-G15:begin
 	aggregate_lease: GATED("aggregateLeaseReply: the holder is the authenticated surface; a lease is taken and kept only by that surface, and expires on its own"),
 	// phase-G15:end
