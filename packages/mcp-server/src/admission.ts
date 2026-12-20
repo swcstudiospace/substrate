@@ -325,6 +325,9 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	memory_scope_grant: "write",
 	memory_feedback: "write",
 	events_emit: "write",
+	// phase-G16:begin
+	events_emit_batch: "write",
+	// phase-G16:end
 	htil_ask: "write",
 	htil_answer: "write",
 	// phase-F19:begin

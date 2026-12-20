@@ -45,6 +45,10 @@ export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
 export interface NormalizeExtras {
 	seq?: number;
 	deterministicId?: boolean;
+	// phase-G16:begin
+	/** G16: an id the caller derived (a batch's per-position id); wins over both the random and the deterministic form. */
+	id?: string;
+	// phase-G16:end
 }
 
 /**
@@ -60,6 +64,12 @@ export function deriveEventId(body: Omit<SubstrateEvent, "hash" | "id">, key: st
 	return `evt_${digest.slice(0, 32)}`;
 }
 // phase-G4:end
+// phase-G16:begin
+/** G16: the id of the event at `index` of a batch, from the surface, the session and the batch key: a replay of the whole batch names the rows the first attempt wrote. */
+export function deriveBatchEventId(surface: string, sessionId: string | null, batchKey: string, index: number): string {
+	return `evt_${sha256Hex(canonicalJson(["evt-id/b1", surface, sessionId, batchKey, index])).slice(0, 32)}`;
+}
+// phase-G16:end
 
 function isSurface(value: string): value is SubstrateEvent["surface"] {
 	return (SURFACES as readonly string[]).includes(value);
@@ -502,7 +512,7 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		prev,
 	};
 	// phase-G4:begin
-	const id = extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`;
+	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
 	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body };
 	// phase-G4:end
 

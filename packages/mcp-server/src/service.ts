@@ -130,6 +130,9 @@ import { createEventBus, type EventBus, type EventBusClient, type EventBusStats,
 // phase-G5:begin
 import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G5:end
+// phase-G16:begin
+import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
+// phase-G16:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
 import {
@@ -772,6 +775,14 @@ export interface EventQueryInput {
 	payload_key?: string | undefined;
 	payload_value?: string | undefined;
 }
+
+// phase-G16:begin
+export const EVENT_BATCH_MAX = 50;
+
+export type EmitBatchResult =
+	| { ok: true; deduplicated: boolean; events: Array<{ id: string; ts: string; hash: string }>; warning?: string }
+	| { ok: false; error: string; problem: string; failed_index?: number };
+// phase-G16:end
 
 export interface EventQueryResult {
 	events: LedgerEvent[];
@@ -3886,6 +3897,12 @@ export class Substrate {
 			if (result.lookupFailed) this.observer.eventReplay?.({ result: "lookup_failed" });
 			else if (result.stored) this.observer.eventReplay?.({ result: "appended" });
 		}
+		this.afterAppend(input, result);
+		return result;
+	}
+
+	/** What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint. */
+	private afterAppend(input: EventInput, result: EmitResult): void {
 		this.planningEvent(input);
 		if (result.stored) this.noteDocsCanary(result.event);
 		if (result.stored) this.publishHint(result.event);
@@ -3893,8 +3910,99 @@ export class Substrate {
 		// phase-F21:begin
 		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
 		// phase-F21:end
-		return result;
 	}
+
+	// phase-G16:begin
+	/**
+	 * `events_emit_batch` (G16, SPE-52833): several events written as one `INSERT`, all or none. The batch key makes it idempotent as a whole: each event's id is
+	 * derived from the surface, the session, the key and its position, so a replay of the same batch finds the rows the first attempt wrote and answers `deduplicated`
+	 * without writing; some but not all present is refused (`event-batch.partial`) rather than guessed at. Every event is validated and chained (per session, in order,
+	 * numbered under G5) before anything is sent, so one invalid event refuses the batch with its index. A write whose outcome is unknown is not parked: the client
+	 * retries with the same key, and the replay settles it.
+	 */
+	async emitBatch(inputs: readonly EventInput[], batchKey: string): Promise<EmitBatchResult> {
+		if (!this.config.eventBatch) return { ok: false, error: "event-batch.disabled", problem: "batch emit is off: set SUBSTRATE_EVENT_BATCH=on" };
+		const greptime = this.greptime;
+		if (!greptime) return { ok: false, error: "event-batch.unavailable", problem: "GREPTIME_URL is not set" };
+		if (!IDEMPOTENCY_KEY_PATTERN.test(batchKey)) return { ok: false, error: "event-batch.invalid", problem: "batch_key must be 8 to 128 characters of letters, digits, . _ : -" };
+		if (inputs.length < 1 || inputs.length > EVENT_BATCH_MAX) return { ok: false, error: "event-batch.invalid", problem: `a batch holds 1 to ${EVENT_BATCH_MAX} events` };
+		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
+		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
+		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);
+		return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
+	}
+
+	private async appendBatch(greptime: GreptimeClient, inputs: readonly EventInput[], sessions: ReadonlyArray<string | null>, batchKey: string): Promise<EmitBatchResult> {
+		const started = performance.now();
+		const ids = inputs.map((input, index) => deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index));
+		let present: Array<Record<string, unknown>>;
+		try {
+			present = await greptime.eventsByIds(ids);
+		} catch (cause) {
+			return { ok: false, error: "event-batch.unavailable", problem: `the batch replay lookup failed, nothing was written: ${redact(String(cause))}` };
+		}
+		const byId = new Map(present.flatMap((row) => (typeof row["id"] === "string" ? [[row["id"], row] as const] : [])));
+		if (byId.size === ids.length) {
+			const events = ids.map((id) => {
+				const row = byId.get(id);
+				const ts = row?.["ts"];
+				return { id, ts: typeof ts === "number" ? new Date(ts).toISOString() : String(ts), hash: String(row?.["hash"]) };
+			});
+			this.observer.eventReplay?.({ result: "deduplicated" });
+			return { ok: true, deduplicated: true, events };
+		}
+		if (byId.size > 0) return { ok: false, error: "event-batch.partial", problem: `${byId.size} of ${ids.length} events of this batch key are already stored; nothing was written. An operator must settle the batch.` };
+		const distinct = [...new Set(sessions.flatMap((session) => (session === null ? [] : [session])))];
+		const tips = new Map<string, { prev: string | null; seq: number | undefined }>();
+		for (const session of distinct) {
+			await this.settleParkedSession(session);
+			if (this.eventBuffer.tipOf(session) !== null) return { ok: false, error: "event-batch.session-parked", problem: `an earlier event of session ${session} has not reached the ledger; nothing was written. Retry with the same batch_key.` };
+			try {
+				const prev = await greptime.lastHash(session);
+				tips.set(session, { prev, seq: this.config.eventSeq ? await this.nextEventSeq(session, prev) : undefined });
+			} catch (cause) {
+				return { ok: false, error: "event-batch.unavailable", problem: `chain tip unreadable, nothing was written: ${redact(String(cause))}` };
+			}
+		}
+		const events: SubstrateEvent[] = [];
+		for (let index = 0; index < inputs.length; index++) {
+			const session = sessions[index] ?? null;
+			const tip = session === null ? undefined : tips.get(session);
+			try {
+				const event = normalizeEvent(inputs[index] as EventInput, tip?.prev ?? null, { key: null }, { id: ids[index] as string, ...(tip?.seq === undefined ? {} : { seq: tip.seq }) });
+				events.push(event);
+				if (session !== null && tip !== undefined) tips.set(session, { prev: event.hash, seq: tip.seq === undefined ? undefined : tip.seq + 1 });
+			} catch (cause) {
+				if (cause instanceof InvalidEventError) return { ok: false, error: "event-batch.invalid", problem: `event ${index}: ${cause.message}; nothing was written`, failed_index: index };
+				throw cause;
+			}
+		}
+		const appendOnly = await greptime.ensureAppendMode().catch(() => null);
+		if (appendOnly !== true && !this.config.allowDeduplicatingLedger) return { ok: false, error: "event-batch.unavailable", problem: `${appendOnly === false ? NOT_APPEND_ONLY : APPEND_MODE_UNKNOWN}; nothing was written` };
+		let ingestMissing: string[];
+		try {
+			({ ingestMissing } = await greptime.insertEvents(events));
+		} catch (cause) {
+			const problem = redact(String(cause));
+			process.stderr.write(`[substrate] event batch not stored — ${problem}\n`);
+			if (cause instanceof DialectRefusal) return { ok: false, error: "event-batch.refused", problem };
+			return { ok: false, error: "event-batch.unavailable", problem: `${problem}; whether the batch landed is unknown: retry with the same batch_key and the replay settles it` };
+		}
+		if (this.config.eventSeq) {
+			for (const session of distinct) {
+				const last = events.filter((event) => event.session_id === session).at(-1);
+				const seq = last === undefined ? null : seqOf(last);
+				if (last !== undefined && seq !== null) this.rememberSeq(session, last.hash, seq);
+			}
+		}
+		const elapsed = performance.now() - started;
+		events.forEach((event, index) => {
+			this.observer.emitted?.({ surface: event.surface, graph_id: event.graph_id, kind: event.kind, stored: true, durationMs: elapsed / events.length, payload: event.payload });
+			this.afterAppend(inputs[index] as EventInput, { event, stored: true });
+		});
+		return { ok: true, deduplicated: false, events: events.map((event) => ({ id: event.id, ts: event.ts, hash: event.hash })), ...(ingestMissing.length > 0 ? { warning: `${INGEST_NOT_RECORDED} (${ingestMissing.length} of ${events.length} events); replaying the batch with the same batch_key repairs them` } : {}) };
+	}
+	// phase-G16:end
 
 	/**
 	 * Phase 50 (D50-b, D50-c): the wake-up hint for one stored event. It carries the event's identity and

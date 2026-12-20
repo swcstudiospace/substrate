@@ -35,6 +35,9 @@ import { scanRollupInputs } from "./loop-corpus.ts";
 import { boardCorpusRollups } from "./loop-board.ts";
 import { LOOP_CONTRACT_ID } from "./loop-contract-registry.ts";
 import { HtilBusError, htilEventInput } from "./loop-htil-bus.ts";
+// phase-G16:begin
+import type { EventInput } from "./types.ts";
+// phase-G16:end
 // phase-F7:begin
 import { assembleAsOf, stampedTransitions } from "./loop-state-as-of.ts";
 // phase-F7:end
@@ -1399,6 +1402,64 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			});
 		},
 	);
+
+	// phase-G16:begin
+	if (substrate.config.eventBatch) {
+		server.registerTool(
+			"events_emit_batch",
+			{
+				title: "Emit several events atomically",
+				description:
+					"G16: append up to 50 events to the ledger as one write: all or none. Each event is gated and validated exactly as events_emit does (surface attribution, reserved actions, " +
+					"repository scope, an optional lease fence), and one refusal refuses the whole batch naming the event's index. Events of one session chain in the order given. batch_key makes the batch " +
+					"idempotent as a whole: replay the same batch with the same key after a lost reply and it answers `deduplicated: true` without writing; a write whose outcome is unknown is never parked, " +
+					"so retry with the same key. The reply lists each event's id, ts and hash in order.",
+				inputSchema: {
+					batch_key: z.string().describe("8 to 128 characters of letters, digits, . _ : - ; identifies this batch for replay."),
+					events: z
+						.array(
+							z.object({
+								kind: z.enum(EVENT_KINDS),
+								summary: z.string(),
+								surface: surfaceSchema.optional(),
+								session_id: z.string().optional(),
+								graph_id: z.string().optional(),
+								node_id: z.string().optional(),
+								linear_identifier: z.string().optional(),
+								step: z.number().int().optional(),
+								repo: z.string().optional(),
+								branch: z.string().optional(),
+								actor: z.enum(ACTORS).optional(),
+								payload: z.record(z.string(), z.unknown()).optional(),
+								fence: z.object({ epoch: z.number().int().min(0), lease_id: z.string().optional() }).optional(),
+							}),
+						)
+						.min(1)
+						.max(50),
+				},
+			},
+			async (args) => {
+				const prepared: EventInput[] = [];
+				for (const [index, item] of args.events.entries()) {
+					const attribution = attributedSurface(callerSurface, item.surface);
+					if ("refused" in attribution) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: attribution.refused }), isError: true };
+					const blocked = bridgeBlock("emit", attribution.surface);
+					if (blocked) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: blocked }), isError: true };
+					const reserved = reservedEmitRefusal({ payload: item.payload, surface: attribution.surface, callerSurface, isOperator });
+					if (reserved !== null) return { ...json({ ok: false, error: "event-batch.refused", failed_index: index, problem: reserved }), isError: true };
+					const writeGate = await substrate.scopedWriteRefusal("events_emit", callerSurface, { repo: item.repo, graph_id: item.graph_id });
+					if (writeGate !== null) return { ...json({ ...writeGate.body, failed_index: index }), isError: true };
+					const { fence, ...rest } = item;
+					const fenced = await substrate.emitFenceCheck(attribution.surface, { graph_id: item.graph_id, node_id: item.node_id, session_id: item.session_id, fence });
+					if (fenced.refusal !== undefined) return { ...json({ ok: false, stored: false, failed_index: index, ...fenced.refusal }), isError: true };
+					prepared.push({ ...rest, ...(fenced.stamp === undefined ? {} : { payload: { ...(rest.payload ?? {}), lease_fence: fenced.stamp } }), surface: attribution.surface });
+				}
+				const result = await substrate.emitBatch(prepared, args.batch_key);
+				return result.ok ? json(result) : { ...json(result), isError: true };
+			},
+		);
+	}
+	// phase-G16:end
 
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and
