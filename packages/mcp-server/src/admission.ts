@@ -328,6 +328,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-G16:begin
 	events_emit_batch: "write",
 	// phase-G16:end
+	// phase-G14:begin
+	events_ack: "write",
+	events_acks: "read",
+	// phase-G14:end
 	htil_ask: "write",
 	htil_answer: "write",
 	// phase-F19:begin

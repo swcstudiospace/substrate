@@ -63,6 +63,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
 	// phase-G16:end
+	// phase-G14:begin
+	events_ack: GATED("ackEvent: the acknowledged event must exist and, under scoping, its repository must be granted; every refusal about the event answers the same not-found"),
+	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),
+	// phase-G14:end
 	events_query: GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	graph_get: GATED("scopedGraphRefusal: the graph's repository must be granted before its content is read"),
 	graph_register: GATED("scopedWriteRefusal: the named repository must be granted, and an existing graph must belong to it"),
