@@ -143,7 +143,7 @@ import { CONSUMER_READ_LIMIT, CONSUMER_REGISTER_ACTION, CONSUMER_REGISTRY_SESSIO
 import { attestationBody, eventIntact, parseIds as parseAttestIds } from "./event-attest.ts";
 // phase-G12:end
 // phase-G1:begin
-import { announcement, type AnnounceStats, newStats, planSweep, SWEEP_BATCH, EVENT_OUTBOX_LOOKBACK_MS } from "./event-outbox.ts";
+import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, SWEEP_BATCH, EVENT_OUTBOX_LOOKBACK_MS } from "./event-outbox.ts";
 // phase-G1:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
@@ -4295,7 +4295,7 @@ export class Substrate {
 	 * the rest. An event that reached the ledger by a path that never announced it, or whose announcement was lost to a crash or an unreachable outbox, is one `repaired`; a non-zero
 	 * count is the finding. A ledger or outbox read that fails reports `error` and moves nothing: the cursor only advances over events that were checked.
 	 */
-	async reconcileEventOutbox(options: { limit?: number } = {}): Promise<{ ok: boolean; examined: number; missing: number; repaired: number; failed: number; error?: string }> {
+	async reconcileEventOutbox(options: { limit?: number | undefined } = {}): Promise<{ ok: boolean; examined: number; missing: number; repaired: number; failed: number; error?: string }> {
 		const greptime = this.greptime;
 		const outbox = this.fabricOutbox;
 		if (!this.config.eventOutbox.enabled || outbox === null || greptime === null) return { ok: false, examined: 0, missing: 0, repaired: 0, failed: 0, error: "the event outbox is off or not wired" };
@@ -4303,7 +4303,7 @@ export class Substrate {
 		try {
 			const positions = await greptime.eventIdsAfter(cursor, Math.min(options.limit ?? SWEEP_BATCH, SWEEP_BATCH));
 			const ids = positions.map((position) => position.id);
-			const plan = planSweep(ids, await outbox.existing(ids.map((id) => announcement({ id, kind: "", ts: "" }).dedupeKey)));
+			const plan = planSweep(ids, await outbox.existing(ids.map((id) => eventDedupeKey(id))));
 			let repaired = 0;
 			let failed = 0;
 			if (plan.missing.length > 0) {
