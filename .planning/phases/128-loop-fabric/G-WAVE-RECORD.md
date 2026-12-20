@@ -59,4 +59,4 @@ The ledger is GreptimeDB, not Postgres: no shared transaction or trigger with th
 
 - Production enablement of every flag (env seed and restart) is a separate operator act; nothing here is deployed or enabled.
 - Folds are done in chain order (`inChainOrder`), never by the clock, wherever a same-millisecond tie matters (G14, G6, G7).
-- Two repo locks catch what a feature forgets: a Grafana panel per metric-history series (`scripts/dashboards.ts`), and a scan that refuses a tracked `GREPTIME_URL=`-style assignment (use bracket assignment in tests).
+- Two repo locks catch what a feature forgets: a Grafana panel per metric-history series (`scripts/dashboards.ts`), and a scan that refuses a tracked literal assignment to the Greptime URL, user or password variables (store-lock.test.ts; use bracket assignment in tests).
