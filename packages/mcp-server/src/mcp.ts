@@ -1660,6 +1660,21 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	}
 	// phase-G1:end
 
+	// phase-G11:begin
+	server.registerTool(
+		"events_schemas",
+		{
+			title: "The registry of event payload schemas",
+			description:
+				"G11: the versioned payload schemas for externally written events of registered (kind, action) pairs (the desktop actions and docs.sync today): id, version, a digest that changes with the shape, and the JSON Schema, plus the mode in force " +
+				"(SUBSTRATE_EVENT_SCHEMA: off, shadow notes a mismatch, enforce refuses it). Only registered pairs are ever checked; anything else is stored as before. A read.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true },
+		},
+		async () => json(substrate.eventSchemas()),
+	);
+	// phase-G11:end
+
 	// phase-G19:begin
 	server.registerTool(
 		"drill_status",

@@ -64,6 +64,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
 	// phase-G16:end
 	// phase-G12:begin
+	// phase-G11:begin
+	events_schemas: GATED("describeSchemas: the registry's ids, versions, digests and JSON Schemas; no event content"),
+	// phase-G11:end
 	events_attest: GATED("attestEvents: every event must exist and, under scoping, its repository must be granted; any refusal about an id answers the same not-found and signs nothing"),
 	// phase-G12:end
 	// phase-G1:begin

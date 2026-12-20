@@ -151,6 +151,9 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 // phase-G19:begin
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
+// phase-G11:begin
+import { checkPayload, describeSchemas, schemaDefectPayload, schemaRefusalText, schemaRefuses } from "./event-schema.ts";
+// phase-G11:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -3945,6 +3948,12 @@ export class Substrate {
 			if (refused !== null) return refused;
 		}
 		// phase-G13:end
+		// phase-G11:begin
+		if (options.gate === true && this.config.eventSchema !== "off") {
+			const refused = await this.eventSchemaGate(input);
+			if (refused !== null) return refused;
+		}
+		// phase-G11:end
 		const started = performance.now();
 		const idem = this.idempotencyPlan(input, options);
 		// E30: cross-resource correlation without touching the envelope or its hash schema. A
@@ -4538,6 +4547,26 @@ export class Substrate {
 	}
 	// phase-G19:end
 
+	// phase-G11:begin
+	/**
+	 * G11: the payload schema gate. A registered `(kind, action)` pair that does not match its schema writes one defect note (paths and rule codes, never values) and, under enforce,
+	 * refuses the emit (`stored: false`); under shadow the note is written and the emit proceeds (null). Unregistered pairs are never checked.
+	 */
+	private async eventSchemaGate(input: EventInput): Promise<EmitResult | null> {
+		const mode = this.config.eventSchema;
+		const verdict = checkPayload(input);
+		if (!verdict.registered || verdict.ok) return null;
+		await this.emit({ surface: "substrate", kind: "warning", summary: `event schema: ${schemaRefuses(mode, verdict) ? "refused" : "noted"} an event from ${String(input?.surface)}`, session_id: `event-schema:${String(input?.surface)}`, payload: schemaDefectPayload(mode, verdict, input) }).catch(() => null);
+		if (!schemaRefuses(mode, verdict)) return null;
+		return { event: normalizeEvent(input, null), stored: false, error: schemaRefusalText(verdict) };
+	}
+
+	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, and the mode in force. */
+	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas> } {
+		return { mode: this.config.eventSchema, schemas: describeSchemas() };
+	}
+	// phase-G11:end
+
 	// phase-G13:begin
 	/**
 	 * G13: the secret gate. A finding (or a scan that could not run) writes one defect note (rule names and coordinates, never the text) and, under enforce, refuses the
@@ -4577,6 +4606,16 @@ export class Substrate {
 			}
 		}
 		// phase-G13:end
+		// phase-G11:begin
+		if (this.config.eventSchema !== "off") {
+			for (const [index, input] of inputs.entries()) {
+				const verdict = checkPayload(input);
+				if (!verdict.registered || verdict.ok) continue;
+				await this.emit({ surface: "substrate", kind: "warning", summary: `event schema: ${schemaRefuses(this.config.eventSchema, verdict) ? "refused" : "noted"} an event from ${String(input?.surface)}`, session_id: `event-schema:${String(input?.surface)}`, payload: schemaDefectPayload(this.config.eventSchema, verdict, input) }).catch(() => null);
+				if (schemaRefuses(this.config.eventSchema, verdict)) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${schemaRefusalText(verdict)}; nothing was written`, failed_index: index };
+			}
+		}
+		// phase-G11:end
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
 		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);
