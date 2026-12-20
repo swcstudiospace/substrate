@@ -1648,6 +1648,48 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G15:end
+	// phase-J4:begin
+	if (substrate.config.verdicts) {
+		const verdictReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"verdict_record",
+			{
+				title: "Record a finding, a fix or a re-review",
+				description:
+					"J4 (F26): one node of the verdict provenance graph. node_kind finding (ref, severity, summary, optional graph_id and pr_url), fix (ref, fixes: the finding refs it answers, optional change = commit sha or url) or rereview (ref, of: the finding refs, " +
+					"outcome resolved, unresolved or dismissed). A fix and a re-review must name findings that exist; resolved or unresolved needs a fix awaiting a verdict (409 otherwise). Recording the same ref again is a no-op. One reserved verdict.record note on the " +
+					"provenance chain, attributed to your surface; a node naming a graph or a PR needs that repository granted.",
+				inputSchema: {
+					node_kind: z.enum(["finding", "fix", "rereview"]),
+					ref: z.string(),
+					graph_id: z.string().optional(),
+					pr_url: z.string().optional(),
+					severity: z.enum(["critical", "high", "medium", "low", "info"]).optional(),
+					summary: z.string().optional(),
+					fixes: z.array(z.string()).max(20).optional(),
+					of: z.array(z.string()).max(20).optional(),
+					change: z.string().optional(),
+					outcome: z.enum(["resolved", "unresolved", "dismissed"]).optional(),
+				},
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => verdictReply(await substrate.verdictRecordReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"verdict_trace",
+			{
+				title: "Trace a finding, a loop or a PR through its verdicts",
+				description:
+					"J4 (F26): the connected provenance around exactly one of ref, graph_id or pr_url: findings, fixes and re-reviews with the edges between them (a fix fixes, a re-review reviews), each finding's derived status " +
+					"(open, fixed, verified, reopened, dismissed) and a summary: counts by status, the loops and PRs it crosses and the open critical or high blockers. Capped at 200 nodes (truncated says so). " +
+					"Nodes of a repository you are not granted are left out and counted in hidden. A read.",
+				inputSchema: { ref: z.string().optional(), graph_id: z.string().optional(), pr_url: z.string().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => verdictReply(await substrate.verdictTraceReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J4:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
