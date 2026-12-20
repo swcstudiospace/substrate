@@ -35,6 +35,7 @@ import { EVENT_ACK_ACTION } from "./event-ack.ts";
 import { CONSUMER_CHECKPOINT_ACTION, CONSUMER_RESET_ACTION } from "./consumer-checkpoint.ts";
 import { CONSUMER_REGISTER_ACTION, CONSUMER_RETIRE_ACTION } from "./consumer-registry.ts";
 import { VERDICT_RECORD_ACTION } from "./verdict-graph.ts";
+import { PRECEDENT_APPLIED_ACTION } from "./gate-precedent.ts";
 import { BUDGET_SET_ACTION } from "./loop-budget.ts";
 import { HALT_ADVISED_ACTION } from "./loop-health.ts";
 import { LEASE_ACQUIRE_ACTION, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_VIOLATION_ACTION } from "./aggregate-lease.ts";
@@ -51,6 +52,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	CONSUMER_REGISTER_ACTION,
 	CONSUMER_RETIRE_ACTION,
 	VERDICT_RECORD_ACTION,
+	PRECEDENT_APPLIED_ACTION,
 	BUDGET_SET_ACTION,
 	HALT_ADVISED_ACTION,
 	LEASE_ACQUIRE_ACTION,

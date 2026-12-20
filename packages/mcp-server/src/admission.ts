@@ -353,6 +353,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	verdict_record: "write",
 	verdict_trace: "read",
 	// phase-J4:end
+	// phase-J5:begin
+	gate_precedent: "read",
+	gate_precedent_record: "write",
+	// phase-J5:end
 	// phase-J2:begin
 	loop_budget_set: "write",
 	loop_budget: "write",

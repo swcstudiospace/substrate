@@ -154,6 +154,9 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 // phase-J4:begin
 import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord as parseVerdictRecord, refsFor as refsForVerdicts, repoOfPr, traceFrom as traceVerdicts, VERDICT_RECORD_ACTION, VERDICT_SESSION, type VerdictGraph } from "./verdict-graph.ts";
 // phase-J4:end
+// phase-J5:begin
+import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, type PrecedentRow } from "./gate-precedent.ts";
+// phase-J5:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -4914,6 +4917,80 @@ export class Substrate {
 		}
 	}
 	// phase-J4:end
+	// phase-J5:begin
+	/** The answered HTIL questions the caller may see as precedent: under repository scope only those of a graph whose repository is granted. */
+	private async visiblePrecedents(surface: Surface): Promise<PrecedentRow[] | null> {
+		const bus = this.index?.htilBus({});
+		if (bus === undefined) return null;
+		const rows = await bus.answered();
+		const memo = new Map<string, boolean>();
+		const visible: PrecedentRow[] = [];
+		for (const row of rows) {
+			if (this.config.repoScope.enforced) {
+				let allowed = memo.get(row.graph_id);
+				if (allowed === undefined) {
+					allowed = (await this.scopedGraphRefusal("gate_precedent", surface, row.graph_id)) === null;
+					memo.set(row.graph_id, allowed);
+				}
+				if (!allowed) continue;
+			}
+			visible.push({ question_id: row.question_id, fingerprint: row.fingerprint, header: row.header, question: row.question, options: row.options.map((option) => ({ label: option.label })), answer: row.answer ?? "", answered_by: row.answered_by ?? "", answered_at: row.answered_at ?? row.updated_at, project: row.project, graph_id: row.graph_id, severity: row.severity });
+		}
+		return visible;
+	}
+
+	/**
+	 * `gate_precedent` (J5, F30): before asking a blocking question, ask the fabric whether it was already ruled. Finds the answered HTIL questions of the same shape (exact) or similar wording (similar)
+	 * with their rulings, agreement, count and latest time, and says `answer-from-precedent` only for a binding match (identical shape, ruled at least twice, unanimous, recent, and the ruling is one of the
+	 * options offered). The substrate never answers a question; the runner decides. Under repository scope only rulings of granted repositories are considered.
+	 */
+	async gatePrecedentReply(caller: { surface: Surface | null }, input: { header?: unknown; question?: unknown; options?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.gatePrecedent) return { status: 503, body: { ok: false, error: "gate-precedent.disabled", problem: "gate precedent is off: set SUBSTRATE_GATE_PRECEDENT=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "gate-precedent.unauthenticated", problem: "precedent is read under an authenticated surface" } };
+		if (typeof input.question !== "string" || input.question.trim() === "" || input.question.length > 2000) return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "question is required (at most 2,000 characters)" } };
+		if (input.header !== undefined && (typeof input.header !== "string" || input.header.length > 200)) return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "header must be text of at most 200 characters" } };
+		let options: Array<{ label: string }> | undefined;
+		if (input.options !== undefined) {
+			if (!Array.isArray(input.options) || input.options.length > 12 || !input.options.every((option) => typeof option === "object" && option !== null && typeof (option as { label?: unknown }).label === "string")) return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "options must list up to 12 {label}" } };
+			options = (input.options as Array<{ label: string }>).map((option) => ({ label: option.label }));
+		}
+		try {
+			const rows = await this.visiblePrecedents(caller.surface);
+			if (rows === null) return { status: 503, body: { ok: false, error: "gate-precedent.unavailable", problem: "the HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured" } };
+			const result = findPrecedents({ header: typeof input.header === "string" ? input.header : "", question: input.question, options }, rows, Date.now());
+			return { status: 200, body: { ok: true, ...result, considered: rows.length } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "gate-precedent.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/**
+	 * `gate_precedent_record` (J5, F30): records that a loop applied (or consulted and set aside) a precedent: one reserved `gate.precedent.applied` note on the loop's own precedent chain, naming the
+	 * answered questions it relied on, so a ruling's reach is auditable. Every `from` id must be an answered question the caller may see as precedent.
+	 */
+	async gatePrecedentRecordReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; from?: unknown; answer?: unknown; applied?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.gatePrecedent) return { status: 503, body: { ok: false, error: "gate-precedent.disabled", problem: "gate precedent is off: set SUBSTRATE_GATE_PRECEDENT=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "gate-precedent.unauthenticated", problem: "a precedent use is recorded by an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "graph_id is required" } };
+		if (!Array.isArray(input.from) || input.from.length < 1 || input.from.length > 10 || !input.from.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "from must list 1 to 10 answered question ids" } };
+		if (typeof input.applied !== "boolean") return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "applied must say whether the precedent was applied (true) or consulted and set aside (false)" } };
+		if (input.node_id !== undefined && (typeof input.node_id !== "string" || input.node_id.length > 200)) return { status: 400, body: { ok: false, error: "gate-precedent.invalid", problem: "node_id must be a node id" } };
+		const gate = await this.scopedGraphRefusal("gate_precedent_record", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		try {
+			const rows = await this.visiblePrecedents(caller.surface);
+			if (rows === null) return { status: 503, body: { ok: false, error: "gate-precedent.unavailable", problem: "the HTIL bus lives in the index (SUBSTRATE_PG_URL), which is not configured" } };
+			const known = new Set(rows.map((row) => row.question_id));
+			const missing = (input.from as string[]).filter((id) => !known.has(id));
+			if (missing.length > 0) return { status: 404, body: { ok: false, error: "not-found" } };
+			const written = await this.emit({ surface: caller.surface, kind: "note", summary: `gate precedent ${input.applied ? "applied" : "set aside"}: ${input.graph_id}`, session_id: `${PRECEDENT_SESSION_PREFIX}${input.graph_id}`, graph_id: input.graph_id, payload: { action: PRECEDENT_APPLIED_ACTION, applied: input.applied, from: [...new Set(input.from as string[])].sort(), ...(typeof input.node_id === "string" ? { node_id: input.node_id } : {}), ...(typeof input.answer === "string" ? { answer: redact(input.answer).slice(0, 200) } : {}) } });
+			if (!written.stored) return { status: 503, body: { ok: false, error: "gate-precedent.unavailable", problem: "the record could not be stored" } };
+			return { status: 200, body: { ok: true, applied: input.applied, from: [...new Set(input.from as string[])].sort() } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "gate-precedent.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J5:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

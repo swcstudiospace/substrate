@@ -91,6 +91,9 @@ import { type LoopHealthSettings, loopHealthFromEnv } from "./loop-health.ts";
 // phase-J2:begin
 import { loopBudgetFromEnv } from "./loop-budget.ts";
 // phase-J2:end
+// phase-J5:begin
+import { gatePrecedentFromEnv } from "./gate-precedent.ts";
+// phase-J5:end
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
 // phase-J3:end
@@ -974,6 +977,10 @@ export interface SubstrateConfig {
 	/** J2: the loop budget governor (F35). Off by default (`SUBSTRATE_LOOP_BUDGET`). */
 	loopBudget: boolean;
 	// phase-J2:end
+	// phase-J5:begin
+	/** J5: gate precedent over the HTIL bus (F30). Off by default (`SUBSTRATE_GATE_PRECEDENT`). */
+	gatePrecedent: boolean;
+	// phase-J5:end
 	// phase-J3:begin
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
 	loopReplay: boolean;
@@ -1862,6 +1869,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J2:begin
 		loopBudget: loopBudgetFromEnv(env.SUBSTRATE_LOOP_BUDGET),
 		// phase-J2:end
+		// phase-J5:begin
+		gatePrecedent: gatePrecedentFromEnv(env.SUBSTRATE_GATE_PRECEDENT),
+		// phase-J5:end
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
 		// phase-J3:end
