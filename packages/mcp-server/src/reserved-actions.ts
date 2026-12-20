@@ -37,6 +37,7 @@ import { CONSUMER_REGISTER_ACTION, CONSUMER_RETIRE_ACTION } from "./consumer-reg
 import { VERDICT_RECORD_ACTION } from "./verdict-graph.ts";
 import { PRECEDENT_APPLIED_ACTION } from "./gate-precedent.ts";
 import { DIFF_RISK_ACTION } from "./diff-risk.ts";
+import { FAILURE_ACTION } from "./failure-modes.ts";
 import { BUDGET_SET_ACTION } from "./loop-budget.ts";
 import { HALT_ADVISED_ACTION } from "./loop-health.ts";
 import { LEASE_ACQUIRE_ACTION, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_VIOLATION_ACTION } from "./aggregate-lease.ts";
@@ -55,6 +56,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	VERDICT_RECORD_ACTION,
 	PRECEDENT_APPLIED_ACTION,
 	DIFF_RISK_ACTION,
+	FAILURE_ACTION,
 	BUDGET_SET_ACTION,
 	HALT_ADVISED_ACTION,
 	LEASE_ACQUIRE_ACTION,

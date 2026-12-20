@@ -96,6 +96,11 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	diff_risk_record: GATED("diffRiskRecordReply: a repository named must be granted; attributed to the caller's surface"),
 	diff_risk: GATED("diffRiskReply: only observations of granted repositories (or of none) are counted"),
 	// phase-J6:end
+	// phase-J7:begin
+	failure_record: GATED("failureRecordReply: a graph named must have its repository granted; attributed to the caller's surface"),
+	failure_preflight: GATED("failurePreflightReply: records of a graph the caller is not granted are left out"),
+	failure_library: GATED("failureLibraryReply: records of a graph the caller is not granted are left out"),
+	// phase-J7:end
 	// phase-J2:begin
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
 	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),

@@ -91,6 +91,9 @@ import { type LoopHealthSettings, loopHealthFromEnv } from "./loop-health.ts";
 // phase-J2:begin
 import { loopBudgetFromEnv } from "./loop-budget.ts";
 // phase-J2:end
+// phase-J7:begin
+import { failureModesFromEnv } from "./failure-modes.ts";
+// phase-J7:end
 // phase-J5:begin
 import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
@@ -980,6 +983,10 @@ export interface SubstrateConfig {
 	/** J2: the loop budget governor (F35). Off by default (`SUBSTRATE_LOOP_BUDGET`). */
 	loopBudget: boolean;
 	// phase-J2:end
+	// phase-J7:begin
+	/** J7: the failure-mode library (F32). Off by default (`SUBSTRATE_FAILURE_MODES`). */
+	failureModes: boolean;
+	// phase-J7:end
 	// phase-J5:begin
 	/** J5: gate precedent over the HTIL bus (F30). Off by default (`SUBSTRATE_GATE_PRECEDENT`). */
 	gatePrecedent: boolean;
@@ -1876,6 +1883,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J2:begin
 		loopBudget: loopBudgetFromEnv(env.SUBSTRATE_LOOP_BUDGET),
 		// phase-J2:end
+		// phase-J7:begin
+		failureModes: failureModesFromEnv(env.SUBSTRATE_FAILURE_MODES),
+		// phase-J7:end
 		// phase-J5:begin
 		gatePrecedent: gatePrecedentFromEnv(env.SUBSTRATE_GATE_PRECEDENT),
 		// phase-J5:end

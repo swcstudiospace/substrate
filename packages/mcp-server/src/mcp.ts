@@ -1752,6 +1752,45 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J6:end
+	// phase-J7:begin
+	if (substrate.config.failureModes) {
+		const failureReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"failure_record",
+			{
+				title: "Record a loop failure in the failure-mode library",
+				description:
+					"J7 (F32): distil a loop failure: class (budget, churn, conflict, gate-fail, infra, other, spec, stall), message, optionally phase, tool, graph_id, node_id and a remedy. The message is redacted and normalised (URLs, ids, paths and numbers replaced) so the same failure from another run is the " +
+					"same pattern; you get its pattern key back. One reserved failure.record note on the failure-library chain, attributed to your surface; a graph named must have its repository granted.",
+				inputSchema: { class: z.enum(["budget", "churn", "conflict", "gate-fail", "infra", "other", "spec", "stall"]), message: z.string(), phase: z.string().optional(), tool: z.string().optional(), graph_id: z.string().optional(), node_id: z.string().optional(), remedy: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => failureReply(await substrate.failureRecordReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"failure_preflight",
+			{
+				title: "Which known failures look like this work",
+				description:
+					"J7 (F32): before a loop runs, describe the work (phase, tool, class, a text) and get up to five known failure patterns that look like it, each with its count, the loops it hit, where, the latest exemplar, the remedies recorded and why it matched, " +
+					"and a risk: high (a recurring pattern hit this tool and phase, or its wording closely resembles the work), medium, low or none. A pattern that is merely frequent is never returned. The newest 500 failure records are read. A read.",
+				inputSchema: { phase: z.string().optional(), tool: z.string().optional(), class: z.enum(["budget", "churn", "conflict", "gate-fail", "infra", "other", "spec", "stall"]).optional(), text: z.string().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => failureReply(await substrate.failurePreflightReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"failure_library",
+			{
+				title: "Browse the failure-mode library",
+				description: "J7 (F32): the known failure patterns by count (default 20, max 100): class, normalised wording, exemplar, count, loops, first and last seen, phases, tools and remedies. A read.",
+				inputSchema: { limit: z.number().int().min(1).max(100).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => failureReply(await substrate.failureLibraryReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J7:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
