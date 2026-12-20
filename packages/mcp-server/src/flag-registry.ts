@@ -566,6 +566,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G13:begin
 	{ name: "SUBSTRATE_EVENT_GATE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits are redacted at ingest exactly as before and no defect notes are written", readBy: "mcp-server/config.ts, mcp-server/event-gate.ts", documented: false, doc: "docs/event-gate.md" },
 	// phase-G13:end
+	// phase-G15:begin
+	{ name: "SUBSTRATE_AGGREGATE_LEASE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the aggregate_lease tool is not registered and external emits to a session are never checked against a writer lease", readBy: "mcp-server/config.ts, mcp-server/aggregate-lease.ts", documented: false, doc: "docs/aggregate-lease.md" },
+	// phase-G15:end
 	// phase-G11:begin
 	{ name: "SUBSTRATE_EVENT_SCHEMA", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits of registered (kind, action) pairs are not checked against their payload schema and no mismatch notes are written; events_schemas still lists the registry", readBy: "mcp-server/config.ts, mcp-server/event-schema.ts", documented: false, doc: "docs/event-schema.md" },
 	// phase-G11:end

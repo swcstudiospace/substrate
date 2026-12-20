@@ -678,6 +678,7 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"events_outbox_reconcile",
 	"events_ack",
 	"events_acks",
+	"aggregate_lease",
 	"consumer_register",
 	"consumer_retire",
 	"consumer_list",
