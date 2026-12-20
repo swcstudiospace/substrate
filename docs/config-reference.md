@@ -486,6 +486,8 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_SLO_QUARANTINE` | number | 0.01 | ratio | 0.01 (provisional). See `docs/observability.md` | observability/config.ts | yes |
 | `SUBSTRATE_SLO_MIN_SAMPLES` | number | 20 | count | 20. See `docs/observability.md` | observability/config.ts | yes |
 | `SUBSTRATE_SLO_PLANE_AVAILABILITY` | number | 0.99 | ratio | 0.99. See `docs/observability.md` | observability/config.ts | yes |
+| `SUBSTRATE_SLO_PUBLISH_MS` | number | 5000 | a publish histogram bucket bound: 50, 100, 250, 500, 1000, 2500, 5000 or 10000 | 5000 ms: the publishing objective counts an event as published when it is stored within five seconds. See `docs/observability.md` | observability/config.ts | yes |
+| `SUBSTRATE_SLO_PUBLISH_RATIO` | number | 0.995 | a ratio between 0 and 1 | 0.995: at least 99.5 % of events must be stored within the bound. See `docs/observability.md` | observability/config.ts | yes |
 | `SUBSTRATE_SLO_DOCS_SEARCH_P95_MS` | number | 2000 | a docs histogram bucket bound | 2000 ms. See `docs/observability.md` | observability/config.ts | yes |
 | `SUBSTRATE_SLO_RUNWAY_DAYS` | number | 14 | days | 14 days. See `docs/observability.md` | observability/config.ts | yes |
 | `SUBSTRATE_SLO_CHECKPOINT` | path | /var/lib/substrate/slo-checkpoint.json when /var/lib/substrate exists | absolute path \| off | the default path when its directory exists, else no checkpoint; a relative value is rejected with a boot warning. See `docs/observability.md` | mcp-server/config.ts | yes |

@@ -1222,6 +1222,9 @@ export function createHttpServer(
 					planes,
 					admission: admissionSlo,
 					docs,
+					// phase-G20:begin
+					publishing: observability.evaluatePublishing(),
+					// phase-G20:end
 					surfaces,
 					capacity,
 					served,

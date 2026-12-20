@@ -38,6 +38,10 @@ import {
 	evaluateBurnSlos,
 	evaluateCapacitySlos,
 	evaluateDocsSlos,
+	// phase-G20:begin
+	evaluatePublishingSlos,
+	type PublishingResult,
+	// phase-G20:end
 	evaluatePlaneSlos,
 	evaluateSlos,
 	loadObservabilityConfig,
@@ -229,6 +233,10 @@ export interface Observability {
 	evaluatePlanes(configured: Partial<Record<PlaneName, boolean>>): PlaneSloResult[];
 	/** The docs-search latency verdict (uplift-3 N5): one row, `docs.search.p95`, beside the catalogue. */
 	evaluateDocs(): SloResult[];
+	// phase-G20:begin
+	/** The publishing objective and its error budget (G20): one row, `publish.within`, beside the catalogue. */
+	evaluatePublishing(): PublishingResult[];
+	// phase-G20:end
 	/** `brief.p95` per surface (uplift-3 N7): one row per surface at or above `minSamples`, beside the catalogue. */
 	evaluateBriefSurfaces(): SurfaceSloResult[];
 	/** The burn verdicts over this process's ledger (restored across restarts since uplift-3 N2). Every call is a sample. */
@@ -531,6 +539,9 @@ export function createObservability(
 				...(settings.slo.minSamples !== undefined ? { minSamples: settings.slo.minSamples } : {}),
 			}),
 		evaluateDocs: () => evaluateDocsSlos(instruments.snapshot(), settings.slo),
+		// phase-G20:begin
+		evaluatePublishing: () => evaluatePublishingSlos(instruments.snapshot(), settings.slo),
+		// phase-G20:end
 		evaluateBriefSurfaces: () => briefBySurfaceObjectives(instruments.snapshot(), settings.slo),
 		evaluateBurn: () => evaluateBurnSlos(instruments.snapshot(), { ledger: burnLedger, env }),
 		evaluateCapacity: () =>
