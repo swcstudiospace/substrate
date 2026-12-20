@@ -88,6 +88,9 @@ import { type LeaseMode, parseLeaseMode } from "./aggregate-lease.ts";
 // phase-J1:begin
 import { type LoopHealthSettings, loopHealthFromEnv } from "./loop-health.ts";
 // phase-J1:end
+// phase-J2:begin
+import { loopBudgetFromEnv } from "./loop-budget.ts";
+// phase-J2:end
 // phase-G11:begin
 import { type EventSchemaMode, parseEventSchemaMode } from "./event-schema.ts";
 // phase-G11:end
@@ -961,6 +964,10 @@ export interface SubstrateConfig {
 	/** J1: loop health (F10, F25, F40): `SUBSTRATE_LOOP_HEALTH` and the default convergence policy. Off by default. */
 	loopHealth: LoopHealthSettings;
 	// phase-J1:end
+	// phase-J2:begin
+	/** J2: the loop budget governor (F35). Off by default (`SUBSTRATE_LOOP_BUDGET`). */
+	loopBudget: boolean;
+	// phase-J2:end
 	// phase-G11:begin
 	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
 	eventSchema: EventSchemaMode;
@@ -1838,6 +1845,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J1:begin
 		loopHealth: loopHealthFromEnv(env),
 		// phase-J1:end
+		// phase-J2:begin
+		loopBudget: loopBudgetFromEnv(env.SUBSTRATE_LOOP_BUDGET),
+		// phase-J2:end
 		// phase-G11:begin
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
 		// phase-G11:end

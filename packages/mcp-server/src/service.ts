@@ -151,6 +151,9 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 // phase-G19:begin
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
+// phase-J2:begin
+import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
+// phase-J2:end
 // phase-J1:begin
 import { foldLoopHealth, HALT_ADVISED_ACTION, type HealthPolicy, haltSignature, type LoopHealth, rollupEstate, usageSampleOf } from "./loop-health.ts";
 // phase-J1:end
@@ -4653,14 +4656,17 @@ export class Substrate {
 		}
 	}
 
-	/** Writes the halt advice once per signature: `recorded`, `existing` or `failed`. */
 	private async recordHaltAdvice(health: LoopHealth): Promise<string> {
-		const session = `loop-halt:${health.graph_id}`;
-		const signature = haltSignature(health);
+		return this.writeHaltAdvice(health.graph_id, haltSignature(health), `loop ${health.graph_id}: halt advised (${health.convergence})`, { convergence: health.convergence, node_id: health.halt.node_id, reason: health.halt.reason, executions: health.totals.executions, reworks: health.totals.reworks, policy: health.policy });
+	}
+
+	/** Writes one halt advice per signature under the loop's own session: `recorded`, `existing` or `failed`. The note is the substrate's (reserved), never a caller's. */
+	private async writeHaltAdvice(graphId: string, signature: string, summary: string, detail: Record<string, unknown>): Promise<string> {
+		const session = `loop-halt:${graphId}`;
 		const read = await this.queryEvents({ session_id: session, order: "desc", include_payload: true, limit: 50 });
 		if (read.error !== undefined) return "failed";
 		if (read.events.some((event) => event.payload?.["signature"] === signature)) return "existing";
-		const written = await this.emit({ surface: "substrate", kind: "warning", summary: `loop ${health.graph_id}: halt advised (${health.convergence})`, session_id: session, graph_id: health.graph_id, payload: { action: HALT_ADVISED_ACTION, signature, convergence: health.convergence, node_id: health.halt.node_id, reason: health.halt.reason, executions: health.totals.executions, reworks: health.totals.reworks, policy: health.policy } });
+		const written = await this.emit({ surface: "substrate", kind: "warning", summary, session_id: session, graph_id: graphId, payload: { action: HALT_ADVISED_ACTION, signature, ...detail } });
 		return written.stored ? "recorded" : "failed";
 	}
 
@@ -4699,6 +4705,74 @@ export class Substrate {
 		}
 	}
 	// phase-J1:end
+
+	// phase-J2:begin
+	private async budgetRows(graphId: string): Promise<BudgetRow[] | null> {
+		const read = await this.queryEvents({ session_id: budgetSessionOf(graphId), order: "desc", include_payload: true, limit: BUDGET_READ_LIMIT });
+		if (read.error !== undefined) return null;
+		return inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }));
+	}
+
+	/**
+	 * `loop_budget_set` (J2, F35): sets, replaces or clears a loop's or one phase's budget (tokens, cost, elapsed seconds). One reserved `loop.budget.set` note on the chain `loop-budget:<graph>`,
+	 * attributed to the caller's surface; the latest note per scope wins. The graph's repository must be granted under repository scope.
+	 */
+	async loopBudgetSetReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; max_tokens?: unknown; max_cost_usd?: unknown; max_wall_s?: unknown; clear?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.loopBudget) return { status: 503, body: { ok: false, error: "loop-budget.disabled", problem: "the loop budget governor is off: set SUBSTRATE_LOOP_BUDGET=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-budget.unauthenticated", problem: "a budget is set by an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "loop-budget.invalid", problem: "graph_id is required" } };
+		const parsed = parseBudgetInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "loop-budget.invalid", problem: parsed.problem } };
+		const gate = await this.scopedGraphRefusal("loop_budget_set", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `loop budget ${parsed.clear ? "cleared" : "set"}: ${parsed.scope}`, session_id: budgetSessionOf(input.graph_id), graph_id: input.graph_id, payload: { action: BUDGET_SET_ACTION, scope: parsed.scope, ...(parsed.clear ? { clear: true } : { max_tokens: parsed.limits.maxTokens, max_cost_usd: parsed.limits.maxCostUsd, max_wall_s: parsed.limits.maxWallS }) } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "loop-budget.unavailable", problem: "the budget could not be stored" } };
+		return { status: 200, body: { ok: true, graph_id: input.graph_id, scope: parsed.scope, cleared: parsed.clear, limits: parsed.clear ? null : parsed.limits } };
+	}
+
+	/**
+	 * `loop_budget` (J2, F35): each budget of a loop (or of one phase, with `node_id`) against what was spent, from the J1 fold of the ledger: used, remaining, the burn per active second and the
+	 * seconds to each limit, and a state: ok, warn (80 % of a limit) or exceeded (the runner stops at the next phase seam). With `advise` an exceeded budget also writes one `loop.halt.advised` note
+	 * (once per loop, scope and limit). A graph too large for one read is refused rather than judged on a prefix.
+	 */
+	async loopBudgetReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; advise?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.loopBudget) return { status: 503, body: { ok: false, error: "loop-budget.disabled", problem: "the loop budget governor is off: set SUBSTRATE_LOOP_BUDGET=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-budget.unauthenticated", problem: "budgets are read under an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "loop-budget.invalid", problem: "graph_id is required" } };
+		const gate = await this.scopedGraphRefusal("loop_budget", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.greptime === null) return { status: 503, body: { ok: false, error: "loop-budget.unavailable", problem: "the ledger is not configured" } };
+		const only = typeof input.node_id === "string" ? `phase:${input.node_id}` : null;
+		try {
+			const rows = await this.budgetRows(input.graph_id);
+			if (rows === null) return { status: 503, body: { ok: false, error: "loop-budget.unavailable", problem: "the budgets could not be read" } };
+			const records = [...foldBudgets(rows).values()].filter((record) => only === null || record.scope === only);
+			if (records.length === 0) return { status: 200, body: { ok: true, graph_id: input.graph_id, budgets: [], state: "none", halt_at: null, advice: [] } };
+			const { health, truncated } = await this.loopHealthOf(input.graph_id, {});
+			if (truncated) return { status: 503, body: { ok: false, error: "loop-budget.too-large", problem: "the graph holds more events than one bounded read, so its spend is not judged on a prefix" } };
+			const now = Date.now();
+			const firstMs = health.nodes.reduce<number | null>((min, node) => (node.first_ms === null ? min : min === null ? node.first_ms : Math.min(min, node.first_ms)), null);
+			const budgets = records.map((record) => {
+				if (record.scope === "loop") {
+					const activeS = (health.totals.wall_ms ?? 0) / 1000;
+					return { known: true, ...evaluateBudget(record, { tokens: health.spend.input_tokens + health.spend.output_tokens, costUsd: health.spend.cost_usd, wallS: firstMs === null ? 0 : (now - firstMs) / 1000, activeS }) };
+				}
+				const node = health.nodes.find((candidate) => `phase:${candidate.node_id}` === record.scope);
+				if (node === undefined || node.first_ms === null || node.last_ms === null) return { known: false, ...evaluateBudget(record, { tokens: 0, costUsd: 0, wallS: 0, activeS: 0 }) };
+				return { known: true, ...evaluateBudget(record, { tokens: node.tokens, costUsd: node.cost_usd, wallS: ((node.landed ? node.last_ms : now) - node.first_ms) / 1000, activeS: (node.last_ms - node.first_ms) / 1000 }) };
+			});
+			const exceeded = budgets.filter((budget) => budget.state === "exceeded");
+			const state = exceeded.length > 0 ? "exceeded" : budgets.some((budget) => budget.state === "warn") ? "warn" : "ok";
+			const advice: string[] = [];
+			if (input.advise === true) {
+				for (const budget of exceeded) advice.push(await this.writeHaltAdvice(input.graph_id, budgetHaltSignature(input.graph_id, budget), `loop ${input.graph_id}: over budget (${budget.scope})`, { convergence: "over-budget", scope: budget.scope, binding: budget.binding, node_id: budget.scope === "loop" ? null : budget.scope.slice(6), reason: `${budget.scope} budget exceeded on ${budget.binding}; stop at the next phase seam` }));
+			}
+			return { status: 200, body: { ok: true, graph_id: input.graph_id, budgets, state, halt_at: exceeded.length > 0 ? "next-seam" : null, advice } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-budget.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J2:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

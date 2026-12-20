@@ -1648,6 +1648,36 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-G15:end
+	// phase-J2:begin
+	if (substrate.config.loopBudget) {
+		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"loop_budget_set",
+			{
+				title: "Set a loop's or a phase's budget",
+				description:
+					"J2 (F35): a budget for a whole loop (graph_id) or one phase (node_id): max_tokens, max_cost_usd and/or max_wall_s (elapsed seconds since the loop's, or the phase's, first transition). Replaces the scope's earlier budget; `clear: true` removes it. " +
+					"One reserved loop.budget.set note on the loop's own chain, attributed to your surface. The runner enforces it at phase seams (loop_budget); nothing is stopped mid-phase.",
+				inputSchema: { graph_id: z.string(), node_id: z.string().optional(), max_tokens: z.number().int().positive().optional(), max_cost_usd: z.number().positive().optional(), max_wall_s: z.number().int().positive().optional(), clear: z.boolean().optional() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => budgetReply(await substrate.loopBudgetSetReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"loop_budget",
+			{
+				title: "How much of its budget has a loop spent",
+				description:
+					"J2 (F35): each budget of a loop (or of one phase with node_id) against what the ledger shows was spent (J1's fold): used, remaining, burn per active second and seconds to each limit, and a state: ok, warn (80 % of a limit) " +
+					"or exceeded. Exceeded means halt_at next-seam: stop at the next phase boundary, not mid-phase. With `advise: true` an exceeded budget also writes one loop.halt.advised note (once per loop, scope and limit). " +
+					"A graph too large for one bounded read is refused rather than judged on a prefix. A read (the note is idempotent).",
+				inputSchema: { graph_id: z.string(), node_id: z.string().optional(), advise: z.boolean().optional() },
+				annotations: { readOnlyHint: false, idempotentHint: true },
+			},
+			async (args) => budgetReply(await substrate.loopBudgetReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J2:end
 	// phase-J1:begin
 	if (substrate.config.loopHealth.enabled) {
 		const healthReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
