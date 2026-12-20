@@ -1720,6 +1720,38 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J5:end
+	// phase-J6:begin
+	if (substrate.config.diffRisk) {
+		const riskReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		const filesSchema = z.array(z.object({ path: z.string(), additions: z.number().int().min(0), deletions: z.number().int().min(0) })).min(1).max(500);
+		server.registerTool(
+			"diff_risk_record",
+			{
+				title: "Record a gate run on a change",
+				description:
+					"J6 (F33): one gate run on one change: ref (a PR url, branch or sha), gate (a short name such as ci or review), outcome pass or fail, the change's files with their line counts and optionally repo and a short reason. " +
+					"The change is reduced to a coarse shape (size, file count, risk classes: migration, ci, deps, config, docs-only, tests-only); paths are never stored. The first outcome per change and gate is the observation: a retry is a no-op. " +
+					"One reserved diff.risk.record note on the diff-risk chain, attributed to your surface.",
+				inputSchema: { ref: z.string(), gate: z.string(), outcome: z.enum(["pass", "fail"]), files: filesSchema, repo: z.string().optional(), reason: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => riskReply(await substrate.diffRiskRecordReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"diff_risk",
+			{
+				title: "How risky has a change like this been",
+				description:
+					"J6 (F33): at dispatch, what a change's shape has drawn at the gates before: its failure rate, the baseline, the lift over it, the breakdown by gate and a strictness advice: strict (fails at least 30 % and 1.5x the baseline), relaxed " +
+					"(at most half the baseline), normal, or insufficient (fewer than 8 observations: no recommendation). It rests on the exact shape when it has enough observations, else on size and risk classes alone, and says which (basis). " +
+					"Pass the change's files; optionally gate and repo. The newest 500 gate runs are read. A read.",
+				inputSchema: { files: filesSchema, gate: z.string().optional(), repo: z.string().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => riskReply(await substrate.diffRiskReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J6:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });

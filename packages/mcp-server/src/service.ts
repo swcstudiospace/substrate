@@ -157,6 +157,9 @@ import { foldVerdicts, integrityProblem as verdictIntegrityProblem, parseRecord 
 // phase-J5:begin
 import { findPrecedents, PRECEDENT_APPLIED_ACTION, PRECEDENT_SESSION_PREFIX, type PrecedentRow } from "./gate-precedent.ts";
 // phase-J5:end
+// phase-J6:begin
+import { adviseStrictness as adviseDiffRisk, DIFF_RISK_ACTION, DIFF_RISK_SESSION, DIFF_RISK_WINDOW, foldObservations, type Observation, parseFiles as parseDiffRiskFiles, parseRecordInput as parseDiffRiskInput, shapeOf as shapeOfDiff } from "./diff-risk.ts";
+// phase-J6:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -4991,6 +4994,76 @@ export class Substrate {
 		}
 	}
 	// phase-J5:end
+
+	// phase-J6:begin
+	/** The observations of the newest {@link DIFF_RISK_WINDOW} gate runs, as the chain stands. */
+	private async diffRiskObservations(): Promise<{ observations: Observation[] } | null> {
+		const read = await this.queryEvents({ session_id: DIFF_RISK_SESSION, order: "desc", include_payload: true, limit: DIFF_RISK_WINDOW });
+		if (read.error !== undefined) return null;
+		return { observations: foldObservations(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }))) };
+	}
+
+	/**
+	 * `diff_risk_record` (J6, F33): records one gate run on one change: the change's shape (from its file list), the gate and the outcome. The first outcome per change and gate is the observation;
+	 * a retry of the same gate on the same change is a no-op. One reserved `diff.risk.record` note on the chain `diff-risk`, attributed to the caller's surface. A repository named must be granted.
+	 */
+	async diffRiskRecordReply(caller: { surface: Surface | null }, input: { ref?: unknown; gate?: unknown; outcome?: unknown; repo?: unknown; reason?: unknown; files?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.diffRisk) return { status: 503, body: { ok: false, error: "diff-risk.disabled", problem: "diff-risk memory is off: set SUBSTRATE_DIFF_RISK=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "diff-risk.unauthenticated", problem: "a gate run is recorded by an authenticated surface" } };
+		const parsed = parseDiffRiskInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "diff-risk.invalid", problem: parsed.problem } };
+		if (parsed.repo !== null && (await this.scopedRepoRefusal("diff_risk_record", caller.surface, parsed.repo, false)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
+		const shape = shapeOfDiff(parsed.files);
+		return this.withSessionTurn("diff-risk-record", async () => {
+			try {
+				const known = await this.diffRiskObservations();
+				if (known === null) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observations could not be read" } };
+				if (known.observations.some((observation) => observation.ref === parsed.ref && observation.gate === parsed.gate)) return { status: 200, body: { ok: true, deduplicated: true, shape: shape.key } };
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `diff risk: ${parsed.gate} ${parsed.outcome} on a ${shape.key} change`, session_id: DIFF_RISK_SESSION, payload: { action: DIFF_RISK_ACTION, ref: parsed.ref, gate: parsed.gate, outcome: parsed.outcome, repo: parsed.repo, key: shape.key, coarse_key: shape.coarse_key, size: shape.size, files: shape.files, classes: shape.classes, changed_lines: shape.changed_lines, file_count: shape.file_count, ...(parsed.reason === null ? {} : { reason: parsed.reason }) } });
+				if (!written.stored) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observation could not be stored" } };
+				return { status: 200, body: { ok: true, deduplicated: false, shape: shape.key } };
+			} catch (cause) {
+				return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+			}
+		});
+	}
+
+	/**
+	 * `diff_risk` (J6, F33): at dispatch, what a change's shape has drawn before: its failure rate against the baseline, by gate, and a strictness advice (strict, normal, relaxed, or insufficient below
+	 * eight observations). The advice rests on the exact shape when it has enough observations, else on size and risk classes alone, and says which. Under repository scope only observations of
+	 * granted repositories (or of no repository) count; `repo` narrows to one. The newest 500 gate runs are read.
+	 */
+	async diffRiskReply(caller: { surface: Surface | null }, input: { files?: unknown; gate?: unknown; repo?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.diffRisk) return { status: 503, body: { ok: false, error: "diff-risk.disabled", problem: "diff-risk memory is off: set SUBSTRATE_DIFF_RISK=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "diff-risk.unauthenticated", problem: "diff risk is read under an authenticated surface" } };
+		const files = parseDiffRiskFiles(input.files);
+		if (!files.ok) return { status: 400, body: { ok: false, error: "diff-risk.invalid", problem: files.problem } };
+		if (input.gate !== undefined && (typeof input.gate !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(input.gate))) return { status: 400, body: { ok: false, error: "diff-risk.invalid", problem: "gate must be a short lowercase gate name" } };
+		if (input.repo !== undefined && (typeof input.repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repo))) return { status: 400, body: { ok: false, error: "diff-risk.invalid", problem: "repo must be owner/name" } };
+		try {
+			const known = await this.diffRiskObservations();
+			if (known === null) return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: "the observations could not be read" } };
+			const memo = new Map<string, boolean>();
+			const seen: Observation[] = [];
+			for (const observation of known.observations) {
+				if (typeof input.repo === "string" && observation.repo !== input.repo) continue;
+				if (observation.repo !== null && this.config.repoScope.enforced) {
+					let allowed = memo.get(observation.repo);
+					if (allowed === undefined) {
+						allowed = (await this.scopedRepoRefusal("diff_risk", caller.surface, observation.repo, false)) === null;
+						memo.set(observation.repo, allowed);
+					}
+					if (!allowed) continue;
+				}
+				seen.push(observation);
+			}
+			const advice = adviseDiffRisk(shapeOfDiff(files.files), seen, typeof input.gate === "string" ? input.gate : undefined);
+			return { status: 200, body: { ok: true, ...advice, window: DIFF_RISK_WINDOW } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "diff-risk.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J6:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

@@ -94,6 +94,9 @@ import { loopBudgetFromEnv } from "./loop-budget.ts";
 // phase-J5:begin
 import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
+// phase-J6:begin
+import { diffRiskFromEnv } from "./diff-risk.ts";
+// phase-J6:end
 // phase-J3:begin
 import { loopReplayFromEnv } from "./loop-replay-trace.ts";
 // phase-J3:end
@@ -981,6 +984,10 @@ export interface SubstrateConfig {
 	/** J5: gate precedent over the HTIL bus (F30). Off by default (`SUBSTRATE_GATE_PRECEDENT`). */
 	gatePrecedent: boolean;
 	// phase-J5:end
+	// phase-J6:begin
+	/** J6: diff-risk memory (F33). Off by default (`SUBSTRATE_DIFF_RISK`). */
+	diffRisk: boolean;
+	// phase-J6:end
 	// phase-J3:begin
 	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
 	loopReplay: boolean;
@@ -1872,6 +1879,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J5:begin
 		gatePrecedent: gatePrecedentFromEnv(env.SUBSTRATE_GATE_PRECEDENT),
 		// phase-J5:end
+		// phase-J6:begin
+		diffRisk: diffRiskFromEnv(env.SUBSTRATE_DIFF_RISK),
+		// phase-J6:end
 		// phase-J3:begin
 		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
 		// phase-J3:end
