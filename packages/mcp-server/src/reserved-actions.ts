@@ -39,6 +39,7 @@ import { PRECEDENT_APPLIED_ACTION } from "./gate-precedent.ts";
 import { DIFF_RISK_ACTION } from "./diff-risk.ts";
 import { FAILURE_ACTION } from "./failure-modes.ts";
 import { BUDGET_SET_ACTION } from "./loop-budget.ts";
+import { DEPENDENCY_ACTION } from "./loop-dependencies.ts";
 import { HALT_ADVISED_ACTION } from "./loop-health.ts";
 import { LEASE_ACQUIRE_ACTION, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_VIOLATION_ACTION } from "./aggregate-lease.ts";
 import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
@@ -58,6 +59,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	DIFF_RISK_ACTION,
 	FAILURE_ACTION,
 	BUDGET_SET_ACTION,
+	DEPENDENCY_ACTION,
 	HALT_ADVISED_ACTION,
 	LEASE_ACQUIRE_ACTION,
 	LEASE_RENEW_ACTION,
