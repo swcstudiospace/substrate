@@ -563,6 +563,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G16:begin
 	{ name: "SUBSTRATE_EVENT_BATCH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_emit_batch is not registered and the emit path is unchanged", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: false, doc: "docs/event-batch.md" },
 	// phase-G16:end
+	// phase-G13:begin
+	{ name: "SUBSTRATE_EVENT_GATE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits are redacted at ingest exactly as before and no defect notes are written", readBy: "mcp-server/config.ts, mcp-server/event-gate.ts", documented: false, doc: "docs/event-gate.md" },
+	// phase-G13:end
 	{ name: "SOLANA_CLI", kind: "path", plane: "ledger", default: "the solana CLI install path", allowed: "binary", unset: "the built-in path", readBy: "mcp-server/config.ts", documented: true },
 	{ name: "SUBSTRATE_LOOP_ANCHOR", kind: "toggle", plane: "ledger", default: "on", allowed: "1 | true | yes | on (case-insensitive; anything else is off)", unset: "off: submitAnchorBatch never calls the submitter and answers dryRun: true; on: one gate batch anchors per call through the memo path", readBy: "mcp-server/loop-anchor-submit.ts", documented: false, doc: "docs/config-reference.md" },
 	{ name: "SUBSTRATE_VERIFY_TIMEOUT_MS", kind: "number", plane: "ledger", default: "30000", allowed: "positive ms", unset: "30000 ms", readBy: "mcp-server/config.ts", documented: true },

@@ -79,6 +79,9 @@ import { eventSeqFromEnv } from "./event-seq.ts";
 // phase-G4:begin
 import { eventIdDeterministicFromEnv } from "./event-id.ts";
 // phase-G4:end
+// phase-G13:begin
+import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
+// phase-G13:end
 // phase-F21:end
 // phase-F22:begin
 import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
@@ -916,6 +919,10 @@ export interface SubstrateConfig {
 	/** G16: `events_emit_batch`, an atomic multi-event write. Off by default (`SUBSTRATE_EVENT_BATCH`). */
 	eventBatch: boolean;
 	// phase-G16:end
+	// phase-G13:begin
+	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
+	eventGate: EventGateMode;
+	// phase-G13:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1748,6 +1755,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G16:begin
 		eventBatch: (env.SUBSTRATE_EVENT_BATCH?.trim().toLowerCase() ?? "") === "on",
 		// phase-G16:end
+		// phase-G13:begin
+		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
+		// phase-G13:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
