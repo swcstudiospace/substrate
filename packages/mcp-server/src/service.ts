@@ -133,6 +133,9 @@ import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G14:begin
 import { ACK_READ_LIMIT, ackSession, countByOutcome, EVENT_ACK_ACTION, foldAcks, isRepeat, parseAck } from "./event-ack.ts";
 // phase-G14:end
+// phase-G6:begin
+import { CONSUMER_READ_LIMIT, CONSUMER_REGISTER_ACTION, CONSUMER_REGISTRY_SESSION, CONSUMER_RETIRE_ACTION, foldConsumers, isUnchanged as consumerUnchanged, parseRegister as parseConsumerRegister, withOrphans } from "./consumer-registry.ts";
+// phase-G6:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -4029,6 +4032,71 @@ export class Substrate {
 		return { status: 200, body: { ok: true, event_id: id, acked: acks.length > 0, counts: countByOutcome(acks), acks } };
 	}
 	// phase-G14:end
+	// phase-G6:begin
+	private async registryConsumers(): Promise<{ consumers: ReturnType<typeof foldConsumers>; partial: boolean } | null> {
+		const read = await this.queryEvents({ session_id: CONSUMER_REGISTRY_SESSION, order: "desc", include_payload: true, limit: CONSUMER_READ_LIMIT });
+		if (read.error !== undefined) return null;
+		// Oldest first in chain order, not by the clock: two notes can share a millisecond.
+		const rows = inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }));
+		return { consumers: foldConsumers(rows), partial: read.truncated };
+	}
+
+	private programmeRegistration(programme: string): { owner: string } | null {
+		const registered = this.config.memoryScope.registry.get(`graph:${programme}`);
+		return registered !== undefined && registered.kind === "programme" ? { owner: registered.owner } : null;
+	}
+
+	/**
+	 * `consumer_register` (G6, SPE-52823): a consumer of the ledger says who it is, which registered programme it serves and what it is for. One note on the registry chain,
+	 * attributed to the caller's surface. The programme must be a registered programme board scope (F14), and the caller its owner, a surface granted read on it, or an operator.
+	 * Registering what is already recorded writes nothing; a change is a new note and the latest wins.
+	 */
+	async registerConsumer(caller: { surface: Surface | null; isOperator: boolean }, input: { name?: unknown; programme?: unknown; purpose?: unknown; kinds?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "a consumer is registered under an authenticated surface" } };
+		const parsed = parseConsumerRegister(input, EVENT_KINDS);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: parsed.problem } };
+		const reg = parsed.value;
+		const programme = this.programmeRegistration(reg.programme);
+		if (programme === null) return { status: 400, body: { ok: false, error: "consumers.programme-unregistered", problem: `programme ${reg.programme} is not a registered programme board scope` } };
+		if (!(caller.isOperator || programme.owner === caller.surface || this.memoryScopeAllows(caller.surface, `graph:${reg.programme}`, "read"))) return { status: 403, body: { ok: false, error: "consumers.not-a-participant", problem: `${caller.surface} is neither the owner of programme ${reg.programme} nor granted on its board` } };
+		const current = await this.registryConsumers();
+		if (current === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read, so nothing was recorded" } };
+		const held = current.consumers.find((consumer) => consumer.surface === caller.surface && consumer.name === reg.name);
+		if (consumerUnchanged(held, reg)) return { status: 200, body: { ok: true, deduplicated: true, consumer: { surface: caller.surface, ...reg } } };
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `consumer ${reg.name} registered under programme ${reg.programme}`, session_id: CONSUMER_REGISTRY_SESSION, payload: { action: CONSUMER_REGISTER_ACTION, name: reg.name, programme: reg.programme, purpose: reg.purpose, kinds: reg.kinds } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registration could not be stored", ...(written.error === undefined ? {} : { detail: written.error }) } };
+		return { status: 200, body: { ok: true, deduplicated: false, consumer: { surface: caller.surface, ...reg }, registered_by_event: written.event.id } };
+	}
+
+	/** `consumer_retire` (G6): a consumer is withdrawn from the registry. Its own surface, or an operator naming `surface`. Nothing it recorded is erased. */
+	async retireConsumer(caller: { surface: Surface | null; isOperator: boolean }, input: { name?: unknown; surface?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "consumers.unauthenticated", problem: "a consumer is retired under an authenticated surface" } };
+		const named = parseConsumerRegister({ name: input.name, programme: "x", purpose: "retiring this consumer" }, EVENT_KINDS);
+		if (!named.ok) return { status: 400, body: { ok: false, error: "consumers.invalid", problem: named.problem } };
+		const owner = input.surface === undefined ? caller.surface : oneOf<Surface>("surface", SURFACES, input.surface);
+		if (owner === undefined || (owner !== caller.surface && !caller.isOperator)) return { status: 404, body: { ok: false, error: "not-found" } };
+		const current = await this.registryConsumers();
+		if (current === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read, so nothing was recorded" } };
+		const held = current.consumers.find((consumer) => consumer.surface === owner && consumer.name === named.value.name);
+		if (held === undefined) return { status: 404, body: { ok: false, error: "not-found" } };
+		if (held.retired_at !== null) return { status: 200, body: { ok: true, deduplicated: true, name: held.name, surface: held.surface } };
+		const written = await this.emit({ surface: owner, kind: "note", summary: `consumer ${held.name} retired`, session_id: CONSUMER_REGISTRY_SESSION, payload: { action: CONSUMER_RETIRE_ACTION, name: held.name, by: caller.surface } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the retirement could not be stored" } };
+		return { status: 200, body: { ok: true, deduplicated: false, name: held.name, surface: held.surface } };
+	}
+
+	/** `consumer_list` (G6): the registered consumers, optionally of one programme, each marked when its programme is no longer registered. A read. */
+	async listConsumers(_caller: { surface: Surface | null }, input: { programme?: unknown; include_retired?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.consumers) return { status: 503, body: { ok: false, error: "consumers.disabled", problem: "the subscriber registry is off: set SUBSTRATE_CONSUMERS=on" } };
+		const programme = typeof input.programme === "string" ? input.programme : undefined;
+		const current = await this.registryConsumers();
+		if (current === null) return { status: 503, body: { ok: false, error: "consumers.unavailable", problem: "the registry could not be read" } };
+		const listed = withOrphans(current.consumers.filter((consumer) => (programme === undefined || consumer.programme === programme) && (input.include_retired === true || consumer.retired_at === null)), (name) => this.programmeRegistration(name) !== null);
+		return { status: 200, body: { ok: true, consumers: listed, orphans: listed.filter((consumer) => !consumer.programme_registered && consumer.retired_at === null).map((consumer) => `${consumer.surface}/${consumer.name}`), ...(current.partial ? { partial: true } : {}) } };
+	}
+	// phase-G6:end
 
 	// phase-G13:begin
 	/**

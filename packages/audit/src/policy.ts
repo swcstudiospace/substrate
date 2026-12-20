@@ -212,6 +212,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// G14 (SPE-52831): an acknowledgement is one ledger note, and its read is a bounded read of one chain; both fail open like `events_emit`.
 	"events_ack",
 	"events_acks",
+	// G6 (SPE-52823): registering or retiring a consumer is one ledger note and its list a bounded read of one chain; all three fail open like `events_emit`.
+	"consumer_register",
+	"consumer_retire",
+	"consumer_list",
 	// REST routes, named as `server.ts` audits them.
 	"brief",
 	"events",
