@@ -572,6 +572,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J5:begin
 	{ name: "SUBSTRATE_GATE_PRECEDENT", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: gate_precedent and gate_precedent_record are not registered", readBy: "mcp-server/config.ts, mcp-server/gate-precedent.ts", documented: false, doc: "docs/gate-precedent.md" },
 	// phase-J5:end
+	// phase-J6:begin
+	{ name: "SUBSTRATE_DIFF_RISK", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: diff_risk_record and diff_risk are not registered", readBy: "mcp-server/config.ts, mcp-server/diff-risk.ts", documented: false, doc: "docs/diff-risk.md" },
+	// phase-J6:end
 	// phase-J2:begin
 	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
 	// phase-J2:end

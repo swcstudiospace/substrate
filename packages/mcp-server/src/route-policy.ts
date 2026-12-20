@@ -92,6 +92,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	gate_precedent: GATED("gatePrecedentReply: only rulings of a graph whose repository the caller is granted are considered"),
 	gate_precedent_record: GATED("gatePrecedentRecordReply: the graph's repository must be granted and every cited ruling visible to the caller"),
 	// phase-J5:end
+	// phase-J6:begin
+	diff_risk_record: GATED("diffRiskRecordReply: a repository named must be granted; attributed to the caller's surface"),
+	diff_risk: GATED("diffRiskReply: only observations of granted repositories (or of none) are counted"),
+	// phase-J6:end
 	// phase-J2:begin
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
 	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),
