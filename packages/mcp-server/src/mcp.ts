@@ -1463,6 +1463,41 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	}
 	// phase-G16:end
 
+	// phase-G14:begin
+	if (substrate.config.eventAck) {
+		const ackReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"events_ack",
+			{
+				title: "Acknowledge an event: applied, declined or failed",
+				description:
+					"G14: say what your consumer did with a ledger event, so \"was it acted on?\" is a query. outcome is applied, declined or failed; declined and failed need a reason (redacted, 240 characters). " +
+					"It is one note on the event's own chain, attributed to your surface and chained like any event; consumer names which of your consumers is answering (default `default`). " +
+					"Saying again what your latest word already says writes nothing. The event must exist and its repository must be granted to you; any other refusal is not-found. " +
+					"Read the result back with events_acks.",
+				inputSchema: {
+					event_id: z.string().describe("The event's id (evt_ and 32 hex characters)."),
+					outcome: z.enum(["applied", "declined", "failed"]),
+					reason: z.string().optional(),
+					consumer: z.string().optional().describe("Lowercase name, up to 64 characters; default `default`."),
+				},
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => ackReply(await substrate.ackEvent({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"events_acks",
+			{
+				title: "Who acted on an event",
+				description: "G14: the acknowledgements of one event: each surface and consumer at its latest word (applied, declined or failed, with its reason and time), and the counts. Empty `acks` and `acked: false` mean nobody has said. A read.",
+				inputSchema: { event_id: z.string() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => ackReply(await substrate.eventAcks({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-G14:end
+
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and
 	 * replaying it writes to the ledger. Refused with the reason rather than silently empty, so a non-operator

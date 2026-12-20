@@ -660,6 +660,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_rollback_commit",
 	"events_emit",
 	"events_emit_batch",
+	"events_ack",
+	"events_acks",
 	"events_query",
 	"events_verify",
 	"events_dead_letter_list",

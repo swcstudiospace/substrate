@@ -31,11 +31,13 @@ import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
 import { FORGET_BATCH_ACTION } from "./session-rollback.ts";
 import { LOOP_PHASE_SNAPSHOT_ACTION } from "./loop-phase-checkpoint.ts";
+import { EVENT_ACK_ACTION } from "./event-ack.ts";
 import { EVENT_GATE_ACTION } from "./event-gate.ts";
 import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ANCHOR_SIGNER_ROTATE_ACTION,
+	EVENT_ACK_ACTION,
 	EVENT_GATE_ACTION,
 	PHASE_STAGED_ACTION,
 	PHASE_DELIVERED_ACTION,

@@ -82,6 +82,9 @@ import { eventIdDeterministicFromEnv } from "./event-id.ts";
 // phase-G13:begin
 import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G13:end
+// phase-G14:begin
+import { eventAckFromEnv } from "./event-ack.ts";
+// phase-G14:end
 // phase-F21:end
 // phase-F22:begin
 import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
@@ -923,6 +926,10 @@ export interface SubstrateConfig {
 	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
 	eventGate: EventGateMode;
 	// phase-G13:end
+	// phase-G14:begin
+	/** G14: `events_ack` and `events_acks`. Off by default (`SUBSTRATE_EVENT_ACK`). */
+	eventAck: boolean;
+	// phase-G14:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1758,6 +1765,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
 		// phase-G13:end
+		// phase-G14:begin
+		eventAck: eventAckFromEnv(env.SUBSTRATE_EVENT_ACK),
+		// phase-G14:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),

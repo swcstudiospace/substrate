@@ -130,6 +130,9 @@ import { createEventBus, type EventBus, type EventBusClient, type EventBusStats,
 // phase-G5:begin
 import { nextSeq, seqOf, seqReport } from "./event-seq.ts";
 // phase-G5:end
+// phase-G14:begin
+import { ACK_READ_LIMIT, ackSession, countByOutcome, EVENT_ACK_ACTION, foldAcks, isRepeat, parseAck } from "./event-ack.ts";
+// phase-G14:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -3962,6 +3965,70 @@ export class Substrate {
 		if (result.stored && this.config.loopCheckpoint !== "off" && result.event.graph_id !== undefined && result.event.graph_id !== null && result.event.payload?.["action"] === "loop.transition") this.queueLoopSnapshot(result.event.graph_id, result.event.id);
 		// phase-F21:end
 	}
+
+	// phase-G14:begin
+	private async ackedEventRow(eventId: string): Promise<{ row: Record<string, unknown> } | { error: "unavailable" } | null> {
+		if (!this.greptime) return { error: "unavailable" };
+		try {
+			const row = (await this.greptime.eventsByIds([eventId])).find((candidate) => candidate["id"] === eventId);
+			return row === undefined ? null : { row };
+		} catch {
+			return { error: "unavailable" };
+		}
+	}
+
+	private async ackRows(eventId: string): Promise<Array<{ surface: string; ts: string; payload: Record<string, unknown> }> | null> {
+		const read = await this.queryEvents({ session_id: ackSession(eventId), order: "desc", include_payload: true, limit: ACK_READ_LIMIT });
+		if (read.error !== undefined) return null;
+		// Oldest first in chain order, not by the clock: two acknowledgements can share a millisecond.
+		return inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} }));
+	}
+
+	/**
+	 * `events_ack` (G14, SPE-52831): a consumer says what it did with an event: applied, declined or failed, with a reason. It is one note on the event's own chain
+	 * (`ack:<event id>`), attributed to the caller's surface. The event must exist and, under repository scoping, its repository must be granted; every refusal about the
+	 * event answers the same not-found. Saying again what the latest word already says writes nothing.
+	 */
+	async ackEvent(caller: { surface: Surface | null }, input: { event_id?: unknown; outcome?: unknown; reason?: unknown; consumer?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.eventAck) return { status: 503, body: { ok: false, error: "event-ack.disabled", problem: "acknowledgements are off: set SUBSTRATE_EVENT_ACK=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "event-ack.unauthenticated", problem: "an acknowledgement is attributed to an authenticated surface" } };
+		const parsed = parseAck(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "event-ack.invalid", problem: parsed.problem } };
+		const ack = parsed.value;
+		const found = await this.ackedEventRow(ack.event_id);
+		if (found !== null && "error" in found) return { status: 503, body: { ok: false, error: "event-ack.unavailable", problem: "the ledger could not be read, so nothing was recorded" } };
+		const notFound = { status: 404, body: { ok: false, error: "not-found" } };
+		if (found === null) return notFound;
+		const repo = typeof found.row["repo"] === "string" ? found.row["repo"] : null;
+		if ((await this.scopedRepoRefusal("events_ack", caller.surface, repo, false)) !== null) return notFound;
+		const rows = await this.ackRows(ack.event_id);
+		if (rows === null) return { status: 503, body: { ok: false, error: "event-ack.unavailable", problem: "the acknowledgements could not be read, so nothing was recorded" } };
+		const latest = foldAcks(rows).find((entry) => entry.surface === caller.surface && entry.consumer === ack.consumer);
+		if (isRepeat(latest, ack)) return { status: 200, body: { ok: true, deduplicated: true, event_id: ack.event_id, outcome: ack.outcome, consumer: ack.consumer } };
+		const graphId = typeof found.row["graph_id"] === "string" ? found.row["graph_id"] : undefined;
+		const written = await this.emit({ surface: caller.surface, kind: "note", summary: `event ${ack.event_id} ${ack.outcome} by ${ack.consumer}`, session_id: ackSession(ack.event_id), ...(repo === null ? {} : { repo }), ...(graphId === undefined ? {} : { graph_id: graphId }), payload: { action: EVENT_ACK_ACTION, event_id: ack.event_id, outcome: ack.outcome, reason: ack.reason, consumer: ack.consumer } });
+		if (!written.stored) return { status: 503, body: { ok: false, error: "event-ack.unavailable", problem: "the acknowledgement could not be stored", ...(written.error === undefined ? {} : { detail: written.error }) } };
+		return { status: 200, body: { ok: true, deduplicated: false, event_id: ack.event_id, outcome: ack.outcome, consumer: ack.consumer, ack_event_id: written.event.id } };
+	}
+
+	/** `events_acks` (G14): who has said what about one event, each surface and consumer at its latest word, with the counts. A read. */
+	async eventAcks(caller: { surface: Surface | null }, input: { event_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.eventAck) return { status: 503, body: { ok: false, error: "event-ack.disabled", problem: "acknowledgements are off: set SUBSTRATE_EVENT_ACK=on" } };
+		const parsed = parseAck({ event_id: input.event_id, outcome: "applied" });
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "event-ack.invalid", problem: parsed.problem } };
+		const id = parsed.value.event_id;
+		const found = await this.ackedEventRow(id);
+		if (found !== null && "error" in found) return { status: 503, body: { ok: false, error: "event-ack.unavailable", problem: "the ledger could not be read" } };
+		const notFound = { status: 404, body: { ok: false, error: "not-found" } };
+		if (found === null) return notFound;
+		const repo = typeof found.row["repo"] === "string" ? found.row["repo"] : null;
+		if ((await this.scopedRepoRefusal("events_acks", caller.surface, repo, false)) !== null) return notFound;
+		const rows = await this.ackRows(id);
+		if (rows === null) return { status: 503, body: { ok: false, error: "event-ack.unavailable", problem: "the acknowledgements could not be read" } };
+		const acks = foldAcks(rows);
+		return { status: 200, body: { ok: true, event_id: id, acked: acks.length > 0, counts: countByOutcome(acks), acks } };
+	}
+	// phase-G14:end
 
 	// phase-G13:begin
 	/**
