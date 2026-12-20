@@ -154,6 +154,9 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 // phase-G15:begin
 import { clampTtl, foldLease, isLive, LEASE_ACQUIRE_ACTION, LEASE_READ_LIMIT, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_SESSION_PREFIX, leaseRefusalText, leaseSessionOf, type LeaseRow, type LeaseState, violationPayload, writerVerdict } from "./aggregate-lease.ts";
 // phase-G15:end
+// phase-G8:begin
+import { dragonflyStreamBackend, parseCount as parseStreamCount, parsePosition, positionBefore, type StreamBackend, type StreamStats } from "./event-stream.ts";
+// phase-G8:end
 // phase-G11:begin
 import { checkPayload, describeSchemas, schemaDefectPayload, schemaRefusalText, schemaRefuses } from "./event-schema.ts";
 // phase-G11:end
@@ -2165,6 +2168,10 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	// phase-G8:begin
+	private readonly eventStream: StreamBackend | null;
+	private readonly streamStats: StreamStats = { appended: 0, failed: 0, last_error: null };
+	// phase-G8:end
 	// phase-G1:begin
 	/** G1: announcements this process fed the outbox, the sweep's timer and its place in the ledger's ingest order. */
 	private readonly eventAnnounce: AnnounceStats = newStats();
@@ -2349,6 +2356,10 @@ export class Substrate {
 			/** G1: the outbox the ledger's announcements go to, in place of the one built from the Postgres URL (tests). */
 			fabricOutbox?: FabricOutbox | null;
 			// phase-G1:end
+			// phase-G8:begin
+			/** G8: the stream backend, in place of the Dragonfly one built from the cache endpoint (tests). */
+			eventStream?: StreamBackend | null;
+			// phase-G8:end
 			// phase-114b:end
 			// phase-114c:begin
 			/** MF14: the doc-refresh ingest the producer refreshes through (the CLI builds it over the corpus pipeline). No injection, no producer: the mcp-server cannot import the CLI's writer. */
@@ -2815,6 +2826,9 @@ export class Substrate {
 		};
 		// v1.17 phase 112: the outbox store is built only when both flags allow it. Nothing queries it here; only the relay drains it.
 		this.natsMode = config.fabricDataplane.nats;
+		// phase-G8:begin
+		this.eventStream = stores?.eventStream !== undefined ? stores.eventStream : config.eventStream.enabled && config.dragonflyUrl && config.dragonflyRefused === null ? dragonflyStreamBackend(config.dragonflyUrl, config.cacheConnectTimeoutMs) : null;
+		// phase-G8:end
 		this.fabricOutbox =
 			stores?.fabricOutbox !== undefined
 				? stores.fabricOutbox
@@ -4657,6 +4671,72 @@ export class Substrate {
 		return mode === "enforce" ? { event: normalizeEvent(input, null), stored: false, error: leaseRefusalText(verdict) } : null;
 	}
 	// phase-G15:end
+	// phase-G8:begin
+	/** G8: appends a stored event's identity (id, kind, time) to the ring. Fire-and-forget: a failed append is counted and never thrown into the emit. */
+	private appendToStream(event: SubstrateEvent): void {
+		const stream = this.eventStream;
+		if (stream === null) return;
+		void stream.append({ id: event.id, kind: event.kind, ts: event.ts }, this.config.eventStream.maxLen).then(
+			() => {
+				this.streamStats.appended += 1;
+			},
+			(cause: unknown) => {
+				this.streamStats.failed += 1;
+				this.streamStats.last_error = redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200);
+			},
+		);
+	}
+
+	eventStreamStats(): StreamStats & { enabled: boolean; backend: boolean } {
+		return { ...this.streamStats, enabled: this.config.eventStream.enabled, backend: this.eventStream !== null };
+	}
+
+	/**
+	 * `events_stream_read` (G8, SPE-52825): the stored events after a position in the ring, in the order the substrate stored them. Each ring entry is an id; the event is resolved through the ledger
+	 * and dropped from the answer when the caller may not see its repository (the position still advances past it). `gap: true` means the position is older than the oldest entry the ring still holds:
+	 * entries between may have been trimmed, so resync from the ledger (`consumer_onboard`, `events_query`). Without `after` the read starts at the oldest entry. A read.
+	 */
+	async readEventStream(caller: { surface: Surface | null }, input: { after?: unknown; count?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.eventStream.enabled) return { status: 503, body: { ok: false, error: "event-stream.disabled", problem: "the event stream is off: set SUBSTRATE_EVENT_STREAM=on" } };
+		const stream = this.eventStream;
+		if (stream === null) return { status: 503, body: { ok: false, error: "event-stream.unavailable", problem: "the stream backend is not wired: the cache endpoint (DRAGONFLY_URL) is unset or refused" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "event-stream.unauthenticated", problem: "the stream is read under an authenticated surface" } };
+		const after = parsePosition(input.after);
+		if (!after.ok) return { status: 400, body: { ok: false, error: "event-stream.invalid", problem: after.problem } };
+		const count = parseStreamCount(input.count);
+		if (!count.ok) return { status: 400, body: { ok: false, error: "event-stream.invalid", problem: count.problem } };
+		const greptime = this.greptime;
+		if (!greptime) return { status: 503, body: { ok: false, error: "event-stream.unavailable", problem: "the ledger is not configured, so the entries cannot be resolved" } };
+		try {
+			const entries = await stream.read(after.position, count.count);
+			let gap = false;
+			if (after.position !== null) {
+				const oldest = await stream.oldest();
+				gap = oldest !== null && positionBefore(after.position, oldest.position);
+			}
+			const rows = entries.length === 0 ? [] : await greptime.eventsByIds(entries.map((entry) => entry.id));
+			const byId = new Map(rows.flatMap((row) => (typeof row["id"] === "string" ? [[row["id"], row] as const] : [])));
+			const events: Array<Record<string, unknown>> = [];
+			let hidden = 0;
+			for (const entry of entries) {
+				const event = byId.has(entry.id) ? rowToEvent(byId.get(entry.id) ?? {}) : null;
+				if (event === null) {
+					hidden += 1;
+					continue;
+				}
+				if ((await this.scopedRepoRefusal("events_stream_read", caller.surface, event.repo, false)) !== null) {
+					hidden += 1;
+					continue;
+				}
+				events.push({ position: entry.position, id: event.id, ts: event.ts, surface: event.surface, kind: event.kind, summary: event.summary, session_id: event.session_id, graph_id: event.graph_id, repo: event.repo });
+			}
+			const next = entries.at(-1)?.position ?? after.position;
+			return { status: 200, body: { ok: true, events, next_position: next, gap, skipped: hidden, ring: { max_len: this.config.eventStream.maxLen } } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "event-stream.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-G8:end
 
 	// phase-G11:begin
 	/**
@@ -4822,6 +4902,9 @@ export class Substrate {
 		// phase-G1:begin
 		this.announceEvent(event);
 		// phase-G1:end
+		// phase-G8:begin
+		this.appendToStream(event);
+		// phase-G8:end
 		const bus = this.eventBus;
 		if (bus === null) return;
 		const hint: EventHint = { v: 1, id: event.id, kind: event.kind, surface: event.surface, graph_id: event.graph_id, ts: event.ts };

@@ -97,6 +97,9 @@ import { eventSignFromEnv } from "./event-attest.ts";
 // phase-G1:begin
 import { type EventOutboxSettings, eventOutboxFromEnv } from "./event-outbox.ts";
 // phase-G1:end
+// phase-G8:begin
+import { type EventStreamSettings, eventStreamFromEnv } from "./event-stream.ts";
+// phase-G8:end
 // phase-G18:begin
 import { type RetentionPolicy, retentionFromEnv } from "./retention-plan.ts";
 // phase-G18:end
@@ -967,6 +970,10 @@ export interface SubstrateConfig {
 	/** G1/G2/G3: announce every stored event through the dataplane outbox, and sweep for the ones that were not. Off by default (`SUBSTRATE_EVENT_OUTBOX`). */
 	eventOutbox: EventOutboxSettings;
 	// phase-G1:end
+	// phase-G8:begin
+	/** G8: the Dragonfly Stream hot tier of stored-event identities (`SUBSTRATE_EVENT_STREAM`). Off by default. */
+	eventStream: EventStreamSettings;
+	// phase-G8:end
 	// phase-G18:begin
 	/** G18: the tiered-retention plan report (plan-only; nothing is moved or deleted). Off by default (`SUBSTRATE_RETENTION_PLAN`). */
 	retentionPlan: RetentionPolicy;
@@ -1832,6 +1839,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G12:end
 		// phase-G1:begin
 		eventOutbox: eventOutboxFromEnv(env),
+		// phase-G8:begin
+		eventStream: eventStreamFromEnv(env),
+		// phase-G8:end
 		// phase-G18:begin
 		retentionPlan: retentionFromEnv(env),
 		// phase-G18:end
