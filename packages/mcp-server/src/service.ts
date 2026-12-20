@@ -148,6 +148,9 @@ import { attestationBody, eventIntact, parseIds as parseAttestIds } from "./even
 // phase-G1:begin
 import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, SWEEP_BATCH, EVENT_OUTBOX_LOOKBACK_MS } from "./event-outbox.ts";
 // phase-G1:end
+// phase-G19:begin
+import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
+// phase-G19:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -4422,6 +4425,119 @@ export class Substrate {
 	}
 	// phase-G17:end
 
+	// phase-G19:begin
+	private readonly drillResults = new Map<DrillName, DrillResult>();
+	private readonly drillThrottle = new DivergenceThrottle();
+	private drillTimer: ReturnType<typeof setInterval> | null = null;
+
+	/**
+	 * G19: runs one drill (or all) and records the result. A drill is a bounded diff of derived state against the ledger; a divergence is written once per signature per hour as a `drill.divergence`
+	 * warning note (rule names, refs and counts, never event content). A drill whose subject is off is `applicable: false`; one that cannot read what it needs reports `error` and is not ok.
+	 */
+	async runDrills(only?: DrillName): Promise<DrillResult[]> {
+		const names = only === undefined ? [...DRILL_NAMES] : [only];
+		const results: DrillResult[] = [];
+		for (const name of names) {
+			const at = new Date().toISOString();
+			let result: DrillResult;
+			try {
+				result = await this.runDrill(name, at);
+			} catch (cause) {
+				result = { drill: name, ok: false, applicable: true, checked: 0, divergences: [], error: redact(String(cause)).slice(0, 200), at };
+			}
+			this.drillResults.set(name, result);
+			results.push(result);
+			if (result.applicable && !result.ok && this.drillThrottle.shouldReport(signatureOf(result), Date.now())) {
+				await this.emit({ surface: "substrate", kind: "warning", summary: `drill ${name} found ${result.divergences.length > 0 ? `${result.divergences.length} divergence(s)` : "a problem"}`, session_id: "drills", payload: { action: DRILL_DIVERGENCE_ACTION, drill: name, checked: result.checked, divergences: result.divergences.slice(0, DRILL_MAX_DIVERGENCES), more: Math.max(0, result.divergences.length - DRILL_MAX_DIVERGENCES), ...(result.error === undefined ? {} : { error: result.error }) } }).catch(() => null);
+			}
+		}
+		return results;
+	}
+
+	drillStatus(): { enabled: boolean; interval_s: number; results: DrillResult[] } {
+		return { enabled: this.config.drills.enabled, interval_s: this.config.drills.intervalS, results: DRILL_NAMES.flatMap((name) => this.drillResults.get(name) ?? []) };
+	}
+
+	private async runDrill(name: DrillName, at: string): Promise<DrillResult> {
+		const greptime = this.greptime;
+		if (greptime === null) return notApplicable(name, at, "the ledger is not configured");
+		if (name === "event-outbox") {
+			if (!this.config.eventOutbox.enabled || this.fabricOutbox === null) return notApplicable(name, at, "the event outbox is off or not wired");
+			const swept = await this.reconcileEventOutbox();
+			const divergences = swept.missing > 0 ? [{ ref: "events", detail: `${swept.missing} stored events had no announcement (${swept.repaired} repaired, ${swept.failed} failed)` }] : [];
+			return { drill: name, ok: swept.ok && swept.missing === 0, applicable: true, checked: swept.examined, divergences, ...(swept.error === undefined ? {} : { error: swept.error }), at };
+		}
+		if (name === "loop-snapshot") {
+			if (this.config.loopCheckpoint === "off") return notApplicable(name, at, "loop checkpointing is off");
+			const recent = await this.queryEvents({ kind: "note", since: new Date(Date.now() - 6 * 3_600_000).toISOString(), order: "desc", limit: MAX_QUERY_LIMIT });
+			if (recent.error !== undefined) return { drill: name, ok: false, applicable: true, checked: 0, divergences: [], error: "the ledger could not be read", at };
+			const graphs = [...new Set(recent.events.flatMap((event) => (event.session_id?.startsWith("loop-snapshot:") === true ? [event.session_id.slice("loop-snapshot:".length)] : [])))].slice(0, 10);
+			const divergences: Divergence[] = [];
+			let checked = 0;
+			for (const graph of graphs) {
+				const resumed = await this.graphResumeCore(graph);
+				if (resumed.status !== 200 || resumed.body["source"] !== "snapshot") continue;
+				const { events, truncated } = await this.loopTransitionsOf(graph);
+				if (truncated) continue;
+				checked += 1;
+				const folded = stateAsOf(events, { basis: "seq", value: Number.MAX_SAFE_INTEGER });
+				const fromSnapshot = new Map((resumed.body["nodes"] as Array<{ node_id: string; state: string | null }>).map((node) => [node.node_id, node.state]));
+				divergences.push(...diffNodeStates(fromSnapshot, new Map(folded.nodes.map((node) => [node.node_id, node.state]))).map((divergence) => ({ ref: `${graph}/${divergence.ref}`, detail: divergence.detail })));
+			}
+			return { drill: name, ok: divergences.length === 0, applicable: true, checked, divergences, at };
+		}
+		if (name === "consumer-positions") {
+			if (!this.config.consumers) return notApplicable(name, at, "the subscriber registry is off");
+			const registry = await this.registryConsumers();
+			if (registry === null) return { drill: name, ok: false, applicable: true, checked: 0, divergences: [], error: "the registry could not be read", at };
+			const newest = await this.queryEvents({ order: "desc", limit: 1 });
+			if (newest.error !== undefined) return { drill: name, ok: false, applicable: true, checked: 0, divergences: [], error: "the ledger could not be read", at };
+			const newestTs = newest.events[0] === undefined ? null : Date.parse(newest.events[0].ts);
+			const divergences: Divergence[] = [];
+			let checked = 0;
+			for (const consumer of registry.consumers.filter((candidate) => candidate.retired_at === null)) {
+				const position = await this.consumerPosition(consumer.surface, consumer.name);
+				if (position === null) return { drill: name, ok: false, applicable: true, checked, divergences, error: "a position could not be read", at };
+				const cursor = position.cursor === null ? null : parseCheckpointCursor(position.cursor);
+				if (cursor === null) continue;
+				checked += 1;
+				const rows = await greptime.eventsByIds([cursor.id]);
+				divergences.push(...auditPosition(`${consumer.surface}/${consumer.name}`, Date.parse(cursor.ts), newestTs, rows.some((row) => row["id"] === cursor.id)));
+			}
+			return { drill: name, ok: divergences.length === 0, applicable: true, checked, divergences, at };
+		}
+		// seq-continuity
+		if (!this.config.eventSeq) return notApplicable(name, at, "event sequence numbers are off");
+		const window = await this.queryEvents({ since: new Date(Date.now() - 3_600_000).toISOString(), order: "desc", include_payload: true, limit: MAX_QUERY_LIMIT });
+		if (window.error !== undefined) return { drill: name, ok: false, applicable: true, checked: 0, divergences: [], error: "the ledger could not be read", at };
+		const bySession = new Map<string, typeof window.events>();
+		for (const event of window.events) if (event.session_id !== null) bySession.set(event.session_id, [...(bySession.get(event.session_id) ?? []), event]);
+		const divergences: Divergence[] = [];
+		let checked = 0;
+		for (const [session, events] of bySession) {
+			if (!events.some((event) => seqOf({ payload: event.payload ?? {} }) !== null)) continue;
+			checked += 1;
+			divergences.push(...windowSeqGaps(session, inChainOrder(events).map((event) => ({ id: event.id, payload: event.payload ?? {} }))));
+		}
+		return { drill: name, ok: divergences.length === 0, applicable: true, checked, divergences, at };
+	}
+
+	/** Starts the drill schedule (`SUBSTRATE_DRILLS_INTERVAL_S`, default 15 minutes, the warehouse sync's cadence); the first run is one interval after boot. */
+	startDrills(): void {
+		const settings = this.config.drills;
+		if (!settings.enabled || this.drillTimer !== null) return;
+		this.drillTimer = setInterval(() => {
+			void this.runDrills().catch(() => undefined);
+		}, settings.intervalS * 1000);
+		this.drillTimer.unref?.();
+	}
+
+	stopDrills(): void {
+		if (this.drillTimer !== null) clearInterval(this.drillTimer);
+		this.drillTimer = null;
+	}
+	// phase-G19:end
+
 	// phase-G13:begin
 	/**
 	 * G13: the secret gate. A finding (or a scan that could not run) writes one defect note (rule names and coordinates, never the text) and, under enforce, refuses the
@@ -6852,6 +6968,9 @@ export class Substrate {
 		// phase-G17:begin
 		this.stopConsumerLagSampler();
 		// phase-G17:end
+		// phase-G19:begin
+		this.stopDrills();
+		// phase-G19:end
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
@@ -12847,10 +12966,15 @@ export class Substrate {
 		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "loop-checkpoint.invalid", problem: "graph_id is required" } };
 		const gate = await this.scopedGraphRefusal("graph_resume", callerSurface, input.graph_id);
 		if (gate !== null) return { status: 403, body: gate.body };
+		return this.graphResumeCore(input.graph_id);
+	}
+
+	/** The state of a graph from its newest snapshot and the transitions after it, or a full fold: what `graph_resume` answers once the caller is cleared, and what a drill reads for the substrate itself. */
+	private async graphResumeCore(graphId: string): Promise<{ status: number; body: Record<string, unknown> }> {
 		const greptime = this.greptime;
 		if (greptime === null) return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: "the ledger is not configured" } };
 		try {
-			const stored = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+			const stored = normalizeIdentifier(graphId) ?? graphId;
 			const candidates = await greptime.queryEvents({ match: { kind: "note" }, payloadPair: { key: "snapshot_graph", value: stored }, order: "desc", limit: 5, includePayload: true });
 			let snapshot: ReturnType<typeof parseSnapshotNote> = null;
 			let snapshotEvent: { id: string; ts: string; surface: string } | null = null;
@@ -12868,12 +12992,12 @@ export class Substrate {
 				const { events, truncated } = await this.loopTransitionsOf(stored, Number.isFinite(slack) ? new Date(slack - 3_600_000).toISOString() : undefined);
 				const resumed = resumeFrom(snapshot, events);
 				const complete = resumed.complete && !truncated;
-				return { status: 200, body: { ok: true, graph_id: input.graph_id, source: "snapshot", snapshot: { event_id: snapshotEvent.id, through_seq: snapshot.cursor, captured_at: snapshot.captured_at }, nodes: resumed.nodes, through_seq: resumed.through_seq, tail: { applied: resumed.applied, gap_seqs: resumed.gap_seqs, complete, ...(truncated ? { truncated: true } : {}) }, notice: complete ? "State is the newest snapshot plus the transitions after it. Resume does not claim the node: use graph_claim." : "The tail is incomplete (a transition number is missing or the read was capped): treat this state as partial. Resume does not claim the node: use graph_claim." } };
+				return { status: 200, body: { ok: true, graph_id: graphId, source: "snapshot", snapshot: { event_id: snapshotEvent.id, through_seq: snapshot.cursor, captured_at: snapshot.captured_at }, nodes: resumed.nodes, through_seq: resumed.through_seq, tail: { applied: resumed.applied, gap_seqs: resumed.gap_seqs, complete, ...(truncated ? { truncated: true } : {}) }, notice: complete ? "State is the newest snapshot plus the transitions after it. Resume does not claim the node: use graph_claim." : "The tail is incomplete (a transition number is missing or the read was capped): treat this state as partial. Resume does not claim the node: use graph_claim." } };
 			}
 			const { events, truncated } = await this.loopTransitionsOf(stored);
 			if (truncated) return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: "the graph has no usable snapshot and more transitions than one read holds, so its state cannot be answered exactly" } };
 			const folded = stateAsOf(events, { basis: "seq", value: Number.MAX_SAFE_INTEGER });
-			return { status: 200, body: { ok: true, graph_id: input.graph_id, source: "fold", snapshot: null, nodes: folded.nodes, through_seq: folded.through_seq, tail: { applied: folded.events_in_cut, gap_seqs: [], complete: true }, notice: "No snapshot exists for this graph; the state is folded from its recorded transitions. Resume does not claim the node: use graph_claim." } };
+			return { status: 200, body: { ok: true, graph_id: graphId, source: "fold", snapshot: null, nodes: folded.nodes, through_seq: folded.through_seq, tail: { applied: folded.events_in_cut, gap_seqs: [], complete: true }, notice: "No snapshot exists for this graph; the state is folded from its recorded transitions. Resume does not claim the node: use graph_claim." } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "loop-checkpoint.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)) } };
 		}

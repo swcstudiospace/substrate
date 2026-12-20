@@ -82,6 +82,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-G17:begin
 	consumer_lag: GATED("consumerLagReply: the consumer's own surface, or an operator for any; names and counts only, never an event"),
 	// phase-G17:end
+	// phase-G19:begin
+	drill_status: GATED("drillStatus: drill names, counts and refs (node, session and consumer names) only, never an event"),
+	drill_run: GATED("runDrills: operators only; a drill reads derived state against the ledger and writes at most a divergence warning"),
+	// phase-G19:end
 	// phase-G7:begin
 	consumer_checkpoint: GATED("checkpointConsumer: only the consumer's own surface, and only for a registered, active consumer"),
 	consumer_resume: GATED("resumeConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),

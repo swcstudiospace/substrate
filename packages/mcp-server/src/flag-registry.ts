@@ -575,6 +575,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G17:begin
 	{ name: "SUBSTRATE_CONSUMER_LAG_SAMPLE_S", kind: "number", plane: "ledger", default: "60", allowed: "0 (off) to 86400 seconds", unset: "60: with SUBSTRATE_CONSUMERS on and the metric history on (SUBSTRATE_METRICS_HISTORY), the worst consumer lag is written to the history every minute; otherwise nothing is sampled", readBy: "mcp-server/config.ts", documented: false, doc: "docs/consumer-lag.md" },
 	// phase-G17:end
+	// phase-G19:begin
+	{ name: "SUBSTRATE_DRILLS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: no reconciliation drill runs on a schedule and drill_status reports it off; drill_run is still an operator's on-demand call when the tools are registered", readBy: "mcp-server/config.ts, mcp-server/drills.ts", documented: false, doc: "docs/drills.md" },
+	{ name: "SUBSTRATE_DRILLS_INTERVAL_S", kind: "number", plane: "ledger", default: "900", allowed: "60 to 86400 seconds", unset: "900: the drills run every fifteen minutes, the warehouse sync's cadence", readBy: "mcp-server/config.ts, mcp-server/drills.ts", documented: false, doc: "docs/drills.md" },
+	// phase-G19:end
 	// phase-G12:begin
 	{ name: "SUBSTRATE_EVENT_SIGN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_attest is not registered; it also needs SUBSTRATE_HANDOFF_KEY (without a key it answers event-attest.no-key)", readBy: "mcp-server/config.ts, mcp-server/event-attest.ts", documented: false, doc: "docs/event-attest.md" },
 	// phase-G12:end
