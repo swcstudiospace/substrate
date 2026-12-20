@@ -668,6 +668,7 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"consumer_checkpoint",
 	"consumer_resume",
 	"consumer_reset",
+	"consumer_onboard",
 	"events_query",
 	"events_verify",
 	"events_dead_letter_list",

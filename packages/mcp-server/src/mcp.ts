@@ -1562,6 +1562,21 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			async (args) => consumerReply(await substrate.resetConsumer({ surface: callerSurface, isOperator }, args)),
 		);
 		// phase-G7:end
+		// phase-G10:begin
+		server.registerTool(
+			"consumer_onboard",
+			{
+				title: "Join a graph late: snapshot, then tail",
+				description:
+					"G10: a registered consumer with no position yet gets a loop graph's current state (the same answer as graph_resume) and a cursor to tail from: pass resume_with.after to events_query with graph_id and order asc. " +
+					"The newest event's cursor is read before the state, so an event landing between the two is seen in both rather than skipped; apply by event id or sequence number. The cursor is recorded as your first checkpoint. " +
+					"A consumer that already has a position gets it back (`already_onboarded`). Needs SUBSTRATE_LOOP_CHECKPOINT shadow or enforce for the state read.",
+				inputSchema: { name: z.string(), graph_id: z.string() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => consumerReply(await substrate.onboardConsumer({ surface: callerSurface }, args)),
+		);
+		// phase-G10:end
 		server.registerTool(
 			"consumer_list",
 			{

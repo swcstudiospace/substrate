@@ -77,6 +77,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	consumer_resume: GATED("resumeConsumer: the consumer's own surface, or an operator naming it; any other caller gets not-found"),
 	consumer_reset: GATED("resetConsumer: operators only"),
 	// phase-G7:end
+	// phase-G10:begin
+	consumer_onboard: GATED("onboardConsumer: the consumer's own surface for a registered, active consumer; the graph's repository must be granted before its state is read"),
+	// phase-G10:end
 	events_query: GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	graph_get: GATED("scopedGraphRefusal: the graph's repository must be granted before its content is read"),
 	graph_register: GATED("scopedWriteRefusal: the named repository must be granted, and an existing graph must belong to it"),
