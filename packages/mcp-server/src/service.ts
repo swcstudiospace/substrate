@@ -139,6 +139,9 @@ import { CHECKPOINT_READ_LIMIT, checkpointSession, cleanReason, CONSUMER_CHECKPO
 // phase-G6:begin
 import { CONSUMER_READ_LIMIT, CONSUMER_REGISTER_ACTION, CONSUMER_REGISTRY_SESSION, CONSUMER_RETIRE_ACTION, foldConsumers, isUnchanged as consumerUnchanged, parseRegister as parseConsumerRegister, withOrphans } from "./consumer-registry.ts";
 // phase-G6:end
+// phase-G12:begin
+import { attestationBody, eventIntact, parseIds as parseAttestIds } from "./event-attest.ts";
+// phase-G12:end
 // phase-G13:begin
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
@@ -4211,6 +4214,40 @@ export class Substrate {
 		return { status: 200, body: { ok: true, onboarded: true, name, graph_id: stored, snapshot: snapshot.body, cursor, resume_with: { graph_id: stored, after: cursor, order: "asc" } } };
 	}
 	// phase-G10:end
+	// phase-G12:begin
+	/**
+	 * `events_attest` (G12, SPE-52829): signed envelopes for events a consumer is about to act on. For each id the stored row is read with its payload, its hash is recomputed (a row that no
+	 * longer matches its hash is refused, not vouched for), and a body naming the event, hash, surface and place in the chain is signed with the coord_handoff key: verify with
+	 * `coord_handoff_verify`. Unknown events and events of a repository outside the caller's grant answer the same not-found; one such id refuses the call.
+	 */
+	async attestEvents(caller: { surface: Surface | null }, input: { event_ids?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.eventSign) return { status: 503, body: { ok: false, error: "event-attest.disabled", problem: "signed envelopes are off: set SUBSTRATE_EVENT_SIGN=on" } };
+		if (this.config.handoffKeyId === null) return { status: 503, body: { ok: false, error: "event-attest.no-key", problem: "no coord_handoff signing key is configured (SUBSTRATE_HANDOFF_KEY), so nothing can be signed" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "event-attest.unauthenticated", problem: "attestations are issued to an authenticated surface" } };
+		const parsed = parseAttestIds(input.event_ids);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "event-attest.invalid", problem: parsed.problem } };
+		const greptime = this.greptime;
+		if (!greptime) return { status: 503, body: { ok: false, error: "event-attest.unavailable", problem: "the ledger is not configured" } };
+		let rows: Array<Record<string, unknown>>;
+		try {
+			rows = await greptime.eventsByIds(parsed.ids, true);
+		} catch {
+			return { status: 503, body: { ok: false, error: "event-attest.unavailable", problem: "the ledger could not be read, so nothing was signed" } };
+		}
+		const byId = new Map(rows.flatMap((row) => (typeof row["id"] === "string" ? [[row["id"], row] as const] : [])));
+		const key = this.config.handoffKeys.get(this.config.handoffKeyId) ?? "";
+		const signer = { key_id: this.config.handoffKeyId, key };
+		const attestations: Array<Record<string, unknown>> = [];
+		for (const id of parsed.ids) {
+			const row = byId.get(id);
+			const event = row === undefined ? null : rowToEvent(row);
+			if (event === null || (await this.scopedRepoRefusal("events_attest", caller.surface, event.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found" } };
+			if (!eventIntact(event)) return { status: 409, body: { ok: false, error: "event-attest.hash-mismatch", problem: `event ${id} no longer matches its hash; it is not vouched for`, event_id: id } };
+			attestations.push(signHandoff(attestationBody(event), signer, new Date()));
+		}
+		return { status: 200, body: { ok: true, attestations, verify_with: "coord_handoff_verify" } };
+	}
+	// phase-G12:end
 
 	// phase-G13:begin
 	/**

@@ -82,6 +82,9 @@ import { eventIdDeterministicFromEnv } from "./event-id.ts";
 // phase-G13:begin
 import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
 // phase-G13:end
+// phase-G12:begin
+import { eventSignFromEnv } from "./event-attest.ts";
+// phase-G12:end
 // phase-G14:begin
 import { eventAckFromEnv } from "./event-ack.ts";
 // phase-G14:end
@@ -929,6 +932,10 @@ export interface SubstrateConfig {
 	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
 	eventGate: EventGateMode;
 	// phase-G13:end
+	// phase-G12:begin
+	/** G12: `events_attest`, signed envelopes for events. Off by default (`SUBSTRATE_EVENT_SIGN`); needs the coord_handoff key. */
+	eventSign: boolean;
+	// phase-G12:end
 	// phase-G14:begin
 	/** G14: `events_ack` and `events_acks`. Off by default (`SUBSTRATE_EVENT_ACK`). */
 	eventAck: boolean;
@@ -1772,6 +1779,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G13:begin
 		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
 		// phase-G13:end
+		// phase-G12:begin
+		eventSign: eventSignFromEnv(env.SUBSTRATE_EVENT_SIGN),
+		// phase-G12:end
 		// phase-G14:begin
 		eventAck: eventAckFromEnv(env.SUBSTRATE_EVENT_ACK),
 		// phase-G14:end

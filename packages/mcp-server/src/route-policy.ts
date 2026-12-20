@@ -63,6 +63,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-G16:begin
 	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
 	// phase-G16:end
+	// phase-G12:begin
+	events_attest: GATED("attestEvents: every event must exist and, under scoping, its repository must be granted; any refusal about an id answers the same not-found and signs nothing"),
+	// phase-G12:end
 	// phase-G14:begin
 	events_ack: GATED("ackEvent: the acknowledged event must exist and, under scoping, its repository must be granted; every refusal about the event answers the same not-found"),
 	events_acks: GATED("eventAcks: the event must exist and, under scoping, its repository must be granted; every refusal answers the same not-found"),

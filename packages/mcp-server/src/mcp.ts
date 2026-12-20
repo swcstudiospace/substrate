@@ -1590,6 +1590,27 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	}
 	// phase-G6:end
 
+	// phase-G12:begin
+	if (substrate.config.eventSign) {
+		server.registerTool(
+			"events_attest",
+			{
+				title: "Signed envelopes for events",
+				description:
+					"G12: before you act on an event, ask the substrate to vouch for it. For each of up to 50 event ids you get a signed envelope naming the event, its hash, its authenticated surface and its place in the chain, " +
+					"signed with the coord_handoff key: verify it with coord_handoff_verify and compare its hash with the event you hold. The stored row's hash is recomputed first; one that no longer matches is refused. " +
+					"It proves the substrate accepted the event from that surface and the hash covers its content and position; surfaces hold no keys of their own. An unknown event or one outside your repository grant is not-found. A read.",
+				inputSchema: { event_ids: z.array(z.string()).min(1).max(50) },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => {
+				const reply = await substrate.attestEvents({ surface: callerSurface }, args);
+				return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			},
+		);
+	}
+	// phase-G12:end
+
 	/**
 	 * The dead-letter tools are an operator's: a parked event's payload is another session's content, and
 	 * replaying it writes to the ledger. Refused with the reason rather than silently empty, so a non-operator
