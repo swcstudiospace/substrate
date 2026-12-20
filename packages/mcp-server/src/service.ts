@@ -154,6 +154,9 @@ import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRI
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
+// phase-J3:begin
+import { checkCheckpoint, REPLAY_PAGE_DEFAULT, REPLAY_PAGE_MAX, type ReplayInput, replayTrace } from "./loop-replay-trace.ts";
+// phase-J3:end
 // phase-J1:begin
 import { foldLoopHealth, HALT_ADVISED_ACTION, type HealthPolicy, haltSignature, type LoopHealth, rollupEstate, usageSampleOf } from "./loop-health.ts";
 // phase-J1:end
@@ -4773,6 +4776,55 @@ export class Substrate {
 		}
 	}
 	// phase-J2:end
+	// phase-J3:begin
+	/**
+	 * `loop_replay` (J3, F29): a loop's life replayed step for step from its ledger, in pages. Every step carries the state digest it produced; the reply carries the final state and its digest
+	 * (a function of the events alone, so a second replay anywhere must match it), the integrity findings (seq gaps, duplicates, steps whose `from_state` is not where the node was, transitions the
+	 * phase state machine forbids) and, when a checkpoint exists, whether the checkpoint agrees with the replay at its own position. `to_seq` replays the loop as of that step. A read.
+	 */
+	async loopReplayReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; from_seq?: unknown; to_seq?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.loopReplay) return { status: 503, body: { ok: false, error: "loop-replay.disabled", problem: "loop replay is off: set SUBSTRATE_LOOP_REPLAY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-replay.unauthenticated", problem: "a replay is read under an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "loop-replay.invalid", problem: "graph_id is required" } };
+		const whole = (value: unknown, name: string): number | undefined | string => {
+			if (value === undefined) return undefined;
+			if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > Number.MAX_SAFE_INTEGER) return `${name} must be a non-negative whole number`;
+			return value;
+		};
+		const fromSeq = whole(input.from_seq, "from_seq");
+		const toSeq = whole(input.to_seq, "to_seq");
+		const limitRaw = input.limit === undefined ? REPLAY_PAGE_DEFAULT : input.limit;
+		for (const value of [fromSeq, toSeq]) if (typeof value === "string") return { status: 400, body: { ok: false, error: "loop-replay.invalid", problem: value } };
+		if (typeof limitRaw !== "number" || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > REPLAY_PAGE_MAX) return { status: 400, body: { ok: false, error: "loop-replay.invalid", problem: `limit must be a whole number from 1 to ${REPLAY_PAGE_MAX}` } };
+		const gate = await this.scopedGraphRefusal("loop_replay", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const greptime = this.greptime;
+		if (greptime === null) return { status: 503, body: { ok: false, error: "loop-replay.unavailable", problem: "the ledger is not configured" } };
+		try {
+			const { events, truncated } = await this.graphLedgerRows(input.graph_id);
+			if (truncated) return { status: 503, body: { ok: false, error: "loop-replay.too-large", problem: "the graph holds more events than one bounded read, so it is not replayed from a prefix" } };
+			const inputs: ReplayInput[] = events.flatMap((event) =>
+				stampedTransitions([{ ...event, ts: Date.parse(event.ts) }], null).events.map((transition) => ({ event_id: event.id, seq: transition.seq, node_id: transition.node_id, phase: transition.phase, from_state: transition.from_state, to_state: transition.to_state, actor: transition.actor, wall_ts: transition.wall_ts, evidence_refs: transition.evidence_refs })),
+			);
+			const replay = replayTrace(inputs, toSeq === undefined ? {} : { throughSeq: toSeq as number });
+			const start = (fromSeq as number | undefined) ?? 0;
+			const page = replay.steps.filter((step) => step.seq >= start);
+			const shown = page.slice(0, limitRaw);
+			const stored = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+			let checkpoint: Record<string, unknown> | null = null;
+			const candidates = await greptime.queryEvents({ match: { kind: "note" }, payloadPair: { key: "snapshot_graph", value: stored }, order: "desc", limit: 5, includePayload: true });
+			for (const row of candidates) {
+				const parsed = parseSnapshotNote(rowToEvent(row).payload, stored);
+				if (parsed === null) continue;
+				checkpoint = { event_id: rowToEvent(row).id, captured_at: parsed.captured_at, ...checkCheckpoint(inputs, { state: parsed.state, cursor: parsed.cursor }) };
+				break;
+			}
+			return { status: 200, body: { ok: true, graph_id: input.graph_id, as_of_seq: toSeq ?? null, total_steps: replay.steps.length, steps: shown, next_seq: page.length > shown.length ? (page[shown.length]?.seq ?? null) : null, state: replay.state.slice(0, 150), digest: replay.digest, first_seq: replay.first_seq, through_seq: replay.through_seq, clean: replay.clean, findings: replay.findings.slice(0, 50), findings_total: replay.findings.length, checkpoint } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-replay.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J3:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

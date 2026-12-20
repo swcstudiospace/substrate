@@ -1678,6 +1678,26 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J2:end
+	// phase-J3:begin
+	if (substrate.config.loopReplay) {
+		server.registerTool(
+			"loop_replay",
+			{
+				title: "Replay a loop step for step from its ledger",
+				description:
+					"J3 (F29): a loop's life replayed in order, in pages (from_seq, limit up to 200, next_seq to continue). Each step: seq, node, phase, from and to state, actor, time, evidence refs, whether it continued the node's state (continuity), whether the phase state machine allows it (legal) and the digest of the whole loop's state after it. " +
+					"The reply carries the final state and its digest (a function of the events alone: a second replay anywhere must match), the findings (seq gaps, duplicates, from-state mismatches, illegal transitions; clean = none) and, when a phase checkpoint exists, whether it agrees with the replay at its own position. " +
+					"to_seq replays the loop as of that step. A graph too large for one bounded read is refused, never replayed from a prefix. A read.",
+				inputSchema: { graph_id: z.string(), from_seq: z.number().int().min(0).optional(), to_seq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(200).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => {
+				const reply = await substrate.loopReplayReply({ surface: callerSurface }, args);
+				return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+			},
+		);
+	}
+	// phase-J3:end
 	// phase-J1:begin
 	if (substrate.config.loopHealth.enabled) {
 		const healthReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
