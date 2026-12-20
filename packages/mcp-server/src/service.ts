@@ -163,6 +163,9 @@ import { adviseStrictness as adviseDiffRisk, DIFF_RISK_ACTION, DIFF_RISK_SESSION
 // phase-J7:begin
 import { FAILURE_ACTION, FAILURE_CLASSES, FAILURE_SESSION, FAILURE_WINDOW, type FailureRow, foldLibrary as foldFailureLibrary, parseFailure as parseFailureInput, type Pattern, preflight as failurePreflight } from "./failure-modes.ts";
 // phase-J7:end
+// phase-J9:begin
+import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
+// phase-J9:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -1418,6 +1421,10 @@ export interface ClaimResult {
 	/** F34 (SPE-51552): the crew gate's finding on a phase node: why a claim was refused (enforce), or what would have refused it (shadow). Absent when nothing is found or the gate is off. */
 	crew?: { would_refuse?: boolean; reasons: string[]; detail?: Record<string, unknown> };
 	// phase-F34:end
+	// phase-J9:begin
+	/** J9 (F28): the dependency gate's finding on a node: why a claim was refused (enforce), or what would have refused it (shadow). Absent when nothing holds it or the gate is off. */
+	loop_dependencies?: { would_refuse?: boolean; reasons?: string[]; reason?: string; detail: Record<string, unknown> };
+	// phase-J9:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): under shadow, the bound table's publication status when it is not conformant. */
 	fsm_contract_advisory?: { status: string; project: string; table_name: string };
@@ -5141,6 +5148,117 @@ export class Substrate {
 		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
 	}
 	// phase-J7:end
+
+	// phase-J9:begin
+	/** The standing dependencies, folded from the chain; null when the chain cannot be read. */
+	private async standingDependencies(): Promise<Dependency[] | null> {
+		const read = await this.queryEvents({ session_id: DEPENDENCY_SESSION, order: "desc", include_payload: true, limit: DEPENDENCY_WINDOW });
+		if (read.error !== undefined) return null;
+		return foldDependencies(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
+	}
+
+	/** The node states of every loop the dependencies of `graphId`/`nodeId` wait on; a loop that cannot be found is left out (so its dependency reads `unknown`). */
+	private async dependencyTargetStates(deps: readonly Dependency[], graphId: string, nodeId: string | null): Promise<Map<string, Map<string, string | null>>> {
+		const states = new Map<string, Map<string, string | null>>();
+		for (const target of depTargets(deps, graphId, nodeId)) {
+			const graph = await this.index?.getGraph(target);
+			if (graph) states.set(target, new Map(graph.nodes.map((node) => [node.node_id, node.state])));
+		}
+		return states;
+	}
+
+	/**
+	 * `loop_dependency_declare` (J9, F28): this loop (or one of its nodes) waits on another loop (or one of its nodes) being finished; `remove: true` retracts one. One reserved
+	 * `loop.dependency.declare` note on the chain `loop-dependencies`, attributed to the caller's surface. Both loops must exist and their repositories must be granted; a dependency that would close a
+	 * cycle between loops (a loop waiting on itself, however indirectly) is refused. Needs the index.
+	 */
+	async loopDependencyDeclareReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; on_graph?: unknown; on_node?: unknown; remove?: unknown; reason?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.loopDependencies === "off") return { status: 503, body: { ok: false, error: "loop-dependencies.disabled", problem: "cross-loop dependencies are off: set SUBSTRATE_LOOP_DEPENDENCIES=shadow or enforce" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-dependencies.unauthenticated", problem: "a dependency is declared by an authenticated surface" } };
+		const parsed = parseDependencyInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "loop-dependencies.invalid", problem: parsed.problem } };
+		const dep = parsed.dependency;
+		for (const id of [dep.graph_id, dep.on_graph]) {
+			const gate = await this.scopedGraphRefusal("loop_dependency_declare", caller.surface, id);
+			if (gate !== null) return { status: 403, body: gate.body };
+		}
+		if (this.index === null) return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: "the index is not configured" } };
+		return this.withSessionTurn("loop-dependency-declare", async () => {
+			try {
+				const [from, to] = [await this.index?.getGraph(dep.graph_id), await this.index?.getGraph(dep.on_graph)];
+				if (!from || !to) return { status: 404, body: { ok: false, error: "not-found", problem: "both loops must exist" } };
+				if (dep.node_id !== null && !from.nodes.some((node) => node.node_id === dep.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of graph_id" } };
+				if (dep.on_node !== null && !to.nodes.some((node) => node.node_id === dep.on_node)) return { status: 404, body: { ok: false, error: "not-found", problem: "on_node is not a node of on_graph" } };
+				const standing = await this.standingDependencies();
+				if (standing === null) return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: "the dependencies could not be read" } };
+				const present = standing.some((existing) => dependencyKey(existing) === dependencyKey(dep));
+				if (parsed.removed ? !present : present) return { status: 200, body: { ok: true, deduplicated: true, standing: present } };
+				if (!parsed.removed && wouldDependencyCycle(standing, dep)) return { status: 409, body: { ok: false, error: "loop-dependencies.cycle", problem: "this dependency would make a loop wait, however indirectly, on itself" } };
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `loop dependency ${parsed.removed ? "removed" : "declared"}: ${dep.graph_id} on ${dep.on_graph}`, session_id: DEPENDENCY_SESSION, graph_id: dep.graph_id, payload: { action: DEPENDENCY_ACTION, graph_id: dep.graph_id, node_id: dep.node_id, on_graph: dep.on_graph, on_node: dep.on_node, removed: parsed.removed, ...(parsed.reason === null ? {} : { reason: redact(parsed.reason) }) } });
+				if (!written.stored) return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: "the dependency could not be stored" } };
+				return { status: 200, body: { ok: true, deduplicated: false, standing: !parsed.removed } };
+			} catch (cause) {
+				return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+			}
+		});
+	}
+
+	/**
+	 * `loop_dependencies` (J9, F28): what a loop (or one node, with `node_id`) waits on, each dependency met, unmet, dead (its target was canceled: retract it) or unknown (its target cannot be found),
+	 * and whether the loop or node is held. Dependencies on loops the caller is not granted are not listed, only counted (`hidden`), and still hold. A read.
+	 */
+	async loopDependenciesReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.config.loopDependencies === "off") return { status: 503, body: { ok: false, error: "loop-dependencies.disabled", problem: "cross-loop dependencies are off: set SUBSTRATE_LOOP_DEPENDENCIES=shadow or enforce" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-dependencies.unauthenticated", problem: "dependencies are read under an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "loop-dependencies.invalid", problem: "graph_id is required" } };
+		if (input.node_id !== undefined && typeof input.node_id !== "string") return { status: 400, body: { ok: false, error: "loop-dependencies.invalid", problem: "node_id must be text" } };
+		const gate = await this.scopedGraphRefusal("loop_dependencies", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		try {
+			const standing = await this.standingDependencies();
+			if (standing === null) return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: "the dependencies could not be read" } };
+			const nodeId = typeof input.node_id === "string" ? input.node_id : null;
+			const result = evaluateDependencies(standing, input.graph_id, nodeId, await this.dependencyTargetStates(standing, input.graph_id, nodeId));
+			const listed: Array<Record<string, unknown>> = [];
+			let hidden = 0;
+			for (const e of result.evaluated) {
+				if ((await this.scopedGraphRefusal("loop_dependencies", caller.surface, e.dependency.on_graph)) !== null) hidden += 1;
+				else listed.push({ node_id: e.dependency.node_id, on_graph: e.dependency.on_graph, on_node: e.dependency.on_node, status: e.status, target_state: e.target_state });
+			}
+			return { status: 200, body: { ok: true, graph_id: input.graph_id, node_id: nodeId, held: result.held, dependencies: listed, hidden, window: DEPENDENCY_WINDOW } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-dependencies.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/**
+	 * The dependency gate on a claim. Off: nothing. A renewal by the holder of a live lease is never gated. A node held by an unmet, dead or unknown dependency is refused under enforce
+	 * (`loop-dependency-held`) before the lease is taken, and reported without refusing under shadow. A read that fails refuses under enforce (`loop-dependency-unavailable`). Dependencies on loops
+	 * the claimant is not granted are counted, never named.
+	 */
+	private async loopDependencyClaimCheck(subject: GraphNode, surface: Surface, sessionId: string, caller: Surface | null): Promise<{ refusal?: { reason: string; detail: Record<string, unknown> }; advisory?: { would_refuse: true; reasons: string[]; detail: Record<string, unknown> } }> {
+		const mode = this.config.loopDependencies;
+		if (mode === "off") return {};
+		if (subject.claimed_by === surface && subject.claim_session === sessionId && subject.lease_expires_at != null && Date.parse(String(subject.lease_expires_at)) > Date.now()) return {};
+		try {
+			const standing = await this.standingDependencies();
+			if (standing === null) throw new Error("the dependency chain could not be read");
+			const result = evaluateDependencies(standing, subject.graph_id, subject.node_id, await this.dependencyTargetStates(standing, subject.graph_id, subject.node_id));
+			if (!result.held) return {};
+			const open: Array<Record<string, unknown>> = [];
+			let hidden = 0;
+			for (const e of result.evaluated.filter((x) => x.status !== "met")) {
+				if ((await this.scopedGraphRefusal("graph_claim", caller, e.dependency.on_graph)) !== null) hidden += 1;
+				else open.push({ on_graph: e.dependency.on_graph, on_node: e.dependency.on_node, status: e.status, target_state: e.target_state });
+			}
+			const detail = { waiting_on: open, hidden };
+			return mode === "enforce" ? { refusal: { reason: "loop-dependency-held", detail } } : { advisory: { would_refuse: true, reasons: ["loop-dependency-held"], detail } };
+		} catch (cause) {
+			process.stderr.write(`[substrate] loop dependencies for ${subject.graph_id}/${subject.node_id} unreadable: ${redact(String(cause))}\n`);
+			return mode === "enforce" ? { refusal: { reason: "loop-dependency-unavailable", detail: {} } } : {};
+		}
+	}
+	// phase-J9:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();
@@ -11256,6 +11374,13 @@ export class Substrate {
 			return { claimed: false, node: { ...subject, lease_id: null }, lease: leaseView(leaseSnapshot(subject)), action: "refused", evicted: null, decision: "contended", reason: crew.refusal.reason, prerequisite: null, ttl_seconds: null, crew: { reasons: crew.refusal.reasons, ...(crew.refusal.detail === undefined ? {} : { detail: crew.refusal.detail }) } };
 		}
 		// phase-F34:end
+		// phase-J9:begin
+		const deps = subject ? await this.loopDependencyClaimCheck(subject, surface, sessionId, caller) : {};
+		if (subject && deps.refusal !== undefined) {
+			this.observer.claimed?.({ surface, graph_id: graphId, node_id: nodeId, decision: "contended", action: "refused", reason: deps.refusal.reason, quarantineReason: null });
+			return { claimed: false, node: { ...subject, lease_id: null }, lease: leaseView(leaseSnapshot(subject)), action: "refused", evicted: null, decision: "contended", reason: deps.refusal.reason, prerequisite: null, ttl_seconds: null, loop_dependencies: { reason: deps.refusal.reason, detail: deps.refusal.detail } };
+		}
+		// phase-J9:end
 		const result = await this.index.claimNode(graphId, nodeId, surface, sessionId, caller, ttl);
 		const { decision } = result;
 		const identifier = result.node.linear_identifier;
@@ -11390,6 +11515,9 @@ export class Substrate {
 			// phase-F34:begin
 			...(crew.advisory === undefined ? {} : { crew: crew.advisory }),
 			// phase-F34:end
+			// phase-J9:begin
+			...(deps.advisory === undefined ? {} : { loop_dependencies: deps.advisory }),
+			// phase-J9:end
 			// phase-F22:begin
 			...(fsm.advisory === undefined ? {} : { fsm_contract_advisory: fsm.advisory }),
 			// phase-F22:end

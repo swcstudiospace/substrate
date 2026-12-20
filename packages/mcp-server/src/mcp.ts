@@ -1791,6 +1791,35 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J7:end
+	// phase-J9:begin
+	if (substrate.config.loopDependencies !== "off") {
+		const depReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"loop_dependency_declare",
+			{
+				title: "Declare that one loop waits on another",
+				description:
+					"J9 (F28): loop graph_id (or its node node_id) waits on loop on_graph (or its node on_node) being finished; remove: true retracts one. A target node must be completed; a target loop must have every node finished and one completed. " +
+					"Both loops must exist and be granted; a dependency that would make a loop wait, however indirectly, on itself is refused. One reserved loop.dependency.declare note on the loop-dependencies chain, attributed to your surface.",
+				inputSchema: { graph_id: z.string(), on_graph: z.string(), node_id: z.string().optional(), on_node: z.string().optional(), remove: z.boolean().optional(), reason: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => depReply(await substrate.loopDependencyDeclareReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"loop_dependencies",
+			{
+				title: "What a loop waits on",
+				description:
+					"J9 (F28): what loop graph_id (or one node, with node_id) waits on, each dependency met, unmet, dead (its target was canceled: retract it) or unknown (target not found), and whether it is held. Under SUBSTRATE_LOOP_DEPENDENCIES=enforce graph_claim " +
+					"refuses a held node before the lease is taken; under shadow the claim carries loop_dependencies.would_refuse. Dependencies on loops you are not granted are counted, not named. A read.",
+				inputSchema: { graph_id: z.string(), node_id: z.string().optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => depReply(await substrate.loopDependenciesReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J9:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });

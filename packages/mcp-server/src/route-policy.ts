@@ -101,6 +101,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	failure_preflight: GATED("failurePreflightReply: records of a graph the caller is not granted are left out"),
 	failure_library: GATED("failureLibraryReply: records of a graph the caller is not granted are left out"),
 	// phase-J7:end
+	// phase-J9:begin
+	loop_dependency_declare: GATED("loopDependencyDeclareReply: both loops' repositories must be granted"),
+	loop_dependencies: GATED("loopDependenciesReply: the loop's repository must be granted; dependencies on loops the caller is not granted are counted, not named"),
+	// phase-J9:end
 	// phase-J2:begin
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),
 	loop_budget: GATED("loopBudgetReply: the graph's repository must be granted before its spend is read"),
