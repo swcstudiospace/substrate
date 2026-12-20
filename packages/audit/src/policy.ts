@@ -226,6 +226,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// G6 (SPE-52823): registering or retiring a consumer is one ledger note and its list a bounded read of one chain; all three fail open like `events_emit`.
 	// G15 (SPE-52832): a lease note is a bounded append on the lease's own chain; it fails open like `consumer_register`.
 	// J1 (SPE-51538, SPE-51543, SPE-51558): a bounded ledger read; loop_health may write one idempotent advice note. Both fail open.
+	// J2 (SPE-51553): a budget note is a bounded append; the status is a bounded ledger read that may write one idempotent advice note. Both fail open.
+	"loop_budget_set",
+	"loop_budget",
 	"loop_health",
 	"loop_observatory",
 	"aggregate_lease",

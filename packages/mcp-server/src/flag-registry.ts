@@ -566,6 +566,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G13:begin
 	{ name: "SUBSTRATE_EVENT_GATE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits are redacted at ingest exactly as before and no defect notes are written", readBy: "mcp-server/config.ts, mcp-server/event-gate.ts", documented: false, doc: "docs/event-gate.md" },
 	// phase-G13:end
+	// phase-J2:begin
+	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
+	// phase-J2:end
 	// phase-J1:begin
 	{ name: "SUBSTRATE_LOOP_HEALTH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_health and loop_observatory are not registered and no halt advice is written", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
 	{ name: "SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS", kind: "number", plane: "ledger", default: "5", allowed: "1 to 100", unset: "5: a node executed more than five times without landing is exhausted", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
