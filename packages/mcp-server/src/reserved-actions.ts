@@ -36,6 +36,7 @@ import { CONSUMER_CHECKPOINT_ACTION, CONSUMER_RESET_ACTION } from "./consumer-ch
 import { CONSUMER_REGISTER_ACTION, CONSUMER_RETIRE_ACTION } from "./consumer-registry.ts";
 import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
 import { EVENT_GATE_ACTION } from "./event-gate.ts";
+import { EVENT_SCHEMA_ACTION } from "./event-schema.ts";
 import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
@@ -47,6 +48,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	CONSUMER_RETIRE_ACTION,
 	DRILL_DIVERGENCE_ACTION,
 	EVENT_GATE_ACTION,
+	EVENT_SCHEMA_ACTION,
 	PHASE_STAGED_ACTION,
 	PHASE_DELIVERED_ACTION,
 	PHASE_CANCELLED_ACTION,

@@ -211,6 +211,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_emit_batch",
 	// G12 (SPE-52829): an attestation is a bounded read plus an HMAC; it fails open like `events_query`.
 	"events_attest",
+	// G11 (SPE-52828): the registry listing is static data; it fails open.
+	"events_schemas",
 	// G1/G2 (SPE-52818, SPE-52819): the status is a counters read; the reconcile is an operator sweep that only announces ids. Both fail open.
 	"events_outbox_status",
 	"events_outbox_reconcile",
