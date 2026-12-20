@@ -216,6 +216,10 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"consumer_register",
 	"consumer_retire",
 	"consumer_list",
+	// G7 (SPE-52824): a checkpoint, a resume and a reset are one note or one bounded read of the consumer's own chain; all fail open like `events_emit`.
+	"consumer_checkpoint",
+	"consumer_resume",
+	"consumer_reset",
 	// REST routes, named as `server.ts` audits them.
 	"brief",
 	"events",

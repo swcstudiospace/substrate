@@ -1528,6 +1528,40 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			},
 			async (args) => consumerReply(await substrate.retireConsumer({ surface: callerSurface, isOperator }, args)),
 		);
+		// phase-G7:begin
+		server.registerTool(
+			"consumer_checkpoint",
+			{
+				title: "Record how far your consumer has read",
+				description:
+					"G7: say your registered consumer has taken everything up to a cursor (a next_cursor from events_query). One note on its own chain; the position only moves forward (the same cursor is a repeat, an earlier one is refused: " +
+					"a replay is an operator's consumer_reset). The consumer must be registered and not retired. Resume after a restart with consumer_resume.",
+				inputSchema: { name: z.string(), cursor: z.string().describe("A next_cursor from events_query: <ts>|<event id>.") },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => consumerReply(await substrate.checkpointConsumer({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"consumer_resume",
+			{
+				title: "Where did my consumer leave off",
+				description: "G7: the consumer's recorded position: the cursor to pass to events_query as `after` with order asc (null reads from the start), whether it came from a checkpoint or an operator's reset (with who and why), and the counts. Your own consumer, or an operator naming `surface`. A read.",
+				inputSchema: { name: z.string(), surface: surfaceSchema.optional().describe("Operators only.") },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => consumerReply(await substrate.resumeConsumer({ surface: callerSurface, isOperator }, args)),
+		);
+		server.registerTool(
+			"consumer_reset",
+			{
+				title: "Replay a consumer: reset its position (operator)",
+				description: "G7: a governed replay. An operator moves a registered consumer's position back (or to the start with to_cursor null) with a reason of at least 8 characters; the reset is a note naming who did it and why. The consumer's next consumer_resume returns the new position.",
+				inputSchema: { surface: surfaceSchema, name: z.string(), to_cursor: z.string().nullable().describe("A cursor from events_query, or null for the start."), reason: z.string() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => consumerReply(await substrate.resetConsumer({ surface: callerSurface, isOperator }, args)),
+		);
+		// phase-G7:end
 		server.registerTool(
 			"consumer_list",
 			{
