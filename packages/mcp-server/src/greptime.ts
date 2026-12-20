@@ -1493,6 +1493,48 @@ export class GreptimeClient {
 		return rows.length > 0;
 	}
 
+	// phase-G16:begin
+	/**
+	 * G16: writes a batch of events as one `INSERT` statement: the ledger applies one statement's rows together or not at all. Every row is
+	 * checked for the dialect refusal before anything is sent. A failed statement leaves the session tips forgotten (the rows may or may not
+	 * have landed) and throws. After a successful insert each session's tip moves to its last event of the batch and each event's ingest record
+	 * is written; the ids whose record could not be written are returned, so the caller can warn: a replay of the batch repairs them.
+	 */
+	async insertEvents(events: readonly SubstrateEvent[]): Promise<{ ingestMissing: string[] }> {
+		if (events.length === 0) return { ingestMissing: [] };
+		await this.probeDialect();
+		if (!this.dialectProbed && events.some((event) => carriesBackslash(event))) {
+			throw new DialectRefusal("refusing to append an event containing a backslash before the server's quoting dialect is known");
+		}
+		const cell = (event: SubstrateEvent, column: (typeof EVENT_COLUMNS)[number]): string => {
+			if (column === "payload") return this.q(JSON.stringify(event.payload));
+			const value = event[column];
+			return value === null ? "NULL" : this.q(value as string | number);
+		};
+		const tuples = events.map((event) => `(${EVENT_COLUMNS.map((column) => cell(event, column)).join(", ")})`).join(", ");
+		const sessions = [...new Set(events.flatMap((event) => (event.session_id === null ? [] : [event.session_id])))];
+		try {
+			await this.sql(`INSERT INTO "agent_events" (${EVENT_COLUMN_LIST}) VALUES ${tuples}`);
+		} catch (cause) {
+			for (const sessionId of sessions) this.chainTips?.delete(sessionId);
+			throw cause;
+		}
+		for (const sessionId of sessions) {
+			const last = events.filter((event) => event.session_id === sessionId).at(-1);
+			if (last !== undefined) this.chainTips?.set(sessionId, last.hash);
+		}
+		const ingestMissing: string[] = [];
+		for (const event of events) {
+			try {
+				await this.recordIngest(event);
+			} catch {
+				ingestMissing.push(event.id);
+			}
+		}
+		return { ingestMissing };
+	}
+	// phase-G16:end
+
 	// phase-G5:begin
 	/**
 	 * The `_seq` the session's tip event carries (G5), read from the tip's own row: null when no row has that hash or the row has no number

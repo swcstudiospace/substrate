@@ -60,6 +60,9 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	memory_receipt_verify: GATED("memoryReceiptVerify: the entry's repository must be granted to the reader (canRead) before its content or receipt verdict is returned"),
 	session_context: GATED("scopedRepoRefusal: the named repository must be granted"),
 	events_emit: GATED("scopedWriteRefusal: the named repository, or the named graph's repository, must be granted"),
+	// phase-G16:begin
+	events_emit_batch: GATED("scopedWriteRefusal on every event of the batch: each named repository, or named graph's repository, must be granted, or the whole batch is refused naming the event"),
+	// phase-G16:end
 	events_query: GATED("queryEventsFor: a named repository must be granted, and only granted rows are returned"),
 	graph_get: GATED("scopedGraphRefusal: the graph's repository must be granted before its content is read"),
 	graph_register: GATED("scopedWriteRefusal: the named repository must be granted, and an existing graph must belong to it"),

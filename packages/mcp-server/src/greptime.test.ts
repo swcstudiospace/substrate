@@ -211,6 +211,41 @@ describe("assertAppendOnly", () => {
 	});
 });
 
+describe("insertEvents (G16)", () => {
+	test("sends one INSERT holding every event, then one ingest record each", async () => {
+		const { sql } = stubFetch();
+		const first = normalizeEvent(input, null);
+		const second = normalizeEvent({ ...input, summary: "second" }, first.hash);
+		const result = await new GreptimeClient(config).insertEvents([first, second]);
+		const inserts = sql.filter((statement) => statement.startsWith('INSERT INTO "agent_events"'));
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]?.match(/'evt_/g)?.length).toBe(2);
+		expect(inserts[0]).toContain(`'${first.hash}'`);
+		expect(inserts[0]).toContain(`'${second.hash}'`);
+		expect(sql.filter((statement) => statement.includes('INTO "event_ingest"'))).toHaveLength(2);
+		expect(result.ingestMissing).toEqual([]);
+	});
+
+	test("refuses the whole batch, sending nothing, when one event carries a backslash before the dialect is known", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("LENGTH") ? new Response("nope", { status: 500 }) : affected));
+		const events = [normalizeEvent(input, null), normalizeEvent({ ...input, summary: "wrote C:\\new" }, null)];
+		await expect(new GreptimeClient(config).insertEvents(events)).rejects.toThrow(/quoting dialect/);
+		expect(insertStatement(sql)).toBe("");
+	});
+
+	test("a failed statement throws and records no ingest", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("INSERT INTO") ? new Response("boom", { status: 500 }) : defaultReply(statement)));
+		await expect(new GreptimeClient(config).insertEvents([normalizeEvent(input, null)])).rejects.toThrow();
+		expect(sql.filter((statement) => statement.includes('INTO "event_ingest"'))).toHaveLength(0);
+	});
+
+	test("an empty batch sends nothing", async () => {
+		const { sql } = stubFetch();
+		expect(await new GreptimeClient(config).insertEvents([])).toEqual({ ingestMissing: [] });
+		expect(sql).toEqual([]);
+	});
+});
+
 describe("insertEvent", () => {
 	test("sends one INSERT naming every stored column in order", async () => {
 		const { sql } = stubFetch();

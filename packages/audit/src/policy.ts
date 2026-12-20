@@ -207,6 +207,8 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// The one write that is fail-open on purpose: an event costs a line in the trail,
 	// and refusing the turn over it would make a substrate outage an outage of the host.
 	"events_emit",
+	// G16 (SPE-52833): a batch is the same write as `events_emit`, fail-open for the same hook-budget reason.
+	"events_emit_batch",
 	// REST routes, named as `server.ts` audits them.
 	"brief",
 	"events",

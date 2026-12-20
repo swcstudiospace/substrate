@@ -912,6 +912,10 @@ export interface SubstrateConfig {
 	/** G4: event ids derived from the event instead of drawn at random. Off by default (`SUBSTRATE_EVENT_ID=deterministic`). */
 	eventIdDeterministic: boolean;
 	// phase-G4:end
+	// phase-G16:begin
+	/** G16: `events_emit_batch`, an atomic multi-event write. Off by default (`SUBSTRATE_EVENT_BATCH`). */
+	eventBatch: boolean;
+	// phase-G16:end
 	// phase-F21:end
 	// phase-F22:begin
 	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
@@ -1741,6 +1745,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-G4:begin
 		eventIdDeterministic: eventIdDeterministicFromEnv(env.SUBSTRATE_EVENT_ID),
 		// phase-G4:end
+		// phase-G16:begin
+		eventBatch: (env.SUBSTRATE_EVENT_BATCH?.trim().toLowerCase() ?? "") === "on",
+		// phase-G16:end
 		// phase-F21:end
 		// phase-F22:begin
 		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
