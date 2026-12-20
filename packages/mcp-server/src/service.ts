@@ -151,6 +151,9 @@ import { announcement, type AnnounceStats, eventDedupeKey, newStats, planSweep, 
 // phase-G19:begin
 import { auditPosition, type Divergence, diffNodeStates, DivergenceThrottle, DRILL_DIVERGENCE_ACTION, DRILL_MAX_DIVERGENCES, DRILL_NAMES, type DrillName, type DrillResult, notApplicable, signatureOf, windowSeqGaps } from "./drills.ts";
 // phase-G19:end
+// phase-J1:begin
+import { foldLoopHealth, HALT_ADVISED_ACTION, type HealthPolicy, haltSignature, type LoopHealth, rollupEstate, usageSampleOf } from "./loop-health.ts";
+// phase-J1:end
 // phase-G15:begin
 import { clampTtl, foldLease, isLive, LEASE_ACQUIRE_ACTION, LEASE_READ_LIMIT, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_SESSION_PREFIX, leaseRefusalText, leaseSessionOf, type LeaseRow, type LeaseState, violationPayload, writerVerdict } from "./aggregate-lease.ts";
 // phase-G15:end
@@ -178,6 +181,7 @@ import {
 	GreptimeClient,
 	INGEST_LAG_MS,
 	IngestNotRecorded,
+	epochMsAnyUnit,
 	MAX_QUERY_LIMIT,
 	PAYLOAD_KEY_PATTERN,
 	PAYLOAD_VALUE_PATTERN,
@@ -4594,6 +4598,107 @@ export class Substrate {
 		this.drillTimer = null;
 	}
 	// phase-G19:end
+
+	// phase-J1:begin
+	private static readonly LOOP_HEALTH_PAGE = 5;
+
+	/** Every event of a graph, oldest first, read in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when the graph holds more. */
+	private async graphLedgerRows(graphId: string): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
+		const greptime = this.greptime;
+		if (greptime === null) throw new Error("the ledger is not configured");
+		const events: SubstrateEvent[] = [];
+		let after: { ts: string; id: string } | undefined;
+		for (let page = 0; page < Substrate.LOOP_HEALTH_PAGE; page++) {
+			const rows = await greptime.queryEvents({ match: { graph_id: normalizeIdentifier(graphId) ?? graphId }, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
+			for (const row of rows) events.push(rowToEvent(row));
+			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
+			const tail = rows[rows.length - 1] as Record<string, unknown>;
+			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };
+		}
+		return { events, truncated: true };
+	}
+
+	/** One loop's health from the ledger: its transitions and its spend, folded. */
+	private async loopHealthOf(graphId: string, policy: Partial<HealthPolicy>): Promise<{ health: LoopHealth; truncated: boolean }> {
+		const { events, truncated } = await this.graphLedgerRows(graphId);
+		const transitions = stampedTransitions(events.map((event) => ({ ...event, ts: Date.parse(event.ts) })), null).events;
+		const usage = events.flatMap((event) => usageSampleOf(event) ?? []);
+		return { health: foldLoopHealth(graphId, transitions, usage, Date.now(), { ...this.config.loopHealth.policy, ...policy }), truncated };
+	}
+
+	private loopPolicyOf(input: { max_iterations?: unknown; churn_limit?: unknown; stall_s?: unknown }): Partial<HealthPolicy> {
+		const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+		return { ...(num(input.max_iterations) === undefined ? {} : { maxIterations: num(input.max_iterations) as number }), ...(num(input.churn_limit) === undefined ? {} : { churnLimit: num(input.churn_limit) as number }), ...(num(input.stall_s) === undefined ? {} : { stallS: num(input.stall_s) as number }) };
+	}
+
+	/**
+	 * `loop_health` (J1, F10 and F25): one loop's convergence, churn and spend from the ledger, with the verdict and a halt advice. With `advise` and a halt advised, one `loop.halt.advised`
+	 * note is written (service-attributed, reserved, once per loop, rule and node) for the runner to act on. A graph too large for one read is refused rather than judged on a prefix.
+	 */
+	async loopHealthReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; advise?: unknown; max_iterations?: unknown; churn_limit?: unknown; stall_s?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.loopHealth.enabled) return { status: 503, body: { ok: false, error: "loop-health.disabled", problem: "loop health is off: set SUBSTRATE_LOOP_HEALTH=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-health.unauthenticated", problem: "loop health is read under an authenticated surface" } };
+		if (typeof input.graph_id !== "string" || input.graph_id.trim() === "") return { status: 400, body: { ok: false, error: "loop-health.invalid", problem: "graph_id is required" } };
+		const gate = await this.scopedGraphRefusal("loop_health", caller.surface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.greptime === null) return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: "the ledger is not configured" } };
+		try {
+			const { health, truncated } = await this.loopHealthOf(input.graph_id, this.loopPolicyOf(input));
+			if (truncated) return { status: 503, body: { ok: false, error: "loop-health.too-large", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
+			let advice: string | null = null;
+			if (input.advise === true && health.halt.advised) advice = await this.recordHaltAdvice(health);
+			return { status: 200, body: { ok: true, ...health, advice } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** Writes the halt advice once per signature: `recorded`, `existing` or `failed`. */
+	private async recordHaltAdvice(health: LoopHealth): Promise<string> {
+		const session = `loop-halt:${health.graph_id}`;
+		const signature = haltSignature(health);
+		const read = await this.queryEvents({ session_id: session, order: "desc", include_payload: true, limit: 50 });
+		if (read.error !== undefined) return "failed";
+		if (read.events.some((event) => event.payload?.["signature"] === signature)) return "existing";
+		const written = await this.emit({ surface: "substrate", kind: "warning", summary: `loop ${health.graph_id}: halt advised (${health.convergence})`, session_id: session, graph_id: health.graph_id, payload: { action: HALT_ADVISED_ACTION, signature, convergence: health.convergence, node_id: health.halt.node_id, reason: health.halt.reason, executions: health.totals.executions, reworks: health.totals.reworks, policy: health.policy } });
+		return written.stored ? "recorded" : "failed";
+	}
+
+	/**
+	 * `loop_observatory` (J1, F40): the estate's loop SLIs over the loops touched in the last `window_days` (default 7), at most `limit` (default 25, max 50), newest first: convergence rate,
+	 * cost per landed node, gate pass rate and the loops that need attention. Under repository scope only loops of a granted repository are counted. A loop too large to judge is counted in `skipped`.
+	 */
+	async loopObservatoryReply(caller: { surface: Surface | null }, input: { window_days?: unknown; limit?: unknown; repo?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.loopHealth.enabled) return { status: 503, body: { ok: false, error: "loop-health.disabled", problem: "loop health is off: set SUBSTRATE_LOOP_HEALTH=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "loop-health.unauthenticated", problem: "the observatory is read under an authenticated surface" } };
+		const index = this.index;
+		if (index === null || this.greptime === null) return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: "the index and the ledger are both needed to find and judge the loops" } };
+		const days = typeof input.window_days === "number" && Number.isFinite(input.window_days) ? Math.min(90, Math.max(1, Math.floor(input.window_days))) : 7;
+		const limit = typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.min(50, Math.max(1, Math.floor(input.limit))) : 25;
+		const repoFilter = typeof input.repo === "string" && input.repo !== "" ? scopeRepoId(input.repo) : null;
+		try {
+			const graphs = await index.recentGraphs(Date.now() - days * 86_400_000, 200);
+			const healths: LoopHealth[] = [];
+			let skipped = 0;
+			let outOfScope = 0;
+			for (const graph of graphs) {
+				if (healths.length + skipped >= limit) break;
+				const repo = scopeRepoId(graph.repo);
+				if (repoFilter !== null && repo !== repoFilter) continue;
+				if (this.config.repoScope.enforced && !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) {
+					outOfScope += 1;
+					continue;
+				}
+				const { health, truncated } = await this.loopHealthOf(graph.graph_id, {});
+				if (truncated) skipped += 1;
+				else healths.push(health);
+			}
+			return { status: 200, body: { ok: true, window_days: days, ...rollupEstate(healths), skipped, out_of_scope: outOfScope, policy: this.config.loopHealth.policy } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J1:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

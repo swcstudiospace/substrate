@@ -566,6 +566,12 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G13:begin
 	{ name: "SUBSTRATE_EVENT_GATE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits are redacted at ingest exactly as before and no defect notes are written", readBy: "mcp-server/config.ts, mcp-server/event-gate.ts", documented: false, doc: "docs/event-gate.md" },
 	// phase-G13:end
+	// phase-J1:begin
+	{ name: "SUBSTRATE_LOOP_HEALTH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_health and loop_observatory are not registered and no halt advice is written", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS", kind: "number", plane: "ledger", default: "5", allowed: "1 to 100", unset: "5: a node executed more than five times without landing is exhausted", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_CHURN_LIMIT", kind: "number", plane: "ledger", default: "3", allowed: "1 to 100", unset: "3: a node sent back from review three times without landing is churning", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_STALL_S", kind: "number", plane: "ledger", default: "3600", allowed: "60 to 2592000 seconds", unset: "3600: a loop with unfinished work and no transition for an hour is stalled", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	// phase-J1:end
 	// phase-G15:begin
 	{ name: "SUBSTRATE_AGGREGATE_LEASE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the aggregate_lease tool is not registered and external emits to a session are never checked against a writer lease", readBy: "mcp-server/config.ts, mcp-server/aggregate-lease.ts", documented: false, doc: "docs/aggregate-lease.md" },
 	// phase-G15:end
