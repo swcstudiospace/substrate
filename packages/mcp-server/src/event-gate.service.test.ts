@@ -50,7 +50,8 @@ describe("emit", () => {
 		const defects = ledger.byAction(EVENT_GATE_ACTION);
 		expect(defects).toHaveLength(1);
 		expect(defects[0]?.payload).toMatchObject({ mode: "shadow", outcome: "stored", event_surface: "omp", event_session_id: "s-one-0001" });
-		expect(((defects[0]?.payload ?? {})["rules"] as string[]).length).toBeGreaterThan(0);
+		const rules = defects[0]?.payload["rules"];
+		expect(Array.isArray(rules) && rules.length > 0).toBe(true);
 		expect(everything(ledger)).not.toContain(SECRET);
 	});
 
