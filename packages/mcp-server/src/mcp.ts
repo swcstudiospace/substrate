@@ -1791,6 +1791,25 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J7:end
+	// phase-J8:begin
+	if (substrate.config.phaseEntry) {
+		const entryReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"phase_entry",
+			{
+				title: "Assemble the brief for a phase from similar past phases",
+				description:
+					"J8 (F31): at a phase seam, recall the similar phases: the same node (or the same step name) in earlier loops of the same repository, newest first. " +
+					"Each match says what happened (completed, canceled, still open), whether it matched by the same node id or the same step name, and the node's spend when the ledger has usage for it. " +
+					"The reply splits worked from failed, gives the median cost over the matches that carry a spend, and — when the failure-mode library is on — the known failure patterns for this step name, with their remedies. " +
+					"Candidates you are not granted are left out entirely. The newest 100 graphs of the last 180 days are scanned. A read.",
+				inputSchema: { graph_id: z.string(), node_id: z.string(), limit: z.number().int().min(1).max(20).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => entryReply(await substrate.phaseEntryReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J8:end
 	// phase-J9:begin
 	if (substrate.config.loopDependencies !== "off") {
 		const depReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
