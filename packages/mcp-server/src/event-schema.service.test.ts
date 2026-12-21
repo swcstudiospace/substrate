@@ -86,7 +86,27 @@ describe("unregistered action discovery (Phase 1 E3)", () => {
 	test("off writes no discovery note and counts nothing", async () => {
 		const { substrate, ledger } = make({});
 		expect((await substrate.emit({ ...UNREG }, { gate: true })).stored).toBe(true);
+		expect((await substrate.emit({ surface: "claude-code", kind: "note", summary: "other", session_id: "s-other-0009", payload: { anything: 1 } }, { gate: true })).stored).toBe(true);
 		expect(notes(ledger)).toHaveLength(0);
 		expect(substrate.eventSchemas().unregistered).toEqual([]);
+		expect(substrate.eventSchemas().unregistered_overflow).toBe(0);
+	});
+
+	test("an emit that cannot be named counts in the unnamed bucket instead of vanishing", async () => {
+		const { substrate, ledger } = make({ SUBSTRATE_EVENT_SCHEMA: "shadow" });
+		expect((await substrate.emit({ surface: "claude-code", kind: "note", summary: "other", session_id: "s-other-0001", payload: { anything: 1 } }, { gate: true })).stored).toBe(true);
+		expect((await substrate.emit({ surface: "claude-code", kind: "note", summary: "other", session_id: "s-other-0002", payload: { action: 42 } }, { gate: true })).stored).toBe(true);
+		expect(substrate.eventSchemas().unregistered).toEqual([{ surface: "(unnamed)", kind: "(unnamed)", action: "(unnamed)", count: 2 }]);
+		expect(notes(ledger).filter((note) => note.payload?.["action"] === "event.schema.unregistered")).toHaveLength(1);
+	});
+
+	test("distinct named pairs are capped; further emits count as overflow, not retained keys", async () => {
+		const { substrate } = make({ SUBSTRATE_EVENT_SCHEMA: "shadow" });
+		for (let i = 0; i < 520; i += 1) {
+			const stored = (await substrate.emit({ surface: "claude-code", kind: "note", summary: "other", session_id: `s-cap-${String(i).padStart(4, "0")}`, payload: { action: `a-${i}` } }, { gate: true })).stored;
+			expect(stored).toBe(true);
+		}
+		expect(substrate.eventSchemas().unregistered_overflow).toBe(8);
+		expect(substrate.eventSchemas().unregistered).toHaveLength(50);
 	});
 });

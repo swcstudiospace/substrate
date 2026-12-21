@@ -2087,8 +2087,10 @@ export class Substrate {
 	private readonly messageIndex = new MessageIndex();
 	private readonly messagesRead = new Set<string>();
 	// phase-E3:begin
-	/** Shadow discovery (Phase 1 exit gate): unregistered (surface, kind, action) pairs seen through the gate, counted in-process and named once each. */
+	/** Shadow discovery (Phase 1 exit gate): unregistered (surface, kind, action) pairs seen through the gate, counted in-process and named once each. Retained pairs are capped (the keys are client-controlled); emits beyond the cap are counted in `unregisteredOverflow` instead of retained. */
+	private static readonly UNREGISTERED_PAIRS_MAX = 512;
 	private readonly unregisteredActions = new Map<string, { surface: string; kind: string; action: string; count: number }>();
+	private unregisteredOverflow = 0;
 	// phase-E3:end
 	// phase-F11:end
 	// phase-F24:begin
@@ -5765,14 +5767,19 @@ export class Substrate {
 	}
 
 	// phase-E3:begin
-	/** Counts an unregistered pair and names it once (a warning note) so registry gaps are visible without refusing or flooding. Never refuses. */
+	/** Counts an unregistered pair and names it once (a warning note) so registry gaps are visible without refusing or flooding. Never refuses. Off counts and notes nothing, whatever the caller did. An emit that cannot be named (no string action, an over-long or empty discriminant, a non-object payload) still counts, in the single `(unnamed)` bucket, rather than vanishing. Distinct named pairs are capped; emits past the cap count as overflow instead of growing the map without bound. */
 	private noteUnregistered(mode: string, input: EventInput): void {
-		const pair = unregisteredPair(input);
-		if (pair === null) return;
+		if (mode === "off") return;
+		const named = unregisteredPair(input);
+		const pair = named ?? { surface: "(unnamed)", kind: "(unnamed)", action: "(unnamed)" };
 		const key = `${pair.surface}\u0000${pair.kind}\u0000${pair.action}`;
 		const seen = this.unregisteredActions.get(key);
 		if (seen !== undefined) {
 			seen.count += 1;
+			return;
+		}
+		if (named !== null && this.unregisteredActions.size >= Substrate.UNREGISTERED_PAIRS_MAX) {
+			this.unregisteredOverflow += 1;
 			return;
 		}
 		this.unregisteredActions.set(key, { ...pair, count: 1 });
@@ -5781,8 +5788,8 @@ export class Substrate {
 	// phase-E3:end
 
 	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, the mode in force, and the unregistered pairs discovery has counted. */
-	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; unregistered: Array<{ surface: string; kind: string; action: string; count: number }> } {
-		return { mode: this.config.eventSchema, schemas: describeSchemas(), unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50) };
+	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; unregistered: Array<{ surface: string; kind: string; action: string; count: number }>; unregistered_overflow: number } {
+		return { mode: this.config.eventSchema, schemas: describeSchemas(), unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50), unregistered_overflow: this.unregisteredOverflow };
 	}
 	// phase-G11:end
 
