@@ -407,12 +407,13 @@ export async function connectNatsPort(options: {
 			const messages = await pullConsumer.fetch({ max_messages: batch, expires: expiresMs });
 			const deliveries: NatsDelivery[] = [];
 			for await (const message of messages) {
+				const messageId = message.headers?.get("Nats-Msg-Id");
 				deliveries.push({
 					subject: message.subject,
 					payload: message.string(),
 					deliveryCount: message.info.deliveryCount,
 					streamSequence: message.info.streamSequence,
-					messageId: message.headers.get("Nats-Msg-Id") ?? undefined,
+					...(messageId !== undefined && messageId !== "" ? { messageId } : {}),
 					ack: async () => message.ack(),
 					nak: async (delayMs?: number) => message.nak(delayMs),
 					term: async () => message.term(),
