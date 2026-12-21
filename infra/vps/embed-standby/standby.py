@@ -154,6 +154,15 @@ def _utf8_len(text: str):
         return None
 
 
+def _bridge_text_has_disallowed_controls(text: str) -> bool:
+    # C0/C1 controls (except whitespace that may appear in prose), DEL, and
+    # bidi controls: such text is not plain text, for replies or prompts.
+    return any(
+        (ord(c) < 0x20 and c not in "\t\n\r") or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
+        for c in text
+    )
+
+
 def _bridge_reply_valid(msg) -> bool:
     """Fail closed on dispatch.result shapes outside the expected reply.
 
@@ -178,13 +187,7 @@ def _bridge_reply_valid(msg) -> bool:
     encoded_len = _utf8_len(text)
     if encoded_len is None or encoded_len > BRIDGE_REPLY_MAX_BYTES:
         return False
-    # Reject C0/C1 controls (except whitespace that may legitimately appear
-    # in reply prose), DEL, and bidi controls: a reply that smuggles them
-    # is not plain text.
-    if any(
-        (ord(c) < 0x20 and c not in "\t\n\r") or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
-        for c in text
-    ):
+    if _bridge_text_has_disallowed_controls(text):
         return False
     # ok must be present and boolean: a reply omitting ok is not a
     # well-formed success/failure signal, whatever text it carries.
@@ -239,16 +242,20 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     reader's next recv inherit the short timeout and spuriously
     disconnect. On timeout the socket is shut down to unblock a real
     stuck writer, and False is returned. This wrapper holds no
-    send_lock to transfer, so on timeout it must join the worker
-    before returning: dropping the still-running writer would let a
-    later caller interleave a second frame into its write. Callers
-    that hold send_lock use _send_frame_with_timeout_worker directly
-    and transfer release to a daemon instead. OSError from the write
+    send_lock to transfer, so on timeout it joins the worker before
+    returning to avoid letting a later caller interleave a second
+    frame into its write — but the join is bounded: if the writer is
+    permanently stuck (fake/local writer, full pipe, shutdown did not
+    unblock it) the caller must not hang, so past the grace period
+    False is returned anyway and the caller must treat wfile/the
+    connection as dead rather than reuse it. Callers that hold
+    send_lock use _send_frame_with_timeout_worker directly and
+    transfer release to a daemon instead. OSError from the write
     propagates to the caller.
     """
     sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
     if not sent and worker is not None:
-        worker.join()
+        worker.join(timeout=1.0)
     return sent
 
 
@@ -394,6 +401,8 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
         return 400, {"error": "prompt invalid"}
     if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
         return 400, {"error": "prompt too large"}
+    if _bridge_text_has_disallowed_controls(prompt):
+        return 400, {"error": "prompt invalid"}
     with _BRIDGE_STATE_LOCK:
         wfile = _BRIDGE_LIVE.get("wfile")
         send_lock = _BRIDGE_LIVE.get("send_lock")
@@ -954,6 +963,9 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return
         if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
             self._send_json(400, {"error": "prompt too large"})
+            return
+        if _bridge_text_has_disallowed_controls(prompt):
+            self._send_json(400, {"error": "prompt invalid"})
             return
         status, payload = _bridge_dispatch(prompt)
         self._send_json(status, payload)

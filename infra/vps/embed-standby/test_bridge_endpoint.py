@@ -520,6 +520,16 @@ class BridgeEndpointTest(unittest.TestCase):
         status, _payload = self._post_dispatch(prompt="\ud800hi")
         self.assertEqual(status, 400)
 
+    def test_prompt_bidi_and_controls_rejected_400(self):
+        for prompt in ("bad\u202etext", "bad\u2066text", "bad\x00text", "bad\x1btext", "bad\x85text", "bad\x7ftext"):
+            self.assertEqual(
+                standby._bridge_dispatch(prompt), (400, {"error": "prompt invalid"}), repr(prompt)
+            )
+            status, payload = self._post_dispatch(prompt=prompt)
+            self.assertEqual((status, payload), (400, {"error": "prompt invalid"}), repr(prompt))
+        # Ordinary prose whitespace is not a control rejection.
+        self.assertEqual(standby._bridge_dispatch("a\tb\nc\r\nd")[0], 503)  # passes validation, no live bridge
+
     def test_reply_valid_rejects_surrogate_bidi_and_c1(self):
         for text in ("bad\ud800text", "bad\u202etext", "bad\x85text"):
             msg = {"type": "link.dispatch.result", "id": "x", "text": text, "ok": True}
@@ -546,6 +556,25 @@ class BridgeEndpointTest(unittest.TestCase):
         finally:
             release.set()
         self.assertTrue(finished.is_set())
+
+    def test_send_frame_with_timeout_permanently_blocked_writer_returns(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        release = threading.Event()
+
+        class BlockingWfile:
+            def write(self, data):
+                release.wait(timeout=5)
+
+            def flush(self):
+                pass
+
+        try:
+            start = time.monotonic()
+            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", None))
+            self.assertLess(time.monotonic() - start, 3)
+            self.assertFalse(release.is_set())
+        finally:
+            release.set()
 
     def test_close_echo_single_send_attempt(self):
         calls = []
