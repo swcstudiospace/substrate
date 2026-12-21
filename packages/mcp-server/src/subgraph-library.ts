@@ -9,6 +9,8 @@
  *
  * Pure: the input checks, the fold and the template rewrite. `SUBSTRATE_SUBGRAPH_LIBRARY=on` registers the tools.
  */
+import type { NodeState } from "./types.ts";
+
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
 /** The newest publish notes read to fold the library. */
@@ -29,7 +31,7 @@ export function subgraphFromEnv(raw: string | undefined): boolean {
 
 export interface SubgraphNode {
 	node_id: string;
-	state: string | null;
+	state: NodeState | null;
 }
 export interface SubgraphStep {
 	node_id: string;
@@ -95,7 +97,7 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 		if (typeof raw !== "object" || raw === null) continue;
 		const node = raw as Record<string, unknown>;
 		if (typeof node["node_id"] !== "string" || node["node_id"] === "") continue;
-		nodes.push({ node_id: node["node_id"], state: typeof node["state"] === "string" ? node["state"] : null });
+		nodes.push({ node_id: node["node_id"], state: typeof node["state"] === "string" ? (node["state"] as NodeState) : null });
 	}
 	const steps: SubgraphStep[] = [];
 	for (const raw of Array.isArray(p["steps"]) ? p["steps"] : []) {
