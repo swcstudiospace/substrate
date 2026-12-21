@@ -154,6 +154,10 @@ def _bridge_reply_valid(msg) -> bool:
     # meaningful content) so the caller gets 502 instead of a 200.
     if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
         return False
+    # Reject C0 controls (except whitespace that may legitimately appear
+    # in reply prose) and DEL: a reply that smuggles them is not plain text.
+    if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F for c in text):
+        return False
     # ok must be present and boolean: a reply omitting ok is not a
     # well-formed success/failure signal, whatever text it carries.
     return isinstance(msg.get("ok"), bool)
@@ -278,14 +282,20 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
     if _is_lock_poisoned(send_lock):
         return False
     deadline = time.monotonic() + _bridge_send_timeout_s()
+    # Back off the poison re-check (which takes _BRIDGE_STATE_LOCK) instead
+    # of polling it every 50ms: under a stuck writer, many waiters spinning
+    # on the global lock could starve reader/disconnect cleanup needing it.
+    # Poison still fails a waiter promptly (<=0.5s), bounded by deadline.
+    poll_s = 0.05
     while True:
         if _is_lock_poisoned(send_lock):
             return False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        if send_lock.acquire(timeout=min(0.05, remaining)):
+        if send_lock.acquire(timeout=min(poll_s, remaining)):
             break
+        poll_s = min(poll_s * 2, 0.5)
     transferred = False
     # Prune in the finally ONLY poison this call laid once its own
     # worker is finished. The poisoned-check and success returns must
@@ -660,6 +670,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     continue
                 if opcode not in (0x1, 0x0):  # text / continuation only
                     continue
+                # Bound the reassembled message, not just each frame: many
+                # in-limit fragments must not accumulate past WS_MAX_FRAME_BYTES
+                # before json.loads ever sees the raw text.
+                if len(fragments) + len(payload) > WS_MAX_FRAME_BYTES:
+                    return
                 fragments.extend(payload)
                 if not fin:
                     continue

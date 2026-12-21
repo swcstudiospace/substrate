@@ -469,6 +469,8 @@ class BridgeEndpointTest(unittest.TestCase):
                 {"type": "link.dispatch.result", "text": "looks fine"},  # missing ok, valid text
                 {"type": "link.dispatch.result", "text": "looks fine", "ok": True, "error": "boom"},  # extra field + valid text/ok
                 {"type": "link.dispatch.result", "text": "looks fine", "ok": "yes"},  # ok present but non-boolean
+                {"type": "link.dispatch.result", "text": "bad\x00text", "ok": True},  # NUL control char
+                {"type": "link.dispatch.result", "text": "bad\x1b[31mred\x7f", "ok": True},  # ESC + DEL controls
             ]
             for bad in bad_replies:
                 result = {}
@@ -876,6 +878,65 @@ class BridgeEndpointTest(unittest.TestCase):
             opcode, echoed = _read_frame(sock)
             self.assertEqual(opcode, 0xA)
             self.assertEqual(echoed, payload)
+        finally:
+            sock.close()
+
+    def test_try_send_frame_poison_poll_backs_off(self):
+        # While blocked on a held send_lock, poison re-checks (each takes
+        # _BRIDGE_STATE_LOCK) must back off, not spin every 50ms; poison
+        # landing mid-wait must still fail the send promptly.
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "5"
+        lock = threading.Lock()
+        lock.acquire()
+        real_check = standby._is_lock_poisoned
+        calls = []
+
+        def counting_check(send_lock):
+            calls.append(send_lock)
+            return real_check(send_lock)
+
+        standby._is_lock_poisoned = counting_check
+        result = {}
+        thread = threading.Thread(
+            target=lambda: result.__setitem__("sent", standby._try_send_frame(object(), lock, 0x1, b"x", None))
+        )
+        try:
+            thread.start()
+            time.sleep(1.1)
+            standby._poison_bridge_connection(object(), lock)
+            thread.join(timeout=3)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(result["sent"])
+            self.assertLess(len(calls), 12)
+        finally:
+            standby._is_lock_poisoned = real_check
+            standby._discard_poisoned_lock(lock)
+            if lock.locked():
+                lock.release()
+
+    def test_oversize_fragmented_message_disconnects(self):
+        # Each fragment is within WS_MAX_FRAME_BYTES, but the reassembled
+        # message exceeds it: the reader must drop the connection (live
+        # registration cleared by disconnect cleanup), never parse it.
+        def fragment(fin, opcode, payload):
+            mask = b"\x01\x02\x03\x04"
+            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            header = bytes([(0x80 if fin else 0) | opcode, 0x80 | 127]) + struct.pack("!Q", len(payload))
+            return header + mask + masked
+
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            chunk = b"x" * (standby.WS_MAX_FRAME_BYTES // 2 + 1)
+            sock.sendall(fragment(False, 0x1, chunk))
+            sock.sendall(fragment(True, 0x0, chunk))
+            for _ in range(40):
+                with standby._BRIDGE_STATE_LOCK:
+                    if standby._BRIDGE_LIVE.get("wfile") is None:
+                        break
+                time.sleep(0.05)
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertIsNone(standby._BRIDGE_LIVE["wfile"])
         finally:
             sock.close()
 
