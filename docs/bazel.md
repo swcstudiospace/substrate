@@ -53,7 +53,7 @@ requires.
 ## Status
 
 Seeded targets:
-- `//:bazel_smoke`, which proves the Bazel and bzlmod setup. No targets yet.
+- `//:bazel_smoke`, which proves the Bazel and bzlmod setup.
 
 Not migrated yet (these keep their existing tooling):
 - The Bun workspace (`packages/*`), which keeps `bun` as its build tool.
