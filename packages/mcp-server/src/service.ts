@@ -193,7 +193,7 @@ import { clampTtl, foldLease, isLive, LEASE_ACQUIRE_ACTION, LEASE_READ_LIMIT, LE
 import { dragonflyStreamBackend, parseCount as parseStreamCount, parsePosition, positionBefore, type StreamBackend, type StreamStats } from "./event-stream.ts";
 // phase-G8:end
 // phase-G11:begin
-import { checkPayload, describeSchemas, schemaDefectPayload, schemaRefusalText, schemaRefuses } from "./event-schema.ts";
+import { checkPayload, describeSchemas, EVENT_SCHEMA_UNREGISTERED_ACTION, schemaDefectPayload, schemaRefusalText, schemaRefuses, unregisteredPair } from "./event-schema.ts";
 // phase-G11:end
 // phase-G18:begin
 import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-plan.ts";
@@ -2086,6 +2086,10 @@ export class Substrate {
 	/** F11 (SPE-51524): the messages this process sent, and the reads already noted, so a receipt note is written once. */
 	private readonly messageIndex = new MessageIndex();
 	private readonly messagesRead = new Set<string>();
+	// phase-E3:begin
+	/** Shadow discovery (Phase 1 exit gate): unregistered (surface, kind, action) pairs seen through the gate, counted in-process and named once each. */
+	private readonly unregisteredActions = new Map<string, { surface: string; kind: string; action: string; count: number }>();
+	// phase-E3:end
 	// phase-F11:end
 	// phase-F24:begin
 	/** F24 (SPE-51542): staged phase directives this process holds (a cache of the ledger notes), the targets already hydrated from them, and one lock per target. */
@@ -5750,15 +5754,35 @@ export class Substrate {
 	private async eventSchemaGate(input: EventInput): Promise<EmitResult | null> {
 		const mode = this.config.eventSchema;
 		const verdict = checkPayload(input);
-		if (!verdict.registered || verdict.ok) return null;
+		if (!verdict.registered) {
+			this.noteUnregistered(mode, input);
+			return null;
+		}
+		if (verdict.ok) return null;
 		await this.emit({ surface: "substrate", kind: "warning", summary: `event schema: ${schemaRefuses(mode, verdict) ? "refused" : "noted"} an event from ${String(input?.surface)}`, session_id: `event-schema:${String(input?.surface)}`, payload: schemaDefectPayload(mode, verdict, input) }).catch(() => null);
 		if (!schemaRefuses(mode, verdict)) return null;
 		return { event: normalizeEvent(input, null), stored: false, error: schemaRefusalText(verdict) };
 	}
 
-	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, and the mode in force. */
-	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas> } {
-		return { mode: this.config.eventSchema, schemas: describeSchemas() };
+	// phase-E3:begin
+	/** Counts an unregistered pair and names it once (a warning note) so registry gaps are visible without refusing or flooding. Never refuses. */
+	private noteUnregistered(mode: string, input: EventInput): void {
+		const pair = unregisteredPair(input);
+		if (pair === null) return;
+		const key = `${pair.surface}\u0000${pair.kind}\u0000${pair.action}`;
+		const seen = this.unregisteredActions.get(key);
+		if (seen !== undefined) {
+			seen.count += 1;
+			return;
+		}
+		this.unregisteredActions.set(key, { ...pair, count: 1 });
+		void this.emit({ surface: "substrate", kind: "warning", summary: `event schema: unregistered action ${pair.kind}:${pair.action} from ${pair.surface} noted for discovery`, session_id: `event-schema:${pair.surface}`, payload: { action: EVENT_SCHEMA_UNREGISTERED_ACTION, mode, outcome: "stored", event_surface: pair.surface, event_kind: pair.kind, event_action: pair.action } }).catch(() => null);
+	}
+	// phase-E3:end
+
+	/** `events_schemas` (G11): the registry of payload schemas with versions and digests, the mode in force, and the unregistered pairs discovery has counted. */
+	eventSchemas(): { mode: string; schemas: ReturnType<typeof describeSchemas>; unregistered: Array<{ surface: string; kind: string; action: string; count: number }> } {
+		return { mode: this.config.eventSchema, schemas: describeSchemas(), unregistered: [...this.unregisteredActions.values()].sort((a, b) => b.count - a.count).slice(0, 50) };
 	}
 	// phase-G11:end
 

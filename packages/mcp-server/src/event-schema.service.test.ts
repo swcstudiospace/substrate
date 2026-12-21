@@ -63,3 +63,30 @@ describe("SUBSTRATE_EVENT_SCHEMA", () => {
 		expect(listed.schemas.map((row) => row.id)).toContain("note:docs.sync");
 	});
 });
+
+describe("unregistered action discovery (Phase 1 E3)", () => {
+	const UNREG = { surface: "claude-code", kind: "note", summary: "other", session_id: "s-other-0001", payload: { action: "something.else", anything: 1 } } as const;
+
+	test("shadow counts and names an unregistered pair once", async () => {
+		const { substrate, ledger } = make({ SUBSTRATE_EVENT_SCHEMA: "shadow" });
+		expect((await substrate.emit({ ...UNREG }, { gate: true })).stored).toBe(true);
+		expect((await substrate.emit({ ...UNREG, session_id: "s-other-0002" }, { gate: true })).stored).toBe(true);
+		const discovery = notes(ledger).filter((note) => note.payload?.["action"] === "event.schema.unregistered");
+		expect(discovery).toHaveLength(1);
+		expect(discovery[0]?.payload).toMatchObject({ mode: "shadow", outcome: "stored", event_kind: "note", event_action: "something.else" });
+		expect(substrate.eventSchemas().unregistered).toEqual([{ surface: "claude-code", kind: "note", action: "something.else", count: 2 }]);
+	});
+
+	test("enforce still stores unregistered pairs: discovery never refuses", async () => {
+		const { substrate, ledger } = make({ SUBSTRATE_EVENT_SCHEMA: "enforce" });
+		expect((await substrate.emit({ ...UNREG }, { gate: true })).stored).toBe(true);
+		expect(notes(ledger).filter((note) => note.payload?.["action"] === "event.schema.unregistered")).toHaveLength(1);
+	});
+
+	test("off writes no discovery note and counts nothing", async () => {
+		const { substrate, ledger } = make({});
+		expect((await substrate.emit({ ...UNREG }, { gate: true })).stored).toBe(true);
+		expect(notes(ledger)).toHaveLength(0);
+		expect(substrate.eventSchemas().unregistered).toEqual([]);
+	});
+});
