@@ -4,3 +4,35 @@ node_modules
 dist
 .venv
 __pycache__
+# Literal paths from the root: .bazelignore takes no globs, so nested dependency
+# and build directories are listed one by one. Add a line when a package is added.
+# Cargo target directory of the tools crate.
+tools/anda-contract/target
+packages/audit/node_modules
+packages/audit/dist
+packages/cli/node_modules
+packages/cli/dist
+packages/collectors/node_modules
+packages/collectors/dist
+packages/corpus/node_modules
+packages/corpus/dist
+packages/dispatcher/.venv
+packages/dispatcher/__pycache__
+packages/evidence/node_modules
+packages/evidence/dist
+packages/fleet/node_modules
+packages/fleet/dist
+packages/host/node_modules
+packages/host/dist
+packages/ledger/node_modules
+packages/ledger/dist
+packages/mcp-server/node_modules
+packages/mcp-server/dist
+packages/miner/.venv
+packages/miner/__pycache__
+packages/observability/node_modules
+packages/observability/dist
+packages/projector/node_modules
+packages/projector/dist
+packages/worktree-snapshot/node_modules
+packages/worktree-snapshot/dist
