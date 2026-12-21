@@ -164,12 +164,18 @@ export class FanOutPublisher {
 		}
 		set.add(msgId);
 		counts.set(plane, (counts.get(plane) ?? 0) + 1);
-		// Evict the paired sets for this plane together: forgetting an id from primaryWhileOn while retaining it in
-		// secondaryReached (or vice versa) would recount only one side on a late retry and drift compare()'s delta.
+		// Evict paired ids (in both sets) first: evicting a one-sided id — in primaryWhileOn after an
+		// enforce-secondary failure, absent from secondaryReached — would recount it on the primary side of a
+		// retry while the secondary counts its first success, drifting compare()'s delta permanently. One-sided
+		// ids are evicted only when no paired id remains to evict (the bounded-memory trade-off).
 		const primarySet = this.primaryWhileOn.get(plane) as Set<string>;
 		const secondarySet = this.secondaryReached.get(plane) as Set<string>;
 		while (primarySet.size > this.maxTrackedMessages || secondarySet.size > this.maxTrackedMessages) {
-			const oldest = (primarySet.keys().next().value ?? secondarySet.keys().next().value) as string;
+			let oldest: string | undefined;
+			for (const id of primarySet) if (secondarySet.has(id)) { oldest = id; break; }
+			if (oldest === undefined) for (const id of secondarySet) if (primarySet.has(id)) { oldest = id; break; }
+			oldest ??= primarySet.keys().next().value ?? secondarySet.keys().next().value;
+			if (oldest === undefined) break;
 			primarySet.delete(oldest);
 			secondarySet.delete(oldest);
 		}

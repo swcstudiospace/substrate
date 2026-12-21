@@ -48,7 +48,7 @@ To add a subject, add a row to `FABRIC_SUBJECTS`, bump `FABRIC_SUBJECTS_VERSION`
 
 | Signal | Threshold | Gated | Action |
 | --- | ---: | --- | --- |
-| Unpublished outbox rows (`OUTBOX_DEPTH_SLO_ROWS`) | 5,000 [PROPOSED] | relay shedding | Derived subjects deferred until depth falls to 2,500 (`OUTBOX_DEPTH_RESUME_ROWS`). |
+| Authoritative unpublished outbox rows (`OUTBOX_DEPTH_SLO_ROWS`) | 5,000 [PROPOSED] | relay shedding | Derived subjects deferred until authoritative depth falls to 2,500 (`OUTBOX_DEPTH_RESUME_ROWS`); shed derived rows still pending do not hold the gate shut, so total depth can remain above 2,500. With no per-subject split available (both built-in stores supply one), total depth is the fallback metric and shedding resumes once total falls below 5,000. |
 | NATS breaker | not closed | relay shedding | Derived subjects deferred until the breaker closes. |
 
 The relay reads the backlog every tenth drain (about every ten seconds). A backlog read that fails keeps the last decision; it never reads as an empty backlog. The thresholds are proposals, not measured SLOs.

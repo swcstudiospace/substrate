@@ -129,6 +129,31 @@ describe("FanOutPublisher", () => {
 		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }], { maxTrackedMessages: 0 })).toThrow(RangeError);
 	});
 
+	test("a one-sided id survives paired eviction: its retry does not recount the primary (F-2)", async () => {
+		let failOnce = true;
+		const fan = new FanOutPublisher(
+			[
+				{ name: "nats", mode: "enforce", publish: async () => {} },
+				{
+					name: "redpanda",
+					mode: "enforce",
+					publish: async (_s: string, _p: unknown, msgId: string) => {
+						if (msgId === "k1" && failOnce) {
+							failOnce = false;
+							throw new Error("503");
+						}
+					},
+				},
+			],
+			{ maxTrackedMessages: 2 },
+		);
+		await expect(fan.publish("fabric.lease.claim", {}, "k1")).rejects.toThrow();
+		await fan.publish("fabric.lease.claim", {}, "k2");
+		await fan.publish("fabric.lease.claim", {}, "k3");
+		await fan.publish("fabric.lease.claim", {}, "k1");
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "enforce", primary: 3, secondary: 3, delta: 0 }]);
+	});
+
 	test("construction is refused for no planes, duplicate names or an off primary", () => {
 		expect(() => new FanOutPublisher([])).toThrow(TypeError);
 		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }, { name: "a", mode: "shadow", publish: async () => {} }])).toThrow(TypeError);

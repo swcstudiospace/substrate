@@ -16,13 +16,32 @@ describe("OutboxShedGate", () => {
 
 	test("past the SLO derived subjects are shed and authoritative ones pass, with hysteresis on the way down", () => {
 		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
-		gate.observe({ depth: 100 });
+		gate.observe({ depth: 100, authoritativeDepth: 100 });
 		expect(gate.admits("fabric.alert.anomaly")).toBe(false);
 		expect(gate.admits("fabric.lease.claim")).toBe(true);
 		expect(gate.admits("fabric.ledger.event.note")).toBe(true);
-		gate.observe({ depth: 70 });
+		gate.observe({ depth: 70, authoritativeDepth: 70 });
 		expect(gate.gauge().cause).toBe("depth");
-		gate.observe({ depth: 50 });
+		gate.observe({ depth: 50, authoritativeDepth: 50 });
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
+	test("the total-depth fallback resumes above resumeRows and on a stagnant total, without resurrecting a stale split (F-1, F-4)", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100, authoritativeDepth: 0 });
+		expect(gate.gauge().authoritativeDepth).toBe(0);
+		// Depth-only reading: triggers on total and clears the stored split in gauge().
+		gate.observe({ depth: 100 });
+		expect(gate.gauge()).toMatchObject({ shedding: true, authoritativeDepth: null });
+		// Derived-only total between resumeRows and the threshold resumes despite shed rows staying in the total.
+		gate.observe({ depth: 80, authoritativeDepth: null });
+		expect(gate.gauge().shedding).toBe(false);
+		// A total stuck at/above the threshold with no progress resumes and latches instead of deadlocking.
+		gate.observe({ depth: 120 });
+		expect(gate.gauge().shedding).toBe(true);
+		gate.observe({ depth: 120 });
+		expect(gate.gauge().shedding).toBe(false);
+		gate.observe({ depth: 120 });
 		expect(gate.gauge().shedding).toBe(false);
 	});
 
@@ -226,6 +245,36 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(report).toMatchObject({ published: 1, failed: 0, shed: 3 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 1, 1, 0]);
 		expect(store.outboxRows()[1]?.lastError).toBe("shed-error");
+	});
+
+	test("peek paging re-examines an unexamined row after a locked claim shrinks the batch (F-3)", async () => {
+		class LockOnceStore extends MemoryFabricStore {
+			locked = new Set([2, 3]);
+			override async claimPendingByIds(tx: FabricTx, ids: readonly number[]): Promise<PendingRow[]> {
+				const available = ids.filter((id) => {
+					if (!this.locked.has(id)) return true;
+					this.locked.delete(id);
+					return false;
+				});
+				return super.claimPendingByIds(tx, available);
+			}
+		}
+		const store = new LockOnceStore();
+		const outbox = new FabricOutbox(store, { clock: () => 1 });
+		await outbox.transaction(async (tx) => {
+			for (const key of ["a1", "a2", "a3", "a4"]) await outbox.enqueue(tx, { dedupeKey: key, subject: "fabric.lease.claim", payload: {} });
+		});
+		const published: string[] = [];
+		const report = await outbox.drainOnce({
+			publish: async (_s, _p, msgId) => {
+				published.push(msgId);
+			},
+			batch: 2,
+			deadlineMs: 1_000,
+			admitSubject: () => true,
+		});
+		expect(published).toEqual(["a1", "a4"]);
+		expect(report).toMatchObject({ claimed: 2, published: 2 });
 	});
 
 	test("claim-time shedding stops paging at the deadline and publishes nothing past it", async () => {

@@ -220,18 +220,23 @@ export class FabricOutbox {
 					const page = await this.store.peekPending(tx, batch, afterId);
 					if (page.length === 0) break;
 					const previousAfterId = afterId;
-					afterId = page[page.length - 1]?.id;
+					// Advance only past rows actually examined: when the batch fills mid-page, the remaining page rows
+					// are unexamined, and a claim that then shrinks under SKIP LOCKED must re-peek them in this drain
+					// rather than publish a short batch with them skipped until the next drain.
+					let examinedAfterId = previousAfterId;
 					const admittedIds: number[] = [];
 					for (const row of page) {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
+						examinedAfterId = row.id;
 						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
 						else noteShed(row);
 					}
+					afterId = examinedAfterId;
 					if (this.clock() < deadline && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
 					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
 					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) break;
-					if (page.length < batch) break;
+					if (page.length < batch && afterId === page[page.length - 1]?.id) break;
 				}
 			} else {
 				// Store without peek: claim-and-filter paging, still bounded by the deadline the old loop ignored.

@@ -8,7 +8,10 @@
  *
  * Shedding stops with hysteresis: it starts at `thresholdRows` and stops only when the non-shed (authoritative)
  * backlog falls to `resumeRows`, so the relay does not flap at the boundary — and shed derived rows still pending
- * never hold the gate shut on their own.
+ * never hold the gate shut on their own. When a reading carries no split, total depth is the fallback metric: the
+ * resume level is then the trigger itself (total below `thresholdRows`), because shed derived rows stay in the
+ * total and could otherwise hold the gate shut forever above `resumeRows`; a fallback backlog stuck at or above
+ * the threshold with no progress between readings likewise resumes (latched until total falls below the threshold).
  *
  * The relay feeds the gate once per drain (`observe`) from `FabricOutbox.lag()` and the plane's breaker state; the gate
  * never reads the store itself. `gauge()` is what the status row and metrics read: counts and enums only.
@@ -56,6 +59,10 @@ export class OutboxShedGate {
 	private depth: number | null = null;
 	private authoritativeDepth: number | null = null;
 	private depthShedding = false;
+	/** Whether the current depth-shedding episode was triggered by a total-depth (no-split) reading. */
+	private sheddingFromFallback = false;
+	/** After a stagnation resume, total-depth readings do not re-trigger shedding until total falls below the threshold. */
+	private fallbackLatched = false;
 	private breaker: BreakerState = "closed";
 	private shed = 0;
 	private passed = 0;
@@ -76,20 +83,46 @@ export class OutboxShedGate {
 	observe(reading: { depth: number | null; breaker?: BreakerState; authoritativeDepth?: number | null }): void {
 		// Only a supplied breaker replaces the last decision; an unreadable reading keeps it.
 		if (reading.breaker !== undefined) this.breaker = reading.breaker;
-		// A supplied authoritativeDepth (including null: the split could not be read) replaces the stored one. An
-		// omitted one must not resurrect a stale stored depth from an older backlog — resume then uses total depth.
-		if (reading.authoritativeDepth !== undefined) this.authoritativeDepth = reading.authoritativeDepth;
+		// The latest reading's split is the stored one: an omitted or null authoritativeDepth clears it, so
+		// gauge() never reports a stale split from an older backlog after a depth-only reading.
+		this.authoritativeDepth = reading.authoritativeDepth ?? null;
 		if (reading.depth === null) return;
+		const previousDepth = this.depth;
 		this.depth = reading.depth;
-		// Start and resume on the same metric: the non-shed (authoritative) backlog when this reading splits it
-		// out, else the total. Triggering on the total but resuming on the authoritative backlog would flap —
-		// with derived pending alone above the threshold and authoritative at/below resume, successive readings
-		// would shed, resume, shed, resume. Shed derived rows stay pending and count toward the total, so
-		// resuming on the total could never happen while shedding is on if derived pending alone exceeded
-		// the resume level either.
-		const resumeDepth = reading.authoritativeDepth !== undefined && reading.authoritativeDepth !== null ? reading.authoritativeDepth : reading.depth;
-		if (!this.depthShedding && resumeDepth >= this.thresholdRows) this.depthShedding = true;
-		else if (this.depthShedding && resumeDepth <= this.resumeRows) this.depthShedding = false;
+		const split = reading.authoritativeDepth ?? null;
+		if (split !== null) {
+			// Split readings trigger and resume on the authoritative backlog only; shed derived rows pending in
+			// the total neither trigger nor hold the gate shut.
+			this.fallbackLatched = false;
+			if (!this.depthShedding && split >= this.thresholdRows) {
+				this.depthShedding = true;
+				this.sheddingFromFallback = false;
+			} else if (this.depthShedding && split <= this.resumeRows) {
+				this.depthShedding = false;
+				this.sheddingFromFallback = false;
+			} else if (this.depthShedding) {
+				this.sheddingFromFallback = false;
+			}
+			return;
+		}
+		// Fallback (no split): total depth is the metric, but shed derived rows stay in that total, so resuming
+		// only at resumeRows could deadlock on a derived-only backlog above resumeRows. Resume once total falls
+		// below the trigger instead; a total stuck at/above the threshold with no progress between readings is
+		// likewise only shed rows remaining, so resume and latch against re-triggering until total drops below it.
+		if (reading.depth < this.thresholdRows) this.fallbackLatched = false;
+		if (!this.depthShedding) {
+			if (!this.fallbackLatched && reading.depth >= this.thresholdRows) {
+				this.depthShedding = true;
+				this.sheddingFromFallback = true;
+			}
+		} else if (reading.depth < this.thresholdRows) {
+			this.depthShedding = false;
+			this.sheddingFromFallback = false;
+		} else if (this.sheddingFromFallback && previousDepth !== null && reading.depth >= previousDepth) {
+			this.depthShedding = false;
+			this.sheddingFromFallback = false;
+			this.fallbackLatched = true;
+		}
 	}
 
 	/** The non-shed backlog in a per-subject pending count map: subjects the registry classes authoritative (unregistered included). */
