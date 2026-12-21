@@ -268,7 +268,12 @@ def _bridge_reply_valid(msg) -> bool:
     escape_expansion = max(0, text_escaped_len - text_utf8_len - 2)
     if extras_len > _BRIDGE_REPLY_OVERHEAD_BYTES:
         return False
-    return encoded_len - escape_expansion <= BRIDGE_REPLY_MAX_BYTES + _BRIDGE_REPLY_OVERHEAD_BYTES
+    # The id is not part of the overhead allowance: subtract its length
+    # so a max-length id cannot stack on top of text at the cap plus a
+    # max-size extra (the extras bound above must hold conjunctively).
+    return encoded_len - escape_expansion <= (
+        BRIDGE_REPLY_MAX_BYTES + _BRIDGE_REPLY_OVERHEAD_BYTES - dispatch_id_len
+    )
 
 
 def _bridge_reply_stripped(msg):
@@ -515,8 +520,10 @@ def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
     leaves a usable slice for a retry once the lock frees, instead of
     the first attempt consuming the whole budget-minus-grace and
     leaving < grace for any retry, dropping the close under normal
-    contention. A remaining budget no larger than the reserve makes
-    no attempt. Poison landing during an attempt is observed by
+    contention. A remaining budget no larger than the reserve (e.g.
+    BRIDGE_SEND_TIMEOUT_S at its 0.1s floor) still gets one guaranteed
+    attempt with the full remaining budget, so a fast local close is
+    not silently dropped; no retry follows it. Poison landing during an attempt is observed by
     _try_send_frame's poison poll (<=0.5s, inside its lock deadline);
     the between-attempts check stops further retries at once when
     poisoned (the connection is dead, a retry cannot succeed).
@@ -530,7 +537,13 @@ def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
             return False
         attempt_timeout = (deadline - time.monotonic() - reserve) / (3 - attempt)
         if attempt_timeout <= 0:
-            return False
+            if attempt > 0:
+                return False
+            # Budget <= reserve: guarantee one attempt with the full
+            # remaining budget instead of dropping the close outright.
+            attempt_timeout = deadline - time.monotonic()
+            if attempt_timeout <= 0:
+                return False
         try:
             if _try_send_frame(wfile, send_lock, 0x8, payload, sock, timeout_s=attempt_timeout):
                 return True

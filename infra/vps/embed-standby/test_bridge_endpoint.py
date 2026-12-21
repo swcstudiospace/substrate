@@ -585,6 +585,14 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertTrue(standby._bridge_reply_valid(msg), repr(escapable[:1]))
         self.assertFalse(standby._bridge_reply_valid(
             dict(good, meta="\n" * (standby.BRIDGE_REPLY_MAX_BYTES + 1))))
+        # F-37: id length is subtracted from the whole-reply overhead
+        # allowance, so text at cap + 64B id + an extra within its own
+        # 512B bound cannot stack past cap+512; without the extra passes.
+        stacked = {"type": "link.dispatch.result", "id": "x" * 64,
+                   "text": "x" * standby.BRIDGE_REPLY_MAX_BYTES, "ok": True, "meta": "y" * 340}
+        self.assertFalse(standby._bridge_reply_valid(stacked))
+        self.assertTrue(standby._bridge_reply_valid(
+            {k: v for k, v in stacked.items() if k != "meta"}))
 
     def test_send_frame_with_timeout_joins_timed_out_worker(self):
         # sock.shutdown() is what releases the blocked writer. The
@@ -767,6 +775,34 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
         self.assertLessEqual(attempts[0], 0.6 - standby._SEND_GRACE_S + 0.05)
         self.assertLess(elapsed, 0.6 + 0.5)
+
+    def test_close_helper_minimum_budget_still_attempts_once(self):
+        # F-36: 0.1s floor is below the 0.30s reserve, so the divided
+        # slice is <=0; one full-budget attempt must still be made.
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.1"
+        writes = []
+
+        class FastWfile:
+            def write(self, data):
+                writes.append(data)
+
+            def flush(self):
+                pass
+
+        try:
+            self.assertTrue(standby._try_send_close_frame(FastWfile(), threading.Lock(), b"\x03\xe8", None))
+            self.assertEqual(len(writes), 1)
+            calls = []
+            real_send = standby._try_send_frame
+            standby._try_send_frame = lambda *a, **k: calls.append(k.get("timeout_s")) or False
+            try:
+                self.assertFalse(standby._try_send_close_frame(object(), threading.Lock(), b"", None))
+            finally:
+                standby._try_send_frame = real_send
+            self.assertEqual(len(calls), 1)
+            self.assertGreater(calls[0], 0)
+        finally:
+            self._restore_timeout_env()
 
     def test_close_helper_succeeds_after_lock_contention(self):
         # Lock held past the first attempts' slices, then freed with
