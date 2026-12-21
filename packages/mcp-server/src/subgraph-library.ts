@@ -220,15 +220,21 @@ export function validateSubgraphTemplate(payload: Record<string, unknown>, surfa
  * {@link subgraphPublishKey} runs; only a first-seen cheap key pays for the full check. Null when the cheap
  * fields themselves are unusable, which is likewise settled without touching the template body.
  */
-export function cheapSubgraphPublishKey(payload: Record<string, unknown>): string | null {
+export function subgraphIdentityKey(payload: Record<string, unknown>): string | null {
 	if (payload["action"] !== SUBGRAPH_ACTION) return null;
 	const name = payload["name"];
 	const source = payload["source_graph"];
 	if (typeof name !== "string" || !NAME_RE.test(name) || typeof source !== "string" || !GRAPH_RE.test(source)) return null;
 	if (payload["repo"] !== undefined && payload["repo"] !== null && (typeof payload["repo"] !== "string" || !REPO_RE.test(payload["repo"]))) return null;
+	return `${typeof payload["repo"] === "string" ? payload["repo"] : ""}\0${name}`;
+}
+
+export function cheapSubgraphPublishKey(payload: Record<string, unknown>): string | null {
+	const identity = subgraphIdentityKey(payload);
+	if (identity === null) return null;
 	if (!Array.isArray(payload["nodes"]) || !Array.isArray(payload["steps"]) || !Array.isArray(payload["edges"])) return null;
 	if (payload["nodes"].length === 0 || payload["nodes"].length > SUBGRAPH_NODES_MAX || payload["steps"].length > SUBGRAPH_STEPS_MAX || payload["edges"].length > SUBGRAPH_EDGES_MAX) return null;
-	return `${typeof payload["repo"] === "string" ? payload["repo"] : ""}\0${name}`;
+	return identity;
 }
 
 /** The (repository, name) key a publish payload folds under, or null when the payload carries nothing publishable (so a malformed newest publish never hides an older valid one). */

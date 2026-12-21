@@ -281,4 +281,19 @@ describe("the library", () => {
 		expect(listed.body).toMatchObject({ truncated: true, malformed_by_surface: { omp: 1001 } });
 		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(503);
 	});
+
+	test("a same-key malformed flood does not shadow the older valid publish", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2029-06-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 1001; i += 1) {
+			ledger.events.push({ ...template, id: `same-key-malformed-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, nodes: Array.from({ length: 201 }, (_, n) => ({ node_id: `ut-1/n${n}`, state: null })) } });
+		}
+		ledger.events.push({ ...template, id: "same-key-bad-step", ts: new Date(base + 1002 * 1000).toISOString(), payload: { ...template.payload, steps: [{ node_id: "ut-1/plan", step: -1 }] } });
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false, malformed_by_surface: { omp: 1 } });
+		const got = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" });
+		expect(got.status).toBe(200);
+		expect(got.body).toMatchObject({ ok: true, subgraph: { name: "ship-flow", repo: "owner/b" } });
+	});
 });

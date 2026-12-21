@@ -175,7 +175,7 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
 // phase-J11:begin
-import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, cheapSubgraphPublishKey, SUBGRAPH_MALFORMED_MAX, SUBGRAPH_SCAN_MAX, subgraphPublishKey, validateSubgraphTemplate } from "./subgraph-library.ts";
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, cheapSubgraphPublishKey, SUBGRAPH_MALFORMED_MAX, SUBGRAPH_SCAN_MAX, subgraphIdentityKey, subgraphPublishKey, validateSubgraphTemplate } from "./subgraph-library.ts";
 // phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
@@ -5484,6 +5484,7 @@ export class Substrate {
 	private async subgraphLibraryOf(surface: Surface, tool = "subgraph_list"): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[]; truncated: boolean; malformed_by_surface: Record<string, number> } | null> {
 		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
 		const keys = new Set<string>();
+		const malformedKeys = new Set<string>();
 		const malformedBySurface = new Map<string, number>();
 		let malformedTotal = 0;
 		let malformedCapped = false;
@@ -5502,14 +5503,26 @@ export class Substrate {
 				// Malformed/oversized notes get a bounded allowance with per-surface attribution (F-57):
 				// past SUBGRAPH_MALFORMED_MAX the read fails closed (truncated) instead of letting one
 				// surface's cheaply-rejected flood burn the whole scan budget for every repository.
-				const noteMalformed = (): boolean => {
+				// Count each identity key malformed once: same-key malformed republishes (never added to
+				// `keys`, so an older valid publish can still fold) must not burn the allowance repeatedly
+				// and shadow that older valid publish before the scan reaches it.
+				const noteMalformed = (dedupeKey: string | null): boolean => {
+					if (dedupeKey !== null) {
+						if (malformedKeys.has(dedupeKey)) return false;
+						malformedKeys.add(dedupeKey);
+					}
 					malformedTotal += 1;
 					malformedBySurface.set(event.surface, (malformedBySurface.get(event.surface) ?? 0) + 1);
 					if (malformedTotal > SUBGRAPH_MALFORMED_MAX) { malformedCapped = true; return true; }
 					return false;
 				};
 				if (cheap === null) {
-					if (noteMalformed() || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
+					const identity = subgraphIdentityKey(event.payload ?? {});
+					if (identity !== null && keys.has(identity)) {
+						if (scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
+						continue;
+					}
+					if (noteMalformed(identity) || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
 					continue;
 				}
 				if (keys.has(cheap)) {
@@ -5518,7 +5531,7 @@ export class Substrate {
 				}
 				const key = subgraphPublishKey(event.payload ?? {});
 				if (key === null) {
-					if (noteMalformed() || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
+					if (noteMalformed(cheap) || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
 					continue;
 				}
 				keys.add(key);
