@@ -27,6 +27,54 @@ export function canonicalJson(value: unknown): string {
 	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
+// phase-E1:begin
+/** Payload key stamped at ingest when typed-field promotion ran; readers derive typed fields only when it is present, so pre-promotion rows hash and read exactly as before. */
+export const TYPED_FIELDS_MARKER = "_typed_v2";
+
+/** `SUBSTRATE_EVENT_TYPED_FIELDS`: `on` enables typed-field promotion at ingest; anything else is off. */
+export function eventTypedFieldsFromEnv(raw: string | undefined): boolean {
+	return (raw?.trim().toLowerCase() ?? "") === "on";
+}
+
+export interface TypedEventFields {
+	action?: string;
+	outcome?: string;
+	item?: string;
+	phase_id?: string;
+	parent_node_id?: string;
+	trace_id?: string;
+	span_id?: string;
+}
+
+/**
+ * The typed v2 fields of an event: explicit input values win, then payload values, then the identity-spine
+ * fallbacks (trace = graph, span = node). Values are cleaned (redacted, bounded) exactly as stored fields are,
+ * so the same payload derives the same fields at write and at read. Non-strings and empties are omitted.
+ */
+export function typedFieldsOf(payload: Record<string, unknown>, explicit: Partial<Record<keyof TypedEventFields, unknown>>, graphId: string | null, nodeId: string | null): TypedEventFields {
+	const pickFirst = (limit: number, ...candidates: readonly unknown[]): string | undefined => {
+		for (const candidate of candidates) {
+			if (typeof candidate !== "string") continue;
+			const cleaned = clean(candidate, limit);
+			if (cleaned !== null) return cleaned;
+		}
+		return undefined;
+	};
+	const fields: TypedEventFields = {};
+	const put = (key: keyof TypedEventFields, value: string | undefined): void => {
+		if (value !== undefined) fields[key] = value;
+	};
+	put("action", pickFirst(128, explicit.action, payload["action"]));
+	put("outcome", pickFirst(64, explicit.outcome, payload["outcome"]));
+	put("item", pickFirst(256, explicit.item, payload["item"]));
+	put("phase_id", pickFirst(128, explicit.phase_id, payload["phase_id"], payload["phase"]));
+	put("parent_node_id", pickFirst(200, explicit.parent_node_id, payload["parent_node_id"]));
+	put("trace_id", pickFirst(128, explicit.trace_id, payload["trace_id"], graphId ?? undefined));
+	put("span_id", pickFirst(128, explicit.span_id, payload["span_id"], nodeId ?? undefined));
+	return fields;
+}
+// phase-E1:end
+
 export function sha256Hex(input: string): string {
 	return new Bun.CryptoHasher("sha256").update(input).digest("hex");
 }
@@ -45,6 +93,10 @@ export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
 export interface NormalizeExtras {
 	seq?: number;
 	deterministicId?: boolean;
+	// phase-E1:begin
+	/** Phase 1 (E1/E2/E5): promote typed fields from the redacted payload and stamp the `_typed_v2` marker. */
+	typedFields?: boolean;
+	// phase-E1:end
 	// phase-G16:begin
 	/** G16: an id the caller derived (a batch's per-position id); wins over both the random and the deterministic form. */
 	id?: string;
@@ -214,7 +266,7 @@ export const MAX_PAYLOAD_BYTES = 16_000;
 function clean(value: string | null | undefined, limit: number): string | null {
 	if (value === undefined || value === null) return null;
 	const redacted = redact(value).slice(0, limit);
-	return redacted.length > 0 ? redacted : null;
+	return redacted.trim().length > 0 ? redacted : null;
 }
 
 /**
@@ -512,8 +564,32 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		prev,
 	};
 	// phase-G4:begin
-	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
-	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body };
+	// phase-E1:begin
+	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
+	// Deterministic ids come from the pre-promotion body plus the caller's explicit typed inputs, never from the promoted shape:
+	// the same input replays to the same id whether promotion is on or off, and (no explicit fields sent) to the pre-v2 id.
+	// Cleaned exactly as the stored typed fields are (typedFieldsOf with no payload/fallbacks): redacted, bounded, empties omitted.
+	// Ids therefore dedupe inputs that differ only beyond the bound, in a redacted portion, or by an empty explicit field.
+	const explicitIdFields: TypedEventFields = typedFieldsOf({}, input, null, null);
+	const idBody = { ...body, ...explicitIdFields };
+	if (extras.typedFields === true) {
+		// Write back only into payload keys that are absent, or that an explicit input won (cleaned non-null, as typedFieldsOf decides):
+		// a payload-derived typed value is bounded for its top-level field and must not truncate the caller's payload value.
+		const payloadWriteback: TypedEventFields = {};
+		for (const [key, value] of Object.entries(typed) as [keyof TypedEventFields, string][]) {
+			const payloadIsObject = body.payload !== null && typeof body.payload === "object";
+			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || explicitIdFields[key] !== undefined) payloadWriteback[key] = value;
+		}
+		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...payloadWriteback };
+	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
+		// Reserved key: a caller-supplied marker must never survive promotion-off ingest, or readers would derive fields that were never hashed.
+		const { [TYPED_FIELDS_MARKER]: _forged, ...rest } = body.payload;
+		body.payload = rest;
+	}
+	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true ? { ...body, ...typed } : body;
+	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(idBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
+	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...promotedBody };
+	// phase-E1:end
 	// phase-G4:end
 
 	return { ...unhashed, hash: eventHash(unhashed) };
