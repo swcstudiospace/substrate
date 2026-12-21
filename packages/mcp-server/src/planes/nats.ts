@@ -388,9 +388,9 @@ export async function connectNatsPort(options: {
 	const streamResult = setup.value.stream;
 	try {
 		options.onStreamResult?.(streamResult);
-	} catch (cause) {
+	} catch {
 		await nc.close().catch(() => {});
-		throw cause;
+		throw new NatsConnectError("error");
 	}
 	if (streamResult.outcome === "drift") {
 		process.stderr.write(`[substrate] FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template\n`);
@@ -570,7 +570,7 @@ export class FabricRelay {
 				}),
 			)
 			.then((report) => {
-				this.lastPassOk = report.failed === 0;
+				this.lastPassOk = report.failed === 0 && report.deferred === 0;
 				return report;
 			})
 			.catch((cause: unknown) => {

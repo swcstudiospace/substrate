@@ -82,7 +82,7 @@ export class OutboxShedGate {
 		// Start on the total backlog. Resume on the non-shed (authoritative) backlog when the caller splits it out:
 		// shed derived rows stay pending and count toward the total, so resuming on the total could never happen
 		// while shedding is on if derived pending alone exceeded the resume level.
-		const resumeDepth = reading.authoritativeDepth ?? reading.depth;
+		const resumeDepth = reading.authoritativeDepth ?? this.authoritativeDepth ?? reading.depth;
 		if (!this.depthShedding && reading.depth >= this.thresholdRows) this.depthShedding = true;
 		else if (this.depthShedding && resumeDepth <= this.resumeRows) this.depthShedding = false;
 	}
@@ -121,8 +121,8 @@ export class OutboxShedGate {
 			if (!this.admits(subject)) {
 				throw this.noteShed();
 			}
-			this.passed += 1;
 			await publish(subject, payload, msgId);
+			this.passed += 1;
 		};
 	}
 

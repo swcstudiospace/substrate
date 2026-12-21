@@ -89,22 +89,14 @@ export function dlqSubjectFor(subject: string): string {
 	return `${DLQ_SUBJECT_PREFIX}${subject.slice("fabric.".length)}`;
 }
 
-const fallbackDeliveryIds = new WeakMap<object, string>();
-
 /**
- * Per-message identity for the dedupe key: the publish message id or stream sequence when the port carries either,
- * else an id pinned to this delivery object. Distinct messages with identical payloads get distinct keys; a repeated
- * attempt for the same message keeps its key.
+ * Per-message identity for the dedupe key: the publish message id or stream sequence when the port carries either.
+ * A port modelling neither cannot give a stable identity across redeliveries (a fresh delivery object per attempt
+ * would mint a fresh key each time), so this returns null and the caller fails closed: nak, no dead letter.
  */
-function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string {
-	let identity = delivery.messageId ?? (delivery.streamSequence !== undefined ? `stream:${delivery.streamSequence}` : undefined);
-	if (identity === undefined) {
-		identity = fallbackDeliveryIds.get(delivery);
-		if (identity === undefined) {
-			identity = crypto.randomUUID();
-			fallbackDeliveryIds.set(delivery, identity);
-		}
-	}
+function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string | null {
+	const identity = delivery.messageId ?? (delivery.streamSequence !== undefined ? `stream:${delivery.streamSequence}` : undefined);
+	if (identity === undefined || identity === "") return null;
 	return `dlq:${new Bun.CryptoHasher("sha256").update(subject).update("\n").update(payload).update("\n").update(identity).digest("hex")}`;
 }
 
@@ -123,8 +115,8 @@ function backoffFor(deliveries: number, backoff: readonly number[]): number {
 function landedOk(result: unknown): boolean {
 	if (result === undefined || result === true) return true;
 	if (result === false || result === null) return false;
-	if (typeof result === "string") return result !== "";
-	if (typeof result === "number" || typeof result === "bigint") return result !== 0 && !Number.isNaN(result as number);
+	// Bare strings/numbers are ambiguous (an error string or status code reads the same way): not landed.
+	if (typeof result === "string" || typeof result === "number" || typeof result === "bigint") return false;
 	if (typeof result === "object") {
 		if (Array.isArray(result)) return false;
 		if ("ok" in result) return result.ok === true;
@@ -185,9 +177,14 @@ export async function handleDelivery(
 		return "dead-lettered";
 	}
 	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
+	const dedupeKey = dedupeKeyFor(delivery.subject, delivery.payload, delivery);
+	if (dedupeKey === null) {
+		await delivery.nak?.(backoffFor(deliveries, options.backoffMs ?? DEFAULT_BACKOFF_MS)).catch(() => {});
+		return "dlq-unavailable";
+	}
 	let landed: boolean;
 	try {
-		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKeyFor(delivery.subject, delivery.payload, delivery));
+		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKey);
 		landed = landedOk(result);
 	} catch {
 		landed = false;

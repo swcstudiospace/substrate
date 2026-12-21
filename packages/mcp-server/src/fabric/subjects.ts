@@ -200,7 +200,7 @@ export class SubjectRegistryCache {
 			if (this.snapshot === null) this.lastFailure = "invalid";
 			return;
 		}
-		this.snapshot = loaded;
+		this.snapshot = Object.freeze({ version: loaded.version, entries: Object.freeze(loaded.entries.map((entry) => Object.freeze({ ...entry }))) });
 		this.loadedAt = this.now();
 		this.lastFailure = null;
 	}

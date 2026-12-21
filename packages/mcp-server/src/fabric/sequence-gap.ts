@@ -44,6 +44,8 @@ interface PeekSnapshot {
 	unattributed: PendingGap;
 	unattributedAggregates: number;
 	evictedEntries: number;
+	evictedGaps: number;
+	evictedMissing: number;
 }
 
 export class SequenceGapDetector {
@@ -55,6 +57,9 @@ export class SequenceGapDetector {
 	/** Aggregates whose pending gaps were moved to the unattributed counters on eviction. */
 	private unattributedAggregates = 0;
 	private readonly snapshots = new Map<string, PeekSnapshot>();
+	private readonly liveSnapshots = new Set<PeekSnapshot>();
+	private readonly snapshotByAlert = new WeakMap<object, PeekSnapshot>();
+	private flushSnapshot: PeekSnapshot | null = null;
 	private windowStart: number;
 
 	constructor(options: { maxAggregates?: number; now?: () => number } = {}) {
@@ -71,7 +76,10 @@ export class SequenceGapDetector {
 			this.remember(aggregate, sequence);
 			return { status: "first" };
 		}
-		if (sequence <= previous) return { status: "late" };
+		if (sequence <= previous) {
+			this.remember(aggregate, previous);
+			return { status: "late" };
+		}
 		this.remember(aggregate, sequence);
 		if (sequence === previous + 1) return { status: "in-order" };
 		const missing = sequence - previous - 1;
@@ -100,10 +108,18 @@ export class SequenceGapDetector {
 		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
 		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
 		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
-		// Keep only the latest snapshot: repeated peeks (e.g. retried flushes after a rejected publish) replace the
-		// previous one instead of accumulating copies of every pending aggregate id without bound.
-		this.snapshots.clear();
-		this.snapshots.set(key, { alert, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0 });
+		// Keyed by the alert's counts, never cleared by a later peek: an intervening peek (e.g. a status read) must
+		// not evict an in-flight snapshot a commit still needs. Bounded by pruning the oldest keys past 16.
+		const snapshot: PeekSnapshot = { alert: { ...alert }, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0, evictedGaps: 0, evictedMissing: 0 };
+		this.snapshots.set(key, snapshot);
+		this.liveSnapshots.add(snapshot);
+		this.snapshotByAlert.set(alert, snapshot);
+		while (this.snapshots.size > 16) {
+			const oldestKey = this.snapshots.keys().next().value as string;
+			const oldest = this.snapshots.get(oldestKey) as PeekSnapshot;
+			this.snapshots.delete(oldestKey);
+			this.liveSnapshots.delete(oldest);
+		}
 		return alert;
 	}
 
@@ -114,13 +130,15 @@ export class SequenceGapDetector {
 	 */
 	commitAlert(alert: SequenceGapAlert): void {
 		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
-		const snapshot = this.snapshots.get(key);
-		this.windowStart = alert.window_end_ms;
+		const snapshot = this.snapshotByAlert.get(alert) ?? this.snapshots.get(key);
+		this.windowStart = snapshot?.alert.window_end_ms ?? alert.window_end_ms;
 		if (snapshot !== undefined) {
 			this.snapshots.delete(key);
-			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps);
-			this.unattributed.missing = Math.max(0, this.unattributed.missing - snapshot.unattributed.missing);
-			this.unattributedAggregates = Math.max(0, this.unattributedAggregates - snapshot.unattributedAggregates);
+			this.liveSnapshots.delete(snapshot);
+			this.snapshotByAlert.delete(alert);
+			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps - snapshot.evictedGaps);
+			this.unattributed.missing = Math.max(0, this.unattributed.missing - snapshot.unattributed.missing - snapshot.evictedMissing);
+			this.unattributedAggregates = Math.max(0, this.unattributedAggregates - snapshot.unattributedAggregates - snapshot.evictedEntries);
 			for (const [aggregate, reported] of snapshot.entries) {
 				const current = this.pending.get(aggregate);
 				if (current === reported.entry) {
@@ -147,16 +165,16 @@ export class SequenceGapDetector {
 		this.unattributed.missing -= takeUnattributedMissing;
 		missingLeft -= takeUnattributedMissing;
 		for (const [aggregate, entry] of [...this.pending]) {
-			if (gapsLeft <= 0) break;
-			const take = Math.min(entry.gaps, gapsLeft);
+			const take = Math.min(entry.gaps, Math.max(0, gapsLeft));
 			entry.gaps -= take;
 			gapsLeft -= take;
-			const takeMissing = take > 0 ? Math.min(entry.missing, missingLeft) : 0;
+			const takeMissing = Math.min(entry.missing, Math.max(0, missingLeft));
 			entry.missing -= takeMissing;
 			missingLeft -= takeMissing;
 			if (entry.gaps === 0 && entry.missing === 0) this.pending.delete(aggregate);
 		}
-		if (this.totals().gaps === 0) {
+		if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) this.unattributedAggregates = 0;
+		if (this.totals().gaps === 0 && this.totals().missing === 0) {
 			this.unattributed = { gaps: 0, missing: 0 };
 			this.unattributedAggregates = 0;
 			this.pending.clear();
@@ -170,6 +188,8 @@ export class SequenceGapDetector {
 		this.unattributed = { gaps: 0, missing: 0 };
 		this.unattributedAggregates = 0;
 		this.snapshots.clear();
+		this.liveSnapshots.clear();
+		this.flushSnapshot = null;
 		this.windowStart = alert?.window_end_ms ?? this.now();
 		return alert;
 	}
@@ -192,9 +212,16 @@ export class SequenceGapDetector {
 				this.unattributed.gaps += pending.gaps;
 				this.unattributed.missing += pending.missing;
 				this.unattributedAggregates += 1;
-				// A retained snapshot holding this entry must not subtract it again as unattributed-minus-snapshot.
-				for (const snapshot of this.snapshots.values()) {
-					if (snapshot.entries.has(oldest)) snapshot.evictedEntries += 1;
+				// Purge the raw id from every retained snapshot; its reported amounts move to the snapshot's
+				// evicted counters so commit subtracts them from unattributed (where the totals now live).
+				for (const snapshot of this.liveSnapshots) {
+					const reported = snapshot.entries.get(oldest);
+					if (reported !== undefined) {
+						snapshot.evictedEntries += 1;
+						snapshot.evictedGaps += reported.gaps;
+						snapshot.evictedMissing += reported.missing;
+						snapshot.entries.delete(oldest);
+					}
 				}
 				this.pending.delete(oldest);
 			}

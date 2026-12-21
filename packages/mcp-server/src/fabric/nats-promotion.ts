@@ -55,8 +55,13 @@ export function natsPromotion(
 ): NatsPromotion {
 	const windowMs = options.windowMs ?? NATS_SOAK_WINDOW_MS;
 	const minMessages = options.minMessages ?? NATS_SOAK_MIN_MESSAGES;
+	if (!Number.isInteger(windowMs) || windowMs < 1) throw new RangeError("soak window must be a positive integer number of milliseconds");
+	if (!Number.isInteger(minMessages) || minMessages < 1) throw new RangeError("soak minimum messages must be a positive integer");
 	if (snapshot.mode === "off") return { verdict: "off", reasons: [], step: "set SUBSTRATE_NATS=shadow and SUBSTRATE_NATS_URL to start the soak", rollback: ROLLBACK };
-	if (snapshot.probe === null) return { verdict: "unknown", reasons: ["no-probe"], step: null, rollback: ROLLBACK };
+	if (snapshot.probe === null) {
+		if (snapshot.mode === "enforce") return { verdict: "enforced-degraded", reasons: ["no-probe"], step: ROLLBACK, rollback: ROLLBACK };
+		return { verdict: "unknown", reasons: ["no-probe"], step: null, rollback: ROLLBACK };
+	}
 	const row = natsState(snapshot);
 	if (snapshot.mode === "enforce") {
 		return row === "ok" ? { verdict: "enforced", reasons: [], step: null, rollback: ROLLBACK } : { verdict: "enforced-degraded", reasons: rowReasons(snapshot), step: ROLLBACK, rollback: ROLLBACK };

@@ -54,7 +54,18 @@ function regexMayFollow(previous: ts.SyntaxKind | null): boolean {
 export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 	const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
 	const found: SubjectLiteral[] = [];
-	const lineOf = (pos: number): number => text.slice(0, pos).split("\n").length;
+	const lineStarts: number[] = [0];
+	for (let i = 0; i < text.length; i++) if (text[i] === "\n") lineStarts.push(i + 1);
+	const lineOf = (pos: number): number => {
+		let lo = 0;
+		let hi = lineStarts.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if ((lineStarts[mid] as number) <= pos) lo = mid;
+			else hi = mid - 1;
+		}
+		return lo + 1;
+	};
 	/** Brace depth at each open template placeholder, so the matching `}` is rescanned as template continuation. */
 	const templateDepths: number[] = [];
 	let depth = 0;
