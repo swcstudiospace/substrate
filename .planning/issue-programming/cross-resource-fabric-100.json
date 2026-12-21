@@ -1054,6 +1054,7 @@
     }
   ],
   "linear": {
+    "feature_linear_contract": "Optional-key contract: every feature object may carry a `linear` string (its SWC id). XFD-01..XFD-47 carry it (SWC-681..SWC-727); XFD-48..XFD-100 omit the key entirely, which consumers and generators must treat as null (no Linear issue yet) — never as a shape error. When an issue is created for XFD-48..XFD-100, add its SWC id as that feature's `linear` string.",
     "team": "spectrumwebco (SWC)",
     "parent": "SWC-670",
     "phases": {

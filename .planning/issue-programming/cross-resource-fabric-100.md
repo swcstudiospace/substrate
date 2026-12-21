@@ -3,7 +3,7 @@
 **Status:** PROPOSED — Q1 and Q7 answered 2026-12-21 (Linear spectrumwebco; merge at Muse 5/5 with green CI); Q2–Q6 and Q8 open (appendix B). **Created:** 2026-12-21 (gsd-poteto run).
 **Proposed milestone:** v1.19 XFD, GSD phases **129–138** (10 phases × 10 features; numbers verified free — disk max is phase 128).
 **Machine-readable source:** `cross-resource-fabric-100.json` (100 objects). **Linear import:** `cross-resource-fabric-100.csv` (same rows).
-Nothing in this run created Linear issues, Notion rows, PRs, cloud resources, or deploys. §6 explains why and gives the exact host-side steps.
+Linear issues were created host-side after Q1 (2026-12-21): parent SWC-670, phase issues SWC-671…SWC-680, and feature issues SWC-681…SWC-727 for XFD-01…XFD-47 in spectrumwebco (SWC); XFD-48…XFD-100 have no Linear issue yet (workspace active-issue limit). This run created no Notion rows, PRs, cloud resources, or deploys. §6 gives the remaining host-side steps.
 
 ## 1. Inventory — believed vs. evidenced
 
@@ -477,17 +477,17 @@ Proof: generator test: regenerated audit matches committed draft.
 Acceptance: Given MF16 and NF21 end states, then archives run or an owner override record carries them with reasons — STATE/ROADMAP never claim COMPLETE over open conditions.
 Proof: closeout record diff; audit conditions checked line by line.
 
-## 6. Linear + Notion programming map (to execute after HITL)
+## 6. Linear + Notion programming map (post-Q1/Q7 state, 2026-12-21)
 
-Proposed hierarchy (Linear = authoritative, per v1.16/v1.18 precedent):
+Hierarchy (Linear = authoritative, per v1.16/v1.18 precedent) and execution state:
 
-- **1 parent:** `v1.19 XFD — Cross-resource data & event fabric (100 features)` in the SPE team.
-- **10 phase sub-issues:** phases 129–138 (one per §5 group).
-- **100 feature sub-issues:** XFD-01…100 via CSV bulk import of `cross-resource-fabric-100.csv` (columns: id, title, phase, group, planes, flag_default, acceptance, proof, milestone), parented to their phase issue.
-- **Notion:** one row per feature mirroring Linear (columns: XFD ID, Title, Phase, Linear ID, Status, PR, Proof). Prior pattern: Task status `Implementing` at kickoff; read-back row query verifies every ID exists (STATE Wave-7 record).
-- **Commits/PRs:** Linear ID in every commit subject (existing `SPE-#####` pattern); one draft PR per phase (XFD-96).
+- **1 parent:** `v1.19 XFD — Cross-resource data & event fabric (100 features)` in spectrumwebco (SWC) — created as **SWC-670**.
+- **10 phase sub-issues:** phases 129–138 (one per §5 group) — created as **SWC-671…SWC-680**.
+- **100 feature sub-issues:** XFD-01…XFD-47 created as **SWC-681…SWC-727** (IDs in each feature's JSON `linear` field); XFD-48…XFD-100 have no Linear issue yet — the workspace's active-issue limit stopped creation at XFD-47. When the limit lifts, create them via CSV bulk import of `cross-resource-fabric-100.csv` (columns: id, title, phase, group, planes, flag_default, acceptance, proof, milestone), parented to their phase issue, and record the returned IDs in the JSON `linear` fields.
+- **Notion:** one row per feature mirroring Linear (columns: XFD ID, Title, Phase, Linear ID, Status, PR, Proof) — not yet created; the workspace is restricted. Prior pattern: Task status `Implementing` at kickoff; read-back row query verifies every ID exists (STATE Wave-7 record).
+- **Commits/PRs:** Linear ID in every commit subject (existing `SPE-#####` pattern); one draft PR per phase (XFD-96). Merge per Q7/`AGENTS.md`: Muse 5/5 with all required CI green.
 
-**Why not created in this run:** this sandbox has no `gh`, no `mcp-linear`/`mcp-notion` binaries, and no credentials (`which` verified 2026-12-21); exec uid cannot write the root-owned tree or `.git`. Creating 111 rows unverified would violate the read-back precedent. Host-side, after Q1 answers: import the CSV, record returned IDs into a mapping appended to the JSON (`linear` field per feature), create/mirror Notion rows, read back, then open the catalogue draft PR.
+**Remaining host steps:** the initial sandbox run created no tracker rows (no `gh`, no `mcp-linear`/`mcp-notion` binaries or credentials there, `which` verified 2026-12-21); the SWC-670/SWC-671…SWC-680/SWC-681…SWC-727 creation above was host-side after Q1. Still to do host-side: create XFD-48…XFD-100 when the workspace limit lifts (record IDs read-back-verified, per the read-back precedent), then create/mirror Notion rows and read back, then open the catalogue draft PR.
 
 ## Appendix A — Regenerate CSV from JSON (host, python3)
 
@@ -506,17 +506,19 @@ print('rows:', len(data['features']))
 PY
 ```
 
+JSON `linear` contract (optional key): XFD-01…47 carry a `linear` string (SWC-681…SWC-727); XFD-48…100 omit the key, which consumers/generators (e.g. XFD-98/XFD-99 sync/audit tooling) must treat as `null` (no Linear issue yet) — see the `feature_linear_contract` field in the JSON `linear` object. Add the SWC id as the feature's `linear` string when its issue is created.
+
 Per-phase proof commands (repo pins): `bunx tsc --noEmit`, `bun test` (focused suites first), `bun run verify`, `bun run check:phase-close`, `bun run lint`. Live/twin tests skip clean when unconfigured; a skip is reported as skipped, never as pass.
 
-## Appendix B — HITL blocking questions (answer these; catalogue stays PROPOSED until then)
+## Appendix B — HITL blocking questions (Q1 and Q7 answered 2026-12-21; catalogue stays PROPOSED pending Q2–Q6 and Q8)
 
-- **Q1 Tracker parent.** Approve: new SPE Linear parent + 10 phase sub-issues + 100 feature sub-issues, Notion mirroring with status `Implementing`? Which Notion database? *(Recommendation: yes, v1.16/v1.18 pattern.)*
+- **Q1 Tracker parent.** Approve: new SPE Linear parent + 10 phase sub-issues + 100 feature sub-issues, Notion mirroring with status `Implementing`? Which Notion database? *(Recommendation: yes, v1.16/v1.18 pattern.)* **Answered 2026-12-21:** Linear team spectrumwebco (SWC) — parent SWC-670, phases SWC-671…SWC-680, features SWC-681…SWC-727 for XFD-01…XFD-47 (XFD-48…XFD-100 pending the workspace active-issue limit); Notion rows wait (workspace restricted). See §6 and Appendix C.
 - **Q2 Cloud accounts, regions, cost.** Do TimescaleDB Cloud, DragonflyDB Cloud, Databend Cloud, SpacetimeDB Cloud accounts exist? Which regions? Monthly spend cap? Who provisions (repo rules: operator-run only; agents never buy)? Is any authoritative data allowed off-VPS, or derived-only to cloud strictly? *(Recommendation: derived-only, XFD-22 local-only default for ledger/index/coordination.)*
 - **Q3 Cloudflare R2 + Iceberg catalog.** R2 bucket(s) and per-plane keys provisioned by operator into the substrate env (names only in repo)? Catalog choice: self-hosted REST catalog on VPS vs hosted? *(Recommendation: self-hosted catalog in twin first, XFD-12 ADR before any prod unit.)*
 - **Q4 Superset hosting + auth.** Same VPS (digest-pinned container) read-only over Databend/ClickHouse derived stores? Auth via substrate principals only (XFD-47/84)? *(Recommendation: yes.)*
 - **Q5 XState scope.** Confirm: core loops/claims/phase-gates stay on F22 contracts; XState only for ops-UI state (XFD-51), removable via XFD-60 if no UI ships? Or reject XState entirely? *(Recommendation: confirm UI-only.)*
 - **Q6 Sequencing vs MF16.** Run v1.19 planning now while v1.17 archive is held on MF16 (v1.18 already shipped past it), or require MF16 exact-read slice / waiver first (XFD-71)? *(Recommendation: proceed; MF16 decision is XFD-71, not a gate on planning.)*
-- **Q7 Merge policy conflict.** Repo `AGENTS.md` desk rules say **draft PR only, no merge**, Greptile gate blocks merge-ready claims. Your brief says merge to main via PRs at 5/5. Confirm override reading: agents open draft PRs; merge happens only after Greptile 5/5 + green CI, by operator merge or explicit instruction — 5/5 can never be promised in advance? *(Recommendation: confirm.)*
+- **Q7 Merge policy conflict.** Repo `AGENTS.md` desk rules say **draft PR only, no merge**, Greptile gate blocks merge-ready claims. Your brief says merge to main via PRs at 5/5. Confirm override reading: agents open draft PRs; merge happens only after Greptile 5/5 + green CI, by operator merge or explicit instruction — 5/5 can never be promised in advance? *(Recommendation: confirm.)* **Answered 2026-12-21:** `AGENTS.md` desk rules now allow merge to main at Muse 5/5 with all required CI green (owner ruling 2026-12-21, replacing the draft-PR-only rule).
 - **Q8 Live windows.** Approve bounded operator-run live windows for NATS promotion (XFD-06), Dragonfly/Databend live paths still open from v1.17, and R2/Iceberg twin→prod steps — each with flag-off rollback? *(Recommendation: approve per-phase, recorded in STATE.)*
 
 ## Appendix C — Run record (2026-12-21)
