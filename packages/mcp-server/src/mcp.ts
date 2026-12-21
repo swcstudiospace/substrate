@@ -1913,7 +1913,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				description:
 					"J11 (F38): register graph_id with the named subgraph's nodes (the source graph's prefix rewritten onto the new graph, states pending), steps and edges. The target must not already exist; " +
 					"its repository (named, or the entry's source repository) must be granted. Returns the new graph's node and edge counts.",
-				inputSchema: { name: z.string(), source_repo: z.string().nullish(), graph_id: z.string(), repo: z.string().optional(), branch: z.string().optional() },
+				inputSchema: { name: z.string(), source_repo: z.string().nullish(), graph_id: z.string(), repo: z.string().nullish().describe("owner/name; null registers an unscoped graph, omitted defaults to the entry's source repository"), branch: z.string().nullish() },
 				annotations: { destructiveHint: false, idempotentHint: false },
 			},
 			async (args) => subgraphReply(await substrate.subgraphInstantiateReply({ surface: callerSurface }, args)),

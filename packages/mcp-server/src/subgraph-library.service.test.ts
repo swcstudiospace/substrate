@@ -237,11 +237,19 @@ describe("the library", () => {
 		const base = Date.parse("2029-01-01T00:00:00.000Z");
 		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
 		const template = ledger.byAction("subgraph.publish")[0]!;
-		for (let i = 1; i <= 10005; i += 1) {
-			ledger.events.push({ ...template, id: `distinct-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `f-${i}`, repo: "owner/a" } });
+		// Seed past the window respecting the fold's 50-per-repo quarantine: 201 repositories x 50 names.
+		// (Seeding 10005 names on one repository would be quarantined by foldLibrary, never visible.)
+		let seqN = 0;
+		for (let r = 0; r <= 200; r += 1) for (let i = 0; i < 50; i += 1) {
+			seqN += 1;
+			ledger.events.push({ ...template, id: `distinct-${seqN}`, ts: new Date(base + seqN * 1000).toISOString(), payload: { ...template.payload, name: `f-${r}-${i}`, repo: `owner/r${r}` } });
 		}
+		// An attacker's ship-flow copy newest-first, with the victim's older copy beyond the window:
+		// a bare-name get must fail closed (503), never return the attacker's copy as sole entry.
+		ledger.events.push({ ...template, id: "distinct-attacker", ts: new Date(base + ++seqN * 1000).toISOString(), payload: { ...template.payload, name: "ship-flow", repo: "owner/r0" } });
 		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: true });
-		expect((await substrate.subgraphGetReply(OMP, { name: "f-10005", source_repo: "owner/a" })).status).toBe(200);
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(503);
+		expect((await substrate.subgraphGetReply(OMP, { name: "f-200-49", source_repo: "owner/r200" })).status).toBe(200);
 		const missing = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" });
 		expect(missing.status).toBe(503);
 		expect(missing.body).toMatchObject({ truncated: true });
@@ -258,5 +266,19 @@ describe("the library", () => {
 		expect(got.json).toMatchObject({ ok: true, subgraph: { repo: null } });
 		const instantiated = await mcp.call("subgraph_instantiate", { name: "ship-flow", source_repo: null, graph_id: "ut-mcp-null" });
 		expect(instantiated.isError).toBe(false);
+	});
+
+	test("a malformed-note flood fails closed at the malformed allowance with per-surface attribution", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2029-06-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		// Oversized (201 nodes) notes are cheaply rejected but still scanned; 1001 of them trip the allowance.
+		for (let i = 1; i <= 1001; i += 1) {
+			ledger.events.push({ ...template, id: `malformed-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `bad-${i}`, nodes: Array.from({ length: 201 }, (_, n) => ({ node_id: `ut-1/n${n}`, state: null })) } });
+		}
+		const listed = await substrate.subgraphListReply(OMP, {});
+		expect(listed.body).toMatchObject({ truncated: true, malformed_by_surface: { omp: 1001 } });
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(503);
 	});
 });

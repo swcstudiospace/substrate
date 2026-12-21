@@ -31,6 +31,9 @@ describe("parsing", () => {
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "owner/b", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: "owner/b" });
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "nope", graph_id: "ut-9" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "nope" }).ok).toBe(false);
+		// Explicit repo:null (unscoped) is distinct from omitted repo (fall back to the source repository).
+		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: null })).toMatchObject({ ok: true, repo: null });
+		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9" })).toMatchObject({ ok: true, repo: undefined });
 		expect(subgraphFromEnv(" ON ")).toBe(true);
 		expect(subgraphFromEnv("1")).toBe(false);
 	});
@@ -77,12 +80,16 @@ describe("instantiateTemplate", () => {
 		expect(renameNode("shared/setup", "ut-1", "ut-9")).toBe("ut-9/shared/setup");
 		expect(renameNode("a/x/y", "ut-1", "ut-9")).not.toBe(renameNode("b/x/y", "ut-1", "ut-9"));
 		expect(renameNode("ut-1", "ut-1", "ut-9")).toBe("ut-9/ut-1");
-		const plan = instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/plan", state: "completed" }, { node_id: "shared/setup", state: "completed" }] }), "ut-9");
+		const plan = instantiateTemplate(entry(), "ut-9");
 		expect(plan.nodes).toEqual([
 			{ node_id: "ut-9/plan", state: null },
-			{ node_id: "ut-9/shared/setup", state: null },
+			{ node_id: "ut-9/execute", state: null },
 		]);
-		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/shared/setup", state: null }, { node_id: "shared/setup", state: null }] }), "ut-9")).toThrow(/collision/);
+		// instantiateTemplate itself validates: foreign, bare and empty-suffix ids throw instead of re-homing.
+		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "shared/setup", state: null }] }), "ut-9")).toThrow(/does not carry/);
+		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1", state: null }] }), "ut-9")).toThrow(/does not carry/);
+		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/", state: null }] }), "ut-9")).toThrow(/does not carry/);
+		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/plan", state: null }, { node_id: "ut-1/plan", state: null }] }), "ut-9")).toThrow(/collision/);
 		expect(plan.steps.map((s) => s.node_id)).toEqual(["ut-9/plan", "ut-9/execute"]);
 		expect(plan.edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);
 		expect(instantiateTemplate(entry({ edges: [{ from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "loopback" }] }), "ut-9").edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);

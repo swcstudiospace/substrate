@@ -20,6 +20,8 @@ export const SUBGRAPH_WINDOW = 10000;
 export const SUBGRAPH_SCAN_MAX = 10000;
 /** One page of the paged library read. */
 export const SUBGRAPH_PAGE = 200;
+/** The most malformed/oversized publish notes one paged read tolerates before failing closed (truncated) with per-surface attribution, so cheaply-rejected notes cannot silently burn the whole scan budget for every repository. */
+export const SUBGRAPH_MALFORMED_MAX = 1000;
 /** The most distinct names one repository may hold in the folded library. */
 export const SUBGRAPH_PER_REPO_MAX = 50;
 /** The most nodes one publish may capture. */
@@ -84,7 +86,7 @@ export function parseNameInput(input: { name?: unknown; source_repo?: unknown })
 	return { ok: true, name: input.name, source_repo: input.source_repo };
 }
 
-export type InstantiateParse = { ok: true; name: string; source_repo: string | null | undefined; graph_id: string; repo: string | null; branch: string | null } | { ok: false; problem: string };
+export type InstantiateParse = { ok: true; name: string; source_repo: string | null | undefined; graph_id: string; repo: string | null | undefined; branch: string | null | undefined } | { ok: false; problem: string };
 
 export function parseInstantiateInput(input: { name?: unknown; source_repo?: unknown; graph_id?: unknown; repo?: unknown; branch?: unknown }): InstantiateParse {
 	const name = parseNameInput(input);
@@ -92,7 +94,11 @@ export function parseInstantiateInput(input: { name?: unknown; source_repo?: unk
 	if (typeof input.graph_id !== "string" || !GRAPH_RE.test(input.graph_id)) return { ok: false, problem: "graph_id is required and must be a short graph id" };
 	if (input.repo !== undefined && input.repo !== null && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
 	if (input.branch !== undefined && input.branch !== null && typeof input.branch !== "string") return { ok: false, problem: "branch must be text" };
-	return { ok: true, name: name.name, source_repo: name.source_repo, graph_id: input.graph_id, repo: typeof input.repo === "string" ? input.repo : null, branch: typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null };
+	// Omitted (`undefined`) stays distinct from an explicit `null`: omitted repo/branch falls back at the
+	// service seam, explicit null means an unscoped target and must not silently become the source repository.
+	const repo = !("repo" in input) || input.repo === undefined ? undefined : typeof input.repo === "string" ? input.repo : null;
+	const branch = !("branch" in input) || input.branch === undefined ? undefined : typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null;
+	return { ok: true, name: name.name, source_repo: name.source_repo, graph_id: input.graph_id, repo, branch };
 }
 
 export interface SubgraphRow {
@@ -274,13 +280,29 @@ export function renameNode(nodeId: string, sourceGraph: string, targetGraph: str
 
 /** The plan an instantiation registers: node ids rewritten onto the target, states pending, steps and edges carried over. Throws when two distinct source nodes would rewrite to the same target id. */
 export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): { nodes: SubgraphNode[]; steps: SubgraphStep[]; edges: SubgraphEdge[] } {
+	// Validation lives here, not only in templateOf: a hand-built or legacy/direct-writer entry carrying a
+	// foreign id (`shared/setup`), a bare id (`ut-1`), or an empty suffix (`ut-1/`) must throw rather than be
+	// silently re-homed (the empty-suffix `node` fallback could collide with a legitimate `node`).
+	const checked = (id: string): string => {
+		if (ownNodeId(id, entry.source_graph) === null) throw new Error(`subgraph node id ${JSON.stringify(id)} does not carry the source graph prefix with a non-empty suffix`);
+		return id;
+	};
+	for (const node of entry.nodes) checked(node.node_id);
+	for (const step of entry.steps) checked(step.node_id);
+	for (const edge of entry.edges) { checked(edge.from_node); checked(edge.to_node); }
 	const rename = (id: string): string => renameNode(id, entry.source_graph, targetGraph);
 	const seen = new Map<string, string>();
+	const declared = new Set<string>();
 	for (const node of entry.nodes) {
+		if (declared.has(node.node_id)) throw new Error(`subgraph node collision: ${node.node_id} is declared twice`);
+		declared.add(node.node_id);
 		const rewritten = rename(node.node_id);
 		const prior = seen.get(rewritten);
 		if (prior !== undefined && prior !== node.node_id) throw new Error(`subgraph node collision: ${prior} and ${node.node_id} both rewrite to ${rewritten}`);
 		seen.set(rewritten, node.node_id);
+	}
+	for (const member of [...entry.steps.map((s) => s.node_id), ...entry.edges.flatMap((e) => [e.from_node, e.to_node])]) {
+		if (!declared.has(member)) throw new Error(`subgraph node id ${JSON.stringify(member)} is not a declared node`);
 	}
 	const edges: SubgraphEdge[] = [];
 	const seenEdges = new Set<string>();
