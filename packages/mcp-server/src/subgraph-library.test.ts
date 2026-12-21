@@ -27,14 +27,14 @@ describe("parsing", () => {
 		for (const bad of [{ name: "x" }, { graph_id: "ut-1" }, { graph_id: "ut-1", name: "Has Caps" }, { graph_id: "bad id", name: "x" }]) expect(parsePublishInput(bad as never).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", source_repo: undefined, graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: null, graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: null });
-		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: null });
+		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "", graph_id: "ut-9" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "owner/b", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: "owner/b" });
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "nope", graph_id: "ut-9" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "nope" }).ok).toBe(false);
 		// Explicit repo:null (unscoped) is distinct from omitted repo (fall back to the source repository);
 		// repo:"" reads as unscoped too, exactly like source_repo:"".
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: null })).toMatchObject({ ok: true, repo: null });
-		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "" })).toMatchObject({ ok: true, repo: null });
+		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9" })).toMatchObject({ ok: true, repo: undefined });
 		expect(subgraphFromEnv(" ON ")).toBe(true);
 		expect(subgraphFromEnv("1")).toBe(false);

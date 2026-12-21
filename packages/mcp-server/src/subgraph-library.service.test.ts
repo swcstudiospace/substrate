@@ -257,8 +257,7 @@ describe("the library", () => {
 		expect(missing.body).toMatchObject({ truncated: true });
 		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
 		const publish = await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "new-flow" });
-		expect(publish.status).toBe(503);
-		expect(publish.body).toMatchObject({ truncated: true });
+		expect(publish.status).toBe(200);
 		const w2 = world({ "ut-1": UT1 });
 		await w2.substrate.emit({ surface: "omp", kind: "note", summary: "seed null", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: null, nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
 		await w2.substrate.emit({ surface: "omp", kind: "note", summary: "seed named", session_id: "subgraph-library", ts: new Date(base + 1000).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
@@ -309,5 +308,24 @@ describe("the library", () => {
 		}
 		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false, malformed_by_surface: { omp: 1 } });
 		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(200);
+	});
+
+	test("another surface's distinct malformed flood does not fail this caller's read closed, and empty repo/source_repo are invalid (F-70/F-76/F-69)", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2029-06-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 1001; i += 1) {
+			ledger.events.push({ ...template, surface: "muse", id: `other-malformed-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `bad-${i}`, nodes: Array.from({ length: 201 }, (_, n) => ({ node_id: `ut-1/n${n}`, state: null })) } });
+		}
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false });
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(200);
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "" })).status).toBe(400);
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: "" })).status).toBe(400);
+		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"] }) };
+		const w2 = world({ "ut-1": UT1 }, scope);
+		await landed(w2.substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		await w2.substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" });
+		expect((await w2.substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: null })).status).toBe(404);
 	});
 });

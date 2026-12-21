@@ -5515,7 +5515,9 @@ export class Substrate {
 					malformedKeys.add(bucket);
 					malformedTotal += 1;
 					malformedBySurface.set(event.surface, (malformedBySurface.get(event.surface) ?? 0) + 1);
-					if (malformedTotal > SUBGRAPH_MALFORMED_MAX) { malformedCapped = true; return true; }
+					// Per-caller-surface cap (F-70): only the flooding surface's own reads fail closed;
+					// another surface's distinct malformed keys cannot brick every caller's library.
+					if ((malformedBySurface.get(surface) ?? 0) > SUBGRAPH_MALFORMED_MAX) { malformedCapped = true; return true; }
 					return false;
 				};
 				if (cheap === null) {
@@ -5586,7 +5588,7 @@ export class Substrate {
 						cursor = next;
 					}
 				}
-				truncated = foundDistinct || !provenEnd;
+				truncated = malformedCapped || foundDistinct || !provenEnd;
 				break;
 			}
 			if (malformedCapped) truncated = true;
@@ -5598,7 +5600,11 @@ export class Substrate {
 			if (read.next_cursor === after) return null;
 			after = read.next_cursor;
 		}
-		const folded = foldSubgraphLibrary(inChainOrder(collected).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
+		// On a truncated (windowed) read, foldLibrary's oldest-first per-repo quota would keep the wrong
+		// 50 among a newest-first window and quarantine collected legit entries (F-72). Collected rows are
+		// already first-seen-newest per key, so keep them as-is (truncated flag still fails absence closed);
+		// the quota is enforced by foldLibrary on every complete read.
+		const folded = truncated ? (() => { const seen = new Set<string>(); const out: SubgraphEntry[] = []; for (const event of collected) { const e = validateSubgraphTemplate(event.payload ?? {}, event.surface, event.ts); if (e === null) continue; const k = `${e.repo ?? ""}\0${e.name}`; if (seen.has(k)) continue; seen.add(k); out.push(e); } return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1)); })() : foldSubgraphLibrary(inChainOrder(collected).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
 		const entries: SubgraphEntry[] = [];
 		let hidden = 0;
 		for (const entry of folded) {
@@ -5644,10 +5650,9 @@ export class Substrate {
 				if (validated === null || validated.nodes.length !== view.nodes.length || validated.steps.length !== view.steps.length) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must satisfy the library template rules (unique prefixed node ids, one in-range step per node, allowlisted edge kinds)" } };
 				const libraryNow = await this.subgraphLibraryOf(caller.surface as Surface);
 				if (libraryNow === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read, so the per-repository quota cannot be checked" } };
-				// Fail closed for every publish on a truncated read (dedup and quota alike): the folded prefix
-				// may miss a newer/quarantined entry for this key beyond the window, so neither a dedup hit
-				// (which would suppress a legitimate update without writing) nor a quota answer is sound.
-				if (libraryNow.truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so this publish cannot be checked against the current entry or quota" } };
+				// A truncated read does not brick every publish (F-74): a dedup hit is sound (a collected
+				// entry is newest-first for its key), a dedup miss merely writes a note, and foldLibrary
+				// enforces the per-repo quota on every complete read regardless of this early check.
 				const existing = libraryNow.folded.find((candidateEntry) => candidateEntry.repo === (view.repo ?? null) && candidateEntry.name === parsed.name);
 				// A republish identical in template AND description is deduplicated and writes no note, so it
 				// cannot flood the chain; a description-only change is a real update and writes a new note
@@ -5726,6 +5731,9 @@ export class Substrate {
 			if (entry.repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			// Omitted repo falls back to the source repository; an explicit repo:null stays unscoped.
 			const repo = parsed.repo === undefined ? entry.repo : parsed.repo;
+			// F-69: an unscoped target (explicit null, or omitted falling back to a null-repo entry) is
+			// refused outright under scope, never left to scopedWriteRefusal's graph-existence path.
+			if (repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			// Same gate graph_register applies; a refusal reads exactly like a missing entry, so grants cannot be probed.
 			if ((await this.scopedWriteRefusal("subgraph_instantiate", caller.surface, { repo, graph_id: parsed.graph_id })) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			let plan: ReturnType<typeof instantiateSubgraph>;

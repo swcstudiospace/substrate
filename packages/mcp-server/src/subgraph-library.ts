@@ -81,7 +81,7 @@ export type NameParse = { ok: true; name: string; source_repo: string | null | u
 export function parseNameInput(input: { name?: unknown; source_repo?: unknown }): NameParse {
 	if (typeof input.name !== "string" || !NAME_RE.test(input.name)) return { ok: false, problem: "name must be a short lowercase library name" };
 	if (!("source_repo" in input) || input.source_repo === undefined) return { ok: true, name: input.name, source_repo: undefined };
-	if (input.source_repo === null || input.source_repo === "") return { ok: true, name: input.name, source_repo: null };
+	if (input.source_repo === null) return { ok: true, name: input.name, source_repo: null };
 	if (typeof input.source_repo !== "string" || !REPO_RE.test(input.source_repo)) return { ok: false, problem: "source_repo must be owner/name, null, or omitted" };
 	return { ok: true, name: input.name, source_repo: input.source_repo };
 }
@@ -92,12 +92,12 @@ export function parseInstantiateInput(input: { name?: unknown; source_repo?: unk
 	const name = parseNameInput(input);
 	if (!name.ok) return name;
 	if (typeof input.graph_id !== "string" || !GRAPH_RE.test(input.graph_id)) return { ok: false, problem: "graph_id is required and must be a short graph id" };
-	if (input.repo !== undefined && input.repo !== null && input.repo !== "" && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
+	if (input.repo !== undefined && input.repo !== null && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
 	if (input.branch !== undefined && input.branch !== null && typeof input.branch !== "string") return { ok: false, problem: "branch must be text" };
 	// Omitted (`undefined`) stays distinct from an explicit `null`: omitted repo/branch falls back at the
 	// service seam, explicit null means an unscoped target and must not silently become the source repository.
-	// An explicit "" reads as unscoped (null), exactly like source_repo:""; nullish-only callers may send it.
-	const repo = !("repo" in input) || input.repo === undefined ? undefined : typeof input.repo === "string" && input.repo !== "" ? input.repo : null;
+	// An explicit "" is invalid (400), never unscoped: it fails REPO_RE above just like any malformed repo.
+	const repo = !("repo" in input) || input.repo === undefined ? undefined : typeof input.repo === "string" ? input.repo : null;
 	const branch = !("branch" in input) || input.branch === undefined ? undefined : typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null;
 	return { ok: true, name: name.name, source_repo: name.source_repo, graph_id: input.graph_id, repo, branch };
 }
