@@ -5172,20 +5172,22 @@ export class Substrate {
 			if (!target.nodes.some((node) => node.node_id === parsed.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of graph_id" } };
 			const recent = await this.index.recentGraphs(Date.now() - PHASE_ENTRY_WINDOW_MS, PHASE_ENTRY_SCAN);
 			const similar: SimilarPhase[] = [];
+			let scanned = 0;
 			for (const candidate of recent) {
 				if (similar.length >= parsed.limit) break;
 				if (candidate.graph_id === parsed.graph_id) continue;
-				if (candidate.repo !== target.repo) continue;
 				const view = await this.index.getGraph(candidate.graph_id);
 				if (!view) continue;
+				if (view.repo !== target.repo) continue;
 				if (this.config.repoScope.enforced) {
 					const repo = scopeRepoId(view.repo ?? null);
 					if (repo === "" || !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) continue;
 				}
+				scanned += 1;
 				const match = matchSimilarNode(view.nodes.map((node) => node.node_id), parsed.node_id);
 				if (match === null) continue;
 				const matched = view.nodes.find((node) => node.node_id === match.node_id);
-				const row: SimilarPhase = { graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: candidate.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null };
+				const row: SimilarPhase = { graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: view.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null };
 				if (this.greptime !== null) {
 					try {
 						const { health } = await this.loopHealthOf(candidate.graph_id, {});
@@ -5206,7 +5208,7 @@ export class Substrate {
 					failures = { risk: result.risk, hits: result.hits.map((hit) => ({ pattern: hit.pattern.pattern, class: hit.pattern.cls, count: hit.pattern.count, loops: hit.pattern.loops, remedies: hit.pattern.remedies, why: hit.why })) };
 				}
 			}
-			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, node_id: parsed.node_id, node_state: target.nodes.find((node) => node.node_id === parsed.node_id)?.state ?? null, similar, worked: summary.worked, failed: summary.failed, cost: summary.cost, failures, scanned: recent.length } };
+			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, node_id: parsed.node_id, node_state: target.nodes.find((node) => node.node_id === parsed.node_id)?.state ?? null, similar, worked: summary.worked, failed: summary.failed, cost: summary.cost, failures, scanned } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "phase-entry.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}

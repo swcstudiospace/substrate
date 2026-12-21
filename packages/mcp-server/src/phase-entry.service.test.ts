@@ -7,22 +7,35 @@ import { describe, expect, test } from "bun:test";
 import { loadConfig } from "./config.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
+import { PHASE_ENTRY_SCAN, PHASE_ENTRY_WINDOW_MS } from "./phase-entry.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
 
 const OMP = { surface: "omp" } as const;
 type Nodes = Record<string, string | null>;
-type Loops = Record<string, { repo?: string; nodes: Nodes }>;
+/** `candidateRepo` is what recentGraphs reports; `repo` is what getGraph reports (they may disagree, F-1). `updatedMs` defaults to insertion order, newest first. */
+type Loops = Record<string, { repo?: string; candidateRepo?: string; updatedMs?: number; nodes: Nodes }>;
 
 function world(loops: Loops, env: Record<string, string> = {}) {
 	const ledger = new FakeLedger();
+	const base = Date.now();
+	const updated = (id: string, idx: number) => loops[id]?.updatedMs ?? base - idx * 1000;
+	const recentCalls: Array<{ sinceMs: number; limit: number }> = [];
 	const index = {
 		getGraph: async (id: string) => (loops[id] === undefined ? null : { graph_id: id, repo: loops[id]?.repo ?? null, nodes: Object.entries(loops[id]?.nodes ?? {}).map(([node_id, state]) => ({ graph_id: id, node_id, state })), edges: [], steps: [] }),
-		recentGraphs: async () => Object.keys(loops).map((id) => ({ graph_id: id, repo: loops[id]?.repo ?? null })),
+		recentGraphs: async (sinceMs: number, limit: number) => {
+			recentCalls.push({ sinceMs, limit });
+			return Object.keys(loops)
+				.map((id, idx) => ({ id, idx, at: updated(id, idx) }))
+				.filter((row) => row.at >= sinceMs)
+				.sort((a, b) => b.at - a.at || a.idx - b.idx)
+				.slice(0, limit)
+				.map((row) => ({ graph_id: row.id, repo: loops[row.id]?.candidateRepo ?? loops[row.id]?.repo ?? null }));
+		},
 		close: async () => {},
 	};
 	const substrate = new Substrate(loadConfig({ SUBSTRATE_PHASE_ENTRY: "on", SUBSTRATE_FAILURE_MODES: "on", ...env }), { index: index as never, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
-	return { substrate, ledger };
+	return { substrate, ledger, recentCalls };
 }
 
 let seedSeq = 0;
@@ -62,7 +75,7 @@ describe("phase_entry", () => {
 		const reply = await substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute" });
 		expect(reply.status).toBe(200);
 		const body = reply.body;
-		expect(body).toMatchObject({ graph_id: "t1", node_id: "t1/execute", node_state: null, scanned: 5 });
+		expect(body).toMatchObject({ graph_id: "t1", node_id: "t1/execute", node_state: null, scanned: 3 });
 		const similar = body["similar"] as Array<{ graph_id: string; via: string; state: string | null; cost_usd: number | null }>;
 		expect(similar.map((row) => [row.graph_id, row.via, row.state, row.cost_usd])).toEqual([
 			["b1", "same-step", "completed", 0.3],
@@ -109,6 +122,37 @@ describe("phase_entry", () => {
 		expect((await substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute" })).status).toBe(403);
 		const muse = await substrate.phaseEntryReply({ surface: "muse" }, { graph_id: "t1", node_id: "t1/execute" });
 		expect((muse.body["similar"] as Array<{ graph_id: string }>).map((row) => row.graph_id)).toEqual(["b1"]);
+	});
+
+	test("same-repository and reported repo use view.repo, not candidate.repo; scanned excludes other/ungranted repos", async () => {
+		const loops: Loops = {
+			t1: { repo: "owner/a", nodes: { "t1/execute": null } },
+			keep: { repo: "owner/a", candidateRepo: "owner/b", nodes: { "keep/execute": "completed" } },
+			drop: { repo: "owner/b", candidateRepo: "owner/a", nodes: { "drop/execute": "completed" } },
+			other: { repo: "owner/b", nodes: { "other/execute": "completed" } },
+		};
+		const reply = await world(loops).substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute" });
+		const similar = reply.body["similar"] as Array<{ graph_id: string; repo: string | null }>;
+		expect(similar.map((r) => [r.graph_id, r.repo])).toEqual([["keep", "owner/a"]]);
+		expect(reply.body["scanned"]).toBe(1);
+	});
+
+	test("recentGraphs is called with the 180-day window and scan cap; ordering is newest-first and old graphs are excluded", async () => {
+		const now = Date.now();
+		const loops: Loops = {
+			t1: { repo: "owner/a", updatedMs: now, nodes: { "t1/execute": null } },
+			oldest: { repo: "owner/a", updatedMs: now - 1000, nodes: { "oldest/execute": "completed" } },
+			newest: { repo: "owner/a", updatedMs: now - 10, nodes: { "newest/execute": "completed" } },
+			stale: { repo: "owner/a", updatedMs: now - PHASE_ENTRY_WINDOW_MS - 1000, nodes: { "stale/execute": "completed" } },
+		};
+		const { substrate, recentCalls } = world(loops);
+		const before = Date.now();
+		const reply = await substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute" });
+		expect((reply.body["similar"] as Array<{ graph_id: string }>).map((r) => r.graph_id)).toEqual(["newest", "oldest"]);
+		expect(recentCalls).toHaveLength(1);
+		expect(recentCalls[0]?.limit).toBe(PHASE_ENTRY_SCAN);
+		expect(recentCalls[0]?.sinceMs).toBeGreaterThanOrEqual(before - PHASE_ENTRY_WINDOW_MS);
+		expect(recentCalls[0]?.sinceMs).toBeLessThanOrEqual(Date.now() - PHASE_ENTRY_WINDOW_MS);
 	});
 
 	test("a target graph outside the caller's grant is refused", async () => {
