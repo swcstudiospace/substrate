@@ -248,6 +248,11 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	// J9 (SPE-51545): a declaration is a bounded append; the read is bounded. Both fail open.
 	"loop_dependency_declare",
 	"loop_dependencies",
+	// J11 (SPE-51556): publish and instantiate are bounded writes; list and get are bounded reads. All fail open.
+	"subgraph_publish",
+	"subgraph_list",
+	"subgraph_get",
+	"subgraph_instantiate",
 	"loop_budget_set",
 	"loop_budget",
 	// J3 (SPE-51547): a bounded ledger read; it fails open.

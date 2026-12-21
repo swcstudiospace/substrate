@@ -377,6 +377,12 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	loop_dependency_declare: "write",
 	loop_dependencies: "read",
 	// phase-J9:end
+	// phase-J11:begin
+	subgraph_publish: "write",
+	subgraph_list: "read",
+	subgraph_get: "read",
+	subgraph_instantiate: "write",
+	// phase-J11:end
 	// phase-J2:begin
 	loop_budget_set: "write",
 	loop_budget: "write",

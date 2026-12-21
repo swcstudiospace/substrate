@@ -174,6 +174,9 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 // phase-J9:begin
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
+// phase-J11:begin
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_SESSION, SUBGRAPH_WINDOW, type SubgraphEntry } from "./subgraph-library.ts";
+// phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
 // phase-J2:end
@@ -5462,6 +5465,115 @@ export class Substrate {
 		}
 	}
 	// phase-J9:end
+
+	// phase-J11:begin
+	/** The library as this surface may see it: folded from the chain, entries of repositories the caller is not granted left out and counted; null when the chain cannot be read. */
+	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number } | null> {
+		const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_WINDOW });
+		if (read.error !== undefined) return null;
+		const folded = foldSubgraphLibrary(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
+		const entries: SubgraphEntry[] = [];
+		let hidden = 0;
+		for (const entry of folded) {
+			if (entry.repo === null) {
+				if (this.config.repoScope.enforced) hidden += 1;
+				else entries.push(entry);
+				continue;
+			}
+			if ((await this.scopedRepoRefusal("subgraph_list", surface, entry.repo, false)) !== null) hidden += 1;
+			else entries.push(entry);
+		}
+		return { entries, hidden };
+	}
+
+	/**
+	 * `subgraph_publish` (J11, F38): captures one converged loop graph as a named template: its nodes, steps and edges at publish time. One reserved `subgraph.publish` note on the chain
+	 * `subgraph-library`, attributed to the caller's surface; the newest publish per name is the entry. The graph must exist, be granted, and have converged in the loop-health fold; at most
+	 * {@link SUBGRAPH_NODES_MAX} nodes and {@link SUBGRAPH_EDGES_MAX} edges.
+	 */
+	async subgraphPublishReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; name?: unknown; description?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.subgraphLibrary) return { status: 503, body: { ok: false, error: "subgraph.disabled", problem: "the subgraph library is off: set SUBSTRATE_SUBGRAPH_LIBRARY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "subgraph.unauthenticated", problem: "a subgraph is published by an authenticated surface" } };
+		const parsed = parseSubgraphPublishInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: parsed.problem } };
+		const gate = await this.scopedGraphRefusal("subgraph_publish", caller.surface, parsed.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the index is not configured" } };
+		if (this.greptime === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the ledger is not configured, so convergence cannot be proven" } };
+		return this.withSessionTurn("subgraph-publish", async () => {
+			try {
+				const view = await this.index?.getGraph(parsed.graph_id);
+				if (!view) return { status: 404, body: { ok: false, error: "not-found", problem: "graph_id is not a known loop" } };
+				if (view.nodes.length > SUBGRAPH_NODES_MAX || view.edges.length > SUBGRAPH_EDGES_MAX) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: `the graph is too large to publish (at most ${SUBGRAPH_NODES_MAX} nodes and ${SUBGRAPH_EDGES_MAX} edges)` } };
+				const { health, truncated } = await this.loopHealthOf(parsed.graph_id, {});
+				if (truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
+				if (health.convergence !== "converged") return { status: 409, body: { ok: false, error: "subgraph.not-converged", problem: `only a converged loop can be published; this one is ${health.convergence}` } };
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
+				if (!written.stored) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the subgraph could not be stored" } };
+				return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length } };
+			} catch (cause) {
+				return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+			}
+		});
+	}
+
+	/** `subgraph_list` (J11, F38): the library entries this surface may see, by name, with their shapes at publish time. Entries of repositories the caller is not granted are counted (`hidden`), never named. A read. */
+	async subgraphListReply(caller: { surface: Surface | null }, input: { limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.subgraphLibrary) return { status: 503, body: { ok: false, error: "subgraph.disabled", problem: "the subgraph library is off: set SUBSTRATE_SUBGRAPH_LIBRARY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "subgraph.unauthenticated", problem: "the library is read under an authenticated surface" } };
+		const limit = typeof input.limit === "number" && Number.isInteger(input.limit) && input.limit >= 1 && input.limit <= 100 ? input.limit : 20;
+		try {
+			const library = await this.subgraphLibraryOf(caller.surface);
+			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
+			return { status: 200, body: { ok: true, subgraphs: library.entries.slice(0, limit).map((entry) => ({ name: entry.name, source_graph: entry.source_graph, repo: entry.repo, description: entry.description, node_count: entry.nodes.length, edge_count: entry.edges.length, published_by: entry.published_by, published_at: entry.published_at })), total: library.entries.length, hidden: library.hidden, window: SUBGRAPH_WINDOW } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** `subgraph_get` (J11, F38): one library entry in full: its nodes, steps and edges as published. An entry of a repository the caller is not granted reads as not found. A read. */
+	async subgraphGetReply(caller: { surface: Surface | null }, input: { name?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.subgraphLibrary) return { status: 503, body: { ok: false, error: "subgraph.disabled", problem: "the subgraph library is off: set SUBSTRATE_SUBGRAPH_LIBRARY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "subgraph.unauthenticated", problem: "the library is read under an authenticated surface" } };
+		const parsed = parseSubgraphNameInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: parsed.problem } };
+		try {
+			const library = await this.subgraphLibraryOf(caller.surface);
+			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
+			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
+			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			return { status: 200, body: { ok: true, subgraph: entry } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/**
+	 * `subgraph_instantiate` (J11, F38): composes a published subgraph into a new loop: registers `graph_id` with the entry's nodes (source prefix rewritten onto the new graph, states pending), steps
+	 * and edges. The target must not already exist; its repository (named, or the entry's source repository) must be granted.
+	 */
+	async subgraphInstantiateReply(caller: { surface: Surface | null }, input: { name?: unknown; graph_id?: unknown; repo?: unknown; branch?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.subgraphLibrary) return { status: 503, body: { ok: false, error: "subgraph.disabled", problem: "the subgraph library is off: set SUBSTRATE_SUBGRAPH_LIBRARY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "subgraph.unauthenticated", problem: "a subgraph is instantiated by an authenticated surface" } };
+		const parsed = parseSubgraphInstantiateInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: parsed.problem } };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the index is not configured" } };
+		try {
+			const library = await this.subgraphLibraryOf(caller.surface);
+			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
+			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
+			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			const repo = parsed.repo ?? entry.repo;
+			if (repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, repo, false)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
+			if (await this.index.getGraph(parsed.graph_id)) return { status: 409, body: { ok: false, error: "subgraph.exists", problem: "graph_id already exists" } };
+			const plan = instantiateSubgraph(entry, parsed.graph_id);
+			await this.index.registerGraph({ graph_id: parsed.graph_id, repo, branch: parsed.branch, surface: caller.surface, nodes: plan.nodes, steps: plan.steps, edges: plan.edges as never });
+			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, name: parsed.name, nodes: plan.nodes.length, edges: plan.edges.length } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J11:end
 
 	// phase-G15:begin
 	private readonly leaseMemo = new Map<string, { at: number; state: LeaseState }>();

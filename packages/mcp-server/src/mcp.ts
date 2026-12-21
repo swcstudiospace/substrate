@@ -1869,6 +1869,57 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J9:end
+	// phase-J11:begin
+	if (substrate.config.subgraphLibrary) {
+		const subgraphReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"subgraph_publish",
+			{
+				title: "Publish a converged loop as a reusable subgraph",
+				description:
+					"J11 (F38): capture a converged loop graph (its nodes, steps and edges) as a named template in the phase subgraph library. The graph must exist, be granted and have converged; at most 200 nodes and 500 edges. " +
+					"One reserved subgraph.publish note on the subgraph-library chain, attributed to your surface; the newest publish per name is the entry.",
+				inputSchema: { graph_id: z.string(), name: z.string(), description: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => subgraphReply(await substrate.subgraphPublishReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"subgraph_list",
+			{
+				title: "List the phase subgraph library",
+				description:
+					"J11 (F38): the published subgraphs you may see, by name, with their source graph, repository, description and shape (node and edge counts) at publish time. Entries of repositories you are not granted are counted (hidden), never named. A read.",
+				inputSchema: { limit: z.number().int().min(1).max(100).optional() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => subgraphReply(await substrate.subgraphListReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"subgraph_get",
+			{
+				title: "Read one published subgraph",
+				description:
+					"J11 (F38): one library entry in full: its nodes, steps and edges as published, its source graph and repository. An entry of a repository you are not granted reads as not found. A read.",
+				inputSchema: { name: z.string() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => subgraphReply(await substrate.subgraphGetReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"subgraph_instantiate",
+			{
+				title: "Compose a published subgraph into a new loop",
+				description:
+					"J11 (F38): register graph_id with the named subgraph's nodes (the source graph's prefix rewritten onto the new graph, states pending), steps and edges. The target must not already exist; " +
+					"its repository (named, or the entry's source repository) must be granted. Returns the new graph's node and edge counts.",
+				inputSchema: { name: z.string(), graph_id: z.string(), repo: z.string().optional(), branch: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: false },
+			},
+			async (args) => subgraphReply(await substrate.subgraphInstantiateReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J11:end
 	// phase-J2:begin
 	if (substrate.config.loopBudget) {
 		const budgetReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
