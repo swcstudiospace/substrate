@@ -13,6 +13,15 @@ describe("substrate events", () => {
 		expect(runEvents(["replay"], { err: () => {}, spawnReplay: () => 2 })).toBe(2);
 	});
 
+	test("an unknown flag or a non-decimal range value prints usage here and never spawns", () => {
+		const err: string[] = [];
+		let spawned = false;
+		expect(runEvents(["replay", "--from", "1", "--to", "2", "--execute"], { err: (text) => err.push(text), spawnReplay: () => { spawned = true; return 0; } })).toBe(2);
+		expect(runEvents(["replay", "--from", "0x10", "--to", "2"], { err: (text) => err.push(text), spawnReplay: () => { spawned = true; return 0; } })).toBe(2);
+		expect(spawned).toBe(false);
+		expect(err.join("")).toBe(EVENTS_USAGE + EVENTS_USAGE);
+	});
+
 	test("any other subcommand prints usage and exits 2", () => {
 		const err: string[] = [];
 		expect(runEvents(["publish"], { err: (text) => err.push(text), spawnReplay: () => 0 })).toBe(2);

@@ -76,20 +76,34 @@ export function natsStreamReader(options: { servers: string; idleMs?: number; co
 		try {
 			const consumer = await jetstream(nc).consumers.get(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
 			let lastSeq = from - 1;
+			let consecutiveEmpty = 0;
 			while (true) {
 				const remaining = to - lastSeq;
 				if (remaining <= 0) return;
 				const batch = await consumer.fetch({ max_messages: Math.min(1_000, remaining), expires: options.idleMs ?? 2_000 });
-				let got = 0;
+				// Buffer the batch first: an out-of-order delivery must not discard buffered <=to messages when a
+				// >to sequence appears in the same batch, and seq===to ends only after the batch's in-range rest.
+				const buffered: StreamMessage[] = [];
+				let sawBeyond = false;
 				for await (const message of batch) {
-					got += 1;
 					const seq = message.info.streamSequence;
-					if (seq > to) return;
-					lastSeq = Math.max(lastSeq, seq);
-					yield { seq, subject: message.subject };
-					if (seq === to) return;
+					if (seq > to) sawBeyond = true;
+					else buffered.push({ seq, subject: message.subject });
 				}
-				if (got === 0) return;
+				if (buffered.length === 0 && !sawBeyond) {
+					// An expires fetch can return empty while messages exist beyond a gap/aged-out start or are
+					// still being written: only a run of empty fetches means the range is drained.
+					consecutiveEmpty += 1;
+					if (consecutiveEmpty >= 3) return;
+					continue;
+				}
+				consecutiveEmpty = 0;
+				for (const message of buffered.sort((a, b) => a.seq - b.seq)) {
+					lastSeq = Math.max(lastSeq, message.seq);
+					yield message;
+					if (message.seq === to) return;
+				}
+				if (sawBeyond) return;
 			}
 		} finally {
 			await nc.close().catch(() => {});

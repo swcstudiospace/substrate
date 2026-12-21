@@ -107,16 +107,17 @@ function backoffFor(deliveries: number, backoff: readonly number[]): number {
 
 /**
  * Fail-closed landing check (F-4): a resolved result counts as landed only when it unambiguously succeeded — `undefined`
- * (a void publish), `true`, a truthy plain receipt (string/number id), an object with `ok === true`, an object with
- * `outcome: "published"` and no `ok`, or a PubAck-shaped receipt (`stream`/`seq`). Anything else — `ok: 0`,
- * `ok: "true"`, `false`, `{error}`, `{}`, `{status: "failed"}`, `{published: false}` — is not landed, so the original
- * is nak'd instead of terminated without a dead letter.
+ * (a void publish), `true`, a non-empty string receipt id or a non-negative safe-integer number receipt id, an object
+ * with `ok === true`, an object with `outcome: "published"` and no `ok`, or a PubAck-shaped receipt (`stream`/`seq`).
+ * Anything else — `ok: 0`, `ok: "true"`, `false`, `""`, `{error}`, `{}`, `{status: "failed"}`, `{published: false}` — is
+ * not landed, so the original is nak'd instead of terminated without a dead letter.
  */
 function landedOk(result: unknown): boolean {
 	if (result === undefined || result === true) return true;
 	if (result === false || result === null) return false;
-	// Bare strings/numbers are ambiguous (an error string or status code reads the same way): not landed.
-	if (typeof result === "string" || typeof result === "number" || typeof result === "bigint") return false;
+	if (typeof result === "string") return result !== "";
+	if (typeof result === "number") return Number.isSafeInteger(result) && result >= 0;
+	if (typeof result === "bigint") return false;
 	if (typeof result === "object") {
 		if (Array.isArray(result)) return false;
 		if ("ok" in result) return result.ok === true;
@@ -179,7 +180,11 @@ export async function handleDelivery(
 	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
 	const dedupeKey = dedupeKeyFor(delivery.subject, delivery.payload, delivery);
 	if (dedupeKey === null) {
-		await delivery.nak?.(backoffFor(deliveries, options.backoffMs ?? DEFAULT_BACKOFF_MS)).catch(() => {});
+		// No per-message identity means no safe dead letter can be minted. Nak'ing would redeliver forever (a decode
+		// error can never decode, and this delivery is already at/beyond the retry bound or uncounted-terminal), so
+		// terminate instead and report dlq-unavailable: the broker stops redelivering even though no letter landed.
+		if (delivery.term !== undefined) await delivery.term().catch(() => {});
+		else await delivery.ack().catch(() => {});
 		return "dlq-unavailable";
 	}
 	let landed: boolean;

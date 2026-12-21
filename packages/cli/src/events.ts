@@ -27,12 +27,25 @@ export function runEvents(argv: string[], deps: EventsDeps): number {
 		return 2;
 	}
 	const rest = argv.slice(1);
+	// Validate here so a bad flag gets this CLI's usage, not the script's exit 2 with no context.
+	for (let i = 0; i < rest.length; i++) {
+		const arg = rest[i];
+		if (arg === "--from" || arg === "--to") {
+			if (rest[i + 1] === undefined || !/^[0-9]+$/.test(rest[++i] as string)) {
+				deps.err(EVENTS_USAGE);
+				return 2;
+			}
+		} else if (arg !== "--dry-run" && arg !== "--json") {
+			deps.err(EVENTS_USAGE);
+			return 2;
+		}
+	}
 	const run =
 		deps.spawnReplay ??
 		((args: string[]): number => {
 			const script = deps.replayScriptPath ?? join(import.meta.dir, "..", "..", "..", "scripts", "fabric-replay.ts");
 			const result = spawnSync(process.execPath, [script, ...args], { stdio: "inherit", env: deps.env ?? process.env });
-			if (result.error !== undefined) deps.err(`events replay: could not start the replay script (${result.error.message})\n`);
+			if (result.error !== undefined) deps.err("events replay: could not start the replay script\n");
 			return result.status ?? 1;
 		});
 	return run(rest);

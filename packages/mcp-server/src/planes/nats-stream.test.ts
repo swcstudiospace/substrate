@@ -99,7 +99,7 @@ describe("ensureFabricStreamTemplate", () => {
 	});
 
 	test("the live adapter merges a patch over the broker's full current config on update", async () => {
-		const current = { name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 3, duplicate_window: 4, num_replicas: 1 };
+		const current = { name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 3, duplicate_window: 4, num_replicas: 1, created: "2026-01-01T00:00:00Z", state: { messages: 7 } };
 		let updated: Record<string, unknown> | null = null;
 		const fakeManager = {
 			streams: {
@@ -111,8 +111,11 @@ describe("ensureFabricStreamTemplate", () => {
 		};
 		const admin = jetStreamStreamAdmin(fakeManager as never);
 		await admin.update(FABRIC_STREAM_NAME, { max_msg_size: 1_048_576 });
-		// JetStream replaces the whole config, so every non-drifted field must survive the merge.
-		expect(updated).toMatchObject({ ...current, max_msg_size: 1_048_576 });
+		// JetStream replaces the whole config, so every non-drifted writable field must survive the merge — and
+		// computed read-only fields (created/state) must be stripped, not echoed back to streams.update (F-16).
+		expect(updated).toMatchObject({ name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 1_048_576, duplicate_window: 4, num_replicas: 1 });
+		expect(updated).not.toHaveProperty("created");
+		expect(updated).not.toHaveProperty("state");
 	});
 
 	test("an add that loses a concurrent create re-reads the existing stream and applies the template", async () => {
@@ -132,6 +135,24 @@ describe("ensureFabricStreamTemplate", () => {
 		};
 		expect(await ensureFabricStreamTemplate(admin)).toEqual({ outcome: "updated", fields: ["max_bytes"] });
 		expect(streamDrift(config ?? {})).toEqual([]);
+	});
+
+	test("a non-not-found info failure surfaces as-is and never triggers a masking add (F-15)", async () => {
+		let added = false;
+		const admin: StreamAdmin = {
+			info: async () => { throw new Error("JetStream not enabled: permission denied"); },
+			add: async () => { added = true; },
+			update: async () => {},
+		};
+		await expect(ensureFabricStreamTemplate(admin)).rejects.toThrow("JetStream not enabled");
+		expect(added).toBe(false);
+	});
+
+	test("replica-count drift is reported, never updated in place (F-17)", async () => {
+		const admin = new FakeAdmin();
+		admin.config = { ...FABRIC_STREAM_TEMPLATE, subjects: ["fabric.>"], num_replicas: 3 };
+		expect(await ensureFabricStreamTemplate(admin)).toEqual({ outcome: "drift", fields: ["num_replicas"] });
+		expect(admin.calls.some((call) => call.startsWith("update"))).toBe(false);
 	});
 
 	test("an add that fails rejects, so connect reports the stream as not ready", async () => {

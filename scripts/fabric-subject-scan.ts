@@ -72,6 +72,11 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 	let previous: ts.SyntaxKind | null = null;
 	/** A bare `"fabric."` string waiting to see whether a `+` follows it. */
 	let pendingBare: number | null = null;
+	/** Identifiers assigned the bare prefix (`const P = "fabric."`): a later `P + x` completes it dynamically just as `"fabric." + x` does, and must be flagged too. */
+	const prefixVars = new Set<string>();
+	let assignTarget: string | null = null;
+	let awaitingPrefixValue = false;
+	let pendingPrefixVar: number | null = null;
 
 	for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
 		if (kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken) {
@@ -89,6 +94,22 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 		if (pendingBare !== null) {
 			if (kind === ts.SyntaxKind.PlusToken) found.push({ literal: PREFIX, line: lineOf(pendingBare) });
 			pendingBare = null;
+		}
+		if (pendingPrefixVar !== null) {
+			if (kind === ts.SyntaxKind.PlusToken) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
+			pendingPrefixVar = null;
+		}
+		if (kind === ts.SyntaxKind.Identifier) {
+			const name = scanner.getTokenValue();
+			assignTarget = name;
+			awaitingPrefixValue = false;
+			if (prefixVars.has(name)) pendingPrefixVar = scanner.getTokenStart();
+		} else if (kind === ts.SyntaxKind.EqualsToken && assignTarget !== null) {
+			awaitingPrefixValue = true;
+		} else {
+			if (awaitingPrefixValue && kind === ts.SyntaxKind.StringLiteral && scanner.getTokenValue() === PREFIX && assignTarget !== null) prefixVars.add(assignTarget);
+			awaitingPrefixValue = false;
+			if (kind !== ts.SyntaxKind.EqualsToken) assignTarget = null;
 		}
 
 		const start = scanner.getTokenStart();

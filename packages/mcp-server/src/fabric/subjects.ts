@@ -160,7 +160,10 @@ function validSnapshot(snapshot: unknown): boolean {
 		if (typeof legacy !== "boolean" || typeof summary !== "string") return false;
 		subjects.add(subject);
 	}
-	return true;
+	// A snapshot that omits a static subject is truncated or wrong, not a deliberate removal: removals ship as a
+	// static-registry change with a version bump, never as a remote snapshot silently downgrading lease subjects
+	// to unregistered/authoritative-by-default for resolveSubject consumers.
+	return FABRIC_SUBJECTS.every((entry) => subjects.has(entry.subject));
 }
 
 /**
@@ -214,9 +217,11 @@ export class SubjectRegistryCache {
 	}
 
 	private fallback(): RegistryFallback | null {
+		// A good snapshot still inside its TTL is served even after a transient reload failure: fail-open means
+		// serve the last good snapshot while it is fresh, not degrade to static on the first failed refresh.
+		if (this.snapshot !== null && this.loadedAt !== null && this.now() - this.loadedAt < this.options.ttlMs) return null;
+		if (this.snapshot !== null && this.loadedAt !== null) return "stale";
 		if (this.lastFailure !== null) return this.lastFailure;
-		if (this.snapshot === null || this.loadedAt === null) return "never-loaded";
-		if (this.now() - this.loadedAt >= this.options.ttlMs) return "stale";
-		return null;
+		return "never-loaded";
 	}
 }

@@ -9,9 +9,12 @@ import { isRegisteredSubject } from "./subjects.ts";
 
 /** One message on a broker double: it is delivered again after a nak, until it is acked or terminated. */
 class Redelivery {
+	private static nextId = 0;
 	count = 0;
 	settled: "acked" | "terminated" | null = null;
 	naks: (number | undefined)[] = [];
+	/** Stable per-message identity (as the live adapter's messageId/streamSequence): same across redeliveries of this message, distinct for the next. */
+	readonly messageId = `msg-${++Redelivery.nextId}`;
 
 	constructor(
 		readonly subject: string,
@@ -23,6 +26,7 @@ class Redelivery {
 		return {
 			subject: this.subject,
 			payload: this.payload,
+			messageId: this.messageId,
 			deliveryCount: this.count,
 			ack: async () => {
 				this.settled = "acked";
@@ -170,7 +174,7 @@ describe("handleDelivery", () => {
 		expect(await handleDelivery(message.next(), failing, { publishDlq: sink.publish, consumerConfig })).toBe("retrying");
 		expect(await handleDelivery(message.next(), failing, { publishDlq: sink.publish, consumerConfig })).toBe("dead-lettered");
 		let acked = false;
-		const uncounted: NatsDelivery = { subject: "fabric.alert.anomaly", payload: JSON.stringify({}), ack: async () => { acked = true; }, nak: async () => {}, term: async () => { acked = true; } };
+		const uncounted: NatsDelivery = { subject: "fabric.alert.anomaly", payload: JSON.stringify({}), messageId: "uncounted-1", ack: async () => { acked = true; }, nak: async () => {}, term: async () => { acked = true; } };
 		expect(await handleDelivery(uncounted, failing, { publishDlq: sink.publish })).toBe("dead-lettered");
 		expect(acked).toBe(true);
 	});
@@ -189,9 +193,16 @@ describe("handleDelivery", () => {
 		expect(sink.letters).toHaveLength(0);
 	});
 
+	test("a delivery with no per-message identity at the terminal bound is terminated, not redelivered forever", async () => {
+		let settled: string | null = null;
+		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { settled = "acked"; }, nak: async () => { settled = "naked"; }, term: async () => { settled = "terminated"; } };
+		expect(await handleDelivery(delivery, async () => {}, { publishDlq: async () => {} })).toBe("dlq-unavailable");
+		expect(settled).toBe("terminated");
+	});
+
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {
 		let acked = false;
-		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { acked = true; } };
+		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", streamSequence: 9, ack: async () => { acked = true; } };
 		expect(await handleDelivery(delivery, async () => {}, { publishDlq: async () => {} })).toBe("dead-lettered");
 		expect(acked).toBe(true);
 	});

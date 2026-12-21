@@ -141,6 +141,12 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 		expect(scanSubjectLiterals('const p = "fabric."; subject.startsWith("fabric.")')).toEqual([]);
 	});
 
+	test("a prefix constant completed with + is flagged, while a startsWith guard on it is not (F-22)", () => {
+		const dynamic = scanSubjectLiterals('const P = "fabric."; const s = P + suffix;');
+		expect(dynamic.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+		expect(scanSubjectLiterals('const P = "fabric."; subject.startsWith(P)')).toEqual([]);
+	});
+
 	test("every fabric subject literal in non-test source is registered", () => {
 		const offenders: string[] = [];
 		for (const file of sourceFiles()) {
@@ -199,13 +205,23 @@ describe("SubjectRegistryCache (fail-open snapshot)", () => {
 		expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
 	});
 
-	test("a failed reload after a good one degrades rather than guessing ok", async () => {
+	test("a failed reload after a good one still serves the fresh snapshot; past the ttl it degrades (F-20)", async () => {
+		const clock = { t: 0 };
 		let fail = false;
-		const c = cache(async () => (fail ? Promise.reject(new Error("down")) : snapshot), { t: 0 });
+		const c = cache(async () => (fail ? Promise.reject(new Error("down")) : snapshot), clock);
 		await c.refresh();
 		fail = true;
 		await c.refresh();
-		expect(c.view().status).toBe("degraded");
+		expect(c.view()).toMatchObject({ source: "snapshot", status: "ok", version: 7 });
+		clock.t = 1_000;
+		expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "stale" });
+	});
+
+	test("a snapshot omitting static subjects is refused as truncated (F-21)", async () => {
+		const truncated = { version: 9, entries: FABRIC_SUBJECTS.filter((entry) => entry.subject !== "fabric.lease.claim") } as SubjectRegistrySnapshot;
+		const c = cache(async () => truncated, { t: 0 });
+		await c.refresh();
+		expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
 	});
 
 	test("null, empty, duplicate, wildcard and otherwise malformed snapshots are refused without rejecting", async () => {

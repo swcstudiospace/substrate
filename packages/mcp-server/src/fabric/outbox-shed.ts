@@ -63,8 +63,8 @@ export class OutboxShedGate {
 	constructor(options: OutboxShedGateOptions = {}) {
 		this.thresholdRows = options.thresholdRows ?? OUTBOX_DEPTH_SLO_ROWS;
 		this.resumeRows = options.resumeRows ?? OUTBOX_DEPTH_RESUME_ROWS;
-		if (!(this.thresholdRows > 0) || !(this.resumeRows >= 0) || this.resumeRows > this.thresholdRows) {
-			throw new RangeError("shed threshold must be positive and the resume level between 0 and the threshold");
+		if (!Number.isInteger(this.thresholdRows) || !Number.isInteger(this.resumeRows) || !(this.thresholdRows > 0) || !(this.resumeRows >= 0) || this.resumeRows > this.thresholdRows) {
+			throw new RangeError("shed threshold must be a positive integer and the resume level an integer between 0 and the threshold");
 		}
 		this.registry = options.registry ?? FABRIC_SUBJECTS;
 	}
@@ -76,13 +76,15 @@ export class OutboxShedGate {
 	observe(reading: { depth: number | null; breaker?: BreakerState; authoritativeDepth?: number | null }): void {
 		// Only a supplied breaker replaces the last decision; an unreadable reading keeps it.
 		if (reading.breaker !== undefined) this.breaker = reading.breaker;
-		if (reading.authoritativeDepth !== undefined && reading.authoritativeDepth !== null) this.authoritativeDepth = reading.authoritativeDepth;
+		// A supplied authoritativeDepth (including null: the split could not be read) replaces the stored one. An
+		// omitted one must not resurrect a stale stored depth from an older backlog — resume then uses total depth.
+		if (reading.authoritativeDepth !== undefined) this.authoritativeDepth = reading.authoritativeDepth;
 		if (reading.depth === null) return;
 		this.depth = reading.depth;
-		// Start on the total backlog. Resume on the non-shed (authoritative) backlog when the caller splits it out:
+		// Start on the total backlog. Resume on the non-shed (authoritative) backlog when this reading splits it out:
 		// shed derived rows stay pending and count toward the total, so resuming on the total could never happen
 		// while shedding is on if derived pending alone exceeded the resume level.
-		const resumeDepth = reading.authoritativeDepth ?? this.authoritativeDepth ?? reading.depth;
+		const resumeDepth = reading.authoritativeDepth !== undefined && reading.authoritativeDepth !== null ? reading.authoritativeDepth : reading.depth;
 		if (!this.depthShedding && reading.depth >= this.thresholdRows) this.depthShedding = true;
 		else if (this.depthShedding && resumeDepth <= this.resumeRows) this.depthShedding = false;
 	}
@@ -115,7 +117,12 @@ export class OutboxShedGate {
 		return new OutboxShedError();
 	}
 
-	/** Wraps the relay's publish: a shed subject throws {@link OutboxShedError} without calling `publish`. */
+	/** Counts one admitted publish that landed (the relay's claim-time path calls this instead of `wrap`). */
+	notePassed(): void {
+		this.passed += 1;
+	}
+
+	/** Wraps a publish: a shed subject throws {@link OutboxShedError} without calling `publish`. */
 	wrap(publish: Publish): Publish {
 		return async (subject, payload, msgId) => {
 			if (!this.admits(subject)) {

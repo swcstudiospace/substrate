@@ -41,16 +41,29 @@ describe("SequenceGapDetector", () => {
 		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 1, aggregates: 1 });
 	});
 
-	test("repeated peeks replace the prior snapshot instead of accumulating them (F-2)", () => {
-		let clock = 0;
-		const d = new SequenceGapDetector({ now: () => clock });
+	test("repeated peeks at the same now() keep distinct snapshots: committing the first subtracts only its split (F-4)", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
 		d.observe("a", 1);
-		d.observe("a", 4);
-		for (let i = 0; i < 5; i++) {
-			clock += 1_000;
-			d.peekAlert();
-		}
-		expect((d as unknown as { snapshots: Map<unknown, unknown> }).snapshots.size).toBe(1);
+		d.observe("a", 3);
+		const first = d.peekAlert();
+		d.observe("b", 1);
+		d.observe("b", 3);
+		const second = d.peekAlert();
+		expect(second).toMatchObject({ gaps: 2, missing: 2, aggregates: 2 });
+		d.commitAlert(first as SequenceGapAlert);
+		// Only a's peeked gap is gone; b's later gap stays pending whole.
+		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 1, aggregates: 1 });
+	});
+
+	test("a fallback commit consumes whole per-aggregate pairs, never splitting one gap across aggregates (F-5)", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
+		d.observe("a", 1);
+		d.observe("a", 3);
+		d.observe("b", 1);
+		d.observe("b", 11);
+		// a: gaps 1/missing 1, b: gaps 1/missing 9. Covering 1 gap + 1 missing takes a's pair whole; b intact.
+		d.commitAlert({ gaps: 1, missing: 1, aggregates: 1, window_start_ms: 0, window_end_ms: 0 });
+		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 9, aggregates: 1 });
 	});
 
 	test("a partial fallback commit subtracts missing from pending entries, not only gaps (F-3)", () => {

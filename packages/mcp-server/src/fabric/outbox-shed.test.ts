@@ -68,8 +68,24 @@ describe("OutboxShedGate", () => {
 		expect(gate.admits("fabric.unknown.thing")).toBe(true);
 	});
 
+	test("a reading that omits authoritativeDepth does not resume on a stale stored split (F-18)", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100, authoritativeDepth: 0 });
+		gate.observe({ depth: 100, authoritativeDepth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		// Total still high, split omitted: resume must use total depth, not the stale authoritativeDepth=0.
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		// An explicit null split (split unreadable) likewise clears the stored split.
+		gate.observe({ depth: 40, authoritativeDepth: null });
+		expect(gate.gauge().authoritativeDepth).toBeNull();
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
 	test("bad thresholds are refused", () => {
 		expect(() => new OutboxShedGate({ thresholdRows: 0 })).toThrow(RangeError);
+		expect(() => new OutboxShedGate({ thresholdRows: 2.5 })).toThrow(RangeError);
+		expect(() => new OutboxShedGate({ thresholdRows: 10, resumeRows: 1.5 })).toThrow(RangeError);
 		expect(() => new OutboxShedGate({ thresholdRows: 10, resumeRows: 11 })).toThrow(RangeError);
 		expect(OUTBOX_DEPTH_RESUME_ROWS).toBeLessThan(OUTBOX_DEPTH_SLO_ROWS);
 	});
@@ -130,7 +146,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 			shed: { gate, breaker: () => breaker },
 		});
 		// Claim-time shedding still counts the deferral and records the shed error on the row, as the wrap path does.
-		expect(await relay.tick()).toMatchObject({ published: 1, failed: 1 });
+		expect(await relay.tick()).toMatchObject({ published: 1, failed: 0, shed: 1 });
 		expect(gate.gauge()).toMatchObject({ depth: 2, cause: "breaker", shed: 1, passed: 1 });
 		expect(store.outboxRows()).toMatchObject([
 			{ dedupeKey: "a", attempts: 0, lastError: null },
@@ -181,7 +197,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(store.claims).toBe(0);
 		expect(store.peeks).toBeGreaterThan(1);
 		expect(shedCounted).toBe(5);
-		expect(report).toMatchObject({ claimed: 1, published: 1, failed: 2 });
+		expect(report).toMatchObject({ claimed: 1, published: 1, failed: 0, shed: 2 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0, 0, 0]);
 		expect(store.outboxRows()[0]?.lastError).toBe("shed-error");
 	});
@@ -199,7 +215,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 			admitSubject: (subject) => subject !== "fabric.alert.anomaly",
 			onShed: (row) => (row.dedupeKey === "d1" ? undefined : "shed-error"),
 		});
-		expect(report).toMatchObject({ published: 1, failed: 2 });
+		expect(report).toMatchObject({ published: 1, failed: 0, shed: 2 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 1, 1, 0]);
 		expect(store.outboxRows()[1]?.lastError).toBe("shed-error");
 	});

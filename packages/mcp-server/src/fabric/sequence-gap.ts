@@ -56,10 +56,10 @@ export class SequenceGapDetector {
 	private unattributed: PendingGap = { gaps: 0, missing: 0 };
 	/** Aggregates whose pending gaps were moved to the unattributed counters on eviction. */
 	private unattributedAggregates = 0;
-	private readonly snapshots = new Map<string, PeekSnapshot>();
+	/** Snapshots in peek order, bounded to the last 16; the WeakMap is the lookup (exact alert object), the queue only bounds retention. */
+	private readonly snapshotOrder: PeekSnapshot[] = [];
 	private readonly liveSnapshots = new Set<PeekSnapshot>();
 	private readonly snapshotByAlert = new WeakMap<object, PeekSnapshot>();
-	private flushSnapshot: PeekSnapshot | null = null;
 	private windowStart: number;
 
 	constructor(options: { maxAggregates?: number; now?: () => number } = {}) {
@@ -107,17 +107,15 @@ export class SequenceGapDetector {
 		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size + this.unattributedAggregates, window_start_ms: this.windowStart, window_end_ms: this.now() };
 		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
 		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
-		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
-		// Keyed by the alert's counts, never cleared by a later peek: an intervening peek (e.g. a status read) must
-		// not evict an in-flight snapshot a commit still needs. Bounded by pruning the oldest keys past 16.
+		// Keyed by the returned alert object (WeakMap), never by counts/timestamps: identical totals at the same
+		// now() from repeated peeks must not collapse into one snapshot whose per-aggregate split another peek
+		// overwrote. Intervening peeks never evict an in-flight snapshot; only the 16-oldest bound prunes.
 		const snapshot: PeekSnapshot = { alert: { ...alert }, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0, evictedGaps: 0, evictedMissing: 0 };
-		this.snapshots.set(key, snapshot);
+		this.snapshotOrder.push(snapshot);
 		this.liveSnapshots.add(snapshot);
 		this.snapshotByAlert.set(alert, snapshot);
-		while (this.snapshots.size > 16) {
-			const oldestKey = this.snapshots.keys().next().value as string;
-			const oldest = this.snapshots.get(oldestKey) as PeekSnapshot;
-			this.snapshots.delete(oldestKey);
+		while (this.snapshotOrder.length > 16) {
+			const oldest = this.snapshotOrder.shift() as PeekSnapshot;
 			this.liveSnapshots.delete(oldest);
 		}
 		return alert;
@@ -129,11 +127,11 @@ export class SequenceGapDetector {
 	 * (F-2): aggregates reported in that alert are removed even when newer gaps kept the totals above zero.
 	 */
 	commitAlert(alert: SequenceGapAlert): void {
-		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
-		const snapshot = this.snapshotByAlert.get(alert) ?? this.snapshots.get(key);
+		const snapshot = this.snapshotByAlert.get(alert);
 		this.windowStart = snapshot?.alert.window_end_ms ?? alert.window_end_ms;
 		if (snapshot !== undefined) {
-			this.snapshots.delete(key);
+			const queued = this.snapshotOrder.indexOf(snapshot);
+			if (queued >= 0) this.snapshotOrder.splice(queued, 1);
 			this.liveSnapshots.delete(snapshot);
 			this.snapshotByAlert.delete(alert);
 			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps - snapshot.evictedGaps);
@@ -155,29 +153,27 @@ export class SequenceGapDetector {
 			}
 			return;
 		}
-		// Fallback for an alert not produced by peekAlert: subtract totals, unattributed first, then pending in order.
-		let gapsLeft = alert.gaps;
-		let missingLeft = alert.missing;
-		const takeUnattributed = Math.min(this.unattributed.gaps, gapsLeft);
-		this.unattributed.gaps -= takeUnattributed;
-		gapsLeft -= takeUnattributed;
-		const takeUnattributedMissing = Math.min(this.unattributed.missing, missingLeft);
-		this.unattributed.missing -= takeUnattributedMissing;
-		missingLeft -= takeUnattributedMissing;
-		for (const [aggregate, entry] of [...this.pending]) {
-			const take = Math.min(entry.gaps, Math.max(0, gapsLeft));
-			entry.gaps -= take;
-			gapsLeft -= take;
-			const takeMissing = Math.min(entry.missing, Math.max(0, missingLeft));
+		// Fallback for an alert not produced by peekAlert (no per-aggregate snapshot exists): consume whole
+		// (gaps, missing) pairs in order — unattributed first, then pending entries — never gaps and missing
+		// independently across aggregates, which would split one gap's missing across two aggregates and could
+		// leave an entry with gaps=0 but missing>0 (or delete one whose missing was never taken). Within an
+		// entry, missing is taken proportionally to the gaps taken from that entry (all of it when all its gaps go).
+		let gapsLeft = Math.max(0, alert.gaps);
+		let missingLeft = Math.max(0, alert.missing);
+		const takeFrom = (entry: PendingGap): void => {
+			if (gapsLeft <= 0 || entry.gaps <= 0) return;
+			const takeGaps = Math.min(entry.gaps, gapsLeft);
+			const takeMissing = takeGaps === entry.gaps ? Math.min(entry.missing, missingLeft) : Math.min(entry.missing, missingLeft, Math.floor((entry.missing * takeGaps) / entry.gaps));
+			entry.gaps -= takeGaps;
 			entry.missing -= takeMissing;
+			gapsLeft -= takeGaps;
 			missingLeft -= takeMissing;
-			if (entry.gaps === 0 && entry.missing === 0) this.pending.delete(aggregate);
-		}
+		};
+		takeFrom(this.unattributed);
 		if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) this.unattributedAggregates = 0;
-		if (this.totals().gaps === 0 && this.totals().missing === 0) {
-			this.unattributed = { gaps: 0, missing: 0 };
-			this.unattributedAggregates = 0;
-			this.pending.clear();
+		for (const [aggregate, entry] of [...this.pending]) {
+			takeFrom(entry);
+			if (entry.gaps === 0 && entry.missing === 0) this.pending.delete(aggregate);
 		}
 	}
 
@@ -187,9 +183,8 @@ export class SequenceGapDetector {
 		this.pending.clear();
 		this.unattributed = { gaps: 0, missing: 0 };
 		this.unattributedAggregates = 0;
-		this.snapshots.clear();
+		this.snapshotOrder.length = 0;
 		this.liveSnapshots.clear();
-		this.flushSnapshot = null;
 		this.windowStart = alert?.window_end_ms ?? this.now();
 		return alert;
 	}

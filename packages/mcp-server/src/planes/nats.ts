@@ -274,6 +274,8 @@ export class NatsPlane {
 		}
 		// The broker holds a fetch open until the batch fills or `timeoutMs` passes, so the call needs a little longer than the
 		// server-side wait to hand back a partial batch; without the grace a short batch always lost the race and read as a timeout.
+		// `call` is bounded by the explicit `ms` argument it is given (timeoutMs + grace here), never by the plane's
+		// publish/probe `deadlineMs`, so the grace is a race guard on the broker's own wait, not a second deadline stack.
 		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
@@ -389,8 +391,8 @@ export async function connectNatsPort(options: {
 	try {
 		options.onStreamResult?.(streamResult);
 	} catch {
-		await nc.close().catch(() => {});
-		throw new NatsConnectError("error");
+		// Fail-soft like the drift log below: a status-recording callback bug must not break an otherwise good connect.
+		process.stderr.write("[substrate] FABRIC stream status callback failed on connect; continuing\n");
 	}
 	if (streamResult.outcome === "drift") {
 		process.stderr.write(`[substrate] FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template\n`);
@@ -521,7 +523,15 @@ export class FabricRelay {
 			throw new NatsArgumentError("fabric relay shed cadence must be a positive whole number of ticks");
 		}
 		this.options = options;
-		this.publish = options.shed === undefined ? options.publish : options.shed.gate.wrap(options.publish);
+		// Claim-time shedding is the single admission decision for a shed drain (admitSubject/onShed below): wrapping
+		// publish with gate.wrap too would re-decide at publish time, so a gate change between claim and publish in
+		// the same drain could shed an already-admitted row after its claim (double-counting the shed). The raw
+		// publish runs here; the gate only counts admitted landings via notePassed.
+		const shed = options.shed;
+		this.publish = shed === undefined ? options.publish : async (subject, payload, msgId) => {
+			await options.publish(subject, payload, msgId);
+			shed.gate.notePassed();
+		};
 	}
 
 	/** Feeds the shed gate one reading. A backlog read that fails is passed as null, which keeps the gate's last decision. */
@@ -541,8 +551,14 @@ export class FabricRelay {
 			depth = null;
 			authoritativeDepth = null;
 		}
-		const breaker = shed.breaker?.();
-		shed.gate.observe(breaker === undefined ? { depth, authoritativeDepth } : { depth, breaker, authoritativeDepth });
+		// The breaker callback and the gate observe are inside the fail-soft boundary too: if either throws, the
+		// tick must still drain with the gate's last decision, not reject as a drain failure and skip the drain.
+		try {
+			const breaker = shed.breaker?.();
+			shed.gate.observe(breaker === undefined ? { depth, authoritativeDepth } : { depth, breaker, authoritativeDepth });
+		} catch {
+			// Keep the last shedding decision; the drain below still runs.
+		}
 	}
 
 	start(): void {

@@ -79,7 +79,11 @@ export class FanOutPublisher {
 		this.onSecondaryError = options.onSecondaryError ?? (() => {});
 	}
 
-	/** The relay's publish. */
+	/**
+	 * The relay's publish. Verdicts are per-plane attempts: the primary's `published` verdict is counted only when the
+	 * whole publish succeeds (including any enforce secondary), so a publish that throws on an enforce secondary does
+	 * not leave the primary counted published for a message the outbox will retry and recount.
+	 */
 	readonly publish: Publish = async (subject, payload, msgId) => {
 		const [primary, ...secondaries] = this.planes as [FanOutPlane, ...FanOutPlane[]];
 		try {
@@ -88,7 +92,6 @@ export class FanOutPublisher {
 			this.count(primary.name, "failed");
 			throw cause;
 		}
-		this.count(primary.name, "published");
 		for (const plane of secondaries) {
 			if (plane.mode === "off") {
 				this.count(plane.name, "skipped");
@@ -105,6 +108,7 @@ export class FanOutPublisher {
 				this.onSecondaryError(plane.name, cause);
 			}
 		}
+		this.count(primary.name, "published");
 	};
 
 	verdictsFor(plane: string): PlaneVerdicts {
@@ -147,12 +151,23 @@ export class FanOutPublisher {
 	}
 
 	private record(set: Set<string>, counts: Map<string, number>, plane: string, msgId: string): void {
-		if (set.has(msgId)) return;
+		if (set.has(msgId)) {
+			// Refresh insertion order (LRU): an actively retried id is the most recent, not the oldest, so eviction
+			// does not drop a still-in-flight retry while keeping colder ids.
+			set.delete(msgId);
+			set.add(msgId);
+			return;
+		}
 		set.add(msgId);
 		counts.set(plane, (counts.get(plane) ?? 0) + 1);
-		while (set.size > this.maxTrackedMessages) {
-			const oldest = set.keys().next().value as string;
-			set.delete(oldest);
+		// Evict the paired sets for this plane together: forgetting an id from primaryWhileOn while retaining it in
+		// secondaryReached (or vice versa) would recount only one side on a late retry and drift compare()'s delta.
+		const primarySet = this.primaryWhileOn.get(plane) as Set<string>;
+		const secondarySet = this.secondaryReached.get(plane) as Set<string>;
+		while (primarySet.size > this.maxTrackedMessages || secondarySet.size > this.maxTrackedMessages) {
+			const oldest = (primarySet.keys().next().value ?? secondarySet.keys().next().value) as string;
+			primarySet.delete(oldest);
+			secondarySet.delete(oldest);
 		}
 	}
 

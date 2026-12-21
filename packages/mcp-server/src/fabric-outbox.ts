@@ -136,6 +136,8 @@ export interface DrainReport {
 	published: number;
 	/** Publishes that threw or ran past the deadline. Each is recorded on its row. */
 	failed: number;
+	/** Rows shed at claim time (never attempted): counted separately so a shed-only drain does not read as failed. */
+	shed: number;
 	/** Claimed rows not attempted because the deadline had passed. They stay pending. */
 	deferred: number;
 }
@@ -205,21 +207,24 @@ export class FabricOutbox {
 			} else if (this.store.peekPending !== undefined && this.store.claimPendingByIds !== undefined) {
 				// Peek (no row locks) past shed rows until the batch fills with admitted rows, the backlog ends, or the
 				// deadline passes — a shed backlog behind a finite batch must not lock every row it pages past, and the
-				// scan must stay inside the drain budget. Only the admitted ids found are then claimed (locked).
-				const admittedIds: number[] = [];
+				// scan must stay inside the drain budget. Only admitted ids are claimed (locked) page by page: a claim
+				// that shrinks under SKIP LOCKED (another drain holds some ids) keeps paging within this drain instead
+				// of silently publishing a short batch with no retry.
+				rows = [];
 				let afterId: number | undefined;
-				while (admittedIds.length < batch && this.clock() < deadline) {
+				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.peekPending(tx, batch, afterId);
 					if (page.length === 0) break;
 					afterId = page[page.length - 1]?.id;
+					const admittedIds: number[] = [];
 					for (const row of page) {
-						if (admittedIds.length >= batch) break;
+						if (rows.length + admittedIds.length >= batch) break;
 						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
 						else noteShed(row);
 					}
+					if (this.clock() < deadline && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
 					if (page.length < batch) break;
 				}
-				rows = this.clock() < deadline ? await this.store.claimPendingByIds(tx, admittedIds) : [];
 			} else {
 				// Store without peek: claim-and-filter paging, still bounded by the deadline the old loop ignored.
 				rows = [];
@@ -236,7 +241,7 @@ export class FabricOutbox {
 					if (page.length < batch) break;
 				}
 			}
-			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, deferred: 0 };
+			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, shed: 0, deferred: 0 };
 			// Record the shed error on scanned-past rows the caller named one for, at most `batch` per drain and
 			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
 			let shedRecorded = 0;
@@ -244,7 +249,9 @@ export class FabricOutbox {
 				if (shedRecorded >= batch || this.clock() >= deadline) break;
 				if (entry.error === undefined) continue;
 				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
-				report.failed++;
+				// Shed deferrals are not publish failures: no publish was attempted, so they must not inflate
+				// `failed` (which status/lastPassOk consume) — they count under `shed` instead.
+				report.shed++;
 				shedRecorded++;
 			}
 			for (const row of rows) {

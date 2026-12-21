@@ -41,8 +41,8 @@ export const FABRIC_STREAM_TEMPLATE = {
 export type FabricStreamTemplate = typeof FABRIC_STREAM_TEMPLATE;
 type TemplateField = Exclude<keyof FabricStreamTemplate, "name">;
 
-/** Fields JetStream refuses to change on an existing stream. */
-const IMMUTABLE_FIELDS: ReadonlySet<TemplateField> = new Set<TemplateField>(["storage", "retention"]);
+/** Fields JetStream refuses (or cannot reliably) change on an existing stream: storage, retention, and replica count. */
+const IMMUTABLE_FIELDS: ReadonlySet<TemplateField> = new Set<TemplateField>(["storage", "retention", "num_replicas"]);
 
 const TEMPLATE_FIELDS: readonly TemplateField[] = [
 	"subjects",
@@ -74,8 +74,19 @@ export type EnsureStreamResult =
 	| { outcome: "drift"; fields: TemplateField[] };
 
 function same(a: unknown, b: unknown): boolean {
-	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && [...a].sort().every((value, i) => value === [...b].sort()[i]);
+	if (Array.isArray(a) && Array.isArray(b)) {
+		if (a.length !== b.length) return false;
+		const sortedB = [...b].sort();
+		return [...a].sort().every((value, i) => value === sortedB[i]);
+	}
 	return a === b;
+}
+
+/** Only a not-found answer means absent. Any other info() failure (auth, timeout, JS not enabled) is the root cause and must surface, not trigger a doomed add() that masks it. */
+function isStreamNotFound(cause: unknown): boolean {
+	const record = cause as { code?: unknown; status?: unknown; message?: unknown } | null;
+	if (record?.code === 404 || record?.status === 404) return true;
+	return typeof record?.message === "string" && /not found|no such stream|stream not found/i.test(record.message);
 }
 
 /** The template fields on which `config` differs from the template. */
@@ -103,7 +114,8 @@ export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<En
 	let current: { config: StreamConfigView };
 	try {
 		current = await admin.info(FABRIC_STREAM_NAME);
-	} catch {
+	} catch (infoError) {
+		if (!isStreamNotFound(infoError)) throw infoError;
 		try {
 			await admin.add(FABRIC_STREAM_TEMPLATE);
 		} catch (addError) {
@@ -144,10 +156,13 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 		},
 		update: async (name, config) => {
 			// JetStream replaces the whole config on update, so merge the patch over the broker's current config
-			// instead of sending only the drifted fields (which would reset every other field to its default).
+			// instead of sending only the drifted fields (which would reset every other field to its default). Send
+			// back only the writable template fields: spreading the broker's full StreamConfig would echo computed
+			// read-only fields (created, state, timestamps) that streams.update rejects.
 			const { config: current } = await jsm.streams.info(name);
-			const { subjects, ...rest } = config;
-			await jsm.streams.update(name, { ...current, ...rest, subjects: [...(subjects ?? current.subjects ?? [])] });
+			const merged: Partial<FabricStreamTemplate> = { name: current.name, subjects: current.subjects, storage: current.storage, retention: current.retention, discard: current.discard, max_age: current.max_age, max_bytes: current.max_bytes, max_msg_size: current.max_msg_size, duplicate_window: current.duplicate_window, num_replicas: current.num_replicas, ...config };
+			const { name: _name, ...rest } = merged;
+			await jsm.streams.update(name, { ...rest, subjects: [...(merged.subjects ?? [])] } as Partial<FabricStreamTemplate>);
 		},
 	};
 }

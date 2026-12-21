@@ -22,7 +22,10 @@ function parse(argv: string[]): { from: number; to: number; json: boolean } | nu
 		if (arg === "--dry-run") continue;
 		if (arg === "--json") json = true;
 		else if (arg === "--from" || arg === "--to") {
-			const value = Number(argv[++i]);
+			// Decimal only: Number() would also accept 0x10, 1e3 and ""/undefined quirks the usage does not imply.
+			const raw = argv[++i];
+			if (raw === undefined || !/^[0-9]+$/.test(raw)) return null;
+			const value = Number(raw);
 			if (!Number.isSafeInteger(value)) return null;
 			if (arg === "--from") from = value;
 			else to = value;
@@ -54,6 +57,10 @@ try {
 		process.stderr.write(`fabric replay: ${cause.message}\n`);
 		process.exit(2);
 	}
+	// Programming errors (TypeError/RangeError from planReplay or the reader) are not broker failures: surface
+	// them instead of masking them as "broker could not be read". Broker/connect errors keep the generic line
+	// (they can carry the URL, which is never printed).
+	if (cause instanceof TypeError || cause instanceof RangeError) throw cause;
 	process.stderr.write("fabric replay: the broker could not be read\n");
 	process.exit(1);
 }

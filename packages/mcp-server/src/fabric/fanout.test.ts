@@ -76,6 +76,8 @@ describe("FanOutPublisher", () => {
 		const outbox = new FabricOutbox(new MemoryFabricStore());
 		await seed(outbox, 2);
 		expect(await outbox.drainOnce({ publish: fan.publish, deadlineMs: 1_000 })).toMatchObject({ published: 1, failed: 1 });
+		// The enforce failure threw the whole publish: the primary is not counted published for the retried row yet.
+		expect(fan.verdictsFor("nats").published).toBe(1);
 		expect((await outbox.lag()).pending).toBe(1);
 		await outbox.drainOnce({ publish: fan.publish, deadlineMs: 1_000 });
 		expect((await outbox.lag()).pending).toBe(0);

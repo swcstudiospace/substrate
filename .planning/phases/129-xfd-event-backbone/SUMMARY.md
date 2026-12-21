@@ -21,7 +21,7 @@ Operator doc: `docs/fabric-event-backbone.md`. Runbook: `docs/runbooks/nats-prom
 | XFD-06 | `fabric/nats-promotion.ts`: ladder verdicts from the probe-backed row and a soak count comparison; runbook. | `nats-promotion.test.ts`; no live flip in CI |
 | XFD-07 | `fabric/outbox-shed.ts`: depth SLO 5,000 (resume 2,500) and breaker-aware shedding of derived subjects; wired into `FabricRelay` (`shed` option) and the service's relay. | `outbox-shed.test.ts` (real outbox drain and relay) + SLO row in the doc |
 | XFD-08 | `fabric/replay.ts`, `scripts/fabric-replay.ts`, `substrate events replay` (dry run only, counts per family). | `replay.test.ts`, `cli/src/events.test.ts`; live dry run against the twin |
-| XFD-09 | `fabric/fanout.ts`: per-plane verdicts and shadow count comparison for NATS + Redpanda. | `fanout.test.ts` (two live-shaped fakes through the outbox) |
+| XFD-09 | `fabric/fanout.ts`: per-plane verdicts and shadow count comparison for NATS + Redpanda, wired into the service relay's CDC sink (`withCdcSink` builds a `FanOutPublisher` when the CDC relay and Redpanda plane are on). | `fanout.test.ts` (two live-shaped fakes through the outbox) |
 | XFD-10 | `SubjectRegistryCache`: versioned snapshot, fail-open to the static registry with status degraded. | `subjects.test.ts` (expiry, unreachable, invalid) |
 
 ## Fix found on the way
@@ -30,6 +30,6 @@ The live NATS test on main failed on a fresh broker for two reasons: it added a 
 
 ## Not in this phase
 
-- Wiring `SequenceGapDetector`, `handleDelivery` and `FanOutPublisher` into specific consumers and the CDC sink: each consumer adopts them when it moves to the plane.
+- `FanOutPublisher` is wired into the CDC sink (XFD-09 row). `SequenceGapDetector` is fed from the relay publish path when a payload carries an aggregate id plus a sequence number, and its counts-only alert flushes through the same sink. `handleDelivery` remains the consumer-side library: there is no in-process pull consumer in the service yet, so no production loop calls it — each external consumer adopts it when it moves to the plane.
 - Remote registry snapshot source (a JetStream KV bucket): the cache takes any loader.
 - A replay that publishes.
