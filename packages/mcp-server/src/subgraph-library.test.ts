@@ -61,10 +61,12 @@ describe("foldLibrary", () => {
 		expect(foldLibrary([row(entry({ name: "ghost-step", steps: [{ node_id: "ut-1/ghost", step: 1 }] }))])).toEqual([]);
 		expect(foldLibrary([row(entry({ name: "dup-node", nodes: [{ node_id: "ut-1/plan", state: null }, { node_id: "ut-1/plan", state: null }], steps: [], edges: [] }))])).toEqual([]);
 		expect(foldLibrary([row(entry({ name: "bad-state", nodes: [{ node_id: "ut-1/plan", state: "bogus" as never }], steps: [], edges: [] }))])).toEqual([]);
-		const flood = [...Array.from({ length: 60 }, (_, i) => row(entry({ name: `f-${i}`, repo: "owner/a" }))), row(entry({ name: "keep-me", repo: "owner/b" }))];
+		const dupEdges = entry({ name: "dup-edges", edges: [{ from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "requires" }] });
+		expect(foldLibrary([row(dupEdges)])[0]!.edges).toEqual([{ from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "requires" }]);
+		const flood = [...Array.from({ length: 60 }, (_, i) => row(entry({ name: `f-${i}`, repo: "owner/a" }))), row(entry({ name: "keep-me", repo: "owner/b" })), row(entry({ name: "f-55", repo: "owner/a", description: "late republish of a quarantined key" }))];
 		const foldedFlood = foldLibrary(flood);
-		// No per-repository eviction: all 60 distinct names survive (the 50 bound is publish-time only).
-		expect(foldedFlood.filter((e) => e.repo === "owner/a")).toHaveLength(60);
+		// The fold itself enforces the per-repository bound: the first 50 distinct names per repository survive, later ones are quarantined, and another repository is unaffected.
+		expect(foldedFlood.filter((e) => e.repo === "owner/a").map((e) => e.name).sort()).toEqual(Array.from({ length: 50 }, (_, i) => `f-${i}`).sort());
 		expect(foldedFlood.filter((e) => e.repo === "owner/b").map((e) => e.name)).toEqual(["keep-me"]);
 	});
 });
@@ -83,6 +85,7 @@ describe("instantiateTemplate", () => {
 		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/shared/setup", state: null }, { node_id: "shared/setup", state: null }] }), "ut-9")).toThrow(/collision/);
 		expect(plan.steps.map((s) => s.node_id)).toEqual(["ut-9/plan", "ut-9/execute"]);
 		expect(plan.edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);
+		expect(instantiateTemplate(entry({ edges: [{ from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }, { from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "loopback" }] }), "ut-9").edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);
 	});
 	test("resolution is repo-scoped or ambiguous, and the comparator is antisymmetric with a true zero", () => {
 		const a = entry({ repo: "owner/a", published_at: "t" });

@@ -14,8 +14,10 @@ import { NODE_STATES, type NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
-/** The most distinct (repository, name) keys one paged library read collects, newest first. Republishes and malformed notes do not consume the window (only a first-seen key does), so a republish flood cannot push older distinct entries out of the read; a read that stops at this bound is reported truncated. */
+/** The most distinct (repository, name) keys one paged library read collects, newest first; a read that stops at this bound is reported truncated. */
 export const SUBGRAPH_WINDOW = 10000;
+/** The most events in total one paged library read scans, republishes and malformed notes included, so a flood on one key bounds a read's work instead of forcing a page-by-page walk of the whole chain; a read that stops here is reported truncated. */
+export const SUBGRAPH_SCAN_MAX = 10000;
 /** One page of the paged library read. */
 export const SUBGRAPH_PAGE = 200;
 /** The most distinct names one repository may hold in the folded library. */
@@ -144,12 +146,18 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 		steps.push({ node_id: nodeId, step: step["step"] });
 	}
 	const edges: SubgraphEdge[] = [];
+	const seenEdges = new Set<string>();
 	for (const raw of rawEdges) {
 		if (typeof raw !== "object" || raw === null) return null;
 		const edge = raw as Record<string, unknown>;
 		const from = ownNodeId(edge["from_node"], source);
 		const to = ownNodeId(edge["to_node"], source);
 		if (from === null || to === null || !declared.has(from) || !declared.has(to) || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) return null;
+		// Normalise: a converged source graph may carry duplicate edge rows (and self-edges); neither is carried into the template, so counts never multiply on instantiate.
+		if (from === to) continue;
+		const edgeKey = `${from}\0${to}\0${edge["kind"]}`;
+		if (seenEdges.has(edgeKey)) continue;
+		seenEdges.add(edgeKey);
 		edges.push({ from_node: from, to_node: to, kind: edge["kind"] });
 	}
 	return {
@@ -166,17 +174,30 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 }
 
 /**
- * The library, newest publish per (repository, name), rows oldest first, with no per-repository eviction:
- * every distinct key present is kept (only the newest publish per key wins), so newer distinct names never
- * silently push an older entry out of the fold. The {@link SUBGRAPH_PER_REPO_MAX} bound is enforced at
- * publish time against this uncapped fold. A malformed or oversized publish is skipped, never trusted.
+ * The library, newest publish per (repository, name), rows oldest first. Only the newest publish per key wins.
+ * The {@link SUBGRAPH_PER_REPO_MAX} bound is enforced here, in the fold itself (the first that many distinct
+ * keys per repository, in chain order; later distinct keys for that repository are quarantined, republishes of
+ * a quarantined key included), so the bound holds even when concurrent publishers in separate processes — or a
+ * direct reserved-note writer — race past the publish-time check, which remains as the early, typed refusal.
+ * A malformed or oversized publish is skipped, never trusted.
  */
 export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 	const byKey = new Map<string, SubgraphEntry>();
+	const perRepo = new Map<string, number>();
+	const quarantined = new Set<string>();
 	for (const row of rows) {
 		if (row.payload["action"] !== SUBGRAPH_ACTION) continue;
 		const entry = templateOf(row.payload, row.surface, row.ts);
-		if (entry !== null) byKey.set(`${entry.repo ?? ""}\0${entry.name}`, entry);
+		if (entry === null) continue;
+		const key = `${entry.repo ?? ""}\0${entry.name}`;
+		if (quarantined.has(key)) continue;
+		if (!byKey.has(key)) {
+			const bucket = entry.repo ?? "";
+			const held = perRepo.get(bucket) ?? 0;
+			if (held >= SUBGRAPH_PER_REPO_MAX) { quarantined.add(key); continue; }
+			perRepo.set(bucket, held + 1);
+		}
+		byKey.set(key, entry);
 	}
 	return [...byKey.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1));
 }
@@ -184,6 +205,24 @@ export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 /** The canonical template a publish payload folds to, or null when it carries nothing publishable. Publish validates through this so what is stored is what a later read returns. */
 export function validateSubgraphTemplate(payload: Record<string, unknown>, surface: string, ts: string): SubgraphEntry | null {
 	return templateOf(payload, surface, ts);
+}
+
+/**
+ * The cheap (repository, name) key a publish payload names, checked without walking its nodes/steps/edges:
+ * action, name, source graph, repository shape and array lengths only (all O(1)). A paged read dedupes on
+ * this first, so a republish of an already-collected key is discarded without the full template validation
+ * {@link subgraphPublishKey} runs; only a first-seen cheap key pays for the full check. Null when the cheap
+ * fields themselves are unusable, which is likewise settled without touching the template body.
+ */
+export function cheapSubgraphPublishKey(payload: Record<string, unknown>): string | null {
+	if (payload["action"] !== SUBGRAPH_ACTION) return null;
+	const name = payload["name"];
+	const source = payload["source_graph"];
+	if (typeof name !== "string" || !NAME_RE.test(name) || typeof source !== "string" || !GRAPH_RE.test(source)) return null;
+	if (payload["repo"] !== undefined && payload["repo"] !== null && (typeof payload["repo"] !== "string" || !REPO_RE.test(payload["repo"]))) return null;
+	if (!Array.isArray(payload["nodes"]) || !Array.isArray(payload["steps"]) || !Array.isArray(payload["edges"])) return null;
+	if (payload["nodes"].length === 0 || payload["nodes"].length > SUBGRAPH_NODES_MAX || payload["steps"].length > SUBGRAPH_STEPS_MAX || payload["edges"].length > SUBGRAPH_EDGES_MAX) return null;
+	return `${typeof payload["repo"] === "string" ? payload["repo"] : ""}\0${name}`;
 }
 
 /** The (repository, name) key a publish payload folds under, or null when the payload carries nothing publishable (so a malformed newest publish never hides an older valid one). */
@@ -243,9 +282,20 @@ export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): 
 		if (prior !== undefined && prior !== node.node_id) throw new Error(`subgraph node collision: ${prior} and ${node.node_id} both rewrite to ${rewritten}`);
 		seen.set(rewritten, node.node_id);
 	}
+	const edges: SubgraphEdge[] = [];
+	const seenEdges = new Set<string>();
+	for (const edge of entry.edges) {
+		const renamed = { from_node: rename(edge.from_node), to_node: rename(edge.to_node), kind: edge.kind };
+		// Same normalisation as the fold, for entries built by hand: no self-edges, no duplicate rows.
+		if (renamed.from_node === renamed.to_node) continue;
+		const edgeKey = `${renamed.from_node}\0${renamed.to_node}\0${renamed.kind}`;
+		if (seenEdges.has(edgeKey)) continue;
+		seenEdges.add(edgeKey);
+		edges.push(renamed);
+	}
 	return {
 		nodes: entry.nodes.map((node) => ({ node_id: rename(node.node_id), state: null })),
 		steps: entry.steps.map((step) => ({ node_id: rename(step.node_id), step: step.step })),
-		edges: entry.edges.map((edge) => ({ from_node: rename(edge.from_node), to_node: rename(edge.to_node), kind: edge.kind })),
+		edges,
 	};
 }

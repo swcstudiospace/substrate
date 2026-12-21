@@ -175,7 +175,7 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
 // phase-J11:begin
-import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, subgraphPublishKey, validateSubgraphTemplate } from "./subgraph-library.ts";
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, cheapSubgraphPublishKey, SUBGRAPH_SCAN_MAX, subgraphPublishKey, validateSubgraphTemplate } from "./subgraph-library.ts";
 // phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
@@ -5473,18 +5473,20 @@ export class Substrate {
 	}
 
 	/**
-	 * The library as this surface may see it: folded per (repository, name) from a paged newest-first read of the
-	 * chain scanning at most {@link SUBGRAPH_WINDOW} events in total (republishes count toward that scan bound,
-	 * so a repeat-publish flood imposes bounded, not unbounded, per-read work, and no event ids are retained
-	 * beyond the distinct keys collected), collecting at most {@link SUBGRAPH_PER_REPO_MAX} distinct keys per
-	 * repository (so another repository's distinct publishes cannot consume the window and evict older entries);
-	 * entries of repositories the caller is not granted left out and counted; null when the chain cannot be read.
+	 * The library as this surface may see it under `tool`'s repository grant: folded per (repository, name) from a
+	 * paged newest-first read scanning at most {@link SUBGRAPH_SCAN_MAX} events in total — republishes and malformed
+	 * notes count toward that scan bound, so a repeat-publish flood imposes bounded per-read work and the read fails
+	 * closed (truncated) instead of walking the whole chain — and collecting at most {@link SUBGRAPH_WINDOW} distinct
+	 * keys. Republishes of a collected key are discarded on the cheap key alone, without full template validation.
+	 * Entries of repositories the caller is not granted for `tool` are left out and counted; null when the chain
+	 * cannot be read.
 	 */
-	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[]; truncated: boolean } | null> {
+	private async subgraphLibraryOf(surface: Surface, tool = "subgraph_list"): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[]; truncated: boolean } | null> {
 		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
 		const keys = new Set<string>();
 		let truncated = false;
 		let after: string | undefined;
+		let scanned = 0;
 		for (;;) {
 			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, ...(after === undefined ? {} : { after }) });
 			if (read.error !== undefined) return null;
@@ -5492,17 +5494,27 @@ export class Substrate {
 			let hitAt = -1;
 			for (let i = 0; i < read.events.length; i += 1) {
 				const event = read.events[i]!;
-				// Only a first-seen distinct key consumes the window: republishes and malformed notes never push older entries out.
+				scanned += 1;
+				const cheap = cheapSubgraphPublishKey(event.payload ?? {});
+				if (cheap === null || keys.has(cheap)) {
+					if (scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
+					continue;
+				}
 				const key = subgraphPublishKey(event.payload ?? {});
-				if (key === null || keys.has(key)) continue;
+				if (key === null) {
+					if (scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
+					continue;
+				}
 				keys.add(key);
 				collected.push(event);
-				if (keys.size >= SUBGRAPH_WINDOW) { hitAt = i; break; }
+				if (keys.size >= SUBGRAPH_WINDOW || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
 			}
 			if (hitAt >= 0) {
+				// Symmetric in every shape: unscanned rows remain in this page, or a cursor offers a probe; only a
+				// short page with no cursor (the chain ended inside the scan) is known-untruncated. A full page with
+				// no cursor cannot prove the chain ended, so it stays truncated.
 				if (hitAt < read.events.length - 1) truncated = true;
-				else if (read.events.length < SUBGRAPH_PAGE) truncated = false;
-				else if (read.next_cursor === undefined) truncated = true;
+				else if (read.next_cursor === undefined) truncated = read.events.length >= SUBGRAPH_PAGE;
 				else {
 					const probe = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: 1, after: read.next_cursor });
 					if (probe.error !== undefined) return null;
@@ -5510,8 +5522,11 @@ export class Substrate {
 				}
 				break;
 			}
-			if (read.events.length < SUBGRAPH_PAGE) break;
-			if (read.next_cursor === undefined) { truncated = true; break; }
+			// A short page is not the end when the backend paged by cursor: follow next_cursor whenever one is offered.
+			if (read.next_cursor === undefined) {
+				if (read.events.length >= SUBGRAPH_PAGE) truncated = true;
+				break;
+			}
 			if (read.next_cursor === after) return null;
 			after = read.next_cursor;
 		}
@@ -5524,7 +5539,7 @@ export class Substrate {
 				else entries.push(entry);
 				continue;
 			}
-			if ((await this.scopedRepoRefusal("subgraph_list", surface, entry.repo, false)) !== null) hidden += 1;
+			if ((await this.scopedRepoRefusal(tool, surface, entry.repo, false)) !== null) hidden += 1;
 			else entries.push(entry);
 		}
 		return { entries, hidden, folded, truncated };
@@ -5557,19 +5572,22 @@ export class Substrate {
 				if (view.nodes.some((node) => !node.node_id.startsWith(`${parsed.graph_id}/`)) || view.steps.some((step) => !declared.has(step.node_id)) || view.edges.some((edge) => !declared.has(edge.from_node) || !declared.has(edge.to_node))) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must carry this graph's own prefixed node ids" } };
 				const candidate = { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) };
 				const validated = validateSubgraphTemplate(candidate, caller.surface as Surface, new Date().toISOString());
-				if (validated === null || validated.nodes.length !== view.nodes.length || validated.steps.length !== view.steps.length || validated.edges.length !== view.edges.length) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must satisfy the library template rules (unique prefixed node ids, one in-range step per node, allowlisted edge kinds)" } };
+				// Edges are normalised by validation (duplicate rows and self-edges dropped), so the stored template may carry fewer than the source graph's rows; nodes and steps must match exactly.
+				if (validated === null || validated.nodes.length !== view.nodes.length || validated.steps.length !== view.steps.length) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must satisfy the library template rules (unique prefixed node ids, one in-range step per node, allowlisted edge kinds)" } };
 				const libraryNow = await this.subgraphLibraryOf(caller.surface as Surface);
 				if (libraryNow === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read, so the per-repository quota cannot be checked" } };
 				const existing = libraryNow.folded.find((candidateEntry) => candidateEntry.repo === (view.repo ?? null) && candidateEntry.name === parsed.name);
 				// Description is not part of a template's identity: a description-only republish is deduplicated and writes no note, so it cannot flood the chain.
-				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length, deduplicated: true } };
+				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: validated.nodes.length, edges: validated.edges.length, deduplicated: true } };
+				// The in-process turn lock serialises this instance only; the fold itself quarantines a repository's
+				// distinct keys past SUBGRAPH_PER_REPO_MAX, so publishers racing across processes cannot widen the visible library past the bound.
 				const sameRepo = libraryNow.folded.filter((candidateEntry) => candidateEntry.repo === (view.repo ?? null));
 				const isNewName = !sameRepo.some((candidateEntry) => candidateEntry.name === parsed.name);
 				if (isNewName && libraryNow.truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so the per-repository quota cannot be checked" } };
 				if (isNewName && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
-				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: validated.nodes, steps: validated.steps, edges: validated.edges } });
 				if (!written.stored) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the subgraph could not be stored" } };
-				return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length } };
+				return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: validated.nodes.length, edges: validated.edges.length } };
 			} catch (cause) {
 				return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 			}
@@ -5620,7 +5638,10 @@ export class Substrate {
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: parsed.problem } };
 		if (this.index === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the index is not configured" } };
 		try {
-			const library = await this.subgraphLibraryOf(caller.surface);
+			// Source visibility is filtered under this tool's own grant (subgraph_instantiate), the same name the
+			// target gate below uses — never the list tool's — so a per-tool read/write distinction cannot make an
+			// entry visible here and then vanish under a second, differently-named check. No separate re-check follows.
+			const library = await this.subgraphLibraryOf(caller.surface, "subgraph_instantiate");
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
 			const resolved = this.subgraphEntryOf(library.entries, parsed.name, parsed.source_repo);
 			if (resolved.kind === "missing") return library.truncated ? { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so absence cannot be proven" } } : { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
@@ -5628,7 +5649,6 @@ export class Substrate {
 			if (library.truncated && parsed.source_repo === undefined) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so a bare name could hide another repository's entry beyond the window; pass source_repo" } };
 			const entry = resolved.entry;
 			if (entry.repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
-			if (entry.repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, entry.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			const repo = parsed.repo ?? entry.repo;
 			// Same gate graph_register applies; a refusal reads exactly like a missing entry, so grants cannot be probed.
 			if ((await this.scopedWriteRefusal("subgraph_instantiate", caller.surface, { repo, graph_id: parsed.graph_id })) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };

@@ -116,7 +116,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	subgraph_publish: GATED("subgraphPublishReply: the graph's repository must be granted; only a converged loop publishes"),
 	subgraph_list: GATED("subgraphListReply: entries of repositories the caller is not granted are counted, not named"),
 	subgraph_get: GATED("subgraphGetReply: an entry of a repository the caller is not granted reads as not found"),
-	subgraph_instantiate: GATED("subgraphInstantiateReply: the target repository must be granted"),
+	subgraph_instantiate: GATED("subgraphInstantiateReply: entries are visibility-filtered under subgraph_instantiate itself (the source repository's grant for this tool), and the target repository must be granted via scopedWriteRefusal"),
 	// phase-J11:end
 	// phase-J2:begin
 	loop_budget_set: GATED("loopBudgetSetReply: the graph's repository must be granted; the note is attributed to the caller's surface"),

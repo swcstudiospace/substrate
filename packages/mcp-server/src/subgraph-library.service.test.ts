@@ -195,7 +195,29 @@ describe("the library", () => {
 		expect((await w2.substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9" })).body).toMatchObject({ error: "subgraph.unavailable" });
 	});
 
-	test("alternating republishes past 10000 events do not consume the distinct-key window", async () => {
+	test("a converged graph's duplicate and self edges are normalised at publish and instantiate, never multiplied", async () => {
+		const dup: View = { graph_id: "ut-dup", repo: "owner/a", nodes: [{ node_id: "ut-dup/plan", state: "completed" }, { node_id: "ut-dup/execute", state: "completed" }], steps: [{ node_id: "ut-dup/plan", step: 1 }, { node_id: "ut-dup/execute", step: 2 }], edges: [{ from_node: "ut-dup/execute", to_node: "ut-dup/plan", kind: "depends" }, { from_node: "ut-dup/execute", to_node: "ut-dup/plan", kind: "depends" }, { from_node: "ut-dup/plan", to_node: "ut-dup/plan", kind: "depends" }] };
+		const { substrate, registered } = world({ "ut-dup": dup });
+		await landed(substrate, "ut-dup", ["ut-dup/plan", "ut-dup/execute"]);
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-dup", name: "dup-flow" })).body).toMatchObject({ ok: true, nodes: 2, edges: 1 });
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "dup-flow", graph_id: "ut-dup-new" })).body).toMatchObject({ ok: true, edges: 1 });
+		expect(registered[0]!.edges).toEqual([{ from_node: "ut-dup-new/execute", to_node: "ut-dup-new/plan", kind: "depends" }]);
+	});
+
+	test("a backend returning short cursor pages does not end the scan early", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		const base = Date.parse("2028-06-01T00:00:00.000Z");
+		for (let i = 1; i <= 20; i += 1) ledger.events.push({ ...template, id: `newer-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `f-${i}` } });
+		const original = ledger.queryEvents.bind(ledger);
+		ledger.queryEvents = async (q) => original({ ...q, limit: Math.min(q.limit ?? 50, 3) });
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/a" })).status).toBe(200);
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false });
+	});
+
+	test("alternating republishes past the total scan bound truncate the read instead of extending it without limit", async () => {
 		const { substrate, ledger } = world({ "ut-1": UT1 });
 		const base = Date.parse("2028-01-01T00:00:00.000Z");
 		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
@@ -203,9 +225,11 @@ describe("the library", () => {
 		for (let i = 1; i <= 10005; i += 1) {
 			ledger.events.push({ ...template, id: `alt-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: "flood-flow", repo: "owner/a", nodes: [{ node_id: i % 2 === 0 ? "ut-1/plan" : "ut-1/execute", state: "completed" }], steps: [], edges: [] } });
 		}
-		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false });
-		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(200);
-		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(200);
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: true });
+		const victim = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" });
+		expect(victim.status).toBe(503);
+		expect(victim.body).toMatchObject({ truncated: true });
+		expect((await substrate.subgraphGetReply(OMP, { name: "flood-flow", source_repo: "owner/a" })).status).toBe(200);
 	});
 
 	test("a read truncated at 10000 distinct keys is flagged, absence-dependent answers fail closed, and MCP admits source_repo null", async () => {
