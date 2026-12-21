@@ -24,6 +24,10 @@ Accepted inputs:
   verified live; parity treats a both-reject as equal.
 - Vectors are L2-normalized (TEI `normalize: true`; the MCP client always
   sends it). Dimension is always 384.
+| `/bridge/v1` | GET (WS upgrade) | first frame `link.hello`, token in `auth` | `101` on bare upgrade — no credential at upgrade (Option A); good hello → `link.hello.ack`; bad hello → close `1008`. `--bridge-only` skips model load |
+
+When `BEARER_TOKEN_FILE` is set (Mac/VPS deploys), every non-bridge route also requires `Authorization: Bearer <token>` from that file; the same token validates `link.hello`. Unset = open (loopback dev only).
+
 - Other paths → `404 {"error": "not found"}`.
 
 ## Run

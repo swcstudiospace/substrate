@@ -24,9 +24,14 @@ Run:
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import math
+import os
 import socketserver
+import struct
 import sys
 from http.server import BaseHTTPRequestHandler
 
@@ -38,6 +43,84 @@ MAX_TEXTS_PER_CALL = 4096
 # is one warm copy, no per-request model work.
 EMBEDDER = None  # fastembed.TextEmbedding, set by load_model()
 MODEL_NAME = DEFAULT_MODEL
+
+# Bearer-token gate (production deploys set BEARER_TOKEN_FILE). Read once
+# at startup from BEARER_TOKEN_FILE (preferred) or the
+# BEARER_TOKEN environment variable. Empty/unset = open (loopback use).
+# Served behind  (tailnet TLS) in production, so every
+# remote route requires the token there. Never logged.
+def _load_bearer_token() -> str:
+    path = os.environ.get("BEARER_TOKEN_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+    return os.environ.get("BEARER_TOKEN", "").strip()
+
+BEARER_TOKEN = _load_bearer_token()
+
+# Muse bridge endpoint (Option A): the /bridge/v1 WebSocket upgrade carries
+# NO credential by design; the pairing token is validated in the first text
+# frame (link.hello, token in its "auth" field) against the same loaded
+# token above. See specs/muse-bridge.md "Live hello-world".
+BRIDGE_PATH = "/bridge/v1"
+BRIDGE_SUBPROTOCOL = "kanbanos-bridge.v1"
+
+
+def _bridge_killed() -> bool:
+    # Kill-switch drill: when set, every hello is refused (still 1008 generic).
+    return os.environ.get("BRIDGE_KILL_SWITCH", "").strip() == "1"
+
+
+def _ws_accept_key(key: str) -> str:
+    digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def _ws_read_frame(rfile):
+    """Read one client frame -> (fin, opcode, payload), or None on EOF/oversize."""
+    header = rfile.read(2)
+    if len(header) < 2:
+        return None
+    fin = bool(header[0] & 0x80)
+    opcode = header[0] & 0x0F
+    masked = bool(header[1] & 0x80)
+    length = header[1] & 0x7F
+    if length == 126:
+        raw = rfile.read(2)
+        if len(raw) < 2:
+            return None
+        length = struct.unpack("!H", raw)[0]
+    elif length == 127:
+        raw = rfile.read(8)
+        if len(raw) < 8:
+            return None
+        length = struct.unpack("!Q", raw)[0]
+    if length > 1_048_576:
+        return None
+    mask_key = rfile.read(4) if masked else b""
+    if masked and len(mask_key) < 4:
+        return None
+    payload = rfile.read(length) if length else b""
+    if len(payload) < length:
+        return None
+    if masked:
+        payload = bytes(byte ^ mask_key[i % 4] for i, byte in enumerate(payload))
+    return fin, opcode, payload
+
+
+def _ws_send_frame(wfile, opcode: int, payload: bytes) -> None:
+    header = bytes([0x80 | opcode])
+    if len(payload) < 126:
+        header += bytes([len(payload)])
+    elif len(payload) < 65536:
+        header += bytes([126]) + struct.pack("!H", len(payload))
+    else:
+        header += bytes([127]) + struct.pack("!Q", len(payload))
+    wfile.write(header + payload)
+    wfile.flush()
 
 
 def load_model(model_name: str):  # pragma: no cover - exercised by live run
@@ -120,7 +203,115 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return None, f"invalid JSON: {exc}"
 
     # -- routes ----------------------------------------------------------
+    def _authorized(self) -> bool:
+        if not BEARER_TOKEN:
+            return True
+        presented = self.headers.get("Authorization") or ""
+        return hmac.compare_digest(presented, "Bearer " + BEARER_TOKEN)
+
+    def _deny(self) -> None:
+        self._send_json(401, {"error": "unauthorized"})
+
+    def _bridge_path(self) -> bool:
+        path = self.path.split("?", 1)[0]
+        if path == BRIDGE_PATH:
+            return True
+        # Tailscale Serve --set-path strips the matched prefix before
+        # proxying (the VPS dev mapping /bridge -> loopback), so the
+        # backend then sees /v1. BRIDGE_STRIP_PREFIX names that prefix.
+        strip = os.environ.get("BRIDGE_STRIP_PREFIX", "").strip()
+        return bool(strip) and path == BRIDGE_PATH.removeprefix(strip)
+
+    def _bridge_hello_ok(self, text: bytes) -> bool:
+        if _bridge_killed() or not BEARER_TOKEN:
+            return False
+        try:
+            msg = json.loads(text.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if not isinstance(msg, dict) or msg.get("type") != "link.hello":
+            return False
+        presented = msg.get("auth")
+        if not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(presented.strip(), BEARER_TOKEN)
+
+    def _handle_bridge_ws(self) -> None:
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not key:
+            self._send_json(400, {"error": "missing Sec-WebSocket-Key"})
+            return
+        # Option A: the upgrade itself is exempt from every credential check.
+        offered = [part.strip() for part in (self.headers.get("Sec-WebSocket-Protocol") or "").split(",")]
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", _ws_accept_key(key))
+        if BRIDGE_SUBPROTOCOL in offered:
+            self.send_header("Sec-WebSocket-Protocol", BRIDGE_SUBPROTOCOL)
+        self.end_headers()
+        self.wfile.flush()
+        # The socket now speaks WebSocket frames, not HTTP: never let the
+        # handler loop re-parse leftover frame bytes as a next request.
+        self.close_connection = True
+        try:
+            self.connection.settimeout(30)
+        except OSError:
+            pass
+        fragments = bytearray()
+        greeted = False
+        try:
+            while True:
+                frame = _ws_read_frame(self.rfile)
+                if frame is None:
+                    return
+                fin, opcode, payload = frame
+                if opcode == 0x8:  # close: echo code (if any) and end
+                    try:
+                        _ws_send_frame(self.wfile, 0x8, payload[:2])
+                    except OSError:
+                        pass
+                    return
+                if opcode == 0x9:  # ping -> pong
+                    _ws_send_frame(self.wfile, 0xA, payload)
+                    continue
+                if opcode == 0xA:  # pong: ignore
+                    continue
+                if opcode not in (0x1, 0x0):  # text / continuation only
+                    continue
+                fragments.extend(payload)
+                if not fin:
+                    continue
+                text = bytes(fragments)
+                fragments.clear()
+                if not greeted:
+                    greeted = True
+                    if not self._bridge_hello_ok(text):
+                        # Generic refusal: never echo the presented token.
+                        _ws_send_frame(self.wfile, 0x8, struct.pack("!H", 1008) + b"unauthorized")
+                        return
+                    _ws_send_frame(
+                        self.wfile,
+                        0x1,
+                        json.dumps(
+                            {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
+                        ).encode("utf-8"),
+                    )
+                    continue
+                _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
+        except OSError:
+            return
+
     def do_GET(self) -> None:
+        if self._bridge_path():
+            if (self.headers.get("Upgrade") or "").lower() == "websocket":
+                self._handle_bridge_ws()
+            else:
+                self._send_json(426, {"error": "websocket required"})
+            return
+        if not self._authorized():
+            self._deny()
+            return
         if self.path == "/health":
             self._send_empty_ok()
         elif self.path == "/info":
@@ -149,6 +340,9 @@ class StandbyHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            self._deny()
+            return
         if self.path == "/v1/embeddings":
             self._post_openai()
         elif self.path == "/embed":
@@ -199,12 +393,16 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="bind host (staging: loopback only)")
     parser.add_argument("--port", type=int, default=18080, help="bind port")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="fastembed model name")
+    parser.add_argument("--bridge-only", action="store_true", help="serve only /bridge/v1 (skip model load)")
     args = parser.parse_args()
 
-    MODEL_NAME = args.model
-    print(f"loading model {MODEL_NAME} (first start downloads it)...", flush=True)
-    EMBEDDER = load_model(MODEL_NAME)
-    print(f"ready http://{args.host}:{args.port} model={MODEL_NAME} dim={DIM}", flush=True)
+    if args.bridge_only:
+        print(f"ready http://{args.host}:{args.port} bridge-only path={BRIDGE_PATH}", flush=True)
+    else:
+        MODEL_NAME = args.model
+        print(f"loading model {MODEL_NAME} (first start downloads it)...", flush=True)
+        EMBEDDER = load_model(MODEL_NAME)
+        print(f"ready http://{args.host}:{args.port} model={MODEL_NAME} dim={DIM}", flush=True)
 
     with ThreadingHTTPServer((args.host, args.port), StandbyHandler) as server:
         try:
