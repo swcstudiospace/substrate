@@ -3,6 +3,7 @@
 Run: python3 -m unittest test_bridge_endpoint -v
 """
 import base64
+import http.client
 import json
 import os
 import socket
@@ -178,6 +179,70 @@ class BridgeEndpointTest(unittest.TestCase):
             sock.sendall(b"GET /bridge/v1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             response = sock.recv(4096).decode("latin1")
             self.assertTrue(response.startswith("HTTP/1.1 426"), response)
+
+
+    def _post_dispatch(self, prompt="Hello World", auth=True):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = f"Bearer {TOKEN}"
+        conn.request("POST", "/bridge/dispatch", body=json.dumps({"prompt": prompt}), headers=headers)
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode() or "{}")
+        conn.close()
+        return resp.status, payload
+
+    def test_a_dispatch_without_live_bridge_returns_503(self):
+        status, payload = self._post_dispatch()
+        self.assertEqual(status, 503)
+        self.assertEqual(payload, {"error": "no live bridge"})
+
+    def test_dispatch_requires_bearer(self):
+        status, _payload = self._post_dispatch(auth=False)
+        self.assertEqual(status, 401)
+
+    def test_dispatch_round_trip_correlates_reply_by_id(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+
+            def post():
+                result["status"], result["payload"] = self._post_dispatch()
+
+            thread = threading.Thread(target=post)
+            thread.start()
+            opcode, payload = _read_frame(sock)
+            self.assertEqual(opcode, 0x1)
+            dispatch = json.loads(payload.decode())
+            self.assertEqual(dispatch["type"], "link.dispatch")
+            self.assertEqual(dispatch["prompt"], "Hello World")
+            sock.sendall(
+                _masked_frame(
+                    0x1,
+                    json.dumps(
+                        {"type": "link.dispatch.result", "id": dispatch["id"], "text": "Hello World received"}
+                    ).encode(),
+                )
+            )
+            thread.join(timeout=10)
+            self.assertEqual(result["status"], 200)
+            self.assertTrue(result["payload"]["ok"])
+            self.assertEqual(result["payload"]["reply"]["text"], "Hello World received")
+        finally:
+            sock.close()
+
+    def test_dispatch_without_reply_times_out_504(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "1"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            status, payload = self._post_dispatch()
+            self.assertEqual(status, 504)
+            self.assertEqual(payload, {"error": "dispatch timeout"})
+        finally:
+            sock.close()
+            del os.environ["BRIDGE_DISPATCH_TIMEOUT_S"]
 
 
 if __name__ == "__main__":

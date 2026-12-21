@@ -33,6 +33,8 @@ import os
 import socketserver
 import struct
 import sys
+import threading
+import uuid
 from http.server import BaseHTTPRequestHandler
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
@@ -67,6 +69,49 @@ BEARER_TOKEN = _load_bearer_token()
 # token above. See specs/muse-bridge.md "Live hello-world".
 BRIDGE_PATH = "/bridge/v1"
 BRIDGE_SUBPROTOCOL = "kanbanos-bridge.v1"
+
+# Live greeted bridge socket + pending dispatch replies (see _bridge_dispatch).
+_BRIDGE_STATE_LOCK = threading.Lock()
+_BRIDGE_LIVE: dict = {"wfile": None, "send_lock": None}
+_BRIDGE_PENDING: dict = {}
+
+
+def _bridge_dispatch_timeout_s() -> float:
+    try:
+        return float(os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S", "30"))
+    except ValueError:
+        return 30.0
+
+
+def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
+    """Send link.dispatch to the greeted Muse bridge and wait for its reply.
+
+    Clean-path prompt injection (loopback listener): the reply is the first
+    post-hello frame carrying the same id; anything else stays link.received.
+    Returns (http_status, payload) for the POST /bridge/dispatch route.
+    """
+    with _BRIDGE_STATE_LOCK:
+        wfile = _BRIDGE_LIVE.get("wfile")
+        send_lock = _BRIDGE_LIVE.get("send_lock")
+        if wfile is None or send_lock is None:
+            return 503, {"error": "no live bridge"}
+        dispatch_id = uuid.uuid4().hex
+        slot = {"event": threading.Event(), "reply": None}
+        _BRIDGE_PENDING[dispatch_id] = slot
+    frame = json.dumps({"type": "link.dispatch", "id": dispatch_id, "prompt": prompt}).encode("utf-8")
+    try:
+        with send_lock:
+            _ws_send_frame(wfile, 0x1, frame)
+    except OSError:
+        with _BRIDGE_STATE_LOCK:
+            _BRIDGE_PENDING.pop(dispatch_id, None)
+        return 503, {"error": "bridge write failed"}
+    slot["event"].wait(_bridge_dispatch_timeout_s())
+    with _BRIDGE_STATE_LOCK:
+        _BRIDGE_PENDING.pop(dispatch_id, None)
+    if slot["reply"] is None:
+        return 504, {"error": "dispatch timeout"}
+    return 200, {"ok": True, "id": dispatch_id, "reply": slot["reply"]}
 
 
 def _bridge_killed() -> bool:
@@ -260,6 +305,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
             pass
         fragments = bytearray()
         greeted = False
+        send_lock = None
         try:
             while True:
                 frame = _ws_read_frame(self.rfile)
@@ -273,7 +319,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         pass
                     return
                 if opcode == 0x9:  # ping -> pong
-                    _ws_send_frame(self.wfile, 0xA, payload)
+                    if send_lock is not None:
+                        with send_lock:
+                            _ws_send_frame(self.wfile, 0xA, payload)
+                    else:
+                        _ws_send_frame(self.wfile, 0xA, payload)
                     continue
                 if opcode == 0xA:  # pong: ignore
                     continue
@@ -295,6 +345,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         _ws_send_frame(self.wfile, 0x8, struct.pack("!H", 1008) + b"unauthorized")
                         return
                     print("bridge hello accepted", flush=True)
+                    send_lock = threading.Lock()
+                    with _BRIDGE_STATE_LOCK:
+                        _BRIDGE_LIVE["wfile"] = self.wfile
+                        _BRIDGE_LIVE["send_lock"] = send_lock
                     _ws_send_frame(
                         self.wfile,
                         0x1,
@@ -304,6 +358,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     )
                     continue
                 # Log frame type only — never payloads or presented auth values.
+                msg = None
                 try:
                     msg = json.loads(text.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
@@ -314,10 +369,26 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         f"bridge frame type={frame_type}" if isinstance(frame_type, str) else "bridge frame unparsed",
                         flush=True,
                     )
-                _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
+                # Correlate dispatch replies by id; other frames keep prior behavior.
+                if isinstance(msg, dict) and isinstance(msg.get("id"), str):
+                    with _BRIDGE_STATE_LOCK:
+                        slot = _BRIDGE_PENDING.get(msg["id"])
+                    if slot is not None:
+                        slot["reply"] = msg
+                        slot["event"].set()
+                        print(f"bridge dispatch reply id={msg['id']}", flush=True)
+                if send_lock is not None:
+                    with send_lock:
+                        _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
+                else:
+                    _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
         except OSError:
             return
         finally:
+            with _BRIDGE_STATE_LOCK:
+                if _BRIDGE_LIVE.get("wfile") is self.wfile:
+                    _BRIDGE_LIVE["wfile"] = None
+                    _BRIDGE_LIVE["send_lock"] = None
             print("bridge disconnect", flush=True)
 
     def do_GET(self) -> None:
@@ -361,12 +432,26 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._deny()
             return
-        if self.path == "/v1/embeddings":
+        if self.path == "/bridge/dispatch":
+            self._post_bridge_dispatch()
+        elif self.path == "/v1/embeddings":
             self._post_openai()
         elif self.path == "/embed":
             self._post_native()
         else:
             self._send_json(404, {"error": "not found"})
+
+    def _post_bridge_dispatch(self) -> None:
+        body, error = self._read_json()
+        if error:
+            self._send_json(400, {"error": error})
+            return
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            self._send_json(400, {"error": "prompt required"})
+            return
+        status, payload = _bridge_dispatch(prompt)
+        self._send_json(status, payload)
 
     def _post_openai(self) -> None:
         body, error = self._read_json()
