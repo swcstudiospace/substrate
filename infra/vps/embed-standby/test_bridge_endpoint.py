@@ -965,17 +965,30 @@ class BridgeEndpointTest(unittest.TestCase):
             resp.read()
             conn.close()
             self.assertEqual(resp.status, 200, path)
+        # Only the single documented trailing slash is normalised; extra
+        # slashes are non-canonical and must not alias the health route.
+        for path in ("/bridge/health//", "/bridge/health////"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", path, headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 404, path)
 
-    def test_unreadable_link_token_file_fails_closed(self):
+    def test_unreadable_link_token_file_falls_back_to_bearer_token(self):
         import unittest.mock as mock
 
         bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
         try:
             bearer_file.write("bearer-token-value\n")
             bearer_file.close()
-            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing", "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
-                with self.assertRaises(RuntimeError):
-                    standby._load_bearer_token()
+            # Missing configured file (fresh install) must degrade
+            # gracefully: fall back to BEARER_TOKEN, else '' (hellos
+            # refused) -- never raise at import/startup.
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing", "BEARER_TOKEN": "env-token"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "env-token")
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "")
         finally:
             bearer_file.close()
             try:
@@ -993,10 +1006,11 @@ class BridgeEndpointTest(unittest.TestCase):
             link_file.close()
             bearer_file.write("bearer-token-value\n")
             bearer_file.close()
-            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=True):
                 self.assertEqual(standby._load_bearer_token(), "link-token-value")
-            with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
-                os.environ.pop("LINK_TOKEN_FILE", None)
+            # clear=True so a real LINK_TOKEN_FILE in the outer env can
+            # never leak into this sub-case (no in-place pop needed).
+            with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=True):
                 self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
         finally:
             link_file.close()

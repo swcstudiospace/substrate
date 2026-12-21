@@ -63,8 +63,17 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST"
 launchctl kickstart -k "gui/$(id -u)/$LABEL"
 sleep 2
 if [ -f "$TOKEN_FILE" ]; then
-  TOKEN=$(tr -d ' \r\n\t' < "$TOKEN_FILE")
-  echo "health: $(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/bridge/health" || echo unreachable)"
+  # Bearer via a curl config file (0600, removed on exit) so the token
+  # never appears in curl's argv/ps output; -f fails on HTTP >= 400.
+  CFG=$(mktemp)
+  trap 'rm -f "$CFG"' EXIT
+  chmod 600 "$CFG"
+  { printf 'header = "Authorization: Bearer '; tr -d ' \r\n\t' < "$TOKEN_FILE"; printf '"\n'; } > "$CFG"
+  if health=$(curl -fsS -K "$CFG" "http://127.0.0.1:$PORT/bridge/health" 2>/dev/null); then
+    echo "health: $health"
+  else
+    echo "health check failed (HTTP error status or unreachable): http://127.0.0.1:$PORT/bridge/health" >&2
+  fi
 else
   echo "installed (no token file yet): curl http://127.0.0.1:$PORT/bridge/health after creating $TOKEN_FILE"
 fi

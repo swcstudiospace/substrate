@@ -24,8 +24,22 @@ $env:LINK_TOKEN_FILE = $TokenFile
 
 $python = (Get-Command pythonw.exe -ErrorAction SilentlyContinue) ?? (Get-Command python.exe -ErrorAction Stop)
 $workDir = Split-Path $StandbyPath
-$action = New-ScheduledTaskAction -Execute $python.Source `
-  -Argument "`"$StandbyPath`" --host 127.0.0.1 --port $Port --bridge-only" -WorkingDirectory $workDir
+# Set LINK_TOKEN_FILE explicitly in the task wrapper: a User-level variable
+# written mid-logon above is not reliably in the environment block Task
+# Scheduler hands a task started in the same logon, so the bridge could
+# start tokenless and refuse all hellos on first install until re-logon.
+$wrapper = Join-Path $workDir "run-bridge.ps1"
+$tokenLiteral = $TokenFile -replace "'", "''"
+$pythonLiteral = $python.Source -replace "'", "''"
+$standbyLiteral = $StandbyPath -replace "'", "''"
+@"
+`$env:LINK_TOKEN_FILE = '$tokenLiteral'
+`$p = Start-Process -FilePath '$pythonLiteral' -ArgumentList @('$standbyLiteral', '--host', '127.0.0.1', '--port', '$Port', '--bridge-only') -PassThru -Wait
+exit `$p.ExitCode
+"@ | Set-Content -Path $wrapper -Encoding utf8
+$powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
+$action = New-ScheduledTaskAction -Execute $powershell `
+  -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wrapper`"" -WorkingDirectory $workDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 Register-ScheduledTask -TaskName "KanbanOS-EmbedBridge" -Action $action -Trigger $trigger -Settings $settings `
@@ -44,7 +58,9 @@ if ($ConfigureServe) {
 }
 
 if (Test-Path $TokenFile) {
-  $token = (Get-Content $TokenFile -Raw).Trim()
+  # Strip ALL whitespace (like macOS `tr -d` and the listener), not just
+  # the ends, so a wrapped/hand-edited token file cannot desync the Bearer.
+  $token = (Get-Content $TokenFile -Raw) -replace '\s', ''
   try {
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/bridge/health" `
       -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 5

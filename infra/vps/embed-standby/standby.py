@@ -62,13 +62,15 @@ def _load_bearer_token() -> str:
     if path:
         try:
             with open(path, encoding="utf-8") as fh:
-                return fh.read().strip()
+                return "".join(fh.read().split())
         except OSError as exc:
-            # Fail closed: an explicitly configured but unreadable token file
-            # must not silently fall back to a stale/empty token.
-            print(f"error: cannot read token file {path!r}: {exc.strerror or exc}; refusing to start", file=sys.stderr, flush=True)
-            raise RuntimeError(f"cannot read token file {path!r}") from exc
-    return os.environ.get("BEARER_TOKEN", "").strip()
+            # Graceful degradation (pre-existing behaviour): a configured
+            # but not-yet-created token file on a fresh install must not
+            # crash-loop the process under launchd/systemd KeepAlive.
+            # Warn (path/error only, never the token) and fall back to
+            # BEARER_TOKEN, or '' (hellos refused) when that is unset too.
+            print(f"warning: cannot read token file {path!r}: {exc.strerror or exc}; falling back to BEARER_TOKEN", file=sys.stderr, flush=True)
+    return "".join(os.environ.get("BEARER_TOKEN", "").split())
 
 BEARER_TOKEN = _load_bearer_token()
 _STARTED_AT = time.time()
@@ -880,7 +882,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._deny()
             return
-        if (urlsplit(self.path).path.rstrip("/") or "/") == "/bridge/health":
+        if urlsplit(self.path).path in ("/bridge/health", "/bridge/health/"):
             with _BRIDGE_STATE_LOCK:
                 live = _BRIDGE_LIVE.get("wfile") is not None
             self._send_json(200, {
