@@ -427,7 +427,9 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertIsNotNone(lock_before)
             sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": TOKEN}).encode()))
             opcode, payload = _read_frame(sock)
-            self.assertEqual(json.loads(payload.decode())["type"], "link.received")
+            ack = json.loads(payload.decode())
+            self.assertEqual(ack["type"], "link.hello.ack")
+            self.assertTrue(ack["accepted"])
             with standby._BRIDGE_STATE_LOCK:
                 self.assertIs(standby._BRIDGE_LIVE["send_lock"], lock_before)
             # Dispatch still round-trips on the reused lock.
@@ -470,6 +472,43 @@ class BridgeEndpointTest(unittest.TestCase):
                                  (502, {"error": "invalid bridge reply"}))
         finally:
             sock.close()
+
+
+    def test_dispatch_ok_false_is_failure_not_success(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+            def post():
+                result["status"], result["payload"] = self._post_dispatch()
+            thread = threading.Thread(target=post); thread.start()
+            dispatch = json.loads(_read_frame(sock)[1].decode())
+            sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": "nope", "ok": False}).encode()))
+            thread.join(timeout=10)
+            self.assertEqual(result["status"], 502)
+            self.assertFalse(result["payload"]["ok"])
+            self.assertFalse(result["payload"]["reply"]["ok"])
+        finally:
+            sock.close()
+
+    def test_oversize_prompt_rejected_and_boundary_allowed(self):
+        status, payload = self._post_dispatch(prompt="x" * (standby.BRIDGE_PROMPT_MAX_BYTES + 1))
+        self.assertEqual((status, payload), (400, {"error": "prompt too large"}))
+        status, _ = self._post_dispatch(prompt="x" * standby.BRIDGE_PROMPT_MAX_BYTES)
+        self.assertEqual(status, 503)  # passes validation, no live bridge
+
+    def test_try_send_frame_restores_prior_socket_timeout(self):
+        a, b = socket.socketpair()
+        try:
+            a.settimeout(7)
+            wfile = a.makefile("wb")
+            try:
+                self.assertTrue(standby._try_send_frame(wfile, threading.Lock(), 0x1, b"hi", a))
+            finally:
+                wfile.close()
+            self.assertEqual(a.gettimeout(), 7)
+        finally:
+            a.close(); b.close()
 
 
 if __name__ == "__main__":
