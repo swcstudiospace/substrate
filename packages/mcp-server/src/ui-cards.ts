@@ -24,7 +24,12 @@ export function uiCardsFromEnv(raw: string | undefined): boolean {
  * replaced outright, since a backslash does not escape them inside a code span.
  */
 function singleLine(value: unknown): string {
-	return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+	let out = "";
+	for (const ch of String(value ?? "")) {
+		const code = ch.codePointAt(0) ?? 0;
+		out += code < 0x20 || code === 0x7f ? " " : ch;
+	}
+	return out;
 }
 
 function plainText(value: unknown): string {
