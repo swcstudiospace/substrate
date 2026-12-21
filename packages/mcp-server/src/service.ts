@@ -5468,34 +5468,42 @@ export class Substrate {
 
 	// phase-J11:begin
 	/** Resolve a name for this caller scoped to `sourceRepo` when given; a name spanning visible repositories without a selector is ambiguous, never first-publisher-wins. */
-	private subgraphEntryOf(entries: readonly SubgraphEntry[], name: string, sourceRepo: string | null): SubgraphResolution {
+	private subgraphEntryOf(entries: readonly SubgraphEntry[], name: string, sourceRepo: string | null | undefined): SubgraphResolution {
 		return resolveSubgraphEntry(entries, name, sourceRepo);
 	}
 
 	/**
 	 * The library as this surface may see it: folded per (repository, name) from a paged newest-first read of the
-	 * chain up to {@link SUBGRAPH_WINDOW} distinct entries (republishes of an entry already read do not consume
-	 * the window, so one repository's repeat-publish flood cannot evict another's entries), entries of
-	 * repositories the caller is not granted left out and counted; null when the chain cannot be read.
+	 * chain scanning at most {@link SUBGRAPH_WINDOW} events in total (republishes count toward that scan bound,
+	 * so a repeat-publish flood imposes bounded, not unbounded, per-read work, and no event ids are retained
+	 * beyond the distinct keys collected), collecting at most {@link SUBGRAPH_PER_REPO_MAX} distinct keys per
+	 * repository (so another repository's distinct publishes cannot consume the window and evict older entries);
+	 * entries of repositories the caller is not granted left out and counted; null when the chain cannot be read.
 	 */
 	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[] } | null> {
 		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
-		const seen = new Set<string>();
 		const keys = new Set<string>();
+		const perRepo = new Map<string, number>();
+		let scanned = 0;
 		let after: string | undefined;
 		for (;;) {
-			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, ...(after === undefined ? {} : { after }) });
+			const limit = Math.min(SUBGRAPH_PAGE, SUBGRAPH_WINDOW - scanned);
+			if (limit <= 0) break;
+			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit, ...(after === undefined ? {} : { after }) });
 			if (read.error !== undefined) return null;
 			for (const event of read.events) {
-				if (seen.has(event.id)) continue;
-				seen.add(event.id);
+				scanned += 1;
 				const key = subgraphPublishKey(event.payload ?? {});
 				if (key === null || keys.has(key)) continue;
+				const repoKey = key.slice(0, key.indexOf("\0"));
+				if ((perRepo.get(repoKey) ?? 0) >= SUBGRAPH_PER_REPO_MAX) continue;
+				perRepo.set(repoKey, (perRepo.get(repoKey) ?? 0) + 1);
 				keys.add(key);
 				collected.push(event);
+				if (scanned >= SUBGRAPH_WINDOW) break;
 			}
-			if (keys.size >= SUBGRAPH_WINDOW) break;
-			if (read.events.length < SUBGRAPH_PAGE || read.next_cursor === undefined) break;
+			if (scanned >= SUBGRAPH_WINDOW) break;
+			if (read.events.length < limit || read.next_cursor === undefined) break;
 			if (read.next_cursor === after) return null;
 			after = read.next_cursor;
 		}
@@ -5545,7 +5553,8 @@ export class Substrate {
 				const libraryNow = await this.subgraphLibraryOf(caller.surface as Surface);
 				if (libraryNow === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read, so the per-repository quota cannot be checked" } };
 				const existing = libraryNow.folded.find((candidateEntry) => candidateEntry.repo === (view.repo ?? null) && candidateEntry.name === parsed.name);
-				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.description, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.description, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length, deduplicated: true } };
+				// Description is not part of a template's identity: a description-only republish is deduplicated and writes no note, so it cannot flood the chain.
+				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length, deduplicated: true } };
 				const sameRepo = libraryNow.folded.filter((candidateEntry) => candidateEntry.repo === (view.repo ?? null));
 				if (!sameRepo.some((candidateEntry) => candidateEntry.name === parsed.name) && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
 				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
@@ -5613,7 +5622,7 @@ export class Substrate {
 			if ((await this.scopedWriteRefusal("subgraph_instantiate", caller.surface, { repo, graph_id: parsed.graph_id })) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			let plan: ReturnType<typeof instantiateSubgraph>;
 			try { plan = instantiateSubgraph(entry, parsed.graph_id); } catch (cause) { return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } }; }
-			return this.withSessionTurn(`subgraph-instantiate:${parsed.graph_id}`, async () => {
+			return await this.withSessionTurn(`subgraph-instantiate:${parsed.graph_id}`, async () => {
 				if (await this.index!.getGraph(parsed.graph_id)) return { status: 409, body: { ok: false, error: "subgraph.exists", problem: "graph_id already exists" } };
 				await this.index!.registerGraph({ graph_id: parsed.graph_id, repo: repo ?? undefined, branch: parsed.branch, surface: caller.surface, nodes: plan.nodes, steps: plan.steps, edges: plan.edges as never });
 				return { status: 200, body: { ok: true, graph_id: parsed.graph_id, name: parsed.name, nodes: plan.nodes.length, edges: plan.edges.length } };

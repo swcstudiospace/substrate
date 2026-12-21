@@ -25,7 +25,9 @@ describe("parsing", () => {
 	test("publish, name and instantiate inputs", () => {
 		expect(parsePublishInput({ graph_id: "ut-1", name: "ship-flow", description: " x " })).toEqual({ ok: true, graph_id: "ut-1", name: "ship-flow", description: "x" });
 		for (const bad of [{ name: "x" }, { graph_id: "ut-1" }, { graph_id: "ut-1", name: "Has Caps" }, { graph_id: "bad id", name: "x" }]) expect(parsePublishInput(bad as never).ok).toBe(false);
-		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", source_repo: null, graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
+		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", source_repo: undefined, graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
+		expect(parseInstantiateInput({ name: "ship-flow", source_repo: null, graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: null });
+		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: null });
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "owner/b", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: "owner/b" });
 		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "nope", graph_id: "ut-9" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "nope" }).ok).toBe(false);
@@ -84,7 +86,10 @@ describe("instantiateTemplate", () => {
 		const b = entry({ repo: "owner/b", published_at: "t" });
 		expect(compareSubgraphEntries(a, b)).toBe(-compareSubgraphEntries(b, a));
 		expect(compareSubgraphEntries(a, entry({ repo: "owner/a", published_at: "t" }))).toBe(0);
-		expect(resolveSubgraphEntry([a, b], "ship-flow", null)).toEqual({ kind: "ambiguous", repos: ["owner/a", "owner/b"] });
+		expect(resolveSubgraphEntry([a, b], "ship-flow", undefined)).toEqual({ kind: "ambiguous", repos: ["owner/a", "owner/b"] });
+		const nul = entry({ repo: null });
+		expect(resolveSubgraphEntry([a, nul], "ship-flow", null)).toEqual({ kind: "entry", entry: nul });
+		expect(resolveSubgraphEntry([a, nul], "ship-flow", undefined).kind).toBe("ambiguous");
 		expect(resolveSubgraphEntry([a, b], "ship-flow", "owner/b")).toEqual({ kind: "entry", entry: b });
 		expect(resolveSubgraphEntry([a], "ship-flow", "owner/b")).toEqual({ kind: "missing" });
 	});

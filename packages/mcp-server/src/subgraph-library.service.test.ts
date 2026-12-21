@@ -82,11 +82,12 @@ describe("the library", () => {
 		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ total: 1, hidden: 0, subgraphs: [{ name: "ship-flow", source_graph: "ut-1", repo: "owner/a", node_count: 2, edge_count: 1 }] });
 		const got = await substrate.subgraphGetReply(OMP, { name: "ship-flow" });
 		expect(((got.body["subgraph"] as { nodes: Array<{ state: string | null }> }).nodes.map((n) => n.state))).toEqual(["completed", "completed"]);
-		await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" });
-		const listed = await substrate.subgraphListReply(OMP, {});
-		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "v2" }] });
+		// A description-only republish is deduplicated and writes no note, so it cannot flood the chain.
 		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" })).body).toMatchObject({ ok: true, deduplicated: true });
-		expect(ledger.byAction("subgraph.publish")).toHaveLength(2);
+		const listed = await substrate.subgraphListReply(OMP, {});
+		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "the proven flow" }] });
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v3" })).body).toMatchObject({ ok: true, deduplicated: true });
+		expect(ledger.byAction("subgraph.publish")).toHaveLength(1);
 		expect((await substrate.subgraphGetReply(OMP, { name: "nope" })).status).toBe(404);
 	});
 
@@ -160,5 +161,37 @@ describe("the library", () => {
 		const listed2 = await substrate.subgraphListReply(OMP, {});
 		expect((listed2.body["subgraphs"] as Array<{ name: string; repo: string }>).filter((s) => s.name === "ship-flow").map((s) => s.repo).sort()).toEqual(["owner/a", "owner/b"]);
 		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(409);
+	});
+
+	test("2000 distinct entries from 40 repositories cannot push a victim repository's same-name entry out of the window", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base3 = Date.parse("2027-09-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base3).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/victim", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template3 = ledger.byAction("subgraph.publish")[0]!;
+		let n = 0;
+		for (let r = 0; r < 40; r += 1) for (let i = 0; i < 50; i += 1) { n += 1; ledger.events.push({ ...template3, id: `distinct-${n}`, ts: new Date(base3 + n * 1000).toISOString(), payload: { ...template3.payload, name: `f-${r}-${i}`, repo: `owner/r${r}` } }); }
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(200);
+		ledger.events.push({ ...template3, id: "distinct-attacker", ts: new Date(base3 + ++n * 1000).toISOString(), payload: { ...template3.payload, name: "ship-flow", repo: "owner/r0" } });
+		const ambiguous = await substrate.subgraphGetReply(OMP, { name: "ship-flow" });
+		expect(ambiguous.status).toBe(409);
+		expect(ambiguous.body).toMatchObject({ error: "subgraph.ambiguous" });
+	});
+
+	test("a null-repository entry is selectable with an explicit null source_repo, and a registerGraph failure is a typed 503", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base4 = Date.parse("2027-11-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed null", session_id: "subgraph-library", ts: new Date(base4).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: null, nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed named", session_id: "subgraph-library", ts: new Date(base4 + 1000).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		expect(ledger.byAction("subgraph.publish")).toHaveLength(2);
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(409);
+		const gotNull = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: null });
+		expect(gotNull.status).toBe(200);
+		expect(((gotNull.body["subgraph"] as { repo: string | null }).repo)).toBeNull();
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", source_repo: null, graph_id: "ut-null" })).status).toBe(200);
+		const w2 = world({ "ut-1": UT1 });
+		await landed(w2.substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		await w2.substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" });
+		(w2.substrate.index as unknown as { registerGraph: () => Promise<never> }).registerGraph = async () => { throw new Error("index down"); };
+		expect((await w2.substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9" })).body).toMatchObject({ error: "subgraph.unavailable" });
 	});
 });

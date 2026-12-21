@@ -14,8 +14,8 @@ import type { NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
-/** The most distinct (repository, name) entries read (paged) to fold the library; republishes of an entry already seen do not consume the window. */
-export const SUBGRAPH_WINDOW = 2000;
+/** The most chain events (publishes and republishes alike) one paged library read scans, newest first. Bounding the total scanned, not just distinct keys, bounds per-read work however many republishes a flood appends; at most {@link SUBGRAPH_PER_REPO_MAX} distinct keys per repository are collected from that scan, so no repository's distinct publishes consume another's share of the window. */
+export const SUBGRAPH_WINDOW = 10000;
 /** One page of the paged library read. */
 export const SUBGRAPH_PAGE = 200;
 /** The most distinct names one repository may hold in the folded library. */
@@ -71,15 +71,18 @@ export function parsePublishInput(input: { graph_id?: unknown; name?: unknown; d
 	return { ok: true, graph_id: input.graph_id, name: input.name, description };
 }
 
-export type NameParse = { ok: true; name: string; source_repo: string | null } | { ok: false; problem: string };
+/** `source_repo`: absent/undefined selects by name alone; an explicit `null` (or `""`) selects the null-repository entry; a string selects that repository. */
+export type NameParse = { ok: true; name: string; source_repo: string | null | undefined } | { ok: false; problem: string };
 
 export function parseNameInput(input: { name?: unknown; source_repo?: unknown }): NameParse {
 	if (typeof input.name !== "string" || !NAME_RE.test(input.name)) return { ok: false, problem: "name must be a short lowercase library name" };
-	if (input.source_repo !== undefined && input.source_repo !== null && (typeof input.source_repo !== "string" || !REPO_RE.test(input.source_repo))) return { ok: false, problem: "source_repo must be owner/name" };
-	return { ok: true, name: input.name, source_repo: typeof input.source_repo === "string" ? input.source_repo : null };
+	if (!("source_repo" in input) || input.source_repo === undefined) return { ok: true, name: input.name, source_repo: undefined };
+	if (input.source_repo === null || input.source_repo === "") return { ok: true, name: input.name, source_repo: null };
+	if (typeof input.source_repo !== "string" || !REPO_RE.test(input.source_repo)) return { ok: false, problem: "source_repo must be owner/name, null, or omitted" };
+	return { ok: true, name: input.name, source_repo: input.source_repo };
 }
 
-export type InstantiateParse = { ok: true; name: string; source_repo: string | null; graph_id: string; repo: string | null; branch: string | null } | { ok: false; problem: string };
+export type InstantiateParse = { ok: true; name: string; source_repo: string | null | undefined; graph_id: string; repo: string | null; branch: string | null } | { ok: false; problem: string };
 
 export function parseInstantiateInput(input: { name?: unknown; source_repo?: unknown; graph_id?: unknown; repo?: unknown; branch?: unknown }): InstantiateParse {
 	const name = parseNameInput(input);
@@ -219,7 +222,7 @@ export type SubgraphResolution = { kind: "entry"; entry: SubgraphEntry } | { kin
 export function resolveSubgraphEntry(entries: readonly SubgraphEntry[], name: string, sourceRepo: string | null | undefined): SubgraphResolution {
 	const candidates = entries.filter((candidate) => candidate.name === name);
 	if (candidates.length === 0) return { kind: "missing" };
-	if (sourceRepo !== undefined && sourceRepo !== null) {
+	if (sourceRepo !== undefined) {
 		const scoped = candidates.filter((candidate) => candidate.repo === sourceRepo);
 		return scoped.length === 0 ? { kind: "missing" } : { kind: "entry", entry: [...scoped].sort(compareSubgraphEntries)[0]! };
 	}
