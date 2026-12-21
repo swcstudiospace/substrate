@@ -457,8 +457,8 @@ Proof: registry scan test + generated-docs diff check.
 Acceptance: Given the merged phases, then data-planes.md supersedes the 2026-09-30 table row-by-row and every new plane has a wiring row with env names only.
 Proof: docs-golden + link checks in verify.
 
-**XFD-96 One phase = one draft PR with proof-command template** · planes: delivery · flag: none (process)
-Acceptance: Given a phase diff, then its PR is draft-only per repo AGENTS.md, sized to one phase, and its body lists the exact verify commands and results.
+**XFD-96 One phase = one PR with proof-command template** · planes: delivery · flag: none (process)
+Acceptance: Given a phase diff, then its PR merges to main only at Muse Review 5/5 with every required CI check green (auto-merge may be armed) per repo AGENTS.md, is sized to one phase, and its body lists the exact verify commands and results.
 Proof: PR template file + this catalogue as the worked example.
 
 **XFD-97 CI matrix pin: Bun 1.4.0, uv Python suites, phase-close check** · planes: ci · flag: none (CI)
@@ -485,7 +485,7 @@ Hierarchy (Linear = authoritative, per v1.16/v1.18 precedent) and execution stat
 - **10 phase sub-issues:** phases 129–138 (one per §5 group) — created as **SWC-671…SWC-680**.
 - **100 feature sub-issues:** XFD-01…XFD-47 created as **SWC-681…SWC-727** (IDs in each feature's JSON `linear` field); XFD-48…XFD-100 have no Linear issue yet — the workspace's active-issue limit stopped creation at XFD-47. When the limit lifts, create them via CSV bulk import of `cross-resource-fabric-100.csv` (columns: id, title, phase, group, planes, flag_default, acceptance, proof, milestone), parented to their phase issue, and record the returned IDs in the JSON `linear` fields.
 - **Notion:** one row per feature mirroring Linear (columns: XFD ID, Title, Phase, Linear ID, Status, PR, Proof) — not yet created; the workspace is restricted. Prior pattern: Task status `Implementing` at kickoff; read-back row query verifies every ID exists (STATE Wave-7 record).
-- **Commits/PRs:** Linear ID in every commit subject (existing `SPE-#####` pattern); one draft PR per phase (XFD-96). Merge per Q7/`AGENTS.md`: Muse 5/5 with all required CI green.
+- **Commits/PRs:** Linear ID in every commit subject (existing `SPE-#####` pattern); one PR per phase (XFD-96), merging to main per Q7/`AGENTS.md` only at Muse 5/5 with all required CI green (auto-merge may be armed).
 
 **Remaining host steps:** the initial sandbox run created no tracker rows (no `gh`, no `mcp-linear`/`mcp-notion` binaries or credentials there, `which` verified 2026-12-21); the SWC-670/SWC-671…SWC-680/SWC-681…SWC-727 creation above was host-side after Q1. Still to do host-side: create XFD-48…XFD-100 when the workspace limit lifts (record IDs read-back-verified, per the read-back precedent), then create/mirror Notion rows and read back, then open the catalogue draft PR.
 

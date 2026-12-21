@@ -3,7 +3,7 @@
   "code": "XFD",
   "status": "PROPOSED-PENDING-HITL",
   "created": "2026-12-21",
-  "source_of_truth_note": "JSON is the machine-readable source for Linear CSV import and the Markdown catalogue. Regenerate both with the command in the catalogue appendix; never edit generated files by hand.",
+  "source_of_truth_note": "JSON is the machine-readable source for Linear CSV import and the Markdown catalogue. Regenerate only the CSV with the command in the catalogue appendix and update the Markdown catalogue (§5) to match by hand; never edit the CSV by hand.",
   "features": [
     {
       "id": "XFD-01",
@@ -1006,10 +1006,10 @@
       "id": "XFD-96",
       "phase": 138,
       "group": "Quality gates and delivery (Greptile 5/5 path, green CI)",
-      "title": "One phase = one draft PR with proof-command template",
+      "title": "One phase = one PR with proof-command template",
       "planes": "delivery",
       "flag": "none (process)",
-      "acceptance": "Given a phase diff, then its PR is draft-only per repo AGENTS.md, sized to one phase, and its body lists the exact verify commands and results.",
+      "acceptance": "Given a phase diff, then its PR merges to main only at Muse Review 5/5 with every required CI check green (auto-merge may be armed) per repo AGENTS.md, is sized to one phase, and its body lists the exact verify commands and results.",
       "proof": "PR template file + this catalogue as the worked example"
     },
     {
