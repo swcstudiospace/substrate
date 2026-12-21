@@ -96,8 +96,9 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 			pendingBare = null;
 		}
 		if (pendingPrefixVar !== null) {
-			// `P + suffix` and `P += suffix` both complete the prefix dynamically.
-			if (kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
+			// `P + suffix`, `P += suffix`, and a bare placeholder `${P}...` (closed by TemplateTail/TemplateMiddle)
+			// all complete the prefix dynamically; the template head/tail text does not contain P.
+			if (kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken || kind === ts.SyntaxKind.TemplateTail || kind === ts.SyntaxKind.TemplateMiddle) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
 			pendingPrefixVar = null;
 		}
 		if (kind === ts.SyntaxKind.Identifier && previous === ts.SyntaxKind.ColonToken) {

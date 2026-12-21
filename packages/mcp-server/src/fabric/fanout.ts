@@ -105,7 +105,11 @@ export class FanOutPublisher {
 			} catch (cause) {
 				this.count(plane.name, "failed");
 				if (plane.mode === "enforce") throw cause;
-				this.onSecondaryError(plane.name, cause);
+				try {
+					this.onSecondaryError(plane.name, cause);
+				} catch {
+					// Shadow failures never throw, including from the error reporter itself.
+				}
 			}
 		}
 		this.count(primary.name, "published");

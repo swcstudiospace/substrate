@@ -267,6 +267,12 @@ export class FabricOutbox {
 				// they are counted as deferred yet never recorded, unlike the wrap path.
 				if (shedRecorded >= batch) break;
 				if (entry.error === undefined) continue;
+				// Peeked shed ids are unlocked: re-claim (SKIP LOCKED) before recording, so a row a concurrent
+				// drain published or holds since the peek is skipped rather than stamped or blocked on.
+				if (this.store.peekPending !== undefined && this.store.claimPendingByIds !== undefined) {
+					const claimed = await this.store.claimPendingByIds(tx, [entry.id]);
+					if (claimed.length === 0) continue;
+				}
 				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
 				// Shed deferrals are not publish failures: no publish was attempted, so they must not inflate
 				// `failed` (which status/lastPassOk consume) — they already count under `shed` above.
@@ -437,6 +443,7 @@ export class MemoryFabricStore implements FabricStore {
 
 	async recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void> {
 		const row = memoryRow(memoryTx(tx).state, id);
+		if (row.publishedAt !== null) return;
 		row.attempts++;
 		row.lastError = error;
 	}
@@ -603,7 +610,7 @@ export class PostgresFabricStore implements FabricStore {
 	}
 
 	async recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void> {
-		await pgSql(tx)`update fabric_outbox set attempts = attempts + 1, last_error = ${error} where id = ${id}`;
+		await pgSql(tx)`update fabric_outbox set attempts = attempts + 1, last_error = ${error} where id = ${id} and published_at is null`;
 	}
 
 	async claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean> {

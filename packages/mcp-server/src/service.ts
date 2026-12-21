@@ -8252,7 +8252,10 @@ export class Substrate {
 	 */
 	private withCdcSink(primary: Publish): Publish {
 		const redpanda = this.extraPlanes?.redpanda ?? null;
-		if (this.extraPlanes === null || redpanda === null || !this.config.extraPlanes.cdcRelay) return primary;
+		if (this.extraPlanes === null || redpanda === null || !this.config.extraPlanes.cdcRelay) {
+			this.fabricFanOut = null;
+			return primary;
+		}
 		const fan = new FanOutPublisher(
 			[
 				{ name: "nats", mode: this.natsMode === "off" ? "shadow" : this.natsMode, publish: primary },
@@ -8311,9 +8314,7 @@ export class Substrate {
 			}
 			await sink(subject, payload, msgId);
 			try {
-				await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
-					await sink(alertSubject, alert, key);
-				});
+				await this.flushSequenceGaps();
 			} catch (cause) {
 				process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			}
@@ -8348,6 +8349,7 @@ export class Substrate {
 		// plane is still open; fail-soft inside flushSequenceGaps.
 		await this.flushSequenceGaps();
 		this.sequenceGapSink = null;
+		this.fabricFanOut = null;
 		await this.natsPlane?.close();
 		this.natsPlane = null;
 	}
