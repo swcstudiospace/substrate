@@ -55,13 +55,16 @@ describe("foldLibrary", () => {
 		const huge = entry({ name: "huge", nodes: Array.from({ length: 201 }, (_, i) => ({ node_id: `n${i}`, state: null })) });
 		expect(foldLibrary([junk, row(huge)])).toEqual([]);
 		const foreign = entry({ name: "foreign", nodes: [{ node_id: "shared/setup", state: "completed" }, { node_id: "ut-1/plan", state: "completed" }], steps: [{ node_id: "shared/setup", step: 1 }, { node_id: "ut-1/plan", step: 2 }], edges: [{ from_node: "ut-1/plan", to_node: "shared/setup", kind: "depends" }, { from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "depends" }] });
-		const foldedForeign = foldLibrary([row(foreign)]);
-		expect(foldedForeign[0]?.nodes.map((n) => n.node_id)).toEqual(["ut-1/plan"]);
-		expect(foldedForeign[0]?.steps).toEqual([{ node_id: "ut-1/plan", step: 2 }]);
-		expect(foldedForeign[0]?.edges).toEqual([{ from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "depends" }]);
+		// Strict: one foreign node/step/edge rejects the whole publish; no partial template is folded.
+		expect(foldLibrary([row(foreign)])).toEqual([]);
+		expect(foldLibrary([row(entry({ name: "bad-edge", edges: [{ from_node: "ut-1/plan", to_node: "ut-1/execute", kind: "bogus" }] }))])).toEqual([]);
+		expect(foldLibrary([row(entry({ name: "ghost-step", steps: [{ node_id: "ut-1/ghost", step: 1 }] }))])).toEqual([]);
+		expect(foldLibrary([row(entry({ name: "dup-node", nodes: [{ node_id: "ut-1/plan", state: null }, { node_id: "ut-1/plan", state: null }], steps: [], edges: [] }))])).toEqual([]);
+		expect(foldLibrary([row(entry({ name: "bad-state", nodes: [{ node_id: "ut-1/plan", state: "bogus" as never }], steps: [], edges: [] }))])).toEqual([]);
 		const flood = [...Array.from({ length: 60 }, (_, i) => row(entry({ name: `f-${i}`, repo: "owner/a" }))), row(entry({ name: "keep-me", repo: "owner/b" }))];
 		const foldedFlood = foldLibrary(flood);
-		expect(foldedFlood.filter((e) => e.repo === "owner/a")).toHaveLength(50);
+		// No per-repository eviction: all 60 distinct names survive (the 50 bound is publish-time only).
+		expect(foldedFlood.filter((e) => e.repo === "owner/a")).toHaveLength(60);
 		expect(foldedFlood.filter((e) => e.repo === "owner/b").map((e) => e.name)).toEqual(["keep-me"]);
 	});
 });

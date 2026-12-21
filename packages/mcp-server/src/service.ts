@@ -5480,30 +5480,38 @@ export class Substrate {
 	 * repository (so another repository's distinct publishes cannot consume the window and evict older entries);
 	 * entries of repositories the caller is not granted left out and counted; null when the chain cannot be read.
 	 */
-	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[] } | null> {
+	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[]; truncated: boolean } | null> {
 		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
 		const keys = new Set<string>();
-		const perRepo = new Map<string, number>();
-		let scanned = 0;
+		let truncated = false;
 		let after: string | undefined;
 		for (;;) {
-			const limit = Math.min(SUBGRAPH_PAGE, SUBGRAPH_WINDOW - scanned);
-			if (limit <= 0) break;
-			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit, ...(after === undefined ? {} : { after }) });
+			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, ...(after === undefined ? {} : { after }) });
 			if (read.error !== undefined) return null;
-			for (const event of read.events) {
-				scanned += 1;
+			if (read.events.length === 0) break;
+			let hitAt = -1;
+			for (let i = 0; i < read.events.length; i += 1) {
+				const event = read.events[i]!;
+				// Only a first-seen distinct key consumes the window: republishes and malformed notes never push older entries out.
 				const key = subgraphPublishKey(event.payload ?? {});
 				if (key === null || keys.has(key)) continue;
-				const repoKey = key.slice(0, key.indexOf("\0"));
-				if ((perRepo.get(repoKey) ?? 0) >= SUBGRAPH_PER_REPO_MAX) continue;
-				perRepo.set(repoKey, (perRepo.get(repoKey) ?? 0) + 1);
 				keys.add(key);
 				collected.push(event);
-				if (scanned >= SUBGRAPH_WINDOW) break;
+				if (keys.size >= SUBGRAPH_WINDOW) { hitAt = i; break; }
 			}
-			if (scanned >= SUBGRAPH_WINDOW) break;
-			if (read.events.length < limit || read.next_cursor === undefined) break;
+			if (hitAt >= 0) {
+				if (hitAt < read.events.length - 1) truncated = true;
+				else if (read.events.length < SUBGRAPH_PAGE) truncated = false;
+				else if (read.next_cursor === undefined) truncated = true;
+				else {
+					const probe = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: 1, after: read.next_cursor });
+					if (probe.error !== undefined) return null;
+					truncated = probe.events.length > 0;
+				}
+				break;
+			}
+			if (read.events.length < SUBGRAPH_PAGE) break;
+			if (read.next_cursor === undefined) { truncated = true; break; }
 			if (read.next_cursor === after) return null;
 			after = read.next_cursor;
 		}
@@ -5519,7 +5527,7 @@ export class Substrate {
 			if ((await this.scopedRepoRefusal("subgraph_list", surface, entry.repo, false)) !== null) hidden += 1;
 			else entries.push(entry);
 		}
-		return { entries, hidden, folded };
+		return { entries, hidden, folded, truncated };
 	}
 
 	/**
@@ -5556,7 +5564,9 @@ export class Substrate {
 				// Description is not part of a template's identity: a description-only republish is deduplicated and writes no note, so it cannot flood the chain.
 				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length, deduplicated: true } };
 				const sameRepo = libraryNow.folded.filter((candidateEntry) => candidateEntry.repo === (view.repo ?? null));
-				if (!sameRepo.some((candidateEntry) => candidateEntry.name === parsed.name) && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
+				const isNewName = !sameRepo.some((candidateEntry) => candidateEntry.name === parsed.name);
+				if (isNewName && libraryNow.truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so the per-repository quota cannot be checked" } };
+				if (isNewName && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
 				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
 				if (!written.stored) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the subgraph could not be stored" } };
 				return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length } };
@@ -5574,7 +5584,7 @@ export class Substrate {
 		try {
 			const library = await this.subgraphLibraryOf(caller.surface);
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
-			return { status: 200, body: { ok: true, subgraphs: library.entries.slice(0, limit).map((entry) => ({ name: entry.name, source_graph: entry.source_graph, repo: entry.repo, description: entry.description, node_count: entry.nodes.length, edge_count: entry.edges.length, published_by: entry.published_by, published_at: entry.published_at })), total: library.entries.length, hidden: library.hidden, window: SUBGRAPH_WINDOW } };
+			return { status: 200, body: { ok: true, subgraphs: library.entries.slice(0, limit).map((entry) => ({ name: entry.name, source_graph: entry.source_graph, repo: entry.repo, description: entry.description, node_count: entry.nodes.length, edge_count: entry.edges.length, published_by: entry.published_by, published_at: entry.published_at })), total: library.entries.length, hidden: library.hidden, window: SUBGRAPH_WINDOW, truncated: library.truncated } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}
@@ -5590,8 +5600,9 @@ export class Substrate {
 			const library = await this.subgraphLibraryOf(caller.surface);
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
 			const resolved = this.subgraphEntryOf(library.entries, parsed.name, parsed.source_repo);
-			if (resolved.kind === "missing") return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			if (resolved.kind === "missing") return library.truncated ? { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so absence cannot be proven" } } : { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			if (resolved.kind === "ambiguous") return { status: 409, body: { ok: false, error: "subgraph.ambiguous", problem: "that name is published from more than one repository; pass source_repo to select one", repos: resolved.repos } };
+			if (library.truncated && parsed.source_repo === undefined) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so a bare name could hide another repository's entry beyond the window; pass source_repo" } };
 			return { status: 200, body: { ok: true, subgraph: resolved.entry } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
@@ -5612,8 +5623,9 @@ export class Substrate {
 			const library = await this.subgraphLibraryOf(caller.surface);
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
 			const resolved = this.subgraphEntryOf(library.entries, parsed.name, parsed.source_repo);
-			if (resolved.kind === "missing") return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			if (resolved.kind === "missing") return library.truncated ? { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so absence cannot be proven" } } : { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			if (resolved.kind === "ambiguous") return { status: 409, body: { ok: false, error: "subgraph.ambiguous", problem: "that name is published from more than one repository; pass source_repo to select one", repos: resolved.repos } };
+			if (library.truncated && parsed.source_repo === undefined) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so a bare name could hide another repository's entry beyond the window; pass source_repo" } };
 			const entry = resolved.entry;
 			if (entry.repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			if (entry.repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, entry.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };

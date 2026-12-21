@@ -1901,7 +1901,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				title: "Read one published subgraph",
 				description:
 					"J11 (F38): one library entry in full: its nodes, steps and edges as published, its source graph and repository. An entry of a repository you are not granted reads as not found. A read.",
-				inputSchema: { name: z.string(), source_repo: z.string().optional() },
+				inputSchema: { name: z.string(), source_repo: z.string().nullish() },
 				annotations: { readOnlyHint: true },
 			},
 			async (args) => subgraphReply(await substrate.subgraphGetReply({ surface: callerSurface }, args)),
@@ -1913,7 +1913,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				description:
 					"J11 (F38): register graph_id with the named subgraph's nodes (the source graph's prefix rewritten onto the new graph, states pending), steps and edges. The target must not already exist; " +
 					"its repository (named, or the entry's source repository) must be granted. Returns the new graph's node and edge counts.",
-				inputSchema: { name: z.string(), source_repo: z.string().optional(), graph_id: z.string(), repo: z.string().optional(), branch: z.string().optional() },
+				inputSchema: { name: z.string(), source_repo: z.string().nullish(), graph_id: z.string(), repo: z.string().optional(), branch: z.string().optional() },
 				annotations: { destructiveHint: false, idempotentHint: false },
 			},
 			async (args) => subgraphReply(await substrate.subgraphInstantiateReply({ surface: callerSurface }, args)),

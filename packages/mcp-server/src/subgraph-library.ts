@@ -10,11 +10,11 @@
  *
  * Pure: the input checks, the fold and the template rewrite. `SUBSTRATE_SUBGRAPH_LIBRARY=on` registers the tools.
  */
-import type { NodeState } from "./types.ts";
+import { NODE_STATES, type NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
-/** The most chain events (publishes and republishes alike) one paged library read scans, newest first. Bounding the total scanned, not just distinct keys, bounds per-read work however many republishes a flood appends; at most {@link SUBGRAPH_PER_REPO_MAX} distinct keys per repository are collected from that scan, so no repository's distinct publishes consume another's share of the window. */
+/** The most distinct (repository, name) keys one paged library read collects, newest first. Republishes and malformed notes do not consume the window (only a first-seen key does), so a republish flood cannot push older distinct entries out of the read; a read that stops at this bound is reported truncated. */
 export const SUBGRAPH_WINDOW = 10000;
 /** One page of the paged library read. */
 export const SUBGRAPH_PAGE = 200;
@@ -114,38 +114,42 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 	const name = p["name"];
 	const source = p["source_graph"];
 	if (typeof name !== "string" || !NAME_RE.test(name) || typeof source !== "string" || !GRAPH_RE.test(source)) return null;
-	const rawNodes = Array.isArray(p["nodes"]) ? p["nodes"] : [];
-	const rawSteps = Array.isArray(p["steps"]) ? p["steps"] : [];
-	const rawEdges = Array.isArray(p["edges"]) ? p["edges"] : [];
+	if (p["repo"] !== undefined && p["repo"] !== null && (typeof p["repo"] !== "string" || !REPO_RE.test(p["repo"]))) return null;
+	if (!Array.isArray(p["nodes"]) || !Array.isArray(p["steps"]) || !Array.isArray(p["edges"])) return null;
+	const rawNodes = p["nodes"];
+	const rawSteps = p["steps"];
+	const rawEdges = p["edges"];
 	if (rawNodes.length > SUBGRAPH_NODES_MAX || rawSteps.length > SUBGRAPH_STEPS_MAX || rawEdges.length > SUBGRAPH_EDGES_MAX) return null;
+	// Strict: any node/step/edge failing its checks rejects the whole publish (null), never a silently partial template.
 	const nodes: SubgraphNode[] = [];
 	const declared = new Set<string>();
 	for (const raw of rawNodes) {
-		if (typeof raw !== "object" || raw === null) continue;
+		if (typeof raw !== "object" || raw === null) return null;
 		const node = raw as Record<string, unknown>;
 		const nodeId = ownNodeId(node["node_id"], source);
-		if (nodeId === null || declared.has(nodeId)) continue;
+		const state = node["state"] === undefined ? null : node["state"];
+		if (nodeId === null || declared.has(nodeId) || (state !== null && (typeof state !== "string" || !(NODE_STATES as readonly string[]).includes(state)))) return null;
 		declared.add(nodeId);
-		nodes.push({ node_id: nodeId, state: typeof node["state"] === "string" ? (node["state"] as NodeState) : null });
+		nodes.push({ node_id: nodeId, state: state as NodeState | null });
 	}
 	if (nodes.length === 0) return null;
 	const steps: SubgraphStep[] = [];
 	const stepped = new Set<string>();
 	for (const raw of rawSteps) {
-		if (typeof raw !== "object" || raw === null) continue;
+		if (typeof raw !== "object" || raw === null) return null;
 		const step = raw as Record<string, unknown>;
 		const nodeId = ownNodeId(step["node_id"], source);
-		if (nodeId === null || !declared.has(nodeId) || stepped.has(nodeId) || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0 || step["step"] > 10000) continue;
+		if (nodeId === null || !declared.has(nodeId) || stepped.has(nodeId) || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0 || step["step"] > 10000) return null;
 		stepped.add(nodeId);
 		steps.push({ node_id: nodeId, step: step["step"] });
 	}
 	const edges: SubgraphEdge[] = [];
 	for (const raw of rawEdges) {
-		if (typeof raw !== "object" || raw === null) continue;
+		if (typeof raw !== "object" || raw === null) return null;
 		const edge = raw as Record<string, unknown>;
 		const from = ownNodeId(edge["from_node"], source);
 		const to = ownNodeId(edge["to_node"], source);
-		if (from === null || to === null || !declared.has(from) || !declared.has(to) || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) continue;
+		if (from === null || to === null || !declared.has(from) || !declared.has(to) || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) return null;
 		edges.push({ from_node: from, to_node: to, kind: edge["kind"] });
 	}
 	return {
@@ -162,32 +166,19 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 }
 
 /**
- * The library, newest publish per (repository, name), rows oldest first, at most {@link SUBGRAPH_PER_REPO_MAX}
- * entries per repository (the newest). A malformed or oversized publish is skipped, never trusted, so one
- * repository flooding the shared chain cannot evict another repository's entries from the fold.
+ * The library, newest publish per (repository, name), rows oldest first, with no per-repository eviction:
+ * every distinct key present is kept (only the newest publish per key wins), so newer distinct names never
+ * silently push an older entry out of the fold. The {@link SUBGRAPH_PER_REPO_MAX} bound is enforced at
+ * publish time against this uncapped fold. A malformed or oversized publish is skipped, never trusted.
  */
 export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
-	const byKey = new Map<string, { entry: SubgraphEntry; seq: number }>();
-	let seq = 0;
+	const byKey = new Map<string, SubgraphEntry>();
 	for (const row of rows) {
-		seq += 1;
 		if (row.payload["action"] !== SUBGRAPH_ACTION) continue;
 		const entry = templateOf(row.payload, row.surface, row.ts);
-		if (entry !== null) byKey.set(`${entry.repo ?? ""}\0${entry.name}`, { entry, seq });
+		if (entry !== null) byKey.set(`${entry.repo ?? ""}\0${entry.name}`, entry);
 	}
-	const perRepo = new Map<string, Array<{ entry: SubgraphEntry; seq: number }>>();
-	for (const item of byKey.values()) {
-		const key = item.entry.repo ?? "";
-		const group = perRepo.get(key) ?? [];
-		group.push(item);
-		perRepo.set(key, group);
-	}
-	const kept: SubgraphEntry[] = [];
-	for (const group of perRepo.values()) {
-		group.sort((a, b) => b.seq - a.seq);
-		for (const item of group.slice(0, SUBGRAPH_PER_REPO_MAX)) kept.push(item.entry);
-	}
-	return kept.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1));
+	return [...byKey.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1));
 }
 
 /** The canonical template a publish payload folds to, or null when it carries nothing publishable. Publish validates through this so what is stored is what a later read returns. */

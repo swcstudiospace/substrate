@@ -8,7 +8,7 @@ import { loadConfig } from "./config.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
 import { Substrate } from "./service.ts";
-import { FakeLedger } from "./session-rollback.testkit.ts";
+import { connect, FakeLedger } from "./session-rollback.testkit.ts";
 
 const OMP = { surface: "omp" } as const;
 type View = { graph_id: string; repo: string | null; nodes: Array<{ node_id: string; state: string | null }>; steps: Array<{ node_id: string; step: number }>; edges: Array<{ from_node: string; to_node: string; kind: string }> };
@@ -193,5 +193,46 @@ describe("the library", () => {
 		await w2.substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" });
 		(w2.substrate.index as unknown as { registerGraph: () => Promise<never> }).registerGraph = async () => { throw new Error("index down"); };
 		expect((await w2.substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9" })).body).toMatchObject({ error: "subgraph.unavailable" });
+	});
+
+	test("alternating republishes past 10000 events do not consume the distinct-key window", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2028-01-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 10005; i += 1) {
+			ledger.events.push({ ...template, id: `alt-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: "flood-flow", repo: "owner/a", nodes: [{ node_id: i % 2 === 0 ? "ut-1/plan" : "ut-1/execute", state: "completed" }], steps: [], edges: [] } });
+		}
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false });
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(200);
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(200);
+	});
+
+	test("a read truncated at 10000 distinct keys is flagged, absence-dependent answers fail closed, and MCP admits source_repo null", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2029-01-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 10005; i += 1) {
+			ledger.events.push({ ...template, id: `distinct-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `f-${i}`, repo: "owner/a" } });
+		}
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: true });
+		expect((await substrate.subgraphGetReply(OMP, { name: "f-10005", source_repo: "owner/a" })).status).toBe(200);
+		const missing = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" });
+		expect(missing.status).toBe(503);
+		expect(missing.body).toMatchObject({ truncated: true });
+		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		const publish = await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "new-flow" });
+		expect(publish.status).toBe(503);
+		expect(publish.body).toMatchObject({ truncated: true });
+		const w2 = world({ "ut-1": UT1 });
+		await w2.substrate.emit({ surface: "omp", kind: "note", summary: "seed null", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: null, nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		await w2.substrate.emit({ surface: "omp", kind: "note", summary: "seed named", session_id: "subgraph-library", ts: new Date(base + 1000).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const mcp = await connect(w2.substrate, "omp");
+		const got = await mcp.call("subgraph_get", { name: "ship-flow", source_repo: null });
+		expect(got.isError).toBe(false);
+		expect(got.json).toMatchObject({ ok: true, subgraph: { repo: null } });
+		const instantiated = await mcp.call("subgraph_instantiate", { name: "ship-flow", source_repo: null, graph_id: "ut-mcp-null" });
+		expect(instantiated.isError).toBe(false);
 	});
 });
