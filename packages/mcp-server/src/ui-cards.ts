@@ -17,17 +17,37 @@ export function uiCardsFromEnv(raw: string | undefined): boolean {
 	return (raw?.trim().toLowerCase() ?? "") === "on";
 }
 
+/**
+ * Collapses control characters (including newlines) to spaces, so a value can never inject
+ * a fake card line. Markdown metacharacters that could break out of their span or inject
+ * rendered markup (emphasis, links/images, HTML) are backslash-escaped; backticks are
+ * replaced outright, since a backslash does not escape them inside a code span.
+ */
+function singleLine(value: unknown): string {
+	return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+}
+
+function plainText(value: unknown): string {
+	return singleLine(value)
+		.replace(/([\\*_~[\]<#])/g, "\\$1")
+		.replace(/`/g, "'");
+}
+
+function codeSpan(value: unknown): string {
+	return singleLine(value).replace(/`/g, "'");
+}
+
 /** The loop-health card: convergence state, halt advice, and the totals that explain it. Safe for transcript display: ids and counts only, never payload text. */
 export function loopHealthCard(health: LoopHealth): string {
 	const { totals } = health;
 	const lines = [
-		`**Loop health** · \`${health.graph_id}\` · ${health.convergence}`,
+		`**Loop health** · \`${codeSpan(health.graph_id)}\` · ${plainText(health.convergence)}`,
 		"",
 		`- Nodes landed: ${totals.landed}/${totals.nodes} · executions: ${totals.executions} · reworks: ${totals.reworks} · blocks: ${totals.blocks}`,
 		`- Gate pass rate: ${totals.gate_pass_rate === null ? "no review outcome yet" : `${Math.round(totals.gate_pass_rate * 100)}%`}`,
 	];
 	if (health.halt.advised) {
-		lines.push(`- **Halt advised**${health.halt.node_id ? ` at \`${health.halt.node_id}\`` : ""}${health.halt.reason ? `: ${health.halt.reason}` : ""}`);
+		lines.push(`- **Halt advised**${health.halt.node_id ? ` at \`${codeSpan(health.halt.node_id)}\`` : ""}${health.halt.reason ? `: ${plainText(health.halt.reason)}` : ""}`);
 	}
 	return lines.join("\n");
 }

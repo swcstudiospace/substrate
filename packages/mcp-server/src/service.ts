@@ -4702,7 +4702,16 @@ export class Substrate {
 			let advice: string | null = null;
 			if (input.advise === true && health.halt.advised) advice = await this.recordHaltAdvice(health);
 			// phase-UI:begin
-			return { status: 200, body: { ok: true, ...health, advice, ...(this.config.uiCards ? { card: loopHealthCard(health) } : {}) } };
+			// The card is display-only and flag-gated: a formatting failure omits it rather than failing the reply.
+			let card: string | undefined;
+			if (this.config.uiCards) {
+				try {
+					card = loopHealthCard(health);
+				} catch {
+					card = undefined;
+				}
+			}
+			return { status: 200, body: { ok: true, ...health, advice, ...(card !== undefined ? { card } : {}) } };
 			// phase-UI:end
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
