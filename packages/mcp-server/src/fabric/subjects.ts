@@ -14,8 +14,8 @@
  * The class drives shedding (`outbox-shed.ts`): `authoritative` subjects announce a change to state of record and are
  * never shed; `derived` subjects carry data that can be rebuilt (alerts, prefetch hints, feedback) and are shed first.
  *
- * The lint gate is `scanSubjectLiterals` plus `subjects.test.ts`: every string or template literal in non-test source that
- * begins with `fabric.` must resolve to an entry here, or the test fails naming the literal and its file.
+ * The lint gate is `scripts/fabric-subject-scan.ts` plus `subjects.test.ts`: every string or template literal in non-test
+ * source that begins with `fabric.` must resolve to an entry here, or the test fails naming the literal and its file.
  *
  * XFD-10: `SubjectRegistryCache` holds a versioned snapshot loaded through an injected port (for example a JetStream KV
  * bucket). A stale or unreachable snapshot never stops a publish: the static registry below applies and the status reads
@@ -95,75 +95,6 @@ export function subjectFamily(subject: string, registry: readonly SubjectEntry[]
 	const entry = resolveSubject(subject, registry);
 	if (entry === null) return "unregistered";
 	return entry.subject.endsWith(".") ? `${entry.subject}*` : entry.subject;
-}
-
-/** One literal found by the scanner, with its 1-based line. */
-export interface SubjectLiteral {
-	literal: string;
-	line: number;
-}
-
-/** Removes comments while keeping line breaks, so line numbers still match. Strings are kept whole. */
-function stripComments(text: string): string {
-	let out = "";
-	let i = 0;
-	let quote: string | null = null;
-	while (i < text.length) {
-		const ch = text[i] as string;
-		const next = text[i + 1];
-		if (quote !== null) {
-			out += ch;
-			if (ch === "\\") {
-				out += next ?? "";
-				i += 2;
-				continue;
-			}
-			if (ch === quote) quote = null;
-			i += 1;
-			continue;
-		}
-		if (ch === "/" && next === "/") {
-			while (i < text.length && text[i] !== "\n") i += 1;
-			continue;
-		}
-		if (ch === "/" && next === "*") {
-			i += 2;
-			while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
-				if (text[i] === "\n") out += "\n";
-				i += 1;
-			}
-			i += 2;
-			continue;
-		}
-		if (ch === '"' || ch === "'" || ch === "`") quote = ch;
-		out += ch;
-		i += 1;
-	}
-	return out;
-}
-
-/**
- * Every string or template literal in `text` that begins with `fabric.`, outside comments. A template literal is reported up
- * to its first `${`, so `fabric.ledger.event.${kind}` reports the family prefix `fabric.ledger.event.`.
- */
-export function scanSubjectLiterals(text: string): SubjectLiteral[] {
-	const code = stripComments(text);
-	const found: SubjectLiteral[] = [];
-	const pattern = /(["'`])(fabric\.[^"'`\n]*?)(\1|\$\{)/g;
-	for (const match of code.matchAll(pattern)) {
-		const literal = match[2] as string;
-		const isTemplate = match[3] === "${";
-		// A plain bare `fabric.` is the prefix guard (a startsWith check or a prefix constant), not a subject: skip it
-		// unless it is completed dynamically — a template placeholder or a `+` concatenation — in which case it is
-		// reported and `literalAllowed` rejects it.
-		if (literal === PREFIX && !isTemplate) {
-			const rest = code.slice(match.index + match[0].length);
-			if (!/^\s*\+/.test(rest)) continue;
-		}
-		const line = code.slice(0, match.index).split("\n").length;
-		found.push({ literal, line });
-	}
-	return found;
 }
 
 /**

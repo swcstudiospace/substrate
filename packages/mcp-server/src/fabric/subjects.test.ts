@@ -12,10 +12,10 @@ import {
 	isRegisteredSubject,
 	literalAllowed,
 	resolveSubject,
-	scanSubjectLiterals,
 	subjectClass,
 	subjectFamily,
 } from "./subjects.ts";
+import { scanSubjectLiterals } from "../../../../scripts/fabric-subject-scan.ts";
 
 const ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
@@ -92,6 +92,19 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 			{ literal: "fabric.lease.claim", line: 1 },
 			{ literal: "fabric.ledger.event.", line: 4 },
 			{ literal: "fabric.alert.anomaly", line: 5 },
+		]);
+	});
+
+	test("regular expressions holding quotes and comments holding template examples are never read as literals", () => {
+		const text = [
+			"const re = /([\"'`])(fabric\\.[^\"'`]*)/g;",
+			"/** e.g. `fabric.${x}` reports `fabric.` */",
+			"const ok = 'fabric.lease.claim';",
+			"const n = a / b; const s = `x${'fabric.alert.anomaly'}y`;",
+		].join("\n");
+		expect(scanSubjectLiterals(text)).toEqual([
+			{ literal: "fabric.lease.claim", line: 3 },
+			{ literal: "fabric.alert.anomaly", line: 4 },
 		]);
 	});
 

@@ -109,8 +109,20 @@ export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<En
 export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 	return {
 		info: async (name) => {
-			const info = await jsm.streams.info(name);
-			return { config: info.config as unknown as StreamConfigView };
+			const { config } = await jsm.streams.info(name);
+			const view: StreamConfigView = {
+				name: config.name,
+				subjects: config.subjects,
+				storage: config.storage,
+				retention: config.retention,
+				discard: config.discard,
+				max_age: config.max_age,
+				max_bytes: config.max_bytes,
+				max_msg_size: config.max_msg_size,
+				duplicate_window: config.duplicate_window,
+				num_replicas: config.num_replicas,
+			};
+			return { config: view };
 		},
 		add: async (config) => {
 			await jsm.streams.add({ ...config, subjects: [...config.subjects] });

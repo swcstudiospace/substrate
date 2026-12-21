@@ -384,9 +384,9 @@ export async function connectNatsPort(options: {
 	const streamResult = setup.value.stream;
 	options.onStreamResult?.(streamResult);
 	if (streamResult.outcome === "drift") {
-		console.warn(`FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template`);
+		process.stderr.write(`[substrate] FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template\n`);
 	} else if (streamResult.outcome === "updated") {
-		console.warn(`FABRIC stream updated on connect: ${streamResult.fields.join(", ")}`);
+		process.stderr.write(`[substrate] FABRIC stream updated on connect: ${streamResult.fields.join(", ")}\n`);
 	}
 	const js = jetstream(nc);
 	return {
