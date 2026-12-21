@@ -795,6 +795,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         f"bridge frame type={frame_type}" if isinstance(frame_type, str) else "bridge frame unparsed",
                         flush=True,
                     )
+                    if frame_type == "link.sync":
+                        # Handshake diagnostics: field names only, never values.
+                        print(f"bridge sync keys={sorted(msg.keys())}", flush=True)
+                        items = msg.get("dispatches")
+                        if isinstance(items, list):
+                            first_keys = sorted(items[0].keys()) if items and isinstance(items[0], dict) else []
+                            print(f"bridge sync dispatches={len(items)} item_keys={first_keys}", flush=True)
                 # Correlate only a well-typed dispatch.result for a pending id
                 # on this connection; pop+store+signal under the state lock so
                 # the timeout path sees the reply atomically. A result on any
