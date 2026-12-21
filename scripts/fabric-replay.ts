@@ -57,10 +57,13 @@ try {
 		process.stderr.write(`fabric replay: ${cause.message}\n`);
 		process.exit(2);
 	}
-	// Programming errors (TypeError/RangeError from planReplay or the reader) are not broker failures: surface
-	// them instead of masking them as "broker could not be read". Broker/connect errors keep the generic line
-	// (they can carry the URL, which is never printed).
-	if (cause instanceof TypeError || cause instanceof RangeError) throw cause;
+	// TypeError/RangeError from the reader (e.g. an unparseable servers value reaching connect) are
+	// configuration errors: exit 2 with a generic line. Never print the cause — its message/stack can
+	// carry the configured SUBSTRATE_NATS_URL, which is never printed.
+	if (cause instanceof TypeError || cause instanceof RangeError) {
+		process.stderr.write("fabric replay: invalid configuration\n");
+		process.exit(2);
+	}
 	process.stderr.write("fabric replay: the broker could not be read\n");
 	process.exit(1);
 }

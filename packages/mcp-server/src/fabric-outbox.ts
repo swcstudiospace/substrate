@@ -136,8 +136,12 @@ export interface DrainReport {
 	published: number;
 	/** Publishes that threw or ran past the deadline. Each is recorded on its row. */
 	failed: number;
-	/** Rows shed at claim time (never attempted): counted separately so a shed-only drain does not read as failed. */
-	shed: number;
+	/**
+	 * Rows shed at claim time (never attempted): counted separately so a shed-only drain does not read as failed.
+	 * Optional so values constructed before this field existed still type-check; `drainOnce` always sets it.
+	 * Treat an absent value as 0.
+	 */
+	shed?: number;
 	/** Claimed rows not attempted because the deadline had passed. They stay pending. */
 	deferred: number;
 }
@@ -215,14 +219,18 @@ export class FabricOutbox {
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.peekPending(tx, batch, afterId);
 					if (page.length === 0) break;
+					const previousAfterId = afterId;
 					afterId = page[page.length - 1]?.id;
 					const admittedIds: number[] = [];
 					for (const row of page) {
+						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
 						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
 						else noteShed(row);
 					}
 					if (this.clock() < deadline && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
+					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
+					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) break;
 					if (page.length < batch) break;
 				}
 			} else {
@@ -232,12 +240,18 @@ export class FabricOutbox {
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.claimPending(tx, batch, afterId);
 					if (page.length === 0) break;
+					const previousAfterId = afterId;
 					afterId = page[page.length - 1]?.id;
 					for (const row of page) {
+						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length >= batch) break;
 						if (options.admitSubject(row.subject)) rows.push(row);
 						else noteShed(row);
 					}
+					// A store on the pre-afterId claimPending(tx, limit) signature ignores afterId and hands back the
+					// same first page: stop after it instead of re-shedding/re-claiming those rows until the deadline
+					// (admitted rows past that first page are unreachable through such a store in this drain).
+					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) break;
 					if (page.length < batch) break;
 				}
 			}

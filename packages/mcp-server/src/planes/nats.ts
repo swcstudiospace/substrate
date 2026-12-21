@@ -541,15 +541,21 @@ export class FabricRelay {
 		const every = shed.everyTicks ?? 1;
 		this.ticks += 1;
 		if ((this.ticks - 1) % every !== 0) return;
-		let depth: number | null;
+		let depth: number | null = null;
 		let authoritativeDepth: number | null = null;
 		try {
 			depth = (await this.options.outbox.lag()).pending;
-			const counts = await this.options.outbox.pendingBySubject();
-			if (counts !== null) authoritativeDepth = shed.gate.authoritativeDepthFromCounts(counts);
 		} catch {
 			depth = null;
-			authoritativeDepth = null;
+		}
+		// The split is a separate read: its failure must not discard the total depth just obtained.
+		if (depth !== null) {
+			try {
+				const counts = await this.options.outbox.pendingBySubject();
+				if (counts !== null) authoritativeDepth = shed.gate.authoritativeDepthFromCounts(counts);
+			} catch {
+				authoritativeDepth = null;
+			}
 		}
 		// The breaker callback and the gate observe are inside the fail-soft boundary too: if either throws, the
 		// tick must still drain with the gate's last decision, not reject as a drain failure and skip the drain.

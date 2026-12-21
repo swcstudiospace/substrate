@@ -61,6 +61,8 @@ export class SequenceGapDetector {
 	private readonly liveSnapshots = new Set<PeekSnapshot>();
 	private readonly snapshotByAlert = new WeakMap<object, PeekSnapshot>();
 	private windowStart: number;
+	/** The alert a flush peeked but has not committed yet, so a retry reuses its window bounds and dedupe key verbatim. */
+	private uncommittedAlert: SequenceGapAlert | null = null;
 
 	constructor(options: { maxAggregates?: number; now?: () => number } = {}) {
 		this.maxAggregates = options.maxAggregates ?? DEFAULT_MAX_AGGREGATES;
@@ -118,6 +120,22 @@ export class SequenceGapDetector {
 			const oldest = this.snapshotOrder.shift() as PeekSnapshot;
 			this.liveSnapshots.delete(oldest);
 		}
+		return alert;
+	}
+
+	/**
+	 * The alert a flush has peeked but not yet committed, or a fresh peek. A retried flush reuses it verbatim — same
+	 * window bounds, same dedupe key — even if the clock moved or new gaps arrived since the failed attempt; the new
+	 * gaps are not in its snapshot, so committing it leaves them pending for the next window.
+	 */
+	peekUncommittedAlert(): SequenceGapAlert | null {
+		if (this.uncommittedAlert !== null) {
+			// A committed or drained alert is no longer pending: its snapshot is gone (or the totals are).
+			if (this.totals().gaps === 0 || this.snapshotByAlert.get(this.uncommittedAlert) === undefined) this.uncommittedAlert = null;
+			else return this.uncommittedAlert;
+		}
+		const alert = this.peekAlert();
+		this.uncommittedAlert = alert;
 		return alert;
 	}
 
@@ -233,7 +251,7 @@ export async function flushSequenceGapAlert(
 	detector: SequenceGapDetector,
 	publish: (subject: string, payload: SequenceGapAlert, dedupeKey: string) => Promise<void>,
 ): Promise<SequenceGapAlert | null> {
-	const alert = detector.peekAlert();
+	const alert = detector.peekUncommittedAlert();
 	if (alert === null) return null;
 	await publish(SEQUENCE_GAP_SUBJECT, alert, `seqgap:${alert.window_start_ms}:${alert.window_end_ms}`);
 	detector.commitAlert(alert);
