@@ -38,6 +38,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlsplit
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -54,16 +55,25 @@ MODEL_NAME = DEFAULT_MODEL
 # Served behind  (tailnet TLS) in production, so every
 # remote route requires the token there. Never logged.
 def _load_bearer_token() -> str:
-    path = os.environ.get("BEARER_TOKEN_FILE", "")
+    # LINK_TOKEN_FILE is the cross-platform name (desktop installs on
+    # macOS/Windows/Linux/VPS all use it); BEARER_TOKEN_FILE is the legacy
+    # fallback for existing Mac/VPS embeds deploys.
+    path = os.environ.get("LINK_TOKEN_FILE", "") or os.environ.get("BEARER_TOKEN_FILE", "")
     if path:
         try:
             with open(path, encoding="utf-8") as fh:
-                return fh.read().strip()
-        except OSError:
-            return ""
-    return os.environ.get("BEARER_TOKEN", "").strip()
+                return "".join(fh.read().split())
+        except OSError as exc:
+            # Graceful degradation (pre-existing behaviour): a configured
+            # but not-yet-created token file on a fresh install must not
+            # crash-loop the process under launchd/systemd KeepAlive.
+            # Warn (path/error only, never the token) and fall back to
+            # BEARER_TOKEN, or '' (hellos refused) when that is unset too.
+            print(f"warning: cannot read token file {path!r}: {exc.strerror or exc}; falling back to BEARER_TOKEN", file=sys.stderr, flush=True)
+    return "".join(os.environ.get("BEARER_TOKEN", "").split())
 
 BEARER_TOKEN = _load_bearer_token()
+_STARTED_AT = time.time()
 
 # Muse bridge endpoint (Option A): the /bridge/v1 WebSocket upgrade carries
 # NO credential by design; the pairing token is validated in the first text
@@ -872,7 +882,16 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._deny()
             return
-        if self.path == "/health":
+        if urlsplit(self.path).path in ("/bridge/health", "/bridge/health/"):
+            with _BRIDGE_STATE_LOCK:
+                live = _BRIDGE_LIVE.get("wfile") is not None
+            self._send_json(200, {
+                "status": "ok",
+                "live_bridge": live,
+                "uptime_s": int(time.time() - _STARTED_AT),
+                "version": "embed-standby-bridge/1",
+            })
+        elif self.path == "/health":
             self._send_empty_ok()
         elif self.path == "/info":
             # The fields the substrate-mcp client reads: model_id (pin check)
