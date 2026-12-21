@@ -288,8 +288,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     greeted = True
                     if not self._bridge_hello_ok(text):
                         # Generic refusal: never echo the presented token.
+                        print(
+                            "bridge hello refused" + (" (kill-switch active)" if _bridge_killed() else ""),
+                            flush=True,
+                        )
                         _ws_send_frame(self.wfile, 0x8, struct.pack("!H", 1008) + b"unauthorized")
                         return
+                    print("bridge hello accepted", flush=True)
                     _ws_send_frame(
                         self.wfile,
                         0x1,
@@ -298,9 +303,22 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         ).encode("utf-8"),
                     )
                     continue
+                # Log frame type only — never payloads or presented auth values.
+                try:
+                    msg = json.loads(text.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    print("bridge frame unparsed", flush=True)
+                else:
+                    frame_type = msg.get("type") if isinstance(msg, dict) else None
+                    print(
+                        f"bridge frame type={frame_type}" if isinstance(frame_type, str) else "bridge frame unparsed",
+                        flush=True,
+                    )
                 _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
         except OSError:
             return
+        finally:
+            print("bridge disconnect", flush=True)
 
     def do_GET(self) -> None:
         if self._bridge_path():
