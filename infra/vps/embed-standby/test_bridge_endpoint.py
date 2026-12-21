@@ -89,16 +89,7 @@ class BridgeEndpointTest(unittest.TestCase):
             standby._BRIDGE_PENDING.clear()
             standby._BRIDGE_POISONED_LOCKS.clear()
 
-    def setUp(self):
-        self._wait_no_live_bridge()
-        self._prev_dispatch_timeout = os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S")
-        self._prev_send_timeout = os.environ.get("BRIDGE_SEND_TIMEOUT_S")
-
-    def tearDown(self):
-        # Drain any background dispatch/reader threads from this test
-        # BEFORE restoring the timeout env vars they re-read per call,
-        # so a lingering thread cannot observe the next test's values.
-        self._wait_no_live_bridge()
+    def _restore_timeout_env(self):
         for name, prev in (
             ("BRIDGE_DISPATCH_TIMEOUT_S", self._prev_dispatch_timeout),
             ("BRIDGE_SEND_TIMEOUT_S", self._prev_send_timeout),
@@ -107,6 +98,25 @@ class BridgeEndpointTest(unittest.TestCase):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = prev
+
+    def setUp(self):
+        self._wait_no_live_bridge()
+        self._prev_dispatch_timeout = os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S")
+        self._prev_send_timeout = os.environ.get("BRIDGE_SEND_TIMEOUT_S")
+        # Clear both for every test: a prior test that set a shortened
+        # (0.2/0.6) timeout must never leak into this one, even if its
+        # own cleanup did not run. tearDown (after draining threads) and
+        # the addCleanup backstop both restore the saved values.
+        os.environ.pop("BRIDGE_DISPATCH_TIMEOUT_S", None)
+        os.environ.pop("BRIDGE_SEND_TIMEOUT_S", None)
+        self.addCleanup(self._restore_timeout_env)
+
+    def tearDown(self):
+        # Drain any background dispatch/reader threads from this test
+        # BEFORE restoring the timeout env vars they re-read per call,
+        # so a lingering thread cannot observe the next test's values.
+        self._wait_no_live_bridge()
+        self._restore_timeout_env()
 
     def _connect(self):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
@@ -423,6 +433,7 @@ class BridgeEndpointTest(unittest.TestCase):
         finally:
             held.release()
             self._reset_bridge_state()
+            self._restore_timeout_env()
 
     def test_repeat_hello_reuses_live_send_lock(self):
         sock, _ = self._connect()
@@ -565,6 +576,15 @@ class BridgeEndpointTest(unittest.TestCase):
                      dict(good, meta="\ud800")):
             self.assertFalse(standby._bridge_reply_valid(huge))
             self.assertIsNone(standby._bridge_reply_stripped(huge))
+        # Text exactly at the UTF-8 cap passes even when >512 chars
+        # expand under JSON escaping: the bound is on the text's UTF-8
+        # bytes, not its escaped serialization (extras get no allowance).
+        for escapable in ("\n" * 600, '"' * 600, "\\" * 600, "\t" * 600):
+            text = escapable + "x" * (standby.BRIDGE_REPLY_MAX_BYTES - 600)
+            msg = {"type": "link.dispatch.result", "id": "x", "text": text, "ok": True}
+            self.assertTrue(standby._bridge_reply_valid(msg), repr(escapable[:1]))
+        self.assertFalse(standby._bridge_reply_valid(
+            dict(good, meta="\n" * (standby.BRIDGE_REPLY_MAX_BYTES + 1))))
 
     def test_send_frame_with_timeout_joins_timed_out_worker(self):
         # sock.shutdown() is what releases the blocked writer. The
@@ -604,6 +624,7 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual(sock.close_calls, [])
         finally:
             release.set()
+            self._restore_timeout_env()
 
     def test_send_frame_with_timeout_permanently_blocked_writer_returns(self):
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
@@ -742,9 +763,38 @@ class BridgeEndpointTest(unittest.TestCase):
             elapsed = time.monotonic() - start
         finally:
             standby._try_send_frame = real_send
+            self._restore_timeout_env()
         self.assertEqual(len(attempts), 1)
         self.assertLessEqual(attempts[0], 0.6 - standby._SEND_GRACE_S + 0.05)
         self.assertLess(elapsed, 0.6 + 0.5)
+
+    def test_close_helper_succeeds_after_lock_contention(self):
+        # Lock held past the first attempts' slices, then freed with
+        # budget to spare: a later attempt acquires it and still has
+        # meaningful worker time to complete the (slow) write.
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "3"
+        lock = threading.Lock()
+        lock.acquire()
+        timer = threading.Timer(1.4, lock.release)
+        writes = []
+
+        class SlowWfile:
+            def write(self, data):
+                writes.append(data)
+                time.sleep(0.2)
+
+            def flush(self):
+                pass
+
+        try:
+            timer.start()
+            self.assertTrue(standby._try_send_close_frame(SlowWfile(), lock, b"\x03\xe8", None))
+            self.assertEqual(len(writes), 1)
+        finally:
+            timer.cancel()
+            if lock.locked():
+                lock.release()
+            self._restore_timeout_env()
 
     def test_try_send_frame_does_not_mutate_socket_timeout(self):
         class RecordingSock:
@@ -907,6 +957,7 @@ class BridgeEndpointTest(unittest.TestCase):
             sent = standby._try_send_frame(BlockingWfile(), lock, 0x1, b"x", None)
         finally:
             release.set()
+            self._restore_timeout_env()
         self.assertFalse(sent)
         self.assertLess(time.monotonic() - start, 3)
         self.assertTrue(lock.acquire(timeout=1))

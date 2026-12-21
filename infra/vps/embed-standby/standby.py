@@ -97,6 +97,11 @@ WS_MAX_FRAME_BYTES = 1_048_576
 # Callers with an overall deadline must reserve this inside the deadline,
 # not spend it past the loop check.
 _SEND_GRACE_S = 0.25
+# Extra margin a caller with an overall deadline reserves beyond the
+# grace join, for lock-poll scheduling overshoot and the
+# shutdown/poison overhead that runs after the grace join inside
+# _try_send_frame (see _try_send_close_frame).
+_CLOSE_OVERSHOOT_MARGIN_S = 0.05
 
 
 def _is_lock_poisoned(send_lock) -> bool:
@@ -119,8 +124,12 @@ BRIDGE_PROMPT_MAX_BYTES = BRIDGE_REPLY_MAX_BYTES
 # (e.g. error/status) can never dictate the dispatch caller's response.
 _BRIDGE_REPLY_KEYS = {"type", "id", "text", "ok"}
 # Allowance for the required keys' JSON syntax in a reply whose text is
-# exactly BRIDGE_REPLY_MAX_BYTES; the whole serialized reply (extras
-# included) must fit BRIDGE_REPLY_MAX_BYTES + this allowance.
+# exactly BRIDGE_REPLY_MAX_BYTES, and the bound on the serialized extra
+# (non-required) fields. json.dumps escapes text characters such as
+# newline/quote/backslash to two bytes, so that escape expansion of the
+# *text* field is excluded from the whole-reply bound in
+# _bridge_reply_valid (the text field itself is already bounded in
+# UTF-8 bytes there), while extras count at their fully serialized size.
 _BRIDGE_REPLY_OVERHEAD_BYTES = 512
 
 
@@ -219,8 +228,8 @@ def _bridge_reply_valid(msg) -> bool:
     # meaningful content) so the caller gets 502 instead of a 200.
     if not isinstance(text, str) or not text.strip():
         return False
-    encoded_len = _utf8_len(text)
-    if encoded_len is None or encoded_len > BRIDGE_REPLY_MAX_BYTES:
+    text_utf8_len = _utf8_len(text)
+    if text_utf8_len is None or text_utf8_len > BRIDGE_REPLY_MAX_BYTES:
         return False
     if _bridge_text_has_disallowed_controls(text):
         return False
@@ -237,9 +246,29 @@ def _bridge_reply_valid(msg) -> bool:
         encoded_len = len(
             json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         )
+        extras_len = len(
+            json.dumps(
+                {k: v for k, v in msg.items() if k not in _BRIDGE_REPLY_KEYS},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        text_escaped_len = len(
+            json.dumps(text, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
     except (UnicodeEncodeError, ValueError, TypeError, RecursionError):
         return False
-    return encoded_len <= BRIDGE_REPLY_MAX_BYTES + _BRIDGE_REPLY_OVERHEAD_BYTES
+    # Escape expansion of the text field (each escapable char serialized
+    # as two bytes) must not count against the bound: the text is already
+    # capped at BRIDGE_REPLY_MAX_BYTES UTF-8 bytes above, so a reply whose
+    # text is exactly at that cap passes however many escapable chars it
+    # contains. Extras get no such allowance (their serialized size is
+    # bounded separately), so escapable chars in an extra field cannot
+    # inflate the bound and smuggle an oversize extra through.
+    escape_expansion = max(0, text_escaped_len - text_utf8_len - 2)
+    if extras_len > _BRIDGE_REPLY_OVERHEAD_BYTES:
+        return False
+    return encoded_len - escape_expansion <= BRIDGE_REPLY_MAX_BYTES + _BRIDGE_REPLY_OVERHEAD_BYTES
 
 
 def _bridge_reply_stripped(msg):
@@ -394,6 +423,14 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, ti
         return False
     effective_timeout = _bridge_send_timeout_s() if timeout_s is None else max(0.0, timeout_s)
     deadline = time.monotonic() + effective_timeout
+    # An explicit timeout_s is an overall attempt budget (the close
+    # helper passes one): split it evenly between lock acquisition and
+    # the write itself, so polling for a contended lock cannot spend
+    # essentially all of it and leave the write near-zero time once the
+    # lock finally frees. The caller may retry with its remaining
+    # budget. Without an explicit timeout the write gets whatever
+    # remains of the (default) deadline, as before.
+    lock_deadline = deadline - effective_timeout / 2 if timeout_s is not None else deadline
     # Back off the poison re-check (which takes _BRIDGE_STATE_LOCK) instead
     # of polling it every 50ms: under a stuck writer, many waiters spinning
     # on the global lock could starve reader/disconnect cleanup needing it.
@@ -402,7 +439,7 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, ti
     while True:
         if _is_lock_poisoned(send_lock):
             return False
-        remaining = deadline - time.monotonic()
+        remaining = lock_deadline - time.monotonic()
         if remaining <= 0:
             return False
         if send_lock.acquire(timeout=min(poll_s, remaining)):
@@ -462,26 +499,36 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, ti
 def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
     """Best-effort close frame (echo or 1008), retrying transient failures.
 
-    All attempts share one overall budget of _bridge_send_timeout_s(),
-    grace included: each attempt receives only the remaining budget
-    minus the worker's _SEND_GRACE_S grace join, reserved inside the
-    deadline, so the final timed-out attempt (timeout wait + grace
-    join, plus any lock-poll overshoot already spent inside
-    _try_send_frame's deadline) cannot exceed the budget, and retries
-    cannot multiply the waits into ~3x the send timeout and stall
-    disconnect cleanup. A remaining budget no larger than the grace
-    reserve makes no attempt. Poison landing during an attempt is
-    observed by _try_send_frame's poison poll (<=0.5s, inside its
-    deadline); the between-attempts check stops further retries at
-    once when poisoned (the connection is dead, a retry cannot
-    succeed). OSError is swallowed after the attempts/budget: close
-    delivery is best-effort and the disconnecting handler proceeds.
+    All attempts share one overall budget of _bridge_send_timeout_s().
+    The reserve held back from every attempt is the worker's
+    _SEND_GRACE_S grace join plus _CLOSE_OVERSHOOT_MARGIN_S for
+    lock-poll scheduling overshoot and the shutdown/poison overhead
+    that runs after the grace join inside _try_send_frame, so a timed
+    out attempt (timeout wait + grace join + that overhead) cannot
+    exceed the budget, and retries cannot multiply the waits into
+    ~3x the send timeout and stall disconnect cleanup. Each attempt
+    receives an equal share of the reservable budget remaining across
+    the attempts left, not all of it: an early attempt that spends its
+    slice polling for a contended lock (inside _try_send_frame the
+    explicit timeout is split evenly between lock acquisition and the
+    write, so the write keeps meaningful time when the lock frees)
+    leaves a usable slice for a retry once the lock frees, instead of
+    the first attempt consuming the whole budget-minus-grace and
+    leaving < grace for any retry, dropping the close under normal
+    contention. A remaining budget no larger than the reserve makes
+    no attempt. Poison landing during an attempt is observed by
+    _try_send_frame's poison poll (<=0.5s, inside its lock deadline);
+    the between-attempts check stops further retries at once when
+    poisoned (the connection is dead, a retry cannot succeed).
+    OSError is swallowed after the attempts/budget: close delivery is
+    best-effort and the disconnecting handler proceeds.
     """
     deadline = time.monotonic() + _bridge_send_timeout_s()
-    for _attempt in range(3):
+    reserve = _SEND_GRACE_S + _CLOSE_OVERSHOOT_MARGIN_S
+    for attempt in range(3):
         if _is_lock_poisoned(send_lock):
             return False
-        attempt_timeout = deadline - time.monotonic() - _SEND_GRACE_S
+        attempt_timeout = (deadline - time.monotonic() - reserve) / (3 - attempt)
         if attempt_timeout <= 0:
             return False
         try:
