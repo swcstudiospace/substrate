@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldLibrary, instantiateTemplate, parseInstantiateInput, parsePublishInput, renameNode, type SubgraphEntry, subgraphFromEnv } from "./subgraph-library.ts";
+import { compareSubgraphEntries, foldLibrary, instantiateTemplate, parseInstantiateInput, parsePublishInput, renameNode, resolveSubgraphEntry, type SubgraphEntry, subgraphFromEnv } from "./subgraph-library.ts";
 
 const entry = (over: Partial<SubgraphEntry> = {}): SubgraphEntry => ({
 	name: "ship-flow",
@@ -25,7 +25,9 @@ describe("parsing", () => {
 	test("publish, name and instantiate inputs", () => {
 		expect(parsePublishInput({ graph_id: "ut-1", name: "ship-flow", description: " x " })).toEqual({ ok: true, graph_id: "ut-1", name: "ship-flow", description: "x" });
 		for (const bad of [{ name: "x" }, { graph_id: "ut-1" }, { graph_id: "ut-1", name: "Has Caps" }, { graph_id: "bad id", name: "x" }]) expect(parsePublishInput(bad as never).ok).toBe(false);
-		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
+		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "owner/a", branch: "feat/x" })).toEqual({ ok: true, name: "ship-flow", source_repo: null, graph_id: "ut-9", repo: "owner/a", branch: "feat/x" });
+		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "owner/b", graph_id: "ut-9" })).toMatchObject({ ok: true, source_repo: "owner/b" });
+		expect(parseInstantiateInput({ name: "ship-flow", source_repo: "nope", graph_id: "ut-9" }).ok).toBe(false);
 		expect(parseInstantiateInput({ name: "ship-flow", graph_id: "ut-9", repo: "nope" }).ok).toBe(false);
 		expect(subgraphFromEnv(" ON ")).toBe(true);
 		expect(subgraphFromEnv("1")).toBe(false);
@@ -63,16 +65,27 @@ describe("foldLibrary", () => {
 });
 
 describe("instantiateTemplate", () => {
-	test("the source graph's prefix is rewritten, other ids are kept, states reset to pending", () => {
+	test("the source graph's prefix is rewritten, other ids are kept distinct, states reset to pending, collisions refused", () => {
 		expect(renameNode("ut-1/execute", "ut-1", "ut-9")).toBe("ut-9/execute");
-		expect(renameNode("shared/setup", "ut-1", "ut-9")).toBe("ut-9/setup");
+		expect(renameNode("shared/setup", "ut-1", "ut-9")).toBe("ut-9/shared/setup");
+		expect(renameNode("a/x/y", "ut-1", "ut-9")).not.toBe(renameNode("b/x/y", "ut-1", "ut-9"));
 		expect(renameNode("ut-1", "ut-1", "ut-9")).toBe("ut-9/ut-1");
 		const plan = instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/plan", state: "completed" }, { node_id: "shared/setup", state: "completed" }] }), "ut-9");
 		expect(plan.nodes).toEqual([
 			{ node_id: "ut-9/plan", state: null },
-			{ node_id: "ut-9/setup", state: null },
+			{ node_id: "ut-9/shared/setup", state: null },
 		]);
+		expect(() => instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/shared/setup", state: null }, { node_id: "shared/setup", state: null }] }), "ut-9")).toThrow(/collision/);
 		expect(plan.steps.map((s) => s.node_id)).toEqual(["ut-9/plan", "ut-9/execute"]);
 		expect(plan.edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);
+	});
+	test("resolution is repo-scoped or ambiguous, and the comparator is antisymmetric with a true zero", () => {
+		const a = entry({ repo: "owner/a", published_at: "t" });
+		const b = entry({ repo: "owner/b", published_at: "t" });
+		expect(compareSubgraphEntries(a, b)).toBe(-compareSubgraphEntries(b, a));
+		expect(compareSubgraphEntries(a, entry({ repo: "owner/a", published_at: "t" }))).toBe(0);
+		expect(resolveSubgraphEntry([a, b], "ship-flow", null)).toEqual({ kind: "ambiguous", repos: ["owner/a", "owner/b"] });
+		expect(resolveSubgraphEntry([a, b], "ship-flow", "owner/b")).toEqual({ kind: "entry", entry: b });
+		expect(resolveSubgraphEntry([a], "ship-flow", "owner/b")).toEqual({ kind: "missing" });
 	});
 });

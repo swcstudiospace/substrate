@@ -71,21 +71,23 @@ export function parsePublishInput(input: { graph_id?: unknown; name?: unknown; d
 	return { ok: true, graph_id: input.graph_id, name: input.name, description };
 }
 
-export type NameParse = { ok: true; name: string } | { ok: false; problem: string };
+export type NameParse = { ok: true; name: string; source_repo: string | null } | { ok: false; problem: string };
 
-export function parseNameInput(input: { name?: unknown }): NameParse {
-	return typeof input.name === "string" && NAME_RE.test(input.name) ? { ok: true, name: input.name } : { ok: false, problem: "name must be a short lowercase library name" };
+export function parseNameInput(input: { name?: unknown; source_repo?: unknown }): NameParse {
+	if (typeof input.name !== "string" || !NAME_RE.test(input.name)) return { ok: false, problem: "name must be a short lowercase library name" };
+	if (input.source_repo !== undefined && input.source_repo !== null && (typeof input.source_repo !== "string" || !REPO_RE.test(input.source_repo))) return { ok: false, problem: "source_repo must be owner/name" };
+	return { ok: true, name: input.name, source_repo: typeof input.source_repo === "string" ? input.source_repo : null };
 }
 
-export type InstantiateParse = { ok: true; name: string; graph_id: string; repo: string | null; branch: string | null } | { ok: false; problem: string };
+export type InstantiateParse = { ok: true; name: string; source_repo: string | null; graph_id: string; repo: string | null; branch: string | null } | { ok: false; problem: string };
 
-export function parseInstantiateInput(input: { name?: unknown; graph_id?: unknown; repo?: unknown; branch?: unknown }): InstantiateParse {
+export function parseInstantiateInput(input: { name?: unknown; source_repo?: unknown; graph_id?: unknown; repo?: unknown; branch?: unknown }): InstantiateParse {
 	const name = parseNameInput(input);
 	if (!name.ok) return name;
 	if (typeof input.graph_id !== "string" || !GRAPH_RE.test(input.graph_id)) return { ok: false, problem: "graph_id is required and must be a short graph id" };
 	if (input.repo !== undefined && input.repo !== null && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
 	if (input.branch !== undefined && input.branch !== null && typeof input.branch !== "string") return { ok: false, problem: "branch must be text" };
-	return { ok: true, name: name.name, graph_id: input.graph_id, repo: typeof input.repo === "string" ? input.repo : null, branch: typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null };
+	return { ok: true, name: name.name, source_repo: name.source_repo, graph_id: input.graph_id, repo: typeof input.repo === "string" ? input.repo : null, branch: typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null };
 }
 
 export interface SubgraphRow {
@@ -125,11 +127,13 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 	}
 	if (nodes.length === 0) return null;
 	const steps: SubgraphStep[] = [];
+	const stepped = new Set<string>();
 	for (const raw of rawSteps) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const step = raw as Record<string, unknown>;
 		const nodeId = ownNodeId(step["node_id"], source);
-		if (nodeId === null || !declared.has(nodeId) || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0 || step["step"] > 10000) continue;
+		if (nodeId === null || !declared.has(nodeId) || stepped.has(nodeId) || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0 || step["step"] > 10000) continue;
+		stepped.add(nodeId);
 		steps.push({ node_id: nodeId, step: step["step"] });
 	}
 	const edges: SubgraphEdge[] = [];
@@ -183,19 +187,61 @@ export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 	return kept.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1));
 }
 
+/** The canonical template a publish payload folds to, or null when it carries nothing publishable. Publish validates through this so what is stored is what a later read returns. */
+export function validateSubgraphTemplate(payload: Record<string, unknown>, surface: string, ts: string): SubgraphEntry | null {
+	return templateOf(payload, surface, ts);
+}
+
+/** A proper three-way ordering: published_at, then repository (null first), then source graph; 0 only when all three are equal. */
+export function compareSubgraphEntries(a: SubgraphEntry, b: SubgraphEntry): number {
+	if (a.published_at !== b.published_at) return a.published_at < b.published_at ? -1 : 1;
+	const ar = a.repo ?? "";
+	const br = b.repo ?? "";
+	if (ar !== br) return ar < br ? -1 : 1;
+	if (a.source_graph !== b.source_graph) return a.source_graph < b.source_graph ? -1 : 1;
+	return 0;
+}
+
+export type SubgraphResolution = { kind: "entry"; entry: SubgraphEntry } | { kind: "ambiguous"; repos: Array<string | null> } | { kind: "missing" };
+
 /**
- * A node id rewritten onto the target graph: the source prefix (or any foreign prefix) is stripped and the
- * suffix re-homed under the target, so an instantiated id can never keep pointing at another graph's node.
+ * Resolve a bare name without first-publisher-wins across repositories: with no `sourceRepo` selector, entries
+ * spanning more than one repository are ambiguous (never silently the earliest publisher's); with a selector,
+ * only that repository's entry resolves.
+ */
+export function resolveSubgraphEntry(entries: readonly SubgraphEntry[], name: string, sourceRepo: string | null | undefined): SubgraphResolution {
+	const candidates = entries.filter((candidate) => candidate.name === name);
+	if (candidates.length === 0) return { kind: "missing" };
+	if (sourceRepo !== undefined && sourceRepo !== null) {
+		const scoped = candidates.filter((candidate) => candidate.repo === sourceRepo);
+		return scoped.length === 0 ? { kind: "missing" } : { kind: "entry", entry: [...scoped].sort(compareSubgraphEntries)[0]! };
+	}
+	const repos = [...new Set(candidates.map((candidate) => candidate.repo))].sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0));
+	if (repos.length > 1) return { kind: "ambiguous", repos };
+	return { kind: "entry", entry: [...candidates].sort(compareSubgraphEntries)[0]! };
+}
+
+/**
+ * A node id rewritten onto the target graph: the source prefix is stripped and the suffix re-homed under the
+ * target; a foreign id keeps its whole id as the suffix, so distinct foreign ids (`a/x/y`, `b/x/y`) stay distinct
+ * instead of collapsing onto the same target id.
  */
 export function renameNode(nodeId: string, sourceGraph: string, targetGraph: string): string {
 	const prefix = `${sourceGraph}/`;
-	const suffix = nodeId.startsWith(prefix) ? nodeId.slice(prefix.length) : nodeId.includes("/") ? nodeId.slice(nodeId.indexOf("/") + 1) : nodeId;
+	const suffix = nodeId.startsWith(prefix) ? nodeId.slice(prefix.length) : nodeId;
 	return `${targetGraph}/${suffix === "" ? "node" : suffix}`;
 }
 
-/** The plan an instantiation registers: node ids rewritten onto the target, states pending, steps and edges carried over. */
+/** The plan an instantiation registers: node ids rewritten onto the target, states pending, steps and edges carried over. Throws when two distinct source nodes would rewrite to the same target id. */
 export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): { nodes: SubgraphNode[]; steps: SubgraphStep[]; edges: SubgraphEdge[] } {
 	const rename = (id: string): string => renameNode(id, entry.source_graph, targetGraph);
+	const seen = new Map<string, string>();
+	for (const node of entry.nodes) {
+		const rewritten = rename(node.node_id);
+		const prior = seen.get(rewritten);
+		if (prior !== undefined && prior !== node.node_id) throw new Error(`subgraph node collision: ${prior} and ${node.node_id} both rewrite to ${rewritten}`);
+		seen.set(rewritten, node.node_id);
+	}
 	return {
 		nodes: entry.nodes.map((node) => ({ node_id: rename(node.node_id), state: null })),
 		steps: entry.steps.map((step) => ({ node_id: rename(step.node_id), step: step.step })),

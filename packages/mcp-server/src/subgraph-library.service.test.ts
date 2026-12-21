@@ -120,10 +120,30 @@ describe("the library", () => {
 		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-1", name: "ship-flow", description: "v1" });
 		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-b", name: "ship-flow", description: "v2" });
 		expect((await substrate.subgraphListReply({ surface: "muse" }, {})).body).toMatchObject({ total: 2, subgraphs: [{ name: "ship-flow", repo: "owner/a", description: "v1" }, { name: "ship-flow", repo: "owner/b", description: "v2" }] });
-		expect(((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/a");
+		expect((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow" })).status).toBe(409);
+		expect(((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow", source_repo: "owner/b" })).body["subgraph"] as { repo: string }).repo).toBe("owner/b");
 		expect(((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/a");
 		expect((await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-n", name: "n-flow" })).status).toBe(403);
 		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(200);
-		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", graph_id: "ut-10", repo: "owner/a" })).status).toBe(200);
+		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", graph_id: "ut-10", repo: "owner/a" })).status).toBe(409);
+		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", source_repo: "owner/a", graph_id: "ut-10", repo: "owner/a" })).status).toBe(200);
+	});
+
+	test("publish refuses a template the fold would drop, fails closed when the library is unreadable, and pages past the first page", async () => {
+		const bad: View = { graph_id: "ut-bad", repo: "owner/a", nodes: [{ node_id: "ut-bad/plan", state: "completed" }], steps: [{ node_id: "ut-bad/plan", step: 99_999 }], edges: [] };
+		const w1 = world({ "ut-bad": bad });
+		await landed(w1.substrate, "ut-bad", ["ut-bad/plan"]);
+		expect((await w1.substrate.subgraphPublishReply(OMP, { graph_id: "ut-bad", name: "bad-flow" })).status).toBe(400);
+		const w2 = world({ "ut-1": UT1 });
+		await landed(w2.substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		w2.ledger.failQuery = "down";
+		expect((await w2.substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" })).status).toBe(503);
+		w2.ledger.failQuery = null;
+		const base = Date.parse("2027-01-01T00:00:00.000Z");
+		for (let i = 0; i <= 200; i += 1) {
+			await w2.substrate.emit({ surface: "omp", kind: "note", summary: `seed ${i}`, session_id: "subgraph-library", ts: new Date(base + i * 1000).toISOString(), payload: { action: "subgraph.publish", name: i === 0 ? "old-flow" : `f-${i}`, source_graph: "ut-1", repo: "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		}
+		const listed = await w2.substrate.subgraphListReply(OMP, { limit: 100 });
+		expect((listed.body["subgraphs"] as Array<{ name: string }>).map((s) => s.name)).toContain("old-flow");
 	});
 });

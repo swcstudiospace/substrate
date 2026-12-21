@@ -109,6 +109,11 @@ export class FakeLedger {
 				if ((event as unknown as Record<string, unknown>)[column] !== value) return false;
 			}
 			const ts = Date.parse(event.ts);
+			if (query.after !== undefined) {
+				const bound = Date.parse(query.after.ts);
+				const ahead = query.order === "asc" ? ts > bound || (ts === bound && String(event.id) > query.after.id) : ts < bound || (ts === bound && String(event.id) < query.after.id);
+				if (!ahead) return false;
+			}
 			return ts >= since && ts <= until;
 		});
 		matched.sort((a, b) => (query.order === "asc" ? 1 : -1) * (Date.parse(a.event.ts) - Date.parse(b.event.ts) || a.at - b.at));
