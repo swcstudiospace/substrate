@@ -691,6 +691,8 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 		const event = normalizeEvent({ ...typedBase, payload: { action: 42, outcome: "x".repeat(200) } }, null, undefined, { typedFields: true });
 		expect(event.action).toBeUndefined();
 		expect(event.outcome).toHaveLength(64);
+		// Bounding applies to the typed field only: the payload value consumers read is not truncated by promotion.
+		expect(String(event.payload.outcome)).toHaveLength(200);
 	});
 
 	test("typedFieldsOf is the shared derivation", () => {
@@ -764,6 +766,30 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 			trace_id: "g",
 			span_id: "n",
 		});
+	});
+
+	test("a marker-bearing row whose stored hash matches neither shape throws instead of silently dropping typed fields", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		// A reprojection that returns graph_id differently changes the trace_id fallback derivation.
+		expect(() => rowToEvent({ ...rowOf(event), graph_id: " g1 " })).toThrow(/typed-fields hash mismatch/);
+	});
+
+	test("stripping the marker and typed fields and recomputing one hash breaks the chain at the next event", () => {
+		const first = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		const second = normalizeEvent({ ...typedBase, summary: "next" }, first.hash);
+		const { hash: _h, action: _a, outcome: _o, item: _i, phase_id: _p, parent_node_id: _pn, trace_id: _t, span_id: _s, ...rest } = first;
+		const strippedPayload = { ...first.payload };
+		delete strippedPayload[TYPED_FIELDS_MARKER];
+		const strippedRest = { ...rest, payload: strippedPayload };
+		const stripped: SubstrateEvent = { ...strippedRest, hash: eventHash(strippedRest) };
+		expect(verifyChain([stripped, second]).ok).toBe(false);
+	});
+
+	test("deterministic ids are stable across the typedFields toggle for the same input", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const on = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true, typedFields: true });
+		const off = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true });
+		expect(on.id).toBe(off.id);
 	});
 
 	test("deterministic ids differ when explicit typed fields differ under promotion", () => {

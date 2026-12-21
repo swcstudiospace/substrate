@@ -566,15 +566,30 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	// phase-G4:begin
 	// phase-E1:begin
 	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
+	// Deterministic ids come from the pre-promotion body plus the caller's explicit typed inputs, never from the promoted shape:
+	// the same input replays to the same id whether promotion is on or off, and (no explicit fields sent) to the pre-v2 id.
+	const explicitIdFields: Partial<Record<keyof TypedEventFields, string | undefined>> = {};
+	for (const key of ["action", "outcome", "item", "phase_id", "parent_node_id", "trace_id", "span_id"] as const) {
+		if (typeof input[key] === "string") explicitIdFields[key] = input[key];
+	}
+	const idBody = { ...body, ...explicitIdFields };
 	if (extras.typedFields === true) {
-		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...typed };
+		// Write back only into payload keys that are absent, or that an explicit input won: a payload-derived typed value is
+		// bounded for its top-level field and must not truncate the caller's payload value (consumers read payload.outcome too).
+		const payloadWriteback: TypedEventFields = {};
+		for (const [key, value] of Object.entries(typed) as [keyof TypedEventFields, string][]) {
+			const explicit = input[key];
+			const payloadIsObject = body.payload !== null && typeof body.payload === "object";
+			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || (typeof explicit === "string" && explicit.length > 0)) payloadWriteback[key] = value;
+		}
+		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...payloadWriteback };
 	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
 		// Reserved key: a caller-supplied marker must never survive promotion-off ingest, or readers would derive fields that were never hashed.
 		const { [TYPED_FIELDS_MARKER]: _forged, ...rest } = body.payload;
 		body.payload = rest;
 	}
 	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true ? { ...body, ...typed } : body;
-	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(promotedBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
+	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(idBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
 	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...promotedBody };
 	// phase-E1:end
 	// phase-G4:end
