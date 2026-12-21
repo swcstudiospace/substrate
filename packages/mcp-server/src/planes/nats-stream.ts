@@ -132,8 +132,7 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 			// instead of sending only the drifted fields (which would reset every other field to its default).
 			const { config: current } = await jsm.streams.info(name);
 			const { subjects, ...rest } = config;
-			const merged = { ...current, ...rest, subjects: subjects === undefined ? (current.subjects === undefined ? undefined : [...current.subjects]) : [...subjects] };
-			await jsm.streams.update(name, merged.subjects === undefined ? { ...merged, subjects: undefined } : merged);
+			await jsm.streams.update(name, { ...current, ...rest, subjects: [...(subjects ?? current.subjects ?? [])] });
 		},
 	};
 }
