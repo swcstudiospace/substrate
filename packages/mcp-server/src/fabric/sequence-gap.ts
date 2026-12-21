@@ -56,6 +56,8 @@ export class SequenceGapDetector {
 	private unattributed: PendingGap = { gaps: 0, missing: 0 };
 	/** Aggregates whose pending gaps were moved to the unattributed counters on eviction. */
 	private unattributedAggregates = 0;
+	/** Ids whose pending gaps moved to unattributed on eviction; lets peekAlert avoid double-counting a re-gapped id. */
+	private unattributedIds = new Set<string>();
 	/** Snapshots in peek order, bounded to the last 16; the WeakMap is the lookup (exact alert object), the queue only bounds retention. */
 	private readonly snapshotOrder: PeekSnapshot[] = [];
 	private readonly liveSnapshots = new Set<PeekSnapshot>();
@@ -106,7 +108,9 @@ export class SequenceGapDetector {
 	peekAlert(): SequenceGapAlert | null {
 		const { gaps, missing } = this.totals();
 		if (gaps === 0) return null;
-		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size + this.unattributedAggregates, window_start_ms: this.windowStart, window_end_ms: this.now() };
+		let overlap = 0;
+		for (const aggregate of this.pending.keys()) if (this.unattributedIds.has(aggregate)) overlap += 1;
+		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size + this.unattributedAggregates - overlap, window_start_ms: this.windowStart, window_end_ms: this.now() };
 		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
 		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
 		// Keyed by the returned alert object (WeakMap), never by counts/timestamps: identical totals at the same
@@ -155,6 +159,7 @@ export class SequenceGapDetector {
 			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps - snapshot.evictedGaps);
 			this.unattributed.missing = Math.max(0, this.unattributed.missing - snapshot.unattributed.missing - snapshot.evictedMissing);
 			this.unattributedAggregates = Math.max(0, this.unattributedAggregates - snapshot.unattributedAggregates - snapshot.evictedEntries);
+			if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) this.unattributedIds.clear();
 			for (const [aggregate, reported] of snapshot.entries) {
 				const current = this.pending.get(aggregate);
 				if (current === reported.entry) {
@@ -191,7 +196,7 @@ export class SequenceGapDetector {
 			missingLeft = Math.max(0, missingLeft - takeMissing);
 		};
 		takeFrom(this.unattributed);
-		if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) this.unattributedAggregates = 0;
+		if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) { this.unattributedAggregates = 0; this.unattributedIds.clear(); }
 		for (const [aggregate, entry] of [...this.pending]) {
 			takeFrom(entry);
 			if (entry.gaps === 0 && entry.missing === 0) this.pending.delete(aggregate);
@@ -207,6 +212,7 @@ export class SequenceGapDetector {
 		this.pending.clear();
 		this.unattributed = { gaps: 0, missing: 0 };
 		this.unattributedAggregates = 0;
+		this.unattributedIds.clear();
 		this.snapshotOrder.length = 0;
 		this.liveSnapshots.clear();
 		this.windowStart = alert?.window_end_ms ?? this.now();
@@ -231,6 +237,7 @@ export class SequenceGapDetector {
 				this.unattributed.gaps += pending.gaps;
 				this.unattributed.missing += pending.missing;
 				this.unattributedAggregates += 1;
+				this.unattributedIds.add(oldest);
 				// Purge the raw id from every retained snapshot; its reported amounts move to the snapshot's
 				// evicted counters so commit subtracts them from unattributed (where the totals now live).
 				for (const snapshot of this.liveSnapshots) {

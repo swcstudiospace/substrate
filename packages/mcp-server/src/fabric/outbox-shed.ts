@@ -144,6 +144,10 @@ export class OutboxShedGate {
 			this.fallbackLatched = true;
 			this.fallbackLatchReadings = 0;
 			this.fallbackLatchDepth = reading.depth;
+		} else if (!this.sheddingFromFallback) {
+			// Split-triggered episode now reading fallback-only: adopt the fallback so the next stagnant
+			// fallback reading can resume, instead of derived rows holding the gate shut until a split returns.
+			this.sheddingFromFallback = true;
 		}
 	}
 

@@ -27,6 +27,8 @@ export function runEvents(argv: string[], deps: EventsDeps): number {
 		return 2;
 	}
 	const rest = argv.slice(1);
+	let from: number | undefined;
+	let to: number | undefined;
 	// Validate here so a bad flag gets this CLI's usage, not the script's exit 2 with no context.
 	for (let i = 0; i < rest.length; i++) {
 		const arg = rest[i];
@@ -36,11 +38,17 @@ export function runEvents(argv: string[], deps: EventsDeps): number {
 				deps.err(EVENTS_USAGE);
 				return 2;
 			}
+			if (arg === "--from") from = Number(raw);
+			else to = Number(raw);
 			i += 1;
 		} else if (arg !== "--dry-run" && arg !== "--json") {
 			deps.err(EVENTS_USAGE);
 			return 2;
 		}
+	}
+	if (from === undefined || to === undefined || from > to) {
+		deps.err(EVENTS_USAGE);
+		return 2;
 	}
 	const run =
 		deps.spawnReplay ??

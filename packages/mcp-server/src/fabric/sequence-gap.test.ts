@@ -86,6 +86,18 @@ describe("SequenceGapDetector", () => {
 		expect(d.peekAlert()).toMatchObject({ gaps: 2, missing: 4, aggregates: 2 });
 	});
 
+	test("an evicted aggregate that re-gaps is not counted twice in aggregates (F-4)", () => {
+		const d = new SequenceGapDetector({ maxAggregates: 2, now: () => 0 });
+		d.observe("a", 1);
+		d.observe("a", 4);
+		d.observe("b", 1);
+		d.observe("b", 4);
+		d.observe("c", 1);
+		d.observe("a", 1);
+		d.observe("a", 4);
+		expect(d.peekAlert()).toMatchObject({ gaps: 3, missing: 6, aggregates: 2 });
+	});
+
 	test("memory is bounded: the least recently seen aggregate is forgotten", () => {
 		const d = new SequenceGapDetector({ maxAggregates: 2 });
 		d.observe("a", 1);

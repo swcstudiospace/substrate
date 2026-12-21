@@ -57,6 +57,18 @@ describe("OutboxShedGate", () => {
 		expect(gate.gauge().shedding).toBe(false);
 	});
 
+	test("a split-triggered episode resumes on stagnant fallback readings once split readings are unavailable (F-3)", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100, authoritativeDepth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(false);
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
 	test("an open or half-open breaker sheds derived subjects even with a small backlog", () => {
 		const gate = new OutboxShedGate();
 		gate.observe({ depth: 1, breaker: "open" });

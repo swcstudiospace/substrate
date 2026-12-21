@@ -154,6 +154,16 @@ describe("FanOutPublisher", () => {
 		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "enforce", primary: 3, secondary: 3, delta: 0 }]);
 	});
 
+	test("a failed shadow primary is not counted as accepted in compare (F-2)", async () => {
+		const fan = new FanOutPublisher([
+			{ name: "nats", mode: "shadow", publish: async () => { throw new Error("nats-unavailable"); } },
+			{ name: "redpanda", mode: "shadow", publish: async () => {} },
+		]);
+		await fan.publish("fabric.lease.claim", {}, "k");
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 0, secondary: 1, delta: 1 }]);
+		expect(fan.verdictsFor("nats")).toEqual({ published: 0, failed: 1, skipped: 0 });
+	});
+
 	test("construction is refused for no planes, duplicate names or an off primary", () => {
 		expect(() => new FanOutPublisher([])).toThrow(TypeError);
 		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }, { name: "a", mode: "shadow", publish: async () => {} }])).toThrow(TypeError);

@@ -106,7 +106,7 @@ export class FanOutPublisher {
 				this.count(plane.name, "skipped");
 				continue;
 			}
-			this.record(this.primaryWhileOn.get(plane.name) as Set<string>, this.primaryCounts, plane.name, msgId);
+			if (primaryPublished) this.record(this.primaryWhileOn.get(plane.name) as Set<string>, this.primaryCounts, plane.name, msgId);
 			try {
 				await plane.publish(subject, payload, msgId);
 				this.record(this.secondaryReached.get(plane.name) as Set<string>, this.secondaryCounts, plane.name, msgId);

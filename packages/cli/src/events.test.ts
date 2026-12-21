@@ -31,6 +31,16 @@ describe("substrate events", () => {
 		expect(err.join("")).toBe(EVENTS_USAGE + EVENTS_USAGE);
 	});
 
+	test("a missing or inverted range prints usage here and never spawns (F-5)", () => {
+		let spawned = false;
+		const run = (args: string[]) => runEvents(args, { err: () => {}, spawnReplay: () => { spawned = true; return 0; } });
+		expect(run(["replay"])).toBe(2);
+		expect(run(["replay", "--from", "5"])).toBe(2);
+		expect(run(["replay", "--to", "5"])).toBe(2);
+		expect(run(["replay", "--from", "5", "--to", "1"])).toBe(2);
+		expect(spawned).toBe(false);
+	});
+
 	test("any other subcommand prints usage and exits 2", () => {
 		const err: string[] = [];
 		expect(runEvents(["publish"], { err: (text) => err.push(text), spawnReplay: () => 0 })).toBe(2);
