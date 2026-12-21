@@ -175,7 +175,7 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
 // phase-J11:begin
-import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_SESSION, SUBGRAPH_WINDOW, type SubgraphEntry } from "./subgraph-library.ts";
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry } from "./subgraph-library.ts";
 // phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
@@ -5504,7 +5504,7 @@ export class Substrate {
 			try {
 				const view = await this.index?.getGraph(parsed.graph_id);
 				if (!view) return { status: 404, body: { ok: false, error: "not-found", problem: "graph_id is not a known loop" } };
-				if (view.nodes.length > SUBGRAPH_NODES_MAX || view.edges.length > SUBGRAPH_EDGES_MAX) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: `the graph is too large to publish (at most ${SUBGRAPH_NODES_MAX} nodes and ${SUBGRAPH_EDGES_MAX} edges)` } };
+				if (view.nodes.length > SUBGRAPH_NODES_MAX || view.steps.length > SUBGRAPH_STEPS_MAX || view.edges.length > SUBGRAPH_EDGES_MAX) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: `the graph is too large to publish (at most ${SUBGRAPH_NODES_MAX} nodes, ${SUBGRAPH_STEPS_MAX} steps and ${SUBGRAPH_EDGES_MAX} edges)` } };
 				const { health, truncated } = await this.loopHealthOf(parsed.graph_id, {});
 				if (truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
 				if (health.convergence !== "converged") return { status: 409, body: { ok: false, error: "subgraph.not-converged", problem: `only a converged loop can be published; this one is ${health.convergence}` } };
@@ -5564,11 +5564,13 @@ export class Substrate {
 			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
 			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			const repo = parsed.repo ?? entry.repo;
-			if (repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, repo, false)) !== null) return { status: 403, body: { ok: false, error: "not-found" } };
-			if (await this.index.getGraph(parsed.graph_id)) return { status: 409, body: { ok: false, error: "subgraph.exists", problem: "graph_id already exists" } };
-			const plan = instantiateSubgraph(entry, parsed.graph_id);
-			await this.index.registerGraph({ graph_id: parsed.graph_id, repo, branch: parsed.branch, surface: caller.surface, nodes: plan.nodes, steps: plan.steps, edges: plan.edges as never });
-			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, name: parsed.name, nodes: plan.nodes.length, edges: plan.edges.length } };
+			if (repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "the target repository is not granted to you" } };
+			return this.withSessionTurn(`subgraph-instantiate:${parsed.graph_id}`, async () => {
+				if (await this.index!.getGraph(parsed.graph_id)) return { status: 409, body: { ok: false, error: "subgraph.exists", problem: "graph_id already exists" } };
+				const plan = instantiateSubgraph(entry, parsed.graph_id);
+				await this.index!.registerGraph({ graph_id: parsed.graph_id, repo, branch: parsed.branch, surface: caller.surface, nodes: plan.nodes, steps: plan.steps, edges: plan.edges as never });
+				return { status: 200, body: { ok: true, graph_id: parsed.graph_id, name: parsed.name, nodes: plan.nodes.length, edges: plan.edges.length } };
+			});
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}

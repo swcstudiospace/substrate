@@ -88,6 +88,10 @@ export interface SubgraphRow {
 	payload: Record<string, unknown>;
 }
 
+/** The most steps one publish may capture. */
+export const SUBGRAPH_STEPS_MAX = 200;
+const SUBGRAPH_EDGE_KINDS = new Set(["requires", "blocks", "gated_by", "depends", "loopback"]);
+
 function templateOf(p: Record<string, unknown>, surface: string, ts: string): SubgraphEntry | null {
 	const name = p["name"];
 	const source = p["source_graph"];
@@ -103,17 +107,17 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 	for (const raw of Array.isArray(p["steps"]) ? p["steps"] : []) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const step = raw as Record<string, unknown>;
-		if (typeof step["node_id"] !== "string" || typeof step["step"] !== "number" || !Number.isInteger(step["step"])) continue;
+		if (typeof step["node_id"] !== "string" || step["node_id"] === "" || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0) continue;
 		steps.push({ node_id: step["node_id"], step: step["step"] });
 	}
 	const edges: SubgraphEdge[] = [];
 	for (const raw of Array.isArray(p["edges"]) ? p["edges"] : []) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const edge = raw as Record<string, unknown>;
-		if (typeof edge["from_node"] !== "string" || typeof edge["to_node"] !== "string" || typeof edge["kind"] !== "string") continue;
+		if (typeof edge["from_node"] !== "string" || edge["from_node"] === "" || typeof edge["to_node"] !== "string" || edge["to_node"] === "" || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) continue;
 		edges.push({ from_node: edge["from_node"], to_node: edge["to_node"], kind: edge["kind"] });
 	}
-	if (nodes.length === 0 || nodes.length > SUBGRAPH_NODES_MAX || edges.length > SUBGRAPH_EDGES_MAX) return null;
+	if (nodes.length === 0 || nodes.length > SUBGRAPH_NODES_MAX || steps.length > SUBGRAPH_STEPS_MAX || edges.length > SUBGRAPH_EDGES_MAX) return null;
 	return {
 		name,
 		source_graph: source,
@@ -133,7 +137,7 @@ export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 	for (const row of rows) {
 		if (row.payload["action"] !== SUBGRAPH_ACTION) continue;
 		const entry = templateOf(row.payload, row.surface, row.ts);
-		if (entry !== null) byName.set(entry.name, entry);
+		if (entry !== null) byName.set(`${entry.repo ?? ""}\u0000${entry.name}`, entry);
 	}
 	return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
