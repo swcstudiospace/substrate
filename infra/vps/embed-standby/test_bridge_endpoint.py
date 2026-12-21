@@ -996,6 +996,72 @@ class BridgeEndpointTest(unittest.TestCase):
             except FileNotFoundError:
                 pass
 
+    def test_missing_or_empty_link_token_file_falls_back_to_bearer_token_file(self):
+        import unittest.mock as mock
+
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        empty_link = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link-empty")
+        try:
+            bearer_file.write("bearer-token-value\n")
+            bearer_file.close()
+            empty_link.write("  \n\t ")
+            empty_link.close()
+            # Missing LINK must not shadow a valid legacy BEARER_TOKEN_FILE.
+            env = {"LINK_TOKEN_FILE": bearer_file.name + ".missing",
+                   "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
+            # Readable-but-empty (whitespace-only) LINK likewise.
+            env["LINK_TOKEN_FILE"] = empty_link.name
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
+            # Both files unusable -> BEARER_TOKEN env, then ''.
+            env["BEARER_TOKEN_FILE"] = bearer_file.name + ".missing2"
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "env-token")
+            del env["BEARER_TOKEN"]
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "")
+        finally:
+            bearer_file.close()
+            empty_link.close()
+            for path in (bearer_file.name, empty_link.name):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+
+    def test_bridge_health_live_bridge_requires_dispatchable_lock(self):
+        def health():
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", "/bridge/health", headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            payload = json.loads(resp.read().decode())
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            return payload["live_bridge"]
+
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            self.assertTrue(health())
+            with standby._BRIDGE_STATE_LOCK:
+                send_lock = standby._BRIDGE_LIVE["send_lock"]
+                standby._BRIDGE_POISONED_LOCKS.add(send_lock)
+            try:
+                self.assertFalse(health())  # poisoned: dispatch would fail fast
+            finally:
+                standby._discard_poisoned_lock(send_lock)
+            self.assertTrue(health())
+            with standby._BRIDGE_STATE_LOCK:
+                standby._BRIDGE_LIVE["send_lock"] = None
+            try:
+                self.assertFalse(health())  # wfile alone is not dispatchable
+            finally:
+                self._reset_bridge_state()
+        finally:
+            sock.close()
+
     def test_link_token_file_preferred_over_bearer_token_file(self):
         import unittest.mock as mock
 

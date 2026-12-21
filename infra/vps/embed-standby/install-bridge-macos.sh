@@ -9,6 +9,13 @@ set -euo pipefail
 
 SRC="${1:-$HOME/embed-remote/standby.py}"
 PORT="${2:-18082}"
+case "$PORT" in
+  ''|*[!0-9]*)
+    echo "port must be numeric: $PORT" >&2; exit 1 ;;
+esac
+if [ "$((10#$PORT))" -lt 1 ] || [ "$((10#$PORT))" -gt 65535 ]; then
+  echo "port must be 1-65535: $PORT" >&2; exit 1
+fi
 TOKEN_FILE="$HOME/.kanbanos/bridge-token"
 LABEL="com.kanbanos.embed-bridge"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -65,8 +72,9 @@ sleep 2
 if [ -f "$TOKEN_FILE" ]; then
   # Bearer via a curl config file (0600, removed on exit) so the token
   # never appears in curl's argv/ps output; -f fails on HTTP >= 400.
+  CFG=""
+  trap 'if [ -n "${CFG:-}" ]; then rm -f "$CFG"; fi' EXIT
   CFG=$(mktemp)
-  trap 'rm -f "$CFG"' EXIT
   chmod 600 "$CFG"
   { printf 'header = "Authorization: Bearer '; tr -d ' \r\n\t' < "$TOKEN_FILE"; printf '"\n'; } > "$CFG"
   if health=$(curl -fsS -K "$CFG" "http://127.0.0.1:$PORT/bridge/health" 2>/dev/null); then

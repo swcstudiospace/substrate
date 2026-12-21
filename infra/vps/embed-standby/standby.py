@@ -57,19 +57,30 @@ MODEL_NAME = DEFAULT_MODEL
 def _load_bearer_token() -> str:
     # LINK_TOKEN_FILE is the cross-platform name (desktop installs on
     # macOS/Windows/Linux/VPS all use it); BEARER_TOKEN_FILE is the legacy
-    # fallback for existing Mac/VPS embeds deploys.
-    path = os.environ.get("LINK_TOKEN_FILE", "") or os.environ.get("BEARER_TOKEN_FILE", "")
-    if path:
+    # fallback for existing Mac/VPS embeds deploys. Try each in order: a
+    # configured-but-missing or empty LINK file must not shadow a valid
+    # legacy BEARER_TOKEN_FILE (fresh LINK path + existing legacy deploy).
+    candidates = []
+    for name in ("LINK_TOKEN_FILE", "BEARER_TOKEN_FILE"):
+        path = os.environ.get(name, "")
+        if path and path not in candidates:
+            candidates.append(path)
+    for path in candidates:
         try:
             with open(path, encoding="utf-8") as fh:
-                return "".join(fh.read().split())
+                token = "".join(fh.read().split())
         except OSError as exc:
             # Graceful degradation (pre-existing behaviour): a configured
             # but not-yet-created token file on a fresh install must not
             # crash-loop the process under launchd/systemd KeepAlive.
-            # Warn (path/error only, never the token) and fall back to
-            # BEARER_TOKEN, or '' (hellos refused) when that is unset too.
-            print(f"warning: cannot read token file {path!r}: {exc.strerror or exc}; falling back to BEARER_TOKEN", file=sys.stderr, flush=True)
+            # Warn (path/error only, never the token) and fall through to
+            # the next candidate / BEARER_TOKEN, or '' (hellos refused)
+            # when those are unset too.
+            print(f"warning: cannot read token file {path!r}: {exc.strerror or exc}; falling back to next token source", file=sys.stderr, flush=True)
+            continue
+        if token:
+            return token
+        print(f"warning: token file {path!r} is empty; falling back to next token source", file=sys.stderr, flush=True)
     return "".join(os.environ.get("BEARER_TOKEN", "").split())
 
 BEARER_TOKEN = _load_bearer_token()
@@ -884,7 +895,18 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return
         if urlsplit(self.path).path in ("/bridge/health", "/bridge/health/"):
             with _BRIDGE_STATE_LOCK:
-                live = _BRIDGE_LIVE.get("wfile") is not None
+                # Mirror _bridge_dispatch's dispatchability exactly: a
+                # wfile alone is not live if send_lock is missing or its
+                # lock was poisoned by a mid-frame timeout (dispatch
+                # would fail fast/503). Registration precedes the hello
+                # ack, but the ack holds send_lock, so a dispatch
+                # snapshotting here still queues behind the ack.
+                send_lock = _BRIDGE_LIVE.get("send_lock")
+                live = (
+                    _BRIDGE_LIVE.get("wfile") is not None
+                    and send_lock is not None
+                    and send_lock not in _BRIDGE_POISONED_LOCKS
+                )
             self._send_json(200, {
                 "status": "ok",
                 "live_bridge": live,

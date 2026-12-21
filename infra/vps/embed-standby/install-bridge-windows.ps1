@@ -13,6 +13,14 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
+if ($Port -lt 1 -or $Port -gt 65535) { throw "Port must be 1-65535, got $Port" }
+foreach ($pathValue in @($StandbyPath, $TokenFile)) {
+  # These paths are interpolated into a generated single-quoted wrapper;
+  # newline/control chars would break out of the literal (doubling ''
+  # covers ', and $/backtick are inert inside single quotes).
+  if ($pathValue -match "[\r\n\x00-\x1f]") { throw "path contains control/newline characters: $pathValue" }
+}
+
 if (-not (Test-Path $StandbyPath)) { throw "standby.py not found at $StandbyPath (pass -StandbyPath)" }
 if (-not (Test-Path $TokenFile)) {
   Write-Warning "token file missing at $TokenFile - create it or hellos will be refused"
@@ -29,14 +37,21 @@ $workDir = Split-Path $StandbyPath
 # Scheduler hands a task started in the same logon, so the bridge could
 # start tokenless and refuse all hellos on first install until re-logon.
 $wrapper = Join-Path $workDir "run-bridge.ps1"
+if ($python.Source -match "[\r\n\x00-\x1f]") { throw "python path contains control/newline characters: $($python.Source)" }
+# Single-quoted literals: doubling '' is the only escape needed ($ and
+# backtick are inert there); Start-Process -ArgumentList array form
+# quotes $standbyLiteral correctly when it contains spaces.
 $tokenLiteral = $TokenFile -replace "'", "''"
 $pythonLiteral = $python.Source -replace "'", "''"
 $standbyLiteral = $StandbyPath -replace "'", "''"
-@"
+$wrapperContent = @"
 `$env:LINK_TOKEN_FILE = '$tokenLiteral'
 `$p = Start-Process -FilePath '$pythonLiteral' -ArgumentList @('$standbyLiteral', '--host', '127.0.0.1', '--port', '$Port', '--bridge-only') -PassThru -Wait
 exit `$p.ExitCode
-"@ | Set-Content -Path $wrapper -Encoding utf8
+"@
+# Write UTF-8 without BOM: Set-Content -Encoding utf8 emits a BOM on
+# Windows PowerShell 5.1, which can corrupt the wrapper's first token.
+[System.IO.File]::WriteAllText($wrapper, $wrapperContent, (New-Object System.Text.UTF8Encoding $false))
 $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
 $action = New-ScheduledTaskAction -Execute $powershell `
   -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wrapper`"" -WorkingDirectory $workDir
