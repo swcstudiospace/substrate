@@ -73,6 +73,14 @@ describe("phase_entry", () => {
 		expect(body["cost"]).toMatchObject({ samples: 2, median_usd: 0.2, mean_usd: 0.2, tokens_median: 200 });
 	});
 
+	test("a target with no repository recalls only candidates with no repository, never another repository's loops", async () => {
+		const loops: Loops = { t1: { nodes: { "t1/execute": null } }, c1: { nodes: { "c1/execute": "completed" } }, c2: { repo: "owner/a", nodes: { "c2/execute": "completed" } } };
+		const { substrate } = world(loops);
+		const reply = await substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute" });
+		expect(reply.status).toBe(200);
+		expect((reply.body["similar"] as Array<{ graph_id: string }>).map((row) => row.graph_id)).toEqual(["c1"]);
+	});
+
 	test("limit bounds the recall; a loop of another repository is not recalled", async () => {
 		const { substrate } = world(LOOPS);
 		const one = await substrate.phaseEntryReply(OMP, { graph_id: "t1", node_id: "t1/execute", limit: 1 });

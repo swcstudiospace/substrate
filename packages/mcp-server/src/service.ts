@@ -5175,19 +5175,22 @@ export class Substrate {
 			for (const candidate of recent) {
 				if (similar.length >= parsed.limit) break;
 				if (candidate.graph_id === parsed.graph_id) continue;
-				if (target.repo !== null && candidate.repo !== target.repo) continue;
-				if ((await this.scopedGraphRefusal("phase_entry", caller.surface, candidate.graph_id)) !== null) continue;
+				if (candidate.repo !== target.repo) continue;
 				const view = await this.index.getGraph(candidate.graph_id);
 				if (!view) continue;
+				if (this.config.repoScope.enforced) {
+					const repo = scopeRepoId(view.repo ?? null);
+					if (repo === "" || !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) continue;
+				}
 				const match = matchSimilarNode(view.nodes.map((node) => node.node_id), parsed.node_id);
 				if (match === null) continue;
 				const matched = view.nodes.find((node) => node.node_id === match.node_id);
 				const row: SimilarPhase = { graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: candidate.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null };
 				if (this.greptime !== null) {
 					try {
-						const { health, truncated } = await this.loopHealthOf(candidate.graph_id, {});
+						const { health } = await this.loopHealthOf(candidate.graph_id, {});
 						const nodeHealth = health.nodes.find((node) => node.node_id === match.node_id);
-						if (!truncated && nodeHealth) Object.assign(row, { cost_usd: nodeHealth.cost_usd, tokens: nodeHealth.tokens, executions: nodeHealth.executions, reworks: nodeHealth.reworks, convergence: health.convergence });
+						if (nodeHealth) Object.assign(row, { cost_usd: nodeHealth.cost_usd, tokens: nodeHealth.tokens, executions: nodeHealth.executions, reworks: nodeHealth.reworks, convergence: health.convergence });
 					} catch (cause) {
 						process.stderr.write(`[substrate] phase entry spend for ${candidate.graph_id} unreadable: ${redact(String(cause))}\n`);
 					}
