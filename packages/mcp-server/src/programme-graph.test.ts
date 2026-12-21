@@ -22,6 +22,9 @@ describe("foldMembers", () => {
 		expect(foldMembers([row(a), row(a, true), row(a)], "p1")).toEqual([a]);
 		expect(foldMembers([{ surface: "omp", ts: "t", payload: { action: "programme.member", programme_id: "p1", graph_id: "bad id" } }], "p1")).toEqual([]);
 		expect(foldMembers([row(member("p1", "g1", "p1/execute", "implement")), row(member("p1", "g1", "p1/execute", "review"))], "p1")).toEqual([member("p1", "g1", "p1/execute", "review")]);
+		// F4: the same graph under two phase nodes is one membership; the latest note wins, and retracting under either phase node removes it.
+		expect(foldMembers([row(member("p1", "g1", "p1/execute", "implement")), row(member("p1", "g1", "p1/review", "review"))], "p1")).toEqual([member("p1", "g1", "p1/review", "review")]);
+		expect(foldMembers([row(member("p1", "g1", "p1/execute")), row(member("p1", "g1", "p1/review"), true)], "p1")).toEqual([]);
 		expect(memberKey(a)).toContain("g1");
 	});
 });
@@ -44,6 +47,10 @@ describe("estateFrontier", () => {
 		expect(estate.waiting).toEqual([{ graph_id: "g1", waiting_on: ["g2"] }]);
 		expect(estate.counts).toEqual({ members: 3, landed: 1, frontier_nodes: 3, blocked_nodes: 1 });
 		expect(estateFrontier([]).counts.members).toBe(0);
+		// F4: a graph appearing twice contributes its nodes, landed entry and counts only once.
+		const dup = estateFrontier([mf(member("p", "g1", "p/execute"), { ready: ["g1/plan"] }), mf(member("p", "g1", "p/review"), { ready: ["g1/plan"] }), mf(member("p", "g2"), { landed: true })]);
+		expect(dup.frontier).toEqual([{ graph_id: "g1", node_id: "g1/plan", phase_node: "p/execute" }]);
+		expect(dup.counts).toEqual({ members: 2, landed: 1, frontier_nodes: 1, blocked_nodes: 0 });
 	});
 
 	test("only on enables", () => {

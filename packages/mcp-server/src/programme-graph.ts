@@ -2,10 +2,10 @@
  * Graph-native programme memory (Substrate 40 F27): a programme is a graph; its member loops are registered against it,
  * and the live frontier is computed across the whole estate of members.
  *
- * A membership is declared by an authenticated surface as one reserved `programme.member` note on the single chain
- * `programme-members`: member loop `graph_id` executes programme node `node_id` (optional) in role `role` (optional);
- * `removed: true` retracts one. The latest note per membership wins. Both the programme graph and the member graph must
- * exist and their repositories must be granted.
+ * A membership is declared by an authenticated surface as one reserved `programme.member` note on the per-programme chain
+ * `programme-members:<programme_id>`: member loop `graph_id` executes programme node `node_id` (optional) in role `role` (optional);
+ * `removed: true` retracts one. One membership per loop per programme: the latest note for a `graph_id` wins (its phase node
+ * and role replace the earlier ones). Both the programme graph and the member graph must exist and their repositories must be granted.
  *
  * The estate frontier folds each member's own frontier (from the shared graph frontier computation) into one answer:
  * every ready node in every member loop, every blocked node with its blockers, the members that have landed outright,
@@ -15,7 +15,9 @@
  */
 export const PROGRAMME_ACTION = "programme.member";
 export const PROGRAMME_SESSION = "programme-members";
-/** The newest membership notes read to fold the standing set. */
+/** The chain of one programme's membership notes, so one programme's churn cannot push another's standing declarations out of the read window. */
+export const programmeSessionOf = (programmeId: string): string => `${PROGRAMME_SESSION}:${programmeId}`;
+/** The newest membership notes of one programme read to fold its standing set; a full window is reported as `window_full`, never silently folded. */
 export const PROGRAMME_WINDOW = 500;
 /** The most members one frontier answer evaluates. */
 export const PROGRAMME_MEMBERS_MAX = 100;
@@ -32,7 +34,8 @@ export interface Member {
 	role: string | null;
 }
 
-export const memberKey = (m: Member): string => `${m.programme_id}\u0000${m.graph_id}\u0000${m.node_id ?? ""}`;
+/** One membership per loop per programme, whatever phase node it was first declared under; the latest note's phase node and role win. */
+export const memberKey = (m: Member): string => `${m.programme_id}\u0000${m.graph_id}`;
 
 const GRAPH_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
@@ -102,7 +105,11 @@ export function estateFrontier(rows: readonly MemberFrontier[]): EstateFrontier 
 	const estate_blocked: EstateFrontier["estate_blocked"] = [];
 	const landed_members: string[] = [];
 	const waiting: EstateFrontier["waiting"] = [];
+	const seen = new Set<string>();
 	for (const row of rows) {
+		// One entry per loop: a graph declared twice must not double its frontier nodes or its counts.
+		if (seen.has(row.member.graph_id)) continue;
+		seen.add(row.member.graph_id);
 		if (row.landed) landed_members.push(row.member.graph_id);
 		for (const node of row.ready) frontier.push({ graph_id: row.member.graph_id, node_id: node, phase_node: row.member.node_id });
 		for (const blocked of row.blocked) estate_blocked.push({ graph_id: row.member.graph_id, node_id: blocked.node, blockers: [...blocked.blockers] });

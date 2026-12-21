@@ -167,7 +167,7 @@ import { FAILURE_ACTION, FAILURE_CLASSES, FAILURE_SESSION, FAILURE_WINDOW, type 
 import { matchSimilarNode, nodeSuffix, parsePhaseEntryInput, PHASE_ENTRY_SCAN, PHASE_ENTRY_WINDOW_MS, type SimilarPhase, summarizeSimilar } from "./phase-entry.ts";
 // phase-J8:end
 // phase-J10:begin
-import { estateFrontier, foldMembers, memberKey, type Member, type MemberFrontier, parseMember as parseMemberInput, PROGRAMME_ACTION, PROGRAMME_MEMBERS_MAX, PROGRAMME_SESSION, PROGRAMME_WINDOW } from "./programme-graph.ts";
+import { estateFrontier, foldMembers, memberKey, programmeSessionOf, type Member, type MemberFrontier, parseMember as parseMemberInput, PROGRAMME_ACTION, PROGRAMME_MEMBERS_MAX, PROGRAMME_WINDOW } from "./programme-graph.ts";
 import { frontier as computeFrontier } from "../../graph/src/frontier.ts";
 import { toFrontierGraph } from "./loop-graph-query.ts";
 // phase-J10:end
@@ -5232,11 +5232,11 @@ export class Substrate {
 	}
 	// phase-J8:end
 	// phase-J10:begin
-	/** The standing memberships of one programme, folded from the chain; null when the chain cannot be read. */
-	private async programmeMembersOf(programmeId: string): Promise<Member[] | null> {
-		const read = await this.queryEvents({ session_id: PROGRAMME_SESSION, order: "desc", include_payload: true, limit: PROGRAMME_WINDOW });
+	/** The standing memberships of one programme, folded from its own chain; null when the chain cannot be read. `truncated` when the window filled, so older notes may be missing from the fold. */
+	private async programmeMembersOf(programmeId: string): Promise<{ members: Member[]; truncated: boolean } | null> {
+		const read = await this.queryEvents({ session_id: programmeSessionOf(programmeId), order: "desc", include_payload: true, limit: PROGRAMME_WINDOW });
 		if (read.error !== undefined) return null;
-		return foldMembers(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })), programmeId);
+		return { members: foldMembers(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })), programmeId), truncated: read.truncated };
 	}
 
 	/**
@@ -5250,9 +5250,14 @@ export class Substrate {
 		const parsed = parseMemberInput(input);
 		if (!parsed.ok) return { status: 400, body: { ok: false, error: "programme-graph.invalid", problem: parsed.problem } };
 		const member = parsed.member;
-		for (const id of [member.programme_id, member.graph_id]) {
-			const gate = await this.scopedGraphRefusal("programme_member", caller.surface, id);
-			if (gate !== null && !(parsed.removed && id === member.graph_id && gate.body.error === "graph-repo-unresolved")) return { status: 403, body: gate.body };
+		const legs = [member.programme_id, member.graph_id];
+		const gates = [await this.scopedGraphRefusal("programme_member", caller.surface, legs[0] as string), await this.scopedGraphRefusal("programme_member", caller.surface, legs[1] as string)];
+		for (const [at, gate] of gates.entries()) {
+			if (gate === null) continue;
+			const other = gates[1 - at];
+			// A retraction may name a vanished graph on either leg, or a member in a repository the caller is no longer granted — but only when the other leg passes or has itself vanished.
+			if (parsed.removed && (gate.body.error === "graph-repo-unresolved" || (at === 1 && gate.body.error === "repo-not-granted")) && (other === null || other.body.error === "graph-repo-unresolved")) continue;
+			return { status: 403, body: gate.body };
 		}
 		if (this.index === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the index is not configured" } };
 		return this.withSessionTurn("programme-member", async () => {
@@ -5262,12 +5267,13 @@ export class Substrate {
 					if (!programme || !loop) return { status: 404, body: { ok: false, error: "not-found", problem: "both the programme and the member loop must exist" } };
 					if (member.node_id !== null && !programme.nodes.some((node) => node.node_id === member.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of programme_id" } };
 				}
-				const standing = await this.programmeMembersOf(member.programme_id);
-				if (standing === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+				const folded = await this.programmeMembersOf(member.programme_id);
+				if (folded === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+				const standing = folded.members;
 				const existing = standing.find((entry) => memberKey(entry) === memberKey(member));
 				const present = existing !== undefined;
 				if (parsed.removed ? !present : existing !== undefined && existing.role === member.role) return { status: 200, body: { ok: true, deduplicated: true, standing: present } };
-				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `programme member ${parsed.removed ? "removed" : "declared"}: ${member.graph_id} in ${member.programme_id}`, session_id: PROGRAMME_SESSION, graph_id: member.programme_id, payload: { action: PROGRAMME_ACTION, programme_id: member.programme_id, graph_id: member.graph_id, node_id: member.node_id, role: member.role, removed: parsed.removed, ...(parsed.reason === null ? {} : { reason: redact(parsed.reason) }) } });
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `programme member ${parsed.removed ? "removed" : "declared"}: ${member.graph_id} in ${member.programme_id}`, session_id: programmeSessionOf(member.programme_id), graph_id: member.programme_id, payload: { action: PROGRAMME_ACTION, programme_id: member.programme_id, graph_id: member.graph_id, node_id: member.node_id, role: member.role, removed: parsed.removed, ...(parsed.reason === null ? {} : { reason: redact(parsed.reason) }) } });
 				if (!written.stored) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the membership could not be stored" } };
 				return { status: 200, body: { ok: true, deduplicated: false, standing: !parsed.removed } };
 			} catch (cause) {
@@ -5290,15 +5296,15 @@ export class Substrate {
 		if (this.index === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the index is not configured" } };
 		try {
 			if (!(await this.index.getGraph(input.programme_id))) return { status: 404, body: { ok: false, error: "not-found", problem: "programme_id is not a known graph" } };
-			const members = await this.programmeMembersOf(input.programme_id);
-			if (members === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+			const folded = await this.programmeMembersOf(input.programme_id);
+			if (folded === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+			const members = folded.members;
 			let deps: Dependency[] = [];
 			if (this.config.loopDependencies !== "off") {
 				const standing = await this.standingDependencies();
 				if (standing === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the cross-loop dependencies could not be read" } };
 				deps = standing;
 			}
-			const memberIds = new Set(members.map((member) => member.graph_id));
 			const eligible: Array<{ member: Member; view: { nodes: Array<{ node_id: string; state: string | null }>; edges: Array<{ from_node: string; to_node: string; kind: string }> } }> = [];
 			const missing: string[] = [];
 			let hidden = 0;
@@ -5339,13 +5345,13 @@ export class Substrate {
 				const waitingOn: string[] = [];
 				if (!landed && deps.length > 0) {
 					const evaluated = evaluateDependencies(depsByGraph.get(member.graph_id) ?? [], member.graph_id, null, targetStates).evaluated;
-					for (const target of [...new Set(evaluated.filter((e) => e.status !== "met" && memberIds.has(e.dependency.on_graph) && targetGranted.get(e.dependency.on_graph) === true).map((e) => e.dependency.on_graph))].sort()) waitingOn.push(target);
+					for (const target of [...new Set(evaluated.filter((e) => e.status !== "met" && evaluatedIds.has(e.dependency.on_graph) && targetStates.has(e.dependency.on_graph) && targetGranted.get(e.dependency.on_graph) === true).map((e) => e.dependency.on_graph))].sort()) waitingOn.push(target);
 				}
 				const blocked = live.blocked.map((entry) => ({ node: entry.node, blockers: entry.blockers.map((blocker) => blocker.node) }));
 				rows.push({ member, landed, nodes: view.nodes.length, ready: live.ready, blocked, waiting_on: waitingOn });
 				listed.push({ graph_id: member.graph_id, node_id: member.node_id, role: member.role, landed, ready: live.ready, blocked, waiting_on: waitingOn });
 			}
-			return { status: 200, body: { ok: true, programme_id: input.programme_id, members: listed, missing, hidden, ...estateFrontier(rows), truncated_members: eligible.length > PROGRAMME_MEMBERS_MAX, window: PROGRAMME_WINDOW } };
+			return { status: 200, body: { ok: true, programme_id: input.programme_id, members: listed, missing, hidden, ...estateFrontier(rows), truncated_members: eligible.length > PROGRAMME_MEMBERS_MAX, window: PROGRAMME_WINDOW, window_full: folded.truncated } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}

@@ -54,7 +54,7 @@ describe("programme_member", () => {
 		expect((await substrate.programmeMemberReply(OMP, input)).body).toMatchObject({ deduplicated: false, standing: true });
 		expect((await substrate.programmeMemberReply(OMP, input)).body).toMatchObject({ deduplicated: true });
 		expect(ledger.byAction("programme.member")).toHaveLength(1);
-		expect(ledger.byAction("programme.member")[0]).toMatchObject({ surface: "omp", session_id: "programme-members", graph_id: "p1" });
+		expect(ledger.byAction("programme.member")[0]).toMatchObject({ surface: "omp", session_id: "programme-members:p1", graph_id: "p1" });
 		expect((await substrate.programmeMemberReply(OMP, { ...input, remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
 		expect((await substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ counts: { members: 0 } });
 	});
@@ -77,6 +77,25 @@ describe("programme_member", () => {
 		delete loops["g3"];
 		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
 		expect((await substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ members: [], missing: [] });
+	});
+
+	test("F2: retraction naming a vanished programme, and a member in an ungranted repository, is allowed", async () => {
+		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] }, "owner/b": { checkouts: ["/tmp/b"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"], muse: ["owner/a", "owner/b"] }) };
+		const { substrate, loops } = world(LOOPS, scope);
+		await substrate.programmeMemberReply({ surface: "muse" }, { programme_id: "p1", graph_id: "gb" });
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "gb", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" });
+		delete loops["p1"];
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
+	});
+
+	test("F4: the same loop declared under two phase nodes is one member, counted once with its ready nodes once", async () => {
+		const { substrate } = world(LOOPS);
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", role: "implement" });
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/review", role: "review" });
+		const reply = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(reply.body).toMatchObject({ counts: { members: 1, frontier_nodes: 1 }, frontier: [{ graph_id: "g1", node_id: "g1/execute", phase_node: "p1/review" }], landed_members: [] });
+		expect(reply.body["members"]).toHaveLength(1);
 	});
 });
 
@@ -151,5 +170,32 @@ describe("programme_frontier", () => {
 		const reply = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
 		expect(reply.body).toMatchObject({ hidden: PROGRAMME_MEMBERS_MAX + 1, truncated_members: false });
 		expect((reply.body["members"] as Array<{ graph_id: string }>).map((m) => m.graph_id)).toEqual(["g1"]);
+	});
+
+	test("F3: waiting_on never names a member whose loop vanished (target state unknown)", async () => {
+		const { substrate, loops } = await declared({ SUBSTRATE_LOOP_DEPENDENCIES: "enforce" });
+		await substrate.loopDependencyDeclareReply(OMP, { graph_id: "g1", on_graph: "g3", on_node: "g3/a" });
+		delete loops["g3"];
+		const reply = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(reply.body).toMatchObject({ waiting: [], missing: ["g3"] });
+		const g1 = (reply.body["members"] as Array<{ graph_id: string; waiting_on: string[] }>).find((m) => m.graph_id === "g1");
+		expect(g1?.waiting_on).toEqual([]);
+	});
+
+	test("F1: another programme's churn beyond the window cannot drop this programme's memberships; a full own window is window_full", async () => {
+		const many: Loops = { ...structuredClone(LOOPS), p2: { repo: "owner/a", nodes: { "p2/execute": null } } };
+		for (let i = 0; i <= 500; i += 1) many[`x${i}`] = { repo: "owner/a", nodes: { [`x${i}/a`]: null } };
+		const { substrate } = world(many);
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" });
+		for (let i = 0; i <= 500; i += 1) await substrate.programmeMemberReply(OMP, { programme_id: "p2", graph_id: `x${i}` });
+		const reply = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(reply.body).toMatchObject({ window_full: false, counts: { members: 1 } });
+		expect((reply.body["members"] as Array<{ graph_id: string }>).map((m) => m.graph_id)).toEqual(["g1"]);
+		const own = world(LOOPS);
+		for (let i = 0; i < 251; i += 1) {
+			await own.substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3" });
+			await own.substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3", remove: true });
+		}
+		expect((await own.substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ window_full: true });
 	});
 });
