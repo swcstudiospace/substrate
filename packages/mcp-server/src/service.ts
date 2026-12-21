@@ -166,6 +166,11 @@ import { FAILURE_ACTION, FAILURE_CLASSES, FAILURE_SESSION, FAILURE_WINDOW, type 
 // phase-J8:begin
 import { matchSimilarNode, nodeSuffix, parsePhaseEntryInput, PHASE_ENTRY_SCAN, PHASE_ENTRY_WINDOW_MS, type SimilarPhase, summarizeSimilar } from "./phase-entry.ts";
 // phase-J8:end
+// phase-J10:begin
+import { estateFrontier, foldMembers, memberKey, type Member, type MemberFrontier, parseMember as parseMemberInput, PROGRAMME_ACTION, PROGRAMME_MEMBERS_MAX, PROGRAMME_SESSION, PROGRAMME_WINDOW } from "./programme-graph.ts";
+import { frontier as computeFrontier } from "../../graph/src/frontier.ts";
+import { toFrontierGraph } from "./loop-graph-query.ts";
+// phase-J10:end
 // phase-J9:begin
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
@@ -5226,6 +5231,102 @@ export class Substrate {
 		}
 	}
 	// phase-J8:end
+	// phase-J10:begin
+	/** The standing memberships of one programme, folded from the chain; null when the chain cannot be read. */
+	private async programmeMembersOf(programmeId: string): Promise<Member[] | null> {
+		const read = await this.queryEvents({ session_id: PROGRAMME_SESSION, order: "desc", include_payload: true, limit: PROGRAMME_WINDOW });
+		if (read.error !== undefined) return null;
+		return foldMembers(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })), programmeId);
+	}
+
+	/**
+	 * `programme_member` (J10, F27): registers a member loop in a programme graph — optionally as the loop executing one programme phase node (`node_id`) and in a `role` — or retracts one with
+	 * `remove: true`. One reserved `programme.member` note on the chain `programme-members`, attributed to the caller's surface; the latest note per membership wins. Both graphs must exist, a phase
+	 * node named must be a node of the programme, and both repositories must be granted.
+	 */
+	async programmeMemberReply(caller: { surface: Surface | null }, input: { programme_id?: unknown; graph_id?: unknown; node_id?: unknown; role?: unknown; remove?: unknown; reason?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.programmeGraph) return { status: 503, body: { ok: false, error: "programme-graph.disabled", problem: "programme graphs are off: set SUBSTRATE_PROGRAMME_GRAPH=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "programme-graph.unauthenticated", problem: "a programme membership is declared by an authenticated surface" } };
+		const parsed = parseMemberInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "programme-graph.invalid", problem: parsed.problem } };
+		const member = parsed.member;
+		for (const id of [member.programme_id, member.graph_id]) {
+			const gate = await this.scopedGraphRefusal("programme_member", caller.surface, id);
+			if (gate !== null) return { status: 403, body: gate.body };
+		}
+		if (this.index === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the index is not configured" } };
+		return this.withSessionTurn("programme-member", async () => {
+			try {
+				const [programme, loop] = [await this.index?.getGraph(member.programme_id), await this.index?.getGraph(member.graph_id)];
+				if (!programme || !loop) return { status: 404, body: { ok: false, error: "not-found", problem: "both the programme and the member loop must exist" } };
+				if (member.node_id !== null && !programme.nodes.some((node) => node.node_id === member.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of programme_id" } };
+				const standing = await this.programmeMembersOf(member.programme_id);
+				if (standing === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+				const present = standing.some((existing) => memberKey(existing) === memberKey(member));
+				if (parsed.removed ? !present : present) return { status: 200, body: { ok: true, deduplicated: true, standing: present } };
+				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `programme member ${parsed.removed ? "removed" : "declared"}: ${member.graph_id} in ${member.programme_id}`, session_id: PROGRAMME_SESSION, graph_id: member.programme_id, payload: { action: PROGRAMME_ACTION, programme_id: member.programme_id, graph_id: member.graph_id, node_id: member.node_id, role: member.role, removed: parsed.removed, ...(parsed.reason === null ? {} : { reason: redact(parsed.reason) }) } });
+				if (!written.stored) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the membership could not be stored" } };
+				return { status: 200, body: { ok: true, deduplicated: false, standing: !parsed.removed } };
+			} catch (cause) {
+				return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+			}
+		});
+	}
+
+	/**
+	 * `programme_frontier` (J10, F27): the live frontier across the estate: each member loop's ready and blocked nodes from the shared frontier computation over its index view, the members that landed
+	 * outright, the members whose loop no longer resolves, and — when cross-loop dependencies are on — the members held by an unmet dependency on another member. Members the caller is not granted are
+	 * counted (`hidden`), never named. At most {@link PROGRAMME_MEMBERS_MAX} members are evaluated; the newest {@link PROGRAMME_WINDOW} membership notes are read.
+	 */
+	async programmeFrontierReply(caller: { surface: Surface | null }, input: { programme_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.programmeGraph) return { status: 503, body: { ok: false, error: "programme-graph.disabled", problem: "programme graphs are off: set SUBSTRATE_PROGRAMME_GRAPH=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "programme-graph.unauthenticated", problem: "a programme frontier is read under an authenticated surface" } };
+		if (typeof input.programme_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.programme_id)) return { status: 400, body: { ok: false, error: "programme-graph.invalid", problem: "programme_id is required and must be a short graph id" } };
+		const gate = await this.scopedGraphRefusal("programme_frontier", caller.surface, input.programme_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the index is not configured" } };
+		try {
+			if (!(await this.index.getGraph(input.programme_id))) return { status: 404, body: { ok: false, error: "not-found", problem: "programme_id is not a known graph" } };
+			const members = await this.programmeMembersOf(input.programme_id);
+			if (members === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+			let deps: Dependency[] = [];
+			if (this.config.loopDependencies !== "off") {
+				const standing = await this.standingDependencies();
+				if (standing === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the cross-loop dependencies could not be read" } };
+				deps = standing;
+			}
+			const memberIds = new Set(members.map((member) => member.graph_id));
+			const rows: MemberFrontier[] = [];
+			const listed: Array<Record<string, unknown>> = [];
+			const missing: string[] = [];
+			let hidden = 0;
+			for (const member of members.slice(0, PROGRAMME_MEMBERS_MAX)) {
+				if ((await this.scopedGraphRefusal("programme_frontier", caller.surface, member.graph_id)) !== null) {
+					hidden += 1;
+					continue;
+				}
+				const view = await this.index.getGraph(member.graph_id);
+				if (!view) {
+					missing.push(member.graph_id);
+					continue;
+				}
+				const live = computeFrontier(toFrontierGraph({ graph_id: member.graph_id, nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) }), Date.now());
+				const waitingOn: string[] = [];
+				if (deps.length > 0) {
+					const evaluated = evaluateDependencies(deps, member.graph_id, null, await this.dependencyTargetStates(deps, member.graph_id, null)).evaluated;
+					const targets = [...new Set(evaluated.filter((e) => e.status !== "met" && memberIds.has(e.dependency.on_graph)).map((e) => e.dependency.on_graph))].sort();
+					for (const target of targets) if ((await this.scopedGraphRefusal("programme_frontier", caller.surface, target)) === null) waitingOn.push(target);
+				}
+				const blocked = live.blocked.map((entry) => ({ node: entry.node, blockers: entry.blockers.map((blocker) => blocker.node) }));
+				rows.push({ member, landed: view.nodes.length > 0 && live.terminal.length === view.nodes.length, nodes: view.nodes.length, ready: live.ready, blocked, waiting_on: waitingOn });
+				listed.push({ graph_id: member.graph_id, node_id: member.node_id, role: member.role, landed: view.nodes.length > 0 && live.terminal.length === view.nodes.length, ready: live.ready, blocked, waiting_on: waitingOn });
+			}
+			return { status: 200, body: { ok: true, programme_id: input.programme_id, members: listed, missing, hidden, ...estateFrontier(rows), truncated_members: members.length > PROGRAMME_MEMBERS_MAX, window: PROGRAMME_WINDOW } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J10:end
 
 	// phase-J9:begin
 	/** The standing dependencies, folded from the chain; null when the chain cannot be read. */

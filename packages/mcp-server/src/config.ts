@@ -97,6 +97,9 @@ import { failureModesFromEnv } from "./failure-modes.ts";
 // phase-J8:begin
 import { phaseEntryFromEnv } from "./phase-entry.ts";
 // phase-J8:end
+// phase-J10:begin
+import { programmeFromEnv } from "./programme-graph.ts";
+// phase-J10:end
 // phase-J9:begin
 import { type DependencyMode, dependencyModeFromEnv } from "./loop-dependencies.ts";
 // phase-J9:end
@@ -997,6 +1000,10 @@ export interface SubstrateConfig {
 	/** J8: memory-conditioned phase entry (F31). Off by default (`SUBSTRATE_PHASE_ENTRY`). */
 	phaseEntry: boolean;
 	// phase-J8:end
+	// phase-J10:begin
+	/** J10: graph-native programme memory (F27). Off by default (`SUBSTRATE_PROGRAMME_GRAPH`). */
+	programmeGraph: boolean;
+	// phase-J10:end
 	// phase-J9:begin
 	/** J9: cross-loop dependencies (F28). Off by default (`SUBSTRATE_LOOP_DEPENDENCIES`: shadow | enforce). */
 	loopDependencies: DependencyMode;
@@ -1903,6 +1910,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J8:begin
 		phaseEntry: phaseEntryFromEnv(env.SUBSTRATE_PHASE_ENTRY),
 		// phase-J8:end
+		// phase-J10:begin
+		programmeGraph: programmeFromEnv(env.SUBSTRATE_PROGRAMME_GRAPH),
+		// phase-J10:end
 		// phase-J9:begin
 		loopDependencies: dependencyModeFromEnv(env.SUBSTRATE_LOOP_DEPENDENCIES),
 		// phase-J9:end
