@@ -36,6 +36,30 @@ function world(env: Record<string, string> = {}, index: unknown = null) {
 	const substrate = new Substrate(loadConfig({ SUBSTRATE_LOOP_HEALTH: "on", ...env }), { index: index as never, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
 	return { substrate, ledger };
 }
+test("ui cards ride the reply only when SUBSTRATE_UI_CARDS is on", async () => {
+	const plain = world();
+	await landed(plain.substrate, "ut-card");
+	const off = await plain.substrate.loopHealthReply(OMP, { graph_id: "ut-card" });
+	expect(off.body["card"]).toBeUndefined();
+	const on = world({ SUBSTRATE_UI_CARDS: "on" });
+	await landed(on.substrate, "ut-card");
+	const reply = await on.substrate.loopHealthReply(OMP, { graph_id: "ut-card" });
+	expect(String(reply.body["card"])).toContain("**Loop health**");
+	expect(String(reply.body["card"])).toContain("ut-card");
+});
+
+test("a card formatting failure falls back to the plain reply, never a 503", async () => {
+	const on = world({ SUBSTRATE_UI_CARDS: "on" });
+	// A malformed health shape (no totals) makes loopHealthCard throw; the reply must still succeed without a card.
+	const malformed = { graph_id: "ut-card-bad", convergence: "progressing", halt: { advised: false, reason: null, node_id: null }, nodes: [], spend: { input_tokens: 0, output_tokens: 0, cost_usd: 0 }, spend_by_surface: {}, policy: { maxIterations: 5, churnLimit: 3, stallS: 3600 } };
+	(on.substrate as unknown as { loopHealthOf: unknown }).loopHealthOf = async () => ({ health: malformed, truncated: false });
+	const reply = await on.substrate.loopHealthReply(OMP, { graph_id: "ut-card-bad" });
+	expect(reply.status).toBe(200);
+	expect(reply.body).toMatchObject({ ok: true, convergence: "progressing" });
+	expect(reply.body["card"]).toBeUndefined();
+	expect(reply.body["error"]).toBeUndefined();
+});
+
 const churn = async (substrate: Substrate, graph: string) => {
 	await substrate.emit(transition(graph, "p1", 1, "PHASE_QUEUED", "PHASE_EXECUTING"));
 	for (let i = 0; i < 3; i++) {
