@@ -2242,6 +2242,10 @@ export class Substrate {
 	}
 	/** XFD-05: fed from the relay publish path when a payload carries an aggregate id plus a sequence number. */
 	private readonly fabricSequenceGaps = new SequenceGapDetector();
+	/** XFD-05: periodic/shutdown flush of a gap recorded on the last publish before the relay goes idle. */
+	private sequenceGapTimer: ReturnType<typeof setInterval> | null = null;
+	private sequenceGapSink: Publish | null = null;
+	private sequenceGapFlushing = false;
 	// phase-G8:begin
 	private readonly eventStream: StreamBackend | null;
 	private readonly streamStats: StreamStats = { appended: 0, failed: 0, last_error: null };
@@ -8267,7 +8271,33 @@ export class Substrate {
 	 * lands. Fail-soft: observing or flushing never breaks the publish itself. `handleDelivery` has no in-process
 	 * pull consumer to wire into (no production loop calls `NatsPlane.pull`); it remains the consumer-side library.
 	 */
+	/** Flushes any pending gap alert through the relay sink; fail-soft and re-entrancy-guarded (timer + shutdown). */
+	private async flushSequenceGaps(): Promise<void> {
+		if (this.sequenceGapSink === null || this.sequenceGapFlushing) return;
+		this.sequenceGapFlushing = true;
+		try {
+			const sink = this.sequenceGapSink;
+			await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
+				await sink(alertSubject, alert, key);
+			});
+		} catch (cause) {
+			process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+		} finally {
+			this.sequenceGapFlushing = false;
+		}
+	}
+
 	private withSequenceGapObservation(sink: Publish): Publish {
+		// The post-publish flush below alone strands a gap recorded on the last publish before the relay goes
+		// idle (or whose own publish/flush failed): no later publish arrives to flush it. A periodic timer (and
+		// the shutdown flush in stopFabricDataplane) guarantee it is eventually sent.
+		this.sequenceGapSink = sink;
+		if (this.sequenceGapTimer === null) {
+			this.sequenceGapTimer = setInterval(() => {
+				void this.flushSequenceGaps();
+			}, 60_000);
+			this.sequenceGapTimer.unref?.();
+		}
 		return async (subject, payload, msgId) => {
 			const record = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
 			const aggregate = record?.aggregate_id ?? record?.aggregate ?? record?.graph_id ?? record?.session_id;
@@ -8292,6 +8322,8 @@ export class Substrate {
 
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
+		this.sequenceGapTimer = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -8312,6 +8344,10 @@ export class Substrate {
 		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
+		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. Runs while the
+		// plane is still open; fail-soft inside flushSequenceGaps.
+		await this.flushSequenceGaps();
+		this.sequenceGapSink = null;
 		await this.natsPlane?.close();
 		this.natsPlane = null;
 	}

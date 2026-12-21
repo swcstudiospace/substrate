@@ -99,7 +99,7 @@ describe("ensureFabricStreamTemplate", () => {
 	});
 
 	test("the live adapter merges a patch over the broker's full current config on update", async () => {
-		const current = { name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 3, duplicate_window: 4, num_replicas: 1, created: "2026-01-01T00:00:00Z", state: { messages: 7 } };
+		const current = { name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 3, duplicate_window: 4, num_replicas: 1, max_msgs: 123, max_consumers: 7, placement: { cluster_name: "c1" }, created: "2026-01-01T00:00:00Z", state: { messages: 7 } };
 		let updated: Record<string, unknown> | null = null;
 		const fakeManager = {
 			streams: {
@@ -113,7 +113,8 @@ describe("ensureFabricStreamTemplate", () => {
 		await admin.update(FABRIC_STREAM_NAME, { max_msg_size: 1_048_576 });
 		// JetStream replaces the whole config, so every non-drifted writable field must survive the merge — and
 		// computed read-only fields (created/state) must be stripped, not echoed back to streams.update (F-16).
-		expect(updated).toMatchObject({ name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 1_048_576, duplicate_window: 4, num_replicas: 1 });
+		// Non-template writable fields the broker reported (max_msgs, max_consumers, placement) survive the merge.
+		expect(updated).toMatchObject({ name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 1_048_576, duplicate_window: 4, num_replicas: 1, max_msgs: 123, max_consumers: 7, placement: { cluster_name: "c1" } });
 		expect(updated).not.toHaveProperty("created");
 		expect(updated).not.toHaveProperty("state");
 	});

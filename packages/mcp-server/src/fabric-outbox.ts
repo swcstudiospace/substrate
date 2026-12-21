@@ -262,7 +262,10 @@ export class FabricOutbox {
 			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
 			let shedRecorded = 0;
 			for (const entry of shed) {
-				if (shedRecorded >= batch || this.clock() >= deadline) break;
+				// No deadline break here: rows counted as shed during the scan (which may have outlived the
+				// deadline in peekPending) must still get their recorded error, up to the batch bound — otherwise
+				// they are counted as deferred yet never recorded, unlike the wrap path.
+				if (shedRecorded >= batch) break;
 				if (entry.error === undefined) continue;
 				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
 				// Shed deferrals are not publish failures: no publish was attempted, so they must not inflate

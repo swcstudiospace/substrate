@@ -81,11 +81,14 @@ export class OutboxShedGate {
 		if (reading.authoritativeDepth !== undefined) this.authoritativeDepth = reading.authoritativeDepth;
 		if (reading.depth === null) return;
 		this.depth = reading.depth;
-		// Start on the total backlog. Resume on the non-shed (authoritative) backlog when this reading splits it out:
-		// shed derived rows stay pending and count toward the total, so resuming on the total could never happen
-		// while shedding is on if derived pending alone exceeded the resume level.
+		// Start and resume on the same metric: the non-shed (authoritative) backlog when this reading splits it
+		// out, else the total. Triggering on the total but resuming on the authoritative backlog would flap —
+		// with derived pending alone above the threshold and authoritative at/below resume, successive readings
+		// would shed, resume, shed, resume. Shed derived rows stay pending and count toward the total, so
+		// resuming on the total could never happen while shedding is on if derived pending alone exceeded
+		// the resume level either.
 		const resumeDepth = reading.authoritativeDepth !== undefined && reading.authoritativeDepth !== null ? reading.authoritativeDepth : reading.depth;
-		if (!this.depthShedding && reading.depth >= this.thresholdRows) this.depthShedding = true;
+		if (!this.depthShedding && resumeDepth >= this.thresholdRows) this.depthShedding = true;
 		else if (this.depthShedding && resumeDepth <= this.resumeRows) this.depthShedding = false;
 	}
 

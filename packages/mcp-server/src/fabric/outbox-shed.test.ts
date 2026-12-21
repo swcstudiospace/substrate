@@ -42,6 +42,12 @@ describe("OutboxShedGate", () => {
 		// Total stays above the resume level on shed derived rows alone, but the authoritative backlog drained.
 		gate.observe({ depth: 3_000, authoritativeDepth: 10 });
 		expect(gate.gauge()).toMatchObject({ shedding: false, authoritativeDepth: 10 });
+		// Re-observing the same still-deep total must not flap shedding back on: the trigger uses the same
+		// authoritative metric as the resume, so derived pending alone cannot re-trip it.
+		gate.observe({ depth: 3_000, authoritativeDepth: 10 });
+		expect(gate.gauge().shedding).toBe(false);
+		gate.observe({ depth: 3_000, authoritativeDepth: 10 });
+		expect(gate.gauge().shedding).toBe(false);
 	});
 
 	test("an unreadable depth keeps the last decision instead of guessing an empty backlog", () => {
@@ -253,8 +259,11 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		});
 		expect(store.peeks).toBe(1);
 		expect(published).toEqual([]);
-		expect(report).toMatchObject({ claimed: 0, published: 0, failed: 0 });
-		expect(store.outboxRows().every((row) => row.publishedAt === null && row.attempts === 0)).toBe(true);
+		// The deadline expired during the peek, but the two shed rows scanned in that page are counted in
+		// `shed` and must still be recorded (attempts/lastError), up to the batch bound — count and record agree.
+		expect(report).toMatchObject({ claimed: 0, published: 0, failed: 0, shed: 2 });
+		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0]);
+		expect(store.outboxRows().every((row) => row.publishedAt === null)).toBe(true);
 	});
 
 	test("a backlog read that fails keeps the last decision and the drain still runs", async () => {
