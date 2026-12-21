@@ -17,7 +17,10 @@ import {
 	steeringSessionPayload,
 	type StoredLeaf,
 	verifyChain,
+	typedFieldsOf,
+	TYPED_FIELDS_MARKER,
 } from "./event.ts";
+import { rowToEvent } from "./service.ts";
 import { DeadLetterStore, EventBuffer } from "./event-buffer.ts";
 import { REDACTED } from "./redact.ts";
 import { steeringSessionEvent } from "./planning/session-state.ts";
@@ -646,5 +649,88 @@ describe("chain leaves and the anchored head (D73-02, D73-03)", () => {
 		expect(() => headRecordsFromLeaves(blank, H10)).not.toThrow();
 		expect(headRecordsFromLeaves(blank, H10)).toBeNull();
 		expect(compareToAnchoredHead(intact, blank, head)).toMatchObject({ ok: false, kind: "stored-leaves-mismatch" });
+	});
+});
+
+describe("event contract v2 typed fields (Phase 1)", () => {
+	const typedBase = { surface: "omp" as const, kind: "note" as const, summary: "typed field probe", session_id: "s1" };
+	const typedInput = {
+		...typedBase,
+		graph_id: "g1",
+		node_id: "g1/execute",
+		payload: { action: "gate.assessment", outcome: "passed", item: "task-7", phase: "execute", parent_node_id: "g1/phase" },
+	};
+
+	test("promotion derives fields from the payload and stamps the marker", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		expect(event.action).toBe("gate.assessment");
+		expect(event.outcome).toBe("passed");
+		expect(event.item).toBe("task-7");
+		expect(event.phase_id).toBe("execute");
+		expect(event.parent_node_id).toBe("g1/phase");
+		expect(event.trace_id).toBe("g1");
+		expect(event.span_id).toBe("g1/execute");
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBe(true);
+		expect(event.payload["action"]).toBe("gate.assessment");
+	});
+
+	test("explicit input fields win and are written back into the payload", () => {
+		const event = normalizeEvent({ ...typedInput, action: "loop.transition", trace_id: "trace-9" }, null, undefined, { typedFields: true });
+		expect(event.action).toBe("loop.transition");
+		expect(event.trace_id).toBe("trace-9");
+		expect(event.payload["action"]).toBe("loop.transition");
+	});
+
+	test("off by default: no fields, no marker", () => {
+		const event = normalizeEvent(typedInput, null);
+		expect(event.action).toBeUndefined();
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBeUndefined();
+	});
+
+	test("non-strings are omitted and long values are bounded", () => {
+		const event = normalizeEvent({ ...typedBase, payload: { action: 42, outcome: "x".repeat(200) } }, null, undefined, { typedFields: true });
+		expect(event.action).toBeUndefined();
+		expect(event.outcome).toHaveLength(64);
+	});
+
+	test("typedFieldsOf is the shared derivation", () => {
+		expect(typedFieldsOf({ action: "a.b", phase: "verify" }, {}, "g", "n")).toEqual({ action: "a.b", phase_id: "verify", trace_id: "g", span_id: "n" });
+	});
+
+	const rowOf = (event: ReturnType<typeof normalizeEvent>) => ({
+		id: event.id,
+		ts: new Date(event.ts).getTime(),
+		surface: event.surface,
+		session_id: event.session_id,
+		graph_id: event.graph_id,
+		node_id: event.node_id,
+		linear_identifier: event.linear_identifier,
+		step: event.step,
+		repo: event.repo,
+		branch: event.branch,
+		actor: event.actor,
+		kind: event.kind,
+		summary: event.summary,
+		payload: JSON.stringify(event.payload),
+		hash: event.hash,
+		prev: event.prev,
+	});
+
+	test("a promoted event round-trips through rowToEvent with its hash intact", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.action).toBe("gate.assessment");
+		expect(restored.trace_id).toBe("g1");
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("a legacy event (no marker) reads with no typed fields and its hash verifies", () => {
+		const event = normalizeEvent(typedInput, null);
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.action).toBeUndefined();
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
 	});
 });

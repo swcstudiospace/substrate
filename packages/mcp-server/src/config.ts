@@ -170,6 +170,7 @@ import { trustWeightFromEnv } from "./trust-weight.ts";
 // phase-F9:end
 // phase-F3:begin
 import { memoryPushFromEnv, type MemoryPushSettings } from "./memory-push.ts";
+import { eventTypedFieldsFromEnv } from "./event.ts";
 // phase-F3:end
 // phase-117c:end
 
@@ -1034,6 +1035,10 @@ subgraphLibrary: boolean;
 	// phase-G11:begin
 	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
 	eventSchema: EventSchemaMode;
+	// phase-E1:begin
+	/** Phase 1 (E1/E2/E5): typed event fields promoted at ingest. Off by default (`SUBSTRATE_EVENT_TYPED_FIELDS`). */
+	eventTypedFields: boolean;
+	// phase-E1:end
 	// phase-G11:end
 	// phase-G19:begin
 	/** G19: scheduled reconciliation drills. Off by default (`SUBSTRATE_DRILLS`). */
@@ -1940,6 +1945,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J4:end
 		// phase-G11:begin
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
+		// phase-E1:begin
+		eventTypedFields: eventTypedFieldsFromEnv(env.SUBSTRATE_EVENT_TYPED_FIELDS),
+		// phase-E1:end
 		// phase-G11:end
 		// phase-G19:begin
 		drills: drillsFromEnv(env),

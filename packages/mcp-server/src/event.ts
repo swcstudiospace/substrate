@@ -27,6 +27,50 @@ export function canonicalJson(value: unknown): string {
 	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
+// phase-E1:begin
+/** Payload key stamped at ingest when typed-field promotion ran; readers derive typed fields only when it is present, so pre-promotion rows hash and read exactly as before. */
+export const TYPED_FIELDS_MARKER = "_typed_v2";
+
+/** `SUBSTRATE_EVENT_TYPED_FIELDS`: `on` enables typed-field promotion at ingest; anything else is off. */
+export function eventTypedFieldsFromEnv(raw: string | undefined): boolean {
+	return (raw?.trim().toLowerCase() ?? "") === "on";
+}
+
+export interface TypedEventFields {
+	action?: string;
+	outcome?: string;
+	item?: string;
+	phase_id?: string;
+	parent_node_id?: string;
+	trace_id?: string;
+	span_id?: string;
+}
+
+/**
+ * The typed v2 fields of an event: explicit input values win, then payload values, then the identity-spine
+ * fallbacks (trace = graph, span = node). Values are cleaned (redacted, bounded) exactly as stored fields are,
+ * so the same payload derives the same fields at write and at read. Non-strings and empties are omitted.
+ */
+export function typedFieldsOf(payload: Record<string, unknown>, explicit: Partial<Record<keyof TypedEventFields, unknown>>, graphId: string | null, nodeId: string | null): TypedEventFields {
+	const pick = (value: unknown, limit: number): string | undefined => {
+		if (typeof value !== "string") return undefined;
+		return clean(value, limit) ?? undefined;
+	};
+	const fields: TypedEventFields = {};
+	const put = (key: keyof TypedEventFields, value: string | undefined): void => {
+		if (value !== undefined) fields[key] = value;
+	};
+	put("action", pick(explicit.action ?? payload["action"], 128));
+	put("outcome", pick(explicit.outcome ?? payload["outcome"], 64));
+	put("item", pick(explicit.item ?? payload["item"], 256));
+	put("phase_id", pick(explicit.phase_id ?? payload["phase_id"] ?? payload["phase"], 128));
+	put("parent_node_id", pick(explicit.parent_node_id ?? payload["parent_node_id"], 200));
+	put("trace_id", pick(explicit.trace_id ?? payload["trace_id"] ?? graphId ?? undefined, 128));
+	put("span_id", pick(explicit.span_id ?? payload["span_id"] ?? nodeId ?? undefined, 128));
+	return fields;
+}
+// phase-E1:end
+
 export function sha256Hex(input: string): string {
 	return new Bun.CryptoHasher("sha256").update(input).digest("hex");
 }
@@ -45,6 +89,10 @@ export function eventHash(event: Omit<SubstrateEvent, "hash">): string {
 export interface NormalizeExtras {
 	seq?: number;
 	deterministicId?: boolean;
+	// phase-E1:begin
+	/** Phase 1 (E1/E2/E5): promote typed fields from the redacted payload and stamp the `_typed_v2` marker. */
+	typedFields?: boolean;
+	// phase-E1:end
 	// phase-G16:begin
 	/** G16: an id the caller derived (a batch's per-position id); wins over both the random and the deterministic form. */
 	id?: string;
@@ -513,7 +561,11 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	};
 	// phase-G4:begin
 	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
-	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body };
+	// phase-E1:begin
+	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
+	if (extras.typedFields === true) body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...typed };
+	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body, ...typed };
+	// phase-E1:end
 	// phase-G4:end
 
 	return { ...unhashed, hash: eventHash(unhashed) };

@@ -607,6 +607,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-G15:end
 	// phase-G11:begin
 	{ name: "SUBSTRATE_EVENT_SCHEMA", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits of registered (kind, action) pairs are not checked against their payload schema and no mismatch notes are written; events_schemas still lists the registry", readBy: "mcp-server/config.ts, mcp-server/event-schema.ts", documented: false, doc: "docs/event-schema.md" },
+	{ name: "SUBSTRATE_EVENT_TYPED_FIELDS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events carry no typed v2 fields and no _typed_v2 marker", readBy: "mcp-server/config.ts, mcp-server/event.ts, mcp-server/service.ts", documented: false, doc: "docs/event-contract-v2.md" },
 	// phase-G11:end
 	// phase-G14:begin
 	{ name: "SUBSTRATE_EVENT_ACK", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_ack and events_acks are not registered and event.ack notes are never written", readBy: "mcp-server/config.ts, mcp-server/event-ack.ts", documented: false, doc: "docs/event-ack.md" },

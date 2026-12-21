@@ -202,7 +202,7 @@ import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-pl
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
 // phase-G16:begin
-import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN } from "./event.ts";
+import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN, TYPED_FIELDS_MARKER, typedFieldsOf } from "./event.ts";
 // phase-G16:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
@@ -656,7 +656,7 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	} catch {
 		payload = {};
 	}
-	return {
+	const event: SubstrateEvent = {
 		id: String(row.id),
 		// The chain hashed an ISO string; Greptime returns epoch millis.
 		ts: new Date(Number(row.ts)).toISOString(),
@@ -675,6 +675,8 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 		hash: String(row.hash),
 		prev: text(row.prev),
 	};
+	// phase-E1: derive typed fields only for rows stamped at ingest, so pre-promotion rows keep their exact hashed shape.
+	return payload[TYPED_FIELDS_MARKER] === true ? { ...event, ...typedFieldsOf(payload, {}, event.graph_id, event.node_id) } : event;
 }
 
 /**
@@ -5838,7 +5840,7 @@ export class Substrate {
 			const session = sessions[index] ?? null;
 			const tip = session === null ? undefined : tips.get(session);
 			try {
-				const event = normalizeEvent(inputs[index] as EventInput, tip?.prev ?? null, { key: null }, { id: ids[index] as string, ...(tip?.seq === undefined ? {} : { seq: tip.seq }) });
+				const event = normalizeEvent(inputs[index] as EventInput, tip?.prev ?? null, { key: null }, { id: ids[index] as string, ...(tip?.seq === undefined ? {} : { seq: tip.seq }), ...(this.config.eventTypedFields ? { typedFields: true } : {}) });
 				events.push(event);
 				if (session !== null && tip !== undefined) tips.set(session, { prev: event.hash, seq: tip.seq === undefined ? undefined : tip.seq + 1 });
 			} catch (cause) {
@@ -6085,7 +6087,7 @@ export class Substrate {
 			}
 		}
 		// phase-G5:end
-		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, { ...(seq === undefined ? {} : { seq }), ...(this.config.eventIdDeterministic ? { deterministicId: true } : {}) });
+		const event = normalizeEvent(input, prev, idem === null ? undefined : { key: idem.key }, { ...(seq === undefined ? {} : { seq }), ...(this.config.eventIdDeterministic ? { deterministicId: true } : {}), ...(this.config.eventTypedFields ? { typedFields: true } : {}) });
 		// phase-G5:begin
 		if (seq !== undefined && sessionId !== null) this.rememberSeq(sessionId, event.hash, seq);
 		if (seqError !== null) {
