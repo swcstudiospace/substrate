@@ -11,6 +11,7 @@ import socket
 import struct
 import sys
 import tempfile
+import time
 import threading
 import unittest
 
@@ -428,8 +429,9 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertIsNotNone(lock_before)
             sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": TOKEN}).encode()))
             opcode, payload = _read_frame(sock)
+            # Post-greet hello is an ordinary frame, not a re-auth/ack.
             ack = json.loads(payload.decode())
-            self.assertEqual(ack["type"], "link.hello.ack")
+            self.assertEqual(ack["type"], "link.received")
             self.assertTrue(ack["accepted"])
             with standby._BRIDGE_STATE_LOCK:
                 self.assertIs(standby._BRIDGE_LIVE["send_lock"], lock_before)
@@ -456,6 +458,8 @@ class BridgeEndpointTest(unittest.TestCase):
             bad_replies = [
                 {"type": "link.dispatch.result", "error": "boom"},  # extra/error field, no text
                 {"type": "link.dispatch.result", "text": "x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)},
+                {"type": "link.dispatch.result", "text": ""},  # empty content
+                {"type": "link.dispatch.result", "text": "", "ok": True},  # ok:true, no content
             ]
             for bad in bad_replies:
                 result = {}
@@ -594,7 +598,7 @@ class BridgeEndpointTest(unittest.TestCase):
                 thread.join(timeout=10)
             sock.close()
 
-    def test_repeat_hello_auth_failure_close_uses_send_lock(self):
+    def test_repeat_hello_wrong_auth_is_ordinary_frame_not_close(self):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
@@ -608,8 +612,9 @@ class BridgeEndpointTest(unittest.TestCase):
             finally:
                 live_send_lock.release()
             opcode, payload = _read_frame(sock)
-            self.assertEqual(opcode, 0x8)
-            self.assertEqual(struct.unpack("!H", payload[:2])[0], 1008)
+            # Wrong-auth repeat hello post-greet: ordinary frame, no 1008.
+            self.assertEqual(opcode, 0x1)
+            self.assertEqual(json.loads(payload.decode())["type"], "link.received")
         finally:
             sock.close()
 
@@ -628,6 +633,57 @@ class BridgeEndpointTest(unittest.TestCase):
             thread.join(timeout=10)
             self.assertEqual(result["value"][0], 200)
             self.assertEqual(result["value"][1]["reply"]["text"], text)
+        finally:
+            sock.close()
+
+    def test_bridge_dispatch_timeout_sanity(self):
+        for raw, expected in (("0", 30.0), ("-5", 30.0), ("abc", 30.0), ("inf", 30.0),
+                              ("99999", 120.0), ("0.5", 0.5), ("2", 2.0)):
+            os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = raw
+            self.assertEqual(standby._bridge_dispatch_timeout_s(), expected, raw)
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "nan"
+        self.assertEqual(standby._bridge_send_timeout_s(), 5.0)
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "99999"
+        self.assertEqual(standby._bridge_send_timeout_s(), 30.0)
+
+    def test_try_send_frame_stuck_write_times_out_and_releases_lock(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        release = threading.Event()
+
+        class BlockingWfile:
+            def write(self, data):
+                release.wait(timeout=5)
+
+            def flush(self):
+                pass
+
+        lock = threading.Lock()
+        start = time.monotonic()
+        try:
+            sent = standby._try_send_frame(BlockingWfile(), lock, 0x1, b"x", None)
+        finally:
+            release.set()
+        self.assertFalse(sent)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertTrue(lock.acquire(timeout=1))
+        lock.release()
+
+    def test_stray_hello_lock_timeout_keeps_reader_alive(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            with standby._BRIDGE_STATE_LOCK:
+                live_lock = standby._BRIDGE_LIVE["send_lock"]
+            self.assertTrue(live_lock.acquire(timeout=5))
+            try:
+                sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": "wrong"}).encode()))
+                time.sleep(0.6)  # beyond send timeout: ack dropped, reader survives
+            finally:
+                live_lock.release()
+            sock.sendall(_masked_frame(0x9, b"ping-2"))
+            opcode, payload = _read_frame(sock)
+            self.assertEqual((opcode, payload), (0xA, b"ping-2"))
         finally:
             sock.close()
 

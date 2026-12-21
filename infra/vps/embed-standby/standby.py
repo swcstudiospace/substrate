@@ -85,16 +85,26 @@ _BRIDGE_REPLY_KEYS = {"type", "id", "text", "ok"}
 
 def _bridge_dispatch_timeout_s() -> float:
     try:
-        return float(os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S", "30"))
-    except ValueError:
+        value = float(os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S", "30"))
+    except (TypeError, ValueError):
         return 30.0
+    # 0/negative/non-finite would make Event.wait return immediately and
+    # spuriously 504 every dispatch; fall back to the sane default. A huge
+    # value is clamped so a misconfigured env cannot hang the handler
+    # thread indefinitely.
+    if not math.isfinite(value) or value <= 0:
+        return 30.0
+    return min(value, 120.0)
 
 
 def _bridge_send_timeout_s() -> float:
     try:
-        return max(0.1, float(os.environ.get("BRIDGE_SEND_TIMEOUT_S", "5")))
-    except ValueError:
+        value = float(os.environ.get("BRIDGE_SEND_TIMEOUT_S", "5"))
+    except (TypeError, ValueError):
         return 5.0
+    if not math.isfinite(value):
+        return 5.0
+    return min(30.0, max(0.1, value))
 
 
 def _bridge_reply_valid(msg) -> bool:
@@ -111,27 +121,66 @@ def _bridge_reply_valid(msg) -> bool:
     if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
         return False
     text = msg.get("text")
-    if not isinstance(text, str) or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
+    # Empty text is a failed/empty bridge response, not a successful
+    # dispatch: reject it (incl. ok:true replies carrying no content) so the
+    # caller gets 502 instead of a 200 with no output.
+    if not isinstance(text, str) or not text or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
         return False
     return "ok" not in msg or isinstance(msg["ok"], bool)
 
 
-def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
-    """Send one frame under send_lock, bounding lock acquisition only.
+def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> bool:
+    """Run _ws_send_frame bounded by _bridge_send_timeout_s().
 
-    Acquisition is bounded by _bridge_send_timeout_s(); on timeout return
-    False instead of queueing behind a stuck writer. The shared socket
-    timeout is never mutated here: reader and writer threads share one
-    socket, so shortening it for a write would let the reader's next recv
-    inherit the short timeout and spuriously disconnect. `sock` is kept
-    for call-site compatibility and ignored. OSError from the write
-    propagates to the caller.
+    The write runs on a daemon worker waited on with that timeout, so the
+    write itself (not just lock acquisition) is bounded: a stuck/full
+    socket buffer cannot hold send_lock indefinitely. The shared socket
+    timeout is never mutated — shortening it for a write would let the
+    reader's next recv inherit the short timeout and spuriously
+    disconnect. On timeout the socket is shut down to unblock a real
+    stuck writer, and False is returned; an abandoned fake writer is a
+    daemon thread. OSError from the write propagates to the caller.
+    """
+    errors: list = []
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            _ws_send_frame(wfile, opcode, payload)
+        except BaseException as exc:  # propagated on the calling thread
+            errors.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    if done.wait(_bridge_send_timeout_s()):
+        if errors:
+            raise errors[0]
+        return True
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is not None:
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
+    worker.join(timeout=0.25)
+    return False
+
+
+def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
+    """Send one frame under send_lock, bounding acquisition and the write.
+
+    Both are bounded by _bridge_send_timeout_s(): on lock-acquisition or
+    write timeout return False instead of queueing behind (or becoming) a
+    stuck writer holding send_lock. OSError from the write propagates to
+    the caller. See _send_frame_with_timeout for why the socket timeout
+    is never mutated.
     """
     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
         return False
     try:
-        _ws_send_frame(wfile, opcode, payload)
-        return True
+        return _send_frame_with_timeout(wfile, opcode, payload, sock)
     finally:
         send_lock.release()
 
@@ -215,6 +264,10 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
     if reply is not None:
         if reply.get("ok") is False:
             return 502, {"ok": False, "error": "bridge dispatch failed", "id": dispatch_id, "reply": reply}
+        # Defense in depth (validation already rejects these): never
+        # surface an empty-content reply as a successful dispatch.
+        if not isinstance(reply.get("text"), str) or not reply.get("text"):
+            return 502, {"error": "invalid bridge reply"}
         return 200, {"ok": True, "id": dispatch_id, "reply": reply}
     if invalid:
         return 502, {"error": "invalid bridge reply"}
@@ -457,12 +510,12 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     continue
                 text = bytes(fragments)
                 fragments.clear()
-                _peek = None
-                try:
-                    _peek = json.loads(text.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    _peek = None
-                if not greeted or (isinstance(_peek, dict) and _peek.get("type") == "link.hello"):
+                # Peek-parse only pre-greeting: post-greet frames are parsed
+                # once below, and a stray/replayed link.hello is an ordinary
+                # frame — never a re-auth trigger that can tear down the
+                # live registration (or make this sole reader abort itself
+                # contending for send_lock) mid-connection.
+                if not greeted:
                     greeted = True
                     if not self._bridge_hello_ok(text):
                         # Generic refusal: never echo the presented token.
@@ -490,8 +543,8 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     # and the ack: a dispatch may snapshot the live state as
                     # soon as it is registered, but it must acquire this
                     # same lock to write, so the ack always reaches the
-                    # bridge before any link.dispatch. A repeat hello must
-                    # never orphan the lock an in-flight dispatch is holding.
+                    # bridge before any link.dispatch. The ack write itself
+                    # is timeout-bounded like every other writer (F-1).
                     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
                         return
                     try:
@@ -506,13 +559,15 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                 # connection's single lock instead of swapping.
                                 _BRIDGE_LIVE["send_lock"] = send_lock
                                 _BRIDGE_LIVE["sock"] = self.connection
-                        _ws_send_frame(
+                        if not _send_frame_with_timeout(
                             self.wfile,
                             0x1,
                             json.dumps(
                                 {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
                             ).encode("utf-8"),
-                        )
+                            self.connection,
+                        ):
+                            return
                     except OSError:
                         return
                     finally:
@@ -564,8 +619,9 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         )
                     except OSError:
                         return
-                    if not sent:
-                        return
+                    # link.received is a best-effort ack: on send_lock
+                    # timeout drop it and keep reading instead of this sole
+                    # reader aborting a live connection on writer contention.
         except OSError:
             return
         finally:
