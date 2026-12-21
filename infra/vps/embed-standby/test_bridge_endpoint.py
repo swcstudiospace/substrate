@@ -95,6 +95,10 @@ class BridgeEndpointTest(unittest.TestCase):
         self._prev_send_timeout = os.environ.get("BRIDGE_SEND_TIMEOUT_S")
 
     def tearDown(self):
+        # Drain any background dispatch/reader threads from this test
+        # BEFORE restoring the timeout env vars they re-read per call,
+        # so a lingering thread cannot observe the next test's values.
+        self._wait_no_live_bridge()
         for name, prev in (
             ("BRIDGE_DISPATCH_TIMEOUT_S", self._prev_dispatch_timeout),
             ("BRIDGE_SEND_TIMEOUT_S", self._prev_send_timeout),
@@ -103,7 +107,6 @@ class BridgeEndpointTest(unittest.TestCase):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = prev
-        self._wait_no_live_bridge()
 
     def _connect(self):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
@@ -793,6 +796,88 @@ class BridgeEndpointTest(unittest.TestCase):
             time.sleep(0.05)
         with standby._BRIDGE_STATE_LOCK:
             self.assertNotIn(send_lock, standby._BRIDGE_POISONED_LOCKS)
+
+    def test_poison_laid_mid_write_survives_successful_send(self):
+        # External poison landing during a healthy write must not be
+        # pruned by that writer's finally, or a later send on the same
+        # connection would resurrect the dead lock and write again.
+        lock = threading.Lock()
+
+        class PoisoningWfile:
+            def __init__(self, send_lock):
+                self.send_lock = send_lock
+                self.writes = 0
+
+            def write(self, data):
+                self.writes += 1
+                standby._poison_bridge_connection(self, self.send_lock)
+
+            def flush(self):
+                pass
+
+        wfile = PoisoningWfile(lock)
+        try:
+            self.assertTrue(standby._try_send_frame(wfile, lock, 0x1, b"hi", None))
+            self.assertTrue(standby._is_lock_poisoned(lock))
+            self.assertFalse(standby._try_send_frame(wfile, lock, 0x1, b"again", None))
+            self.assertEqual(wfile.writes, 1)
+        finally:
+            standby._discard_poisoned_lock(lock)
+
+    def test_in_lock_poisoned_check_does_not_discard_poison(self):
+        # Poison present at the in-lock check: the finally releases the
+        # lock but must keep the poison entry (disconnect prunes it).
+        lock = threading.Lock()
+        wfile = object()
+        standby._poison_bridge_connection(wfile, lock)
+        real_check = standby._is_lock_poisoned
+        calls = []
+
+        def fake_check(send_lock):
+            calls.append(send_lock)
+            # Miss poison at the pre-acquire checks, see it in-lock.
+            return False if len(calls) <= 2 else real_check(send_lock)
+
+        standby._is_lock_poisoned = fake_check
+        try:
+            self.assertFalse(standby._try_send_frame(wfile, lock, 0x1, b"x", None))
+        finally:
+            standby._is_lock_poisoned = real_check
+            try:
+                self.assertTrue(real_check(lock))
+                self.assertTrue(lock.acquire(timeout=1))  # finally released it
+                lock.release()
+            finally:
+                standby._discard_poisoned_lock(lock)
+
+    def test_poison_shuts_down_socket(self):
+        class RecordingSock:
+            def __init__(self):
+                self.shutdown_calls = []
+
+            def shutdown(self, how):
+                self.shutdown_calls.append(how)
+
+        sock = RecordingSock()
+        lock = threading.Lock()
+        try:
+            standby._poison_bridge_connection(object(), lock, sock)
+            self.assertEqual(sock.shutdown_calls, [socket.SHUT_RDWR])
+            self.assertTrue(standby._is_lock_poisoned(lock))
+        finally:
+            standby._discard_poisoned_lock(lock)
+
+    def test_ping_at_max_frame_size_is_ponged_not_disconnected(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            payload = b"p" * standby.WS_MAX_FRAME_BYTES
+            sock.sendall(_masked_frame(0x9, payload))
+            opcode, echoed = _read_frame(sock)
+            self.assertEqual(opcode, 0xA)
+            self.assertEqual(echoed, payload)
+        finally:
+            sock.close()
 
 
 if __name__ == "__main__":

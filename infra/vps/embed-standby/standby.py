@@ -80,9 +80,17 @@ _BRIDGE_PENDING: dict = {}
 # abandoned writer's frame. Held by identity; locks are per-connection.
 # Every access is under _BRIDGE_STATE_LOCK, and entries are pruned when
 # the owning connection's writer is finished (disconnect cleanup, the
-# release-after-worker daemon, or the releasing sender's finally) so a
-# long-lived process cannot accumulate locks without bound.
+# release-after-worker daemon, or the sender that poisoned it once its
+# own worker is finished) so a long-lived process cannot accumulate
+# locks without bound. A sender must never prune poison it did not lay
+# (poisoned-check and success returns): that would resurrect a dead
+# connection's lock for later writers on the same connection.
 _BRIDGE_POISONED_LOCKS: set = set()
+
+# One bound shared by the read and send sides: a frame the reader
+# accepts must always be sendable back (e.g. as a pong), never rejected
+# by a second, divergent literal on the write side.
+WS_MAX_FRAME_BYTES = 1_048_576
 
 
 def _is_lock_poisoned(send_lock) -> bool:
@@ -204,14 +212,22 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     return sent
 
 
-def _poison_bridge_connection(wfile, send_lock) -> None:
+def _poison_bridge_connection(wfile, send_lock, sock=None) -> None:
     """Mark this connection dead after a mid-frame timeout/error.
 
-    Poisons send_lock (no later writer may reuse it and interleave a
-    second frame into the abandoned writer's), clears the live
-    registration if it is still this connection/generation, and fails
-    its pending dispatches promptly. Caller must not hold the state lock.
+    Best-effort shuts down sock (when given) to unblock a writer stuck
+    on a full socket buffer and wake the reader. Poisons send_lock (no
+    later writer may reuse it and interleave a second frame into the
+    abandoned writer's), clears the live registration if it is still
+    this connection/generation, and fails its pending dispatches
+    promptly. Caller must not hold the state lock.
     """
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is not None:
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_POISONED_LOCKS.add(send_lock)
         if _BRIDGE_LIVE.get("wfile") is wfile and _BRIDGE_LIVE.get("send_lock") is send_lock:
@@ -270,6 +286,14 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
         if send_lock.acquire(timeout=min(0.05, remaining)):
             break
     transferred = False
+    # Prune in the finally ONLY poison this call laid once its own
+    # worker is finished. The poisoned-check and success returns must
+    # not prune: poison there was laid by another thread (possibly
+    # while an abandoned writer still owns the lock), and discarding
+    # it would let a later writer on this connection resurrect the
+    # dead lock and interleave with that writer. Disconnect cleanup
+    # and the release daemon prune those entries once safe.
+    discard_poison = False
     try:
         if _is_lock_poisoned(send_lock):
             return False
@@ -277,7 +301,8 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
             sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
         except BaseException:
             try:
-                _poison_bridge_connection(wfile, send_lock)
+                _poison_bridge_connection(wfile, send_lock, sock)
+                discard_poison = True  # worker finished synchronously
             except BaseException:
                 pass
             raise
@@ -286,20 +311,24 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
             # whatever happens below, the finally block must not release
             # send_lock while the abandoned worker may still be writing.
             transferred = True
+            poisoned_ok = False
             try:
-                _poison_bridge_connection(wfile, send_lock)
+                _poison_bridge_connection(wfile, send_lock, sock)
+                poisoned_ok = True
             except BaseException:
                 pass
             if worker is not None and worker.is_alive():
                 _release_lock_after_worker(worker, send_lock)
             else:
                 transferred = False  # worker finished; finally releases
+                discard_poison = poisoned_ok
             return False
         return True
     finally:
         if not transferred:
             send_lock.release()
-            _discard_poisoned_lock(send_lock)
+            if discard_poison:
+                _discard_poisoned_lock(send_lock)
 
 
 def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
@@ -428,7 +457,7 @@ def _ws_read_frame(rfile):
         if len(raw) < 8:
             return None
         length = struct.unpack("!Q", raw)[0]
-    if length > 1_048_576:
+    if length > WS_MAX_FRAME_BYTES:
         return None
     mask_key = rfile.read(4) if masked else b""
     if masked and len(mask_key) < 4:
@@ -442,7 +471,7 @@ def _ws_read_frame(rfile):
 
 
 def _ws_send_frame(wfile, opcode: int, payload: bytes) -> None:
-    if len(payload) > 1_048_576:
+    if len(payload) > WS_MAX_FRAME_BYTES:
         raise OSError("frame too large")
     header = bytes([0x80 | opcode])
     if len(payload) < 126:
@@ -673,6 +702,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
                         return
                     ack_lock_transferred = False
+                    # Same prune rule as _try_send_frame: only poison
+                    # this ack laid with its worker finished may be
+                    # pruned here; success must not discard poison
+                    # laid externally mid-ack.
+                    ack_discard_poison = False
                     try:
                         with _BRIDGE_STATE_LOCK:
                             if _BRIDGE_LIVE.get("wfile") is not self.wfile:
@@ -698,7 +732,8 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             # Poison + clear live/fail pendings promptly;
                             # the outer finally cleanup is idempotent.
                             try:
-                                _poison_bridge_connection(self.wfile, send_lock)
+                                _poison_bridge_connection(self.wfile, send_lock, self.connection)
+                                ack_discard_poison = True  # worker finished synchronously
                             except BaseException:
                                 pass
                             raise
@@ -712,21 +747,25 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             # ownership before poisoning/probing the worker
                             # so the finally cannot release under it.
                             ack_lock_transferred = True
+                            poisoned_ok = False
                             try:
-                                _poison_bridge_connection(self.wfile, send_lock)
+                                _poison_bridge_connection(self.wfile, send_lock, self.connection)
+                                poisoned_ok = True
                             except BaseException:
                                 pass
                             if ack_worker is not None and ack_worker.is_alive():
                                 _release_lock_after_worker(ack_worker, send_lock)
                             else:
                                 ack_lock_transferred = False
+                                ack_discard_poison = poisoned_ok
                             return
                     except OSError:
                         return
                     finally:
                         if not ack_lock_transferred:
                             send_lock.release()
-                            _discard_poisoned_lock(send_lock)
+                            if ack_discard_poison:
+                                _discard_poisoned_lock(send_lock)
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None
