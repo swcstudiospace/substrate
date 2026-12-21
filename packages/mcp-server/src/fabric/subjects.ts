@@ -165,10 +165,21 @@ function validSnapshot(snapshot: unknown): boolean {
 	// to unregistered/authoritative-by-default for resolveSubject consumers. Presence alone is not enough: a
 	// same/higher-version snapshot must not reclassify a static subject either — pin `class` and `legacy` for
 	// every static entry, so e.g. `fabric.lease.claim`/`fabric.ledger.event.` can never become `derived` remotely.
-	return FABRIC_SUBJECTS.every((entry) => {
+	if (!FABRIC_SUBJECTS.every((entry) => {
 		const remote = bySubject.get(entry.subject);
 		return remote !== undefined && remote.class === entry.class && remote.legacy === entry.legacy;
-	});
+	})) return false;
+	// An extra exact or longer-family entry is preferred by resolveSubject over a static family, so it must not
+	// reclassify subjects the static registry already classifies: probe a member of the extra entry under the
+	// static registry and refuse when that class differs.
+	const staticSubjects = new Set(FABRIC_SUBJECTS.map((entry) => entry.subject));
+	for (const entry of bySubject.values()) {
+		if (staticSubjects.has(entry.subject)) continue;
+		const probe = entry.subject.endsWith(".") ? `${entry.subject}probe` : entry.subject;
+		const resolved = resolveSubject(probe);
+		if (resolved !== null && resolved.class !== entry.class) return false;
+	}
+	return true;
 }
 
 /**

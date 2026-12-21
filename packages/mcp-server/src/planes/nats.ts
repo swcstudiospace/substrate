@@ -417,7 +417,8 @@ export async function connectNatsPort(options: {
 					streamSequence: message.info.streamSequence,
 					...(messageId !== undefined && messageId !== "" ? { messageId } : {}),
 					ack: async () => message.ack(),
-					nak: async (delayMs?: number) => message.nak(delayMs),
+					// JsMsg.nak's delay is in nanoseconds; NatsDelivery.nak's is milliseconds.
+					nak: async (delayMs?: number) => message.nak(delayMs === undefined ? undefined : delayMs * 1_000_000),
 					term: async () => message.term(),
 				});
 			}

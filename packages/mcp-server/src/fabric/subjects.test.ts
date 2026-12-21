@@ -265,6 +265,26 @@ describe("SubjectRegistryCache (fail-open snapshot)", () => {
 		}
 	});
 
+	test("a snapshot adding an exact or longer-family entry that reclasses a static family member is refused (F-2)", async () => {
+		for (const extra of [
+			{ subject: "fabric.ledger.event.note", class: "derived" as const, legacy: false, summary: "extra exact" },
+			{ subject: "fabric.ledger.event.note.", class: "derived" as const, legacy: false, summary: "extra family" },
+		]) {
+			const c = cache(async () => ({ version: 9, entries: [...FABRIC_SUBJECTS, extra] }), { t: 0 });
+			await c.refresh();
+			expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
+		}
+	});
+
+	test("a snapshot adding an entry under a static family with the same class is still served", async () => {
+		const c = cache(
+			async () => ({ version: 9, entries: [...FABRIC_SUBJECTS, { subject: "fabric.ledger.event.note", class: "authoritative" as const, legacy: false, summary: "extra exact" }] }),
+			{ t: 0 },
+		);
+		await c.refresh();
+		expect(c.view()).toMatchObject({ source: "snapshot", status: "ok", version: 9 });
+	});
+
 	test("a snapshot older than the loaded one never downgrades the registry (F-5)", async () => {
 		let current: SubjectRegistrySnapshot = snapshot;
 		const c = cache(async () => current, { t: 0 });

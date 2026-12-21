@@ -2245,7 +2245,7 @@ export class Substrate {
 	/** XFD-05: periodic/shutdown flush of a gap recorded on the last publish before the relay goes idle. */
 	private sequenceGapTimer: ReturnType<typeof setInterval> | null = null;
 	private sequenceGapSink: Publish | null = null;
-	private sequenceGapFlushing = false;
+	private sequenceGapFlushPromise: Promise<void> | null = null;
 	// phase-G8:begin
 	private readonly eventStream: StreamBackend | null;
 	private readonly streamStats: StreamStats = { appended: 0, failed: 0, last_error: null };
@@ -8276,17 +8276,29 @@ export class Substrate {
 	 */
 	/** Flushes any pending gap alert through the relay sink; fail-soft and re-entrancy-guarded (timer + shutdown). */
 	private async flushSequenceGaps(): Promise<void> {
-		if (this.sequenceGapSink === null || this.sequenceGapFlushing) return;
-		this.sequenceGapFlushing = true;
+		if (this.sequenceGapSink === null) return;
+		// A caller that arrives mid-flush (timer, post-publish, or the shutdown flush in stopFabricDataplane)
+		// awaits the in-flight flush instead of returning early, then flushes again for any gap that arrived
+		// after that flush peeked, so shutdown cannot null the sink or close the plane under a live publish.
+		if (this.sequenceGapFlushPromise !== null) {
+			await this.sequenceGapFlushPromise;
+			return this.flushSequenceGaps();
+		}
+		const sink = this.sequenceGapSink;
+		const flushing = (async () => {
+			try {
+				await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
+					await sink(alertSubject, alert, key);
+				});
+			} catch (cause) {
+				process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			}
+		})();
+		this.sequenceGapFlushPromise = flushing;
 		try {
-			const sink = this.sequenceGapSink;
-			await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
-				await sink(alertSubject, alert, key);
-			});
-		} catch (cause) {
-			process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			await flushing;
 		} finally {
-			this.sequenceGapFlushing = false;
+			if (this.sequenceGapFlushPromise === flushing) this.sequenceGapFlushPromise = null;
 		}
 	}
 
