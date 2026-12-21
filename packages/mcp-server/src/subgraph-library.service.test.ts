@@ -119,10 +119,11 @@ describe("the library", () => {
 		await landed(substrate, "ut-b", ["ut-b/plan"]);
 		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-1", name: "ship-flow", description: "v1" });
 		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-b", name: "ship-flow", description: "v2" });
-		expect((await substrate.subgraphListReply({ surface: "muse" }, {})).body).toMatchObject({ total: 1, subgraphs: [{ name: "ship-flow", repo: "owner/b", description: "v2" }] });
-		expect(((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/b");
+		expect((await substrate.subgraphListReply({ surface: "muse" }, {})).body).toMatchObject({ total: 2, subgraphs: [{ name: "ship-flow", repo: "owner/a", description: "v1" }, { name: "ship-flow", repo: "owner/b", description: "v2" }] });
+		expect(((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/a");
+		expect(((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/a");
 		expect((await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-n", name: "n-flow" })).status).toBe(403);
-		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(404);
-		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(200);
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(200);
+		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", graph_id: "ut-10", repo: "owner/a" })).status).toBe(200);
 	});
 });

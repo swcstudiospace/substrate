@@ -175,7 +175,7 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
 // phase-J11:begin
-import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry } from "./subgraph-library.ts";
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry } from "./subgraph-library.ts";
 // phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
@@ -5467,11 +5467,34 @@ export class Substrate {
 	// phase-J9:end
 
 	// phase-J11:begin
-	/** The library as this surface may see it: folded from the chain, entries of repositories the caller is not granted left out and counted; null when the chain cannot be read. */
+	/** The entry a name resolves to for this caller: the earliest-published visible repository's entry, so a later same-name publish from another granted repository never shadows it. */
+	private subgraphEntryOf(entries: readonly SubgraphEntry[], name: string): SubgraphEntry | undefined {
+		return entries.filter((candidate) => candidate.name === name).sort((a, b) => (a.published_at < b.published_at ? -1 : a.published_at > b.published_at ? 1 : String(a.repo) < String(b.repo) ? -1 : 1))[0];
+	}
+
+	/**
+	 * The library as this surface may see it: folded per (repository, name) from a paged read of the chain (up to
+	 * {@link SUBGRAPH_WINDOW} notes, so one repository's flood cannot evict another's entries), entries of
+	 * repositories the caller is not granted left out and counted; null when the chain cannot be read.
+	 */
 	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number } | null> {
-		const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_WINDOW });
-		if (read.error !== undefined) return null;
-		const folded = foldSubgraphLibrary(inChainOrder(read.events).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
+		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
+		const seen = new Set<string>();
+		let after: string | undefined;
+		for (let page = 0; page < Math.ceil(SUBGRAPH_WINDOW / SUBGRAPH_PAGE); page += 1) {
+			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, ...(after === undefined ? {} : { after }) });
+			if (read.error !== undefined) return null;
+			let fresh = 0;
+			for (const event of read.events) {
+				if (seen.has(event.id)) continue;
+				seen.add(event.id);
+				fresh += 1;
+				collected.push(event);
+			}
+			if (fresh === 0 || read.events.length < SUBGRAPH_PAGE || read.next_cursor === undefined) break;
+			after = read.next_cursor;
+		}
+		const folded = foldSubgraphLibrary(inChainOrder(collected).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
 		const entries: SubgraphEntry[] = [];
 		let hidden = 0;
 		for (const entry of folded) {
@@ -5509,6 +5532,13 @@ export class Substrate {
 				const { health, truncated } = await this.loopHealthOf(parsed.graph_id, {});
 				if (truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
 				if (health.convergence !== "converged") return { status: 409, body: { ok: false, error: "subgraph.not-converged", problem: `only a converged loop can be published; this one is ${health.convergence}` } };
+				const declared = new Set(view.nodes.map((node) => node.node_id));
+				if (view.nodes.some((node) => !node.node_id.startsWith(`${parsed.graph_id}/`)) || view.steps.some((step) => !declared.has(step.node_id)) || view.edges.some((edge) => !declared.has(edge.from_node) || !declared.has(edge.to_node))) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must carry this graph's own prefixed node ids" } };
+				const libraryNow = await this.subgraphLibraryOf(caller.surface as Surface);
+				if (libraryNow !== null) {
+					const sameRepo = libraryNow.entries.filter((candidate) => candidate.repo === (view.repo ?? null));
+					if (!sameRepo.some((candidate) => candidate.name === parsed.name) && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
+				}
 				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
 				if (!written.stored) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the subgraph could not be stored" } };
 				return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length } };
@@ -5541,7 +5571,7 @@ export class Substrate {
 		try {
 			const library = await this.subgraphLibraryOf(caller.surface);
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
-			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
+			const entry = this.subgraphEntryOf(library.entries, parsed.name);
 			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			return { status: 200, body: { ok: true, subgraph: entry } };
 		} catch (cause) {
@@ -5562,7 +5592,7 @@ export class Substrate {
 		try {
 			const library = await this.subgraphLibraryOf(caller.surface);
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
-			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
+			const entry = this.subgraphEntryOf(library.entries, parsed.name);
 			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			if (entry.repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			if (entry.repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, entry.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };

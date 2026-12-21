@@ -4,8 +4,9 @@
  *
  * A publish captures one converged loop graph (its nodes, steps and edges) as a named template, in one reserved
  * `subgraph.publish` note on the single chain `subgraph-library`, attributed to the publishing surface. The newest
- * publish per name is the entry. Instantiating an entry registers a fresh graph: node ids that carried the source
- * graph's prefix are rewritten onto the new graph's, states reset to pending, steps and edges carried over.
+ * publish per (repository, name) is the entry, so one repository's publish never replaces another repository's
+ * template of the same name. Instantiating an entry registers a fresh graph: every node id is rewritten onto the
+ * new graph's prefix, states reset to pending, steps and edges carried over.
  *
  * Pure: the input checks, the fold and the template rewrite. `SUBSTRATE_SUBGRAPH_LIBRARY=on` registers the tools.
  */
@@ -13,8 +14,12 @@ import type { NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
-/** The newest publish notes read to fold the library. */
-export const SUBGRAPH_WINDOW = 200;
+/** The most publish notes read (paged) to fold the library. */
+export const SUBGRAPH_WINDOW = 2000;
+/** One page of the paged library read. */
+export const SUBGRAPH_PAGE = 200;
+/** The most distinct names one repository may hold in the folded library. */
+export const SUBGRAPH_PER_REPO_MAX = 50;
 /** The most nodes one publish may capture. */
 export const SUBGRAPH_NODES_MAX = 200;
 /** The most edges one publish may capture. */
@@ -23,6 +28,7 @@ export const SUBGRAPH_EDGES_MAX = 500;
 export const NAME_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 const GRAPH_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 
 /** `SUBSTRATE_SUBGRAPH_LIBRARY`: `on` enables the library tools; anything else is off. */
 export function subgraphFromEnv(raw: string | undefined): boolean {
@@ -92,32 +98,49 @@ export interface SubgraphRow {
 export const SUBGRAPH_STEPS_MAX = 200;
 const SUBGRAPH_EDGE_KINDS = new Set(["requires", "blocks", "gated_by", "depends", "loopback"]);
 
+/** A template node id: bounded, well-formed, and carrying the source graph's own prefix with a non-empty suffix. */
+function ownNodeId(id: unknown, source: string): string | null {
+	if (typeof id !== "string" || !NODE_RE.test(id)) return null;
+	const prefix = `${source}/`;
+	return id.startsWith(prefix) && id.length > prefix.length ? id : null;
+}
+
 function templateOf(p: Record<string, unknown>, surface: string, ts: string): SubgraphEntry | null {
 	const name = p["name"];
 	const source = p["source_graph"];
 	if (typeof name !== "string" || !NAME_RE.test(name) || typeof source !== "string" || !GRAPH_RE.test(source)) return null;
+	const rawNodes = Array.isArray(p["nodes"]) ? p["nodes"] : [];
+	const rawSteps = Array.isArray(p["steps"]) ? p["steps"] : [];
+	const rawEdges = Array.isArray(p["edges"]) ? p["edges"] : [];
+	if (rawNodes.length > SUBGRAPH_NODES_MAX || rawSteps.length > SUBGRAPH_STEPS_MAX || rawEdges.length > SUBGRAPH_EDGES_MAX) return null;
 	const nodes: SubgraphNode[] = [];
-	for (const raw of Array.isArray(p["nodes"]) ? p["nodes"] : []) {
+	const declared = new Set<string>();
+	for (const raw of rawNodes) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const node = raw as Record<string, unknown>;
-		if (typeof node["node_id"] !== "string" || node["node_id"] === "") continue;
-		nodes.push({ node_id: node["node_id"], state: typeof node["state"] === "string" ? (node["state"] as NodeState) : null });
+		const nodeId = ownNodeId(node["node_id"], source);
+		if (nodeId === null || declared.has(nodeId)) continue;
+		declared.add(nodeId);
+		nodes.push({ node_id: nodeId, state: typeof node["state"] === "string" ? (node["state"] as NodeState) : null });
 	}
+	if (nodes.length === 0) return null;
 	const steps: SubgraphStep[] = [];
-	for (const raw of Array.isArray(p["steps"]) ? p["steps"] : []) {
+	for (const raw of rawSteps) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const step = raw as Record<string, unknown>;
-		if (typeof step["node_id"] !== "string" || step["node_id"] === "" || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0) continue;
-		steps.push({ node_id: step["node_id"], step: step["step"] });
+		const nodeId = ownNodeId(step["node_id"], source);
+		if (nodeId === null || !declared.has(nodeId) || typeof step["step"] !== "number" || !Number.isInteger(step["step"]) || step["step"] < 0 || step["step"] > 10000) continue;
+		steps.push({ node_id: nodeId, step: step["step"] });
 	}
 	const edges: SubgraphEdge[] = [];
-	for (const raw of Array.isArray(p["edges"]) ? p["edges"] : []) {
+	for (const raw of rawEdges) {
 		if (typeof raw !== "object" || raw === null) continue;
 		const edge = raw as Record<string, unknown>;
-		if (typeof edge["from_node"] !== "string" || edge["from_node"] === "" || typeof edge["to_node"] !== "string" || edge["to_node"] === "" || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) continue;
-		edges.push({ from_node: edge["from_node"], to_node: edge["to_node"], kind: edge["kind"] });
+		const from = ownNodeId(edge["from_node"], source);
+		const to = ownNodeId(edge["to_node"], source);
+		if (from === null || to === null || !declared.has(from) || !declared.has(to) || typeof edge["kind"] !== "string" || !SUBGRAPH_EDGE_KINDS.has(edge["kind"])) continue;
+		edges.push({ from_node: from, to_node: to, kind: edge["kind"] });
 	}
-	if (nodes.length === 0 || nodes.length > SUBGRAPH_NODES_MAX || steps.length > SUBGRAPH_STEPS_MAX || edges.length > SUBGRAPH_EDGES_MAX) return null;
 	return {
 		name,
 		source_graph: source,
@@ -131,24 +154,46 @@ function templateOf(p: Record<string, unknown>, surface: string, ts: string): Su
 	};
 }
 
-/** The library, newest publish per name, rows oldest first. A malformed or oversized publish is skipped, never trusted. */
+/**
+ * The library, newest publish per (repository, name), rows oldest first, at most {@link SUBGRAPH_PER_REPO_MAX}
+ * entries per repository (the newest). A malformed or oversized publish is skipped, never trusted, so one
+ * repository flooding the shared chain cannot evict another repository's entries from the fold.
+ */
 export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
-	const byName = new Map<string, SubgraphEntry>();
+	const byKey = new Map<string, { entry: SubgraphEntry; seq: number }>();
+	let seq = 0;
 	for (const row of rows) {
+		seq += 1;
 		if (row.payload["action"] !== SUBGRAPH_ACTION) continue;
 		const entry = templateOf(row.payload, row.surface, row.ts);
-		if (entry !== null) byName.set(entry.name, entry);
+		if (entry !== null) byKey.set(`${entry.repo ?? ""}\0${entry.name}`, { entry, seq });
 	}
-	return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	const perRepo = new Map<string, Array<{ entry: SubgraphEntry; seq: number }>>();
+	for (const item of byKey.values()) {
+		const key = item.entry.repo ?? "";
+		const group = perRepo.get(key) ?? [];
+		group.push(item);
+		perRepo.set(key, group);
+	}
+	const kept: SubgraphEntry[] = [];
+	for (const group of perRepo.values()) {
+		group.sort((a, b) => b.seq - a.seq);
+		for (const item of group.slice(0, SUBGRAPH_PER_REPO_MAX)) kept.push(item.entry);
+	}
+	return kept.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.repo === b.repo ? 0 : String(a.repo) < String(b.repo) ? -1 : 1));
 }
 
-/** A node id rewritten from the source graph onto the target: only the source graph's own prefix is rewritten. */
+/**
+ * A node id rewritten onto the target graph: the source prefix (or any foreign prefix) is stripped and the
+ * suffix re-homed under the target, so an instantiated id can never keep pointing at another graph's node.
+ */
 export function renameNode(nodeId: string, sourceGraph: string, targetGraph: string): string {
 	const prefix = `${sourceGraph}/`;
-	return nodeId.startsWith(prefix) ? `${targetGraph}/${nodeId.slice(prefix.length)}` : nodeId;
+	const suffix = nodeId.startsWith(prefix) ? nodeId.slice(prefix.length) : nodeId.includes("/") ? nodeId.slice(nodeId.indexOf("/") + 1) : nodeId;
+	return `${targetGraph}/${suffix === "" ? "node" : suffix}`;
 }
 
-/** The plan an instantiation registers: node ids rewritten, states pending, steps and edges carried over. */
+/** The plan an instantiation registers: node ids rewritten onto the target, states pending, steps and edges carried over. */
 export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): { nodes: SubgraphNode[]; steps: SubgraphStep[]; edges: SubgraphEdge[] } {
 	const rename = (id: string): string => renameNode(id, entry.source_graph, targetGraph);
 	return {
@@ -157,4 +202,3 @@ export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): 
 		edges: entry.edges.map((edge) => ({ from_node: rename(edge.from_node), to_node: rename(edge.to_node), kind: edge.kind })),
 	};
 }
-

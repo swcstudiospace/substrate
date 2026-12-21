@@ -43,22 +43,34 @@ describe("foldLibrary", () => {
 			["ship-flow", "v2"],
 		]);
 		const crossRepo = entry({ repo: "owner/b", description: "v3" });
-		expect(foldLibrary([row(first), row(crossRepo)]).map((e) => [e.name, e.repo, e.description])).toEqual([["ship-flow", "owner/b", "v3"]]);
+		expect(foldLibrary([row(first), row(crossRepo)]).map((e) => [e.name, e.repo, e.description])).toEqual([
+			["ship-flow", "owner/a", "the proven flow"],
+			["ship-flow", "owner/b", "v3"],
+		]);
 		const junk = { surface: "omp", ts: "t", payload: { action: "subgraph.publish", name: "Bad Name", source_graph: "ut-1", nodes: [{ node_id: "x" }] } };
 		const huge = entry({ name: "huge", nodes: Array.from({ length: 201 }, (_, i) => ({ node_id: `n${i}`, state: null })) });
 		expect(foldLibrary([junk, row(huge)])).toEqual([]);
+		const foreign = entry({ name: "foreign", nodes: [{ node_id: "shared/setup", state: "completed" }, { node_id: "ut-1/plan", state: "completed" }], steps: [{ node_id: "shared/setup", step: 1 }, { node_id: "ut-1/plan", step: 2 }], edges: [{ from_node: "ut-1/plan", to_node: "shared/setup", kind: "depends" }, { from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "depends" }] });
+		const foldedForeign = foldLibrary([row(foreign)]);
+		expect(foldedForeign[0]?.nodes.map((n) => n.node_id)).toEqual(["ut-1/plan"]);
+		expect(foldedForeign[0]?.steps).toEqual([{ node_id: "ut-1/plan", step: 2 }]);
+		expect(foldedForeign[0]?.edges).toEqual([{ from_node: "ut-1/plan", to_node: "ut-1/plan", kind: "depends" }]);
+		const flood = [...Array.from({ length: 60 }, (_, i) => row(entry({ name: `f-${i}`, repo: "owner/a" }))), row(entry({ name: "keep-me", repo: "owner/b" }))];
+		const foldedFlood = foldLibrary(flood);
+		expect(foldedFlood.filter((e) => e.repo === "owner/a")).toHaveLength(50);
+		expect(foldedFlood.filter((e) => e.repo === "owner/b").map((e) => e.name)).toEqual(["keep-me"]);
 	});
 });
 
 describe("instantiateTemplate", () => {
 	test("the source graph's prefix is rewritten, other ids are kept, states reset to pending", () => {
 		expect(renameNode("ut-1/execute", "ut-1", "ut-9")).toBe("ut-9/execute");
-		expect(renameNode("shared/setup", "ut-1", "ut-9")).toBe("shared/setup");
-		expect(renameNode("ut-1", "ut-1", "ut-9")).toBe("ut-1");
+		expect(renameNode("shared/setup", "ut-1", "ut-9")).toBe("ut-9/setup");
+		expect(renameNode("ut-1", "ut-1", "ut-9")).toBe("ut-9/ut-1");
 		const plan = instantiateTemplate(entry({ nodes: [{ node_id: "ut-1/plan", state: "completed" }, { node_id: "shared/setup", state: "completed" }] }), "ut-9");
 		expect(plan.nodes).toEqual([
 			{ node_id: "ut-9/plan", state: null },
-			{ node_id: "shared/setup", state: null },
+			{ node_id: "ut-9/setup", state: null },
 		]);
 		expect(plan.steps.map((s) => s.node_id)).toEqual(["ut-9/plan", "ut-9/execute"]);
 		expect(plan.edges).toEqual([{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }]);
