@@ -115,5 +115,5 @@ export function estateFrontier(rows: readonly MemberFrontier[]): EstateFrontier 
 		for (const blocked of row.blocked) estate_blocked.push({ graph_id: row.member.graph_id, node_id: blocked.node, blockers: [...blocked.blockers] });
 		if (!row.landed && row.waiting_on.length > 0) waiting.push({ graph_id: row.member.graph_id, waiting_on: [...row.waiting_on] });
 	}
-	return { frontier, estate_blocked, landed_members, waiting, counts: { members: rows.length, landed: landed_members.length, frontier_nodes: frontier.length, blocked_nodes: estate_blocked.length } };
+	return { frontier, estate_blocked, landed_members, waiting, counts: { members: seen.size, landed: landed_members.length, frontier_nodes: frontier.length, blocked_nodes: estate_blocked.length } };
 }

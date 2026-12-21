@@ -5272,7 +5272,7 @@ export class Substrate {
 				const standing = folded.members;
 				const existing = standing.find((entry) => memberKey(entry) === memberKey(member));
 				const present = existing !== undefined;
-				if (parsed.removed ? !present : existing !== undefined && existing.role === member.role) return { status: 200, body: { ok: true, deduplicated: true, standing: present } };
+				if (parsed.removed ? !present : existing !== undefined && existing.role === member.role && existing.node_id === member.node_id) return { status: 200, body: { ok: true, deduplicated: true, standing: present } };
 				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `programme member ${parsed.removed ? "removed" : "declared"}: ${member.graph_id} in ${member.programme_id}`, session_id: programmeSessionOf(member.programme_id), graph_id: member.programme_id, payload: { action: PROGRAMME_ACTION, programme_id: member.programme_id, graph_id: member.graph_id, node_id: member.node_id, role: member.role, removed: parsed.removed, ...(parsed.reason === null ? {} : { reason: redact(parsed.reason) }) } });
 				if (!written.stored) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the membership could not be stored" } };
 				return { status: 200, body: { ok: true, deduplicated: false, standing: !parsed.removed } };

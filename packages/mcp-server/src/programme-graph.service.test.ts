@@ -69,6 +69,7 @@ describe("programme_member", () => {
 		const { substrate, loops } = world(LOOPS);
 		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", role: "implement" });
 		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", role: "review" })).body).toMatchObject({ deduplicated: false, standing: true });
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/review", role: "review" })).body).toMatchObject({ deduplicated: false, standing: true });
 		const frontier = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
 		expect((frontier.body["members"] as Array<{ role: string | null }>)[0]?.role).toBe("review");
 		delete loops["p1"]?.nodes["p1/execute"];
