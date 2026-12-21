@@ -34,6 +34,7 @@ import socketserver
 import struct
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler
 
@@ -74,6 +75,10 @@ BRIDGE_SUBPROTOCOL = "kanbanos-bridge.v1"
 _BRIDGE_STATE_LOCK = threading.Lock()
 _BRIDGE_LIVE: dict = {"wfile": None, "send_lock": None, "sock": None, "generation": 0}
 _BRIDGE_PENDING: dict = {}
+# Locks whose writer timed out/raised mid-frame: the connection is dead
+# (socket shut down), so no later writer may reuse the lock and split the
+# abandoned writer's frame. Held by identity; locks are per-connection.
+_BRIDGE_POISONED_LOCKS: set = set()
 
 # A dispatch.result reply is echoed back to the dispatch caller, so it is
 # validated and bounded here rather than passed through verbatim: only the
@@ -121,12 +126,50 @@ def _bridge_reply_valid(msg) -> bool:
     if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
         return False
     text = msg.get("text")
-    # Empty text is a failed/empty bridge response, not a successful
-    # dispatch: reject it (incl. ok:true replies carrying no content) so the
-    # caller gets 502 instead of a 200 with no output.
-    if not isinstance(text, str) or not text or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
+    # Empty/whitespace-only text is a failed/empty bridge response, not a
+    # successful dispatch: reject it (incl. ok:true replies carrying no
+    # meaningful content) so the caller gets 502 instead of a 200.
+    if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
         return False
     return "ok" not in msg or isinstance(msg["ok"], bool)
+
+
+def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=None):
+    """_send_frame_with_timeout plus the worker on the timeout path.
+
+    Returns (sent, worker): worker is the (possibly still running)
+    writer thread when the write timed out, else None. Callers holding
+    send_lock must not release it while that worker may still be writing.
+    """
+    errors: list = []
+    done = threading.Event()
+    aborted = threading.Event()
+
+    def _run() -> None:
+        try:
+            _ws_send_frame(wfile, opcode, payload)
+        except BaseException as exc:  # propagated on the calling thread
+            errors.append(exc)
+            if aborted.is_set():  # caller already gave up: do not drop silently
+                print(f"bridge send abandoned writer failed: {type(exc).__name__}", flush=True)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    if done.wait(_bridge_send_timeout_s()):
+        if errors:
+            raise errors[0]
+        return True, None
+    aborted.set()
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is not None:
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
+    worker.join(timeout=0.25)
+    return False, worker
 
 
 def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> bool:
@@ -141,31 +184,42 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     stuck writer, and False is returned; an abandoned fake writer is a
     daemon thread. OSError from the write propagates to the caller.
     """
-    errors: list = []
-    done = threading.Event()
+    sent, _worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+    return sent
 
-    def _run() -> None:
-        try:
-            _ws_send_frame(wfile, opcode, payload)
-        except BaseException as exc:  # propagated on the calling thread
-            errors.append(exc)
-        finally:
-            done.set()
 
-    worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
-    if done.wait(_bridge_send_timeout_s()):
-        if errors:
-            raise errors[0]
-        return True
-    shutdown = getattr(sock, "shutdown", None)
-    if shutdown is not None:
+def _poison_bridge_connection(wfile, send_lock) -> None:
+    """Mark this connection dead after a mid-frame timeout/error.
+
+    Poisons send_lock (no later writer may reuse it and interleave a
+    second frame into the abandoned writer's), clears the live
+    registration if it is still this connection/generation, and fails
+    its pending dispatches promptly. Caller must not hold the state lock.
+    """
+    _BRIDGE_POISONED_LOCKS.add(send_lock)
+    with _BRIDGE_STATE_LOCK:
+        if _BRIDGE_LIVE.get("wfile") is wfile and _BRIDGE_LIVE.get("send_lock") is send_lock:
+            _BRIDGE_LIVE["wfile"] = None
+            _BRIDGE_LIVE["send_lock"] = None
+            _BRIDGE_LIVE["sock"] = None
+            _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
+        for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
+            if pending_slot.get("wfile") is wfile:
+                del _BRIDGE_PENDING[pending_id]
+                if pending_slot.get("reply") is None:
+                    pending_slot["failed"] = True
+                pending_slot["event"].set()
+
+
+def _release_lock_after_worker(worker, send_lock) -> None:
+    def _release() -> None:
+        worker.join()
         try:
-            shutdown(socket.SHUT_RDWR)
-        except (AttributeError, OSError, ValueError):
+            send_lock.release()
+        except RuntimeError:
             pass
-    worker.join(timeout=0.25)
-    return False
+
+    threading.Thread(target=_release, daemon=True).start()
 
 
 def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
@@ -176,13 +230,45 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
     stuck writer holding send_lock. OSError from the write propagates to
     the caller. See _send_frame_with_timeout for why the socket timeout
     is never mutated.
+
+    On a write timeout the lock is NOT simply released: the abandoned
+    worker may still be inside _ws_send_frame, so releasing would let a
+    later writer interleave a second frame into its write. Instead the
+    connection is poisoned (later sends fail fast, never write), the
+    live registration is cleared and pendings failed, and lock release
+    is transferred to a daemon that joins the worker first. Acquisition
+    timeout alone does not poison: the holder may be a healthy writer.
     """
-    if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
+    if send_lock in _BRIDGE_POISONED_LOCKS:
         return False
+    deadline = time.monotonic() + _bridge_send_timeout_s()
+    while True:
+        if send_lock in _BRIDGE_POISONED_LOCKS:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if send_lock.acquire(timeout=min(0.05, remaining)):
+            break
+    transferred = False
     try:
-        return _send_frame_with_timeout(wfile, opcode, payload, sock)
+        if send_lock in _BRIDGE_POISONED_LOCKS:
+            return False
+        try:
+            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+        except BaseException:
+            _poison_bridge_connection(wfile, send_lock)
+            raise
+        if not sent:
+            _poison_bridge_connection(wfile, send_lock)
+            if worker is not None and worker.is_alive():
+                _release_lock_after_worker(worker, send_lock)
+                transferred = True
+            return False
+        return True
     finally:
-        send_lock.release()
+        if not transferred:
+            send_lock.release()
 
 
 def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
@@ -265,8 +351,9 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
         if reply.get("ok") is False:
             return 502, {"ok": False, "error": "bridge dispatch failed", "id": dispatch_id, "reply": reply}
         # Defense in depth (validation already rejects these): never
-        # surface an empty-content reply as a successful dispatch.
-        if not isinstance(reply.get("text"), str) or not reply.get("text"):
+        # surface an empty/whitespace-only reply as a successful dispatch.
+        reply_text = reply.get("text")
+        if not isinstance(reply_text, str) or not reply_text.strip():
             return 502, {"error": "invalid bridge reply"}
         return 200, {"ok": True, "id": dispatch_id, "reply": reply}
     if invalid:
@@ -547,6 +634,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     # is timeout-bounded like every other writer (F-1).
                     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
                         return
+                    ack_lock_transferred = False
                     try:
                         with _BRIDGE_STATE_LOCK:
                             if _BRIDGE_LIVE.get("wfile") is not self.wfile:
@@ -559,19 +647,37 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                 # connection's single lock instead of swapping.
                                 _BRIDGE_LIVE["send_lock"] = send_lock
                                 _BRIDGE_LIVE["sock"] = self.connection
-                        if not _send_frame_with_timeout(
-                            self.wfile,
-                            0x1,
-                            json.dumps(
-                                {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
-                            ).encode("utf-8"),
-                            self.connection,
-                        ):
+                        try:
+                            ack_sent, ack_worker = _send_frame_with_timeout_worker(
+                                self.wfile,
+                                0x1,
+                                json.dumps(
+                                    {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
+                                ).encode("utf-8"),
+                                self.connection,
+                            )
+                        except BaseException:
+                            # Poison + clear live/fail pendings promptly;
+                            # the outer finally cleanup is idempotent.
+                            _poison_bridge_connection(self.wfile, send_lock)
+                            raise
+                        if not ack_sent:
+                            # Ack timed out: a dispatch may already have
+                            # snapshotted this registration and be blocked
+                            # on send_lock. Poisoning fails it fast (its
+                            # acquire poll observes the poison), clears the
+                            # live registration, and a still-running ack
+                            # writer keeps the lock until it stops.
+                            _poison_bridge_connection(self.wfile, send_lock)
+                            if ack_worker is not None and ack_worker.is_alive():
+                                _release_lock_after_worker(ack_worker, send_lock)
+                                ack_lock_transferred = True
                             return
                     except OSError:
                         return
                     finally:
-                        send_lock.release()
+                        if not ack_lock_transferred:
+                            send_lock.release()
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None

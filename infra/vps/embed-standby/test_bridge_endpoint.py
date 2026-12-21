@@ -460,6 +460,8 @@ class BridgeEndpointTest(unittest.TestCase):
                 {"type": "link.dispatch.result", "text": "x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)},
                 {"type": "link.dispatch.result", "text": ""},  # empty content
                 {"type": "link.dispatch.result", "text": "", "ok": True},  # ok:true, no content
+                {"type": "link.dispatch.result", "text": "   \n\t "},  # whitespace-only
+                {"type": "link.dispatch.result", "text": "  ", "ok": True},  # ok:true, whitespace-only
             ]
             for bad in bad_replies:
                 result = {}
@@ -667,6 +669,62 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 3)
         self.assertTrue(lock.acquire(timeout=1))
         lock.release()
+
+    def test_stuck_write_timeout_poisons_lock_no_interleave(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        release = threading.Event()
+        writes = []
+
+        class BlockingWfile:
+            def write(self, data):
+                writes.append(data)
+                release.wait(timeout=5)
+
+            def flush(self):
+                pass
+
+        lock = threading.Lock()
+        wfile = BlockingWfile()
+        try:
+            self.assertFalse(standby._try_send_frame(wfile, lock, 0x1, b"first", None))
+            # While the first writer is still blocked, a second send must
+            # fail without writing (no interleaved/split frame).
+            self.assertFalse(standby._try_send_frame(wfile, lock, 0x1, b"second", None))
+            self.assertEqual(len(writes), 1)
+        finally:
+            release.set()
+        self.assertTrue(lock.acquire(timeout=2))
+        lock.release()
+
+    def test_dispatch_stuck_write_failure_clears_live_bridge(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        release = threading.Event()
+        writes = []
+
+        class BlockingWfile:
+            def write(self, data):
+                writes.append(data)
+                release.wait(timeout=5)
+
+            def flush(self):
+                pass
+
+        with standby._BRIDGE_STATE_LOCK:
+            standby._BRIDGE_LIVE["wfile"] = BlockingWfile()
+            standby._BRIDGE_LIVE["send_lock"] = threading.Lock()
+            standby._BRIDGE_LIVE["sock"] = None
+        try:
+            status, payload = standby._bridge_dispatch("hi")
+            self.assertEqual((status, payload), (503, {"error": "bridge write failed"}))
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertIsNone(standby._BRIDGE_LIVE["wfile"])
+                self.assertEqual(standby._BRIDGE_PENDING, {})
+            status, payload = standby._bridge_dispatch("hi")
+            self.assertEqual((status, payload), (503, {"error": "no live bridge"}))
+            self.assertEqual(len(writes), 1)
+        finally:
+            release.set()
+            self._reset_bridge_state()
 
     def test_stray_hello_lock_timeout_keeps_reader_alive(self):
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
