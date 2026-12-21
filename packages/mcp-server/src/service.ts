@@ -203,6 +203,7 @@ import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } fr
 // phase-G13:end
 // phase-G16:begin
 import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN, TYPED_FIELDS_MARKER, typedFieldsOf } from "./event.ts";
+import { loopHealthCard } from "./ui-cards.ts";
 // phase-G16:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
@@ -4700,7 +4701,9 @@ export class Substrate {
 			if (truncated) return { status: 503, body: { ok: false, error: "loop-health.too-large", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
 			let advice: string | null = null;
 			if (input.advise === true && health.halt.advised) advice = await this.recordHaltAdvice(health);
-			return { status: 200, body: { ok: true, ...health, advice } };
+			// phase-UI:begin
+			return { status: 200, body: { ok: true, ...health, advice, ...(this.config.uiCards ? { card: loopHealthCard(health) } : {}) } };
+			// phase-UI:end
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "loop-health.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}

@@ -171,6 +171,7 @@ import { trustWeightFromEnv } from "./trust-weight.ts";
 // phase-F3:begin
 import { memoryPushFromEnv, type MemoryPushSettings } from "./memory-push.ts";
 import { eventTypedFieldsFromEnv } from "./event.ts";
+import { uiCardsFromEnv } from "./ui-cards.ts";
 // phase-F3:end
 // phase-117c:end
 
@@ -1038,6 +1039,10 @@ subgraphLibrary: boolean;
 	// phase-E1:begin
 	/** Phase 1 (E1/E2/E5): typed event fields promoted at ingest. Off by default (`SUBSTRATE_EVENT_TYPED_FIELDS`). */
 	eventTypedFields: boolean;
+	// phase-UI:begin
+	/** Omp UI cards: markdown `card` fields on participating replies. Off by default (`SUBSTRATE_UI_CARDS`). */
+	uiCards: boolean;
+	// phase-UI:end
 	// phase-E1:end
 	// phase-G11:end
 	// phase-G19:begin
@@ -1947,6 +1952,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
 		// phase-E1:begin
 		eventTypedFields: eventTypedFieldsFromEnv(env.SUBSTRATE_EVENT_TYPED_FIELDS),
+		// phase-UI:begin
+		uiCards: uiCardsFromEnv(env.SUBSTRATE_UI_CARDS),
+		// phase-UI:end
 		// phase-E1:end
 		// phase-G11:end
 		// phase-G19:begin

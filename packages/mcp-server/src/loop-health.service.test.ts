@@ -36,6 +36,18 @@ function world(env: Record<string, string> = {}, index: unknown = null) {
 	const substrate = new Substrate(loadConfig({ SUBSTRATE_LOOP_HEALTH: "on", ...env }), { index: index as never, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
 	return { substrate, ledger };
 }
+test("ui cards ride the reply only when SUBSTRATE_UI_CARDS is on", async () => {
+	const plain = world();
+	await landed(plain.substrate, "ut-card");
+	const off = await plain.substrate.loopHealthReply(OMP, { graph_id: "ut-card" });
+	expect(off.body["card"]).toBeUndefined();
+	const on = world({ SUBSTRATE_UI_CARDS: "on" });
+	await landed(on.substrate, "ut-card");
+	const reply = await on.substrate.loopHealthReply(OMP, { graph_id: "ut-card" });
+	expect(String(reply.body["card"])).toContain("**Loop health**");
+	expect(String(reply.body["card"])).toContain("ut-card");
+});
+
 const churn = async (substrate: Substrate, graph: string) => {
 	await substrate.emit(transition(graph, "p1", 1, "PHASE_QUEUED", "PHASE_EXECUTING"));
 	for (let i = 0; i < 3; i++) {
