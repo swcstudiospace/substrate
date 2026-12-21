@@ -39,12 +39,12 @@ All consumers use the merged `omp-plugin/scripts/substrate_client.py` (C1, #116)
 | C2c replay | #122 | `substrate_replay.py`: digest compare at phase-audit against `.gsd/substrate-replay.json` |
 | C3 programme | #123 | `substrate_dependencies.py` (declare + HITL holds), `substrate_programme.py` (frontier summary), `substrate_subgraph.py` (compose once) |
 
-## Not built / remaining
+## Closed after the first record version (2026-12-21, same day)
 
-- **F30 Core consult (blocked, owner decision needed):** substrate-side gate precedent landed (J5), but Core's HITL questions are not mirrored to the Substrate HTIL bus, so there is nothing for precedent to match against. Needs a decision: mirror Core questions to the bus, or drop the consult.
-- **F26 fix recording:** `review_gate` records shortfalls as findings only; it does not record fixes or re-reviews, so findings stay `open` in the verdict graph.
-- **F33 strictness routing:** diff-risk advice is recorded at dispatch; routing gate strictness from it is not built.
-- **F35 node budgets in Core:** the budget governor supports node scopes substrate-side; the Core consumer consults loop-level budgets only.
+- **F30:** owner decision taken (mirror + apply). Advise landed in gsd-pstack #124; apply and HTIL mirroring landed in #125 (binding precedent answers only after its `gate_precedent_record` succeeds; source `substrate-precedent` is the only new autonomous source; local queue canonical for resume).
+- **F26:** fix/re-review recording landed in gsd-pstack #126 (`record_run` traces the PR's findings and closes what the current evidence answers).
+- **F33:** strictness routing landed in #126 (`review_gate` caps an evidence-free 5 at 4 on a strict shape; routing only tightens).
+- **F35:** node budgets were already consulted (substrate returns every scope; the seam halts on scoped rows) — proven by tests and the docs limit corrected in #126. The earlier "loop-level only" note was wrong.
 - **Nothing is enabled:** every flag above defaults off on both sides; enabling any of them (env seed and restart, both repositories) is a separate operator act. Nothing in this wave was exercised against a live NATS/Postgres/Dragonfly/Greptime deployment.
 
-Linear state at close (2026-12-21): F10, F25, F27, F28, F29, F31, F32, F38, F40 Done (both sides landed). F26, F33, F35 In Progress for the single outstanding pieces above. F30 In Progress (blocked). Parent SPE-52817 stays open until those close.
+Linear state at final close (2026-12-21): every J-wave issue Done, including F26, F30, F33, F35 and parent SPE-52817.
