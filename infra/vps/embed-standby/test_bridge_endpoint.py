@@ -87,6 +87,7 @@ class BridgeEndpointTest(unittest.TestCase):
             standby._BRIDGE_LIVE["send_lock"] = None
             standby._BRIDGE_LIVE["sock"] = None
             standby._BRIDGE_PENDING.clear()
+            standby._BRIDGE_POISONED_LOCKS.clear()
 
     def setUp(self):
         self._wait_no_live_bridge()
@@ -257,7 +258,7 @@ class BridgeEndpointTest(unittest.TestCase):
                 _masked_frame(
                     0x1,
                     json.dumps(
-                        {"type": "link.dispatch.result", "id": dispatch["id"], "text": "Hello World received"}
+                        {"type": "link.dispatch.result", "id": dispatch["id"], "text": "Hello World received", "ok": True}
                     ).encode(),
                 )
             )
@@ -299,7 +300,7 @@ class BridgeEndpointTest(unittest.TestCase):
             opcode, payload = _read_frame(sock)  # not consumed: ordinary ack
             self.assertEqual(json.loads(payload.decode())["type"], "link.received")
             sock.sendall(_masked_frame(0x1, json.dumps(
-                {"type": "link.dispatch.result", "id": dispatch["id"], "text": "real"}).encode()))
+                {"type": "link.dispatch.result", "id": dispatch["id"], "text": "real", "ok": True}).encode()))
             thread.join(timeout=10)
             self.assertEqual(result["status"], 200)
             self.assertEqual(result["payload"]["reply"]["text"], "real")
@@ -342,7 +343,7 @@ class BridgeEndpointTest(unittest.TestCase):
             for dispatch in reversed(frames):  # reply out of order
                 sock.sendall(_masked_frame(0x1, json.dumps({
                     "type": "link.dispatch.result", "id": dispatch["id"],
-                    "text": f"reply-{dispatch['prompt']}"}).encode()))
+                    "text": f"reply-{dispatch['prompt']}", "ok": True}).encode()))
             for t in threads:
                 t.join(timeout=10)
             for prompt in ("one", "two"):
@@ -374,7 +375,7 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual(json.loads(payload.decode())["type"], "link.received")
             self.assertTrue(thread.is_alive())
             sock_a.sendall(_masked_frame(0x1, json.dumps({
-                "type": "link.dispatch.result", "id": dispatch["id"], "text": "real"}).encode()))
+                "type": "link.dispatch.result", "id": dispatch["id"], "text": "real", "ok": True}).encode()))
             thread.join(timeout=10)
             self.assertEqual(result["status"], 200)
             self.assertEqual(result["payload"]["reply"]["text"], "real")
@@ -445,7 +446,7 @@ class BridgeEndpointTest(unittest.TestCase):
             thread.start()
             dispatch = json.loads(_read_frame(sock)[1].decode())
             sock.sendall(_masked_frame(0x1, json.dumps({
-                "type": "link.dispatch.result", "id": dispatch["id"], "text": "ok"}).encode()))
+                "type": "link.dispatch.result", "id": dispatch["id"], "text": "ok", "ok": True}).encode()))
             thread.join(timeout=10)
             self.assertEqual(result["status"], 200)
         finally:
@@ -462,6 +463,9 @@ class BridgeEndpointTest(unittest.TestCase):
                 {"type": "link.dispatch.result", "text": "", "ok": True},  # ok:true, no content
                 {"type": "link.dispatch.result", "text": "   \n\t "},  # whitespace-only
                 {"type": "link.dispatch.result", "text": "  ", "ok": True},  # ok:true, whitespace-only
+                {"type": "link.dispatch.result", "text": "looks fine"},  # missing ok, valid text
+                {"type": "link.dispatch.result", "text": "looks fine", "ok": True, "error": "boom"},  # extra field + valid text/ok
+                {"type": "link.dispatch.result", "text": "looks fine", "ok": "yes"},  # ok present but non-boolean
             ]
             for bad in bad_replies:
                 result = {}
@@ -590,7 +594,7 @@ class BridgeEndpointTest(unittest.TestCase):
             second = json.loads(_read_frame(sock)[1].decode())
             self.assertEqual(second["type"], "link.dispatch")
             sock.sendall(_masked_frame(0x1, json.dumps(
-                {"type": "link.dispatch.result", "id": second["id"], "text": "ok"}).encode()))
+                {"type": "link.dispatch.result", "id": second["id"], "text": "ok", "ok": True}).encode()))
             thread.join(timeout=10)
             self.assertEqual(result["value"][0], 200)
         finally:
@@ -629,7 +633,7 @@ class BridgeEndpointTest(unittest.TestCase):
             thread.start()
             dispatch = json.loads(_read_frame(sock)[1].decode())
             text = "x" * standby.BRIDGE_REPLY_MAX_BYTES
-            raw = json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": text}).encode()
+            raw = json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": text, "ok": True}).encode()
             self.assertGreater(len(raw), standby.BRIDGE_REPLY_MAX_BYTES)
             sock.sendall(_masked_frame(0x1, raw))
             thread.join(timeout=10)
@@ -744,6 +748,51 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual((opcode, payload), (0xA, b"ping-2"))
         finally:
             sock.close()
+
+    def test_ping_pong_survives_send_lock_contention(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            with standby._BRIDGE_STATE_LOCK:
+                live_lock = standby._BRIDGE_LIVE["send_lock"]
+            self.assertTrue(live_lock.acquire(timeout=5))
+            try:
+                sock.sendall(_masked_frame(0x9, b"ping-contended"))
+                time.sleep(0.6)  # beyond send timeout: pong dropped, reader survives
+            finally:
+                live_lock.release()
+            sock.sendall(_masked_frame(0x9, b"ping-3"))
+            opcode, payload = _read_frame(sock)
+            self.assertEqual((opcode, payload), (0xA, b"ping-3"))
+        finally:
+            sock.close()
+
+    def test_poison_during_dispatch_wait_fails_promptly_and_prunes(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "5"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            with standby._BRIDGE_STATE_LOCK:
+                wfile = standby._BRIDGE_LIVE["wfile"]
+                send_lock = standby._BRIDGE_LIVE["send_lock"]
+            result = {}
+            thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
+            thread.start()
+            _read_frame(sock)  # link.dispatch sent, now waiting on reply
+            standby._poison_bridge_connection(wfile, send_lock)
+            thread.join(timeout=10)
+            self.assertEqual(result["value"][0], 503)
+        finally:
+            sock.close()
+        # Disconnect cleanup prunes the poisoned lock (no unbounded leak).
+        for _ in range(40):
+            with standby._BRIDGE_STATE_LOCK:
+                if send_lock not in standby._BRIDGE_POISONED_LOCKS:
+                    break
+            time.sleep(0.05)
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertNotIn(send_lock, standby._BRIDGE_POISONED_LOCKS)
 
 
 if __name__ == "__main__":
