@@ -43,6 +43,7 @@ describe("summarizeSimilar", () => {
 		const rows = [row({ cost_usd: 0.1, tokens: 100 }), row({ cost_usd: 0.3, tokens: 300 }), row({ cost_usd: 0.2, tokens: 200 }), row({ cost_usd: null })];
 		expect(summarizeSimilar(rows).cost).toEqual({ samples: 3, median_usd: 0.2, mean_usd: 0.2, min_usd: 0.1, max_usd: 0.3, tokens_median: 200 });
 		expect(summarizeSimilar([row({ cost_usd: 0.1 }), row({ cost_usd: 0.2 })]).cost?.median_usd).toBe(0.15);
+		expect(summarizeSimilar([row({ cost_usd: 0.1 + 0.2 })]).cost).toMatchObject({ median_usd: 0.3, mean_usd: 0.3, min_usd: 0.3, max_usd: 0.3 });
 		expect(summarizeSimilar([row({})]).cost).toBeNull();
 		expect(summarizeSimilar([]).cost).toBeNull();
 	});

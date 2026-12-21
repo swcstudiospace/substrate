@@ -70,7 +70,7 @@ const round6 = (value: number): number => Math.round(value * 1e6) / 1e6;
 function medianOf(values: readonly number[]): number {
 	const sorted = [...values].sort((a, b) => a - b);
 	const mid = Math.floor(sorted.length / 2);
-	return sorted.length % 2 === 1 ? (sorted[mid] as number) : round6(((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2);
+	return sorted.length % 2 === 1 ? round6(sorted[mid] as number) : round6(((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2);
 }
 
 /** What worked (completed), what failed (canceled or duplicate) and what it cost (median over the matches that carry a spend). */
@@ -86,8 +86,8 @@ export function summarizeSimilar(rows: readonly SimilarPhase[]): { worked: Simil
 					samples: costs.length,
 					median_usd: medianOf(costs),
 					mean_usd: round6(costs.reduce((sum, value) => sum + value, 0) / costs.length),
-					min_usd: Math.min(...costs),
-					max_usd: Math.max(...costs),
+					min_usd: round6(Math.min(...costs)),
+					max_usd: round6(Math.max(...costs)),
 					tokens_median: tokens.length === 0 ? null : medianOf(tokens),
 				};
 	return { worked, failed, cost };

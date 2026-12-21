@@ -5170,45 +5170,57 @@ export class Substrate {
 			const target = await this.index.getGraph(parsed.graph_id);
 			if (!target) return { status: 404, body: { ok: false, error: "not-found", problem: "graph_id is not a known loop" } };
 			if (!target.nodes.some((node) => node.node_id === parsed.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of graph_id" } };
+			const enforced = this.config.repoScope.enforced;
+			const targetRepo = scopeRepoId(target.repo ?? null);
+			if (enforced && targetRepo === "") return { status: 403, body: { ok: false, error: "graph-repo-unresolved", problem: "the graph has no resolvable repository, so it cannot be placed in a grant" } };
 			const recent = await this.index.recentGraphs(Date.now() - PHASE_ENTRY_WINDOW_MS, PHASE_ENTRY_SCAN);
 			const similar: SimilarPhase[] = [];
+			// `scanned` counts eligible candidates examined before `limit` matches are reached: same-repository (and,
+			// under scope, granted) candidates, including those with no matching node; other/ungranted repositories and
+			// candidates past the limit are not counted. It is not the size of the 100-graph window.
 			let scanned = 0;
+			let unresolvedRepoSkipped = 0;
 			for (const candidate of recent) {
 				if (similar.length >= parsed.limit) break;
 				if (candidate.graph_id === parsed.graph_id) continue;
 				const view = await this.index.getGraph(candidate.graph_id);
 				if (!view) continue;
-				if (view.repo !== target.repo) continue;
-				if (this.config.repoScope.enforced) {
+				if (enforced) {
 					const repo = scopeRepoId(view.repo ?? null);
-					if (repo === "" || !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) continue;
-				}
+					if (repo === "") {
+						unresolvedRepoSkipped += 1;
+						continue;
+					}
+					if (repo !== targetRepo || !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) continue;
+				} else if (target.repo !== null && view.repo !== null && view.repo !== target.repo) continue;
 				scanned += 1;
 				const match = matchSimilarNode(view.nodes.map((node) => node.node_id), parsed.node_id);
 				if (match === null) continue;
 				const matched = view.nodes.find((node) => node.node_id === match.node_id);
-				const row: SimilarPhase = { graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: view.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null };
-				if (this.greptime !== null) {
-					try {
-						const { health } = await this.loopHealthOf(candidate.graph_id, {});
-						const nodeHealth = health.nodes.find((node) => node.node_id === match.node_id);
-						if (nodeHealth) Object.assign(row, { cost_usd: nodeHealth.cost_usd, tokens: nodeHealth.tokens, executions: nodeHealth.executions, reworks: nodeHealth.reworks, convergence: health.convergence });
-					} catch (cause) {
-						process.stderr.write(`[substrate] phase entry spend for ${candidate.graph_id} unreadable: ${redact(String(cause))}\n`);
-					}
-				}
-				similar.push(row);
+				similar.push({ graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: view.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null });
+			}
+			const failuresPromise = this.config.failureModes ? this.failureLibrary(caller.surface).catch(() => null) : Promise.resolve(null);
+			if (this.greptime !== null) {
+				await Promise.all(
+					similar.map(async (row) => {
+						try {
+							const { health } = await this.loopHealthOf(row.graph_id, {});
+							const nodeHealth = health.nodes.find((node) => node.node_id === row.node_id);
+							if (nodeHealth) Object.assign(row, { cost_usd: nodeHealth.cost_usd, tokens: nodeHealth.tokens, executions: nodeHealth.executions, reworks: nodeHealth.reworks, convergence: health.convergence });
+						} catch (cause) {
+							process.stderr.write(`[substrate] phase entry spend for ${row.graph_id} unreadable: ${redact(String(cause))}\n`);
+						}
+					}),
+				);
 			}
 			const summary = summarizeSimilar(similar);
 			let failures: Record<string, unknown> | null = null;
-			if (this.config.failureModes) {
-				const library = await this.failureLibrary(caller.surface);
-				if (library !== null) {
-					const result = failurePreflight({ phase: nodeSuffix(parsed.node_id) }, library);
-					failures = { risk: result.risk, hits: result.hits.map((hit) => ({ pattern: hit.pattern.pattern, class: hit.pattern.cls, count: hit.pattern.count, loops: hit.pattern.loops, remedies: hit.pattern.remedies, why: hit.why })) };
-				}
+			const library = await failuresPromise;
+			if (library !== null) {
+				const result = failurePreflight({ phase: nodeSuffix(parsed.node_id) }, library);
+				failures = { risk: result.risk, hits: result.hits.map((hit) => ({ pattern: hit.pattern.pattern, class: hit.pattern.cls, count: hit.pattern.count, loops: hit.pattern.loops, remedies: hit.pattern.remedies, why: hit.why })) };
 			}
-			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, node_id: parsed.node_id, node_state: target.nodes.find((node) => node.node_id === parsed.node_id)?.state ?? null, similar, worked: summary.worked, failed: summary.failed, cost: summary.cost, failures, scanned } };
+			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, node_id: parsed.node_id, node_state: target.nodes.find((node) => node.node_id === parsed.node_id)?.state ?? null, similar, worked: summary.worked, failed: summary.failed, cost: summary.cost, failures, scanned, ...(unresolvedRepoSkipped > 0 ? { unresolved_repo_skipped: unresolvedRepoSkipped } : {}) } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "phase-entry.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
 		}
