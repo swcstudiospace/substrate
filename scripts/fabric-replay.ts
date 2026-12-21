@@ -9,7 +9,7 @@
  * Exit: 0 report printed, 1 the broker could not be read, 2 usage or configuration.
  * Wrapped by `substrate events replay` (packages/cli/src/events.ts).
  */
-import { ReplayRangeError, natsStreamReader, planReplay } from "../packages/mcp-server/src/fabric/replay.ts";
+import { ReplayRangeError, assertReplayRange, natsStreamReader, planReplay } from "../packages/mcp-server/src/fabric/replay.ts";
 
 const USAGE = "usage: bun scripts/fabric-replay.ts --from N --to M [--dry-run] [--json]\n";
 
@@ -38,6 +38,16 @@ const args = parse(process.argv.slice(2));
 if (args === null) {
 	process.stderr.write(USAGE);
 	process.exit(2);
+}
+// Validate the range before reading configuration: a bad range is a usage error (exit 2), not a missing-env one.
+try {
+	assertReplayRange(args.from, args.to);
+} catch (cause) {
+	if (cause instanceof ReplayRangeError) {
+		process.stderr.write(`fabric replay: ${cause.message}\n`);
+		process.exit(2);
+	}
+	throw cause;
 }
 const servers = process.env.SUBSTRATE_NATS_URL;
 if (servers === undefined || servers.trim() === "") {

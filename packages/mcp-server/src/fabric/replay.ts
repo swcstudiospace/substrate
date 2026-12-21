@@ -72,6 +72,7 @@ export async function planReplay(range: { from: number; to: number }, read: Stre
 /** The live reader over an ordered consumer (`consumers.get` with options creates one; it is ephemeral and needs no cleanup). Stops at `to`, or after `idleMs` with nothing new. */
 export function natsStreamReader(options: { servers: string; idleMs?: number; connectTimeoutMs?: number }): StreamReader {
 	return async function* read(from: number, to: number): AsyncIterable<StreamMessage> {
+		assertReplayRange(from, to);
 		const nc = await connect({ servers: options.servers, timeout: options.connectTimeoutMs ?? 5_000 });
 		try {
 			const consumer = await jetstream(nc).consumers.get(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });

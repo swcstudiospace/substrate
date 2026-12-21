@@ -31,10 +31,12 @@ export function runEvents(argv: string[], deps: EventsDeps): number {
 	for (let i = 0; i < rest.length; i++) {
 		const arg = rest[i];
 		if (arg === "--from" || arg === "--to") {
-			if (rest[i + 1] === undefined || !/^[0-9]+$/.test(rest[++i] as string)) {
+			const raw = rest[i + 1];
+			if (raw === undefined || !/^[0-9]+$/.test(raw) || Number(raw) < 1 || !Number.isSafeInteger(Number(raw))) {
 				deps.err(EVENTS_USAGE);
 				return 2;
 			}
+			i += 1;
 		} else if (arg !== "--dry-run" && arg !== "--json") {
 			deps.err(EVENTS_USAGE);
 			return 2;

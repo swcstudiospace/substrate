@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { MAX_REPLAY_SPAN, ReplayRangeError, type StreamMessage, assertReplayRange, planReplay } from "./replay.ts";
+import { MAX_REPLAY_SPAN, ReplayRangeError, type StreamMessage, assertReplayRange, natsStreamReader, planReplay } from "./replay.ts";
 
 const SENTINEL = "SENTINEL-SECRET-7f3a";
 
@@ -54,6 +54,14 @@ describe("planReplay", () => {
 		expect(await planReplay({ from: 1, to: 2 }, leaky)).toMatchObject({ total: 1, missing: 1 });
 	});
 
+	test("the live reader rejects an invalid range before connecting", async () => {
+		const drain = async (from: number, to: number) => {
+			for await (const _message of natsStreamReader({ servers: "nats://127.0.0.1:1" })(from, to)) void _message;
+		};
+		await expect(drain(0, 5)).rejects.toThrow(ReplayRangeError);
+		await expect(drain(1, MAX_REPLAY_SPAN + 1)).rejects.toThrow(ReplayRangeError);
+	});
+
 	test("ranges are validated and bounded", () => {
 		expect(() => assertReplayRange(0, 5)).toThrow(ReplayRangeError);
 		expect(() => assertReplayRange(5, 4)).toThrow(ReplayRangeError);
@@ -100,6 +108,17 @@ describe("scripts/fabric-replay.ts", () => {
 	test("usage errors exit 2", () => {
 		expect(run([], {}).status).toBe(2);
 		expect(run(["--from", "1", "--to", "2", "--execute"], {}).status).toBe(2);
+	});
+
+	test("an invalid range exits 2 with the range error before SUBSTRATE_NATS_URL is read", () => {
+		const zero = run(["--from", "0", "--to", "2"], { SUBSTRATE_NATS_URL: undefined });
+		expect(zero.status).toBe(2);
+		expect(zero.stderr).toContain("1 <= from <= to");
+		expect(zero.stderr).not.toContain("SUBSTRATE_NATS_URL is not set");
+		const wide = run(["--from", "1", "--to", String(MAX_REPLAY_SPAN + 1)], { SUBSTRATE_NATS_URL: undefined });
+		expect(wide.status).toBe(2);
+		expect(wide.stderr).toContain(`at most ${MAX_REPLAY_SPAN}`);
+		expect(wide.stderr).not.toContain("SUBSTRATE_NATS_URL is not set");
 	});
 
 	test("an unset SUBSTRATE_NATS_URL exits 2 naming the variable only", () => {

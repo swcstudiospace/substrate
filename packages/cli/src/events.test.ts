@@ -22,6 +22,15 @@ describe("substrate events", () => {
 		expect(err.join("")).toBe(EVENTS_USAGE + EVENTS_USAGE);
 	});
 
+	test("a zero sequence number prints usage here and never spawns", () => {
+		const err: string[] = [];
+		let spawned = false;
+		expect(runEvents(["replay", "--from", "0", "--to", "2"], { err: (text) => err.push(text), spawnReplay: () => { spawned = true; return 0; } })).toBe(2);
+		expect(runEvents(["replay", "--from", "1", "--to", "0"], { err: (text) => err.push(text), spawnReplay: () => { spawned = true; return 0; } })).toBe(2);
+		expect(spawned).toBe(false);
+		expect(err.join("")).toBe(EVENTS_USAGE + EVENTS_USAGE);
+	});
+
 	test("any other subcommand prints usage and exits 2", () => {
 		const err: string[] = [];
 		expect(runEvents(["publish"], { err: (text) => err.push(text), spawnReplay: () => 0 })).toBe(2);
