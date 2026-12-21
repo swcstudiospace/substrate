@@ -6,7 +6,8 @@
  * without a deliberate version bump (and the consumers that read the old one learning of it).
  *
  * Enforcement is opt-in and graded (`SUBSTRATE_EVENT_SCHEMA`): off (default), shadow (a mismatch is noted, the event is stored as before) or enforce (a mismatch is refused). Only registered
- * pairs are ever checked: an event whose kind or action is not in the registry passes untouched, so adding the registry refuses nothing that was accepted before. A mismatch reports field
+ * pairs are ever refused: an event whose kind or action is not in the registry passes untouched, so adding the registry refuses nothing that was accepted before; under shadow/enforce it is
+ * counted and named once per pair, so gaps in the registry are visible (the Phase 1 exit gate). A mismatch reports field
  * paths and rule codes, never a value, so the note cannot leak what the payload carried.
  *
  * Not in the registry on purpose: `loop.transition`, whose payload already has its own contract and refusal on the one ingest path (`event.ts`); a second validator there could only disagree.
@@ -16,6 +17,8 @@ import { z } from "zod";
 import type { EventInput, EventKind } from "./types.ts";
 
 export const EVENT_SCHEMA_ACTION = "event.schema.refused";
+/** The discovery note's action for an unregistered pair (stored, never refused). */
+export const EVENT_SCHEMA_UNREGISTERED_ACTION = "event.schema.unregistered";
 export const EVENT_SCHEMA_MAX_ISSUES = 10;
 
 export type EventSchemaMode = "off" | "shadow" | "enforce";
@@ -135,6 +138,23 @@ export function checkPayload(input: EventInput, registry: readonly PayloadSchema
 	if (parsed.success) return { registered: true, ok: true, id: entry.id, version: entry.version, issues: [] };
 	const issues = parsed.error.issues.slice(0, EVENT_SCHEMA_MAX_ISSUES).map((issue) => `${issue.path.length === 0 ? "(payload)" : issue.path.join(".")}: ${issue.code}`);
 	return { registered: true, ok: false, id: entry.id, version: entry.version, issues };
+}
+
+export interface UnregisteredPair {
+	surface: string;
+	kind: string;
+	action: string;
+}
+
+/** The (surface, kind, action) an unregistered emit names, or null when it cannot be named safely: bounded strings only, values never copied beyond the pair itself. */
+export function unregisteredPair(input: EventInput): UnregisteredPair | null {
+	const payload = input?.payload;
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
+	const named = (value: unknown): string | null => (typeof value === "string" && value.length > 0 && value.length <= 128 ? value : null);
+	const surface = named(input.surface);
+	const kind = named(input.kind);
+	const action = named((payload as Record<string, unknown>)["action"]);
+	return surface === null || kind === null || action === null ? null : { surface, kind, action };
 }
 
 export function schemaRefuses(mode: EventSchemaMode, verdict: SchemaVerdict): boolean {
