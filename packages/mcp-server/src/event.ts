@@ -266,7 +266,7 @@ export const MAX_PAYLOAD_BYTES = 16_000;
 function clean(value: string | null | undefined, limit: number): string | null {
 	if (value === undefined || value === null) return null;
 	const redacted = redact(value).slice(0, limit);
-	return redacted.length > 0 ? redacted : null;
+	return redacted.trim().length > 0 ? redacted : null;
 }
 
 /**
@@ -568,19 +568,17 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
 	// Deterministic ids come from the pre-promotion body plus the caller's explicit typed inputs, never from the promoted shape:
 	// the same input replays to the same id whether promotion is on or off, and (no explicit fields sent) to the pre-v2 id.
-	const explicitIdFields: Partial<Record<keyof TypedEventFields, string | undefined>> = {};
-	for (const key of ["action", "outcome", "item", "phase_id", "parent_node_id", "trace_id", "span_id"] as const) {
-		if (typeof input[key] === "string") explicitIdFields[key] = input[key];
-	}
+	// Cleaned exactly as the stored typed fields are (typedFieldsOf with no payload/fallbacks): redacted, bounded, empties omitted.
+	// Ids therefore dedupe inputs that differ only beyond the bound, in a redacted portion, or by an empty explicit field.
+	const explicitIdFields: TypedEventFields = typedFieldsOf({}, input, null, null);
 	const idBody = { ...body, ...explicitIdFields };
 	if (extras.typedFields === true) {
-		// Write back only into payload keys that are absent, or that an explicit input won: a payload-derived typed value is
-		// bounded for its top-level field and must not truncate the caller's payload value (consumers read payload.outcome too).
+		// Write back only into payload keys that are absent, or that an explicit input won (cleaned non-null, as typedFieldsOf decides):
+		// a payload-derived typed value is bounded for its top-level field and must not truncate the caller's payload value.
 		const payloadWriteback: TypedEventFields = {};
 		for (const [key, value] of Object.entries(typed) as [keyof TypedEventFields, string][]) {
-			const explicit = input[key];
 			const payloadIsObject = body.payload !== null && typeof body.payload === "object";
-			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || (typeof explicit === "string" && explicit.length > 0)) payloadWriteback[key] = value;
+			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || explicitIdFields[key] !== undefined) payloadWriteback[key] = value;
 		}
 		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...payloadWriteback };
 	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {

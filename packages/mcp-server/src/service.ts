@@ -684,9 +684,9 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	// A pre-existing marker-bearing row hashed without typed fields still verifies in its plain shape and reads plain.
 	const { hash: _plainHash, ...plainRest } = event;
 	if (eventHash(plainRest) === event.hash) return event;
-	// Neither shape reproduces the stored hash (e.g. a reprojected graph/node fallback diverged): surface the corruption
-	// instead of silently dropping the typed fields this row was hashed with.
-	throw new InvalidEventError(`typed-fields hash mismatch for event ${event.id}: re-derived typed fields do not reproduce the stored hash`);
+	// Neither shape reproduces the stored hash (e.g. a reprojected graph/node fallback diverged): return the plain row, as before, so
+	// materialising history never throws and verifyChain reports the mismatch from the recomputed hash.
+	return event;
 }
 
 /**

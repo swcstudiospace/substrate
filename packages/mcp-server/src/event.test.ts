@@ -768,10 +768,30 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 		});
 	});
 
-	test("a marker-bearing row whose stored hash matches neither shape throws instead of silently dropping typed fields", () => {
+	test("a marker-bearing row whose stored hash matches neither shape reads plain so verifyChain reports it", () => {
 		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
 		// A reprojection that returns graph_id differently changes the trace_id fallback derivation.
-		expect(() => rowToEvent({ ...rowOf(event), graph_id: " g1 " })).toThrow(/typed-fields hash mismatch/);
+		const restored = rowToEvent({ ...rowOf(event), graph_id: " g1 " });
+		expect(restored.action).toBeUndefined();
+		expect(verifyChain([restored]).ok).toBe(false);
+	});
+
+	test("a whitespace-only explicit field does not win or truncate the payload value", () => {
+		const event = normalizeEvent({ ...typedBase, outcome: "   ", payload: { outcome: "x".repeat(200) } }, null, undefined, { typedFields: true });
+		expect(event.outcome).toHaveLength(64);
+		expect(String(event.payload.outcome)).toHaveLength(200);
+	});
+
+	test("deterministic ids use cleaned explicit fields: beyond-bound, redacted-portion and empty differences collapse", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const opts = { deterministicId: true, typedFields: true } as const;
+		const baseInput = { ...typedInput, ts: at };
+		const long = (tail: string) => normalizeEvent({ ...baseInput, outcome: `${"y".repeat(64)}${tail}` }, null, undefined, opts);
+		expect(long("a").id).toBe(long("b").id);
+		expect(normalizeEvent({ ...baseInput, action: "token=secret-one-value" }, null, undefined, opts).id).toBe(
+			normalizeEvent({ ...baseInput, action: "token=secret-two-value" }, null, undefined, opts).id,
+		);
+		expect(normalizeEvent({ ...baseInput, action: "" }, null, undefined, opts).id).toBe(normalizeEvent(baseInput, null, undefined, opts).id);
 	});
 
 	test("stripping the marker and typed fields and recomputing one hash breaks the chain at the next event", () => {
