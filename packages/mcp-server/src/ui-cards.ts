@@ -59,20 +59,37 @@ export function loopHealthCard(health: LoopHealth): string {
 }
 
 
-/** Session ids are long; the card shows a prefix. */
+/** Session and directive ids are long; the card shows a prefix. */
 const shortSession = (sessionId: string): string => (sessionId.length <= 14 ? sessionId : `${sessionId.slice(0, 12)}…`);
+
+/** Receipt times are unvalidated strings from the trail: normalize valid ISO timestamps, otherwise truncate like ids and break any markdown link/image syntax. */
+function safeTime(value: unknown): string {
+	const raw = singleLine(value).trim();
+	if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+		const ms = Date.parse(raw);
+		if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+	}
+	const truncated = raw.length > 32 ? `${raw.slice(0, 32)}…` : raw;
+	return plainText(truncated).replace(/([()!])/g, "\\$1");
+}
 
 /** The steering card (LSS receipt trail): who steered whom, and how far the directive got. Stages without evidence read as pending; the terminal outcome is applied or declined when recorded. Safe for transcript display: ids, kinds and times only. */
 export function steeringReceiptCard(receipt: MessageReceipt): string {
 	const at = new Map(receipt.receipts.map((entry) => [entry.kind, entry.at] as const));
-	const stage = (kind: ReceiptKind): string => (at.has(kind) ? `✓ ${plainText(at.get(kind))}` : "— pending");
-	const outcome = at.has("applied") ? `applied ✓ ${plainText(at.get("applied"))}` : at.has("declined") ? `declined ✓ ${plainText(at.get("declined"))}` : "outcome pending";
+	const stage = (kind: ReceiptKind): string => (at.has(kind) ? `✓ ${safeTime(at.get(kind))}` : "— pending");
+	// Both terminal kinds in a corrupt/hostile trail: the entry latest in array order is the terminal outcome, regardless of timestamps.
+	let terminal: { kind: "applied" | "declined"; at: string } | undefined;
+	for (const entry of receipt.receipts) {
+		if (entry.kind === "applied" || entry.kind === "declined") terminal = { kind: entry.kind, at: entry.at };
+	}
+	const outcome = terminal ? `${terminal.kind} ✓ ${safeTime(terminal.at)}` : "outcome pending";
+	const repo = String(receipt.repo ?? "").trim();
 	const lines = [
-		`**Steering** · ${plainText(receipt.kind)} · \`${codeSpan(receipt.from_surface)}/${codeSpan(shortSession(receipt.from_session))}\` → \`${codeSpan(receipt.to_surface)}/${codeSpan(shortSession(receipt.to_session))}\``,
+		`**Steering** · \`${codeSpan(shortSession(String(receipt.directive_id ?? "")))}\` · ${plainText(receipt.kind)} · \`${codeSpan(receipt.from_surface)}/${codeSpan(shortSession(receipt.from_session))}\` → \`${codeSpan(receipt.to_surface)}/${codeSpan(shortSession(receipt.to_session))}\``,
 		"",
 		`- queued: ${stage("queued")} · delivered: ${stage("delivered")} · read: ${stage("read")}`,
 		`- outcome: ${outcome}`,
+		`- repo: ${repo ? `\`${codeSpan(receipt.repo)}\`` : "(none)"}`,
 	];
-	if (receipt.repo) lines.push(`- repo: \`${codeSpan(receipt.repo)}\``);
 	return lines.join("\n");
 }

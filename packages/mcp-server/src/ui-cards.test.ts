@@ -100,6 +100,34 @@ describe("steeringReceiptCard", () => {
 		expect(declined).toContain("outcome: declined ✓ t9");
 	});
 
+	test("carries the shortened directive_id so two directives between the same sessions differ, and shows an empty repo explicitly", () => {
+		const a = steeringReceiptCard(receipt({ directive_id: "dir-00000001-aaaaaaaaaa" }));
+		const b = steeringReceiptCard(receipt({ directive_id: "dir-00000002-aaaaaaaaaa" }));
+		expect(a).toContain("`dir-00000001…`");
+		expect(b).toContain("`dir-00000002…`");
+		expect(a).not.toBe(b);
+		expect(steeringReceiptCard(receipt({ directive_id: "d1", repo: "" }))).toContain("- repo: (none)");
+		expect(steeringReceiptCard(receipt({ directive_id: "d1", repo: "  " }))).toContain("- repo: (none)");
+	});
+
+	test("both terminal kinds: the entry latest in array order wins, regardless of timestamps", () => {
+		const declinedLast = steeringReceiptCard(receipt({ receipts: [{ kind: "applied", at: "2026-12-21T09:00:00.000Z" }, { kind: "declined", at: "2026-12-21T01:00:00.000Z" }] }));
+		expect(declinedLast).toContain("outcome: declined ✓ 2026-12-21T01:00:00.000Z");
+		const appliedLast = steeringReceiptCard(receipt({ receipts: [{ kind: "declined", at: "2026-12-21T09:00:00.000Z" }, { kind: "applied", at: "2026-12-21T01:00:00.000Z" }] }));
+		expect(appliedLast).toContain("outcome: applied ✓ 2026-12-21T01:00:00.000Z");
+	});
+
+	test("normalizes valid ISO times and truncates/escapes hostile or overlong times", () => {
+		const iso = steeringReceiptCard(receipt({ receipts: [{ kind: "queued", at: "2026-12-21T00:00:00+00:00" }] }));
+		expect(iso).toContain("queued: ✓ 2026-12-21T00:00:00.000Z");
+		const long = "a".repeat(500);
+		const hostile = steeringReceiptCard(receipt({ receipts: [{ kind: "queued", at: "[click](https://evil.example)" }, { kind: "applied", at: `![img](https://evil.example/x.png)${long}` }] }));
+		expect(hostile).not.toContain("[click](https://evil.example)");
+		expect(hostile).not.toContain("![img](");
+		expect(hostile).not.toContain(long);
+		expect(hostile).toContain("…");
+	});
+
 	test("hostile ids cannot inject card lines or markup", () => {
 		const card = steeringReceiptCard(receipt({ from_session: "ses_`x`\n**Steering** fake", to_surface: "<script>alert(1)</script>" }));
 		expect(card.split("\n")).toHaveLength(5);
