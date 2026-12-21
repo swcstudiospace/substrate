@@ -41,6 +41,7 @@ import { FAILURE_ACTION } from "./failure-modes.ts";
 import { BUDGET_SET_ACTION } from "./loop-budget.ts";
 import { DEPENDENCY_ACTION } from "./loop-dependencies.ts";
 import { PROGRAMME_ACTION } from "./programme-graph.ts";
+import { SUBGRAPH_ACTION } from "./subgraph-library.ts";
 import { HALT_ADVISED_ACTION } from "./loop-health.ts";
 import { LEASE_ACQUIRE_ACTION, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_VIOLATION_ACTION } from "./aggregate-lease.ts";
 import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
@@ -62,6 +63,7 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	BUDGET_SET_ACTION,
 	DEPENDENCY_ACTION,
 	PROGRAMME_ACTION,
+	SUBGRAPH_ACTION,
 	HALT_ADVISED_ACTION,
 	LEASE_ACQUIRE_ACTION,
 	LEASE_RENEW_ACTION,

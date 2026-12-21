@@ -587,6 +587,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J9:begin
 	{ name: "SUBSTRATE_LOOP_DEPENDENCIES", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: loop_dependency_declare and loop_dependencies are not registered and graph_claim is unchanged; shadow: a claim of a held node carries loop_dependencies.would_refuse; enforce: a held node's claim is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/loop-dependencies.ts, mcp-server/service.ts", documented: false, doc: "docs/loop-dependencies.md" },
 	// phase-J9:end
+	// phase-J11:begin
+	{ name: "SUBSTRATE_SUBGRAPH_LIBRARY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: subgraph_publish, subgraph_list, subgraph_get and subgraph_instantiate are not registered", readBy: "mcp-server/config.ts, mcp-server/subgraph-library.ts, mcp-server/service.ts", documented: false, doc: "docs/subgraph-library.md" },
+	// phase-J11:end
 	// phase-J2:begin
 	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
 	// phase-J2:end

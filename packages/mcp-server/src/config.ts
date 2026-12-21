@@ -103,6 +103,9 @@ import { programmeFromEnv } from "./programme-graph.ts";
 // phase-J9:begin
 import { type DependencyMode, dependencyModeFromEnv } from "./loop-dependencies.ts";
 // phase-J9:end
+// phase-J11:begin
+import { subgraphFromEnv } from "./subgraph-library.ts";
+// phase-J11:end
 // phase-J5:begin
 import { gatePrecedentFromEnv } from "./gate-precedent.ts";
 // phase-J5:end
@@ -1008,6 +1011,10 @@ export interface SubstrateConfig {
 	/** J9: cross-loop dependencies (F28). Off by default (`SUBSTRATE_LOOP_DEPENDENCIES`: shadow | enforce). */
 	loopDependencies: DependencyMode;
 	// phase-J9:end
+	// phase-J11:begin
+	/** J11: the phase subgraph library (F38). Off by default (`SUBSTRATE_SUBGRAPH_LIBRARY`). */
+subgraphLibrary: boolean;
+	// phase-J11:end
 	// phase-J5:begin
 	/** J5: gate precedent over the HTIL bus (F30). Off by default (`SUBSTRATE_GATE_PRECEDENT`). */
 	gatePrecedent: boolean;
@@ -1916,6 +1923,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J9:begin
 		loopDependencies: dependencyModeFromEnv(env.SUBSTRATE_LOOP_DEPENDENCIES),
 		// phase-J9:end
+		// phase-J11:begin
+	subgraphLibrary: subgraphFromEnv(env.SUBSTRATE_SUBGRAPH_LIBRARY),
+		// phase-J11:end
 		// phase-J5:begin
 		gatePrecedent: gatePrecedentFromEnv(env.SUBSTRATE_GATE_PRECEDENT),
 		// phase-J5:end
