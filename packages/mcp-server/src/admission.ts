@@ -369,6 +369,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-J8:begin
 	phase_entry: "read",
 	// phase-J8:end
+	// phase-J10:begin
+	programme_member: "write",
+	programme_frontier: "read",
+	// phase-J10:end
 	// phase-J9:begin
 	loop_dependency_declare: "write",
 	loop_dependencies: "read",

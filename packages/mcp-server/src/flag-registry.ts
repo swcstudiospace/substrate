@@ -581,6 +581,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	// phase-J8:begin
 	{ name: "SUBSTRATE_PHASE_ENTRY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: phase_entry is not registered", readBy: "mcp-server/config.ts, mcp-server/phase-entry.ts, mcp-server/service.ts", documented: false, doc: "docs/phase-entry.md" },
 	// phase-J8:end
+	// phase-J10:begin
+	{ name: "SUBSTRATE_PROGRAMME_GRAPH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: programme_member and programme_frontier are not registered", readBy: "mcp-server/config.ts, mcp-server/programme-graph.ts, mcp-server/service.ts", documented: false, doc: "docs/programme-graph.md" },
+	// phase-J10:end
 	// phase-J9:begin
 	{ name: "SUBSTRATE_LOOP_DEPENDENCIES", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: loop_dependency_declare and loop_dependencies are not registered and graph_claim is unchanged; shadow: a claim of a held node carries loop_dependencies.would_refuse; enforce: a held node's claim is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/loop-dependencies.ts, mcp-server/service.ts", documented: false, doc: "docs/loop-dependencies.md" },
 	// phase-J9:end

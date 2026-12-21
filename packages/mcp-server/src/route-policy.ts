@@ -104,6 +104,10 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-J8:begin
 	phase_entry: GATED("phaseEntryReply: the graph's repository must be granted; similar phases and failure patterns of graphs the caller is not granted are left out"),
 	// phase-J8:end
+	// phase-J10:begin
+	programme_member: GATED("programmeMemberReply: both graphs' repositories must be granted"),
+	programme_frontier: GATED("programmeFrontierReply: the programme's repository must be granted; members the caller is not granted are counted, not named"),
+	// phase-J10:end
 	// phase-J9:begin
 	loop_dependency_declare: GATED("loopDependencyDeclareReply: both loops' repositories must be granted"),
 	loop_dependencies: GATED("loopDependenciesReply: the loop's repository must be granted; dependencies on loops the caller is not granted are counted, not named"),

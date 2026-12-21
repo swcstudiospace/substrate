@@ -242,6 +242,9 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"failure_library",
 	// J8 (SPE-51549): phase entry is a bounded read. Fails open.
 	"phase_entry",
+	// J10 (SPE-51545): a membership is a bounded append; the frontier is a bounded read. Both fail open.
+	"programme_member",
+	"programme_frontier",
 	// J9 (SPE-51545): a declaration is a bounded append; the read is bounded. Both fail open.
 	"loop_dependency_declare",
 	"loop_dependencies",

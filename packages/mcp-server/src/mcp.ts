@@ -1810,6 +1810,36 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		);
 	}
 	// phase-J8:end
+	// phase-J10:begin
+	if (substrate.config.programmeGraph) {
+		const programmeReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });
+		server.registerTool(
+			"programme_member",
+			{
+				title: "Register a loop in a programme graph",
+				description:
+					"J10 (F27): member loop graph_id executes in programme programme_id, optionally as the loop for programme phase node node_id and in a role; remove: true retracts it. " +
+					"To declare, both graphs must exist, a phase node named must be the programme's, and both repositories must be granted; retracting (remove: true) is allowed even when the loop or phase node has since vanished. One reserved programme.member note on the programme-members chain, attributed to your surface; the latest note per membership wins.",
+				inputSchema: { programme_id: z.string(), graph_id: z.string(), node_id: z.string().optional(), role: z.string().optional(), remove: z.boolean().optional(), reason: z.string().optional() },
+				annotations: { destructiveHint: false, idempotentHint: true },
+			},
+			async (args) => programmeReply(await substrate.programmeMemberReply({ surface: callerSurface }, args)),
+		);
+		server.registerTool(
+			"programme_frontier",
+			{
+				title: "The live frontier across a programme's loops",
+				description:
+					"J10 (F27): across every member loop of programme programme_id, the live frontier: each member's ready nodes (dependencies all finished) and blocked nodes with their blockers, " +
+					"the members that landed outright, the members whose loop no longer resolves, and — when cross-loop dependencies are on — the members held by an unmet dependency on another member. " +
+					"Members you are not granted are counted (hidden), never named. At most 100 members are evaluated. A read.",
+				inputSchema: { programme_id: z.string() },
+				annotations: { readOnlyHint: true },
+			},
+			async (args) => programmeReply(await substrate.programmeFrontierReply({ surface: callerSurface }, args)),
+		);
+	}
+	// phase-J10:end
 	// phase-J9:begin
 	if (substrate.config.loopDependencies !== "off") {
 		const depReply = (reply: { status: number; body: Record<string, unknown> }) => (reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true });

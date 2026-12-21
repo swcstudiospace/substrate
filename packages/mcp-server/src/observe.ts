@@ -689,6 +689,8 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"failure_preflight",
 	"failure_library",
 	"phase_entry",
+	"programme_member",
+	"programme_frontier",
 	"loop_dependency_declare",
 	"loop_dependencies",
 	"loop_budget_set",
