@@ -8252,7 +8252,7 @@ export class Substrate {
 	 */
 	private withCdcSink(primary: Publish): Publish {
 		const redpanda = this.extraPlanes?.redpanda ?? null;
-		if (this.extraPlanes === null || redpanda === null || !this.config.extraPlanes.cdcRelay) {
+		if (this.extraPlanes === null || redpanda === null || this.config.extraPlanes.redpanda.mode === "off" || !this.config.extraPlanes.cdcRelay) {
 			this.fabricFanOut = null;
 			return primary;
 		}
@@ -8318,6 +8318,10 @@ export class Substrate {
 			const record = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
 			const aggregate = record?.aggregate_id ?? record?.aggregate ?? record?.graph_id ?? record?.session_id;
 			const sequence = [record?._seq, record?.sequence, record?.seq].find((value) => Number.isSafeInteger(value) && (value as number) >= 0);
+			// Observe only after the sink lands: a failed fan-out publish leaves the row pending for retry, and
+			// recording/flushing first would deliver (and commit) the alert for a row that is later republished
+			// and re-observed, double-counting its gap.
+			await sink(subject, payload, msgId);
 			if (typeof aggregate === "string" && aggregate !== "" && typeof sequence === "number") {
 				try {
 					this.fabricSequenceGaps.observe(aggregate, sequence);
@@ -8325,7 +8329,6 @@ export class Substrate {
 					// Observation is telemetry; a bad sequence never breaks the publish.
 				}
 			}
-			await sink(subject, payload, msgId);
 			try {
 				await this.flushSequenceGaps();
 			} catch (cause) {

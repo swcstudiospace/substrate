@@ -593,7 +593,7 @@ export class FabricRelay {
 				}),
 			)
 			.then((report) => {
-				this.lastPassOk = report.failed === 0 && report.deferred === 0;
+				this.lastPassOk = report.failed === 0;
 				return report;
 			})
 			.catch((cause: unknown) => {

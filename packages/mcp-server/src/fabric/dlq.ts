@@ -22,6 +22,7 @@
  *
  * Pure apart from the injected handler and publish.
  */
+import { createHash } from "node:crypto";
 import { AckPolicy, type ConsumerConfig } from "@nats-io/jetstream";
 import type { NatsDelivery } from "../planes/nats.ts";
 import { subjectFamily } from "./subjects.ts";
@@ -64,6 +65,13 @@ export function resolveMaxDeliver(value?: number): number {
 	return maxDeliver;
 }
 
+/** A millisecond duration JetStream will accept as nanoseconds: a whole, finite number in range. */
+function resolveDurationMs(value: number | undefined, fallback: number, name: string, allowZero: boolean): number {
+	const ms = value ?? fallback;
+	if (!Number.isSafeInteger(ms) || ms < (allowZero ? 0 : 1)) throw new RangeError(`${name} must be a ${allowZero ? "non-negative" : "positive"} integer number of milliseconds`);
+	return ms;
+}
+
 /** The consumer config every durable fabric consumer is created with. Durations in nanoseconds, as JetStream takes them. */
 export function fabricConsumerConfig(
 	durable: string,
@@ -71,12 +79,14 @@ export function fabricConsumerConfig(
 ): Partial<ConsumerConfig> {
 	if (durable === "" || /[\s.*>]/.test(durable)) throw new TypeError("fabric consumer name must be a non-empty token without dots, spaces or wildcards");
 	const maxDeliver = resolveMaxDeliver(options.maxDeliver);
+	const ackWaitMs = resolveDurationMs(options.ackWaitMs, DEFAULT_ACK_WAIT_MS, "ack wait", false);
+	for (const ms of options.backoffMs ?? DEFAULT_BACKOFF_MS) resolveDurationMs(ms, 0, "backoff", true);
 	const backoff = (options.backoffMs ?? DEFAULT_BACKOFF_MS).slice(0, maxDeliver - 1);
 	return {
 		durable_name: durable,
 		ack_policy: AckPolicy.Explicit,
 		max_deliver: maxDeliver,
-		ack_wait: (options.ackWaitMs ?? DEFAULT_ACK_WAIT_MS) * 1_000_000,
+		ack_wait: ackWaitMs * 1_000_000,
 		...(backoff.length > 0 ? { backoff: backoff.map((ms) => ms * 1_000_000) } : {}),
 		...(options.filterSubject !== undefined ? { filter_subject: options.filterSubject } : {}),
 	};
@@ -97,7 +107,7 @@ export function dlqSubjectFor(subject: string): string {
 function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string | null {
 	const identity = delivery.messageId ?? (delivery.streamSequence !== undefined ? `stream:${delivery.streamSequence}` : undefined);
 	if (identity === undefined || identity === "") return null;
-	return `dlq:${new Bun.CryptoHasher("sha256").update(subject).update("\n").update(payload).update("\n").update(identity).digest("hex")}`;
+	return `dlq:${createHash("sha256").update(subject).update("\n").update(payload).update("\n").update(identity).digest("hex")}`;
 }
 
 function backoffFor(deliveries: number, backoff: readonly number[]): number {
@@ -116,8 +126,8 @@ function backoffFor(deliveries: number, backoff: readonly number[]): number {
 function landedOk(result: unknown): boolean {
 	if (result === undefined || result === true) return true;
 	if (typeof result !== "object" || result === null || Array.isArray(result)) return false;
-	if ("ok" in result) return result.ok === true;
 	if ("error" in result && result.error != null) return false;
+	if ("ok" in result) return result.ok === true;
 	if ("stream" in result && "seq" in result) {
 		return typeof result.stream === "string" && result.stream !== "" && typeof result.seq === "number" && Number.isSafeInteger(result.seq) && result.seq >= 0;
 	}

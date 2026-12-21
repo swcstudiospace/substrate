@@ -249,21 +249,30 @@ export class FabricOutbox {
 					// those admitted ids are claimed, the persistent cursor must not skip past them (F-3).
 					let cursorBeforeFirstAdmitted = previousAfterId;
 					const admittedIds: number[] = [];
+					// Shed rows after the first admitted row are held back until that claim lands in time: when the
+					// deadline expires first, the persisted cursor resumes before the admitted row, so those shed
+					// rows are rescanned next drain and must not be counted now (a single scalar cursor cannot both
+					// precede the admitted row and skip past the shed rows already counted after it).
+					const shedAfterAdmitted: PendingRow[] = [];
 					for (const row of page) {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
 						examinedAfterId = row.id;
 						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
-						else {
+						else if (admittedIds.length === 0) {
 							noteShed(row);
-							if (admittedIds.length === 0) cursorBeforeFirstAdmitted = row.id;
-						}
+							cursorBeforeFirstAdmitted = row.id;
+						} else shedAfterAdmitted.push(row);
 					}
 					const claimedInTime = this.clock() < deadline;
 					afterId = claimedInTime || admittedIds.length === 0 ? examinedAfterId : cursorBeforeFirstAdmitted;
-					if (claimedInTime && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
+					if (claimedInTime) {
+						for (const row of shedAfterAdmitted) noteShed(row);
+						if (admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
+					}
 					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
-					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
+					// A deadline-expired page is not stuck — the scan stops on the clock and keeps its resume cursor.
+					if (claimedInTime && previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
 						reachedEnd = true;
 						break;
 					}
