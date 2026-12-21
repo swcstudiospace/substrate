@@ -163,6 +163,9 @@ import { adviseStrictness as adviseDiffRisk, DIFF_RISK_ACTION, DIFF_RISK_SESSION
 // phase-J7:begin
 import { FAILURE_ACTION, FAILURE_CLASSES, FAILURE_SESSION, FAILURE_WINDOW, type FailureRow, foldLibrary as foldFailureLibrary, parseFailure as parseFailureInput, type Pattern, preflight as failurePreflight } from "./failure-modes.ts";
 // phase-J7:end
+// phase-J8:begin
+import { matchSimilarNode, nodeSuffix, parsePhaseEntryInput, PHASE_ENTRY_SCAN, PHASE_ENTRY_WINDOW_MS, type SimilarPhase, summarizeSimilar } from "./phase-entry.ts";
+// phase-J8:end
 // phase-J9:begin
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
@@ -5148,6 +5151,81 @@ export class Substrate {
 		return { status: 200, body: { ok: true, patterns: library.slice(0, limit), total: library.length, window: FAILURE_WINDOW } };
 	}
 	// phase-J7:end
+
+	// phase-J8:begin
+	/**
+	 * `phase_entry` (J8, F31): the brief for a node about to run, assembled from recall: similar past phases (the same node, or the same step name, in earlier loops of the same repository) with what
+	 * worked, what failed and what the node cost from the loop-health fold, plus the J7 failure pre-flight for the node's step name when the failure-mode library is on. Candidates the caller is not
+	 * granted are left out entirely. The newest {@link PHASE_ENTRY_SCAN} graphs of the last 180 days are scanned; a match whose ledger cannot be read carries no spend. A read.
+	 */
+	async phaseEntryReply(caller: { surface: Surface | null }, input: { graph_id?: unknown; node_id?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (!this.config.phaseEntry) return { status: 503, body: { ok: false, error: "phase-entry.disabled", problem: "phase entry is off: set SUBSTRATE_PHASE_ENTRY=on" } };
+		if (caller.surface === null) return { status: 401, body: { ok: false, error: "phase-entry.unauthenticated", problem: "a phase brief is read under an authenticated surface" } };
+		const parsed = parsePhaseEntryInput(input);
+		if (!parsed.ok) return { status: 400, body: { ok: false, error: "phase-entry.invalid", problem: parsed.problem } };
+		const gate = await this.scopedGraphRefusal("phase_entry", caller.surface, parsed.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		if (this.index === null) return { status: 503, body: { ok: false, error: "phase-entry.unavailable", problem: "the index is not configured" } };
+		try {
+			const target = await this.index.getGraph(parsed.graph_id);
+			if (!target) return { status: 404, body: { ok: false, error: "not-found", problem: "graph_id is not a known loop" } };
+			if (!target.nodes.some((node) => node.node_id === parsed.node_id)) return { status: 404, body: { ok: false, error: "not-found", problem: "node_id is not a node of graph_id" } };
+			const enforced = this.config.repoScope.enforced;
+			const targetRepo = scopeRepoId(target.repo ?? null);
+			if (enforced && targetRepo === "") return { status: 403, body: { ok: false, error: "graph-repo-unresolved", problem: "the graph has no resolvable repository, so it cannot be placed in a grant" } };
+			const recent = await this.index.recentGraphs(Date.now() - PHASE_ENTRY_WINDOW_MS, PHASE_ENTRY_SCAN);
+			const similar: SimilarPhase[] = [];
+			// `scanned` counts eligible candidates examined before `limit` matches are reached: same-repository (and,
+			// under scope, granted) candidates, including those with no matching node; other/ungranted repositories and
+			// candidates past the limit are not counted. It is not the size of the 100-graph window.
+			let scanned = 0;
+			let unresolvedRepoSkipped = 0;
+			for (const candidate of recent) {
+				if (similar.length >= parsed.limit) break;
+				if (candidate.graph_id === parsed.graph_id) continue;
+				const view = await this.index.getGraph(candidate.graph_id);
+				if (!view) continue;
+				if (enforced) {
+					const repo = scopeRepoId(view.repo ?? null);
+					if (repo === "") {
+						unresolvedRepoSkipped += 1;
+						continue;
+					}
+					if (repo !== targetRepo || !authorizeRepo(this.config.repoScope, caller.surface, repo).ok) continue;
+				} else if (target.repo !== null && view.repo !== null && view.repo !== target.repo) continue;
+				scanned += 1;
+				const match = matchSimilarNode(view.nodes.map((node) => node.node_id), parsed.node_id);
+				if (match === null) continue;
+				const matched = view.nodes.find((node) => node.node_id === match.node_id);
+				similar.push({ graph_id: candidate.graph_id, node_id: match.node_id, via: match.via, state: matched?.state ?? null, repo: view.repo, cost_usd: null, tokens: null, executions: null, reworks: null, convergence: null });
+			}
+			const failuresPromise = this.config.failureModes ? this.failureLibrary(caller.surface).catch(() => null) : Promise.resolve(null);
+			if (this.greptime !== null) {
+				await Promise.all(
+					similar.map(async (row) => {
+						try {
+							const { health } = await this.loopHealthOf(row.graph_id, {});
+							const nodeHealth = health.nodes.find((node) => node.node_id === row.node_id);
+							if (nodeHealth) Object.assign(row, { cost_usd: nodeHealth.cost_usd, tokens: nodeHealth.tokens, executions: nodeHealth.executions, reworks: nodeHealth.reworks, convergence: health.convergence });
+						} catch (cause) {
+							process.stderr.write(`[substrate] phase entry spend for ${row.graph_id} unreadable: ${redact(String(cause))}\n`);
+						}
+					}),
+				);
+			}
+			const summary = summarizeSimilar(similar);
+			let failures: Record<string, unknown> | null = null;
+			const library = await failuresPromise;
+			if (library !== null) {
+				const result = failurePreflight({ phase: nodeSuffix(parsed.node_id) }, library);
+				failures = { risk: result.risk, hits: result.hits.map((hit) => ({ pattern: hit.pattern.pattern, class: hit.pattern.cls, count: hit.pattern.count, loops: hit.pattern.loops, remedies: hit.pattern.remedies, why: hit.why })) };
+			}
+			return { status: 200, body: { ok: true, graph_id: parsed.graph_id, node_id: parsed.node_id, node_state: target.nodes.find((node) => node.node_id === parsed.node_id)?.state ?? null, similar, worked: summary.worked, failed: summary.failed, cost: summary.cost, failures, scanned, ...(unresolvedRepoSkipped > 0 ? { unresolved_repo_skipped: unresolvedRepoSkipped } : {}) } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "phase-entry.unavailable", problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+	// phase-J8:end
 
 	// phase-J9:begin
 	/** The standing dependencies, folded from the chain; null when the chain cannot be read. */

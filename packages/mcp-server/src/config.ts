@@ -94,6 +94,9 @@ import { loopBudgetFromEnv } from "./loop-budget.ts";
 // phase-J7:begin
 import { failureModesFromEnv } from "./failure-modes.ts";
 // phase-J7:end
+// phase-J8:begin
+import { phaseEntryFromEnv } from "./phase-entry.ts";
+// phase-J8:end
 // phase-J9:begin
 import { type DependencyMode, dependencyModeFromEnv } from "./loop-dependencies.ts";
 // phase-J9:end
@@ -990,6 +993,10 @@ export interface SubstrateConfig {
 	/** J7: the failure-mode library (F32). Off by default (`SUBSTRATE_FAILURE_MODES`). */
 	failureModes: boolean;
 	// phase-J7:end
+	// phase-J8:begin
+	/** J8: memory-conditioned phase entry (F31). Off by default (`SUBSTRATE_PHASE_ENTRY`). */
+	phaseEntry: boolean;
+	// phase-J8:end
 	// phase-J9:begin
 	/** J9: cross-loop dependencies (F28). Off by default (`SUBSTRATE_LOOP_DEPENDENCIES`: shadow | enforce). */
 	loopDependencies: DependencyMode;
@@ -1893,6 +1900,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-J7:begin
 		failureModes: failureModesFromEnv(env.SUBSTRATE_FAILURE_MODES),
 		// phase-J7:end
+		// phase-J8:begin
+		phaseEntry: phaseEntryFromEnv(env.SUBSTRATE_PHASE_ENTRY),
+		// phase-J8:end
 		// phase-J9:begin
 		loopDependencies: dependencyModeFromEnv(env.SUBSTRATE_LOOP_DEPENDENCIES),
 		// phase-J9:end
