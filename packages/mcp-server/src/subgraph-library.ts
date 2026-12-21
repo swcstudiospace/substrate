@@ -92,11 +92,12 @@ export function parseInstantiateInput(input: { name?: unknown; source_repo?: unk
 	const name = parseNameInput(input);
 	if (!name.ok) return name;
 	if (typeof input.graph_id !== "string" || !GRAPH_RE.test(input.graph_id)) return { ok: false, problem: "graph_id is required and must be a short graph id" };
-	if (input.repo !== undefined && input.repo !== null && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
+	if (input.repo !== undefined && input.repo !== null && input.repo !== "" && (typeof input.repo !== "string" || !REPO_RE.test(input.repo))) return { ok: false, problem: "repo must be owner/name" };
 	if (input.branch !== undefined && input.branch !== null && typeof input.branch !== "string") return { ok: false, problem: "branch must be text" };
 	// Omitted (`undefined`) stays distinct from an explicit `null`: omitted repo/branch falls back at the
 	// service seam, explicit null means an unscoped target and must not silently become the source repository.
-	const repo = !("repo" in input) || input.repo === undefined ? undefined : typeof input.repo === "string" ? input.repo : null;
+	// An explicit "" reads as unscoped (null), exactly like source_repo:""; nullish-only callers may send it.
+	const repo = !("repo" in input) || input.repo === undefined ? undefined : typeof input.repo === "string" && input.repo !== "" ? input.repo : null;
 	const branch = !("branch" in input) || input.branch === undefined ? undefined : typeof input.branch === "string" && input.branch.trim() !== "" ? input.branch.trim().slice(0, 200) : null;
 	return { ok: true, name: name.name, source_repo: name.source_repo, graph_id: input.graph_id, repo, branch };
 }
@@ -286,11 +287,12 @@ export function renameNode(nodeId: string, sourceGraph: string, targetGraph: str
 
 /** The plan an instantiation registers: node ids rewritten onto the target, states pending, steps and edges carried over. Throws when two distinct source nodes would rewrite to the same target id. */
 export function instantiateTemplate(entry: SubgraphEntry, targetGraph: string): { nodes: SubgraphNode[]; steps: SubgraphStep[]; edges: SubgraphEdge[] } {
-	// Validation lives here, not only in templateOf: a hand-built or legacy/direct-writer entry carrying a
-	// foreign id (`shared/setup`), a bare id (`ut-1`), or an empty suffix (`ut-1/`) must throw rather than be
-	// silently re-homed (the empty-suffix `node` fallback could collide with a legitimate `node`).
+	// Validation lives here, not only in templateOf, but it must agree with {@link renameNode}: a foreign id
+	// (`shared/setup`, `a/x/y`) is re-homed whole by renameNode, so instantiate accepts any well-formed id
+	// renameNode can rewrite distinctly (collision-checked below). Only a malformed id or the empty-suffix
+	// own-prefix id (`ut-1/`, whose `node` fallback could collide with a legitimate `node`) is refused.
 	const checked = (id: string): string => {
-		if (ownNodeId(id, entry.source_graph) === null) throw new Error(`subgraph node id ${JSON.stringify(id)} does not carry the source graph prefix with a non-empty suffix`);
+		if (typeof id !== "string" || !NODE_RE.test(id) || id === `${entry.source_graph}/`) throw new Error(`subgraph node id ${JSON.stringify(id)} does not carry the source graph prefix with a non-empty suffix`);
 		return id;
 	};
 	for (const node of entry.nodes) checked(node.node_id);

@@ -82,12 +82,14 @@ describe("the library", () => {
 		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ total: 1, hidden: 0, subgraphs: [{ name: "ship-flow", source_graph: "ut-1", repo: "owner/a", node_count: 2, edge_count: 1 }] });
 		const got = await substrate.subgraphGetReply(OMP, { name: "ship-flow" });
 		expect(((got.body["subgraph"] as { nodes: Array<{ state: string | null }> }).nodes.map((n) => n.state))).toEqual(["completed", "completed"]);
-		// A description-only republish is deduplicated and writes no note, so it cannot flood the chain.
+		// A description-only republish is a real metadata update (writes a note); only an identical
+		// template+description republish is deduplicated, so it cannot flood the chain.
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "the proven flow" })).body).toMatchObject({ ok: true, deduplicated: true });
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" })).body).toMatchObject({ ok: true });
 		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" })).body).toMatchObject({ ok: true, deduplicated: true });
 		const listed = await substrate.subgraphListReply(OMP, {});
-		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "the proven flow" }] });
-		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v3" })).body).toMatchObject({ ok: true, deduplicated: true });
-		expect(ledger.byAction("subgraph.publish")).toHaveLength(1);
+		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "v2" }] });
+		expect(ledger.byAction("subgraph.publish")).toHaveLength(2);
 		expect((await substrate.subgraphGetReply(OMP, { name: "nope" })).status).toBe(404);
 	});
 
@@ -295,5 +297,17 @@ describe("the library", () => {
 		const got = await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" });
 		expect(got.status).toBe(200);
 		expect(got.body).toMatchObject({ ok: true, subgraph: { name: "ship-flow", repo: "owner/b" } });
+	});
+
+	test("a null-identity malformed flood counts once and cannot trip the allowance", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base = Date.parse("2029-06-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 1001; i += 1) {
+			ledger.events.push({ ...template, id: `null-malformed-${i}`, ts: new Date(base + i * 1000).toISOString(), payload: { ...template.payload, name: `Bad Name ${i}` } });
+		}
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ truncated: false, malformed_by_surface: { omp: 1 } });
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow", source_repo: "owner/b" })).status).toBe(200);
 	});
 });

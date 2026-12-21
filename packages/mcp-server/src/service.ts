@@ -5507,10 +5507,12 @@ export class Substrate {
 				// `keys`, so an older valid publish can still fold) must not burn the allowance repeatedly
 				// and shadow that older valid publish before the scan reaches it.
 				const noteMalformed = (dedupeKey: string | null): boolean => {
-					if (dedupeKey !== null) {
-						if (malformedKeys.has(dedupeKey)) return false;
-						malformedKeys.add(dedupeKey);
-					}
+					// Null-identity notes (invalid name/source/repo) share one bucket counted once: varying the
+					// invalid fields is as cheap as repeating them, so per-occurrence counting would let the
+					// cheapest malformed shape trip the allowance and fail every read closed.
+					const bucket = dedupeKey ?? "\0malformed-null-identity";
+					if (malformedKeys.has(bucket)) return false;
+					malformedKeys.add(bucket);
 					malformedTotal += 1;
 					malformedBySurface.set(event.surface, (malformedBySurface.get(event.surface) ?? 0) + 1);
 					if (malformedTotal > SUBGRAPH_MALFORMED_MAX) { malformedCapped = true; return true; }
@@ -5539,18 +5541,52 @@ export class Substrate {
 				if (keys.size >= SUBGRAPH_WINDOW || scanned >= SUBGRAPH_SCAN_MAX) { hitAt = i; break; }
 			}
 			if (hitAt >= 0) {
-				// The budget filled: unscanned rows in this page prove more (older) entries exist beyond the
-				// window. When the budget filled exactly on the page's last row, page length/cursor presence
-				// cannot prove the chain ended (a short or cursorless page may still have older rows), so probe
-				// past that row in every shape — synthesizing its cursor when the page offered none.
-				if (hitAt < read.events.length - 1) truncated = true;
-				else {
-					const tail = read.events[read.events.length - 1]!;
-					const cursor = read.next_cursor ?? `${tail.ts}|${tail.id}`;
-					const probe = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: 1, after: cursor });
-					if (probe.error !== undefined) return null;
-					truncated = probe.events.length > 0;
+				// The budget filled, but that alone does not prove another distinct entry exists beyond the
+				// window: the older rows may be only republishes/malformed notes for already-collected keys.
+				// Scan the rest of this page and probe older pages (bounded by SUBGRAPH_SCAN_MAX further
+				// events) until a first-seen valid distinct key appears or the chain provably ends; only
+				// then is the read truncated. Exhausting the probe budget (or a cursorless full page) fails
+				// closed as truncated. Page length/cursor presence alone never proves the chain ended, so
+				// probe past the page tail in every shape — synthesizing its cursor when none was offered.
+				const hasDistinctBeyond = (candidate: (typeof read.events)[number]): boolean => {
+					const cheap = cheapSubgraphPublishKey(candidate.payload ?? {});
+					if (cheap === null || keys.has(cheap)) return false;
+					const key = subgraphPublishKey(candidate.payload ?? {});
+					return key !== null && !keys.has(key);
+				};
+				let foundDistinct = false;
+				let provenEnd = false;
+				let probeBudget = SUBGRAPH_SCAN_MAX;
+				for (const candidate of read.events.slice(hitAt + 1)) {
+					if (hasDistinctBeyond(candidate)) { foundDistinct = true; break; }
+					probeBudget -= 1;
+					if (probeBudget < 0) break;
 				}
+				if (!foundDistinct && probeBudget >= 0) {
+					const tail = read.events[read.events.length - 1]!;
+					let cursor = read.next_cursor ?? `${tail.ts}|${tail.id}`;
+					for (;;) {
+						const probe = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, after: cursor });
+						if (probe.error !== undefined) return null;
+						if (probe.events.length === 0) { provenEnd = true; break; }
+						for (const candidate of probe.events) {
+							if (hasDistinctBeyond(candidate)) { foundDistinct = true; break; }
+							probeBudget -= 1;
+							if (probeBudget < 0) break;
+						}
+						if (foundDistinct || probeBudget < 0) break;
+						const probeTail = probe.events[probe.events.length - 1]!;
+						const next = probe.next_cursor ?? `${probeTail.ts}|${probeTail.id}`;
+						if (probe.next_cursor === undefined) {
+							if (probe.events.length >= SUBGRAPH_PAGE) break;
+							provenEnd = true;
+							break;
+						}
+						if (next === cursor) break;
+						cursor = next;
+					}
+				}
+				truncated = foundDistinct || !provenEnd;
 				break;
 			}
 			if (malformedCapped) truncated = true;
@@ -5613,8 +5649,10 @@ export class Substrate {
 				// (which would suppress a legitimate update without writing) nor a quota answer is sound.
 				if (libraryNow.truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", truncated: true, problem: "the library read was truncated at the scan window, so this publish cannot be checked against the current entry or quota" } };
 				const existing = libraryNow.folded.find((candidateEntry) => candidateEntry.repo === (view.repo ?? null) && candidateEntry.name === parsed.name);
-				// Description is not part of a template's identity: a description-only republish is deduplicated and writes no note, so it cannot flood the chain.
-				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: validated.nodes.length, edges: validated.edges.length, deduplicated: true } };
+				// A republish identical in template AND description is deduplicated and writes no note, so it
+				// cannot flood the chain; a description-only change is a real update and writes a new note
+				// (not a new name, so it never consumes quota), otherwise ok:true would silently discard it.
+				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.description, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.description, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: validated.nodes.length, edges: validated.edges.length, deduplicated: true } };
 				// The in-process turn lock serialises this instance only; the fold itself quarantines a repository's
 				// distinct keys past SUBGRAPH_PER_REPO_MAX, so publishers racing across processes cannot widen the visible library past the bound.
 				const sameRepo = libraryNow.folded.filter((candidateEntry) => candidateEntry.repo === (view.repo ?? null));
