@@ -519,15 +519,21 @@ class BridgeEndpointTest(unittest.TestCase):
         status, _payload = self._post_dispatch(prompt="\ud800hi")
         self.assertEqual(status, 400)
 
-    def test_prompt_bidi_and_controls_rejected_400(self):
-        for prompt in ("bad\u202etext", "bad\u2066text", "bad\x00text", "bad\x1btext", "bad\x85text", "bad\x7ftext",
-                       "bad\ufefftext", "bad\u061ctext", "bad\u200etext", "bad\u200ftext",
-                       "bad\u202atext", "bad\u202etext", "bad\u2069text", "bad\x80text", "bad\x9ftext"):
+    def test_prompt_c0_rejected_but_c1_bidi_zero_width_accepted(self):
+        # C0 (except prose whitespace) and DEL are rejected.
+        for prompt in ("bad\x00text", "bad\x1btext", "bad\x7ftext", "bad\x08text"):
             self.assertEqual(
                 standby._bridge_dispatch(prompt), (400, {"error": "prompt invalid"}), repr(prompt)
             )
             status, payload = self._post_dispatch(prompt=prompt)
             self.assertEqual((status, payload), (400, {"error": "prompt invalid"}), repr(prompt))
+        # C1 (incl. U+0085 NEL), bidi marks, and zero-width characters
+        # occur in legitimate international prompts: accepted (503 here
+        # means validation passed and no live bridge is connected).
+        for prompt in ("bad\u202etext", "bad\u2066text", "bad\x85text", "bad\ufefftext",
+                       "bad\u061ctext", "bad\u200etext", "bad\u200ftext", "bad\u202atext",
+                       "bad\u2069text", "bad\x80text", "bad\x9ftext", "a\u200db", "a\u200cc", "a\u2060b"):
+            self.assertEqual(standby._bridge_dispatch(prompt)[0], 503, repr(prompt))
         # Ordinary prose whitespace is not a control rejection.
         self.assertEqual(standby._bridge_dispatch("a\tb\nc\r\nd")[0], 503)  # passes validation, no live bridge
 
@@ -543,10 +549,22 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertFalse(standby._bridge_reply_valid(msg), repr(bad_id))
         good = {"type": "link.dispatch.result", "id": "x", "text": "fine", "ok": True}
         self.assertTrue(standby._bridge_reply_valid(good))
+        # Id bound is 64 UTF-8 bytes, not characters, and ids are ASCII.
+        for bad_id in ("\u00e9" * 33, "\u00e9" * 32, "caf\u00e9", "x" * 65):
+            msg = {"type": "link.dispatch.result", "id": bad_id, "text": "fine", "ok": True}
+            self.assertFalse(standby._bridge_reply_valid(msg), repr(bad_id))
         # Forward-compatible extra fields are tolerated by validation
-        # (they are stripped before storage/echo; see integration test).
+        # (they are stripped before storage/echo; see integration test),
+        # but the whole serialized reply is bounded: a huge extra field
+        # must not bypass BRIDGE_REPLY_MAX_BYTES.
         extra = dict(good, meta={"v": 2}, error="boom")
         self.assertTrue(standby._bridge_reply_valid(extra))
+        self.assertEqual(set(standby._bridge_reply_stripped(extra)), standby._BRIDGE_REPLY_KEYS)
+        for huge in (dict(good, meta="x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)),
+                     dict(good, meta={"nested": ["x" * standby.BRIDGE_REPLY_MAX_BYTES]}),
+                     dict(good, meta="\ud800")):
+            self.assertFalse(standby._bridge_reply_valid(huge))
+            self.assertIsNone(standby._bridge_reply_stripped(huge))
 
     def test_send_frame_with_timeout_joins_timed_out_worker(self):
         # sock.shutdown() is what releases the blocked writer. The
@@ -704,6 +722,29 @@ class BridgeEndpointTest(unittest.TestCase):
         finally:
             standby._try_send_frame = real_send
             standby._discard_poisoned_lock(lock)
+
+    def test_close_helper_budget_includes_grace_join(self):
+        # A sender that spends its whole timeout plus the grace join
+        # must not be retried past one send-timeout budget in total.
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.6"
+        attempts = []
+        real_send = standby._try_send_frame
+
+        def fake_send(wfile, send_lock, opcode, payload, sock=None, timeout_s=None):
+            attempts.append(timeout_s)
+            time.sleep((timeout_s or 0) + standby._SEND_GRACE_S)
+            return False
+
+        standby._try_send_frame = fake_send
+        try:
+            start = time.monotonic()
+            self.assertFalse(standby._try_send_close_frame(object(), threading.Lock(), b"", None))
+            elapsed = time.monotonic() - start
+        finally:
+            standby._try_send_frame = real_send
+        self.assertEqual(len(attempts), 1)
+        self.assertLessEqual(attempts[0], 0.6 - standby._SEND_GRACE_S + 0.05)
+        self.assertLess(elapsed, 0.6 + 0.5)
 
     def test_try_send_frame_does_not_mutate_socket_timeout(self):
         class RecordingSock:

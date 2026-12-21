@@ -93,6 +93,11 @@ _BRIDGE_POISONED_LOCKS: set = set()
 # by a second, divergent literal on the write side.
 WS_MAX_FRAME_BYTES = 1_048_576
 
+# Grace join after a timed-out write (see _send_frame_with_timeout_worker).
+# Callers with an overall deadline must reserve this inside the deadline,
+# not spend it past the loop check.
+_SEND_GRACE_S = 0.25
+
 
 def _is_lock_poisoned(send_lock) -> bool:
     with _BRIDGE_STATE_LOCK:
@@ -113,6 +118,10 @@ BRIDGE_PROMPT_MAX_BYTES = BRIDGE_REPLY_MAX_BYTES
 # the stored reply is stripped to exactly these keys, so an extra field
 # (e.g. error/status) can never dictate the dispatch caller's response.
 _BRIDGE_REPLY_KEYS = {"type", "id", "text", "ok"}
+# Allowance for the required keys' JSON syntax in a reply whose text is
+# exactly BRIDGE_REPLY_MAX_BYTES; the whole serialized reply (extras
+# included) must fit BRIDGE_REPLY_MAX_BYTES + this allowance.
+_BRIDGE_REPLY_OVERHEAD_BYTES = 512
 
 
 def _bridge_dispatch_timeout_s() -> float:
@@ -160,11 +169,19 @@ def _utf8_len(text: str):
 
 def _bridge_text_has_disallowed_controls(text: str) -> bool:
     # C0/C1 controls (except whitespace that may appear in prose), DEL, and
-    # bidi controls: such text is not plain text, for replies or prompts.
+    # bidi controls: such text is not plain text in a reply.
     return any(
         (ord(c) < 0x20 and c not in "\t\n\r") or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
         for c in text
     )
+
+
+def _bridge_prompt_has_disallowed_controls(text: str) -> bool:
+    # Prompts are caller-authored input, not rendered output: only C0
+    # controls (except prose whitespace) and DEL are rejected. C1 (e.g.
+    # U+0085 NEL), bidi marks, and zero-width characters occur in
+    # legitimate international text and must not be refused.
+    return any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F for c in text)
 
 
 def _bridge_reply_valid(msg) -> bool:
@@ -180,12 +197,18 @@ def _bridge_reply_valid(msg) -> bool:
     if msg.get("type") != "link.dispatch.result":
         return False
     dispatch_id = msg.get("id")
-    if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
+    if not isinstance(dispatch_id, str) or not dispatch_id:
         return False
-    # Ids are plain identifiers (uuid4 hex), not prose: reject every C0
-    # control incl. \t\n\r, which _bridge_text_has_disallowed_controls
-    # tolerates in prompt/reply text, plus DEL/C1, bidi, and surrogates.
-    if _utf8_len(dispatch_id) is None or any(
+    # The 64 bound is in UTF-8 bytes, not characters: multi-byte ids
+    # must not exceed it by counting code points.
+    dispatch_id_len = _utf8_len(dispatch_id)
+    if dispatch_id_len is None or dispatch_id_len > 64:
+        return False
+    # Ids are plain identifiers (uuid4 hex), not prose: ASCII only, so
+    # reject every C0 control incl. \t\n\r, which
+    # _bridge_text_has_disallowed_controls tolerates in reply text, plus
+    # DEL/C1, bidi, and (via the byte length above) surrogates.
+    if not dispatch_id.isascii() or any(
         ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
         for c in dispatch_id
     ):
@@ -203,7 +226,34 @@ def _bridge_reply_valid(msg) -> bool:
         return False
     # ok must be present and boolean: a reply omitting ok is not a
     # well-formed success/failure signal, whatever text it carries.
-    return isinstance(msg.get("ok"), bool)
+    if not isinstance(msg.get("ok"), bool):
+        return False
+    # Bound the whole serialized reply, extras included: the frame cap
+    # alone would let a bridge park a near-1MB extra field in memory
+    # before stripping, bypassing BRIDGE_REPLY_MAX_BYTES. ensure_ascii
+    # is off so multi-byte text is counted in UTF-8 bytes; lone
+    # surrogates anywhere (incl. extras) fail the encode and reject.
+    try:
+        encoded_len = len(
+            json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+    except (UnicodeEncodeError, ValueError, TypeError, RecursionError):
+        return False
+    return encoded_len <= BRIDGE_REPLY_MAX_BYTES + _BRIDGE_REPLY_OVERHEAD_BYTES
+
+
+def _bridge_reply_stripped(msg):
+    """The reply stored/echoed to the caller, or None if invalid.
+
+    Built field-by-field from the validated values only — never by
+    filtering through _BRIDGE_REPLY_KEYS — so a future key added to
+    that set cannot be echoed without having been validated, and the
+    result is re-validated before it is stored.
+    """
+    if not _bridge_reply_valid(msg):
+        return None
+    stripped = {"type": msg["type"], "id": msg["id"], "text": msg["text"], "ok": msg["ok"]}
+    return stripped if _bridge_reply_valid(stripped) else None
 
 
 def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=None, timeout_s=None):
@@ -240,7 +290,7 @@ def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=Non
             shutdown(socket.SHUT_RDWR)
         except (AttributeError, OSError, ValueError):
             pass
-    worker.join(timeout=0.25)
+    worker.join(timeout=_SEND_GRACE_S)
     return False, worker
 
 
@@ -370,8 +420,13 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, ti
     try:
         if _is_lock_poisoned(send_lock):
             return False
+        # The write gets only what is left of the deadline after lock
+        # acquisition (incl. poll overshoot), not a fresh full timeout.
+        worker_timeout = deadline - time.monotonic()
+        if worker_timeout <= 0:
+            return False
         try:
-            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock, effective_timeout)
+            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock, worker_timeout)
         except BaseException:
             try:
                 _poison_bridge_connection(wfile, send_lock, sock)
@@ -407,26 +462,30 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, ti
 def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
     """Best-effort close frame (echo or 1008), retrying transient failures.
 
-    All attempts share one overall budget of _bridge_send_timeout_s()
-    (plus at most the worker's 0.25s grace join on the final timed-out
-    attempt): each attempt receives only the remaining budget, so
-    retries cannot multiply the lock/write waits into ~3x the send
-    timeout and stall disconnect cleanup. Poison landing during an
-    attempt is observed by _try_send_frame's poison poll (<=0.5s); the
-    between-attempts check stops further retries at once when poisoned
-    (the connection is dead, a retry cannot succeed). OSError is
-    swallowed after the attempts/budget: close delivery is best-effort
-    and the disconnecting handler proceeds.
+    All attempts share one overall budget of _bridge_send_timeout_s(),
+    grace included: each attempt receives only the remaining budget
+    minus the worker's _SEND_GRACE_S grace join, reserved inside the
+    deadline, so the final timed-out attempt (timeout wait + grace
+    join, plus any lock-poll overshoot already spent inside
+    _try_send_frame's deadline) cannot exceed the budget, and retries
+    cannot multiply the waits into ~3x the send timeout and stall
+    disconnect cleanup. A remaining budget no larger than the grace
+    reserve makes no attempt. Poison landing during an attempt is
+    observed by _try_send_frame's poison poll (<=0.5s, inside its
+    deadline); the between-attempts check stops further retries at
+    once when poisoned (the connection is dead, a retry cannot
+    succeed). OSError is swallowed after the attempts/budget: close
+    delivery is best-effort and the disconnecting handler proceeds.
     """
     deadline = time.monotonic() + _bridge_send_timeout_s()
     for _attempt in range(3):
         if _is_lock_poisoned(send_lock):
             return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        attempt_timeout = deadline - time.monotonic() - _SEND_GRACE_S
+        if attempt_timeout <= 0:
             return False
         try:
-            if _try_send_frame(wfile, send_lock, 0x8, payload, sock, timeout_s=remaining):
+            if _try_send_frame(wfile, send_lock, 0x8, payload, sock, timeout_s=attempt_timeout):
                 return True
         except OSError:
             pass
@@ -452,7 +511,7 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
         return 400, {"error": "prompt invalid"}
     if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
         return 400, {"error": "prompt too large"}
-    if _bridge_text_has_disallowed_controls(prompt):
+    if _bridge_prompt_has_disallowed_controls(prompt):
         return 400, {"error": "prompt invalid"}
     with _BRIDGE_STATE_LOCK:
         wfile = _BRIDGE_LIVE.get("wfile")
@@ -924,11 +983,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             # Single size bound: _bridge_reply_valid caps the
                             # text field; the raw frame legitimately exceeds
                             # BRIDGE_REPLY_MAX_BYTES by its JSON overhead.
-                            if _bridge_reply_valid(msg):
-                                # Strip tolerated extra keys: only the
-                                # whitelisted reply fields are ever stored
-                                # or echoed to the dispatch caller.
-                                candidate["reply"] = {k: msg[k] for k in _BRIDGE_REPLY_KEYS}
+                            stripped = _bridge_reply_stripped(msg)
+                            if stripped is not None:
+                                # Only the explicitly validated reply
+                                # fields are ever stored/echoed.
+                                candidate["reply"] = stripped
                             else:
                                 candidate["invalid"] = True
                             candidate["event"].set()
