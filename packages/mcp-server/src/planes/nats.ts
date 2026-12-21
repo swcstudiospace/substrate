@@ -559,8 +559,14 @@ export class FabricRelay {
 				this.options.outbox.drainOnce({
 					publish: this.publish,
 					deadlineMs: this.options.deadlineMs,
-					// Claim-time shedding: shed rows are paged past, never crowding admitted rows out of the batch.
-					...(shed === undefined ? {} : { admitSubject: (subject: string) => shed.gate.admits(subject) }),
+					// Claim-time shedding: the drain peeks (unlocked) past shed rows to fill the batch with admitted
+					// ones; onShed counts every deferral and names the error recorded on the row, as wrap would.
+					...(shed === undefined
+						? {}
+						: {
+								admitSubject: (subject: string) => shed.gate.admits(subject),
+								onShed: () => shed.gate.noteShed().message,
+							}),
 				}),
 			)
 			.then((report) => {

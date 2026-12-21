@@ -106,12 +106,20 @@ export class OutboxShedGate {
 		return subjectClass(subject, this.registry) === "authoritative";
 	}
 
+	/**
+	 * Counts one claim-time deferral and returns the error to record on the row. The relay's claim-time path never
+	 * reaches `wrap` for shed rows, so it calls this instead — the counter and the recorded error fire either way.
+	 */
+	noteShed(): OutboxShedError {
+		this.shed += 1;
+		return new OutboxShedError();
+	}
+
 	/** Wraps the relay's publish: a shed subject throws {@link OutboxShedError} without calling `publish`. */
 	wrap(publish: Publish): Publish {
 		return async (subject, payload, msgId) => {
 			if (!this.admits(subject)) {
-				this.shed += 1;
-				throw new OutboxShedError();
+				throw this.noteShed();
 			}
 			this.passed += 1;
 			await publish(subject, payload, msgId);

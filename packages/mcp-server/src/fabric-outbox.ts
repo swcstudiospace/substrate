@@ -63,6 +63,14 @@ export interface FabricStore {
 	insertOutbox(tx: FabricTx, message: StoredMessage): Promise<boolean>;
 	/** Oldest-first pending rows, locked for the transaction and skipping rows another drain holds. */
 	claimPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]>;
+	/**
+	 * Oldest-first pending rows WITHOUT locking them. Claim-time shedding peeks through the backlog to find admitted
+	 * rows without row-locking every shed row it pages past; only the admitted rows found are then locked, by id.
+	 * Optional: a store that cannot peek keeps the older claim-and-filter paging (bounded by the drain deadline).
+	 */
+	peekPending?(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]>;
+	/** Locks only these pending rows (skipping any another drain now holds or already published), in id order. */
+	claimPendingByIds?(tx: FabricTx, ids: readonly number[]): Promise<PendingRow[]>;
 	markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void>;
 	/** Counts one failed publish and stores its (already redacted) error. The row stays pending. */
 	recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void>;
@@ -112,6 +120,15 @@ export interface DrainOptions {
 	 * rows are not attempted, not failed and stay pending. Unset: the first FIFO batch, exactly as before.
 	 */
 	admitSubject?: (subject: string) => boolean;
+	/**
+	 * Called once for every row `admitSubject` rejects while the drain scans for admitted rows, so the caller can
+	 * count every deferral (the shed gate's counter) even though rejected rows are never claimed. Return the error
+	 * text to record on the row (`recordPublishFailure`: attempts and last error, counted as failed), or undefined
+	 * to count without recording. Recording is bounded to at most `batch` shed rows per drain and stops at the
+	 * deadline: a recording write locks its row until commit, so recording the whole shed backlog would re-lock
+	 * everything the peek just avoided locking — the scanned-past rows past the bound are counted, not written.
+	 */
+	onShed?: (row: PendingRow) => string | undefined;
 }
 
 export interface DrainReport {
@@ -178,23 +195,57 @@ export class FabricOutbox {
 		const deadline = this.clock() + options.deadlineMs;
 		return this.store.transaction(async (tx) => {
 			let rows: PendingRow[];
+			// Shed rows scanned past, with the error the caller wants recorded on each (undefined: count only).
+			const shed: Array<{ id: number; error: string | undefined }> = [];
+			const noteShed = (row: PendingRow): void => {
+				shed.push({ id: row.id, error: options.onShed?.(row) });
+			};
 			if (options.admitSubject === undefined) {
 				rows = await this.store.claimPending(tx, batch);
+			} else if (this.store.peekPending !== undefined && this.store.claimPendingByIds !== undefined) {
+				// Peek (no row locks) past shed rows until the batch fills with admitted rows, the backlog ends, or the
+				// deadline passes — a shed backlog behind a finite batch must not lock every row it pages past, and the
+				// scan must stay inside the drain budget. Only the admitted ids found are then claimed (locked).
+				const admittedIds: number[] = [];
+				let afterId: number | undefined;
+				while (admittedIds.length < batch && this.clock() < deadline) {
+					const page = await this.store.peekPending(tx, batch, afterId);
+					if (page.length === 0) break;
+					afterId = page[page.length - 1]?.id;
+					for (const row of page) {
+						if (admittedIds.length >= batch) break;
+						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
+						else noteShed(row);
+					}
+					if (page.length < batch) break;
+				}
+				rows = this.clock() < deadline ? await this.store.claimPendingByIds(tx, admittedIds) : [];
 			} else {
-				// Page past shed rows at claim time: a finite FIFO batch of shed rows must not starve admitted rows behind it.
+				// Store without peek: claim-and-filter paging, still bounded by the deadline the old loop ignored.
 				rows = [];
 				let afterId: number | undefined;
-				while (rows.length < batch) {
+				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.claimPending(tx, batch, afterId);
 					if (page.length === 0) break;
 					afterId = page[page.length - 1]?.id;
 					for (const row of page) {
-						if (rows.length < batch && options.admitSubject(row.subject)) rows.push(row);
+						if (rows.length >= batch) break;
+						if (options.admitSubject(row.subject)) rows.push(row);
+						else noteShed(row);
 					}
 					if (page.length < batch) break;
 				}
 			}
 			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, deferred: 0 };
+			// Record the shed error on scanned-past rows the caller named one for, at most `batch` per drain and
+			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
+			let shedRecorded = 0;
+			for (const entry of shed) {
+				if (shedRecorded >= batch || entry.error === undefined || this.clock() >= deadline) break;
+				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
+				report.failed++;
+				shedRecorded++;
+			}
 			for (const row of rows) {
 				const remaining = deadline - this.clock();
 				if (remaining <= 0) {
@@ -331,6 +382,25 @@ export class MemoryFabricStore implements FabricStore {
 			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
 	}
 
+	/** Same page as `claimPending`; the in-memory store holds no row locks, so peek and claim read alike. */
+	async peekPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+		const { state } = memoryTx(tx);
+		return [...state.rows.values()]
+			.filter((row) => row.publishedAt === null && (afterId === undefined || row.id > afterId))
+			.sort((a, b) => a.id - b.id)
+			.slice(0, limit)
+			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
+	}
+
+	async claimPendingByIds(tx: FabricTx, ids: readonly number[]): Promise<PendingRow[]> {
+		const { state } = memoryTx(tx);
+		const wanted = new Set(ids);
+		return [...state.rows.values()]
+			.filter((row) => row.publishedAt === null && wanted.has(row.id))
+			.sort((a, b) => a.id - b.id)
+			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
+	}
+
 	async existingKeys(keys: readonly string[]): Promise<Set<string>> {
 		return new Set(keys.filter((key) => this.committed.idByKey.has(key)));
 	}
@@ -450,6 +520,42 @@ export class PostgresFabricStore implements FabricStore {
 			where published_at is null and id > ${afterId ?? 0}
 			order by id
 			limit ${limit}
+			for update skip locked`) as Array<{ id: number | string; dedupe_key: string; subject: string; payload_json: string; attempts: number | string }>;
+		return rows.map((row) => ({
+			id: Number(row.id),
+			dedupeKey: row.dedupe_key,
+			subject: row.subject,
+			payloadJson: row.payload_json,
+			attempts: Number(row.attempts),
+		}));
+	}
+
+	/** The claim page without `for update`: shed rows scanned past stay unlocked until commit never happens for them. */
+	async peekPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+		const rows = (await pgSql(tx)`
+			select id, dedupe_key, subject, payload::text as payload_json, attempts
+			from fabric_outbox
+			where published_at is null and id > ${afterId ?? 0}
+			order by id
+			limit ${limit}`) as Array<{ id: number | string; dedupe_key: string; subject: string; payload_json: string; attempts: number | string }>;
+		return rows.map((row) => ({
+			id: Number(row.id),
+			dedupeKey: row.dedupe_key,
+			subject: row.subject,
+			payloadJson: row.payload_json,
+			attempts: Number(row.attempts),
+		}));
+	}
+
+	/** Locks only the admitted ids from a peek; rows another drain holds or published since are skipped. */
+	async claimPendingByIds(tx: FabricTx, ids: readonly number[]): Promise<PendingRow[]> {
+		if (ids.length === 0) return [];
+		const sql = pgSql(tx);
+		const rows = (await sql`
+			select id, dedupe_key, subject, payload::text as payload_json, attempts
+			from fabric_outbox
+			where published_at is null and id in ${sql([...ids])}
+			order by id
 			for update skip locked`) as Array<{ id: number | string; dedupe_key: string; subject: string; payload_json: string; attempts: number | string }>;
 		return rows.map((row) => ({
 			id: Number(row.id),
