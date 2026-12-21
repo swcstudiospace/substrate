@@ -152,6 +152,14 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 	const pattern = /(["'`])(fabric\.[^"'`\n]*?)(\1|\$\{)/g;
 	for (const match of code.matchAll(pattern)) {
 		const literal = match[2] as string;
+		const isTemplate = match[3] === "${";
+		// A plain bare `fabric.` is the prefix guard (a startsWith check or a prefix constant), not a subject: skip it
+		// unless it is completed dynamically — a template placeholder or a `+` concatenation — in which case it is
+		// reported and `literalAllowed` rejects it.
+		if (literal === PREFIX && !isTemplate) {
+			const rest = code.slice(match.index + match[0].length);
+			if (!/^\s*\+/.test(rest)) continue;
+		}
 		const line = code.slice(0, match.index).split("\n").length;
 		found.push({ literal, line });
 	}
@@ -159,11 +167,14 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 }
 
 /**
- * Whether a scanned literal is allowed. The bare prefix `fabric.` (the plane's own guard) is allowed; a literal ending in a
- * dot must be a registered family; anything else must resolve to an entry.
+ * Whether a scanned literal is allowed. A literal ending in a dot must be a registered family — so a template truncated
+ * at a placeholder (`fabric.${x}` reports `fabric.`, `fabric.ledger.event.${kind}` reports the family) is allowed only
+ * for a registered family, and the bare prefix is not a registered family. The one wildcard exempted is the stream
+ * pattern `fabric.>`: it names a JetStream stream's subjects, never a publish subject (which `resolveSubject` rejects).
+ * Anything else must resolve to an entry.
  */
 export function literalAllowed(literal: string, registry: readonly SubjectEntry[] = FABRIC_SUBJECTS): boolean {
-	if (literal === PREFIX) return true;
+	if (literal === `${PREFIX}>`) return true;
 	if (literal.endsWith(".")) return registry.some((entry) => entry.subject === literal);
 	return isRegisteredSubject(literal, registry);
 }
@@ -195,15 +206,25 @@ export interface SubjectRegistryCacheOptions {
 	now?: () => number;
 }
 
-function validSnapshot(snapshot: SubjectRegistrySnapshot): boolean {
-	if (!Number.isInteger(snapshot.version) || snapshot.version < 1 || !Array.isArray(snapshot.entries)) return false;
-	return snapshot.entries.every(
-		(entry) =>
-			typeof entry.subject === "string" &&
-			entry.subject.startsWith(PREFIX) &&
-			(entry.class === "authoritative" || entry.class === "derived") &&
-			typeof entry.legacy === "boolean",
-	);
+/** A syntactically valid entry subject: literal tokens under `fabric.`, or a family prefix (one trailing dot) over them. */
+function validEntrySubject(subject: string): boolean {
+	return subject.endsWith(".") ? literalTokens(subject.slice(0, -1)) : literalTokens(subject);
+}
+
+function validSnapshot(snapshot: unknown): boolean {
+	if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return false;
+	const { version, entries } = snapshot as { version?: unknown; entries?: unknown };
+	if (!Number.isInteger(version) || (version as number) < 1 || !Array.isArray(entries) || entries.length === 0) return false;
+	const subjects = new Set<string>();
+	for (const entry of entries) {
+		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
+		const { subject, class: cls, legacy, summary } = entry as Partial<SubjectEntry>;
+		if (typeof subject !== "string" || !validEntrySubject(subject) || subjects.has(subject)) return false;
+		if (cls !== "authoritative" && cls !== "derived") return false;
+		if (typeof legacy !== "boolean" || typeof summary !== "string") return false;
+		subjects.add(subject);
+	}
+	return true;
 }
 
 /**

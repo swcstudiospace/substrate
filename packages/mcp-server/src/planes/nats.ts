@@ -354,6 +354,8 @@ export async function connectNatsPort(options: {
 	deadlineMs?: number | undefined;
 	/** Opens the socket. The live client by default; a test passes a fake to hold a connect past its deadline. */
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	/** Receives the FABRIC stream ensure result on connect, so drift can reach status as well as the log below. */
+	onStreamResult?: ((result: EnsureStreamResult) => void) | undefined;
 }): Promise<NatsPort> {
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
 	const dial = options.dial ?? ((servers: string | string[]) => connect({ servers }));
@@ -371,14 +373,21 @@ export async function connectNatsPort(options: {
 	const startedAt = Date.now();
 	const setup = await bounded(async () => {
 		const manager = await jetstreamManager(nc);
-		await ensureFabricStream(manager);
-		return manager;
+		const stream = await ensureFabricStream(manager);
+		return { manager, stream };
 	}, Math.max(1, deadlineMs - (Date.now() - startedAt)));
 	if (!setup.ok) {
 		await nc.close().catch(() => {});
 		throw new NatsConnectError(setup.reason);
 	}
-	const jsm = setup.value;
+	const jsm = setup.value.manager;
+	const streamResult = setup.value.stream;
+	options.onStreamResult?.(streamResult);
+	if (streamResult.outcome === "drift") {
+		console.warn(`FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template`);
+	} else if (streamResult.outcome === "updated") {
+		console.warn(`FABRIC stream updated on connect: ${streamResult.fields.join(", ")}`);
+	}
 	const js = jetstream(nc);
 	return {
 		publish: async ({ subject, payload, msgId }) => {
@@ -516,7 +525,7 @@ export class FabricRelay {
 		} catch {
 			depth = null;
 		}
-		shed.gate.observe({ depth, breaker: shed.breaker?.() ?? "closed" });
+		shed.gate.observe({ depth, breaker: shed.breaker?.() });
 	}
 
 	start(): void {

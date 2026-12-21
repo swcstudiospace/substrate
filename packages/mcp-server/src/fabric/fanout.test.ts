@@ -81,6 +81,8 @@ describe("FanOutPublisher", () => {
 		expect((await outbox.lag()).pending).toBe(0);
 		// The retried row reached NATS twice under the same key: JetStream's Nats-Msg-Id drops the repeat.
 		expect(port.stored).toEqual(["k1", "k2", "k2"]);
+		// Distinct messages, not attempts: the retried row counts once per plane.
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "enforce", primary: 2, secondary: 2, delta: 0 }]);
 	});
 
 	test("a primary failure throws and no secondary is called", async () => {

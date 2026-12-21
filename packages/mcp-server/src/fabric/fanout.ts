@@ -43,8 +43,10 @@ export class FanOutPublisher {
 	private readonly planes: readonly FanOutPlane[];
 	private readonly verdicts = new Map<string, PlaneVerdicts>();
 	private readonly onSecondaryError: (plane: string, cause: unknown) => void;
-	/** Primary successes counted while each secondary was on (not off), so a plane switched on later compares fairly. */
-	private readonly primaryWhileOn = new Map<string, number>();
+	/** Distinct messages (by dedupe key) the primary accepted while each secondary was on, so a retried row counts once. */
+	private readonly primaryWhileOn = new Map<string, Set<string>>();
+	/** Distinct messages each secondary accepted, matching `primaryWhileOn`'s messages-based counting. */
+	private readonly secondaryReached = new Map<string, Set<string>>();
 
 	constructor(planes: readonly FanOutPlane[], options: { onSecondaryError?: (plane: string, cause: unknown) => void } = {}) {
 		if (planes.length === 0) throw new TypeError("fan-out needs at least one plane");
@@ -54,7 +56,8 @@ export class FanOutPublisher {
 		this.planes = planes;
 		for (const plane of planes) {
 			this.verdicts.set(plane.name, { published: 0, failed: 0, skipped: 0 });
-			this.primaryWhileOn.set(plane.name, 0);
+			this.primaryWhileOn.set(plane.name, new Set());
+			this.secondaryReached.set(plane.name, new Set());
 		}
 		this.onSecondaryError = options.onSecondaryError ?? (() => {});
 	}
@@ -74,9 +77,10 @@ export class FanOutPublisher {
 				this.count(plane.name, "skipped");
 				continue;
 			}
-			this.primaryWhileOn.set(plane.name, (this.primaryWhileOn.get(plane.name) ?? 0) + 1);
+			this.primaryWhileOn.get(plane.name)?.add(msgId);
 			try {
 				await plane.publish(subject, payload, msgId);
+				this.secondaryReached.get(plane.name)?.add(msgId);
 				this.count(plane.name, "published");
 			} catch (cause) {
 				this.count(plane.name, "failed");
@@ -103,8 +107,8 @@ export class FanOutPublisher {
 	compare(): ShadowComparison[] {
 		return this.planes.slice(1).flatMap((plane) => {
 			if (plane.mode === "off") return [];
-			const primary = this.primaryWhileOn.get(plane.name) ?? 0;
-			const secondary = this.verdictsFor(plane.name).published;
+			const primary = this.primaryWhileOn.get(plane.name)?.size ?? 0;
+			const secondary = this.secondaryReached.get(plane.name)?.size ?? 0;
 			return [{ plane: plane.name, mode: plane.mode, primary, secondary, delta: secondary - primary }];
 		});
 	}

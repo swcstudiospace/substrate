@@ -62,15 +62,33 @@ export class SequenceGapDetector {
 		return { status: "gap", missing };
 	}
 
+	/** The window's alert, or null when no gap was seen. Does not reset: see `commitAlert`. */
+	peekAlert(): SequenceGapAlert | null {
+		if (this.gaps === 0) return null;
+		return { gaps: this.gaps, missing: this.missing, aggregates: this.gappedAggregates.size, window_start_ms: this.windowStart, window_end_ms: this.now() };
+	}
+
+	/**
+	 * Resets the window for an alert that was published. Gaps observed since the alert was peeked stay pending in the
+	 * next window; with none, the window starts fresh at the peeked alert's end.
+	 */
+	commitAlert(alert: SequenceGapAlert): void {
+		this.gaps = Math.max(0, this.gaps - alert.gaps);
+		this.missing = Math.max(0, this.missing - alert.missing);
+		this.windowStart = alert.window_end_ms;
+		if (this.gaps === 0) {
+			this.missing = 0;
+			this.gappedAggregates.clear();
+		}
+	}
+
 	/** The window's alert, or null when no gap was seen. Resets the window either way. */
 	drainAlert(): SequenceGapAlert | null {
-		const end = this.now();
-		const alert: SequenceGapAlert | null =
-			this.gaps === 0 ? null : { gaps: this.gaps, missing: this.missing, aggregates: this.gappedAggregates.size, window_start_ms: this.windowStart, window_end_ms: end };
+		const alert = this.peekAlert();
 		this.gaps = 0;
 		this.missing = 0;
 		this.gappedAggregates.clear();
-		this.windowStart = end;
+		this.windowStart = alert?.window_end_ms ?? this.now();
 		return alert;
 	}
 
@@ -92,14 +110,16 @@ export class SequenceGapDetector {
 
 /**
  * Publishes the window's alert, if any, through `publish` (an outbox enqueue or a plane publish). The dedupe key is the
- * window's bounds, so a retried flush of the same window publishes once. Resolves to the alert sent, or null.
+ * window's bounds. The window is committed only after `publish` resolves, so a rejected publish leaves the alert intact
+ * for a retried flush. Resolves to the alert sent, or null.
  */
 export async function flushSequenceGapAlert(
 	detector: SequenceGapDetector,
 	publish: (subject: string, payload: SequenceGapAlert, dedupeKey: string) => Promise<void>,
 ): Promise<SequenceGapAlert | null> {
-	const alert = detector.drainAlert();
+	const alert = detector.peekAlert();
 	if (alert === null) return null;
 	await publish(SEQUENCE_GAP_SUBJECT, alert, `seqgap:${alert.window_start_ms}:${alert.window_end_ms}`);
+	detector.commitAlert(alert);
 	return alert;
 }

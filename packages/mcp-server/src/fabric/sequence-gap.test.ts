@@ -71,6 +71,26 @@ describe("flushSequenceGapAlert", () => {
 		expect(await flushSequenceGapAlert(d, async () => { throw new Error("must not publish"); })).toBeNull();
 	});
 
+	test("a rejected publish keeps the alert for a retried flush", async () => {
+		let clock = 1_000;
+		const d = new SequenceGapDetector({ now: () => clock });
+		d.observe("a", 1);
+		d.observe("a", 4);
+		clock = 2_000;
+		await expect(
+			flushSequenceGapAlert(d, async () => {
+				throw new Error("enqueue down");
+			}),
+		).rejects.toThrow("enqueue down");
+		const sent: SequenceGapAlert[] = [];
+		const alert = await flushSequenceGapAlert(d, async (_subject, payload) => {
+			sent.push(payload);
+		});
+		expect(alert).toEqual({ gaps: 1, missing: 2, aggregates: 1, window_start_ms: 1_000, window_end_ms: 2_000 });
+		expect(sent).toHaveLength(1);
+		expect(await flushSequenceGapAlert(d, async () => { throw new Error("must not publish"); })).toBeNull();
+	});
+
 	test("the alert subject is registered and derived", () => {
 		expect(isRegisteredSubject(SEQUENCE_GAP_SUBJECT)).toBe(true);
 		expect(subjectClass(SEQUENCE_GAP_SUBJECT)).toBe("derived");

@@ -71,7 +71,8 @@ export class OutboxShedGate {
 	 * guessing the backlog is empty.
 	 */
 	observe(reading: { depth: number | null; breaker?: BreakerState }): void {
-		this.breaker = reading.breaker ?? "closed";
+		// Only a supplied breaker replaces the last decision; an unreadable reading keeps it.
+		if (reading.breaker !== undefined) this.breaker = reading.breaker;
 		if (reading.depth === null) return;
 		this.depth = reading.depth;
 		if (!this.depthShedding && reading.depth >= this.thresholdRows) this.depthShedding = true;

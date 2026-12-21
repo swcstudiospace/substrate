@@ -42,6 +42,17 @@ describe("OutboxShedGate", () => {
 		expect(gate.gauge()).toMatchObject({ depth: 20, shedding: true });
 	});
 
+	test("a depth-only or null-depth reading keeps the last breaker decision", () => {
+		const gate = new OutboxShedGate();
+		gate.observe({ depth: 1, breaker: "open" });
+		gate.observe({ depth: 1 });
+		expect(gate.gauge()).toMatchObject({ shedding: true, cause: "breaker" });
+		gate.observe({ depth: null });
+		expect(gate.gauge()).toMatchObject({ shedding: true, cause: "breaker" });
+		gate.observe({ depth: 1, breaker: "closed" });
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
 	test("an unregistered subject is never shed", () => {
 		const gate = new OutboxShedGate({ thresholdRows: 1, resumeRows: 0 });
 		gate.observe({ depth: 5 });

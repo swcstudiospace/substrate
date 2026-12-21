@@ -100,10 +100,21 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 		expect(planted.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
 	});
 
-	test("the bare prefix and registered families are allowed; an unregistered family is not", () => {
-		expect(literalAllowed("fabric.")).toBe(true);
+	test("registered families and the stream wildcard are allowed; the bare prefix and unregistered families are not", () => {
+		expect(literalAllowed("fabric.")).toBe(false);
+		expect(literalAllowed("fabric.>")).toBe(true);
 		expect(literalAllowed("fabric.ledger.event.")).toBe(true);
 		expect(literalAllowed("fabric.rogue.")).toBe(false);
+	});
+
+	test("a fabric. template or concatenation is flagged, a family template is not, and a plain prefix guard is skipped", () => {
+		const templated = scanSubjectLiterals("const s = `fabric.${x}.claim`;");
+		expect(templated.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+		const family = scanSubjectLiterals("const s = `fabric.ledger.event.${kind}`;");
+		expect(family.map((hit) => literalAllowed(hit.literal))).toEqual([true]);
+		const concatenated = scanSubjectLiterals("const s = 'fabric.' + suffix;");
+		expect(concatenated.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+		expect(scanSubjectLiterals('const p = "fabric."; subject.startsWith("fabric.")')).toEqual([]);
 	});
 
 	test("every fabric subject literal in non-test source is registered", () => {
@@ -171,6 +182,24 @@ describe("SubjectRegistryCache (fail-open snapshot)", () => {
 		fail = true;
 		await c.refresh();
 		expect(c.view().status).toBe("degraded");
+	});
+
+	test("null, empty, duplicate, wildcard and otherwise malformed snapshots are refused without rejecting", async () => {
+		const entry = { subject: "fabric.ops.flag.flipped", class: "derived", legacy: false, summary: "a flag changed" };
+		const bads: unknown[] = [
+			null,
+			{ version: 1, entries: [] },
+			{ version: 1, entries: [entry, entry] },
+			{ version: 1, entries: [{ ...entry, subject: "fabric.>" }] },
+			{ version: 1, entries: [{ ...entry, subject: "fabric..x" }] },
+			{ version: 1, entries: [{ ...entry, summary: 3 }] },
+			{ version: 1, entries: [null] },
+		];
+		for (const bad of bads) {
+			const c = cache(async () => bad as SubjectRegistrySnapshot, { t: 0 });
+			await c.refresh();
+			expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
+		}
 	});
 
 	test("a non-positive ttl is refused", () => {
