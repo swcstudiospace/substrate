@@ -521,7 +521,9 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_prompt_bidi_and_controls_rejected_400(self):
-        for prompt in ("bad\u202etext", "bad\u2066text", "bad\x00text", "bad\x1btext", "bad\x85text", "bad\x7ftext"):
+        for prompt in ("bad\u202etext", "bad\u2066text", "bad\x00text", "bad\x1btext", "bad\x85text", "bad\x7ftext",
+                       "bad\ufefftext", "bad\u061ctext", "bad\u200etext", "bad\u200ftext",
+                       "bad\u202atext", "bad\u202etext", "bad\u2069text", "bad\x80text", "bad\x9ftext"):
             self.assertEqual(
                 standby._bridge_dispatch(prompt), (400, {"error": "prompt invalid"}), repr(prompt)
             )
@@ -531,13 +533,22 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertEqual(standby._bridge_dispatch("a\tb\nc\r\nd")[0], 503)  # passes validation, no live bridge
 
     def test_reply_valid_rejects_surrogate_bidi_and_c1(self):
-        for text in ("bad\ud800text", "bad\u202etext", "bad\x85text"):
+        for text in ("bad\ud800text", "bad\u202etext", "bad\x85text", "bad\ufefftext",
+                     "bad\u061ctext", "bad\u200etext", "bad\u200ftext", "bad\x80text", "bad\x9ftext"):
             msg = {"type": "link.dispatch.result", "id": "x", "text": text, "ok": True}
             self.assertFalse(standby._bridge_reply_valid(msg), repr(text))
+        # dispatch_id gets the same surrogate/bidi/C1 rejection as text.
+        for bad_id in ("x\u202e", "x\x85", "x\ufeff", "x\u061c", "x\u200f", "\ud800x", "x\x00"):
+            msg = {"type": "link.dispatch.result", "id": bad_id, "text": "fine", "ok": True}
+            self.assertFalse(standby._bridge_reply_valid(msg), repr(bad_id))
         good = {"type": "link.dispatch.result", "id": "x", "text": "fine", "ok": True}
         self.assertTrue(standby._bridge_reply_valid(good))
 
     def test_send_frame_with_timeout_joins_timed_out_worker(self):
+        # Deterministic: the timeout path's sock.shutdown() is what
+        # releases the blocked writer, and the worker's grace join must
+        # have observed it finish before _send_frame_with_timeout
+        # returns False — no Timer/sleep race, no finally-release.
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
         release = threading.Event()
         finished = threading.Event()
@@ -550,12 +561,21 @@ class BridgeEndpointTest(unittest.TestCase):
             def flush(self):
                 pass
 
-        threading.Timer(0.8, release.set).start()
+        class ReleasingSock:
+            def __init__(self):
+                self.shutdown_calls = []
+
+            def shutdown(self, how):
+                self.shutdown_calls.append(how)
+                release.set()
+
+        sock = ReleasingSock()
         try:
-            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", None))
+            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", sock))
+            self.assertTrue(finished.is_set())
+            self.assertEqual(sock.shutdown_calls, [socket.SHUT_RDWR])
         finally:
             release.set()
-        self.assertTrue(finished.is_set())
 
     def test_send_frame_with_timeout_permanently_blocked_writer_returns(self):
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
@@ -571,18 +591,20 @@ class BridgeEndpointTest(unittest.TestCase):
         try:
             start = time.monotonic()
             self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", None))
-            self.assertLess(time.monotonic() - start, 3)
+            # Timeout (0.2) + shutdown grace join (0.25), with CI slack:
+            # proves return without waiting out the writer's 5s block.
+            self.assertLess(time.monotonic() - start, 1.5)
             self.assertFalse(release.is_set())
         finally:
             release.set()
 
-    def test_close_echo_single_send_attempt(self):
+    def test_close_echo_retries_transient_failure_before_success(self):
         calls = []
         real_send = standby._try_send_frame
 
         def counting(*args, **kwargs):
             calls.append(1)
-            return False
+            return len(calls) > 1  # first attempt transiently fails
 
         standby._try_send_frame = counting
         sock, _ = self._connect()
@@ -595,10 +617,23 @@ class BridgeEndpointTest(unittest.TestCase):
                     if standby._BRIDGE_LIVE.get("wfile") is None:
                         break
                 time.sleep(0.05)
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls), 2)
         finally:
             standby._try_send_frame = real_send
             sock.close()
+
+    def test_close_helper_stops_on_poisoned_lock(self):
+        calls = []
+        real_send = standby._try_send_frame
+        lock = threading.Lock()
+        standby._poison_bridge_connection(object(), lock)
+        standby._try_send_frame = lambda *a, **k: calls.append(1) or True
+        try:
+            self.assertFalse(standby._try_send_close_frame(object(), lock, b"", None))
+            self.assertEqual(calls, [])
+        finally:
+            standby._try_send_frame = real_send
+            standby._discard_poisoned_lock(lock)
 
     def test_try_send_frame_does_not_mutate_socket_timeout(self):
         class RecordingSock:

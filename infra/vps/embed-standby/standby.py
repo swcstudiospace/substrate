@@ -176,7 +176,7 @@ def _bridge_reply_valid(msg) -> bool:
     dispatch_id = msg.get("id")
     if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
         return False
-    if _utf8_len(dispatch_id) is None:
+    if _utf8_len(dispatch_id) is None or _bridge_text_has_disallowed_controls(dispatch_id):
         return False
     text = msg.get("text")
     # Empty/whitespace-only text is a failed/empty bridge response, not a
@@ -240,22 +240,28 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     socket buffer cannot hold send_lock indefinitely. The shared socket
     timeout is never mutated — shortening it for a write would let the
     reader's next recv inherit the short timeout and spuriously
-    disconnect. On timeout the socket is shut down to unblock a real
-    stuck writer, and False is returned. This wrapper holds no
-    send_lock to transfer, so on timeout it joins the worker before
-    returning to avoid letting a later caller interleave a second
-    frame into its write — but the join is bounded: if the writer is
-    permanently stuck (fake/local writer, full pipe, shutdown did not
-    unblock it) the caller must not hang, so past the grace period
-    False is returned anyway and the caller must treat wfile/the
-    connection as dead rather than reuse it. Callers that hold
-    send_lock use _send_frame_with_timeout_worker directly and
-    transfer release to a daemon instead. OSError from the write
+    disconnect. On timeout the socket is shut down and the worker is
+    given a short grace join (inside _send_frame_with_timeout_worker)
+    to observe that shutdown. Past that grace False is returned
+    anyway: if the writer is permanently stuck (fake/local writer,
+    full pipe, shutdown did not unblock it) the caller must not hang,
+    and must treat wfile/the connection as dead — never reuse wfile
+    for a later frame, which could interleave with the abandoned
+    writer. When a sock is available it is closed on that path to
+    make the deadness stick. This wrapper has no production caller
+    that reuses wfile after False: send_lock holders use
+    _send_frame_with_timeout_worker via _try_send_frame and transfer
+    lock release to a daemon instead. OSError from the write
     propagates to the caller.
     """
     sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
-    if not sent and worker is not None:
-        worker.join(timeout=1.0)
+    if not sent and worker is not None and worker.is_alive() and sock is not None:
+        close = getattr(sock, "close", None)
+        if close is not None:
+            try:
+                close()
+            except (AttributeError, OSError, ValueError):
+                pass
     return sent
 
 
@@ -382,6 +388,31 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
             send_lock.release()
             if discard_poison:
                 _discard_poisoned_lock(send_lock)
+
+
+def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
+    """Best-effort close frame (echo or 1008), retrying transient failures.
+
+    _try_send_frame already waits up to the send timeout for the lock,
+    so brief contention is covered by one attempt; a further two
+    attempts cover contention/write failures that outlast or occur
+    just past that single window (otherwise the client sees an abrupt
+    TCP close with no 1008). Bounded to 3 attempts total and stops at
+    once when the lock is poisoned (the connection is dead, a retry
+    cannot succeed). OSError is swallowed after the attempts: close
+    delivery is best-effort and the disconnecting handler proceeds.
+    """
+    for _attempt in range(3):
+        if _is_lock_poisoned(send_lock):
+            return False
+        try:
+            if _try_send_frame(wfile, send_lock, 0x8, payload, sock):
+                return True
+        except OSError:
+            pass
+        if _is_lock_poisoned(send_lock):
+            return False
+    return False
 
 
 def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
@@ -690,14 +721,9 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     return
                 fin, opcode, payload = frame
                 if opcode == 0x8:  # close: echo code (if any) and end
-                    # Best-effort echo, single attempt: _try_send_frame
-                    # already waits up to the send timeout for the lock,
-                    # so retrying would multiply that bound (3x) and delay
-                    # disconnect cleanup. Then cleanup runs.
-                    try:
-                        _try_send_frame(self.wfile, send_lock, 0x8, payload[:2], self.connection)
-                    except OSError:
-                        pass
+                    # Best-effort echo via the bounded-retry close helper:
+                    # a transient failure must not drop the echo outright.
+                    _try_send_close_frame(self.wfile, send_lock, payload[:2], self.connection)
                     return
                 if opcode == 0x9:  # ping -> pong
                     # Pong is best-effort: on lock contention / bounded
@@ -741,18 +767,14 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         )
                         # Locked like every other send on this connection:
                         # an unlocked close could split a dispatch frame.
-                        # Single attempt (see close echo above): retrying
-                        # would multiply the send-timeout bound.
-                        try:
-                            _try_send_frame(
-                                self.wfile,
-                                send_lock,
-                                0x8,
-                                struct.pack("!H", 1008) + b"unauthorized",
-                                self.connection,
-                            )
-                        except OSError:
-                            pass
+                        # Bounded-retry close helper (see close echo): a
+                        # single transient failure must not drop the 1008.
+                        _try_send_close_frame(
+                            self.wfile,
+                            send_lock,
+                            struct.pack("!H", 1008) + b"unauthorized",
+                            self.connection,
+                        )
                         return
                     print("bridge hello accepted", flush=True)
                     # Hold this connection's send_lock across registration
@@ -764,10 +786,14 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
                         return
                     ack_lock_transferred = False
-                    # Never prune poison here: this thread's disconnect
-                    # finally (immediately after) prunes it. Discarding
-                    # in the ack finally would resurrect the lock for a
-                    # dispatch that snapshotted it before the poison.
+                    ack_discard_poison = False
+                    # Prune in the ack finally ONLY poison this ack laid
+                    # once its own worker is finished (mirrors
+                    # _try_send_frame): a still-running ack worker keeps
+                    # the lock and its release daemon prunes instead, and
+                    # the disconnect finally (every return/raise from
+                    # this handler runs it) is the backstop. Pruning
+                    # poison laid by another sender would resurrect it.
                     try:
                         with _BRIDGE_STATE_LOCK:
                             if _BRIDGE_LIVE.get("wfile") is not self.wfile:
@@ -791,10 +817,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             )
                         except BaseException:
                             # Poison + clear live/fail pendings promptly;
-                            # the outer finally cleanup is idempotent.
+                            # the outer finally cleanup is idempotent. The
+                            # worker finished synchronously (its error was
+                            # propagated after done), so the ack finally may
+                            # prune the poison this ack laid.
                             try:
                                 _poison_bridge_connection(self.wfile, send_lock, self.connection)
-                                pass  # poison pruned by disconnect finally
+                                ack_discard_poison = True
                             except BaseException:
                                 pass
                             raise
@@ -818,13 +847,15 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                 _release_lock_after_worker(ack_worker, send_lock)
                             else:
                                 ack_lock_transferred = False
-                                pass  # poison pruned by disconnect finally
+                                ack_discard_poison = poisoned_ok
                             return
                     except OSError:
                         return
                     finally:
                         if not ack_lock_transferred:
                             send_lock.release()
+                            if ack_discard_poison:
+                                _discard_poisoned_lock(send_lock)
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None
@@ -953,20 +984,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if error:
             self._send_json(400, {"error": error})
             return
-        prompt = body.get("prompt")
-        if not isinstance(prompt, str) or not prompt.strip():
-            self._send_json(400, {"error": "prompt required"})
-            return
-        prompt_len = _utf8_len(prompt)
-        if prompt_len is None:
-            self._send_json(400, {"error": "prompt invalid"})
-            return
-        if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
-            self._send_json(400, {"error": "prompt too large"})
-            return
-        if _bridge_text_has_disallowed_controls(prompt):
-            self._send_json(400, {"error": "prompt invalid"})
-            return
+        # Single validation site: _bridge_dispatch re-checks type,
+        # emptiness, UTF-8 encodability (surrogates from JSON escapes or
+        # surrogateescape decoding), size, and disallowed controls, so
+        # direct callers and this route cannot diverge.
+        prompt = body.get("prompt") if isinstance(body, dict) else None
         status, payload = _bridge_dispatch(prompt)
         self._send_json(status, payload)
 
