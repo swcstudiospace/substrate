@@ -3,7 +3,7 @@
  * in-memory store: derived rows are deferred (never dropped) while authoritative rows publish.
  */
 import { describe, expect, test } from "bun:test";
-import { FabricOutbox, MemoryFabricStore } from "../fabric-outbox.ts";
+import { FabricOutbox, type FabricTx, MemoryFabricStore, type PendingRow } from "../fabric-outbox.ts";
 import { OUTBOX_DEPTH_RESUME_ROWS, OUTBOX_DEPTH_SLO_ROWS, OutboxShedError, OutboxShedGate } from "./outbox-shed.ts";
 
 describe("OutboxShedGate", () => {
@@ -143,7 +143,6 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 	});
 
 	test("claim-time shedding peeks without claiming shed rows, counts all of them and bounds recording to one batch", async () => {
-		const { type FabricTx, type PendingRow } = await import("../fabric-outbox.ts");
 		class CountingStore extends MemoryFabricStore {
 			claims = 0;
 			peeks = 0;
@@ -206,7 +205,6 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 	});
 
 	test("claim-time shedding stops paging at the deadline and publishes nothing past it", async () => {
-		const { type FabricTx, type PendingRow } = await import("../fabric-outbox.ts");
 		let now = 0;
 		class ExpiringStore extends MemoryFabricStore {
 			peeks = 0;
