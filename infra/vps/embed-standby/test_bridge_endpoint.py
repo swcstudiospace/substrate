@@ -941,5 +941,38 @@ class BridgeEndpointTest(unittest.TestCase):
             sock.close()
 
 
+    def test_bridge_health_requires_bearer_and_reports_shape(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(b"GET /bridge/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            response = sock.recv(4096).decode("latin1")
+            self.assertTrue(response.startswith("HTTP/1.1 401"), response)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/bridge/health", headers={"Authorization": f"Bearer {TOKEN}"})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode())
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(payload["status"], "ok")
+        self.assertIsInstance(payload["live_bridge"], bool)
+        self.assertIn("uptime_s", payload)
+        self.assertEqual(payload["version"], "embed-standby-bridge/1")
+
+    def test_link_token_file_preferred_over_bearer_token_file(self):
+        import unittest.mock as mock
+
+        link_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link")
+        link_file.write("link-token-value\n")
+        link_file.close()
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        bearer_file.write("bearer-token-value\n")
+        bearer_file.close()
+        with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
+            self.assertEqual(standby._load_bearer_token(), "link-token-value")
+        with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=False):
+            env = {k: v for k, v in os.environ.items() if k != "LINK_TOKEN_FILE"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
+
+
 if __name__ == "__main__":
     unittest.main()
