@@ -85,6 +85,8 @@ describe("the library", () => {
 		await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" });
 		const listed = await substrate.subgraphListReply(OMP, {});
 		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "v2" }] });
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" })).body).toMatchObject({ ok: true, deduplicated: true });
+		expect(ledger.byAction("subgraph.publish")).toHaveLength(2);
 		expect((await substrate.subgraphGetReply(OMP, { name: "nope" })).status).toBe(404);
 	});
 
@@ -141,9 +143,22 @@ describe("the library", () => {
 		w2.ledger.failQuery = null;
 		const base = Date.parse("2027-01-01T00:00:00.000Z");
 		for (let i = 0; i <= 200; i += 1) {
-			await w2.substrate.emit({ surface: "omp", kind: "note", summary: `seed ${i}`, session_id: "subgraph-library", ts: new Date(base + i * 1000).toISOString(), payload: { action: "subgraph.publish", name: i === 0 ? "old-flow" : `f-${i}`, source_graph: "ut-1", repo: "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+			await w2.substrate.emit({ surface: "omp", kind: "note", summary: `seed ${i}`, session_id: "subgraph-library", ts: new Date(base + i * 1000).toISOString(), payload: { action: "subgraph.publish", name: i === 0 ? "old-flow" : `f-${i}`, source_graph: "ut-1", repo: i === 0 ? "owner/b" : "owner/a", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
 		}
 		const listed = await w2.substrate.subgraphListReply(OMP, { limit: 100 });
 		expect((listed.body["subgraphs"] as Array<{ name: string }>).map((s) => s.name)).toContain("old-flow");
+	});
+
+	test("repeat-publish flooding past the note window cannot evict another repository's same-name entry", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		const base2 = Date.parse("2027-06-01T00:00:00.000Z");
+		await substrate.emit({ surface: "omp", kind: "note", summary: "seed victim", session_id: "subgraph-library", ts: new Date(base2).toISOString(), payload: { action: "subgraph.publish", name: "ship-flow", source_graph: "ut-1", repo: "owner/b", nodes: [{ node_id: "ut-1/plan", state: "completed" }], steps: [], edges: [] } });
+		const template = ledger.byAction("subgraph.publish")[0]!;
+		for (let i = 1; i <= 2005; i += 1) {
+			ledger.events.push({ ...template, id: `flood-${i}`, ts: new Date(base2 + i * 1000).toISOString(), payload: { ...template.payload, repo: "owner/a", description: `flood ${i}` } });
+		}
+		const listed2 = await substrate.subgraphListReply(OMP, {});
+		expect((listed2.body["subgraphs"] as Array<{ name: string; repo: string }>).filter((s) => s.name === "ship-flow").map((s) => s.repo).sort()).toEqual(["owner/a", "owner/b"]);
+		expect((await substrate.subgraphGetReply(OMP, { name: "ship-flow" })).status).toBe(409);
 	});
 });

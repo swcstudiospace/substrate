@@ -14,7 +14,7 @@ import type { NodeState } from "./types.ts";
 
 export const SUBGRAPH_ACTION = "subgraph.publish";
 export const SUBGRAPH_SESSION = "subgraph-library";
-/** The most publish notes read (paged) to fold the library. */
+/** The most distinct (repository, name) entries read (paged) to fold the library; republishes of an entry already seen do not consume the window. */
 export const SUBGRAPH_WINDOW = 2000;
 /** One page of the paged library read. */
 export const SUBGRAPH_PAGE = 200;
@@ -190,6 +190,13 @@ export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 /** The canonical template a publish payload folds to, or null when it carries nothing publishable. Publish validates through this so what is stored is what a later read returns. */
 export function validateSubgraphTemplate(payload: Record<string, unknown>, surface: string, ts: string): SubgraphEntry | null {
 	return templateOf(payload, surface, ts);
+}
+
+/** The (repository, name) key a publish payload folds under, or null when the payload carries nothing publishable (so a malformed newest publish never hides an older valid one). */
+export function subgraphPublishKey(payload: Record<string, unknown>): string | null {
+	if (payload["action"] !== SUBGRAPH_ACTION) return null;
+	const entry = templateOf(payload, "", "");
+	return entry === null ? null : `${entry.repo ?? ""}\0${entry.name}`;
 }
 
 /** A proper three-way ordering: published_at, then repository (null first), then source graph; 0 only when all three are equal. */

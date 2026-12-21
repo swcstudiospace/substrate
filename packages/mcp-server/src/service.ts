@@ -175,7 +175,7 @@ import { toFrontierGraph } from "./loop-graph-query.ts";
 import { DEPENDENCY_ACTION, DEPENDENCY_SESSION, DEPENDENCY_WINDOW, type Dependency, dependencyKey, evaluateDependencies, foldDependencies, parseDependency as parseDependencyInput, targetsOf as depTargets, wouldCycle as wouldDependencyCycle } from "./loop-dependencies.ts";
 // phase-J9:end
 // phase-J11:begin
-import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, validateSubgraphTemplate } from "./subgraph-library.ts";
+import { foldLibrary as foldSubgraphLibrary, instantiateTemplate as instantiateSubgraph, parseInstantiateInput as parseSubgraphInstantiateInput, parseNameInput as parseSubgraphNameInput, parsePublishInput as parseSubgraphPublishInput, resolveSubgraphEntry, SUBGRAPH_ACTION, SUBGRAPH_EDGES_MAX, SUBGRAPH_NODES_MAX, SUBGRAPH_PAGE, SUBGRAPH_PER_REPO_MAX, SUBGRAPH_SESSION, SUBGRAPH_STEPS_MAX, SUBGRAPH_WINDOW, type SubgraphEntry, type SubgraphResolution, subgraphPublishKey, validateSubgraphTemplate } from "./subgraph-library.ts";
 // phase-J11:end
 // phase-J2:begin
 import { BUDGET_READ_LIMIT, BUDGET_SET_ACTION, type BudgetRow, budgetHaltSignature, budgetSessionOf, evaluateBudget, foldBudgets, parseBudgetInput } from "./loop-budget.ts";
@@ -5473,26 +5473,30 @@ export class Substrate {
 	}
 
 	/**
-	 * The library as this surface may see it: folded per (repository, name) from a paged read of the chain (up to
-	 * {@link SUBGRAPH_WINDOW} notes, so one repository's flood cannot evict another's entries), entries of
+	 * The library as this surface may see it: folded per (repository, name) from a paged newest-first read of the
+	 * chain up to {@link SUBGRAPH_WINDOW} distinct entries (republishes of an entry already read do not consume
+	 * the window, so one repository's repeat-publish flood cannot evict another's entries), entries of
 	 * repositories the caller is not granted left out and counted; null when the chain cannot be read.
 	 */
 	private async subgraphLibraryOf(surface: Surface): Promise<{ entries: SubgraphEntry[]; hidden: number; folded: SubgraphEntry[] } | null> {
 		const collected: Awaited<ReturnType<Substrate["queryEvents"]>>["events"] = [];
 		const seen = new Set<string>();
+		const keys = new Set<string>();
 		let after: string | undefined;
-		for (let page = 0; page < Math.ceil(SUBGRAPH_WINDOW / SUBGRAPH_PAGE); page += 1) {
+		for (;;) {
 			const read = await this.queryEvents({ session_id: SUBGRAPH_SESSION, order: "desc", include_payload: true, limit: SUBGRAPH_PAGE, ...(after === undefined ? {} : { after }) });
 			if (read.error !== undefined) return null;
-			let fresh = 0;
 			for (const event of read.events) {
 				if (seen.has(event.id)) continue;
 				seen.add(event.id);
-				fresh += 1;
+				const key = subgraphPublishKey(event.payload ?? {});
+				if (key === null || keys.has(key)) continue;
+				keys.add(key);
 				collected.push(event);
 			}
-			if (fresh === 0 && read.events.length >= SUBGRAPH_PAGE) return null;
+			if (keys.size >= SUBGRAPH_WINDOW) break;
 			if (read.events.length < SUBGRAPH_PAGE || read.next_cursor === undefined) break;
+			if (read.next_cursor === after) return null;
 			after = read.next_cursor;
 		}
 		const folded = foldSubgraphLibrary(inChainOrder(collected).map((event) => ({ surface: event.surface, ts: event.ts, payload: event.payload ?? {} })));
@@ -5540,6 +5544,8 @@ export class Substrate {
 				if (validated === null || validated.nodes.length !== view.nodes.length || validated.steps.length !== view.steps.length || validated.edges.length !== view.edges.length) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: "the graph's nodes, steps and edges must satisfy the library template rules (unique prefixed node ids, one in-range step per node, allowlisted edge kinds)" } };
 				const libraryNow = await this.subgraphLibraryOf(caller.surface as Surface);
 				if (libraryNow === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read, so the per-repository quota cannot be checked" } };
+				const existing = libraryNow.folded.find((candidateEntry) => candidateEntry.repo === (view.repo ?? null) && candidateEntry.name === parsed.name);
+				if (existing !== undefined && JSON.stringify([existing.source_graph, existing.repo, existing.description, existing.nodes, existing.steps, existing.edges]) === JSON.stringify([validated.source_graph, validated.repo, validated.description, validated.nodes, validated.steps, validated.edges])) return { status: 200, body: { ok: true, name: parsed.name, source_graph: parsed.graph_id, nodes: view.nodes.length, edges: view.edges.length, deduplicated: true } };
 				const sameRepo = libraryNow.folded.filter((candidateEntry) => candidateEntry.repo === (view.repo ?? null));
 				if (!sameRepo.some((candidateEntry) => candidateEntry.name === parsed.name) && sameRepo.length >= SUBGRAPH_PER_REPO_MAX) return { status: 429, body: { ok: false, error: "subgraph.quota", problem: `this repository already holds the most ${SUBGRAPH_PER_REPO_MAX} library entries` } };
 				const written = await this.emit({ surface: caller.surface as Surface, kind: "note", summary: `subgraph published: ${parsed.name} from ${parsed.graph_id}`, session_id: SUBGRAPH_SESSION, graph_id: parsed.graph_id, payload: { action: SUBGRAPH_ACTION, name: parsed.name, source_graph: parsed.graph_id, repo: view.repo, ...(parsed.description === null ? {} : { description: redact(parsed.description) }), nodes: view.nodes.map((node) => ({ node_id: node.node_id, state: node.state })), steps: view.steps.map((step) => ({ node_id: step.node_id, step: step.step })), edges: view.edges.map((edge) => ({ from_node: edge.from_node, to_node: edge.to_node, kind: edge.kind })) } });
