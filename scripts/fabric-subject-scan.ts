@@ -97,8 +97,10 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 		}
 		if (pendingPrefixVar !== null) {
 			// `P + suffix`, `P += suffix`, and a bare placeholder `${P}...` (closed by TemplateTail/TemplateMiddle)
-			// all complete the prefix dynamically; the template head/tail text does not contain P.
-			if (kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken || kind === ts.SyntaxKind.TemplateTail || kind === ts.SyntaxKind.TemplateMiddle) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
+			// all complete the prefix dynamically; the template head/tail text does not contain P. The one exception
+			// is `${P}>`: completed only by `>` it is the exempt stream wildcard `fabric.>`, not a bare-prefix subject.
+			const streamWildcardTail = kind === ts.SyntaxKind.TemplateTail && scanner.getTokenValue() === ">";
+			if (!streamWildcardTail && (kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken || kind === ts.SyntaxKind.TemplateTail || kind === ts.SyntaxKind.TemplateMiddle)) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
 			pendingPrefixVar = null;
 		}
 		if (kind === ts.SyntaxKind.Identifier && previous === ts.SyntaxKind.ColonToken) {

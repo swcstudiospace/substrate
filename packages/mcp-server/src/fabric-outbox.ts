@@ -151,6 +151,13 @@ export const DEFAULT_DRAIN_BATCH = 100;
 export class FabricOutbox {
 	private readonly store: FabricStore;
 	private readonly clock: () => number;
+	/**
+	 * Persistent claim-time shed-scan cursor: the last examined row id of a scan a drain deadline interrupted, so the
+	 * next drain resumes paging there instead of rescanning the whole shed backlog from the oldest row every drain
+	 * (which can starve authoritative rows behind a large shed backlog indefinitely). Cleared once a scan reaches the
+	 * end of the backlog; the next drain then starts from the oldest pending row again.
+	 */
+	private shedScanAfterId: number | undefined;
 
 	constructor(store: FabricStore, options: FabricOutboxOptions = {}) {
 		this.store = store;
@@ -207,6 +214,7 @@ export class FabricOutbox {
 				shed.push({ id: row.id, error: options.onShed?.(row) });
 			};
 			if (options.admitSubject === undefined) {
+				this.shedScanAfterId = undefined;
 				rows = await this.store.claimPending(tx, batch);
 			} else if (this.store.peekPending !== undefined && this.store.claimPendingByIds !== undefined) {
 				// Peek (no row locks) past shed rows until the batch fills with admitted rows, the backlog ends, or the
@@ -215,10 +223,17 @@ export class FabricOutbox {
 				// that shrinks under SKIP LOCKED (another drain holds some ids) keeps paging within this drain instead
 				// of silently publishing a short batch with no retry.
 				rows = [];
-				let afterId: number | undefined;
+				// Resume from the persistent cursor a deadline-interrupted scan left behind (F-2): paging always from
+				// the oldest row would rescan the same shed backlog to the same deadline point on every drain and
+				// never reach authoritative rows behind it.
+				let afterId = this.shedScanAfterId;
+				let reachedEnd = false;
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.peekPending(tx, batch, afterId);
-					if (page.length === 0) break;
+					if (page.length === 0) {
+						reachedEnd = true;
+						break;
+					}
 					const previousAfterId = afterId;
 					// Advance only past rows actually examined: when the batch fills mid-page, the remaining page rows
 					// are unexamined, and a claim that then shrinks under SKIP LOCKED must re-peek them in this drain
@@ -235,16 +250,29 @@ export class FabricOutbox {
 					afterId = examinedAfterId;
 					if (this.clock() < deadline && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
 					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
-					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) break;
-					if (page.length < batch && afterId === page[page.length - 1]?.id) break;
+					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
+						reachedEnd = true;
+						break;
+					}
+					if (page.length < batch && afterId === page[page.length - 1]?.id) {
+						reachedEnd = true;
+						break;
+					}
 				}
+				// Persist the cursor only when the deadline interrupted the scan mid-backlog; reaching the end (or
+				// filling the batch in time) clears it so the next drain starts from the oldest pending row again.
+				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : afterId;
 			} else {
 				// Store without peek: claim-and-filter paging, still bounded by the deadline the old loop ignored.
 				rows = [];
-				let afterId: number | undefined;
+				let afterId = this.shedScanAfterId;
+				let reachedEnd = false;
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.claimPending(tx, batch, afterId);
-					if (page.length === 0) break;
+					if (page.length === 0) {
+						reachedEnd = true;
+						break;
+					}
 					const previousAfterId = afterId;
 					afterId = page[page.length - 1]?.id;
 					for (const row of page) {
@@ -256,9 +284,16 @@ export class FabricOutbox {
 					// A store on the pre-afterId claimPending(tx, limit) signature ignores afterId and hands back the
 					// same first page: stop after it instead of re-shedding/re-claiming those rows until the deadline
 					// (admitted rows past that first page are unreachable through such a store in this drain).
-					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) break;
-					if (page.length < batch) break;
+					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
+						reachedEnd = true;
+						break;
+					}
+					if (page.length < batch) {
+						reachedEnd = true;
+						break;
+					}
 				}
+				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : afterId;
 			}
 			// `shed` counts every row shed at claim time — count-only sheds and sheds past the recording
 			// bound included — so consumers never undercount deferrals. Recording (below) is the bounded part.

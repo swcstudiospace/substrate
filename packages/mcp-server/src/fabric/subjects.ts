@@ -110,7 +110,7 @@ export function subjectFamily(subject: string, registry: readonly SubjectEntry[]
  * Anything else must resolve to an entry.
  */
 export function literalAllowed(literal: string, registry: readonly SubjectEntry[] = FABRIC_SUBJECTS): boolean {
-	if (literal === `${PREFIX}>`) return true;
+	if (literal === "fabric.>") return true;
 	if (literal.endsWith(".")) return registry.some((entry) => entry.subject === literal);
 	return isRegisteredSubject(literal, registry);
 }

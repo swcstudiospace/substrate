@@ -100,9 +100,10 @@ export class OutboxShedGate {
 			} else if (this.depthShedding && split <= this.resumeRows) {
 				this.depthShedding = false;
 				this.sheddingFromFallback = false;
-			} else if (this.depthShedding) {
-				this.sheddingFromFallback = false;
 			}
+			// In the hysteresis band (resumeRows < split < thresholdRows) shedding continues and sheddingFromFallback
+			// is preserved: if split readings then become unavailable, the fallback stagnation resume must still be
+			// able to fire, or a derived-only backlog at/above the threshold would hold the gate shut indefinitely.
 			return;
 		}
 		// Fallback (no split): total depth is the metric, but shed derived rows stay in that total, so resuming

@@ -45,6 +45,18 @@ describe("OutboxShedGate", () => {
 		expect(gate.gauge().shedding).toBe(false);
 	});
 
+	test("a split reading in the hysteresis band does not disarm the fallback stagnation resume (F-3)", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		gate.observe({ depth: 100, authoritativeDepth: 70 });
+		expect(gate.gauge().shedding).toBe(true);
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(false);
+		gate.observe({ depth: 100 });
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
 	test("an open or half-open breaker sheds derived subjects even with a small backlog", () => {
 		const gate = new OutboxShedGate();
 		gate.observe({ depth: 1, breaker: "open" });
@@ -313,6 +325,45 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(report).toMatchObject({ claimed: 0, published: 0, failed: 0, shed: 2 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0]);
 		expect(store.outboxRows().every((row) => row.publishedAt === null)).toBe(true);
+	});
+
+	test("a deadline-interrupted shed scan resumes from its last examined row on the next drain (F-2)", async () => {
+		let now = 0;
+		let expire = true;
+		class CursorStore extends MemoryFabricStore {
+			peeksAfter: Array<number | undefined> = [];
+			override async peekPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+				this.peeksAfter.push(afterId);
+				const page = await super.peekPending(tx, limit, afterId);
+				if (expire) {
+					expire = false;
+					now = 10_000;
+				}
+				return page;
+			}
+		}
+		const store = new CursorStore();
+		const outbox = new FabricOutbox(store, { clock: () => now });
+		await outbox.transaction(async (tx) => {
+			for (const key of ["d1", "d2", "d3"]) await outbox.enqueue(tx, { dedupeKey: key, subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: {} });
+		});
+		const published: string[] = [];
+		const drain = () =>
+			outbox.drainOnce({
+				publish: async (_s, _p, msgId) => {
+					published.push(msgId);
+				},
+				batch: 2,
+				deadlineMs: 1_000,
+				admitSubject: (subject) => subject !== "fabric.alert.anomaly",
+				onShed: () => "shed-error",
+			});
+		expect(await drain()).toMatchObject({ published: 0, shed: 2 });
+		now = 0;
+		expect(await drain()).toMatchObject({ published: 1, shed: 1 });
+		expect(published).toEqual(["a1"]);
+		expect(store.peeksAfter[1]).toBe(2);
 	});
 
 	test("a backlog read that fails keeps the last decision and the drain still runs", async () => {
