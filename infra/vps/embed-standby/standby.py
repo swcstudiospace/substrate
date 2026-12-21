@@ -30,6 +30,7 @@ import hmac
 import json
 import math
 import os
+import socket
 import socketserver
 import struct
 import sys
