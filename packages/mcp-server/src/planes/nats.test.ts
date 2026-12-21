@@ -177,12 +177,13 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 		const admin = await connect({ servers: url });
 		const jsm = await jetstreamManager(admin);
 		const marker = `ut${Date.now().toString(36)}`;
+		// Connect first: the adapter applies the FABRIC stream template, so the consumer below has a stream on a fresh broker.
+		const port = await connectNatsPort({ servers: url, deadlineMs: 5_000 });
 		await jsm.consumers.add(FABRIC_STREAM, {
 			durable_name: marker,
 			ack_policy: AckPolicy.Explicit,
 			filter_subject: `fabric.ut.${marker}`,
 		});
-		const port = await connectNatsPort({ servers: url });
 		try {
 			const plane = new NatsPlane({ mode: "enforce", port, deadlineMs: 2_000 });
 			expect(await plane.probe()).toEqual({ ok: true, outcome: "probed" });

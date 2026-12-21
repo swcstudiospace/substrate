@@ -1,0 +1,78 @@
+/**
+ * Per-aggregate ordering and sequence-gap detection (v1.19 phase 129, XFD-05): gap injection.
+ */
+import { describe, expect, test } from "bun:test";
+import { SEQUENCE_GAP_SUBJECT, SequenceGapDetector, type SequenceGapAlert, flushSequenceGapAlert } from "./sequence-gap.ts";
+import { isRegisteredSubject, subjectClass } from "./subjects.ts";
+
+describe("SequenceGapDetector", () => {
+	test("first, in-order, gap and late verdicts per aggregate", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
+		expect(d.observe("graph-a", 1)).toEqual({ status: "first" });
+		expect(d.observe("graph-a", 2)).toEqual({ status: "in-order" });
+		expect(d.observe("graph-a", 5)).toEqual({ status: "gap", missing: 2 });
+		expect(d.observe("graph-a", 4)).toEqual({ status: "late" });
+		expect(d.observe("graph-a", 6)).toEqual({ status: "in-order" });
+		expect(d.observe("graph-b", 10)).toEqual({ status: "first" });
+	});
+
+	test("a late arrival does not move the baseline back", () => {
+		const d = new SequenceGapDetector();
+		d.observe("a", 10);
+		d.observe("a", 3);
+		expect(d.observe("a", 11)).toEqual({ status: "in-order" });
+	});
+
+	test("bad sequences are refused", () => {
+		const d = new SequenceGapDetector();
+		expect(() => d.observe("a", -1)).toThrow(RangeError);
+		expect(() => d.observe("a", 1.5)).toThrow(RangeError);
+	});
+
+	test("memory is bounded: the least recently seen aggregate is forgotten", () => {
+		const d = new SequenceGapDetector({ maxAggregates: 2 });
+		d.observe("a", 1);
+		d.observe("b", 1);
+		d.observe("a", 2);
+		d.observe("c", 1);
+		expect(d.tracked).toBe(2);
+		expect(d.observe("b", 9)).toEqual({ status: "first" });
+	});
+});
+
+describe("flushSequenceGapAlert", () => {
+	test("injected gaps produce exactly one counts-only alert, and later events still process", async () => {
+		let clock = 1_000;
+		const d = new SequenceGapDetector({ now: () => clock });
+		const processed: number[] = [];
+		const stream: [string, number][] = [
+			["session-secret-a", 1],
+			["session-secret-a", 2],
+			["session-secret-a", 6],
+			["session-secret-b", 1],
+			["session-secret-b", 3],
+			["session-secret-a", 7],
+		];
+		for (const [aggregate, seq] of stream) {
+			d.observe(aggregate, seq);
+			processed.push(seq);
+		}
+		expect(processed).toHaveLength(stream.length);
+		clock = 2_000;
+		const sent: { subject: string; payload: SequenceGapAlert; key: string }[] = [];
+		const alert = await flushSequenceGapAlert(d, async (subject, payload, key) => {
+			sent.push({ subject, payload, key });
+		});
+		expect(alert).toEqual({ gaps: 2, missing: 4, aggregates: 2, window_start_ms: 1_000, window_end_ms: 2_000 });
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.subject).toBe(SEQUENCE_GAP_SUBJECT);
+		expect(JSON.stringify(sent)).not.toContain("session-secret");
+		// The window reset: a quiet window sends nothing.
+		expect(await flushSequenceGapAlert(d, async () => { throw new Error("must not publish"); })).toBeNull();
+	});
+
+	test("the alert subject is registered and derived", () => {
+		expect(isRegisteredSubject(SEQUENCE_GAP_SUBJECT)).toBe(true);
+		expect(subjectClass(SEQUENCE_GAP_SUBJECT)).toBe("derived");
+	});
+});

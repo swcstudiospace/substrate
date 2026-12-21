@@ -1,0 +1,114 @@
+/**
+ * One publish, per-plane verdicts (v1.19 phase 129, XFD-09): the composePublish fan-out extended to two live-shaped fakes,
+ * a NATS plane over a fake port and a Redpanda-shaped publisher, driven through the real outbox relay.
+ */
+import { describe, expect, test } from "bun:test";
+import { FabricOutbox, MemoryFabricStore } from "../fabric-outbox.ts";
+import { NatsPlane, type NatsPort, natsPublisher } from "../planes/nats.ts";
+import { FanOutPublisher } from "./fanout.ts";
+
+class FakeNatsPort implements NatsPort {
+	readonly stored: string[] = [];
+	fail = false;
+
+	async publish(message: { subject: string; payload: string; msgId: string }): Promise<void> {
+		if (this.fail) throw new Error("broker down");
+		this.stored.push(message.msgId);
+	}
+	async pull(): Promise<never[]> {
+		return [];
+	}
+	async probe(): Promise<void> {}
+	async close(): Promise<void> {}
+}
+
+/** A Redpanda-shaped publisher: an HTTP proxy that can refuse every Nth record. */
+function fakeRedpanda(failEvery = 0) {
+	const records: { topic: string; key: string }[] = [];
+	let calls = 0;
+	return {
+		records,
+		publish: async (subject: string, _payload: unknown, msgId: string): Promise<void> => {
+			calls += 1;
+			if (failEvery > 0 && calls % failEvery === 0) throw new Error("proxy 503");
+			records.push({ topic: subject.replaceAll(".", "_"), key: msgId });
+		},
+	};
+}
+
+async function seed(outbox: FabricOutbox, n: number): Promise<void> {
+	await outbox.transaction(async (tx) => {
+		for (let i = 1; i <= n; i++) await outbox.enqueue(tx, { dedupeKey: `k${i}`, subject: "fabric.lease.claim", payload: { i, body: "PAYLOAD-NEVER-COMPARED" } });
+	});
+}
+
+describe("FanOutPublisher", () => {
+	test("both planes on: one publish, a verdict per plane, and a shadow comparison by counts", async () => {
+		const port = new FakeNatsPort();
+		const nats = new NatsPlane({ mode: "enforce", port });
+		const redpanda = fakeRedpanda(3);
+		const errors: string[] = [];
+		const fan = new FanOutPublisher(
+			[
+				{ name: "nats", mode: "enforce", publish: natsPublisher(nats) },
+				{ name: "redpanda", mode: "shadow", publish: redpanda.publish },
+			],
+			{ onSecondaryError: (plane) => errors.push(plane) },
+		);
+		const store = new MemoryFabricStore();
+		const outbox = new FabricOutbox(store);
+		await seed(outbox, 6);
+		expect(await outbox.drainOnce({ publish: fan.publish, deadlineMs: 1_000 })).toMatchObject({ published: 6, failed: 0 });
+		expect(fan.snapshot()).toEqual({ nats: { published: 6, failed: 0, skipped: 0 }, redpanda: { published: 4, failed: 2, skipped: 0 } });
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 6, secondary: 4, delta: -2 }]);
+		expect(errors).toEqual(["redpanda", "redpanda"]);
+		expect(JSON.stringify(fan.compare())).not.toContain("PAYLOAD");
+		expect(port.stored).toHaveLength(6);
+	});
+
+	test("an enforce secondary failure keeps the row pending; the primary's dedupe absorbs the retry", async () => {
+		const port = new FakeNatsPort();
+		const redpanda = fakeRedpanda(2);
+		const fan = new FanOutPublisher([
+			{ name: "nats", mode: "enforce", publish: natsPublisher(new NatsPlane({ mode: "enforce", port })) },
+			{ name: "redpanda", mode: "enforce", publish: redpanda.publish },
+		]);
+		const outbox = new FabricOutbox(new MemoryFabricStore());
+		await seed(outbox, 2);
+		expect(await outbox.drainOnce({ publish: fan.publish, deadlineMs: 1_000 })).toMatchObject({ published: 1, failed: 1 });
+		expect((await outbox.lag()).pending).toBe(1);
+		await outbox.drainOnce({ publish: fan.publish, deadlineMs: 1_000 });
+		expect((await outbox.lag()).pending).toBe(0);
+		// The retried row reached NATS twice under the same key: JetStream's Nats-Msg-Id drops the repeat.
+		expect(port.stored).toEqual(["k1", "k2", "k2"]);
+	});
+
+	test("a primary failure throws and no secondary is called", async () => {
+		const port = new FakeNatsPort();
+		port.fail = true;
+		const redpanda = fakeRedpanda();
+		const fan = new FanOutPublisher([
+			{ name: "nats", mode: "enforce", publish: natsPublisher(new NatsPlane({ mode: "enforce", port })) },
+			{ name: "redpanda", mode: "shadow", publish: redpanda.publish },
+		]);
+		await expect(fan.publish("fabric.lease.claim", {}, "k")).rejects.toThrow();
+		expect(redpanda.records).toHaveLength(0);
+		expect(fan.verdictsFor("nats").failed).toBe(1);
+	});
+
+	test("an off secondary is skipped and left out of the comparison", async () => {
+		const fan = new FanOutPublisher([
+			{ name: "nats", mode: "shadow", publish: async () => {} },
+			{ name: "redpanda", mode: "off", publish: async () => { throw new Error("must not be called"); } },
+		]);
+		await fan.publish("fabric.lease.claim", {}, "k");
+		expect(fan.verdictsFor("redpanda")).toEqual({ published: 0, failed: 0, skipped: 1 });
+		expect(fan.compare()).toEqual([]);
+	});
+
+	test("construction is refused for no planes, duplicate names or an off primary", () => {
+		expect(() => new FanOutPublisher([])).toThrow(TypeError);
+		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }, { name: "a", mode: "shadow", publish: async () => {} }])).toThrow(TypeError);
+		expect(() => new FanOutPublisher([{ name: "a", mode: "off", publish: async () => {} }])).toThrow(TypeError);
+	});
+});

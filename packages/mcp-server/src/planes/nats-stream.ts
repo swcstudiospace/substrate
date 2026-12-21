@@ -1,0 +1,123 @@
+/**
+ * The FABRIC stream template (v1.19 phase 129, XFD-01).
+ *
+ * One JetStream stream, `FABRIC`, holds every subject under `fabric.>`. Its limits are written down here once and applied
+ * idempotently on connect:
+ * - absent: created from the template;
+ * - present and matching: left alone;
+ * - present with drifted limits that JetStream can change in place (age, bytes, message size, duplicate window,
+ *   discard policy, subjects): updated to the template;
+ * - present with a drifted storage type or retention policy, which JetStream cannot change in place: left alone and
+ *   reported as `drift`, naming the fields, so an operator recreates the stream on purpose instead of the plane doing it.
+ *
+ * Limits (ADR 0021): file storage so a broker restart keeps the backlog; limits retention with discard-old so a full
+ * stream drops its oldest messages rather than refusing new ones; a 1 GiB byte cap and seven-day age so an unbounded
+ * stream cannot fill the root disk; a 1 MiB message cap (fabric payloads are counts and ids, never bodies); a two-minute
+ * duplicate window that the outbox's `Nats-Msg-Id` dedupe relies on across a relay restart; one replica (single broker).
+ *
+ * The admin surface is a port, so the module is testable without a broker. `jetStreamStreamAdmin` adapts the live
+ * `JetStreamManager`.
+ */
+import { DiscardPolicy, type JetStreamManager, RetentionPolicy, StorageType } from "@nats-io/jetstream";
+
+export const FABRIC_STREAM_NAME = "FABRIC";
+
+const NS_PER_MS = 1_000_000;
+
+/** The template, in JetStream's own field names and units (nanoseconds for durations). */
+export const FABRIC_STREAM_TEMPLATE = {
+	name: FABRIC_STREAM_NAME,
+	subjects: ["fabric.>"],
+	storage: StorageType.File,
+	retention: RetentionPolicy.Limits,
+	discard: DiscardPolicy.Old,
+	max_age: 7 * 24 * 60 * 60 * 1_000 * NS_PER_MS,
+	max_bytes: 1_073_741_824,
+	max_msg_size: 1_048_576,
+	duplicate_window: 2 * 60 * 1_000 * NS_PER_MS,
+	num_replicas: 1,
+} as const;
+
+export type FabricStreamTemplate = typeof FABRIC_STREAM_TEMPLATE;
+type TemplateField = Exclude<keyof FabricStreamTemplate, "name">;
+
+/** Fields JetStream refuses to change on an existing stream. */
+const IMMUTABLE_FIELDS: ReadonlySet<TemplateField> = new Set<TemplateField>(["storage", "retention"]);
+
+const TEMPLATE_FIELDS: readonly TemplateField[] = [
+	"subjects",
+	"storage",
+	"retention",
+	"discard",
+	"max_age",
+	"max_bytes",
+	"max_msg_size",
+	"duplicate_window",
+	"num_replicas",
+];
+
+/** The slice of a stream's config the template governs, as the broker reports it. */
+export type StreamConfigView = Partial<Record<TemplateField, unknown>> & { name?: string };
+
+/** The admin calls the template needs. */
+export interface StreamAdmin {
+	/** The stream's current config. Rejects when the stream does not exist (or the broker cannot answer). */
+	info(name: string): Promise<{ config: StreamConfigView }>;
+	add(config: FabricStreamTemplate): Promise<void>;
+	update(name: string, config: Partial<FabricStreamTemplate>): Promise<void>;
+}
+
+export type EnsureStreamResult =
+	| { outcome: "created" }
+	| { outcome: "unchanged" }
+	| { outcome: "updated"; fields: TemplateField[] }
+	| { outcome: "drift"; fields: TemplateField[] };
+
+function same(a: unknown, b: unknown): boolean {
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && [...a].sort().every((value, i) => value === [...b].sort()[i]);
+	return a === b;
+}
+
+/** The template fields on which `config` differs from the template. */
+export function streamDrift(config: StreamConfigView): TemplateField[] {
+	return TEMPLATE_FIELDS.filter((field) => !same(config[field], FABRIC_STREAM_TEMPLATE[field]));
+}
+
+/**
+ * Applies the template. A stream that `info` cannot find is created; if `add` then fails (another connect created it
+ * first, or the broker refused), the add's error rejects this call.
+ */
+export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<EnsureStreamResult> {
+	let current: { config: StreamConfigView };
+	try {
+		current = await admin.info(FABRIC_STREAM_NAME);
+	} catch {
+		await admin.add(FABRIC_STREAM_TEMPLATE);
+		return { outcome: "created" };
+	}
+	const drift = streamDrift(current.config);
+	if (drift.length === 0) return { outcome: "unchanged" };
+	const immutable = drift.filter((field) => IMMUTABLE_FIELDS.has(field));
+	if (immutable.length > 0) return { outcome: "drift", fields: immutable };
+	const patch: Partial<Record<TemplateField, unknown>> = {};
+	for (const field of drift) patch[field] = FABRIC_STREAM_TEMPLATE[field];
+	await admin.update(FABRIC_STREAM_NAME, patch as Partial<FabricStreamTemplate>);
+	return { outcome: "updated", fields: drift };
+}
+
+/** The live adapter over a `JetStreamManager`. */
+export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
+	return {
+		info: async (name) => {
+			const info = await jsm.streams.info(name);
+			return { config: info.config as unknown as StreamConfigView };
+		},
+		add: async (config) => {
+			await jsm.streams.add({ ...config, subjects: [...config.subjects] });
+		},
+		update: async (name, config) => {
+			const { subjects, ...rest } = config;
+			await jsm.streams.update(name, subjects === undefined ? rest : { ...rest, subjects: [...subjects] });
+		},
+	};
+}

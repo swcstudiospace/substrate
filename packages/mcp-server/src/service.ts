@@ -462,6 +462,7 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 // phase-116b:begin
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
+import { OutboxShedGate } from "./fabric/outbox-shed.ts";
 import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
 // phase-116a:begin
 import { PredictivePrefetch } from "./recall-prefetch.ts";
@@ -2214,6 +2215,8 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
+	readonly outboxShedGate = new OutboxShedGate();
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
@@ -8188,6 +8191,8 @@ export class Substrate {
 			publish: this.withCdcSink(plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane)),
 			intervalMs: NATS_RELAY_INTERVAL_MS,
 			deadlineMs: NATS_RELAY_DRAIN_MS,
+			// v1.19 XFD-07: derived subjects wait while the backlog is past its SLO or the breaker is not closed. The backlog is read every tenth drain.
+			shed: { gate: this.outboxShedGate, breaker: () => this.natsPlane?.snapshot().breaker, everyTicks: 10 },
 			onError: (cause) => process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`),
 		});
 		relay.start();

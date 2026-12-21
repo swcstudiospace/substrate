@@ -1,0 +1,136 @@
+/**
+ * Ack policy, bounded retry and dead-letter subjects for fabric consumers (v1.19 phase 129, XFD-03).
+ *
+ * A pull consumer on FABRIC runs with explicit acks and a bounded `max_deliver` (`fabricConsumerConfig`). Each delivery
+ * goes through `handleDelivery`:
+ * - the handler resolves: the delivery is acked;
+ * - the handler throws (or the payload is not JSON) and deliveries remain: the delivery is nak'd with a backoff, so it
+ *   comes back later without wedging the consumer behind it;
+ * - the handler throws on the last allowed delivery: one dead letter is published to `fabric.dlq.<rest of subject>`
+ *   carrying a reason enum, the delivery count and the subject's registry family, never the payload or the error text,
+ *   and the original delivery is terminated so the broker stops redelivering it.
+ *
+ * If the dead-letter publish itself fails, the delivery is nak'd rather than terminated: a message is never dropped
+ * because the dead-letter path was down. The dead letter's dedupe key is derived from the subject and payload, so a
+ * repeated attempt publishes it once.
+ *
+ * Pure apart from the injected handler and publish.
+ */
+import { AckPolicy, type ConsumerConfig } from "@nats-io/jetstream";
+import type { NatsDelivery } from "../planes/nats.ts";
+import { subjectFamily } from "./subjects.ts";
+
+export const DLQ_SUBJECT_PREFIX = "fabric.dlq.";
+
+/** Deliveries a fabric consumer gets before its message is dead-lettered. */
+export const DEFAULT_MAX_DELIVER = 5;
+/** Redelivery delays after the first, second, … failure. The last value repeats. */
+export const DEFAULT_BACKOFF_MS: readonly number[] = [1_000, 5_000, 30_000, 120_000];
+/** How long the broker waits for an ack before redelivering on its own. */
+export const DEFAULT_ACK_WAIT_MS = 30_000;
+
+export type DlqReason = "handler-error" | "decode-error";
+
+/** The dead letter's body. Counts and enums only. */
+export interface DeadLetterEnvelope {
+	reason: DlqReason;
+	deliveries: number;
+	family: string;
+}
+
+export type DeliveryOutcome = "acked" | "retrying" | "dead-lettered" | "dlq-unavailable";
+
+/** Publishes the dead letter. Resolving means it landed, unless it resolves an object with `ok: false` (a plane result); rejecting means it did not. */
+export type DlqPublish = (subject: string, envelope: DeadLetterEnvelope, dedupeKey: string) => Promise<unknown>;
+
+export interface HandleDeliveryOptions {
+	maxDeliver?: number;
+	backoffMs?: readonly number[];
+	publishDlq: DlqPublish;
+}
+
+/** The consumer config every durable fabric consumer is created with. Durations in nanoseconds, as JetStream takes them. */
+export function fabricConsumerConfig(
+	durable: string,
+	options: { filterSubject?: string; maxDeliver?: number; ackWaitMs?: number; backoffMs?: readonly number[] } = {},
+): Partial<ConsumerConfig> {
+	if (durable === "" || /[\s.*>]/.test(durable)) throw new TypeError("fabric consumer name must be a non-empty token without dots, spaces or wildcards");
+	const maxDeliver = options.maxDeliver ?? DEFAULT_MAX_DELIVER;
+	if (!Number.isInteger(maxDeliver) || maxDeliver < 1) throw new RangeError("max deliveries must be a positive integer");
+	const backoff = (options.backoffMs ?? DEFAULT_BACKOFF_MS).slice(0, maxDeliver - 1);
+	return {
+		durable_name: durable,
+		ack_policy: AckPolicy.Explicit,
+		max_deliver: maxDeliver,
+		ack_wait: (options.ackWaitMs ?? DEFAULT_ACK_WAIT_MS) * 1_000_000,
+		...(backoff.length > 0 ? { backoff: backoff.map((ms) => ms * 1_000_000) } : {}),
+		...(options.filterSubject !== undefined ? { filter_subject: options.filterSubject } : {}),
+	};
+}
+
+/** The dead-letter subject for a fabric subject. A subject already under the dead-letter prefix is not nested again. */
+export function dlqSubjectFor(subject: string): string {
+	if (subject.startsWith(DLQ_SUBJECT_PREFIX)) return subject;
+	if (!subject.startsWith("fabric.")) throw new TypeError("dead-letter source must be a fabric subject");
+	return `${DLQ_SUBJECT_PREFIX}${subject.slice("fabric.".length)}`;
+}
+
+function dedupeKeyFor(subject: string, payload: string): string {
+	return `dlq:${new Bun.CryptoHasher("sha256").update(subject).update("\n").update(payload).digest("hex")}`;
+}
+
+function backoffFor(deliveries: number, backoff: readonly number[]): number {
+	if (backoff.length === 0) return 0;
+	return backoff[Math.min(deliveries - 1, backoff.length - 1)] as number;
+}
+
+/**
+ * Runs one delivery through `handler` under the retry policy. Never rejects: broker calls that fail are absorbed, since the
+ * broker redelivers an unacked message after `ack_wait` anyway.
+ */
+export async function handleDelivery(
+	delivery: NatsDelivery,
+	handler: (subject: string, payload: unknown) => Promise<void>,
+	options: HandleDeliveryOptions,
+): Promise<DeliveryOutcome> {
+	const maxDeliver = options.maxDeliver ?? DEFAULT_MAX_DELIVER;
+	const deliveries = delivery.deliveryCount ?? 1;
+	let reason: DlqReason;
+	let payload: unknown;
+	try {
+		payload = JSON.parse(delivery.payload);
+	} catch {
+		payload = undefined;
+	}
+	if (payload === undefined) {
+		reason = "decode-error";
+	} else {
+		try {
+			await handler(delivery.subject, payload);
+			await delivery.ack().catch(() => {});
+			return "acked";
+		} catch {
+			reason = "handler-error";
+		}
+	}
+	// A payload that cannot be decoded will never decode on a retry: it goes straight to the dead-letter subject.
+	if (reason === "handler-error" && deliveries < maxDeliver) {
+		await delivery.nak?.(backoffFor(deliveries, options.backoffMs ?? DEFAULT_BACKOFF_MS)).catch(() => {});
+		return "retrying";
+	}
+	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
+	let landed: boolean;
+	try {
+		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKeyFor(delivery.subject, delivery.payload));
+		landed = !(typeof result === "object" && result !== null && "ok" in result && result.ok === false);
+	} catch {
+		landed = false;
+	}
+	if (!landed) {
+		await delivery.nak?.(backoffFor(deliveries, options.backoffMs ?? DEFAULT_BACKOFF_MS)).catch(() => {});
+		return "dlq-unavailable";
+	}
+	if (delivery.term !== undefined) await delivery.term().catch(() => {});
+	else await delivery.ack().catch(() => {});
+	return "dead-lettered";
+}

@@ -1,0 +1,128 @@
+/**
+ * Outbox-depth SLO with breaker-aware shedding (v1.19 phase 129, XFD-07), integrated with the real outbox over the
+ * in-memory store: derived rows are deferred (never dropped) while authoritative rows publish.
+ */
+import { describe, expect, test } from "bun:test";
+import { FabricOutbox, MemoryFabricStore } from "../fabric-outbox.ts";
+import { OUTBOX_DEPTH_RESUME_ROWS, OUTBOX_DEPTH_SLO_ROWS, OutboxShedError, OutboxShedGate } from "./outbox-shed.ts";
+
+describe("OutboxShedGate", () => {
+	test("under the SLO with a closed breaker everything publishes", () => {
+		const gate = new OutboxShedGate();
+		gate.observe({ depth: 10, breaker: "closed" });
+		expect(gate.admits("fabric.alert.anomaly")).toBe(true);
+		expect(gate.gauge()).toMatchObject({ depth: 10, shedding: false, cause: null, thresholdRows: OUTBOX_DEPTH_SLO_ROWS });
+	});
+
+	test("past the SLO derived subjects are shed and authoritative ones pass, with hysteresis on the way down", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100 });
+		expect(gate.admits("fabric.alert.anomaly")).toBe(false);
+		expect(gate.admits("fabric.lease.claim")).toBe(true);
+		expect(gate.admits("fabric.ledger.event.note")).toBe(true);
+		gate.observe({ depth: 70 });
+		expect(gate.gauge().cause).toBe("depth");
+		gate.observe({ depth: 50 });
+		expect(gate.gauge().shedding).toBe(false);
+	});
+
+	test("an open or half-open breaker sheds derived subjects even with a small backlog", () => {
+		const gate = new OutboxShedGate();
+		gate.observe({ depth: 1, breaker: "open" });
+		expect(gate.gauge()).toMatchObject({ shedding: true, cause: "breaker" });
+		expect(gate.admits("fabric.learn.prefetch")).toBe(false);
+		gate.observe({ depth: 1, breaker: "half-open" });
+		expect(gate.admits("fabric.learn.prefetch")).toBe(false);
+	});
+
+	test("an unreadable depth keeps the last decision instead of guessing an empty backlog", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 10, resumeRows: 5 });
+		gate.observe({ depth: 20 });
+		gate.observe({ depth: null });
+		expect(gate.gauge()).toMatchObject({ depth: 20, shedding: true });
+	});
+
+	test("an unregistered subject is never shed", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 1, resumeRows: 0 });
+		gate.observe({ depth: 5 });
+		expect(gate.admits("fabric.unknown.thing")).toBe(true);
+	});
+
+	test("bad thresholds are refused", () => {
+		expect(() => new OutboxShedGate({ thresholdRows: 0 })).toThrow(RangeError);
+		expect(() => new OutboxShedGate({ thresholdRows: 10, resumeRows: 11 })).toThrow(RangeError);
+		expect(OUTBOX_DEPTH_RESUME_ROWS).toBeLessThan(OUTBOX_DEPTH_SLO_ROWS);
+	});
+});
+
+describe("shedding through the real outbox drain", () => {
+	test("derived rows stay pending with the shed recorded; authoritative rows publish; the backlog clears once depth recovers", async () => {
+		const store = new MemoryFabricStore();
+		const outbox = new FabricOutbox(store, { clock: () => 1 });
+		await outbox.transaction(async (tx) => {
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: { n: 1 } });
+			await outbox.enqueue(tx, { dedupeKey: "d1", subject: "fabric.alert.anomaly", payload: { n: 2 } });
+			await outbox.enqueue(tx, { dedupeKey: "a2", subject: "fabric.ledger.event.note", payload: { n: 3 } });
+			await outbox.enqueue(tx, { dedupeKey: "d2", subject: "fabric.learn.prefetch", payload: { n: 4 } });
+		});
+		// Four rows trip the threshold of 3; after the first drain two remain, which is the resume level, so shedding stops.
+		const gate = new OutboxShedGate({ thresholdRows: 3, resumeRows: 2 });
+		const published: string[] = [];
+		const publish = gate.wrap(async (_subject, _payload, msgId) => {
+			published.push(msgId);
+		});
+
+		gate.observe({ depth: (await outbox.lag()).pending });
+		const first = await outbox.drainOnce({ publish, deadlineMs: 1_000 });
+		expect(first).toMatchObject({ claimed: 4, published: 2, failed: 2 });
+		expect(published).toEqual(["a1", "a2"]);
+		expect((await outbox.lag()).pending).toBe(2);
+		const shedRows = store.outboxRows().filter((row) => row.publishedAt === null);
+		expect(shedRows.map((row) => row.lastError)).toEqual([new OutboxShedError().message, new OutboxShedError().message]);
+
+		gate.observe({ depth: (await outbox.lag()).pending });
+		const second = await outbox.drainOnce({ publish, deadlineMs: 1_000 });
+		expect(second).toMatchObject({ published: 2, failed: 0 });
+		expect(published).toEqual(["a1", "a2", "d1", "d2"]);
+		expect(gate.gauge()).toMatchObject({ shed: 2, passed: 4, shedding: false });
+	});
+});
+
+describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
+	test("the relay reads the backlog, feeds the gate with the breaker state and defers derived rows", async () => {
+		const { FabricRelay } = await import("../planes/nats.ts");
+		const outbox = new FabricOutbox(new MemoryFabricStore());
+		await outbox.transaction(async (tx) => {
+			await outbox.enqueue(tx, { dedupeKey: "a", subject: "fabric.lease.claim", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "d", subject: "fabric.alert.recall", payload: {} });
+		});
+		const gate = new OutboxShedGate();
+		let breaker: "closed" | "open" = "open";
+		const published: string[] = [];
+		const relay = new FabricRelay({
+			outbox,
+			publish: async (_s, _p, msgId) => {
+				published.push(msgId);
+			},
+			intervalMs: 1_000,
+			deadlineMs: 1_000,
+			shed: { gate, breaker: () => breaker },
+		});
+		expect(await relay.tick()).toMatchObject({ published: 1, failed: 1 });
+		expect(gate.gauge()).toMatchObject({ depth: 2, cause: "breaker" });
+		breaker = "closed";
+		expect(await relay.tick()).toMatchObject({ published: 1, failed: 0 });
+		expect(published).toEqual(["a", "d"]);
+	});
+
+	test("a backlog read that fails keeps the last decision and the drain still runs", async () => {
+		const { FabricRelay } = await import("../planes/nats.ts");
+		const outbox = new FabricOutbox(new MemoryFabricStore());
+		const failing = Object.assign(Object.create(Object.getPrototypeOf(outbox)), outbox, { lag: async () => Promise.reject(new Error("store down")) });
+		const gate = new OutboxShedGate({ thresholdRows: 1, resumeRows: 0 });
+		gate.observe({ depth: 3 });
+		const relay = new FabricRelay({ outbox: failing, publish: async () => {}, intervalMs: 1_000, deadlineMs: 1_000, shed: { gate } });
+		expect(await relay.tick()).toMatchObject({ claimed: 0 });
+		expect(gate.gauge()).toMatchObject({ depth: 3, shedding: true });
+	});
+});

@@ -1,0 +1,59 @@
+/**
+ * `bun scripts/fabric-replay.ts --from N --to M [--dry-run] [--json]` (v1.19 phase 129, XFD-08).
+ *
+ * Reports what replaying FABRIC stream sequences N..M would carry: counts per registry family, nothing else. Dry-run is
+ * the only mode this phase ships: `--dry-run` is accepted for clarity and is the default; any other mode flag is refused.
+ * Nothing is published.
+ *
+ * Reads `SUBSTRATE_NATS_URL` by name (never printed). With it unset the script exits 2 naming the variable.
+ * Exit: 0 report printed, 1 the broker could not be read, 2 usage or configuration.
+ * Wrapped by `substrate events replay` (packages/cli/src/events.ts).
+ */
+import { ReplayRangeError, natsStreamReader, planReplay } from "../packages/mcp-server/src/fabric/replay.ts";
+
+const USAGE = "usage: bun scripts/fabric-replay.ts --from N --to M [--dry-run] [--json]\n";
+
+function parse(argv: string[]): { from: number; to: number; json: boolean } | null {
+	let from: number | null = null;
+	let to: number | null = null;
+	let json = false;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--dry-run") continue;
+		if (arg === "--json") json = true;
+		else if (arg === "--from" || arg === "--to") {
+			const value = Number(argv[++i]);
+			if (!Number.isSafeInteger(value)) return null;
+			if (arg === "--from") from = value;
+			else to = value;
+		} else return null;
+	}
+	return from === null || to === null ? null : { from, to, json };
+}
+
+const args = parse(process.argv.slice(2));
+if (args === null) {
+	process.stderr.write(USAGE);
+	process.exit(2);
+}
+const servers = process.env.SUBSTRATE_NATS_URL;
+if (servers === undefined || servers.trim() === "") {
+	process.stderr.write("fabric replay: SUBSTRATE_NATS_URL is not set\n");
+	process.exit(2);
+}
+try {
+	const report = await planReplay({ from: args.from, to: args.to }, natsStreamReader({ servers }));
+	if (args.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+	else {
+		process.stdout.write(`dry run: sequences ${report.from}..${report.to}, ${report.total} messages, ${report.missing} missing, nothing published\n`);
+		for (const [family, count] of Object.entries(report.bySubject)) process.stdout.write(`  ${family}\t${count}\n`);
+	}
+	process.exit(0);
+} catch (cause) {
+	if (cause instanceof ReplayRangeError) {
+		process.stderr.write(`fabric replay: ${cause.message}\n`);
+		process.exit(2);
+	}
+	process.stderr.write("fabric replay: the broker could not be read\n");
+	process.exit(1);
+}

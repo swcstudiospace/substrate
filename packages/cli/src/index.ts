@@ -75,6 +75,7 @@ import { requestTimeoutMs, substrateUrl, worktreeDeps } from "./worktree/deps.ts
 import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 import { runWarehouse } from "./warehouse.ts";
+import { runEvents } from "./events.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
@@ -894,6 +895,9 @@ switch (command) {
 	case "plugins":
 		process.exit(runPlugins(rest, defaultPluginsDeps()));
 		break;
+	case "events":
+		process.exit(runEvents(rest, { env: process.env, err: (text) => process.stderr.write(text) }));
+		break;
 	case "warehouse":
 		process.exit(
 			await runWarehouse(rest, {
@@ -934,6 +938,7 @@ switch (command) {
 				"substrate reconcile [--plan] | --apply PLAN_ID --confirm   (exit 0 nothing to repair or applied, 1 failed or refused, 2 usage, 3 a plan printed; docs/greptime-ledger.md)\n" +
 				"substrate memory capsule export --out FILE [--session S] [--repo R] [--since ISO] [--limit N] [--store DIR]\n" +
 				"                         | verify FILE [--anchors] | redact FILE --ids a,b --reason TEXT --out FILE2   (substrate memory capsule for the flags)\n" +
+				"substrate events replay --from N --to M [--dry-run] [--json]   (dry run only: counts per subject family from the FABRIC stream, nothing published; needs SUBSTRATE_NATS_URL)\n" +
 				"substrate plugins [--json]   (read-only per-agent compat status: registry, token presence, MCP entry, hook; token values never printed)\n" +
 				"substrate spool status [--json] | flush [--json] [--budget-ms N]   (the event spool needs SUBSTRATE_EVENT_SPOOL=on)\n" +
 				"substrate worktree list|status|scan|prune|conflicts|provision|disk|guard ...   (substrate worktree --help; roots from SUBSTRATE_WORKTREE_ROOTS)\n" +

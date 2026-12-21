@@ -21,6 +21,8 @@
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { DrainReport, FabricOutbox, Publish } from "../fabric-outbox.ts";
 import { jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
+import { type EnsureStreamResult, ensureFabricStreamTemplate, jetStreamStreamAdmin } from "./nats-stream.ts";
+import type { OutboxShedGate } from "../fabric/outbox-shed.ts";
 
 export const NATS_MODES = ["off", "shadow", "enforce"] as const;
 export type NatsMode = (typeof NATS_MODES)[number];
@@ -31,6 +33,8 @@ export const FABRIC_STREAM = "FABRIC";
 export const FABRIC_SUBJECT_PREFIX = "fabric.";
 /** The deadline applied to a call when the caller names none. */
 export const NATS_DEFAULT_DEADLINE_MS = 1_000;
+/** Extra time a pull's deadline allows past the broker's own wait, so a partial batch can come back (XFD-01 live smoke). */
+export const NATS_PULL_GRACE_MS = 500;
 /** The largest batch one pull may ask for. */
 export const NATS_MAX_PULL_BATCH = 1_000;
 
@@ -71,6 +75,12 @@ export interface NatsDelivery {
 	subject: string;
 	payload: string;
 	ack(): Promise<void>;
+	/** How many times the broker has delivered this message, counting this one. Absent from fakes that do not model it. */
+	deliveryCount?: number;
+	/** Asks the broker to redeliver after `delayMs` (XFD-03 bounded retry). */
+	nak?(delayMs?: number): Promise<void>;
+	/** Tells the broker to stop redelivering this message (after it was dead-lettered). */
+	term?(): Promise<void>;
 }
 
 /** The broker surface the plane needs. The live adapter and the in-memory fake both implement it. */
@@ -258,7 +268,9 @@ export class NatsPlane {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
 		}
-		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs);
+		// The broker holds a fetch open until the batch fills or `timeoutMs` passes, so the call needs a little longer than the
+		// server-side wait to hand back a partial batch; without the grace a short batch always lost the race and read as a timeout.
+		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
@@ -328,15 +340,9 @@ export class NatsConnectError extends Error {
 	}
 }
 
-/** The FABRIC stream: created on first connect when it is absent, with subjects fabric.>, bounded by operator-set limits (ADR 0021): a byte cap so an unbounded stream cannot fill the 98%-full root disk. */
-const FABRIC_STREAM_MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
-const FABRIC_STREAM_MAX_BYTES = 1_073_741_824;
-async function ensureFabricStream(jsm: JetStreamManager): Promise<void> {
-	try {
-		await jsm.streams.info(FABRIC_STREAM);
-	} catch {
-		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`], max_age: FABRIC_STREAM_MAX_AGE_NS, max_bytes: FABRIC_STREAM_MAX_BYTES });
-	}
+/** The FABRIC stream, applied from its template on connect (XFD-01, `nats-stream.ts`): created when absent, limits kept in step. */
+async function ensureFabricStream(jsm: JetStreamManager): Promise<EnsureStreamResult> {
+	return ensureFabricStreamTemplate(jetStreamStreamAdmin(jsm));
 }
 
 /**
@@ -383,7 +389,14 @@ export async function connectNatsPort(options: {
 			const messages = await pullConsumer.fetch({ max_messages: batch, expires: expiresMs });
 			const deliveries: NatsDelivery[] = [];
 			for await (const message of messages) {
-				deliveries.push({ subject: message.subject, payload: message.string(), ack: async () => message.ack() });
+				deliveries.push({
+					subject: message.subject,
+					payload: message.string(),
+					deliveryCount: message.info.deliveryCount,
+					ack: async () => message.ack(),
+					nak: async (delayMs?: number) => message.nak(delayMs),
+					term: async () => message.term(),
+				});
 			}
 			return deliveries;
 		},
@@ -450,6 +463,12 @@ export interface FabricRelayOptions {
 	deadlineMs: number;
 	/** Receives a drain that rejected (its mark failed and the batch rolled back). The rows publish again on the next drain. */
 	onError?: (cause: unknown) => void;
+	/**
+	 * XFD-07: outbox-depth shedding. When set, the relay reads the outbox backlog before every `everyTicks`-th drain, feeds the
+	 * gate with it and the breaker state, and publishes through `gate.wrap`, so derived subjects are deferred (never dropped)
+	 * while the backlog is past its SLO or the breaker is not closed. Unset: the relay behaves exactly as before.
+	 */
+	shed?: { gate: OutboxShedGate; breaker?: () => BreakerState | undefined; everyTicks?: number };
 }
 
 /**
@@ -470,11 +489,34 @@ export class FabricRelay {
 		return this.lastPassOk;
 	}
 
+	private readonly publish: Publish;
+	private ticks = 0;
+
 	constructor(options: FabricRelayOptions) {
 		if (!(options.intervalMs > 0) || !(options.deadlineMs > 0)) {
 			throw new NatsArgumentError("fabric relay interval and drain deadline must be positive numbers of milliseconds");
 		}
+		if (options.shed?.everyTicks !== undefined && !(Number.isInteger(options.shed.everyTicks) && options.shed.everyTicks >= 1)) {
+			throw new NatsArgumentError("fabric relay shed cadence must be a positive whole number of ticks");
+		}
 		this.options = options;
+		this.publish = options.shed === undefined ? options.publish : options.shed.gate.wrap(options.publish);
+	}
+
+	/** Feeds the shed gate one reading. A backlog read that fails is passed as null, which keeps the gate's last decision. */
+	private async observeBacklog(): Promise<void> {
+		const shed = this.options.shed;
+		if (shed === undefined) return;
+		const every = shed.everyTicks ?? 1;
+		this.ticks += 1;
+		if ((this.ticks - 1) % every !== 0) return;
+		let depth: number | null;
+		try {
+			depth = (await this.options.outbox.lag()).pending;
+		} catch {
+			depth = null;
+		}
+		shed.gate.observe({ depth, breaker: shed.breaker?.() ?? "closed" });
 	}
 
 	start(): void {
@@ -485,8 +527,8 @@ export class FabricRelay {
 	/** One drain now, unless one is running (then null). Never rejects. */
 	tick(): Promise<DrainReport | null> {
 		if (this.inFlight !== null) return Promise.resolve(null);
-		const run = this.options.outbox
-			.drainOnce({ publish: this.options.publish, deadlineMs: this.options.deadlineMs })
+		const run = this.observeBacklog()
+			.then(() => this.options.outbox.drainOnce({ publish: this.publish, deadlineMs: this.options.deadlineMs }))
 			.then((report) => {
 				this.lastPassOk = report.failed === 0;
 				return report;

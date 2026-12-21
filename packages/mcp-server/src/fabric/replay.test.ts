@@ -1,0 +1,92 @@
+/**
+ * Bounded event replay, dry-run by default (v1.19 phase 129, XFD-08): the plan over a fake stream, the script's exit codes
+ * and output, and the secret sentinel that must never be printed.
+ */
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { MAX_REPLAY_SPAN, ReplayRangeError, type StreamMessage, assertReplayRange, planReplay } from "./replay.ts";
+
+const SENTINEL = "SENTINEL-SECRET-7f3a";
+
+/** A fake stream: sequence 3 aged out, sequence 9 on an unregistered subject that carries a secret in its name. */
+const STREAM: (StreamMessage & { payload: string })[] = [
+	{ seq: 1, subject: "fabric.lease.claim", payload: `{"token":"${SENTINEL}"}` },
+	{ seq: 2, subject: "fabric.ledger.event.note", payload: "{}" },
+	{ seq: 4, subject: "fabric.ledger.event.tool.call", payload: "{}" },
+	{ seq: 5, subject: "fabric.alert.anomaly", payload: "{}" },
+	{ seq: 6, subject: "fabric.lease.claim", payload: "{}" },
+	{ seq: 9, subject: `fabric.rogue.${SENTINEL}`, payload: "{}" },
+	{ seq: 12, subject: "fabric.lease.claim", payload: "{}" },
+];
+
+function fakeReader(stream = STREAM) {
+	return async function* (from: number, to: number): AsyncIterable<StreamMessage> {
+		for (const message of stream) if (message.seq >= from && message.seq <= to) yield message;
+	};
+}
+
+describe("planReplay", () => {
+	test("counts per registry family, missing sequences, and nothing published", async () => {
+		const report = await planReplay({ from: 1, to: 10 }, fakeReader());
+		expect(report).toEqual({
+			mode: "dry-run",
+			from: 1,
+			to: 10,
+			total: 6,
+			bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 2, "fabric.ledger.event.*": 2, unregistered: 1 },
+			missing: 4,
+			published: 0,
+		});
+	});
+
+	test("the report never carries a payload or an unregistered subject's name", async () => {
+		const report = await planReplay({ from: 1, to: 12 }, fakeReader());
+		expect(JSON.stringify(report)).not.toContain(SENTINEL);
+	});
+
+	test("messages outside the range and repeated sequences are ignored", async () => {
+		const leaky = async function* (): AsyncIterable<StreamMessage> {
+			yield { seq: 1, subject: "fabric.lease.claim" };
+			yield { seq: 1, subject: "fabric.lease.claim" };
+			yield { seq: 50, subject: "fabric.lease.claim" };
+		};
+		expect(await planReplay({ from: 1, to: 2 }, leaky)).toMatchObject({ total: 1, missing: 1 });
+	});
+
+	test("ranges are validated and bounded", () => {
+		expect(() => assertReplayRange(0, 5)).toThrow(ReplayRangeError);
+		expect(() => assertReplayRange(5, 4)).toThrow(ReplayRangeError);
+		expect(() => assertReplayRange(1, MAX_REPLAY_SPAN + 1)).toThrow(ReplayRangeError);
+		expect(() => assertReplayRange(1, MAX_REPLAY_SPAN)).not.toThrow();
+	});
+});
+
+describe("scripts/fabric-replay.ts", () => {
+	const script = join(import.meta.dir, "..", "..", "..", "..", "scripts", "fabric-replay.ts");
+
+	function run(args: string[], env: Record<string, string | undefined>) {
+		const clean: Record<string, string> = {};
+		for (const [key, value] of Object.entries({ ...process.env, ...env })) if (value !== undefined) clean[key] = value;
+		if (env.SUBSTRATE_NATS_URL === undefined) delete clean.SUBSTRATE_NATS_URL;
+		return spawnSync(process.execPath, [script, ...args], { env: clean, encoding: "utf8", timeout: 30_000 });
+	}
+
+	test("usage errors exit 2", () => {
+		expect(run([], {}).status).toBe(2);
+		expect(run(["--from", "1", "--to", "2", "--execute"], {}).status).toBe(2);
+	});
+
+	test("an unset SUBSTRATE_NATS_URL exits 2 naming the variable only", () => {
+		const result = run(["--from", "1", "--to", "2", "--dry-run"], { SUBSTRATE_NATS_URL: undefined });
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("SUBSTRATE_NATS_URL is not set");
+	});
+
+	test("an unreachable broker exits 1 without echoing the URL", () => {
+		const url = `nats://user:${SENTINEL}@127.0.0.1:1`;
+		const result = run(["--from", "1", "--to", "2"], { SUBSTRATE_NATS_URL: url });
+		expect(result.status).toBe(1);
+		expect(`${result.stdout}${result.stderr}`).not.toContain(SENTINEL);
+	});
+});
