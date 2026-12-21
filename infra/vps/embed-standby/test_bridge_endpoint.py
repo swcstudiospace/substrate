@@ -467,7 +467,6 @@ class BridgeEndpointTest(unittest.TestCase):
                 {"type": "link.dispatch.result", "text": "   \n\t "},  # whitespace-only
                 {"type": "link.dispatch.result", "text": "  ", "ok": True},  # ok:true, whitespace-only
                 {"type": "link.dispatch.result", "text": "looks fine"},  # missing ok, valid text
-                {"type": "link.dispatch.result", "text": "looks fine", "ok": True, "error": "boom"},  # extra field + valid text/ok
                 {"type": "link.dispatch.result", "text": "looks fine", "ok": "yes"},  # ok present but non-boolean
                 {"type": "link.dispatch.result", "text": "bad\x00text", "ok": True},  # NUL control char
                 {"type": "link.dispatch.result", "text": "bad\x1b[31mred\x7f", "ok": True},  # ESC + DEL controls
@@ -538,17 +537,22 @@ class BridgeEndpointTest(unittest.TestCase):
             msg = {"type": "link.dispatch.result", "id": "x", "text": text, "ok": True}
             self.assertFalse(standby._bridge_reply_valid(msg), repr(text))
         # dispatch_id gets the same surrogate/bidi/C1 rejection as text.
-        for bad_id in ("x\u202e", "x\x85", "x\ufeff", "x\u061c", "x\u200f", "\ud800x", "x\x00"):
+        for bad_id in ("x\u202e", "x\x85", "x\ufeff", "x\u061c", "x\u200f", "\ud800x", "x\x00",
+                       "x\ty", "x\ny", "x\ry"):
             msg = {"type": "link.dispatch.result", "id": bad_id, "text": "fine", "ok": True}
             self.assertFalse(standby._bridge_reply_valid(msg), repr(bad_id))
         good = {"type": "link.dispatch.result", "id": "x", "text": "fine", "ok": True}
         self.assertTrue(standby._bridge_reply_valid(good))
+        # Forward-compatible extra fields are tolerated by validation
+        # (they are stripped before storage/echo; see integration test).
+        extra = dict(good, meta={"v": 2}, error="boom")
+        self.assertTrue(standby._bridge_reply_valid(extra))
 
     def test_send_frame_with_timeout_joins_timed_out_worker(self):
-        # Deterministic: the timeout path's sock.shutdown() is what
-        # releases the blocked writer, and the worker's grace join must
-        # have observed it finish before _send_frame_with_timeout
-        # returns False — no Timer/sleep race, no finally-release.
+        # sock.shutdown() is what releases the blocked writer. The
+        # worker may need a scheduling turn past the 0.25s grace join
+        # under CI load, so wait (bounded) for it to observe the
+        # shutdown instead of asserting finished immediately on return.
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
         release = threading.Event()
         finished = threading.Event()
@@ -564,63 +568,129 @@ class BridgeEndpointTest(unittest.TestCase):
         class ReleasingSock:
             def __init__(self):
                 self.shutdown_calls = []
+                self.close_calls = []
 
             def shutdown(self, how):
                 self.shutdown_calls.append(how)
                 release.set()
 
+            def close(self):
+                self.close_calls.append(True)
+
         sock = ReleasingSock()
         try:
             self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", sock))
-            self.assertTrue(finished.is_set())
+            self.assertTrue(finished.wait(timeout=5))
             self.assertEqual(sock.shutdown_calls, [socket.SHUT_RDWR])
+            # Never close under a still-running writer: fd-reuse race.
+            self.assertEqual(sock.close_calls, [])
         finally:
             release.set()
 
     def test_send_frame_with_timeout_permanently_blocked_writer_returns(self):
         os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
         release = threading.Event()
+        finished = threading.Event()
+        writes = []
 
         class BlockingWfile:
             def write(self, data):
-                release.wait(timeout=5)
+                writes.append(data)
+                release.wait(timeout=10)
+                finished.set()
 
             def flush(self):
                 pass
 
+        class RecordingSock:
+            def __init__(self):
+                self.shutdown_calls = []
+                self.close_calls = []
+
+            def shutdown(self, how):
+                self.shutdown_calls.append(how)
+
+            def close(self):
+                self.close_calls.append(True)
+
+        sock = RecordingSock()
         try:
             start = time.monotonic()
-            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", None))
-            # Timeout (0.2) + shutdown grace join (0.25), with CI slack:
-            # proves return without waiting out the writer's 5s block.
-            self.assertLess(time.monotonic() - start, 1.5)
-            self.assertFalse(release.is_set())
+            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", sock))
+            # Bounded by timeout+grace, not the writer's 10s block; the
+            # 5s bound leaves loaded-CI slack while still proving it.
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertEqual(sock.shutdown_calls, [socket.SHUT_RDWR])
+            self.assertEqual(sock.close_calls, [])
+            release.set()
+            # The abandoned writer completes exactly its one write and
+            # never interleaves a second frame.
+            self.assertTrue(finished.wait(timeout=5))
+            self.assertEqual(len(writes), 1)
         finally:
             release.set()
 
     def test_close_echo_retries_transient_failure_before_success(self):
-        calls = []
+        # Filter to close frames (opcode 0x8) so concurrent handler
+        # sends (pong/link.received) cannot pollute the count; delegate
+        # the retry to the real sender and assert the 1000 echo bytes
+        # actually arrive on the wire.
         real_send = standby._try_send_frame
+        close_attempts = []
 
-        def counting(*args, **kwargs):
-            calls.append(1)
-            return len(calls) > 1  # first attempt transiently fails
+        def fake_send(wfile, send_lock, opcode, payload, sock=None, timeout_s=None):
+            if opcode != 0x8:
+                return real_send(wfile, send_lock, opcode, payload, sock, timeout_s=timeout_s)
+            close_attempts.append(1)
+            if len(close_attempts) == 1:
+                return False  # first close attempt transiently fails
+            return real_send(wfile, send_lock, opcode, payload, sock, timeout_s=timeout_s)
 
-        standby._try_send_frame = counting
+        standby._try_send_frame = fake_send
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            calls.clear()
             sock.sendall(_masked_frame(0x8, struct.pack("!H", 1000)))
-            for _ in range(40):
-                with standby._BRIDGE_STATE_LOCK:
-                    if standby._BRIDGE_LIVE.get("wfile") is None:
-                        break
-                time.sleep(0.05)
-            self.assertEqual(len(calls), 2)
+            opcode, payload = _read_frame(sock)
+            self.assertEqual(opcode, 0x8)
+            self.assertEqual(struct.unpack("!H", payload[:2])[0], 1000)
+            self.assertEqual(len(close_attempts), 2)
         finally:
             standby._try_send_frame = real_send
             sock.close()
+
+    def test_dispatch_reply_extra_fields_accepted_and_stripped(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+            thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
+            thread.start()
+            dispatch = json.loads(_read_frame(sock)[1].decode())
+            sock.sendall(_masked_frame(0x1, json.dumps({
+                "type": "link.dispatch.result", "id": dispatch["id"], "text": "ok",
+                "ok": True, "meta": {"v": 2}, "error": "boom"}).encode()))
+            thread.join(timeout=10)
+            self.assertEqual(result["value"][0], 200)
+            self.assertEqual(set(result["value"][1]["reply"]), standby._BRIDGE_REPLY_KEYS)
+        finally:
+            sock.close()
+
+    def test_raw_byte_surrogate_and_invalid_utf8_prompts_rejected_400(self):
+        # Raw wire bytes, not a Python str through json.dumps: a literal
+        # \ud800 JSON escape and invalid UTF-8 inside the prompt string.
+        def post_raw(body):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("POST", "/bridge/dispatch", body=body,
+                         headers={"Content-Type": "application/json",
+                                  "Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            return resp.status
+
+        self.assertEqual(post_raw(b'{"prompt": "\\ud800hi"}'), 400)
+        self.assertEqual(post_raw(b'{"prompt": "\xffhi"}'), 400)
 
     def test_close_helper_stops_on_poisoned_lock(self):
         calls = []

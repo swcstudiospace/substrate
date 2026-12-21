@@ -108,6 +108,10 @@ def _discard_poisoned_lock(send_lock) -> None:
 # reply fields the bridge is expected to send, with bounded text.
 BRIDGE_REPLY_MAX_BYTES = 65536
 BRIDGE_PROMPT_MAX_BYTES = BRIDGE_REPLY_MAX_BYTES
+# Required reply keys. Extra keys are tolerated (a bridge adding a
+# metadata field must not fail every dispatch closed) but never echoed:
+# the stored reply is stripped to exactly these keys, so an extra field
+# (e.g. error/status) can never dictate the dispatch caller's response.
 _BRIDGE_REPLY_KEYS = {"type", "id", "text", "ok"}
 
 
@@ -166,17 +170,25 @@ def _bridge_text_has_disallowed_controls(text: str) -> bool:
 def _bridge_reply_valid(msg) -> bool:
     """Fail closed on dispatch.result shapes outside the expected reply.
 
-    Rejects extra fields (e.g. error/status the reply must never dictate),
-    a missing/non-string id or text, and oversize text.
+    Rejects a missing required key (incl. ok), a missing/non-string id or
+    text, and oversize text. Extra keys are tolerated for forward
+    compatibility but stripped before the reply is stored/echoed (see
+    _BRIDGE_REPLY_KEYS), so they cannot dictate the caller's response.
     """
-    if not isinstance(msg, dict) or set(msg) != _BRIDGE_REPLY_KEYS:
+    if not isinstance(msg, dict) or not _BRIDGE_REPLY_KEYS.issubset(msg):
         return False
     if msg.get("type") != "link.dispatch.result":
         return False
     dispatch_id = msg.get("id")
     if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
         return False
-    if _utf8_len(dispatch_id) is None or _bridge_text_has_disallowed_controls(dispatch_id):
+    # Ids are plain identifiers (uuid4 hex), not prose: reject every C0
+    # control incl. \t\n\r, which _bridge_text_has_disallowed_controls
+    # tolerates in prompt/reply text, plus DEL/C1, bidi, and surrogates.
+    if _utf8_len(dispatch_id) is None or any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
+        for c in dispatch_id
+    ):
         return False
     text = msg.get("text")
     # Empty/whitespace-only text is a failed/empty bridge response, not a
@@ -194,7 +206,7 @@ def _bridge_reply_valid(msg) -> bool:
     return isinstance(msg.get("ok"), bool)
 
 
-def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=None):
+def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=None, timeout_s=None):
     """_send_frame_with_timeout plus the worker on the timeout path.
 
     Returns (sent, worker): worker is the (possibly still running)
@@ -217,7 +229,7 @@ def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=Non
 
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
-    if done.wait(_bridge_send_timeout_s()):
+    if done.wait(_bridge_send_timeout_s() if timeout_s is None else timeout_s):
         if errors:
             raise errors[0]
         return True, None
@@ -232,7 +244,7 @@ def _send_frame_with_timeout_worker(wfile, opcode: int, payload: bytes, sock=Non
     return False, worker
 
 
-def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> bool:
+def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None, timeout_s=None) -> bool:
     """Run _ws_send_frame bounded by _bridge_send_timeout_s().
 
     The write runs on a daemon worker waited on with that timeout, so the
@@ -247,21 +259,22 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     full pipe, shutdown did not unblock it) the caller must not hang,
     and must treat wfile/the connection as dead — never reuse wfile
     for a later frame, which could interleave with the abandoned
-    writer. When a sock is available it is closed on that path to
-    make the deadness stick. This wrapper has no production caller
-    that reuses wfile after False: send_lock holders use
+    writer. This wrapper has no production caller that reuses wfile
+    after False: send_lock holders use
     _send_frame_with_timeout_worker via _try_send_frame and transfer
     lock release to a daemon instead. OSError from the write
     propagates to the caller.
+
+    The sock is only shut down (in the worker), never closed here:
+    closing it under a still-running abandoned writer (or its buffered
+    wfile) releases the fd while that writer may flush into a reused
+    fd of a later connection. Shutdown keeps the fd allocated so the
+    abandoned writer fails/discards instead of interleaving elsewhere;
+    the handler that owns the connection closes it once the writer is
+    joined. Poisoned-lock state (production path) likewise prevents
+    any reuse of this wfile/lock.
     """
-    sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
-    if not sent and worker is not None and worker.is_alive() and sock is not None:
-        close = getattr(sock, "close", None)
-        if close is not None:
-            try:
-                close()
-            except (AttributeError, OSError, ValueError):
-                pass
+    sent, _worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock, timeout_s)
     return sent
 
 
@@ -310,7 +323,7 @@ def _release_lock_after_worker(worker, send_lock) -> None:
     threading.Thread(target=_release, daemon=True).start()
 
 
-def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
+def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None, timeout_s=None) -> bool:
     """Send one frame under send_lock, bounding acquisition and the write.
 
     Both are bounded by _bridge_send_timeout_s(): on lock-acquisition or
@@ -329,7 +342,8 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
     """
     if _is_lock_poisoned(send_lock):
         return False
-    deadline = time.monotonic() + _bridge_send_timeout_s()
+    effective_timeout = _bridge_send_timeout_s() if timeout_s is None else max(0.0, timeout_s)
+    deadline = time.monotonic() + effective_timeout
     # Back off the poison re-check (which takes _BRIDGE_STATE_LOCK) instead
     # of polling it every 50ms: under a stuck writer, many waiters spinning
     # on the global lock could starve reader/disconnect cleanup needing it.
@@ -357,7 +371,7 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
         if _is_lock_poisoned(send_lock):
             return False
         try:
-            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+            sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock, effective_timeout)
         except BaseException:
             try:
                 _poison_bridge_connection(wfile, send_lock, sock)
@@ -393,20 +407,26 @@ def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) ->
 def _try_send_close_frame(wfile, send_lock, payload: bytes, sock=None) -> bool:
     """Best-effort close frame (echo or 1008), retrying transient failures.
 
-    _try_send_frame already waits up to the send timeout for the lock,
-    so brief contention is covered by one attempt; a further two
-    attempts cover contention/write failures that outlast or occur
-    just past that single window (otherwise the client sees an abrupt
-    TCP close with no 1008). Bounded to 3 attempts total and stops at
-    once when the lock is poisoned (the connection is dead, a retry
-    cannot succeed). OSError is swallowed after the attempts: close
-    delivery is best-effort and the disconnecting handler proceeds.
+    All attempts share one overall budget of _bridge_send_timeout_s()
+    (plus at most the worker's 0.25s grace join on the final timed-out
+    attempt): each attempt receives only the remaining budget, so
+    retries cannot multiply the lock/write waits into ~3x the send
+    timeout and stall disconnect cleanup. Poison landing during an
+    attempt is observed by _try_send_frame's poison poll (<=0.5s); the
+    between-attempts check stops further retries at once when poisoned
+    (the connection is dead, a retry cannot succeed). OSError is
+    swallowed after the attempts/budget: close delivery is best-effort
+    and the disconnecting handler proceeds.
     """
+    deadline = time.monotonic() + _bridge_send_timeout_s()
     for _attempt in range(3):
         if _is_lock_poisoned(send_lock):
             return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
         try:
-            if _try_send_frame(wfile, send_lock, 0x8, payload, sock):
+            if _try_send_frame(wfile, send_lock, 0x8, payload, sock, timeout_s=remaining):
                 return True
         except OSError:
             pass
@@ -451,7 +471,17 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
             "generation": generation,
         }
         _BRIDGE_PENDING[dispatch_id] = slot
-    frame = json.dumps({"type": "link.dispatch", "id": dispatch_id, "prompt": prompt}).encode("utf-8")
+    try:
+        # ensure_ascii (default) escapes any surrogate as \udXXX ASCII, so
+        # this cannot raise once validation above passed; guard anyway so
+        # no prompt encoding error can escape uncaught past the slot above.
+        frame = json.dumps({"type": "link.dispatch", "id": dispatch_id, "prompt": prompt}).encode("utf-8")
+    except (UnicodeEncodeError, ValueError):
+        with _BRIDGE_STATE_LOCK:
+            _BRIDGE_PENDING.pop(dispatch_id, None)
+            slot["failed"] = True
+            slot["event"].set()
+        return 400, {"error": "prompt invalid"}
 
     def _fail_pending_locked() -> None:
         # Caller holds _BRIDGE_STATE_LOCK. Never mark a slot failed when a
@@ -629,7 +659,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.address_string()} - {fmt % args}\n")
 
     def _send_json(self, status: int, payload) -> None:
-        body = json.dumps(payload).encode("utf-8")
+        # ensure_ascii escapes lone surrogates as \udXXX ASCII, so encoding
+        # cannot fail on prompt/reply-derived text; fall back to a plain
+        # ASCII error body rather than ever raising UnicodeEncodeError here.
+        try:
+            body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+        except (UnicodeEncodeError, ValueError):
+            body = b'{"error": "invalid response"}'
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -889,7 +925,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             # text field; the raw frame legitimately exceeds
                             # BRIDGE_REPLY_MAX_BYTES by its JSON overhead.
                             if _bridge_reply_valid(msg):
-                                candidate["reply"] = dict(msg)
+                                # Strip tolerated extra keys: only the
+                                # whitelisted reply fields are ever stored
+                                # or echoed to the dispatch caller.
+                                candidate["reply"] = {k: msg[k] for k in _BRIDGE_REPLY_KEYS}
                             else:
                                 candidate["invalid"] = True
                             candidate["event"].set()
