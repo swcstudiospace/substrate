@@ -175,6 +175,20 @@ describe("handleDelivery", () => {
 		expect(acked).toBe(true);
 	});
 
+	test("a failing delivery already on a DLQ subject terminates there without publishing a successor dead letter", async () => {
+		const sink = dlqSink();
+		const failing = async (): Promise<void> => {
+			throw new Error("dlq handler boom");
+		};
+		const message = new Redelivery("fabric.dlq.alert.anomaly", JSON.stringify({}));
+		let outcome = "";
+		while (message.settled === null && message.count < DEFAULT_MAX_DELIVER + 2) outcome = await handleDelivery(message.next(), failing, { publishDlq: sink.publish });
+		expect(message.count).toBe(DEFAULT_MAX_DELIVER);
+		expect(outcome).toBe("dead-lettered");
+		expect(message.settled).toBe("terminated");
+		expect(sink.letters).toHaveLength(0);
+	});
+
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {
 		let acked = false;
 		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { acked = true; } };

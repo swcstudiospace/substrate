@@ -115,6 +115,25 @@ describe("ensureFabricStreamTemplate", () => {
 		expect(updated).toMatchObject({ ...current, max_msg_size: 1_048_576 });
 	});
 
+	test("an add that loses a concurrent create re-reads the existing stream and applies the template", async () => {
+		let config: StreamConfigView | null = null;
+		const admin: StreamAdmin = {
+			info: async () => {
+				if (config === null) throw new Error("stream not found");
+				return { config: { ...config } };
+			},
+			add: async () => {
+				config = { ...FABRIC_STREAM_TEMPLATE, subjects: ["fabric.>"], max_bytes: 5 };
+				throw new Error("stream name already in use");
+			},
+			update: async (_name, patch) => {
+				config = { ...config, ...patch } as StreamConfigView;
+			},
+		};
+		expect(await ensureFabricStreamTemplate(admin)).toEqual({ outcome: "updated", fields: ["max_bytes"] });
+		expect(streamDrift(config ?? {})).toEqual([]);
+	});
+
 	test("an add that fails rejects, so connect reports the stream as not ready", async () => {
 		const admin = new FakeAdmin();
 		admin.addFails = true;

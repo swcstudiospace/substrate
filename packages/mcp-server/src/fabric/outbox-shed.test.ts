@@ -187,6 +187,24 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(store.outboxRows()[0]?.lastError).toBe("shed-error");
 	});
 
+	test("a count-only shed entry does not stop recording later shed rows", async () => {
+		const store = new MemoryFabricStore();
+		const outbox = new FabricOutbox(store, { clock: () => 1 });
+		await outbox.transaction(async (tx) => {
+			for (let i = 1; i <= 3; i++) await outbox.enqueue(tx, { dedupeKey: `d${i}`, subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: {} });
+		});
+		const report = await outbox.drainOnce({
+			publish: async () => {},
+			deadlineMs: 1_000,
+			admitSubject: (subject) => subject !== "fabric.alert.anomaly",
+			onShed: (row) => (row.dedupeKey === "d1" ? undefined : "shed-error"),
+		});
+		expect(report).toMatchObject({ published: 1, failed: 2 });
+		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 1, 1, 0]);
+		expect(store.outboxRows()[1]?.lastError).toBe("shed-error");
+	});
+
 	test("claim-time shedding stops paging at the deadline and publishes nothing past it", async () => {
 		const { type FabricTx, type PendingRow } = await import("../fabric-outbox.ts");
 		let now = 0;

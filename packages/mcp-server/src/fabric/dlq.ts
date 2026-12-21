@@ -10,6 +10,9 @@
  *   carrying a reason enum, the delivery count and the subject's registry family, never the payload or the error text,
  *   and the original delivery is terminated so the broker stops redelivering it.
  *
+ * A delivery already on a `fabric.dlq.*` subject is terminated at the DLQ instead of dead-lettered again, so a failing
+ * DLQ handler cannot loop successor dead letters indefinitely.
+ *
  * If the dead-letter publish itself fails, the delivery is nak'd rather than terminated: a message is never dropped
  * because the dead-letter path was down. The dead letter's dedupe key derives from the subject, payload and a
  * per-message identity (message id, stream sequence, or the delivery object), so a repeated attempt for the same
@@ -173,6 +176,13 @@ export async function handleDelivery(
 	if (reason === "handler-error" && deliveries < maxDeliver) {
 		await delivery.nak?.(backoffFor(deliveries, options.backoffMs ?? DEFAULT_BACKOFF_MS)).catch(() => {});
 		return "retrying";
+	}
+	// Already on a dead-letter subject: terminate here instead of publishing a successor dead letter to the same
+	// subject, which would repeat indefinitely if the DLQ handler itself keeps failing.
+	if (delivery.subject.startsWith(DLQ_SUBJECT_PREFIX)) {
+		if (delivery.term !== undefined) await delivery.term().catch(() => {});
+		else await delivery.ack().catch(() => {});
+		return "dead-lettered";
 	}
 	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
 	let landed: boolean;

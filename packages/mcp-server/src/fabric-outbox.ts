@@ -241,7 +241,8 @@ export class FabricOutbox {
 			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
 			let shedRecorded = 0;
 			for (const entry of shed) {
-				if (shedRecorded >= batch || entry.error === undefined || this.clock() >= deadline) break;
+				if (shedRecorded >= batch || this.clock() >= deadline) break;
+				if (entry.error === undefined) continue;
 				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
 				report.failed++;
 				shedRecorded++;

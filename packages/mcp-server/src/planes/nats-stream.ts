@@ -83,19 +83,8 @@ export function streamDrift(config: StreamConfigView): TemplateField[] {
 	return TEMPLATE_FIELDS.filter((field) => !same(config[field], FABRIC_STREAM_TEMPLATE[field]));
 }
 
-/**
- * Applies the template. A stream that `info` cannot find is created; if `add` then fails (another connect created it
- * first, or the broker refused), the add's error rejects this call.
- */
-export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<EnsureStreamResult> {
-	let current: { config: StreamConfigView };
-	try {
-		current = await admin.info(FABRIC_STREAM_NAME);
-	} catch {
-		await admin.add(FABRIC_STREAM_TEMPLATE);
-		return { outcome: "created" };
-	}
-	const drift = streamDrift(current.config);
+async function applyToCurrent(admin: StreamAdmin, config: StreamConfigView): Promise<EnsureStreamResult> {
+	const drift = streamDrift(config);
 	if (drift.length === 0) return { outcome: "unchanged" };
 	const immutable = drift.filter((field) => IMMUTABLE_FIELDS.has(field));
 	if (immutable.length > 0) return { outcome: "drift", fields: immutable };
@@ -103,6 +92,32 @@ export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<En
 	for (const field of drift) patch[field] = FABRIC_STREAM_TEMPLATE[field];
 	await admin.update(FABRIC_STREAM_NAME, patch as Partial<FabricStreamTemplate>);
 	return { outcome: "updated", fields: drift };
+}
+
+/**
+ * Applies the template. A stream that `info` cannot find is created; if `add` then fails because another connect
+ * created it first, the existing stream is re-read and compared/updated instead of failing this connect. If it is
+ * still absent, the add's error rejects this call.
+ */
+export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<EnsureStreamResult> {
+	let current: { config: StreamConfigView };
+	try {
+		current = await admin.info(FABRIC_STREAM_NAME);
+	} catch {
+		try {
+			await admin.add(FABRIC_STREAM_TEMPLATE);
+		} catch (addError) {
+			let raced: { config: StreamConfigView };
+			try {
+				raced = await admin.info(FABRIC_STREAM_NAME);
+			} catch {
+				throw addError;
+			}
+			return applyToCurrent(admin, raced.config);
+		}
+		return { outcome: "created" };
+	}
+	return applyToCurrent(admin, current.config);
 }
 
 /** The live adapter over a `JetStreamManager`. */
