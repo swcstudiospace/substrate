@@ -62,7 +62,7 @@ export interface MemberRow {
 	payload: Record<string, unknown>;
 }
 
-/** The standing memberships of one programme, in the order first declared (oldest rows first). A retracted membership can be declared again; junk rows are skipped. */
+/** The standing memberships of one programme, in the order first declared (oldest rows first); the latest note per membership wins. A retracted membership can be declared again; junk rows are skipped. */
 export function foldMembers(rows: readonly MemberRow[], programmeId: string): Member[] {
 	const standing = new Map<string, Member>();
 	for (const row of rows) {
@@ -72,7 +72,7 @@ export function foldMembers(rows: readonly MemberRow[], programmeId: string): Me
 		if (!parsed.ok) continue;
 		const key = memberKey(parsed.member);
 		if (p["removed"] === true) standing.delete(key);
-		else if (!standing.has(key)) standing.set(key, parsed.member);
+		else standing.set(key, parsed.member);
 	}
 	return [...standing.values()];
 }
@@ -106,7 +106,7 @@ export function estateFrontier(rows: readonly MemberFrontier[]): EstateFrontier 
 		if (row.landed) landed_members.push(row.member.graph_id);
 		for (const node of row.ready) frontier.push({ graph_id: row.member.graph_id, node_id: node, phase_node: row.member.node_id });
 		for (const blocked of row.blocked) estate_blocked.push({ graph_id: row.member.graph_id, node_id: blocked.node, blockers: [...blocked.blockers] });
-		if (row.waiting_on.length > 0) waiting.push({ graph_id: row.member.graph_id, waiting_on: [...row.waiting_on] });
+		if (!row.landed && row.waiting_on.length > 0) waiting.push({ graph_id: row.member.graph_id, waiting_on: [...row.waiting_on] });
 	}
 	return { frontier, estate_blocked, landed_members, waiting, counts: { members: rows.length, landed: landed_members.length, frontier_nodes: frontier.length, blocked_nodes: estate_blocked.length } };
 }

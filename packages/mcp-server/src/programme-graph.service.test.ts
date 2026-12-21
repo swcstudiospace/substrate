@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { loadConfig } from "./config.ts";
 import type { GreptimeClient } from "./greptime.ts";
 import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
+import { PROGRAMME_MEMBERS_MAX } from "./programme-graph.ts";
 import { Substrate } from "./service.ts";
 import { FakeLedger } from "./session-rollback.testkit.ts";
 
@@ -62,6 +63,20 @@ describe("programme_member", () => {
 		const { substrate, ledger } = world(LOOPS);
 		ledger.failQuery = "ledger down";
 		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" })).status).toBe(503);
+	});
+
+	test("re-declaring with a different role replaces it; a vanished loop or phase node can still be retracted", async () => {
+		const { substrate, loops } = world(LOOPS);
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", role: "implement" });
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", role: "review" })).body).toMatchObject({ deduplicated: false, standing: true });
+		const frontier = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect((frontier.body["members"] as Array<{ role: string | null }>)[0]?.role).toBe("review");
+		delete loops["p1"]?.nodes["p1/execute"];
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", node_id: "p1/execute", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3" });
+		delete loops["g3"];
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
+		expect((await substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ members: [], missing: [] });
 	});
 });
 
@@ -120,5 +135,21 @@ describe("programme_frontier", () => {
 		const seen = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
 		expect(seen.body).toMatchObject({ hidden: 1, members: [] });
 		expect(JSON.stringify(seen.body)).not.toContain("gb");
+	});
+
+	test("a landed member is never also waiting, and granted members past 100 hidden ones are still evaluated", async () => {
+		const landedWorld = await declared({ SUBSTRATE_LOOP_DEPENDENCIES: "enforce" });
+		await landedWorld.substrate.loopDependencyDeclareReply(OMP, { graph_id: "g2", on_graph: "g3", on_node: "g3/a" });
+		const landedReply = await landedWorld.substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(landedReply.body).toMatchObject({ landed_members: ["g2"], waiting: [] });
+		const many: Loops = { p1: { repo: "owner/a", nodes: { "p1/execute": null } }, g1: LOOPS.g1 as NonNullable<Loops[string]> };
+		for (let i = 0; i <= PROGRAMME_MEMBERS_MAX; i += 1) many[`gb${i}`] = { repo: "owner/b", nodes: { [`gb${i}/x`]: null } };
+		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] }, "owner/b": { checkouts: ["/tmp/b"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"], muse: ["owner/a", "owner/b"] }) };
+		const { substrate } = world(many, scope);
+		for (let i = 0; i <= PROGRAMME_MEMBERS_MAX; i += 1) await substrate.programmeMemberReply({ surface: "muse" }, { programme_id: "p1", graph_id: `gb${i}` });
+		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" });
+		const reply = await substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(reply.body).toMatchObject({ hidden: PROGRAMME_MEMBERS_MAX + 1, truncated_members: false });
+		expect((reply.body["members"] as Array<{ graph_id: string }>).map((m) => m.graph_id)).toEqual(["g1"]);
 	});
 });

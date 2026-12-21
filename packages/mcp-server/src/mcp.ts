@@ -1819,7 +1819,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 				title: "Register a loop in a programme graph",
 				description:
 					"J10 (F27): member loop graph_id executes in programme programme_id, optionally as the loop for programme phase node node_id and in a role; remove: true retracts it. " +
-					"Both graphs must exist, a phase node named must be the programme's, and both repositories must be granted. One reserved programme.member note on the programme-members chain, attributed to your surface; the latest note per membership wins.",
+					"To declare, both graphs must exist, a phase node named must be the programme's, and both repositories must be granted; retracting (remove: true) is allowed even when the loop or phase node has since vanished. One reserved programme.member note on the programme-members chain, attributed to your surface; the latest note per membership wins.",
 				inputSchema: { programme_id: z.string(), graph_id: z.string(), node_id: z.string().optional(), role: z.string().optional(), remove: z.boolean().optional(), reason: z.string().optional() },
 				annotations: { destructiveHint: false, idempotentHint: true },
 			},

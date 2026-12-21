@@ -21,6 +21,7 @@ describe("foldMembers", () => {
 		expect(foldMembers([row(a), row(a), row(member("p2", "g2")), row(member("p1", "g2", null, "review")), row(a, true)], "p1")).toEqual([member("p1", "g2", null, "review")]);
 		expect(foldMembers([row(a), row(a, true), row(a)], "p1")).toEqual([a]);
 		expect(foldMembers([{ surface: "omp", ts: "t", payload: { action: "programme.member", programme_id: "p1", graph_id: "bad id" } }], "p1")).toEqual([]);
+		expect(foldMembers([row(member("p1", "g1", "p1/execute", "implement")), row(member("p1", "g1", "p1/execute", "review"))], "p1")).toEqual([member("p1", "g1", "p1/execute", "review")]);
 		expect(memberKey(a)).toContain("g1");
 	});
 });
