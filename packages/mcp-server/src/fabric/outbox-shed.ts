@@ -63,6 +63,10 @@ export class OutboxShedGate {
 	private sheddingFromFallback = false;
 	/** After a stagnation resume, total-depth readings do not re-trigger shedding until total falls below the threshold. */
 	private fallbackLatched = false;
+	/** Readings since the stagnation latch engaged; the latch expires after a bounded count (F-6). */
+	private fallbackLatchReadings = 0;
+	/** Total depth when the latch engaged; growth past it re-arms shedding at once (F-6). */
+	private fallbackLatchDepth = 0;
 	private breaker: BreakerState = "closed";
 	private shed = 0;
 	private passed = 0;
@@ -83,10 +87,12 @@ export class OutboxShedGate {
 	observe(reading: { depth: number | null; breaker?: BreakerState; authoritativeDepth?: number | null }): void {
 		// Only a supplied breaker replaces the last decision; an unreadable reading keeps it.
 		if (reading.breaker !== undefined) this.breaker = reading.breaker;
-		// The latest reading's split is the stored one: an omitted or null authoritativeDepth clears it, so
+		// An unreadable depth (null) keeps the last decision AND the last split: overwriting
+		// authoritativeDepth here would clear the split while shedding continues (F-4).
+		if (reading.depth === null) return;
+		// The latest (readable) reading's split is the stored one: an omitted or null authoritativeDepth clears it, so
 		// gauge() never reports a stale split from an older backlog after a depth-only reading.
 		this.authoritativeDepth = reading.authoritativeDepth ?? null;
-		if (reading.depth === null) return;
 		const previousDepth = this.depth;
 		this.depth = reading.depth;
 		const split = reading.authoritativeDepth ?? null;
@@ -110,9 +116,22 @@ export class OutboxShedGate {
 		// only at resumeRows could deadlock on a derived-only backlog above resumeRows. Resume once total falls
 		// below the trigger instead; a total stuck at/above the threshold with no progress between readings is
 		// likewise only shed rows remaining, so resume and latch against re-triggering until total drops below it.
-		if (reading.depth < this.thresholdRows) this.fallbackLatched = false;
+		if (reading.depth < this.thresholdRows) {
+			this.fallbackLatched = false;
+			this.fallbackLatchReadings = 0;
+		}
 		if (!this.depthShedding) {
-			if (!this.fallbackLatched && reading.depth >= this.thresholdRows) {
+			if (this.fallbackLatched && reading.depth >= this.thresholdRows) {
+				// Bounded latch (F-6): growth past the latched depth, or a bounded number of
+				// latched readings, re-arms shedding instead of latching until below threshold.
+				this.fallbackLatchReadings += 1;
+				if (reading.depth > this.fallbackLatchDepth || this.fallbackLatchReadings >= 5) {
+					this.fallbackLatched = false;
+					this.fallbackLatchReadings = 0;
+					this.depthShedding = true;
+					this.sheddingFromFallback = true;
+				}
+			} else if (!this.fallbackLatched && reading.depth >= this.thresholdRows) {
 				this.depthShedding = true;
 				this.sheddingFromFallback = true;
 			}
@@ -123,6 +142,8 @@ export class OutboxShedGate {
 			this.depthShedding = false;
 			this.sheddingFromFallback = false;
 			this.fallbackLatched = true;
+			this.fallbackLatchReadings = 0;
+			this.fallbackLatchDepth = reading.depth;
 		}
 	}
 

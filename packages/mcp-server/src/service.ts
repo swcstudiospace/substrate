@@ -8258,7 +8258,7 @@ export class Substrate {
 		}
 		const fan = new FanOutPublisher(
 			[
-				{ name: "nats", mode: this.natsMode === "off" ? "shadow" : this.natsMode, publish: primary },
+				{ name: "nats", mode: this.natsMode === "off" || this.natsPlane === null ? "shadow" : this.natsMode, publish: this.natsMode === "off" || this.natsPlane === null ? async () => {} : primary },
 				{ name: "redpanda", mode: this.config.extraPlanes.redpanda.mode, publish: redpandaPublisher(redpanda) },
 			],
 			{ onSecondaryError: (plane, cause) => process.stderr.write(`[substrate] cdc relay publish failed (${plane}): ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`) },

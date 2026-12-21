@@ -86,11 +86,20 @@ export class FanOutPublisher {
 	 */
 	readonly publish: Publish = async (subject, payload, msgId) => {
 		const [primary, ...secondaries] = this.planes as [FanOutPlane, ...FanOutPlane[]];
+		let primaryPublished = true;
 		try {
 			await primary.publish(subject, payload, msgId);
 		} catch (cause) {
 			this.count(primary.name, "failed");
-			throw cause;
+			// A shadow primary (e.g. NATS off/unavailable behind the CDC sink) may fail without
+			// blocking the secondaries; an enforce primary must succeed.
+			if (primary.mode !== "shadow") throw cause;
+			primaryPublished = false;
+			try {
+				this.onSecondaryError(primary.name, cause);
+			} catch {
+				// Shadow failures never throw, including from the error reporter itself.
+			}
 		}
 		for (const plane of secondaries) {
 			if (plane.mode === "off") {
@@ -112,7 +121,7 @@ export class FanOutPublisher {
 				}
 			}
 		}
-		this.count(primary.name, "published");
+		if (primaryPublished) this.count(primary.name, "published");
 	};
 
 	verdictsFor(plane: string): PlaneVerdicts {

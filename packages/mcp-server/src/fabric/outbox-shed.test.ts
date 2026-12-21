@@ -187,7 +187,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(gate.gauge()).toMatchObject({ depth: 2, cause: "breaker", shed: 1, passed: 1 });
 		expect(store.outboxRows()).toMatchObject([
 			{ dedupeKey: "a", attempts: 0, lastError: null },
-			{ dedupeKey: "d", attempts: 1, lastError: new OutboxShedError().message },
+			{ dedupeKey: "d", attempts: 0, lastError: new OutboxShedError().message },
 		]);
 		expect(store.outboxRows()[1]?.publishedAt).toBeNull();
 		breaker = "closed";
@@ -236,7 +236,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(shedCounted).toBe(5);
 		// shed counts every row shed at claim time (5), even though recording is bounded to `batch` (2 attempts recorded).
 		expect(report).toMatchObject({ claimed: 1, published: 1, failed: 0, shed: 5 });
-		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0, 0, 0]);
+		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 0, 0, 0, 0, 0]);
 		expect(store.outboxRows()[0]?.lastError).toBe("shed-error");
 	});
 
@@ -255,7 +255,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		});
 		// Count-only shed (d1, undefined error) counts in `shed` too: 3 shed, 2 recorded.
 		expect(report).toMatchObject({ published: 1, failed: 0, shed: 3 });
-		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 1, 1, 0]);
+		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 0, 0, 0]);
 		expect(store.outboxRows()[1]?.lastError).toBe("shed-error");
 	});
 
@@ -323,7 +323,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		// The deadline expired during the peek, but the two shed rows scanned in that page are counted in
 		// `shed` and must still be recorded (attempts/lastError), up to the batch bound — count and record agree.
 		expect(report).toMatchObject({ claimed: 0, published: 0, failed: 0, shed: 2 });
-		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0]);
+		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 0, 0, 0]);
 		expect(store.outboxRows().every((row) => row.publishedAt === null)).toBe(true);
 	});
 

@@ -181,11 +181,14 @@ export class SequenceGapDetector {
 		const takeFrom = (entry: PendingGap): void => {
 			if (gapsLeft <= 0 || entry.gaps <= 0) return;
 			const takeGaps = Math.min(entry.gaps, gapsLeft);
-			const takeMissing = takeGaps === entry.gaps ? Math.min(entry.missing, missingLeft) : Math.min(entry.missing, missingLeft, Math.floor((entry.missing * takeGaps) / entry.gaps));
+			// When all of an entry's gaps are taken, take all of its missing too, even past
+			// missingLeft: leaving missing>0 with gaps=0 orphans counts that a later peek
+			// would re-report for gaps already committed (F-5).
+			const takeMissing = takeGaps === entry.gaps ? entry.missing : Math.min(entry.missing, missingLeft, Math.floor((entry.missing * takeGaps) / entry.gaps));
 			entry.gaps -= takeGaps;
 			entry.missing -= takeMissing;
 			gapsLeft -= takeGaps;
-			missingLeft -= takeMissing;
+			missingLeft = Math.max(0, missingLeft - takeMissing);
 		};
 		takeFrom(this.unattributed);
 		if (this.unattributed.gaps === 0 && this.unattributed.missing === 0) this.unattributedAggregates = 0;

@@ -74,6 +74,12 @@ export interface FabricStore {
 	markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void>;
 	/** Counts one failed publish and stores its (already redacted) error. The row stays pending. */
 	recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void>;
+	/**
+	 * Records a shed deferral's (already redacted) error WITHOUT bumping `attempts`: a shed row was never
+	 * attempted, so repeated shed recordings must not inflate the publish-attempt counter (F-2). Optional for
+	 * legacy stores; the relay falls back to `recordPublishFailure` when absent.
+	 */
+	recordShedDeferral?(tx: FabricTx, id: number, error: string): Promise<void>;
 	/** Records that `consumer` applied `dedupeKey`. Resolves false when it already had. */
 	claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean>;
 	/** Writes one dead letter per `(consumer, dedupeKey)`; a second write for the same message is a no-op. */
@@ -239,16 +245,23 @@ export class FabricOutbox {
 					// are unexamined, and a claim that then shrinks under SKIP LOCKED must re-peek them in this drain
 					// rather than publish a short batch with them skipped until the next drain.
 					let examinedAfterId = previousAfterId;
+					// Cursor before the first admitted row of this page: if the deadline passes before
+					// those admitted ids are claimed, the persistent cursor must not skip past them (F-3).
+					let cursorBeforeFirstAdmitted = previousAfterId;
 					const admittedIds: number[] = [];
 					for (const row of page) {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
 						examinedAfterId = row.id;
 						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
-						else noteShed(row);
+						else {
+							noteShed(row);
+							if (admittedIds.length === 0) cursorBeforeFirstAdmitted = row.id;
+						}
 					}
-					afterId = examinedAfterId;
-					if (this.clock() < deadline && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
+					const claimedInTime = this.clock() < deadline;
+					afterId = claimedInTime || admittedIds.length === 0 ? examinedAfterId : cursorBeforeFirstAdmitted;
+					if (claimedInTime && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
 					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
 					if (previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
 						reachedEnd = true;
@@ -267,6 +280,7 @@ export class FabricOutbox {
 				rows = [];
 				let afterId = this.shedScanAfterId;
 				let reachedEnd = false;
+				let firstAdmittedId: number | undefined;
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.claimPending(tx, batch, afterId);
 					if (page.length === 0) {
@@ -278,8 +292,10 @@ export class FabricOutbox {
 					for (const row of page) {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length >= batch) break;
-						if (options.admitSubject(row.subject)) rows.push(row);
-						else noteShed(row);
+						if (options.admitSubject(row.subject)) {
+							firstAdmittedId ??= row.id;
+							rows.push(row);
+						} else noteShed(row);
 					}
 					// A store on the pre-afterId claimPending(tx, limit) signature ignores afterId and hands back the
 					// same first page: stop after it instead of re-shedding/re-claiming those rows until the deadline
@@ -293,7 +309,8 @@ export class FabricOutbox {
 						break;
 					}
 				}
-				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : afterId;
+				// Deadline-interrupted: resume before the first admitted row rather than past claimed-but-unpublished rows (F-3).
+				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : firstAdmittedId !== undefined ? firstAdmittedId - 1 : afterId;
 			}
 			// `shed` counts every row shed at claim time — count-only sheds and sheds past the recording
 			// bound included — so consumers never undercount deferrals. Recording (below) is the bounded part.
@@ -313,7 +330,9 @@ export class FabricOutbox {
 					const claimed = await this.store.claimPendingByIds(tx, [entry.id]);
 					if (claimed.length === 0) continue;
 				}
-				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
+				// Shed deferral, not a publish attempt: record without bumping `attempts` (F-2).
+				if (this.store.recordShedDeferral !== undefined) await this.store.recordShedDeferral(tx, entry.id, redact(entry.error));
+				else await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
 				// Shed deferrals are not publish failures: no publish was attempted, so they must not inflate
 				// `failed` (which status/lastPassOk consume) — they already count under `shed` above.
 				shedRecorded++;
@@ -327,7 +346,10 @@ export class FabricOutbox {
 				try {
 					await withDeadline(options.publish(row.subject, JSON.parse(row.payloadJson), row.dedupeKey), remaining);
 				} catch (cause) {
-					await this.store.recordPublishFailure(tx, row.id, redact(cause instanceof Error ? cause.message : String(cause)));
+					// A shed error (wrap path) was never attempted: record it without bumping attempts (F-2).
+					const isShed = cause instanceof Error && (cause as { code?: unknown }).code === "shed-derived";
+					if (isShed && this.store.recordShedDeferral !== undefined) await this.store.recordShedDeferral(tx, row.id, redact(cause.message));
+					else await this.store.recordPublishFailure(tx, row.id, redact(cause instanceof Error ? cause.message : String(cause)));
 					report.failed++;
 					continue;
 				}
@@ -485,6 +507,12 @@ export class MemoryFabricStore implements FabricStore {
 		const row = memoryRow(memoryTx(tx).state, id);
 		if (row.publishedAt !== null) return;
 		row.attempts++;
+		row.lastError = error;
+	}
+
+	async recordShedDeferral(tx: FabricTx, id: number, error: string): Promise<void> {
+		const row = memoryRow(memoryTx(tx).state, id);
+		if (row.publishedAt !== null) return;
 		row.lastError = error;
 	}
 
@@ -651,6 +679,10 @@ export class PostgresFabricStore implements FabricStore {
 
 	async recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void> {
 		await pgSql(tx)`update fabric_outbox set attempts = attempts + 1, last_error = ${error} where id = ${id} and published_at is null`;
+	}
+
+	async recordShedDeferral(tx: FabricTx, id: number, error: string): Promise<void> {
+		await pgSql(tx)`update fabric_outbox set last_error = ${error} where id = ${id} and published_at is null`;
 	}
 
 	async claimConsumed(tx: FabricTx, consumer: string, dedupeKey: string, consumedAt: number): Promise<boolean> {
