@@ -957,21 +957,55 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertIn("uptime_s", payload)
         self.assertEqual(payload["version"], "embed-standby-bridge/1")
 
+    def test_bridge_health_accepts_query_string_and_trailing_slash(self):
+        for path in ("/bridge/health?probe=1", "/bridge/health/"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", path, headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 200, path)
+
+    def test_unreadable_link_token_file_fails_closed(self):
+        import unittest.mock as mock
+
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        try:
+            bearer_file.write("bearer-token-value\n")
+            bearer_file.close()
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing", "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
+                with self.assertRaises(RuntimeError):
+                    standby._load_bearer_token()
+        finally:
+            bearer_file.close()
+            try:
+                os.unlink(bearer_file.name)
+            except FileNotFoundError:
+                pass
+
     def test_link_token_file_preferred_over_bearer_token_file(self):
         import unittest.mock as mock
 
         link_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link")
-        link_file.write("link-token-value\n")
-        link_file.close()
         bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
-        bearer_file.write("bearer-token-value\n")
-        bearer_file.close()
-        with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
-            self.assertEqual(standby._load_bearer_token(), "link-token-value")
-        with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=False):
-            env = {k: v for k, v in os.environ.items() if k != "LINK_TOKEN_FILE"}
-            with mock.patch.dict(os.environ, env, clear=True):
+        try:
+            link_file.write("link-token-value\n")
+            link_file.close()
+            bearer_file.write("bearer-token-value\n")
+            bearer_file.close()
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
+                self.assertEqual(standby._load_bearer_token(), "link-token-value")
+            with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}):
+                os.environ.pop("LINK_TOKEN_FILE", None)
                 self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
+        finally:
+            link_file.close()
+            bearer_file.close()
+            for path in (link_file.name, bearer_file.name):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
 
 
 if __name__ == "__main__":

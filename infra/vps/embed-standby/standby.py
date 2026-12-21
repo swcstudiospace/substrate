@@ -38,6 +38,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlsplit
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -62,8 +63,11 @@ def _load_bearer_token() -> str:
         try:
             with open(path, encoding="utf-8") as fh:
                 return fh.read().strip()
-        except OSError:
-            return ""
+        except OSError as exc:
+            # Fail closed: an explicitly configured but unreadable token file
+            # must not silently fall back to a stale/empty token.
+            print(f"error: cannot read token file {path!r}: {exc.strerror or exc}; refusing to start", file=sys.stderr, flush=True)
+            raise RuntimeError(f"cannot read token file {path!r}") from exc
     return os.environ.get("BEARER_TOKEN", "").strip()
 
 BEARER_TOKEN = _load_bearer_token()
@@ -876,7 +880,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._deny()
             return
-        if self.path == "/bridge/health":
+        if (urlsplit(self.path).path.rstrip("/") or "/") == "/bridge/health":
             with _BRIDGE_STATE_LOCK:
                 live = _BRIDGE_LIVE.get("wfile") is not None
             self._send_json(200, {

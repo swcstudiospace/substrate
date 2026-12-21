@@ -1,6 +1,6 @@
 # KanbanOS EmbedStandby bridge listener (Option A) - Windows install (XPS 15).
 #
-# Run in PowerShell (admin for the firewall rule):
+# Run in PowerShell:
 #   powershell -ExecutionPolicy Bypass -File .\install-bridge-windows.ps1 [-ConfigureServe]
 # Token: create %USERPROFILE%\.kanbanos\bridge-token first (43-char pairing
 # token; the listener strips whitespace). Muse's bridge dials this listener
@@ -33,12 +33,10 @@ Register-ScheduledTask -TaskName "KanbanOS-EmbedBridge" -Action $action -Trigger
 Start-ScheduledTask -TaskName "KanbanOS-EmbedBridge"
 Start-Sleep -Seconds 2
 
-try {
-  New-NetFirewallRule -DisplayName "KanbanOS EmbedBridge (tailnet)" -Direction Inbound -Action Allow `
-    -Protocol TCP -LocalPort $Port -RemoteAddress "100.64.0.0/10" -Profile Any | Out-Null
-} catch {
-  Write-Warning "firewall rule needs an admin shell: New-NetFirewallRule TCP $Port from 100.64.0.0/10"
-}
+# No inbound firewall rule: the listener binds loopback only (127.0.0.1) and
+# is reached via `tailscale serve` proxying HTTPS to loopback. A tailnet-wide
+# rule would be unused now and would expose a future non-loopback --host to
+# every tailnet node.
 
 if ($ConfigureServe) {
   $ts = (Get-Command tailscale.exe -ErrorAction SilentlyContinue) ?? (Get-Command tailscale -ErrorAction Stop)
