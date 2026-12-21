@@ -86,8 +86,11 @@ def _bridge_dispatch_timeout_s() -> float:
 def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
     """Send link.dispatch to the greeted Muse bridge and wait for its reply.
 
-    Clean-path prompt injection (loopback listener): the reply is the first
-    post-hello frame carrying the same id; anything else stays link.received.
+    Clean-path prompt injection (loopback listener): the reply is a
+    link.dispatch.result frame carrying the same (unguessable) id, received
+    on the very connection the dispatch was sent to; anything else stays
+    link.received. The bridge connection itself was authenticated at hello,
+    so type + id + originating connection authenticate the reply.
     Returns (http_status, payload) for the POST /bridge/dispatch route.
     """
     with _BRIDGE_STATE_LOCK:
@@ -96,22 +99,34 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
         if wfile is None or send_lock is None:
             return 503, {"error": "no live bridge"}
         dispatch_id = uuid.uuid4().hex
-        slot = {"event": threading.Event(), "reply": None}
+        slot = {"event": threading.Event(), "reply": None, "failed": False, "wfile": wfile}
         _BRIDGE_PENDING[dispatch_id] = slot
     frame = json.dumps({"type": "link.dispatch", "id": dispatch_id, "prompt": prompt}).encode("utf-8")
     try:
         with send_lock:
+            with _BRIDGE_STATE_LOCK:
+                if _BRIDGE_LIVE.get("wfile") is not wfile:
+                    _BRIDGE_PENDING.pop(dispatch_id, None)
+                    return 503, {"error": "no live bridge"}
             _ws_send_frame(wfile, 0x1, frame)
     except OSError:
         with _BRIDGE_STATE_LOCK:
             _BRIDGE_PENDING.pop(dispatch_id, None)
+            slot["failed"] = True
+            if _BRIDGE_LIVE.get("wfile") is wfile:
+                _BRIDGE_LIVE["wfile"] = None
+                _BRIDGE_LIVE["send_lock"] = None
         return 503, {"error": "bridge write failed"}
     slot["event"].wait(_bridge_dispatch_timeout_s())
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_PENDING.pop(dispatch_id, None)
-    if slot["reply"] is None:
-        return 504, {"error": "dispatch timeout"}
-    return 200, {"ok": True, "id": dispatch_id, "reply": slot["reply"]}
+        reply = slot["reply"]
+        failed = slot["failed"]
+    if reply is not None:
+        return 200, {"ok": True, "id": dispatch_id, "reply": reply}
+    if failed:
+        return 503, {"error": "no live bridge"}
+    return 504, {"error": "dispatch timeout"}
 
 
 def _bridge_killed() -> bool:
@@ -305,7 +320,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
             pass
         fragments = bytearray()
         greeted = False
-        send_lock = None
+        # One lock per connection, created once and reused for every send on
+        # it (hello ack, ping pong, link.received, and — via _BRIDGE_LIVE —
+        # dispatch), so concurrent writers can never split a frame.
+        send_lock = threading.Lock()
         try:
             while True:
                 frame = _ws_read_frame(self.rfile)
@@ -314,15 +332,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                 fin, opcode, payload = frame
                 if opcode == 0x8:  # close: echo code (if any) and end
                     try:
-                        _ws_send_frame(self.wfile, 0x8, payload[:2])
+                        with send_lock:
+                            _ws_send_frame(self.wfile, 0x8, payload[:2])
                     except OSError:
                         pass
                     return
                 if opcode == 0x9:  # ping -> pong
-                    if send_lock is not None:
-                        with send_lock:
-                            _ws_send_frame(self.wfile, 0xA, payload)
-                    else:
+                    with send_lock:
                         _ws_send_frame(self.wfile, 0xA, payload)
                     continue
                 if opcode == 0xA:  # pong: ignore
@@ -345,17 +361,23 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         _ws_send_frame(self.wfile, 0x8, struct.pack("!H", 1008) + b"unauthorized")
                         return
                     print("bridge hello accepted", flush=True)
-                    send_lock = threading.Lock()
+                    # Register live state once per connection, reusing this
+                    # connection's single send_lock; a repeat hello must never
+                    # orphan the lock an in-flight dispatch is holding.
                     with _BRIDGE_STATE_LOCK:
-                        _BRIDGE_LIVE["wfile"] = self.wfile
-                        _BRIDGE_LIVE["send_lock"] = send_lock
-                    _ws_send_frame(
-                        self.wfile,
-                        0x1,
-                        json.dumps(
-                            {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
-                        ).encode("utf-8"),
-                    )
+                        if _BRIDGE_LIVE.get("wfile") is not self.wfile:
+                            _BRIDGE_LIVE["wfile"] = self.wfile
+                            _BRIDGE_LIVE["send_lock"] = send_lock
+                        else:
+                            send_lock = _BRIDGE_LIVE["send_lock"] or send_lock
+                    with send_lock:
+                        _ws_send_frame(
+                            self.wfile,
+                            0x1,
+                            json.dumps(
+                                {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
+                            ).encode("utf-8"),
+                        )
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None
@@ -369,26 +391,45 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         f"bridge frame type={frame_type}" if isinstance(frame_type, str) else "bridge frame unparsed",
                         flush=True,
                     )
-                # Correlate dispatch replies by id; other frames keep prior behavior.
-                if isinstance(msg, dict) and isinstance(msg.get("id"), str):
+                # Correlate only a well-typed dispatch.result for a pending id
+                # on this connection; pop+store under the state lock so the
+                # timeout path sees the reply atomically. Other frames keep
+                # prior behavior (link.received) and never satisfy a dispatch.
+                consumed = False
+                slot = None
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("type") == "link.dispatch.result"
+                    and isinstance(msg.get("id"), str)
+                ):
                     with _BRIDGE_STATE_LOCK:
-                        slot = _BRIDGE_PENDING.get(msg["id"])
-                    if slot is not None:
-                        slot["reply"] = msg
+                        candidate = _BRIDGE_PENDING.get(msg["id"])
+                        if candidate is not None and candidate.get("wfile") is self.wfile:
+                            _BRIDGE_PENDING.pop(msg["id"], None)
+                            candidate["reply"] = msg
+                            slot = candidate
+                            consumed = True
+                    if consumed:
                         slot["event"].set()
                         print(f"bridge dispatch reply id={msg['id']}", flush=True)
-                if send_lock is not None:
+                if not consumed:
                     with send_lock:
                         _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
-                else:
-                    _ws_send_frame(self.wfile, 0x1, b'{"type":"link.received","accepted":true}')
         except OSError:
             return
         finally:
+            failed_slots = []
             with _BRIDGE_STATE_LOCK:
                 if _BRIDGE_LIVE.get("wfile") is self.wfile:
                     _BRIDGE_LIVE["wfile"] = None
                     _BRIDGE_LIVE["send_lock"] = None
+                for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
+                    if pending_slot.get("wfile") is self.wfile:
+                        del _BRIDGE_PENDING[pending_id]
+                        pending_slot["failed"] = True
+                        failed_slots.append(pending_slot)
+            for pending_slot in failed_slots:
+                pending_slot["event"].set()
             print("bridge disconnect", flush=True)
 
     def do_GET(self) -> None:

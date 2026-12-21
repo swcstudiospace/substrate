@@ -68,6 +68,15 @@ class BridgeEndpointTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
 
+    def setUp(self):
+        self._prev_dispatch_timeout = os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S")
+
+    def tearDown(self):
+        if self._prev_dispatch_timeout is None:
+            os.environ.pop("BRIDGE_DISPATCH_TIMEOUT_S", None)
+        else:
+            os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = self._prev_dispatch_timeout
+
     def _connect(self):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
         key = base64.b64encode(b"0123456789abcdef").decode()
@@ -233,6 +242,7 @@ class BridgeEndpointTest(unittest.TestCase):
             sock.close()
 
     def test_dispatch_without_reply_times_out_504(self):
+        # BRIDGE_DISPATCH_TIMEOUT_S is restored by tearDown even on failure.
         os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "1"
         sock, _ = self._connect()
         try:
@@ -242,7 +252,51 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual(payload, {"error": "dispatch timeout"})
         finally:
             sock.close()
-            del os.environ["BRIDGE_DISPATCH_TIMEOUT_S"]
+
+    def test_wrong_type_reply_does_not_satisfy_dispatch(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "5"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+
+            def post():
+                result["status"], result["payload"] = self._post_dispatch()
+
+            thread = threading.Thread(target=post)
+            thread.start()
+            _opcode, payload = _read_frame(sock)
+            dispatch = json.loads(payload.decode())
+            sock.sendall(_masked_frame(0x1, json.dumps(
+                {"type": "link.received", "id": dispatch["id"], "text": "spoofed"}).encode()))
+            opcode, payload = _read_frame(sock)  # not consumed: ordinary ack
+            self.assertEqual(json.loads(payload.decode())["type"], "link.received")
+            sock.sendall(_masked_frame(0x1, json.dumps(
+                {"type": "link.dispatch.result", "id": dispatch["id"], "text": "real"}).encode()))
+            thread.join(timeout=10)
+            self.assertEqual(result["status"], 200)
+            self.assertEqual(result["payload"]["reply"]["text"], "real")
+        finally:
+            sock.close()
+
+    def test_disconnect_fails_pending_dispatch_503(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "5"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+
+            def post():
+                result["status"], result["payload"] = self._post_dispatch()
+
+            thread = threading.Thread(target=post)
+            thread.start()
+            _read_frame(sock)  # link.dispatch
+            sock.close()
+            thread.join(timeout=10)
+            self.assertEqual(result["status"], 503)
+        finally:
+            sock.close()
 
 
 if __name__ == "__main__":
