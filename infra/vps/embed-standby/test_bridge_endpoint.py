@@ -513,6 +513,64 @@ class BridgeEndpointTest(unittest.TestCase):
         status, _ = self._post_dispatch(prompt="x" * standby.BRIDGE_PROMPT_MAX_BYTES)
         self.assertEqual(status, 503)  # passes validation, no live bridge
 
+    def test_surrogate_prompt_rejected_400(self):
+        self.assertEqual(
+            standby._bridge_dispatch("\ud800hi"), (400, {"error": "prompt invalid"})
+        )
+        status, _payload = self._post_dispatch(prompt="\ud800hi")
+        self.assertEqual(status, 400)
+
+    def test_reply_valid_rejects_surrogate_bidi_and_c1(self):
+        for text in ("bad\ud800text", "bad\u202etext", "bad\x85text"):
+            msg = {"type": "link.dispatch.result", "id": "x", "text": text, "ok": True}
+            self.assertFalse(standby._bridge_reply_valid(msg), repr(text))
+        good = {"type": "link.dispatch.result", "id": "x", "text": "fine", "ok": True}
+        self.assertTrue(standby._bridge_reply_valid(good))
+
+    def test_send_frame_with_timeout_joins_timed_out_worker(self):
+        os.environ["BRIDGE_SEND_TIMEOUT_S"] = "0.2"
+        release = threading.Event()
+        finished = threading.Event()
+
+        class BlockingWfile:
+            def write(self, data):
+                release.wait(timeout=5)
+                finished.set()
+
+            def flush(self):
+                pass
+
+        threading.Timer(0.8, release.set).start()
+        try:
+            self.assertFalse(standby._send_frame_with_timeout(BlockingWfile(), 0x1, b"x", None))
+        finally:
+            release.set()
+        self.assertTrue(finished.is_set())
+
+    def test_close_echo_single_send_attempt(self):
+        calls = []
+        real_send = standby._try_send_frame
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return False
+
+        standby._try_send_frame = counting
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            calls.clear()
+            sock.sendall(_masked_frame(0x8, struct.pack("!H", 1000)))
+            for _ in range(40):
+                with standby._BRIDGE_STATE_LOCK:
+                    if standby._BRIDGE_LIVE.get("wfile") is None:
+                        break
+                time.sleep(0.05)
+            self.assertEqual(len(calls), 1)
+        finally:
+            standby._try_send_frame = real_send
+            sock.close()
+
     def test_try_send_frame_does_not_mutate_socket_timeout(self):
         class RecordingSock:
             def __init__(self):

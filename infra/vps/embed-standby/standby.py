@@ -135,28 +135,56 @@ def _bridge_send_timeout_s() -> float:
     return min(30.0, max(0.1, value))
 
 
+# Unicode bidi controls: invisible direction overrides/embeddings can make
+# reply prose render differently from its bytes. Rejected in reply text.
+_BRIDGE_BIDI_CONTROLS = frozenset(
+    {0x061C, 0x200E, 0x200F, 0xFEFF} | set(range(0x202A, 0x2030)) | set(range(0x2066, 0x206A))
+)
+
+
+def _utf8_len(text: str):
+    """UTF-8 byte length, or None for unencodable text (lone surrogates).
+
+    JSON turns "\\ud800" into a lone-surrogate str whose .encode() raises
+    UnicodeEncodeError; callers must fail closed, never propagate it.
+    """
+    try:
+        return len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
+
+
 def _bridge_reply_valid(msg) -> bool:
     """Fail closed on dispatch.result shapes outside the expected reply.
 
     Rejects extra fields (e.g. error/status the reply must never dictate),
     a missing/non-string id or text, and oversize text.
     """
-    if not isinstance(msg, dict) or set(msg) - _BRIDGE_REPLY_KEYS:
+    if not isinstance(msg, dict) or set(msg) != _BRIDGE_REPLY_KEYS:
         return False
     if msg.get("type") != "link.dispatch.result":
         return False
     dispatch_id = msg.get("id")
     if not isinstance(dispatch_id, str) or not dispatch_id or len(dispatch_id) > 64:
         return False
+    if _utf8_len(dispatch_id) is None:
+        return False
     text = msg.get("text")
     # Empty/whitespace-only text is a failed/empty bridge response, not a
     # successful dispatch: reject it (incl. ok:true replies carrying no
     # meaningful content) so the caller gets 502 instead of a 200.
-    if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > BRIDGE_REPLY_MAX_BYTES:
+    if not isinstance(text, str) or not text.strip():
         return False
-    # Reject C0 controls (except whitespace that may legitimately appear
-    # in reply prose) and DEL: a reply that smuggles them is not plain text.
-    if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F for c in text):
+    encoded_len = _utf8_len(text)
+    if encoded_len is None or encoded_len > BRIDGE_REPLY_MAX_BYTES:
+        return False
+    # Reject C0/C1 controls (except whitespace that may legitimately appear
+    # in reply prose), DEL, and bidi controls: a reply that smuggles them
+    # is not plain text.
+    if any(
+        (ord(c) < 0x20 and c not in "\t\n\r") or 0x7F <= ord(c) <= 0x9F or ord(c) in _BRIDGE_BIDI_CONTROLS
+        for c in text
+    ):
         return False
     # ok must be present and boolean: a reply omitting ok is not a
     # well-formed success/failure signal, whatever text it carries.
@@ -210,10 +238,17 @@ def _send_frame_with_timeout(wfile, opcode: int, payload: bytes, sock=None) -> b
     timeout is never mutated — shortening it for a write would let the
     reader's next recv inherit the short timeout and spuriously
     disconnect. On timeout the socket is shut down to unblock a real
-    stuck writer, and False is returned; an abandoned fake writer is a
-    daemon thread. OSError from the write propagates to the caller.
+    stuck writer, and False is returned. This wrapper holds no
+    send_lock to transfer, so on timeout it must join the worker
+    before returning: dropping the still-running writer would let a
+    later caller interleave a second frame into its write. Callers
+    that hold send_lock use _send_frame_with_timeout_worker directly
+    and transfer release to a daemon instead. OSError from the write
+    propagates to the caller.
     """
-    sent, _worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+    sent, worker = _send_frame_with_timeout_worker(wfile, opcode, payload, sock)
+    if not sent and worker is not None:
+        worker.join()
     return sent
 
 
@@ -354,7 +389,10 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
     """
     if not isinstance(prompt, str) or not prompt.strip():
         return 400, {"error": "prompt required"}
-    if len(prompt.encode("utf-8")) > BRIDGE_PROMPT_MAX_BYTES:
+    prompt_len = _utf8_len(prompt)
+    if prompt_len is None:
+        return 400, {"error": "prompt invalid"}
+    if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
         return 400, {"error": "prompt too large"}
     with _BRIDGE_STATE_LOCK:
         wfile = _BRIDGE_LIVE.get("wfile")
@@ -643,15 +681,14 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     return
                 fin, opcode, payload = frame
                 if opcode == 0x8:  # close: echo code (if any) and end
-                    # Best-effort echo: retry on lock timeout so brief
-                    # contention with a normal writer does not silently
-                    # drop the close frame; still bounded, then cleanup.
-                    for _attempt in range(3):
-                        try:
-                            if _try_send_frame(self.wfile, send_lock, 0x8, payload[:2], self.connection):
-                                break
-                        except OSError:
-                            break
+                    # Best-effort echo, single attempt: _try_send_frame
+                    # already waits up to the send timeout for the lock,
+                    # so retrying would multiply that bound (3x) and delay
+                    # disconnect cleanup. Then cleanup runs.
+                    try:
+                        _try_send_frame(self.wfile, send_lock, 0x8, payload[:2], self.connection)
+                    except OSError:
+                        pass
                     return
                 if opcode == 0x9:  # ping -> pong
                     # Pong is best-effort: on lock contention / bounded
@@ -695,18 +732,18 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         )
                         # Locked like every other send on this connection:
                         # an unlocked close could split a dispatch frame.
-                        for _attempt in range(3):
-                            try:
-                                if _try_send_frame(
-                                    self.wfile,
-                                    send_lock,
-                                    0x8,
-                                    struct.pack("!H", 1008) + b"unauthorized",
-                                    self.connection,
-                                ):
-                                    break
-                            except OSError:
-                                break
+                        # Single attempt (see close echo above): retrying
+                        # would multiply the send-timeout bound.
+                        try:
+                            _try_send_frame(
+                                self.wfile,
+                                send_lock,
+                                0x8,
+                                struct.pack("!H", 1008) + b"unauthorized",
+                                self.connection,
+                            )
+                        except OSError:
+                            pass
                         return
                     print("bridge hello accepted", flush=True)
                     # Hold this connection's send_lock across registration
@@ -718,11 +755,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
                         return
                     ack_lock_transferred = False
-                    # Same prune rule as _try_send_frame: only poison
-                    # this ack laid with its worker finished may be
-                    # pruned here; success must not discard poison
-                    # laid externally mid-ack.
-                    ack_discard_poison = False
+                    # Never prune poison here: this thread's disconnect
+                    # finally (immediately after) prunes it. Discarding
+                    # in the ack finally would resurrect the lock for a
+                    # dispatch that snapshotted it before the poison.
                     try:
                         with _BRIDGE_STATE_LOCK:
                             if _BRIDGE_LIVE.get("wfile") is not self.wfile:
@@ -749,7 +785,7 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             # the outer finally cleanup is idempotent.
                             try:
                                 _poison_bridge_connection(self.wfile, send_lock, self.connection)
-                                ack_discard_poison = True  # worker finished synchronously
+                                pass  # poison pruned by disconnect finally
                             except BaseException:
                                 pass
                             raise
@@ -773,15 +809,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                 _release_lock_after_worker(ack_worker, send_lock)
                             else:
                                 ack_lock_transferred = False
-                                ack_discard_poison = poisoned_ok
+                                pass  # poison pruned by disconnect finally
                             return
                     except OSError:
                         return
                     finally:
                         if not ack_lock_transferred:
                             send_lock.release()
-                            if ack_discard_poison:
-                                _discard_poisoned_lock(send_lock)
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None
@@ -914,7 +948,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not isinstance(prompt, str) or not prompt.strip():
             self._send_json(400, {"error": "prompt required"})
             return
-        if len(prompt.encode("utf-8")) > BRIDGE_PROMPT_MAX_BYTES:
+        prompt_len = _utf8_len(prompt)
+        if prompt_len is None:
+            self._send_json(400, {"error": "prompt invalid"})
+            return
+        if prompt_len > BRIDGE_PROMPT_MAX_BYTES:
             self._send_json(400, {"error": "prompt too large"})
             return
         status, payload = _bridge_dispatch(prompt)
