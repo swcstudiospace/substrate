@@ -13,7 +13,7 @@ Cards carry ids, states, counts and reasons only — never payload/summary text 
 | Card | Tool reply | Issue | State |
 | --- | --- | --- | --- |
 | Loop health | `loop_health` (`card` when flag on) | UI2 | **This slice** |
-| LSS steering | `steering_receipts` / steering guidance | UI1 | Programmed; needs receipts-shape slice |
+| LSS steering | `steering_receipts` (receipt trail card) | UI1 | **This slice** (with UI2) |
 | Loop budget | `loop_budget` | UI3 | Programmed |
 | Verdict trail | `verdict_trace` | UI4 | Programmed |
 | Gate precedent | `gate_precedent` | UI5 | Programmed |

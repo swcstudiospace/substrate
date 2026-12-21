@@ -97,6 +97,18 @@ describe("receipts", () => {
 		expect((receipts.body.receipt as { receipts: Array<{ kind: string }> }).receipts.map((receipt) => receipt.kind)).toEqual(["queued"]);
 	});
 
+	test("the steering card rides the receipts reply only when SUBSTRATE_UI_CARDS is on", async () => {
+		const plain = await harness();
+		const plainId = String((await plain.send()).body.directive_id);
+		const plainReceipts = await plain.substrate.steeringReceipts(OPERATOR, { directive_id: plainId });
+		expect(plainReceipts.body["card"]).toBeUndefined();
+		const on = await harness({ SUBSTRATE_UI_CARDS: "on" });
+		const id = String((await on.send()).body.directive_id);
+		const receipts = await on.substrate.steeringReceipts(OPERATOR, { directive_id: id });
+		expect(String(receipts.body["card"])).toContain("**Steering**");
+		expect(String(receipts.body["card"])).toContain("queued:");
+	});
+
 	test("delivered on the target's first directives read (once), read on steering_mark_read (idempotent), in that order", async () => {
 		const h = await harness();
 		const id = String((await h.send()).body.directive_id);

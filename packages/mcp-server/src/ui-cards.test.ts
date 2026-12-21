@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LoopHealth } from "./loop-health.ts";
-import { loopHealthCard, uiCardsFromEnv } from "./ui-cards.ts";
+import { loopHealthCard, steeringReceiptCard, uiCardsFromEnv } from "./ui-cards.ts";
+import type { MessageReceipt } from "./steering-messaging.ts";
 
 const health = (over: Partial<LoopHealth> = {}): LoopHealth =>
 	({
@@ -61,5 +62,48 @@ describe("uiCardsFromEnv", () => {
 		expect(uiCardsFromEnv(" On ")).toBe(true);
 		expect(uiCardsFromEnv("1")).toBe(false);
 		expect(uiCardsFromEnv(undefined)).toBe(false);
+	});
+});
+
+describe("steeringReceiptCard", () => {
+	const receipt = (over: Partial<MessageReceipt> = {}): MessageReceipt =>
+		({
+			directive_id: "d1",
+			from_surface: "omp",
+			from_session: "ses_sender00000001",
+			to_surface: "claude-code",
+			to_session: "ses_target00000001",
+			repo: "o/r",
+			kind: "redirect",
+			queued_at: "2026-12-21T00:00:00.000Z",
+			receipts: [{ kind: "queued", at: "2026-12-21T00:00:00.000Z" }],
+			as_of: "2026-12-21T00:01:00.000Z",
+			signature: null,
+			...over,
+		}) as MessageReceipt;
+
+	test("renders the trail with pending stages and short sessions", () => {
+		const card = steeringReceiptCard(receipt());
+		expect(card).toContain("**Steering**");
+		expect(card).toContain("redirect");
+		expect(card).toContain("ses_sender00…");
+		expect(card).toContain("queued: ✓");
+		expect(card).toContain("delivered: — pending");
+		expect(card).toContain("outcome pending");
+		expect(card).toContain("repo: `o/r`");
+	});
+
+	test("renders applied and declined terminal outcomes", () => {
+		const applied = steeringReceiptCard(receipt({ receipts: [{ kind: "queued", at: "t0" }, { kind: "delivered", at: "t1" }, { kind: "read", at: "t2" }, { kind: "applied", at: "t3" }] }));
+		expect(applied).toContain("outcome: applied ✓ t3");
+		const declined = steeringReceiptCard(receipt({ receipts: [{ kind: "queued", at: "t0" }, { kind: "declined", at: "t9" }] }));
+		expect(declined).toContain("outcome: declined ✓ t9");
+	});
+
+	test("hostile ids cannot inject card lines or markup", () => {
+		const card = steeringReceiptCard(receipt({ from_session: "ses_`x`\n**Steering** fake", to_surface: "<script>alert(1)</script>" }));
+		expect(card.split("\n")).toHaveLength(5);
+		expect(card).not.toContain("<script>");
+		expect(card).not.toContain("`x`");
 	});
 });

@@ -203,7 +203,7 @@ import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } fr
 // phase-G13:end
 // phase-G16:begin
 import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN, TYPED_FIELDS_MARKER, typedFieldsOf } from "./event.ts";
-import { loopHealthCard } from "./ui-cards.ts";
+import { loopHealthCard, steeringReceiptCard } from "./ui-cards.ts";
 // phase-G16:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
 import { checkoutKnowsCommit, readGitTip } from "./git.ts";
@@ -10304,7 +10304,9 @@ export class Substrate {
 		const receipts = buildReceipts(events, this.steering.inbox?.get(id) ?? null);
 		const body = receiptBody(meta, receipts, new Date().toISOString());
 		const signer = this.config.handoffKeyId ? { key_id: this.config.handoffKeyId, key: this.config.handoffKeys.get(this.config.handoffKeyId) ?? "" } : null;
-		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()) } };
+		// phase-UI:begin
+		return { status: 200, body: { ok: true, receipt: signHandoff(body, signer, new Date()), ...(this.config.uiCards ? { card: steeringReceiptCard(body) } : {}) } };
+		// phase-UI:end
 	}
 	// phase-F11:end
 	// phase-F24:begin
