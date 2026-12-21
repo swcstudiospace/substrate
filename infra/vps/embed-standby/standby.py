@@ -117,41 +117,20 @@ def _bridge_reply_valid(msg) -> bool:
 
 
 def _try_send_frame(wfile, send_lock, opcode: int, payload: bytes, sock=None) -> bool:
-    """Send one frame under send_lock without ever blocking indefinitely.
+    """Send one frame under send_lock, bounding lock acquisition only.
 
-    Lock acquisition and the socket write itself are both bounded by
-    _bridge_send_timeout_s(): a slow/dead bridge write raises OSError within
-    the bound instead of holding send_lock until TCP timeout, so the WS
-    reader thread (ping/pong, link.received) and disconnect cleanup are
-    never stalled behind it. Returns False on lock-acquire timeout; OSError
-    from the write propagates to the caller.
+    Acquisition is bounded by _bridge_send_timeout_s(); on timeout return
+    False instead of queueing behind a stuck writer. The shared socket
+    timeout is never mutated here: reader and writer threads share one
+    socket, so shortening it for a write would let the reader's next recv
+    inherit the short timeout and spuriously disconnect. `sock` is kept
+    for call-site compatibility and ignored. OSError from the write
+    propagates to the caller.
     """
-    timeout = _bridge_send_timeout_s()
-    if not send_lock.acquire(timeout=timeout):
+    if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
         return False
     try:
-        # The timeout mutation happens only while holding this connection's
-        # single send_lock (every writer on the socket uses it), and the
-        # socket's prior timeout is captured and restored -- never a
-        # hardcoded value -- so the reader thread sees its stable timeout
-        # again as soon as the write finishes.
-        prev_timeout = None
-        have_prev = False
-        if sock is not None:
-            try:
-                prev_timeout = sock.gettimeout()
-                have_prev = True
-                sock.settimeout(timeout)
-            except (OSError, AttributeError):
-                have_prev = False
-        try:
-            _ws_send_frame(wfile, opcode, payload)
-        finally:
-            if sock is not None and have_prev:
-                try:
-                    sock.settimeout(prev_timeout)
-                except (OSError, AttributeError):
-                    pass
+        _ws_send_frame(wfile, opcode, payload)
         return True
     finally:
         send_lock.release()
@@ -207,11 +186,9 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
             _BRIDGE_LIVE["sock"] = None
             _BRIDGE_LIVE["generation"] = generation + 1
 
-    # Identity/generation check and the send itself are atomic under the
-    # state lock: a hello that replaces _BRIDGE_LIVE cannot interleave
-    # between the stale check and the write, so a frame is never sent on a
-    # superseded connection. Registration/cleanup/reader correlation take
-    # the same lock, so they wait for this bounded send to finish.
+    # Identity/generation check is brief and under the state lock; the send
+    # itself runs outside it, so a stuck writer cannot stall registration,
+    # reply correlation, or disconnect cleanup behind the send timeouts.
     with _BRIDGE_STATE_LOCK:
         if (
             _BRIDGE_LIVE.get("wfile") is not wfile
@@ -219,14 +196,16 @@ def _bridge_dispatch(prompt: str) -> tuple[int, dict]:
         ):
             _fail_pending_locked()
             return 503, {"error": "no live bridge"}
-        try:
-            sent = _try_send_frame(wfile, send_lock, 0x1, frame, sock)
-        except OSError:
+    try:
+        sent = _try_send_frame(wfile, send_lock, 0x1, frame, sock)
+    except OSError:
+        with _BRIDGE_STATE_LOCK:
             _fail_pending_locked()
-            return 503, {"error": "bridge write failed"}
-        if not sent:  # send_lock held by a stuck writer: fail fast, never hang
+        return 503, {"error": "bridge write failed"}
+    if not sent:  # send_lock held by a stuck writer: fail fast, never hang
+        with _BRIDGE_STATE_LOCK:
             _fail_pending_locked()
-            return 503, {"error": "bridge write failed"}
+        return 503, {"error": "bridge write failed"}
     slot["event"].wait(_bridge_dispatch_timeout_s())
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_PENDING.pop(dispatch_id, None)
@@ -491,39 +470,53 @@ class StandbyHandler(BaseHTTPRequestHandler):
                             "bridge hello refused" + (" (kill-switch active)" if _bridge_killed() else ""),
                             flush=True,
                         )
-                        _ws_send_frame(self.wfile, 0x8, struct.pack("!H", 1008) + b"unauthorized")
+                        # Locked like every other send on this connection:
+                        # an unlocked close could split a dispatch frame.
+                        for _attempt in range(3):
+                            try:
+                                if _try_send_frame(
+                                    self.wfile,
+                                    send_lock,
+                                    0x8,
+                                    struct.pack("!H", 1008) + b"unauthorized",
+                                    self.connection,
+                                ):
+                                    break
+                            except OSError:
+                                break
                         return
                     print("bridge hello accepted", flush=True)
-                    # Register live state once per connection, reusing this
-                    # connection's single send_lock; a repeat hello must never
-                    # orphan the lock an in-flight dispatch is holding.
-                    with _BRIDGE_STATE_LOCK:
-                        if _BRIDGE_LIVE.get("wfile") is not self.wfile:
-                            _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
-                            _BRIDGE_LIVE["wfile"] = self.wfile
-                            _BRIDGE_LIVE["send_lock"] = send_lock
-                            _BRIDGE_LIVE["sock"] = self.connection
-                        else:
-                            # Repeat hello: never swap this connection's
-                            # local lock for the live one (split-brain if
-                            # live is None); repair live state to this
-                            # connection's single lock instead.
-                            _BRIDGE_LIVE["send_lock"] = send_lock
-                            _BRIDGE_LIVE["sock"] = self.connection
+                    # Hold this connection's send_lock across registration
+                    # and the ack: a dispatch may snapshot the live state as
+                    # soon as it is registered, but it must acquire this
+                    # same lock to write, so the ack always reaches the
+                    # bridge before any link.dispatch. A repeat hello must
+                    # never orphan the lock an in-flight dispatch is holding.
+                    if not send_lock.acquire(timeout=_bridge_send_timeout_s()):
+                        return
                     try:
-                        sent = _try_send_frame(
+                        with _BRIDGE_STATE_LOCK:
+                            if _BRIDGE_LIVE.get("wfile") is not self.wfile:
+                                _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
+                                _BRIDGE_LIVE["wfile"] = self.wfile
+                                _BRIDGE_LIVE["send_lock"] = send_lock
+                                _BRIDGE_LIVE["sock"] = self.connection
+                            else:
+                                # Repeat hello: repair live state to this
+                                # connection's single lock instead of swapping.
+                                _BRIDGE_LIVE["send_lock"] = send_lock
+                                _BRIDGE_LIVE["sock"] = self.connection
+                        _ws_send_frame(
                             self.wfile,
-                            send_lock,
                             0x1,
                             json.dumps(
                                 {"type": "link.hello.ack", "accepted": True, "protocol": BRIDGE_SUBPROTOCOL}
                             ).encode("utf-8"),
-                            self.connection,
                         )
                     except OSError:
                         return
-                    if not sent:
-                        return
+                    finally:
+                        send_lock.release()
                     continue
                 # Log frame type only — never payloads or presented auth values.
                 msg = None
@@ -553,7 +546,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         candidate = _BRIDGE_PENDING.get(msg["id"])
                         if candidate is not None and candidate.get("wfile") is self.wfile:
                             _BRIDGE_PENDING.pop(msg["id"], None)
-                            if _bridge_reply_valid(msg) and len(text) <= BRIDGE_REPLY_MAX_BYTES:
+                            # Single size bound: _bridge_reply_valid caps the
+                            # text field; the raw frame legitimately exceeds
+                            # BRIDGE_REPLY_MAX_BYTES by its JSON overhead.
+                            if _bridge_reply_valid(msg):
                                 candidate["reply"] = dict(msg)
                             else:
                                 candidate["invalid"] = True

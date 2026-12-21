@@ -6,6 +6,7 @@ import base64
 import http.client
 import json
 import os
+import select
 import socket
 import struct
 import sys
@@ -497,18 +498,138 @@ class BridgeEndpointTest(unittest.TestCase):
         status, _ = self._post_dispatch(prompt="x" * standby.BRIDGE_PROMPT_MAX_BYTES)
         self.assertEqual(status, 503)  # passes validation, no live bridge
 
-    def test_try_send_frame_restores_prior_socket_timeout(self):
+    def test_try_send_frame_does_not_mutate_socket_timeout(self):
+        class RecordingSock:
+            def __init__(self):
+                self.settimeout_calls = []
+
+            def gettimeout(self):
+                return 7
+
+            def settimeout(self, value):
+                self.settimeout_calls.append(value)
+
+        fake_sock = RecordingSock()
         a, b = socket.socketpair()
         try:
             a.settimeout(7)
             wfile = a.makefile("wb")
             try:
-                self.assertTrue(standby._try_send_frame(wfile, threading.Lock(), 0x1, b"hi", a))
+                self.assertTrue(standby._try_send_frame(wfile, threading.Lock(), 0x1, b"hi", fake_sock))
             finally:
                 wfile.close()
+            self.assertEqual(fake_sock.settimeout_calls, [])
             self.assertEqual(a.gettimeout(), 7)
         finally:
             a.close(); b.close()
+
+    def test_dispatch_send_does_not_hold_bridge_state_lock(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "0.5"
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingWfile:
+            def write(self, data):
+                entered.set()
+                release.wait(timeout=5)
+
+            def flush(self):
+                pass
+
+        with standby._BRIDGE_STATE_LOCK:
+            standby._BRIDGE_LIVE["wfile"] = BlockingWfile()
+            standby._BRIDGE_LIVE["send_lock"] = threading.Lock()
+            standby._BRIDGE_LIVE["sock"] = None
+        result = {}
+        thread = threading.Thread(target=lambda: result.__setitem__("value", standby._bridge_dispatch("hi")))
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(timeout=5))
+            acquired = standby._BRIDGE_STATE_LOCK.acquire(timeout=1)
+            try:
+                self.assertTrue(acquired)
+            finally:
+                if acquired:
+                    standby._BRIDGE_STATE_LOCK.release()
+        finally:
+            release.set()
+            thread.join(timeout=5)
+            self._reset_bridge_state()
+        self.assertEqual(result["value"][0], 504)
+
+    def test_hello_ack_precedes_dispatch_during_handshake(self):
+        os.environ["BRIDGE_DISPATCH_TIMEOUT_S"] = "5"
+        ack_entered = threading.Event()
+        ack_release = threading.Event()
+        real_send = standby._ws_send_frame
+
+        def blocking_send(wfile, opcode, payload):
+            if b"link.hello.ack" in payload:
+                ack_entered.set()
+                ack_release.wait(timeout=5)
+            return real_send(wfile, opcode, payload)
+
+        standby._ws_send_frame = blocking_send
+        sock, _ = self._connect()
+        result = {}
+        thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
+        try:
+            sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": TOKEN}).encode()))
+            self.assertTrue(ack_entered.wait(timeout=5))
+            thread.start()
+            threading.Event().wait(0.3)  # let dispatch contend for send_lock mid-ack
+            ack_release.set()
+            first = json.loads(_read_frame(sock)[1].decode())
+            self.assertEqual(first["type"], "link.hello.ack")
+            second = json.loads(_read_frame(sock)[1].decode())
+            self.assertEqual(second["type"], "link.dispatch")
+            sock.sendall(_masked_frame(0x1, json.dumps(
+                {"type": "link.dispatch.result", "id": second["id"], "text": "ok"}).encode()))
+            thread.join(timeout=10)
+            self.assertEqual(result["value"][0], 200)
+        finally:
+            ack_release.set()
+            standby._ws_send_frame = real_send
+            if thread.is_alive():
+                thread.join(timeout=10)
+            sock.close()
+
+    def test_repeat_hello_auth_failure_close_uses_send_lock(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            with standby._BRIDGE_STATE_LOCK:
+                live_send_lock = standby._BRIDGE_LIVE["send_lock"]
+            self.assertTrue(live_send_lock.acquire(timeout=5))
+            try:
+                sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": "wrong"}).encode()))
+                readable, _, _ = select.select([sock], [], [], 0.3)
+                self.assertEqual(readable, [])  # close waits for send_lock, never interleaves unlocked
+            finally:
+                live_send_lock.release()
+            opcode, payload = _read_frame(sock)
+            self.assertEqual(opcode, 0x8)
+            self.assertEqual(struct.unpack("!H", payload[:2])[0], 1008)
+        finally:
+            sock.close()
+
+    def test_dispatch_reply_text_at_max_bytes_accepted(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+            thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
+            thread.start()
+            dispatch = json.loads(_read_frame(sock)[1].decode())
+            text = "x" * standby.BRIDGE_REPLY_MAX_BYTES
+            raw = json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": text}).encode()
+            self.assertGreater(len(raw), standby.BRIDGE_REPLY_MAX_BYTES)
+            sock.sendall(_masked_frame(0x1, raw))
+            thread.join(timeout=10)
+            self.assertEqual(result["value"][0], 200)
+            self.assertEqual(result["value"][1]["reply"]["text"], text)
+        finally:
+            sock.close()
 
 
 if __name__ == "__main__":
