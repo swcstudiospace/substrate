@@ -5252,13 +5252,9 @@ export class Substrate {
 		const member = parsed.member;
 		const legs = [member.programme_id, member.graph_id];
 		const gates = [await this.scopedGraphRefusal("programme_member", caller.surface, legs[0] as string), await this.scopedGraphRefusal("programme_member", caller.surface, legs[1] as string)];
-		for (const [at, gate] of gates.entries()) {
-			if (gate === null) continue;
-			const other = gates[1 - at];
-			// A retraction may name a vanished graph on either leg, or a member in a repository the caller is no longer granted — but only when the other leg passes or has itself vanished.
-			if (parsed.removed && (gate.body.error === "graph-repo-unresolved" || (at === 1 && gate.body.error === "repo-not-granted")) && (other === null || other.body.error === "graph-repo-unresolved")) continue;
-			return { status: 403, body: gate.body };
-		}
+		// Both legs are judged together: a retraction may name a vanished graph on either leg, but only when every other leg passes or has itself vanished. A repository the caller is not granted is never excused, on either leg or for a retraction, so an ungranted membership cannot be deleted or probed through the programme leg.
+		const refusal = gates.find((gate) => gate !== null && !(parsed.removed && gate.body.error === "graph-repo-unresolved" && gates.every((other) => other === null || other.body.error === "graph-repo-unresolved")));
+		if (refusal !== null && refusal !== undefined) return { status: 403, body: refusal.body };
 		if (this.index === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the index is not configured" } };
 		return this.withSessionTurn("programme-member", async () => {
 			try {
@@ -5269,6 +5265,7 @@ export class Substrate {
 				}
 				const folded = await this.programmeMembersOf(member.programme_id);
 				if (folded === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+				if (folded.truncated) return { status: 503, body: { ok: false, error: "programme-graph.too-large", problem: "the programme holds more membership notes than one bounded read, so its standing set is not judged on a truncated fold", window: PROGRAMME_WINDOW, window_full: true } };
 				const standing = folded.members;
 				const existing = standing.find((entry) => memberKey(entry) === memberKey(member));
 				const present = existing !== undefined;
@@ -5298,6 +5295,7 @@ export class Substrate {
 			if (!(await this.index.getGraph(input.programme_id))) return { status: 404, body: { ok: false, error: "not-found", problem: "programme_id is not a known graph" } };
 			const folded = await this.programmeMembersOf(input.programme_id);
 			if (folded === null) return { status: 503, body: { ok: false, error: "programme-graph.unavailable", problem: "the memberships could not be read" } };
+			if (folded.truncated) return { status: 503, body: { ok: false, error: "programme-graph.too-large", problem: "the programme holds more membership notes than one bounded read, so its frontier is not answered from a truncated fold", window: PROGRAMME_WINDOW, window_full: true } };
 			const members = folded.members;
 			let deps: Dependency[] = [];
 			if (this.config.loopDependencies !== "off") {

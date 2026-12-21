@@ -105,7 +105,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	phase_entry: GATED("phaseEntryReply: the graph's repository must be granted; similar phases and failure patterns of graphs the caller is not granted are left out"),
 	// phase-J8:end
 	// phase-J10:begin
-	programme_member: GATED("programmeMemberReply: both graphs' repositories must be granted"),
+	programme_member: GATED("programmeMemberReply: both graphs' repositories must be granted, for a retraction too; a retraction may name a vanished graph on either leg only when the other leg passes or has vanished"),
 	programme_frontier: GATED("programmeFrontierReply: the programme's repository must be granted; members the caller is not granted are counted, not named"),
 	// phase-J10:end
 	// phase-J9:begin

@@ -80,13 +80,16 @@ describe("programme_member", () => {
 		expect((await substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ members: [], missing: [] });
 	});
 
-	test("F2: retraction naming a vanished programme, and a member in an ungranted repository, is allowed", async () => {
+	test("F2/F-10/F-12: retraction naming a vanished programme is allowed; an ungranted member is refused exactly as a declaration, vanished programme or not", async () => {
 		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] }, "owner/b": { checkouts: ["/tmp/b"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"], muse: ["owner/a", "owner/b"] }) };
 		const { substrate, loops } = world(LOOPS, scope);
 		await substrate.programmeMemberReply({ surface: "muse" }, { programme_id: "p1", graph_id: "gb" });
-		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "gb", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "gb", remove: true })).status).toBe(403);
+		expect((await substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ hidden: 1 });
 		await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" });
+		await substrate.programmeMemberReply({ surface: "muse" }, { programme_id: "p1", graph_id: "gb" });
 		delete loops["p1"];
+		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "gb", remove: true })).status).toBe(403);
 		expect((await substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1", remove: true })).body).toMatchObject({ deduplicated: false, standing: false });
 	});
 
@@ -197,6 +200,10 @@ describe("programme_frontier", () => {
 			await own.substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3" });
 			await own.substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g3", remove: true });
 		}
-		expect((await own.substrate.programmeFrontierReply(OMP, { programme_id: "p1" })).body).toMatchObject({ window_full: true });
+		const full = await own.substrate.programmeFrontierReply(OMP, { programme_id: "p1" });
+		expect(full.status).toBe(503);
+		expect(full.body).toMatchObject({ error: "programme-graph.too-large", window_full: true });
+		expect(full.body).not.toHaveProperty("members");
+		expect((await own.substrate.programmeMemberReply(OMP, { programme_id: "p1", graph_id: "g1" })).status).toBe(503);
 	});
 });

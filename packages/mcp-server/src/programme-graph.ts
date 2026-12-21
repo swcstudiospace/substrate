@@ -17,7 +17,7 @@ export const PROGRAMME_ACTION = "programme.member";
 export const PROGRAMME_SESSION = "programme-members";
 /** The chain of one programme's membership notes, so one programme's churn cannot push another's standing declarations out of the read window. */
 export const programmeSessionOf = (programmeId: string): string => `${PROGRAMME_SESSION}:${programmeId}`;
-/** The newest membership notes of one programme read to fold its standing set; a full window is reported as `window_full`, never silently folded. */
+/** The newest membership notes of one programme read to fold its standing set; a full window refuses (503), never a silently truncated fold. */
 export const PROGRAMME_WINDOW = 500;
 /** The most members one frontier answer evaluates. */
 export const PROGRAMME_MEMBERS_MAX = 100;
