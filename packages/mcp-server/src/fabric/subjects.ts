@@ -151,19 +151,24 @@ function validSnapshot(snapshot: unknown): boolean {
 	if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return false;
 	const { version, entries } = snapshot as { version?: unknown; entries?: unknown };
 	if (!Number.isInteger(version) || (version as number) < 1 || !Array.isArray(entries) || entries.length === 0) return false;
-	const subjects = new Set<string>();
+	const bySubject = new Map<string, SubjectEntry>();
 	for (const entry of entries) {
 		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
 		const { subject, class: cls, legacy, summary } = entry as Partial<SubjectEntry>;
-		if (typeof subject !== "string" || !validEntrySubject(subject) || subjects.has(subject)) return false;
+		if (typeof subject !== "string" || !validEntrySubject(subject) || bySubject.has(subject)) return false;
 		if (cls !== "authoritative" && cls !== "derived") return false;
 		if (typeof legacy !== "boolean" || typeof summary !== "string") return false;
-		subjects.add(subject);
+		bySubject.set(subject, entry as SubjectEntry);
 	}
 	// A snapshot that omits a static subject is truncated or wrong, not a deliberate removal: removals ship as a
 	// static-registry change with a version bump, never as a remote snapshot silently downgrading lease subjects
-	// to unregistered/authoritative-by-default for resolveSubject consumers.
-	return FABRIC_SUBJECTS.every((entry) => subjects.has(entry.subject));
+	// to unregistered/authoritative-by-default for resolveSubject consumers. Presence alone is not enough: a
+	// same/higher-version snapshot must not reclassify a static subject either — pin `class` and `legacy` for
+	// every static entry, so e.g. `fabric.lease.claim`/`fabric.ledger.event.` can never become `derived` remotely.
+	return FABRIC_SUBJECTS.every((entry) => {
+		const remote = bySubject.get(entry.subject);
+		return remote !== undefined && remote.class === entry.class && remote.legacy === entry.legacy;
+	});
 }
 
 /**

@@ -197,7 +197,8 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(store.claims).toBe(0);
 		expect(store.peeks).toBeGreaterThan(1);
 		expect(shedCounted).toBe(5);
-		expect(report).toMatchObject({ claimed: 1, published: 1, failed: 0, shed: 2 });
+		// shed counts every row shed at claim time (5), even though recording is bounded to `batch` (2 attempts recorded).
+		expect(report).toMatchObject({ claimed: 1, published: 1, failed: 0, shed: 5 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([1, 1, 0, 0, 0, 0]);
 		expect(store.outboxRows()[0]?.lastError).toBe("shed-error");
 	});
@@ -215,7 +216,8 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 			admitSubject: (subject) => subject !== "fabric.alert.anomaly",
 			onShed: (row) => (row.dedupeKey === "d1" ? undefined : "shed-error"),
 		});
-		expect(report).toMatchObject({ published: 1, failed: 0, shed: 2 });
+		// Count-only shed (d1, undefined error) counts in `shed` too: 3 shed, 2 recorded.
+		expect(report).toMatchObject({ published: 1, failed: 0, shed: 3 });
 		expect(store.outboxRows().map((row) => row.attempts)).toEqual([0, 1, 1, 0]);
 		expect(store.outboxRows()[1]?.lastError).toBe("shed-error");
 	});

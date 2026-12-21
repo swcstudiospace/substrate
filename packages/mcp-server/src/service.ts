@@ -2233,8 +2233,13 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
-	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. */
-	private fabricFanOut: FanOutPublisher | null = null;
+	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
+	fabricFanOut: FanOutPublisher | null = null;
+
+	/** XFD-09 status exposure: per-plane verdicts and shadow comparison for the CDC fan-out, or null when it is off. */
+	fabricFanOutStatus(): { verdicts: ReturnType<FanOutPublisher["snapshot"]>; compare: ReturnType<FanOutPublisher["compare"]> } | null {
+		return this.fabricFanOut === null ? null : { verdicts: this.fabricFanOut.snapshot(), compare: this.fabricFanOut.compare() };
+	}
 	/** XFD-05: fed from the relay publish path when a payload carries an aggregate id plus a sequence number. */
 	private readonly fabricSequenceGaps = new SequenceGapDetector();
 	// phase-G8:begin

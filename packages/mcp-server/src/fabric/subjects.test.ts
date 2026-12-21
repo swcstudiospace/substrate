@@ -147,6 +147,12 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 		expect(scanSubjectLiterals('const P = "fabric."; subject.startsWith(P)')).toEqual([]);
 	});
 
+	test("a typed prefix constant completed with + is flagged like the untyped case", () => {
+		const dynamic = scanSubjectLiterals('const P: string = "fabric."; const s = P + suffix;');
+		expect(dynamic.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+		expect(scanSubjectLiterals('const P: string = "fabric."; subject.startsWith(P)')).toEqual([]);
+	});
+
 	test("every fabric subject literal in non-test source is registered", () => {
 		const offenders: string[] = [];
 		for (const file of sourceFiles()) {
@@ -237,6 +243,18 @@ describe("SubjectRegistryCache (fail-open snapshot)", () => {
 		];
 		for (const bad of bads) {
 			const c = cache(async () => bad as SubjectRegistrySnapshot, { t: 0 });
+			await c.refresh();
+			expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
+		}
+	});
+
+	test("a snapshot reclassifying a static subject (class or legacy) is refused, even at a higher version", async () => {
+		for (const mutate of [
+			(e: (typeof FABRIC_SUBJECTS)[number]) => (e.subject === "fabric.lease.claim" ? { ...e, class: "derived" as const } : e),
+			(e: (typeof FABRIC_SUBJECTS)[number]) => (e.subject === "fabric.ledger.event." ? { ...e, class: "derived" as const } : e),
+			(e: (typeof FABRIC_SUBJECTS)[number]) => (e.subject === "fabric.lease.claim" ? { ...e, legacy: false } : e),
+		]) {
+			const c = cache(async () => ({ version: 9, entries: FABRIC_SUBJECTS.map(mutate) }), { t: 0 });
 			await c.refresh();
 			expect(c.view()).toMatchObject({ source: "static", status: "degraded", fallback: "invalid" });
 		}

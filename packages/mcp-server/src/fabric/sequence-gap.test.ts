@@ -148,6 +148,20 @@ describe("flushSequenceGapAlert", () => {
 		expect(await flushSequenceGapAlert(d, async () => { throw new Error("must not publish"); })).toBeNull();
 	});
 
+	test("drainAlert clears the uncommitted alert: new gaps peek fresh counts, not the drained alert", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
+		d.observe("a", 1);
+		d.observe("a", 4);
+		const uncommitted = d.peekUncommittedAlert();
+		expect(uncommitted).toMatchObject({ gaps: 1, missing: 2 });
+		expect(d.drainAlert()).toMatchObject({ gaps: 1, missing: 2 });
+		d.observe("b", 1);
+		d.observe("b", 3);
+		const next = d.peekUncommittedAlert();
+		expect(next).not.toBe(uncommitted);
+		expect(next).toMatchObject({ gaps: 1, missing: 1, aggregates: 1 });
+	});
+
 	test("the alert subject is registered and derived", () => {
 		expect(isRegisteredSubject(SEQUENCE_GAP_SUBJECT)).toBe(true);
 		expect(subjectClass(SEQUENCE_GAP_SUBJECT)).toBe("derived");

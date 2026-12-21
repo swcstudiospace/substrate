@@ -198,6 +198,9 @@ export class SequenceGapDetector {
 	/** The window's alert, or null when no gap was seen. Resets the window either way. */
 	drainAlert(): SequenceGapAlert | null {
 		const alert = this.peekAlert();
+		// Clear the uncommitted alert too: otherwise the drained alert stays reachable via the field (and its
+		// WeakMap snapshot) and peekUncommittedAlert would republish its stale counts for new gaps after a drain.
+		this.uncommittedAlert = null;
 		this.pending.clear();
 		this.unattributed = { gaps: 0, missing: 0 };
 		this.unattributedAggregates = 0;

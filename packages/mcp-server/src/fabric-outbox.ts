@@ -255,7 +255,9 @@ export class FabricOutbox {
 					if (page.length < batch) break;
 				}
 			}
-			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, shed: 0, deferred: 0 };
+			// `shed` counts every row shed at claim time — count-only sheds and sheds past the recording
+			// bound included — so consumers never undercount deferrals. Recording (below) is the bounded part.
+			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, shed: shed.length, deferred: 0 };
 			// Record the shed error on scanned-past rows the caller named one for, at most `batch` per drain and
 			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
 			let shedRecorded = 0;
@@ -264,8 +266,7 @@ export class FabricOutbox {
 				if (entry.error === undefined) continue;
 				await this.store.recordPublishFailure(tx, entry.id, redact(entry.error));
 				// Shed deferrals are not publish failures: no publish was attempted, so they must not inflate
-				// `failed` (which status/lastPassOk consume) — they count under `shed` instead.
-				report.shed++;
+				// `failed` (which status/lastPassOk consume) — they already count under `shed` above.
 				shedRecorded++;
 			}
 			for (const row of rows) {

@@ -161,8 +161,9 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 			// read-only fields (created, state, timestamps) that streams.update rejects.
 			const { config: current } = await jsm.streams.info(name);
 			const merged: Partial<FabricStreamTemplate> = { name: current.name, subjects: current.subjects, storage: current.storage, retention: current.retention, discard: current.discard, max_age: current.max_age, max_bytes: current.max_bytes, max_msg_size: current.max_msg_size, duplicate_window: current.duplicate_window, num_replicas: current.num_replicas, ...config };
-			const { name: _name, ...rest } = merged;
-			await jsm.streams.update(name, { ...rest, subjects: [...(merged.subjects ?? [])] } as Partial<FabricStreamTemplate>);
+			// Live payload shape: JetStream's streams.update takes a full StreamConfig including `name`
+			// (same shape as streams.add), so retain it; only computed read-only fields are omitted above.
+			await jsm.streams.update(name, { ...merged, subjects: [...(merged.subjects ?? [])] } as Partial<FabricStreamTemplate>);
 		},
 	};
 }

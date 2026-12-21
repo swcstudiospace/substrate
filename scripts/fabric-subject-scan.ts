@@ -99,7 +99,10 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 			if (kind === ts.SyntaxKind.PlusToken) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
 			pendingPrefixVar = null;
 		}
-		if (kind === ts.SyntaxKind.Identifier) {
+		if (kind === ts.SyntaxKind.Identifier && previous === ts.SyntaxKind.ColonToken) {
+			// A type name after `:` (`const P: Foo = "fabric."`): not the assignment target, keep the declared name.
+			awaitingPrefixValue = false;
+		} else if (kind === ts.SyntaxKind.Identifier) {
 			const name = scanner.getTokenValue();
 			assignTarget = name;
 			awaitingPrefixValue = false;
@@ -109,7 +112,9 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 		} else {
 			if (awaitingPrefixValue && kind === ts.SyntaxKind.StringLiteral && scanner.getTokenValue() === PREFIX && assignTarget !== null) prefixVars.add(assignTarget);
 			awaitingPrefixValue = false;
-			if (kind !== ts.SyntaxKind.EqualsToken) assignTarget = null;
+			// Keep the target across a `: string` (or other keyword type) annotation so a typed prefix
+			// constant (`const P: string = "fabric."; P + suffix`) is tracked like the untyped case.
+			if (kind !== ts.SyntaxKind.EqualsToken && kind !== ts.SyntaxKind.ColonToken && !(kind === ts.SyntaxKind.StringKeyword && previous === ts.SyntaxKind.ColonToken)) assignTarget = null;
 		}
 
 		const start = scanner.getTokenStart();
