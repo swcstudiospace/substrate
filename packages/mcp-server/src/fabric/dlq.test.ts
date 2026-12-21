@@ -144,10 +144,35 @@ describe("handleDelivery", () => {
 	test("a repeated dead-letter attempt for the same message carries the same dedupe key", async () => {
 		const sink = dlqSink();
 		const first = new Redelivery("fabric.alert.anomaly", "{bad");
-		const second = new Redelivery("fabric.alert.anomaly", "{bad");
-		await handleDelivery(first.next(), async () => {}, { publishDlq: sink.publish });
-		await handleDelivery(second.next(), async () => {}, { publishDlq: sink.publish });
+		const delivery = first.next();
+		await handleDelivery(delivery, async () => {}, { publishDlq: sink.publish });
+		await handleDelivery(delivery, async () => {}, { publishDlq: sink.publish });
 		expect(sink.letters).toHaveLength(1);
+	});
+
+	test("distinct messages with identical payloads each get their own dead letter (no dedupe collision)", async () => {
+		const sink = dlqSink();
+		for (const _ of [1, 2]) {
+			const message = new Redelivery("fabric.alert.anomaly", "{bad");
+			await handleDelivery(message.next(), async () => {}, { publishDlq: sink.publish });
+		}
+		expect(sink.letters).toHaveLength(2);
+		expect(sink.letters[0]?.key).not.toBe(sink.letters[1]?.key);
+	});
+
+	test("the consumer config's max_deliver bounds the handler, and a delivery without a count is terminal", async () => {
+		const sink = dlqSink();
+		const failing = async (): Promise<void> => {
+			throw new Error("boom");
+		};
+		const message = new Redelivery("fabric.alert.anomaly", JSON.stringify({}));
+		const consumerConfig = fabricConsumerConfig("recall_feedback", { maxDeliver: 2 });
+		expect(await handleDelivery(message.next(), failing, { publishDlq: sink.publish, consumerConfig })).toBe("retrying");
+		expect(await handleDelivery(message.next(), failing, { publishDlq: sink.publish, consumerConfig })).toBe("dead-lettered");
+		let acked = false;
+		const uncounted: NatsDelivery = { subject: "fabric.alert.anomaly", payload: JSON.stringify({}), ack: async () => { acked = true; }, nak: async () => {}, term: async () => { acked = true; } };
+		expect(await handleDelivery(uncounted, failing, { publishDlq: sink.publish })).toBe("dead-lettered");
+		expect(acked).toBe(true);
 	});
 
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {

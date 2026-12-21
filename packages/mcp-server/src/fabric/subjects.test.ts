@@ -60,6 +60,17 @@ describe("resolveSubject", () => {
 		expect(resolveSubject("fabric.lease.claim.extra")).toBeNull();
 	});
 
+	test("exact entries beat families and the longest family wins, whatever the registry order", () => {
+		const overlapping = [
+			{ subject: "fabric.ops.", class: "derived" as const, legacy: false, summary: "short family" },
+			{ subject: "fabric.ops.flag.flipped", class: "authoritative" as const, legacy: false, summary: "exact" },
+			{ subject: "fabric.ops.flag.", class: "derived" as const, legacy: false, summary: "long family" },
+		];
+		expect(resolveSubject("fabric.ops.flag.flipped", overlapping)?.summary).toBe("exact");
+		expect(resolveSubject("fabric.ops.flag.other", overlapping)?.summary).toBe("long family");
+		expect(subjectClass("fabric.ops.flag.other", overlapping)).toBe("derived");
+	});
+
 	test("wildcards, blanks and foreign prefixes never resolve", () => {
 		for (const subject of ["fabric.>", "fabric.lease.*", "fabric..lease", "fabric.lease claim", "other.lease.claim", "fabric"]) {
 			expect(isRegisteredSubject(subject)).toBe(false);

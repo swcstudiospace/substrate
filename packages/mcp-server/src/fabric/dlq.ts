@@ -11,8 +11,11 @@
  *   and the original delivery is terminated so the broker stops redelivering it.
  *
  * If the dead-letter publish itself fails, the delivery is nak'd rather than terminated: a message is never dropped
- * because the dead-letter path was down. The dead letter's dedupe key is derived from the subject and payload, so a
- * repeated attempt publishes it once.
+ * because the dead-letter path was down. The dead letter's dedupe key derives from the subject, payload and a
+ * per-message identity (message id, stream sequence, or the delivery object), so a repeated attempt for the same
+ * message publishes it once while distinct messages with identical payloads each keep their own dead letter. The
+ * effective limit comes from `resolveMaxDeliver` — `consumerConfig.max_deliver` when supplied, else `maxDeliver`,
+ * else the shared default — and a delivery with no modelled count is treated as the last allowed delivery.
  *
  * Pure apart from the injected handler and publish.
  */
@@ -45,8 +48,17 @@ export type DlqPublish = (subject: string, envelope: DeadLetterEnvelope, dedupeK
 
 export interface HandleDeliveryOptions {
 	maxDeliver?: number;
+	/** The consumer config the leg runs under (from `fabricConsumerConfig`). Its `max_deliver` is the broker limit and wins over `maxDeliver`, so handler and broker share one limit. */
+	consumerConfig?: Partial<ConsumerConfig>;
 	backoffMs?: readonly number[];
 	publishDlq: DlqPublish;
+}
+
+/** The one delivery limit both the consumer config and the handler derive from. */
+export function resolveMaxDeliver(value?: number): number {
+	const maxDeliver = value ?? DEFAULT_MAX_DELIVER;
+	if (!Number.isInteger(maxDeliver) || maxDeliver < 1) throw new RangeError("max deliveries must be a positive integer");
+	return maxDeliver;
 }
 
 /** The consumer config every durable fabric consumer is created with. Durations in nanoseconds, as JetStream takes them. */
@@ -55,8 +67,7 @@ export function fabricConsumerConfig(
 	options: { filterSubject?: string; maxDeliver?: number; ackWaitMs?: number; backoffMs?: readonly number[] } = {},
 ): Partial<ConsumerConfig> {
 	if (durable === "" || /[\s.*>]/.test(durable)) throw new TypeError("fabric consumer name must be a non-empty token without dots, spaces or wildcards");
-	const maxDeliver = options.maxDeliver ?? DEFAULT_MAX_DELIVER;
-	if (!Number.isInteger(maxDeliver) || maxDeliver < 1) throw new RangeError("max deliveries must be a positive integer");
+	const maxDeliver = resolveMaxDeliver(options.maxDeliver);
 	const backoff = (options.backoffMs ?? DEFAULT_BACKOFF_MS).slice(0, maxDeliver - 1);
 	return {
 		durable_name: durable,
@@ -75,8 +86,23 @@ export function dlqSubjectFor(subject: string): string {
 	return `${DLQ_SUBJECT_PREFIX}${subject.slice("fabric.".length)}`;
 }
 
-function dedupeKeyFor(subject: string, payload: string): string {
-	return `dlq:${new Bun.CryptoHasher("sha256").update(subject).update("\n").update(payload).digest("hex")}`;
+const fallbackDeliveryIds = new WeakMap<object, string>();
+
+/**
+ * Per-message identity for the dedupe key: the publish message id or stream sequence when the port carries either,
+ * else an id pinned to this delivery object. Distinct messages with identical payloads get distinct keys; a repeated
+ * attempt for the same message keeps its key.
+ */
+function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string {
+	let identity = delivery.messageId ?? (delivery.streamSequence !== undefined ? `stream:${delivery.streamSequence}` : undefined);
+	if (identity === undefined) {
+		identity = fallbackDeliveryIds.get(delivery);
+		if (identity === undefined) {
+			identity = crypto.randomUUID();
+			fallbackDeliveryIds.set(delivery, identity);
+		}
+	}
+	return `dlq:${new Bun.CryptoHasher("sha256").update(subject).update("\n").update(payload).update("\n").update(identity).digest("hex")}`;
 }
 
 function backoffFor(deliveries: number, backoff: readonly number[]): number {
@@ -120,8 +146,10 @@ export async function handleDelivery(
 	handler: (subject: string, payload: unknown) => Promise<void>,
 	options: HandleDeliveryOptions,
 ): Promise<DeliveryOutcome> {
-	const maxDeliver = options.maxDeliver ?? DEFAULT_MAX_DELIVER;
-	const deliveries = delivery.deliveryCount ?? 1;
+	const maxDeliver = resolveMaxDeliver(options.consumerConfig?.max_deliver ?? options.maxDeliver);
+	// A port that does not model deliveryCount cannot bound retries: treat the delivery as the last allowed one,
+	// so a failing handler dead-letters instead of retrying forever.
+	const deliveries = delivery.deliveryCount !== undefined && Number.isInteger(delivery.deliveryCount) && delivery.deliveryCount >= 1 ? delivery.deliveryCount : maxDeliver;
 	let reason: DlqReason;
 	let payload: unknown;
 	let decoded = true;
@@ -149,7 +177,7 @@ export async function handleDelivery(
 	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
 	let landed: boolean;
 	try {
-		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKeyFor(delivery.subject, delivery.payload));
+		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKeyFor(delivery.subject, delivery.payload, delivery));
 		landed = landedOk(result);
 	} catch {
 		landed = false;

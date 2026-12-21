@@ -42,6 +42,8 @@ interface PeekSnapshot {
 	alert: SequenceGapAlert;
 	entries: Map<string, { entry: PendingGap; gaps: number; missing: number }>;
 	unattributed: PendingGap;
+	unattributedAggregates: number;
+	evictedEntries: number;
 }
 
 export class SequenceGapDetector {
@@ -50,6 +52,8 @@ export class SequenceGapDetector {
 	private readonly now: () => number;
 	private readonly pending = new Map<string, PendingGap>();
 	private unattributed: PendingGap = { gaps: 0, missing: 0 };
+	/** Aggregates whose pending gaps were moved to the unattributed counters on eviction. */
+	private unattributedAggregates = 0;
 	private readonly snapshots = new Map<string, PeekSnapshot>();
 	private windowStart: number;
 
@@ -92,14 +96,14 @@ export class SequenceGapDetector {
 	peekAlert(): SequenceGapAlert | null {
 		const { gaps, missing } = this.totals();
 		if (gaps === 0) return null;
-		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size, window_start_ms: this.windowStart, window_end_ms: this.now() };
+		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size + this.unattributedAggregates, window_start_ms: this.windowStart, window_end_ms: this.now() };
 		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
 		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
 		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
 		// Keep only the latest snapshot: repeated peeks (e.g. retried flushes after a rejected publish) replace the
 		// previous one instead of accumulating copies of every pending aggregate id without bound.
 		this.snapshots.clear();
-		this.snapshots.set(key, { alert, entries, unattributed: { ...this.unattributed } });
+		this.snapshots.set(key, { alert, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0 });
 		return alert;
 	}
 
@@ -116,6 +120,7 @@ export class SequenceGapDetector {
 			this.snapshots.delete(key);
 			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps);
 			this.unattributed.missing = Math.max(0, this.unattributed.missing - snapshot.unattributed.missing);
+			this.unattributedAggregates = Math.max(0, this.unattributedAggregates - snapshot.unattributedAggregates);
 			for (const [aggregate, reported] of snapshot.entries) {
 				const current = this.pending.get(aggregate);
 				if (current === reported.entry) {
@@ -127,6 +132,7 @@ export class SequenceGapDetector {
 					// the reported amount lives in unattributed, and any new entry is untouched.
 					this.unattributed.gaps = Math.max(0, this.unattributed.gaps - reported.gaps);
 					this.unattributed.missing = Math.max(0, this.unattributed.missing - reported.missing);
+					this.unattributedAggregates = Math.max(0, this.unattributedAggregates - 1);
 				}
 			}
 			return;
@@ -152,6 +158,7 @@ export class SequenceGapDetector {
 		}
 		if (this.totals().gaps === 0) {
 			this.unattributed = { gaps: 0, missing: 0 };
+			this.unattributedAggregates = 0;
 			this.pending.clear();
 		}
 	}
@@ -161,6 +168,7 @@ export class SequenceGapDetector {
 		const alert = this.peekAlert();
 		this.pending.clear();
 		this.unattributed = { gaps: 0, missing: 0 };
+		this.unattributedAggregates = 0;
 		this.snapshots.clear();
 		this.windowStart = alert?.window_end_ms ?? this.now();
 		return alert;
@@ -183,6 +191,11 @@ export class SequenceGapDetector {
 			if (pending !== undefined) {
 				this.unattributed.gaps += pending.gaps;
 				this.unattributed.missing += pending.missing;
+				this.unattributedAggregates += 1;
+				// A retained snapshot holding this entry must not subtract it again as unattributed-minus-snapshot.
+				for (const snapshot of this.snapshots.values()) {
+					if (snapshot.entries.has(oldest)) snapshot.evictedEntries += 1;
+				}
 				this.pending.delete(oldest);
 			}
 		}

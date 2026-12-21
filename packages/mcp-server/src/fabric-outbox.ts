@@ -62,7 +62,7 @@ export interface FabricStore {
 	/** Inserts unless `dedupeKey` is already present. Resolves true when a row was inserted. */
 	insertOutbox(tx: FabricTx, message: StoredMessage): Promise<boolean>;
 	/** Oldest-first pending rows, locked for the transaction and skipping rows another drain holds. */
-	claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]>;
+	claimPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]>;
 	markPublished(tx: FabricTx, id: number, publishedAt: number): Promise<void>;
 	/** Counts one failed publish and stores its (already redacted) error. The row stays pending. */
 	recordPublishFailure(tx: FabricTx, id: number, error: string): Promise<void>;
@@ -74,6 +74,8 @@ export interface FabricStore {
 	existingKeys(keys: readonly string[]): Promise<Set<string>>;
 	/** The unpublished row count and the creation time of the oldest one. Rejects when the store cannot answer: the caller reads that as a failure, never as zero. */
 	pendingLag(): Promise<PendingLag>;
+	/** Pending row counts by subject, when the adapter can split the backlog (the shed gate's authoritative depth). */
+	pendingSubjectCounts?(): Promise<ReadonlyMap<string, number>>;
 }
 
 /** The outbox's backlog: unpublished rows, and the creation time (epoch ms) of the oldest, null when none is pending. */
@@ -104,6 +106,12 @@ export interface DrainOptions {
 	batch?: number;
 	/** The whole drain's budget in milliseconds. Each publish gets what remains; a row not reached stays pending. */
 	deadlineMs: number;
+	/**
+	 * Claim-time admission (shedding): when set, the drain pages past rows this rejects until the batch fills with
+	 * admitted rows or the backlog ends, so rejected rows never crowd admitted ones out of a finite batch. Rejected
+	 * rows are not attempted, not failed and stay pending. Unset: the first FIFO batch, exactly as before.
+	 */
+	admitSubject?: (subject: string) => boolean;
 }
 
 export interface DrainReport {
@@ -129,6 +137,11 @@ export class FabricOutbox {
 	/** The unpublished backlog, read from the store. Rejects when the store cannot answer. */
 	lag(): Promise<PendingLag> {
 		return this.store.pendingLag();
+	}
+
+	/** Pending counts by subject, or null when the store cannot split the backlog. Rejects when a store that can, cannot answer. */
+	async pendingBySubject(): Promise<ReadonlyMap<string, number> | null> {
+		return this.store.pendingSubjectCounts === undefined ? null : this.store.pendingSubjectCounts();
 	}
 
 	/** Which of these dedupe keys the outbox already holds (G2's sweep). Rejects when the store cannot answer. */
@@ -164,7 +177,23 @@ export class FabricOutbox {
 		if (!Number.isInteger(batch) || batch < 1) throw new RangeError("fabric outbox: batch must be a positive integer");
 		const deadline = this.clock() + options.deadlineMs;
 		return this.store.transaction(async (tx) => {
-			const rows = await this.store.claimPending(tx, batch);
+			let rows: PendingRow[];
+			if (options.admitSubject === undefined) {
+				rows = await this.store.claimPending(tx, batch);
+			} else {
+				// Page past shed rows at claim time: a finite FIFO batch of shed rows must not starve admitted rows behind it.
+				rows = [];
+				let afterId: number | undefined;
+				while (rows.length < batch) {
+					const page = await this.store.claimPending(tx, batch, afterId);
+					if (page.length === 0) break;
+					afterId = page[page.length - 1]?.id;
+					for (const row of page) {
+						if (rows.length < batch && options.admitSubject(row.subject)) rows.push(row);
+					}
+					if (page.length < batch) break;
+				}
+			}
 			const report: DrainReport = { claimed: rows.length, published: 0, failed: 0, deferred: 0 };
 			for (const row of rows) {
 				const remaining = deadline - this.clock();
@@ -293,10 +322,10 @@ export class MemoryFabricStore implements FabricStore {
 		return true;
 	}
 
-	async claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]> {
+	async claimPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
 		const { state } = memoryTx(tx);
 		return [...state.rows.values()]
-			.filter((row) => row.publishedAt === null)
+			.filter((row) => row.publishedAt === null && (afterId === undefined || row.id > afterId))
 			.sort((a, b) => a.id - b.id)
 			.slice(0, limit)
 			.map((row) => ({ id: row.id, dedupeKey: row.dedupeKey, subject: row.subject, payloadJson: row.payloadJson, attempts: row.attempts }));
@@ -328,6 +357,15 @@ export class MemoryFabricStore implements FabricStore {
 		const { state } = memoryTx(tx);
 		const key = JSON.stringify([letter.consumer, letter.dedupeKey]);
 		if (!state.deadLetters.has(key)) state.deadLetters.set(key, letter);
+	}
+
+	async pendingSubjectCounts(): Promise<ReadonlyMap<string, number>> {
+		const counts = new Map<string, number>();
+		for (const row of this.committed.rows.values()) {
+			if (row.publishedAt !== null) continue;
+			counts.set(row.subject, (counts.get(row.subject) ?? 0) + 1);
+		}
+		return counts;
 	}
 
 	async pendingLag(): Promise<PendingLag> {
@@ -405,11 +443,11 @@ export class PostgresFabricStore implements FabricStore {
 		return rows.length === 1;
 	}
 
-	async claimPending(tx: FabricTx, limit: number): Promise<PendingRow[]> {
+	async claimPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
 		const rows = (await pgSql(tx)`
 			select id, dedupe_key, subject, payload::text as payload_json, attempts
 			from fabric_outbox
-			where published_at is null
+			where published_at is null and id > ${afterId ?? 0}
 			order by id
 			limit ${limit}
 			for update skip locked`) as Array<{ id: number | string; dedupe_key: string; subject: string; payload_json: string; attempts: number | string }>;
@@ -459,6 +497,15 @@ export class PostgresFabricStore implements FabricStore {
 	 * The caller bounds this read with its deadline; a read that outlasts it is reported as failed, but the SQL is NOT cancelled
 	 * on timeout: it runs to completion and its result is discarded.
 	 */
+	async pendingSubjectCounts(): Promise<ReadonlyMap<string, number>> {
+		const rows = (await this.sql`
+			select subject, count(*) as pending
+			from fabric_outbox
+			where published_at is null
+			group by subject`) as Array<{ subject: string; pending: number | string }>;
+		return new Map(rows.map((row) => [row.subject, Number(row.pending)]));
+	}
+
 	async pendingLag(): Promise<PendingLag> {
 		const rows = (await this.sql`
 			select count(*) as pending, min(created_at) as oldest

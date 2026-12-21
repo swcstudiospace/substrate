@@ -35,6 +35,15 @@ describe("OutboxShedGate", () => {
 		expect(gate.admits("fabric.learn.prefetch")).toBe(false);
 	});
 
+	test("resume is based on the authoritative backlog, so shed derived rows alone never hold the gate shut", () => {
+		const gate = new OutboxShedGate({ thresholdRows: 100, resumeRows: 50 });
+		gate.observe({ depth: 100, authoritativeDepth: 100 });
+		expect(gate.gauge().shedding).toBe(true);
+		// Total stays above the resume level on shed derived rows alone, but the authoritative backlog drained.
+		gate.observe({ depth: 3_000, authoritativeDepth: 10 });
+		expect(gate.gauge()).toMatchObject({ shedding: false, authoritativeDepth: 10 });
+	});
+
 	test("an unreadable depth keeps the last decision instead of guessing an empty backlog", () => {
 		const gate = new OutboxShedGate({ thresholdRows: 10, resumeRows: 5 });
 		gate.observe({ depth: 20 });
@@ -119,7 +128,7 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 			deadlineMs: 1_000,
 			shed: { gate, breaker: () => breaker },
 		});
-		expect(await relay.tick()).toMatchObject({ published: 1, failed: 1 });
+		expect(await relay.tick()).toMatchObject({ published: 1, failed: 0 });
 		expect(gate.gauge()).toMatchObject({ depth: 2, cause: "breaker" });
 		breaker = "closed";
 		expect(await relay.tick()).toMatchObject({ published: 1, failed: 0 });

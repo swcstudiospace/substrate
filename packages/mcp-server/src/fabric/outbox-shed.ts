@@ -6,8 +6,9 @@
  * are shed: their publish throws `OutboxShedError`, so the outbox records the attempt and keeps the row pending. Nothing
  * is dropped; a shed row publishes on a later drain once depth is back under the threshold.
  *
- * Shedding stops with hysteresis: it starts at `thresholdRows` and stops only when depth falls to `resumeRows`, so the
- * relay does not flap at the boundary.
+ * Shedding stops with hysteresis: it starts at `thresholdRows` and stops only when the non-shed (authoritative)
+ * backlog falls to `resumeRows`, so the relay does not flap at the boundary — and shed derived rows still pending
+ * never hold the gate shut on their own.
  *
  * The relay feeds the gate once per drain (`observe`) from `FabricOutbox.lag()` and the plane's breaker state; the gate
  * never reads the store itself. `gauge()` is what the status row and metrics read: counts and enums only.
@@ -34,6 +35,7 @@ export type ShedCause = "depth" | "breaker";
 
 export interface OutboxShedGauge {
 	depth: number | null;
+	authoritativeDepth: number | null;
 	thresholdRows: number;
 	shedding: boolean;
 	cause: ShedCause | null;
@@ -52,6 +54,7 @@ export class OutboxShedGate {
 	private readonly resumeRows: number;
 	private readonly registry: readonly SubjectEntry[];
 	private depth: number | null = null;
+	private authoritativeDepth: number | null = null;
 	private depthShedding = false;
 	private breaker: BreakerState = "closed";
 	private shed = 0;
@@ -70,13 +73,25 @@ export class OutboxShedGate {
 	 * Feeds one reading. A depth of null (the store could not answer) keeps the previous shedding decision rather than
 	 * guessing the backlog is empty.
 	 */
-	observe(reading: { depth: number | null; breaker?: BreakerState }): void {
+	observe(reading: { depth: number | null; breaker?: BreakerState; authoritativeDepth?: number | null }): void {
 		// Only a supplied breaker replaces the last decision; an unreadable reading keeps it.
 		if (reading.breaker !== undefined) this.breaker = reading.breaker;
+		if (reading.authoritativeDepth !== undefined && reading.authoritativeDepth !== null) this.authoritativeDepth = reading.authoritativeDepth;
 		if (reading.depth === null) return;
 		this.depth = reading.depth;
+		// Start on the total backlog. Resume on the non-shed (authoritative) backlog when the caller splits it out:
+		// shed derived rows stay pending and count toward the total, so resuming on the total could never happen
+		// while shedding is on if derived pending alone exceeded the resume level.
+		const resumeDepth = reading.authoritativeDepth ?? reading.depth;
 		if (!this.depthShedding && reading.depth >= this.thresholdRows) this.depthShedding = true;
-		else if (this.depthShedding && reading.depth <= this.resumeRows) this.depthShedding = false;
+		else if (this.depthShedding && resumeDepth <= this.resumeRows) this.depthShedding = false;
+	}
+
+	/** The non-shed backlog in a per-subject pending count map: subjects the registry classes authoritative (unregistered included). */
+	authoritativeDepthFromCounts(counts: ReadonlyMap<string, number>): number {
+		let total = 0;
+		for (const [subject, count] of counts) if (subjectClass(subject, this.registry) !== "derived") total += count;
+		return total;
 	}
 
 	cause(): ShedCause | null {
@@ -105,6 +120,6 @@ export class OutboxShedGate {
 
 	gauge(): OutboxShedGauge {
 		const cause = this.cause();
-		return { depth: this.depth, thresholdRows: this.thresholdRows, shedding: cause !== null, cause, shed: this.shed, passed: this.passed };
+		return { depth: this.depth, authoritativeDepth: this.authoritativeDepth, thresholdRows: this.thresholdRows, shedding: cause !== null, cause, shed: this.shed, passed: this.passed };
 	}
 }

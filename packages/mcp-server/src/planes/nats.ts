@@ -77,6 +77,10 @@ export interface NatsDelivery {
 	ack(): Promise<void>;
 	/** How many times the broker has delivered this message, counting this one. Absent from fakes that do not model it. */
 	deliveryCount?: number;
+	/** The message's sequence in its stream: per-message identity for dead-letter dedupe. Absent from fakes that do not model it. */
+	streamSequence?: number;
+	/** The publish dedupe key (`Nats-Msg-Id`) when the broker carries it: per-message identity for dead-letter dedupe. */
+	messageId?: string;
 	/** Asks the broker to redeliver after `delayMs` (XFD-03 bounded retry). */
 	nak?(delayMs?: number): Promise<void>;
 	/** Tells the broker to stop redelivering this message (after it was dead-lettered). */
@@ -382,7 +386,12 @@ export async function connectNatsPort(options: {
 	}
 	const jsm = setup.value.manager;
 	const streamResult = setup.value.stream;
-	options.onStreamResult?.(streamResult);
+	try {
+		options.onStreamResult?.(streamResult);
+	} catch (cause) {
+		await nc.close().catch(() => {});
+		throw cause;
+	}
 	if (streamResult.outcome === "drift") {
 		process.stderr.write(`[substrate] FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template\n`);
 	} else if (streamResult.outcome === "updated") {
@@ -402,6 +411,8 @@ export async function connectNatsPort(options: {
 					subject: message.subject,
 					payload: message.string(),
 					deliveryCount: message.info.deliveryCount,
+					streamSequence: message.info.streamSequence,
+					messageId: message.headers.get("Nats-Msg-Id") ?? undefined,
 					ack: async () => message.ack(),
 					nak: async (delayMs?: number) => message.nak(delayMs),
 					term: async () => message.term(),
@@ -520,13 +531,17 @@ export class FabricRelay {
 		this.ticks += 1;
 		if ((this.ticks - 1) % every !== 0) return;
 		let depth: number | null;
+		let authoritativeDepth: number | null = null;
 		try {
 			depth = (await this.options.outbox.lag()).pending;
+			const counts = await this.options.outbox.pendingBySubject();
+			if (counts !== null) authoritativeDepth = shed.gate.authoritativeDepthFromCounts(counts);
 		} catch {
 			depth = null;
+			authoritativeDepth = null;
 		}
 		const breaker = shed.breaker?.();
-		shed.gate.observe(breaker === undefined ? { depth } : { depth, breaker });
+		shed.gate.observe(breaker === undefined ? { depth, authoritativeDepth } : { depth, breaker, authoritativeDepth });
 	}
 
 	start(): void {
@@ -537,8 +552,16 @@ export class FabricRelay {
 	/** One drain now, unless one is running (then null). Never rejects. */
 	tick(): Promise<DrainReport | null> {
 		if (this.inFlight !== null) return Promise.resolve(null);
+		const shed = this.options.shed;
 		const run = this.observeBacklog()
-			.then(() => this.options.outbox.drainOnce({ publish: this.publish, deadlineMs: this.options.deadlineMs }))
+			.then(() =>
+				this.options.outbox.drainOnce({
+					publish: this.publish,
+					deadlineMs: this.options.deadlineMs,
+					// Claim-time shedding: shed rows are paged past, never crowding admitted rows out of the batch.
+					...(shed === undefined ? {} : { admitSubject: (subject: string) => shed.gate.admits(subject) }),
+				}),
+			)
 			.then((report) => {
 				this.lastPassOk = report.failed === 0;
 				return report;

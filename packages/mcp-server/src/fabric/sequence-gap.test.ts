@@ -70,7 +70,7 @@ describe("SequenceGapDetector", () => {
 		d.observe("b", 1);
 		d.observe("b", 4);
 		d.observe("c", 1);
-		expect(d.peekAlert()).toMatchObject({ gaps: 2, missing: 4, aggregates: 1 });
+		expect(d.peekAlert()).toMatchObject({ gaps: 2, missing: 4, aggregates: 2 });
 	});
 
 	test("memory is bounded: the least recently seen aggregate is forgotten", () => {

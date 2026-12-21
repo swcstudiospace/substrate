@@ -67,17 +67,22 @@ function literalTokens(subject: string): boolean {
 	return tokens.length >= 2 && tokens.every((token) => token !== "" && !/[\s*>]/.test(token));
 }
 
-/** The registry entry a literal subject resolves to, or null. A family matches only with at least one token after it. */
+/**
+ * The registry entry a literal subject resolves to, or null. A family matches only with at least one token after it.
+ * Exact entries win over families, and the longest family prefix wins among families, so registry order never matters
+ * when entries overlap (an exact entry under a family, or a shorter family before a longer one).
+ */
 export function resolveSubject(subject: string, registry: readonly SubjectEntry[] = FABRIC_SUBJECTS): SubjectEntry | null {
 	if (!literalTokens(subject)) return null;
+	let bestFamily: SubjectEntry | null = null;
 	for (const entry of registry) {
 		if (entry.subject.endsWith(".")) {
-			if (subject.startsWith(entry.subject) && subject.length > entry.subject.length) return entry;
+			if (subject.startsWith(entry.subject) && subject.length > entry.subject.length && (bestFamily === null || entry.subject.length > bestFamily.subject.length)) bestFamily = entry;
 		} else if (entry.subject === subject) {
 			return entry;
 		}
 	}
-	return null;
+	return bestFamily;
 }
 
 /** True when `subject` is a literal subject the registry names. */
