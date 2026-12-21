@@ -74,7 +74,7 @@ export function natsStreamReader(options: { servers: string; idleMs?: number; co
 	return async function* read(from: number, to: number): AsyncIterable<StreamMessage> {
 		const nc = await connect({ servers: options.servers, timeout: options.connectTimeoutMs ?? 5_000 });
 		try {
-			const consumer = await jetstream(nc).consumers.get(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
+			const consumer = await jetstream(nc).consumers.add(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from });
 			while (true) {
 				const batch = await consumer.fetch({ max_messages: Math.min(1_000, to - from + 1), expires: options.idleMs ?? 2_000 });
 				let got = 0;

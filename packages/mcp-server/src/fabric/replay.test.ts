@@ -62,6 +62,15 @@ describe("planReplay", () => {
 	});
 });
 
+describe("natsStreamReader consumer creation (F-6)", () => {
+	test("creates the ordered consumer with consumers.add, never consumers.get by config object", async () => {
+		const { readFileSync } = await import("node:fs");
+		const source = readFileSync(join(import.meta.dir, "replay.ts"), "utf8");
+		expect(source).toContain("consumers.add(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from })");
+		expect(source).not.toContain("consumers.get(FABRIC_STREAM_NAME, {");
+	});
+});
+
 describe("scripts/fabric-replay.ts", () => {
 	const script = join(import.meta.dir, "..", "..", "..", "..", "scripts", "fabric-replay.ts");
 

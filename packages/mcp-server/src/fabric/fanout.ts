@@ -12,6 +12,10 @@
  * Shadow comparison is by counts, never payloads: `compare()` reports, per secondary plane, how many messages it accepted
  * against the primary over the same publishes. A shadow plane is ready for enforce when its delta is zero over a soak
  * window (see `nats-promotion.ts`).
+ *
+ * Memory is bounded (F-1): the dedupe ids kept so a retried row counts once are a FIFO window of at most
+ * `maxTrackedMessages` per set. Counts in `compare()` are cumulative, so eviction does not rewrite history; a retry
+ * arriving after its id left the window may count again, which is the bounded-memory trade-off.
  */
 import type { Publish } from "../fabric-outbox.ts";
 import type { PlaneMode } from "../planes/plane-kit.ts";
@@ -28,6 +32,9 @@ export interface PlaneVerdicts {
 	skipped: number;
 }
 
+/** Default cap on dedupe ids retained per plane for the shadow comparison. */
+export const DEFAULT_MAX_TRACKED_MESSAGES = 10_000;
+
 export interface ShadowComparison {
 	plane: string;
 	mode: PlaneMode;
@@ -43,21 +50,31 @@ export class FanOutPublisher {
 	private readonly planes: readonly FanOutPlane[];
 	private readonly verdicts = new Map<string, PlaneVerdicts>();
 	private readonly onSecondaryError: (plane: string, cause: unknown) => void;
+	private readonly maxTrackedMessages: number;
 	/** Distinct messages (by dedupe key) the primary accepted while each secondary was on, so a retried row counts once. */
 	private readonly primaryWhileOn = new Map<string, Set<string>>();
 	/** Distinct messages each secondary accepted, matching `primaryWhileOn`'s messages-based counting. */
 	private readonly secondaryReached = new Map<string, Set<string>>();
+	private readonly primaryCounts = new Map<string, number>();
+	private readonly secondaryCounts = new Map<string, number>();
 
-	constructor(planes: readonly FanOutPlane[], options: { onSecondaryError?: (plane: string, cause: unknown) => void } = {}) {
+	constructor(
+		planes: readonly FanOutPlane[],
+		options: { onSecondaryError?: (plane: string, cause: unknown) => void; maxTrackedMessages?: number } = {},
+	) {
 		if (planes.length === 0) throw new TypeError("fan-out needs at least one plane");
 		const names = planes.map((plane) => plane.name);
 		if (new Set(names).size !== names.length) throw new TypeError("fan-out plane names must be unique");
 		if (planes[0]?.mode === "off") throw new TypeError("the primary plane cannot be off");
+		this.maxTrackedMessages = options.maxTrackedMessages ?? DEFAULT_MAX_TRACKED_MESSAGES;
+		if (!Number.isInteger(this.maxTrackedMessages) || this.maxTrackedMessages < 1) throw new RangeError("max tracked messages must be a positive integer");
 		this.planes = planes;
 		for (const plane of planes) {
 			this.verdicts.set(plane.name, { published: 0, failed: 0, skipped: 0 });
 			this.primaryWhileOn.set(plane.name, new Set());
 			this.secondaryReached.set(plane.name, new Set());
+			this.primaryCounts.set(plane.name, 0);
+			this.secondaryCounts.set(plane.name, 0);
 		}
 		this.onSecondaryError = options.onSecondaryError ?? (() => {});
 	}
@@ -77,10 +94,10 @@ export class FanOutPublisher {
 				this.count(plane.name, "skipped");
 				continue;
 			}
-			this.primaryWhileOn.get(plane.name)?.add(msgId);
+			this.record(this.primaryWhileOn.get(plane.name) as Set<string>, this.primaryCounts, plane.name, msgId);
 			try {
 				await plane.publish(subject, payload, msgId);
-				this.secondaryReached.get(plane.name)?.add(msgId);
+				this.record(this.secondaryReached.get(plane.name) as Set<string>, this.secondaryCounts, plane.name, msgId);
 				this.count(plane.name, "published");
 			} catch (cause) {
 				this.count(plane.name, "failed");
@@ -107,10 +124,36 @@ export class FanOutPublisher {
 	compare(): ShadowComparison[] {
 		return this.planes.slice(1).flatMap((plane) => {
 			if (plane.mode === "off") return [];
-			const primary = this.primaryWhileOn.get(plane.name)?.size ?? 0;
-			const secondary = this.secondaryReached.get(plane.name)?.size ?? 0;
+			const primary = this.primaryCounts.get(plane.name) ?? 0;
+			const secondary = this.secondaryCounts.get(plane.name) ?? 0;
 			return [{ plane: plane.name, mode: plane.mode, primary, secondary, delta: secondary - primary }];
 		});
+	}
+
+	/** Dedupe ids currently retained across all sets; bounded by `maxTrackedMessages` per set. */
+	get trackedMsgIds(): number {
+		let total = 0;
+		for (const set of this.primaryWhileOn.values()) total += set.size;
+		for (const set of this.secondaryReached.values()) total += set.size;
+		return total;
+	}
+
+	/** Starts a fresh comparison window: clears retained ids and the cumulative comparison counts. Verdicts are kept. */
+	resetComparison(): void {
+		for (const set of this.primaryWhileOn.values()) set.clear();
+		for (const set of this.secondaryReached.values()) set.clear();
+		for (const name of this.primaryCounts.keys()) this.primaryCounts.set(name, 0);
+		for (const name of this.secondaryCounts.keys()) this.secondaryCounts.set(name, 0);
+	}
+
+	private record(set: Set<string>, counts: Map<string, number>, plane: string, msgId: string): void {
+		if (set.has(msgId)) return;
+		set.add(msgId);
+		counts.set(plane, (counts.get(plane) ?? 0) + 1);
+		while (set.size > this.maxTrackedMessages) {
+			const oldest = set.keys().next().value as string;
+			set.delete(oldest);
+		}
 	}
 
 	private count(plane: string, verdict: keyof PlaneVerdicts): void {

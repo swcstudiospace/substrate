@@ -215,6 +215,17 @@ describe("SubjectRegistryCache (fail-open snapshot)", () => {
 		}
 	});
 
+	test("a snapshot older than the loaded one never downgrades the registry (F-5)", async () => {
+		let current: SubjectRegistrySnapshot = snapshot;
+		const c = cache(async () => current, { t: 0 });
+		await c.refresh();
+		current = { version: 3, entries: FABRIC_SUBJECTS };
+		await c.refresh();
+		const view = c.view();
+		expect(view.version).toBe(7);
+		expect(isRegisteredSubject("fabric.ops.flag.flipped", view.entries)).toBe(true);
+	});
+
 	test("a non-positive ttl is refused", () => {
 		expect(() => new SubjectRegistryCache({ load: async () => snapshot, ttlMs: 0 })).toThrow(RangeError);
 	});

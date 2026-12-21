@@ -129,6 +129,18 @@ describe("handleDelivery", () => {
 		expect(await handleDelivery(another.next(), failing, { publishDlq: async () => ({ ok: false }) })).toBe("dlq-unavailable");
 	});
 
+	test("non-boolean ok results are not landed (F-4): ok:0, ok:'true', false, error-shaped all nak", async () => {
+		for (const result of [{ ok: 0 }, { ok: "true" }, false, { error: "down" }, { ok: false }]) {
+			const message = new Redelivery("fabric.alert.anomaly", "{bad");
+			expect(await handleDelivery(message.next(), async () => {}, { publishDlq: async () => result })).toBe("dlq-unavailable");
+			expect(message.settled).toBeNull();
+		}
+		for (const result of [undefined, true, "receipt-1", 7, { ok: true }]) {
+			const message = new Redelivery("fabric.alert.anomaly", "{bad");
+			expect(await handleDelivery(message.next(), async () => {}, { publishDlq: async () => result })).toBe("dead-lettered");
+		}
+	});
+
 	test("a repeated dead-letter attempt for the same message carries the same dedupe key", async () => {
 		const sink = dlqSink();
 		const first = new Redelivery("fabric.alert.anomaly", "{bad");

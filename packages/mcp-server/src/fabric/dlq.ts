@@ -40,7 +40,7 @@ export interface DeadLetterEnvelope {
 
 export type DeliveryOutcome = "acked" | "retrying" | "dead-lettered" | "dlq-unavailable";
 
-/** Publishes the dead letter. Resolving means it landed, unless it resolves an object with `ok: false` (a plane result); rejecting means it did not. */
+/** Publishes the dead letter. Resolving means it landed only under the fail-closed rule in `landedOk`; rejecting means it did not. */
 export type DlqPublish = (subject: string, envelope: DeadLetterEnvelope, dedupeKey: string) => Promise<unknown>;
 
 export interface HandleDeliveryOptions {
@@ -85,6 +85,26 @@ function backoffFor(deliveries: number, backoff: readonly number[]): number {
 }
 
 /**
+ * Fail-closed landing check (F-4): a resolved result counts as landed only when it unambiguously succeeded — `undefined`
+ * (a void publish), `true`, a truthy plain receipt (string/number id), an object with `ok === true`, or an object with
+ * `outcome: "published"` and no `ok`. Anything error-shaped or ambiguous — `ok: 0`, `ok: "true"`, `false`, `{error}` —
+ * is not landed, so the original is nak'd instead of terminated without a dead letter.
+ */
+function landedOk(result: unknown): boolean {
+	if (result === undefined || result === true) return true;
+	if (result === false || result === null) return false;
+	if (typeof result === "string") return result !== "";
+	if (typeof result === "number" || typeof result === "bigint") return result !== 0 && !Number.isNaN(result as number);
+	if (typeof result === "object") {
+		if ("ok" in result) return result.ok === true;
+		if ("error" in result && result.error != null) return false;
+		if ("outcome" in result) return result.outcome === "published";
+		return true;
+	}
+	return false;
+}
+
+/**
  * Runs one delivery through `handler` under the retry policy. Never rejects: broker calls that fail are absorbed, since the
  * broker redelivers an unacked message after `ack_wait` anyway.
  */
@@ -97,12 +117,13 @@ export async function handleDelivery(
 	const deliveries = delivery.deliveryCount ?? 1;
 	let reason: DlqReason;
 	let payload: unknown;
+	let decoded = true;
 	try {
 		payload = JSON.parse(delivery.payload);
 	} catch {
-		payload = undefined;
+		decoded = false;
 	}
-	if (payload === undefined) {
+	if (!decoded) {
 		reason = "decode-error";
 	} else {
 		try {
@@ -122,7 +143,7 @@ export async function handleDelivery(
 	let landed: boolean;
 	try {
 		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKeyFor(delivery.subject, delivery.payload));
-		landed = !(typeof result === "object" && result !== null && "ok" in result && result.ok === false);
+		landed = landedOk(result);
 	} catch {
 		landed = false;
 	}

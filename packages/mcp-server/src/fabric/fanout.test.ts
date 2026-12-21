@@ -108,6 +108,25 @@ describe("FanOutPublisher", () => {
 		expect(fan.compare()).toEqual([]);
 	});
 
+	test("dedupe ids are bounded: the window evicts oldest while counts stay cumulative (F-1)", async () => {
+		const fan = new FanOutPublisher(
+			[
+				{ name: "nats", mode: "enforce", publish: async () => {} },
+				{ name: "redpanda", mode: "shadow", publish: async () => {} },
+			],
+			{ maxTrackedMessages: 2 },
+		);
+		for (const id of ["k1", "k2", "k3", "k4", "k5"]) await fan.publish("fabric.lease.claim", {}, id);
+		expect(fan.trackedMsgIds).toBe(4);
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 5, secondary: 5, delta: 0 }]);
+		// A retry still inside the window counts once.
+		await fan.publish("fabric.lease.claim", {}, "k5");
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 5, secondary: 5, delta: 0 }]);
+		fan.resetComparison();
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 0, secondary: 0, delta: 0 }]);
+		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }], { maxTrackedMessages: 0 })).toThrow(RangeError);
+	});
+
 	test("construction is refused for no planes, duplicate names or an off primary", () => {
 		expect(() => new FanOutPublisher([])).toThrow(TypeError);
 		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }, { name: "a", mode: "shadow", publish: async () => {} }])).toThrow(TypeError);

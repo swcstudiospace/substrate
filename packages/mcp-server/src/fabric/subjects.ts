@@ -188,6 +188,13 @@ export class SubjectRegistryCache {
 			this.lastFailure = "invalid";
 			return;
 		}
+		// F-5: never downgrade. A snapshot older than the static registry or than the one already loaded is a stale
+		// replica's answer: ignore it (keeping any good snapshot still served) instead of replacing newer entries.
+		const minimumVersion = Math.max(FABRIC_SUBJECTS_VERSION, this.snapshot?.version ?? 0);
+		if (loaded.version < minimumVersion) {
+			if (this.snapshot === null) this.lastFailure = "invalid";
+			return;
+		}
 		this.snapshot = loaded;
 		this.loadedAt = this.now();
 		this.lastFailure = null;

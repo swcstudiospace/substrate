@@ -14,6 +14,10 @@
  * no gap produces no alert.
  *
  * Memory is bounded: past `maxAggregates`, the least recently seen aggregate is forgotten (its next event reads `first`).
+ * Forgotten aggregates also leave the pending-gap map (F-3): their gap/missing totals move to unattributed counters, so
+ * no raw aggregate id is retained past the bound and the `aggregates` count never exceeds the tracked window.
+ * `peekAlert` snapshots per-aggregate pending counts; `commitAlert` subtracts only that snapshot (F-2), so gaps arriving
+ * between peek and commit stay pending for the next window instead of being counted again.
  */
 
 export const SEQUENCE_GAP_SUBJECT = "fabric.alert.sequence.gap";
@@ -29,13 +33,24 @@ export interface SequenceGapAlert {
 	window_end_ms: number;
 }
 
+interface PendingGap {
+	gaps: number;
+	missing: number;
+}
+
+interface PeekSnapshot {
+	alert: SequenceGapAlert;
+	entries: Map<string, { entry: PendingGap; gaps: number; missing: number }>;
+	unattributed: PendingGap;
+}
+
 export class SequenceGapDetector {
 	private readonly last = new Map<string, number>();
 	private readonly maxAggregates: number;
 	private readonly now: () => number;
-	private gaps = 0;
-	private missing = 0;
-	private readonly gappedAggregates = new Set<string>();
+	private readonly pending = new Map<string, PendingGap>();
+	private unattributed: PendingGap = { gaps: 0, missing: 0 };
+	private readonly snapshots = new Map<string, PeekSnapshot>();
 	private windowStart: number;
 
 	constructor(options: { maxAggregates?: number; now?: () => number } = {}) {
@@ -56,38 +71,91 @@ export class SequenceGapDetector {
 		this.remember(aggregate, sequence);
 		if (sequence === previous + 1) return { status: "in-order" };
 		const missing = sequence - previous - 1;
-		this.gaps += 1;
-		this.missing += missing;
-		this.gappedAggregates.add(aggregate);
+		const entry = this.pending.get(aggregate) ?? { gaps: 0, missing: 0 };
+		entry.gaps += 1;
+		entry.missing += missing;
+		this.pending.set(aggregate, entry);
 		return { status: "gap", missing };
+	}
+
+	private totals(): { gaps: number; missing: number } {
+		let gaps = this.unattributed.gaps;
+		let missing = this.unattributed.missing;
+		for (const entry of this.pending.values()) {
+			gaps += entry.gaps;
+			missing += entry.missing;
+		}
+		return { gaps, missing };
 	}
 
 	/** The window's alert, or null when no gap was seen. Does not reset: see `commitAlert`. */
 	peekAlert(): SequenceGapAlert | null {
-		if (this.gaps === 0) return null;
-		return { gaps: this.gaps, missing: this.missing, aggregates: this.gappedAggregates.size, window_start_ms: this.windowStart, window_end_ms: this.now() };
+		const { gaps, missing } = this.totals();
+		if (gaps === 0) return null;
+		const alert: SequenceGapAlert = { gaps, missing, aggregates: this.pending.size, window_start_ms: this.windowStart, window_end_ms: this.now() };
+		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
+		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
+		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
+		this.snapshots.set(key, { alert, entries, unattributed: { ...this.unattributed } });
+		return alert;
 	}
 
 	/**
 	 * Resets the window for an alert that was published. Gaps observed since the alert was peeked stay pending in the
-	 * next window; with none, the window starts fresh at the peeked alert's end.
+	 * next window; with none, the window starts fresh at the peeked alert's end. Only the peeked snapshot is subtracted
+	 * (F-2): aggregates reported in that alert are removed even when newer gaps kept the totals above zero.
 	 */
 	commitAlert(alert: SequenceGapAlert): void {
-		this.gaps = Math.max(0, this.gaps - alert.gaps);
-		this.missing = Math.max(0, this.missing - alert.missing);
+		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
+		const snapshot = this.snapshots.get(key);
 		this.windowStart = alert.window_end_ms;
-		if (this.gaps === 0) {
-			this.missing = 0;
-			this.gappedAggregates.clear();
+		if (snapshot !== undefined) {
+			this.snapshots.delete(key);
+			this.unattributed.gaps = Math.max(0, this.unattributed.gaps - snapshot.unattributed.gaps);
+			this.unattributed.missing = Math.max(0, this.unattributed.missing - snapshot.unattributed.missing);
+			for (const [aggregate, reported] of snapshot.entries) {
+				const current = this.pending.get(aggregate);
+				if (current === reported.entry) {
+					current.gaps = Math.max(0, current.gaps - reported.gaps);
+					current.missing = Math.max(0, current.missing - reported.missing);
+					if (current.gaps === 0 && current.missing === 0) this.pending.delete(aggregate);
+				} else {
+					// Evicted since the peek (its counts moved to unattributed) or re-added as a new entry:
+					// the reported amount lives in unattributed, and any new entry is untouched.
+					this.unattributed.gaps = Math.max(0, this.unattributed.gaps - reported.gaps);
+					this.unattributed.missing = Math.max(0, this.unattributed.missing - reported.missing);
+				}
+			}
+			return;
+		}
+		// Fallback for an alert not produced by peekAlert: subtract totals, unattributed first, then pending in order.
+		let gapsLeft = alert.gaps;
+		let missingLeft = alert.missing;
+		const takeUnattributed = Math.min(this.unattributed.gaps, gapsLeft);
+		this.unattributed.gaps -= takeUnattributed;
+		gapsLeft -= takeUnattributed;
+		this.unattributed.missing = Math.max(0, this.unattributed.missing - missingLeft);
+		missingLeft = 0;
+		for (const [aggregate, entry] of [...this.pending]) {
+			if (gapsLeft <= 0) break;
+			const take = Math.min(entry.gaps, gapsLeft);
+			entry.gaps -= take;
+			gapsLeft -= take;
+			entry.missing = Math.max(0, entry.missing - (take > 0 ? missingLeft : 0));
+			if (entry.gaps === 0) this.pending.delete(aggregate);
+		}
+		if (this.totals().gaps === 0) {
+			this.unattributed = { gaps: 0, missing: 0 };
+			this.pending.clear();
 		}
 	}
 
 	/** The window's alert, or null when no gap was seen. Resets the window either way. */
 	drainAlert(): SequenceGapAlert | null {
 		const alert = this.peekAlert();
-		this.gaps = 0;
-		this.missing = 0;
-		this.gappedAggregates.clear();
+		this.pending.clear();
+		this.unattributed = { gaps: 0, missing: 0 };
+		this.snapshots.clear();
 		this.windowStart = alert?.window_end_ms ?? this.now();
 		return alert;
 	}
@@ -104,6 +172,13 @@ export class SequenceGapDetector {
 		if (this.last.size > this.maxAggregates) {
 			const oldest = this.last.keys().next().value as string;
 			this.last.delete(oldest);
+			// F-3: evict the raw id from pending gaps too; totals survive as unattributed counters.
+			const pending = this.pending.get(oldest);
+			if (pending !== undefined) {
+				this.unattributed.gaps += pending.gaps;
+				this.unattributed.missing += pending.missing;
+				this.pending.delete(oldest);
+			}
 		}
 	}
 }
