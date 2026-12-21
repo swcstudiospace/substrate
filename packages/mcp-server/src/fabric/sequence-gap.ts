@@ -96,6 +96,9 @@ export class SequenceGapDetector {
 		const entries = new Map<string, { entry: PendingGap; gaps: number; missing: number }>();
 		for (const [aggregate, entry] of this.pending) entries.set(aggregate, { entry, gaps: entry.gaps, missing: entry.missing });
 		const key = `${alert.window_start_ms}:${alert.window_end_ms}:${alert.gaps}:${alert.missing}:${alert.aggregates}`;
+		// Keep only the latest snapshot: repeated peeks (e.g. retried flushes after a rejected publish) replace the
+		// previous one instead of accumulating copies of every pending aggregate id without bound.
+		this.snapshots.clear();
 		this.snapshots.set(key, { alert, entries, unattributed: { ...this.unattributed } });
 		return alert;
 	}
@@ -134,15 +137,18 @@ export class SequenceGapDetector {
 		const takeUnattributed = Math.min(this.unattributed.gaps, gapsLeft);
 		this.unattributed.gaps -= takeUnattributed;
 		gapsLeft -= takeUnattributed;
-		this.unattributed.missing = Math.max(0, this.unattributed.missing - missingLeft);
-		missingLeft = 0;
+		const takeUnattributedMissing = Math.min(this.unattributed.missing, missingLeft);
+		this.unattributed.missing -= takeUnattributedMissing;
+		missingLeft -= takeUnattributedMissing;
 		for (const [aggregate, entry] of [...this.pending]) {
 			if (gapsLeft <= 0) break;
 			const take = Math.min(entry.gaps, gapsLeft);
 			entry.gaps -= take;
 			gapsLeft -= take;
-			entry.missing = Math.max(0, entry.missing - (take > 0 ? missingLeft : 0));
-			if (entry.gaps === 0) this.pending.delete(aggregate);
+			const takeMissing = take > 0 ? Math.min(entry.missing, missingLeft) : 0;
+			entry.missing -= takeMissing;
+			missingLeft -= takeMissing;
+			if (entry.gaps === 0 && entry.missing === 0) this.pending.delete(aggregate);
 		}
 		if (this.totals().gaps === 0) {
 			this.unattributed = { gaps: 0, missing: 0 };

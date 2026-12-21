@@ -98,6 +98,23 @@ describe("ensureFabricStreamTemplate", () => {
 		expect(admin.calls.some((call) => call.startsWith("update") || call === "add")).toBe(false);
 	});
 
+	test("the live adapter merges a patch over the broker's full current config on update", async () => {
+		const current = { name: "FABRIC", subjects: ["fabric.>"], storage: "file", retention: "limits", discard: "old", max_age: 1, max_bytes: 2, max_msg_size: 3, duplicate_window: 4, num_replicas: 1 };
+		let updated: Record<string, unknown> | null = null;
+		const fakeManager = {
+			streams: {
+				info: async () => ({ config: { ...current } }),
+				update: async (_name: string, config: Record<string, unknown>) => {
+					updated = config;
+				},
+			},
+		};
+		const admin = jetStreamStreamAdmin(fakeManager as never);
+		await admin.update(FABRIC_STREAM_NAME, { max_msg_size: 1_048_576 });
+		// JetStream replaces the whole config, so every non-drifted field must survive the merge.
+		expect(updated).toMatchObject({ ...current, max_msg_size: 1_048_576 });
+	});
+
 	test("an add that fails rejects, so connect reports the stream as not ready", async () => {
 		const admin = new FakeAdmin();
 		admin.addFails = true;

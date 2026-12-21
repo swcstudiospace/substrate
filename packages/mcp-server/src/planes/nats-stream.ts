@@ -128,8 +128,12 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 			await jsm.streams.add({ ...config, subjects: [...config.subjects] });
 		},
 		update: async (name, config) => {
+			// JetStream replaces the whole config on update, so merge the patch over the broker's current config
+			// instead of sending only the drifted fields (which would reset every other field to its default).
+			const { config: current } = await jsm.streams.info(name);
 			const { subjects, ...rest } = config;
-			await jsm.streams.update(name, subjects === undefined ? rest : { ...rest, subjects: [...subjects] });
+			const merged = { ...current, ...rest, subjects: subjects === undefined ? (current.subjects === undefined ? undefined : [...current.subjects]) : [...subjects] };
+			await jsm.streams.update(name, merged.subjects === undefined ? { ...merged, subjects: undefined } : merged);
 		},
 	};
 }

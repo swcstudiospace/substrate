@@ -86,9 +86,10 @@ function backoffFor(deliveries: number, backoff: readonly number[]): number {
 
 /**
  * Fail-closed landing check (F-4): a resolved result counts as landed only when it unambiguously succeeded — `undefined`
- * (a void publish), `true`, a truthy plain receipt (string/number id), an object with `ok === true`, or an object with
- * `outcome: "published"` and no `ok`. Anything error-shaped or ambiguous — `ok: 0`, `ok: "true"`, `false`, `{error}` —
- * is not landed, so the original is nak'd instead of terminated without a dead letter.
+ * (a void publish), `true`, a truthy plain receipt (string/number id), an object with `ok === true`, an object with
+ * `outcome: "published"` and no `ok`, or a PubAck-shaped receipt (`stream`/`seq`). Anything else — `ok: 0`,
+ * `ok: "true"`, `false`, `{error}`, `{}`, `{status: "failed"}`, `{published: false}` — is not landed, so the original
+ * is nak'd instead of terminated without a dead letter.
  */
 function landedOk(result: unknown): boolean {
 	if (result === undefined || result === true) return true;
@@ -96,10 +97,16 @@ function landedOk(result: unknown): boolean {
 	if (typeof result === "string") return result !== "";
 	if (typeof result === "number" || typeof result === "bigint") return result !== 0 && !Number.isNaN(result as number);
 	if (typeof result === "object") {
+		if (Array.isArray(result)) return false;
 		if ("ok" in result) return result.ok === true;
 		if ("error" in result && result.error != null) return false;
 		if ("outcome" in result) return result.outcome === "published";
-		return true;
+		if ("published" in result) return result.published === true;
+		if ("status" in result) return result.status === "published" || result.status === "ok" || result.status === "success";
+		if ("stream" in result && "seq" in result) {
+			return typeof result.stream === "string" && result.stream !== "" && typeof result.seq === "number" && Number.isSafeInteger(result.seq) && result.seq >= 0;
+		}
+		return false;
 	}
 	return false;
 }

@@ -41,6 +41,28 @@ describe("SequenceGapDetector", () => {
 		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 1, aggregates: 1 });
 	});
 
+	test("repeated peeks replace the prior snapshot instead of accumulating them (F-2)", () => {
+		let clock = 0;
+		const d = new SequenceGapDetector({ now: () => clock });
+		d.observe("a", 1);
+		d.observe("a", 4);
+		for (let i = 0; i < 5; i++) {
+			clock += 1_000;
+			d.peekAlert();
+		}
+		expect((d as unknown as { snapshots: Map<unknown, unknown> }).snapshots.size).toBe(1);
+	});
+
+	test("a partial fallback commit subtracts missing from pending entries, not only gaps (F-3)", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
+		d.observe("a", 1);
+		d.observe("a", 3);
+		d.observe("a", 6);
+		// Totals are gaps 2 / missing 3; a fallback alert covering one gap and one missing leaves gaps 1 / missing 2.
+		d.commitAlert({ gaps: 1, missing: 1, aggregates: 1, window_start_ms: 0, window_end_ms: 0 });
+		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 2, aggregates: 1 });
+	});
+
 	test("evicted aggregates leave the pending-gap identifiers but keep totals (F-3)", () => {
 		const d = new SequenceGapDetector({ maxAggregates: 2, now: () => 0 });
 		d.observe("a", 1);

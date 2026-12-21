@@ -130,12 +130,12 @@ describe("handleDelivery", () => {
 	});
 
 	test("non-boolean ok results are not landed (F-4): ok:0, ok:'true', false, error-shaped all nak", async () => {
-		for (const result of [{ ok: 0 }, { ok: "true" }, false, { error: "down" }, { ok: false }]) {
+		for (const result of [{ ok: 0 }, { ok: "true" }, false, { error: "down" }, { ok: false }, {}, { status: "failed" }, { published: false }]) {
 			const message = new Redelivery("fabric.alert.anomaly", "{bad");
 			expect(await handleDelivery(message.next(), async () => {}, { publishDlq: async () => result })).toBe("dlq-unavailable");
 			expect(message.settled).toBeNull();
 		}
-		for (const result of [undefined, true, "receipt-1", 7, { ok: true }]) {
+		for (const result of [undefined, true, "receipt-1", 7, { ok: true }, { outcome: "published" }, { stream: "FABRIC", seq: 42 }]) {
 			const message = new Redelivery("fabric.alert.anomaly", "{bad");
 			expect(await handleDelivery(message.next(), async () => {}, { publishDlq: async () => result })).toBe("dead-lettered");
 		}
