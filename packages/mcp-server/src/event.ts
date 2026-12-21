@@ -56,7 +56,9 @@ export function typedFieldsOf(payload: Record<string, unknown>, explicit: Partia
 		for (const candidate of candidates) {
 			if (typeof candidate !== "string") continue;
 			const cleaned = clean(candidate, limit);
-			if (cleaned !== null) return cleaned;
+			// F-3: trim here (not in `clean`, which also serves summary/branch) so explicit, payload and
+			// graph/node fallbacks all derive the same trimmed value a reprojected row re-derives.
+			if (cleaned !== null) return cleaned.trim();
 		}
 		return undefined;
 	};
@@ -565,28 +567,35 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 	};
 	// phase-G4:begin
 	// phase-E1:begin
-	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
-	// Deterministic ids come from the pre-promotion body plus the caller's explicit typed inputs, never from the promoted shape:
-	// the same input replays to the same id whether promotion is on or off, and (no explicit fields sent) to the pre-v2 id.
+	// F-4/F-5: only a plain-record payload may be rewritten (marker/writeback) or stripped, on either branch;
+	// a JS caller can still hand us null/array/string despite the `Record` type, and spreading those would
+	// silently replace null with `{}` or turn an array into an object with numeric keys.
+	const payloadIsPlainRecord = body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload);
+	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(payloadIsPlainRecord ? body.payload : {}, input, body.graph_id, body.node_id) : {};
+	// F-1: explicit typed inputs enter the deterministic id ONLY when promotion is on. When off they are
+	// ignored exactly as pre-v2, so the off path (and its id) is byte-identical to before this feature:
+	// flipping the toggle, or adding an explicit field while off, never changes an off/pre-v2 id. When on,
+	// the same input with no explicit fields still replays to the pre-v2 id (explicitIdFields is then {}).
 	// Cleaned exactly as the stored typed fields are (typedFieldsOf with no payload/fallbacks): redacted, bounded, empties omitted.
 	// Ids therefore dedupe inputs that differ only beyond the bound, in a redacted portion, or by an empty explicit field.
-	const explicitIdFields: TypedEventFields = typedFieldsOf({}, input, null, null);
+	const explicitIdFields: TypedEventFields = extras.typedFields === true ? typedFieldsOf({}, input, null, null) : {};
 	const idBody = { ...body, ...explicitIdFields };
-	if (extras.typedFields === true) {
+	if (extras.typedFields === true && payloadIsPlainRecord) {
 		// Write back only into payload keys that are absent, or that an explicit input won (cleaned non-null, as typedFieldsOf decides):
 		// a payload-derived typed value is bounded for its top-level field and must not truncate the caller's payload value.
 		const payloadWriteback: TypedEventFields = {};
 		for (const [key, value] of Object.entries(typed) as [keyof TypedEventFields, string][]) {
-			const payloadIsObject = body.payload !== null && typeof body.payload === "object";
-			if (!payloadIsObject || !Object.hasOwn(body.payload, key) || explicitIdFields[key] !== undefined) payloadWriteback[key] = value;
+			if (!Object.hasOwn(body.payload, key) || explicitIdFields[key] !== undefined) payloadWriteback[key] = value;
 		}
 		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...payloadWriteback };
-	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
+	} else if (extras.typedFields !== true && payloadIsPlainRecord && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
 		// Reserved key: a caller-supplied marker must never survive promotion-off ingest, or readers would derive fields that were never hashed.
 		const { [TYPED_FIELDS_MARKER]: _forged, ...rest } = body.payload;
 		body.payload = rest;
 	}
-	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true ? { ...body, ...typed } : body;
+	// Promotion (top-level fields + marker) is all-or-nothing on a plain-record payload: stamping typed
+	// fields without the marker would leave them unrecoverable (and unverifiable) on read.
+	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true && payloadIsPlainRecord ? { ...body, ...typed } : body;
 	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(idBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
 	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...promotedBody };
 	// phase-E1:end

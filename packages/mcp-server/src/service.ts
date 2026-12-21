@@ -677,15 +677,25 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	};
 	// phase-E1: derive typed fields only for rows stamped at ingest, so pre-promotion rows keep their exact hashed shape.
 	// A pre-existing row may carry a caller-forged marker whose hash was computed without typed fields; only derive when the derived shape is the hashed shape.
-	if (payload[TYPED_FIELDS_MARKER] !== true) return event;
-	const derived: SubstrateEvent = { ...event, ...typedFieldsOf(payload, {}, event.graph_id, event.node_id) };
+	// F-5: same plain-record guard as ingest — an array/scalar payload can never carry a trustworthy marker.
+	// F-6: one hash on the happy path (derived); the plain shape is hashed only on derived mismatch, and not
+	// at all when no fields derived (the two shapes are then hash-identical). Rows a reprojection can never
+	// reproduce (ts/type drift) still pay the mismatch hash; gating derivation per caller needs typed fields
+	// threaded through every rowToEvent call site, which this slice does not do — promotion-on rows only.
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload) || payload[TYPED_FIELDS_MARKER] !== true) return event;
+	const derivedFields = typedFieldsOf(payload, {}, event.graph_id, event.node_id);
+	const derived: SubstrateEvent = { ...event, ...derivedFields };
 	const { hash: _derivedHash, ...derivedRest } = derived;
 	if (eventHash(derivedRest) === event.hash) return derived;
+	if (Object.keys(derivedFields).length === 0) return event;
 	// A pre-existing marker-bearing row hashed without typed fields still verifies in its plain shape and reads plain.
 	const { hash: _plainHash, ...plainRest } = event;
 	if (eventHash(plainRest) === event.hash) return event;
-	// Neither shape reproduces the stored hash (e.g. a reprojected graph/node fallback diverged): return the plain row, as before, so
-	// materialising history never throws and verifyChain reports the mismatch from the recomputed hash.
+	// F-2: neither shape reproduces the stored hash (e.g. a reprojected graph/node fallback diverged, or the
+	// typed fields were stripped and the hash recomputed over a shape this row no longer matches). Return the
+	// plain row with typed fields withheld — they are unvouched, so surfacing them would launder corruption —
+	// and let verifyChain report the hash mismatch. That is the distinct signal: a plain-forged row verifies,
+	// a neither-shape row does not. Materialising history still never throws here.
 	return event;
 }
 

@@ -773,7 +773,27 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 		// A reprojection that returns graph_id differently changes the trace_id fallback derivation.
 		const restored = rowToEvent({ ...rowOf(event), graph_id: " g1 " });
 		expect(restored.action).toBeUndefined();
-		expect(verifyChain([restored]).ok).toBe(false);
+		// F-2: distinct from a plain-forged row (which verifies): here verifyChain reports the hash mismatch.
+		const result = verifyChain([restored]);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toContain("hash");
+	});
+
+	test("typed values are trimmed before storing, for explicit, payload and fallback candidates alike (F-3)", () => {
+		expect(typedFieldsOf({ action: " x " }, { outcome: " y " }, " g ", " n ")).toEqual({ action: "x", outcome: "y", trace_id: "g", span_id: "n" });
+		const event = normalizeEvent({ ...typedInput, action: " act.a " }, null, undefined, { typedFields: true });
+		expect(event.action).toBe("act.a");
+	});
+
+	test("a non-plain-record payload is never rewritten with marker/writeback, on either branch (F-4/F-5)", () => {
+		// (null never reaches the guard: normalizePayload maps it to {} upstream, a plain record.)
+		for (const payload of [[1, 2], "raw"] as unknown[]) {
+			const on = normalizeEvent({ ...typedBase, payload: payload as never }, null, undefined, { typedFields: true });
+			expect(on.payload).toEqual(payload);
+			expect(on.action).toBeUndefined();
+			const off = normalizeEvent({ ...typedBase, payload: payload as never }, null);
+			expect(off.payload).toEqual(payload);
+		}
 	});
 
 	test("a whitespace-only explicit field does not win or truncate the payload value", () => {
@@ -805,11 +825,29 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 		expect(verifyChain([stripped, second]).ok).toBe(false);
 	});
 
-	test("deterministic ids are stable across the typedFields toggle for the same input", () => {
+	test("deterministic ids are stable across the typedFields toggle only when no explicit typed fields are sent (F-1/F-8)", () => {
 		const at = "2026-12-20T00:00:00.000Z";
+		// Fallback-only trace/span (from graph/node) never enter the id: on and off agree, at the pre-v2 id.
+		const onFallback = normalizeEvent({ ...typedInput, ts: at }, null, undefined, { deterministicId: true, typedFields: true });
+		const offFallback = normalizeEvent({ ...typedInput, ts: at }, null, undefined, { deterministicId: true });
+		expect(onFallback.id).toBe(offFallback.id);
+		// F-1: with an explicit field, off ignores it exactly as pre-v2 (byte-identical off path), so on != off;
+		// the off id equals the id of the same input with the explicit field absent.
 		const on = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true, typedFields: true });
 		const off = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true });
-		expect(on.id).toBe(off.id);
+		expect(on.id).not.toBe(off.id);
+		expect(off.id).toBe(offFallback.id);
+	});
+
+	test("a single-event (leaf) typed row stripped and rehashed passes local verifyChain — pinned limitation (F-7)", () => {
+		const first = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		const { hash: _h, action: _a, outcome: _o, item: _i, phase_id: _p, parent_node_id: _pn, trace_id: _t, span_id: _s, ...rest } = first;
+		const strippedPayload = { ...first.payload };
+		delete strippedPayload[TYPED_FIELDS_MARKER];
+		const strippedRest = { ...rest, payload: strippedPayload };
+		const stripped: SubstrateEvent = { ...strippedRest, hash: eventHash(strippedRest) };
+		// No successor `prev` and no anchor in this check: detection needs the next event or an external anchor.
+		expect(verifyChain([stripped])).toEqual({ ok: true });
 	});
 
 	test("deterministic ids differ when explicit typed fields differ under promotion", () => {
