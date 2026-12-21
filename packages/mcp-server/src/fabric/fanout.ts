@@ -7,6 +7,9 @@
  * - the primary plane must succeed, or the publish throws and the outbox keeps the row pending;
  * - a secondary in `enforce` must succeed too, or the publish throws (the primary's dedupe absorbs the retry);
  * - a secondary in `shadow` may fail: the failure is counted, never thrown;
+ * - a shadow primary's failure does not block the secondaries, but the publish still throws unless an `enforce`
+ *   secondary accepted it: a shadow secondary's success alone never marks the row published, so a publish no
+ *   primary or enforce secondary accepted stays pending instead of being lost.
  * - a plane in `off` is not called and is counted as skipped.
  *
  * Shadow comparison is by counts, never payloads: `compare()` reports, per secondary plane, how many messages it accepted
@@ -87,20 +90,24 @@ export class FanOutPublisher {
 	readonly publish: Publish = async (subject, payload, msgId) => {
 		const [primary, ...secondaries] = this.planes as [FanOutPlane, ...FanOutPlane[]];
 		let primaryPublished = true;
+		let primaryCause: unknown;
 		try {
 			await primary.publish(subject, payload, msgId);
 		} catch (cause) {
 			this.count(primary.name, "failed");
 			// A shadow primary (e.g. NATS off/unavailable behind the CDC sink) may fail without
-			// blocking the secondaries; an enforce primary must succeed.
+			// blocking the secondaries; an enforce primary must succeed. The publish still
+			// throws below unless an enforce secondary accepted it, so the row stays pending.
 			if (primary.mode !== "shadow") throw cause;
 			primaryPublished = false;
+			primaryCause = cause;
 			try {
 				this.onSecondaryError(primary.name, cause);
 			} catch {
 				// Shadow failures never throw, including from the error reporter itself.
 			}
 		}
+		let enforceAccepted = false;
 		for (const plane of secondaries) {
 			if (plane.mode === "off") {
 				this.count(plane.name, "skipped");
@@ -109,6 +116,7 @@ export class FanOutPublisher {
 			if (primaryPublished) this.record(this.primaryWhileOn.get(plane.name) as Set<string>, this.primaryCounts, plane.name, msgId);
 			try {
 				await plane.publish(subject, payload, msgId);
+				if (plane.mode === "enforce") enforceAccepted = true;
 				this.record(this.secondaryReached.get(plane.name) as Set<string>, this.secondaryCounts, plane.name, msgId);
 				this.count(plane.name, "published");
 			} catch (cause) {
@@ -121,6 +129,7 @@ export class FanOutPublisher {
 				}
 			}
 		}
+		if (!primaryPublished && !enforceAccepted) throw primaryCause;
 		if (primaryPublished) this.count(primary.name, "published");
 	};
 

@@ -8256,13 +8256,12 @@ export class Substrate {
 			this.fabricFanOut = null;
 			return primary;
 		}
+		const redpandaPlane = { name: "redpanda", mode: this.config.extraPlanes.redpanda.mode, publish: redpandaPublisher(redpanda) };
 		const fan = new FanOutPublisher(
-			[
-				// Only `off` gets the shadow no-op primary (the constructor refuses an off primary). A null plane in
-				// enforce keeps the throwing primary, so the fan-out fails closed instead of silently succeeding.
-				{ name: "nats", mode: this.natsMode === "off" ? "shadow" : this.natsMode, publish: this.natsMode === "off" ? async () => {} : primary },
-				{ name: "redpanda", mode: this.config.extraPlanes.redpanda.mode, publish: redpandaPublisher(redpanda) },
-			],
+			// NATS off: Redpanda is the sole sink, so it is the primary — a no-op shadow primary would
+			// resolve (and mark the row published) even when the failing Redpanda never accepted it.
+			// A null plane in enforce keeps the throwing primary, so the fan-out fails closed.
+			this.natsMode === "off" ? [redpandaPlane] : [{ name: "nats", mode: this.natsMode, publish: primary }, redpandaPlane],
 			{ onSecondaryError: (plane, cause) => process.stderr.write(`[substrate] cdc relay publish failed (${plane}): ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`) },
 		);
 		this.fabricFanOut = fan;

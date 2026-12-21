@@ -86,7 +86,7 @@ describe("SequenceGapDetector", () => {
 		expect(d.peekAlert()).toMatchObject({ gaps: 2, missing: 4, aggregates: 2 });
 	});
 
-	test("an evicted aggregate that re-gaps is not counted twice in aggregates (F-4)", () => {
+	test("an evicted aggregate that re-gaps keeps its totals unattributed, with no raw id retained (F-4/F-2)", () => {
 		const d = new SequenceGapDetector({ maxAggregates: 2, now: () => 0 });
 		d.observe("a", 1);
 		d.observe("a", 4);
@@ -95,7 +95,9 @@ describe("SequenceGapDetector", () => {
 		d.observe("c", 1);
 		d.observe("a", 1);
 		d.observe("a", 4);
-		expect(d.peekAlert()).toMatchObject({ gaps: 3, missing: 6, aggregates: 2 });
+		// aggregates is an upper bound here: the re-gapped evicted aggregate counts in both the
+		// unattributed total and the pending entries, since no evicted id is retained to dedupe against.
+		expect(d.peekAlert()).toMatchObject({ gaps: 3, missing: 6, aggregates: 3 });
 	});
 
 	test("memory is bounded: the least recently seen aggregate is forgotten", () => {

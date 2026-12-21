@@ -159,9 +159,29 @@ describe("FanOutPublisher", () => {
 			{ name: "nats", mode: "shadow", publish: async () => { throw new Error("nats-unavailable"); } },
 			{ name: "redpanda", mode: "shadow", publish: async () => {} },
 		]);
-		await fan.publish("fabric.lease.claim", {}, "k");
+		// A shadow secondary's success alone does not resolve the publish: no primary or enforce
+		// secondary accepted it, so it throws and the row stays pending.
+		await expect(fan.publish("fabric.lease.claim", {}, "k")).rejects.toThrow("nats-unavailable");
 		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "shadow", primary: 0, secondary: 1, delta: 1 }]);
 		expect(fan.verdictsFor("nats")).toEqual({ published: 0, failed: 1, skipped: 0 });
+	});
+
+	test("a publish no primary or enforce secondary accepted throws (F-1)", async () => {
+		const fail = async () => { throw new Error("down"); };
+		// Single shadow primary (the sole sink, e.g. Redpanda behind an off NATS).
+		await expect(new FanOutPublisher([{ name: "redpanda", mode: "shadow", publish: fail }]).publish("fabric.lease.claim", {}, "k")).rejects.toThrow("down");
+		// Shadow primary failed and every shadow secondary failed too.
+		const allShadow = new FanOutPublisher([
+			{ name: "nats", mode: "shadow", publish: fail },
+			{ name: "redpanda", mode: "shadow", publish: fail },
+		]);
+		await expect(allShadow.publish("fabric.lease.claim", {}, "k")).rejects.toThrow("down");
+		// An enforce secondary accepting it resolves the publish despite the failed shadow primary.
+		const enforceAccepts = new FanOutPublisher([
+			{ name: "nats", mode: "shadow", publish: fail },
+			{ name: "redpanda", mode: "enforce", publish: async () => {} },
+		]);
+		await enforceAccepts.publish("fabric.lease.claim", {}, "k");
 	});
 
 	test("construction is refused for no planes, duplicate names or an off primary", () => {
