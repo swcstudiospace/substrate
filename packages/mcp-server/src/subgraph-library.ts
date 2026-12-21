@@ -137,7 +137,7 @@ export function foldLibrary(rows: readonly SubgraphRow[]): SubgraphEntry[] {
 	for (const row of rows) {
 		if (row.payload["action"] !== SUBGRAPH_ACTION) continue;
 		const entry = templateOf(row.payload, row.surface, row.ts);
-		if (entry !== null) byName.set(`${entry.repo ?? ""}\u0000${entry.name}`, entry);
+		if (entry !== null) byName.set(entry.name, entry);
 	}
 	return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

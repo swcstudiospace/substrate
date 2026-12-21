@@ -42,6 +42,8 @@ describe("foldLibrary", () => {
 			["review-flow", "the proven flow"],
 			["ship-flow", "v2"],
 		]);
+		const crossRepo = entry({ repo: "owner/b", description: "v3" });
+		expect(foldLibrary([row(first), row(crossRepo)]).map((e) => [e.name, e.repo, e.description])).toEqual([["ship-flow", "owner/b", "v3"]]);
 		const junk = { surface: "omp", ts: "t", payload: { action: "subgraph.publish", name: "Bad Name", source_graph: "ut-1", nodes: [{ node_id: "x" }] } };
 		const huge = entry({ name: "huge", nodes: Array.from({ length: 201 }, (_, i) => ({ node_id: `n${i}`, state: null })) });
 		expect(foldLibrary([junk, row(huge)])).toEqual([]);

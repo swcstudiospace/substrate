@@ -109,4 +109,20 @@ describe("the library", () => {
 		expect((await substrate.subgraphInstantiateReply(OMP, { name: "b-flow", graph_id: "ut-9" })).status).toBe(404);
 		expect((await substrate.subgraphGetReply({ surface: "muse" }, { name: "b-flow" })).status).toBe(200);
 	});
+
+	test("the newest publish per name wins across repositories; a null-repository graph cannot publish under scope; instantiate checks the source repository too", async () => {
+		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] }, "owner/b": { checkouts: ["/tmp/b"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"], muse: ["owner/a", "owner/b"] }) };
+		const utb: View = { graph_id: "ut-b", repo: "owner/b", nodes: [{ node_id: "ut-b/plan", state: "completed" }], steps: [{ node_id: "ut-b/plan", step: 1 }], edges: [] };
+		const utn: View = { graph_id: "ut-n", repo: null, nodes: [{ node_id: "ut-n/plan", state: "completed" }], steps: [{ node_id: "ut-n/plan", step: 1 }], edges: [] };
+		const { substrate } = world({ "ut-1": UT1, "ut-b": utb, "ut-n": utn }, scope);
+		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		await landed(substrate, "ut-b", ["ut-b/plan"]);
+		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-1", name: "ship-flow", description: "v1" });
+		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-b", name: "ship-flow", description: "v2" });
+		expect((await substrate.subgraphListReply({ surface: "muse" }, {})).body).toMatchObject({ total: 1, subgraphs: [{ name: "ship-flow", repo: "owner/b", description: "v2" }] });
+		expect(((await substrate.subgraphGetReply({ surface: "muse" }, { name: "ship-flow" })).body["subgraph"] as { repo: string }).repo).toBe("owner/b");
+		expect((await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-n", name: "n-flow" })).status).toBe(403);
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(404);
+		expect((await substrate.subgraphInstantiateReply({ surface: "muse" }, { name: "ship-flow", graph_id: "ut-9", repo: "owner/a" })).status).toBe(200);
+	});
 });

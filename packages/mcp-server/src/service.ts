@@ -5504,6 +5504,7 @@ export class Substrate {
 			try {
 				const view = await this.index?.getGraph(parsed.graph_id);
 				if (!view) return { status: 404, body: { ok: false, error: "not-found", problem: "graph_id is not a known loop" } };
+				if (this.config.repoScope.enforced && scopeRepoId(view.repo ?? null) === "") return { status: 403, body: (await this.repoRefusal("subgraph_publish", caller.surface, "graph-repo-unresolved", parsed.graph_id)).body };
 				if (view.nodes.length > SUBGRAPH_NODES_MAX || view.steps.length > SUBGRAPH_STEPS_MAX || view.edges.length > SUBGRAPH_EDGES_MAX) return { status: 400, body: { ok: false, error: "subgraph.invalid", problem: `the graph is too large to publish (at most ${SUBGRAPH_NODES_MAX} nodes, ${SUBGRAPH_STEPS_MAX} steps and ${SUBGRAPH_EDGES_MAX} edges)` } };
 				const { health, truncated } = await this.loopHealthOf(parsed.graph_id, {});
 				if (truncated) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the graph holds more events than one bounded read, so it is not judged on a prefix" } };
@@ -5563,8 +5564,10 @@ export class Substrate {
 			if (library === null) return { status: 503, body: { ok: false, error: "subgraph.unavailable", problem: "the library could not be read" } };
 			const entry = library.entries.find((candidate) => candidate.name === parsed.name);
 			if (entry === undefined) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			if (entry.repo === null && this.config.repoScope.enforced) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
+			if (entry.repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, entry.repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "no subgraph with that name is visible to you" } };
 			const repo = parsed.repo ?? entry.repo;
-			if (repo !== null && (await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, repo, false)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "the target repository is not granted to you" } };
+			if ((await this.scopedRepoRefusal("subgraph_instantiate", caller.surface, repo, true)) !== null) return { status: 404, body: { ok: false, error: "not-found", problem: "the target repository is not granted to you" } };
 			return this.withSessionTurn(`subgraph-instantiate:${parsed.graph_id}`, async () => {
 				if (await this.index!.getGraph(parsed.graph_id)) return { status: 409, body: { ok: false, error: "subgraph.exists", problem: "graph_id already exists" } };
 				const plan = instantiateSubgraph(entry, parsed.graph_id);
