@@ -525,7 +525,8 @@ export class FabricRelay {
 		} catch {
 			depth = null;
 		}
-		shed.gate.observe({ depth, breaker: shed.breaker?.() });
+		const breaker = shed.breaker?.();
+		shed.gate.observe(breaker === undefined ? { depth } : { depth, breaker });
 	}
 
 	start(): void {
