@@ -62,12 +62,28 @@ describe("planReplay", () => {
 	});
 });
 
-describe("natsStreamReader consumer creation (F-6)", () => {
-	test("creates the ordered consumer with consumers.add, never consumers.get by config object", async () => {
-		const { readFileSync } = await import("node:fs");
-		const source = readFileSync(join(import.meta.dir, "replay.ts"), "utf8");
-		expect(source).toContain("consumers.add(FABRIC_STREAM_NAME, { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from })");
-		expect(source).not.toContain("consumers.get(FABRIC_STREAM_NAME, {");
+const LIVE_URL = process.env.SUBSTRATE_TEST_NATS_URL;
+
+// F-6: the reader uses an ordered consumer (`consumers.get(stream, options)` in @nats-io/jetstream 3.x; `Consumers` has no
+// `add`). Proven against a real broker rather than by reading the source text.
+describe.skipIf(LIVE_URL === undefined || LIVE_URL === "")("natsStreamReader on a live broker (SUBSTRATE_TEST_NATS_URL)", () => {
+	test("reads a closed range in order and stops at its end", async () => {
+		const { connect } = await import("@nats-io/transport-node");
+		const { jetstream, jetstreamManager } = await import("@nats-io/jetstream");
+		const { ensureFabricStreamTemplate, jetStreamStreamAdmin } = await import("../planes/nats-stream.ts");
+		const { natsStreamReader } = await import("./replay.ts");
+		const nc = await connect({ servers: LIVE_URL as string });
+		try {
+			await ensureFabricStreamTemplate(jetStreamStreamAdmin(await jetstreamManager(nc)));
+			const js = jetstream(nc);
+			const first = (await js.publish("fabric.lease.claim", "{}", { msgID: crypto.randomUUID() })).seq;
+			await js.publish("fabric.alert.anomaly", "{}", { msgID: crypto.randomUUID() });
+			await js.publish("fabric.lease.claim", "{}", { msgID: crypto.randomUUID() });
+			const report = await planReplay({ from: first, to: first + 1 }, natsStreamReader({ servers: LIVE_URL as string, idleMs: 1_000 }));
+			expect(report).toMatchObject({ total: 2, missing: 0, bySubject: { "fabric.alert.anomaly": 1, "fabric.lease.claim": 1 }, published: 0 });
+		} finally {
+			await nc.close();
+		}
 	});
 });
 
