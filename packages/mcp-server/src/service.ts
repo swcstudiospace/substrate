@@ -676,7 +676,11 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 		prev: text(row.prev),
 	};
 	// phase-E1: derive typed fields only for rows stamped at ingest, so pre-promotion rows keep their exact hashed shape.
-	return payload[TYPED_FIELDS_MARKER] === true ? { ...event, ...typedFieldsOf(payload, {}, event.graph_id, event.node_id) } : event;
+	// A pre-existing row may carry a caller-forged marker whose hash was computed without typed fields; only derive when the derived shape is the hashed shape.
+	if (payload[TYPED_FIELDS_MARKER] !== true) return event;
+	const derived: SubstrateEvent = { ...event, ...typedFieldsOf(payload, {}, event.graph_id, event.node_id) };
+	const { hash: _derivedHash, ...derivedRest } = derived;
+	return eventHash(derivedRest) === event.hash ? derived : event;
 }
 
 /**

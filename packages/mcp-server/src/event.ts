@@ -52,21 +52,25 @@ export interface TypedEventFields {
  * so the same payload derives the same fields at write and at read. Non-strings and empties are omitted.
  */
 export function typedFieldsOf(payload: Record<string, unknown>, explicit: Partial<Record<keyof TypedEventFields, unknown>>, graphId: string | null, nodeId: string | null): TypedEventFields {
-	const pick = (value: unknown, limit: number): string | undefined => {
-		if (typeof value !== "string") return undefined;
-		return clean(value, limit) ?? undefined;
+	const pickFirst = (limit: number, ...candidates: readonly unknown[]): string | undefined => {
+		for (const candidate of candidates) {
+			if (typeof candidate !== "string") continue;
+			const cleaned = clean(candidate, limit);
+			if (cleaned !== null) return cleaned;
+		}
+		return undefined;
 	};
 	const fields: TypedEventFields = {};
 	const put = (key: keyof TypedEventFields, value: string | undefined): void => {
 		if (value !== undefined) fields[key] = value;
 	};
-	put("action", pick(explicit.action ?? payload["action"], 128));
-	put("outcome", pick(explicit.outcome ?? payload["outcome"], 64));
-	put("item", pick(explicit.item ?? payload["item"], 256));
-	put("phase_id", pick(explicit.phase_id ?? payload["phase_id"] ?? payload["phase"], 128));
-	put("parent_node_id", pick(explicit.parent_node_id ?? payload["parent_node_id"], 200));
-	put("trace_id", pick(explicit.trace_id ?? payload["trace_id"] ?? graphId ?? undefined, 128));
-	put("span_id", pick(explicit.span_id ?? payload["span_id"] ?? nodeId ?? undefined, 128));
+	put("action", pickFirst(128, explicit.action, payload["action"]));
+	put("outcome", pickFirst(64, explicit.outcome, payload["outcome"]));
+	put("item", pickFirst(256, explicit.item, payload["item"]));
+	put("phase_id", pickFirst(128, explicit.phase_id, payload["phase_id"], payload["phase"]));
+	put("parent_node_id", pickFirst(200, explicit.parent_node_id, payload["parent_node_id"]));
+	put("trace_id", pickFirst(128, explicit.trace_id, payload["trace_id"], graphId ?? undefined));
+	put("span_id", pickFirst(128, explicit.span_id, payload["span_id"], nodeId ?? undefined));
 	return fields;
 }
 // phase-E1:end
@@ -560,11 +564,18 @@ export function normalizeEvent(input: EventInput, prev: string | null, idempoten
 		prev,
 	};
 	// phase-G4:begin
-	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(body, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
 	// phase-E1:begin
 	const typed: TypedEventFields = extras.typedFields === true ? typedFieldsOf(body.payload, input, body.graph_id, body.node_id) : {};
-	if (extras.typedFields === true) body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...typed };
-	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...body, ...typed };
+	if (extras.typedFields === true) {
+		body.payload = { ...body.payload, [TYPED_FIELDS_MARKER]: true, ...typed };
+	} else if (body.payload !== null && typeof body.payload === "object" && !Array.isArray(body.payload) && Object.hasOwn(body.payload, TYPED_FIELDS_MARKER)) {
+		// Reserved key: a caller-supplied marker must never survive promotion-off ingest, or readers would derive fields that were never hashed.
+		const { [TYPED_FIELDS_MARKER]: _forged, ...rest } = body.payload;
+		body.payload = rest;
+	}
+	const promotedBody: Omit<SubstrateEvent, "hash" | "id"> = extras.typedFields === true ? { ...body, ...typed } : body;
+	const id = extras.id ?? (extras.deterministicId === true ? deriveEventId(promotedBody, idempotency?.key ?? null) : `evt_${randomUUID().replace(/-/g, "")}`);
+	const unhashed: Omit<SubstrateEvent, "hash"> = { id, ...promotedBody };
 	// phase-E1:end
 	// phase-G4:end
 

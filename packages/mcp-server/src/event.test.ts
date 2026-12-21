@@ -733,4 +733,47 @@ describe("event contract v2 typed fields (Phase 1)", () => {
 		const { hash, ...rest } = restored;
 		expect(eventHash(rest)).toBe(hash);
 	});
+
+	test("a caller-supplied marker is stripped when promotion is off, so its hash verifies", () => {
+		const event = normalizeEvent({ ...typedInput, payload: { ...typedInput.payload, [TYPED_FIELDS_MARKER]: true } }, null);
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBeUndefined();
+		expect(event.action).toBeUndefined();
+		expect(event.trace_id).toBeUndefined();
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("a pre-existing marker-bearing row hashed without typed fields reads with no typed fields", () => {
+		const plain = normalizeEvent(typedInput, null);
+		const forged: SubstrateEvent = { ...plain, payload: { ...plain.payload, [TYPED_FIELDS_MARKER]: true } };
+		const { hash: _plainHash, ...plainRest } = forged;
+		const stored: SubstrateEvent = { ...forged, hash: eventHash(plainRest) };
+		const restored = rowToEvent(rowOf(stored));
+		expect(restored.action).toBeUndefined();
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("empty or non-string higher-precedence candidates fall through to valid fallbacks", () => {
+		expect(typedFieldsOf({ action: "payload.act", trace_id: 123, phase_id: "", phase: "verify" }, { action: "", trace_id: "" }, "g", "n")).toEqual({
+			action: "payload.act",
+			phase_id: "verify",
+			trace_id: "g",
+			span_id: "n",
+		});
+	});
+
+	test("deterministic ids differ when explicit typed fields differ under promotion", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const opts = { deterministicId: true, typedFields: true } as const;
+		const a = normalizeEvent({ ...typedInput, ts: at, action: "act.a", trace_id: "t-a" }, null, undefined, opts);
+		const b = normalizeEvent({ ...typedInput, ts: at, action: "act.b", trace_id: "t-a" }, null, undefined, opts);
+		const c = normalizeEvent({ ...typedInput, ts: at, action: "act.a", trace_id: "t-b" }, null, undefined, opts);
+		expect(a.id).not.toBe(b.id);
+		expect(a.id).not.toBe(c.id);
+		expect(a.hash).not.toBe(b.hash);
+	});
 });
