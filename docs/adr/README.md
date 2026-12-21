@@ -21,6 +21,7 @@ code.
 | [0021](0021-nats-jetstream-plane.md) | NATS JetStream as the durable event plane (FABRIC stream); Dragonfly stays cache and wake-up hints only; Greptime remains the single ledger writer | Accepted (decision recorded; flag off, no deploy) | Phase 112 (MF1–MF5) |
 | [0022](0022-vector-stream-olap-planes.md) | Qdrant, Redpanda and ClickHouse as derived, flag-off dataplanes beside NATS and Databend; no new authoritative store | Accepted (decision recorded; flags off, no deploy) | Phase 119 (NF1–NF9) |
 | [0023](0023-memory-fabric-intelligence-v118.md) | v1.18 recall on the vector plane, cognition (class tag, consolidation, hints, calibration), analytics on the stream and OLAP planes | Accepted (decision recorded; flags off, no deploy) | Phases 120–123 (NF10–NF30) |
+| [0024](0024-consolidated-data-plane.md) | Consolidated data plane: one bus (NATS), one warehouse (Databend), one telemetry store (GreptimeDB), one archive (Iceberg on R2); retires Redpanda/ClickHouse/Qdrant planes; GreptimeDB stays as telemetry | Accepted (decision recorded; phased, flag-gated) | Substrate 50 Phase 0 (P-SPE-39) |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.
