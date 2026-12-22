@@ -110,6 +110,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_RECONCILE_GRAPHS` | list | none | comma separated graph ids, at most 50; an empty entry is refused at boot | no graph pair is compared; the scheduled run reports the pairs as not run, and its exit is the forget pair's alone. See `docs/config-reference.md` | mcp-server/cross-layer-reconcile-run.ts | no |
+| `SUBSTRATE_CONSISTENCY_EVENTS` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: the cross-layer reconcile and the cross-resource checks print their consistency.finding events and write nothing; on: each event is also appended to the ledger as a warning. See `docs/runbooks/cross-resource-consistency.md` | mcp-server/fabric/consistency-events.ts | no |
 | `GREPTIME_URL` | secret-ref | none | HTTP SQL base URL | no ledger: events are not recorded and claims are not withdrawn for it. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `GREPTIME_USER` | secret-ref | none | user | unauthenticated ledger calls. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
 | `GREPTIME_PASSWORD` | secret-ref | none | password | unauthenticated ledger calls. See `docs/greptime-ledger.md` | mcp-server/config.ts | yes |
