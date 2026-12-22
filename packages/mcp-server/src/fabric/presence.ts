@@ -79,7 +79,8 @@ export interface ParityReport {
 export async function sampleParity<T extends PresenceItem>(items: readonly T[], probes: readonly PresenceProbe<T>[], deadlineMs: number = PRESENCE_DEADLINE_MS): Promise<ParityReport> {
 	const asked = await askAll(items, probes, deadlineMs);
 	const drifted = asked.filter((entry) => entry.lacking.length > 0);
-	const judged = asked.some((entry) => entry.row.state === "read" && entry.row.sampled > 0);
+	const covered = new Set(asked.flatMap((entry) => [...entry.held, ...entry.lacking].map((item) => item.cls)));
+	const judged = items.length > 0 && [...new Set(items.map((item) => item.cls))].every((cls) => covered.has(cls));
 	const failed = asked.some((entry) => entry.row.state === "failed");
 	return {
 		sampled: items.length,

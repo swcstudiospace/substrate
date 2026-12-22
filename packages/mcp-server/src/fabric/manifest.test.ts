@@ -138,6 +138,21 @@ describe("triple-check (XFD-36)", () => {
 		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: read(events(3)) }).diverging.map((entry) => entry.leg)).toEqual(["databend", "iceberg"]);
 	});
 
+	test("with no majority and no ledger, only the fields that differ name both legs", () => {
+		const off: ManifestRead = { state: "off", reason: "no plane built" };
+		const all = events();
+		const shortSameHead = read([all[0] as ManifestRow, all[1] as ManifestRow, all[3] as ManifestRow]);
+		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: shortSameHead }).diverging).toEqual([
+			{ leg: "databend", on: ["count"] },
+			{ leg: "iceberg", on: ["count"] },
+		]);
+		const moved = events().map((row, i) => (i === 3 ? { ...row, hash: h("other head") } : row));
+		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: read(moved) }).diverging).toEqual([
+			{ leg: "databend", on: ["head"] },
+			{ leg: "iceberg", on: ["head"] },
+		]);
+	});
+
 	test("an empty period agrees", () => {
 		expect(tripleCheck(PERIOD, { greptime: read([]), timescale: read([]), databend: read([]), iceberg: read([]) }).verdict).toBe("agree");
 	});

@@ -257,8 +257,13 @@ export function tripleCheck(period: string, reads: ManifestReads): TripleReport 
 		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named.
 		const truth = agreeing ?? ledger;
 		for (const leg of usable) {
-			if (truth === undefined || leg.count !== truth.count) blame(leg.leg, "count");
-			if (truth === undefined || leg.head !== truth.head) blame(leg.leg, "head");
+			if (truth !== undefined) {
+				if (leg.count !== truth.count) blame(leg.leg, "count");
+				if (leg.head !== truth.head) blame(leg.leg, "head");
+			} else {
+				if (usable.some((other) => other !== leg && other.count !== leg.count)) blame(leg.leg, "count");
+				if (usable.some((other) => other !== leg && other.head !== leg.head)) blame(leg.leg, "head");
+			}
 		}
 	}
 	for (const leg of usable) {

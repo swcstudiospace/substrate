@@ -44,6 +44,13 @@ describe("vector/graph parity sampler (XFD-35)", () => {
 		expect(JSON.stringify(report)).not.toContain("key@host");
 	});
 
+	test("a class with no read answer is incomplete, even when another class is at parity", async () => {
+		const lightragOff: PresenceProbe = { plane: "lightrag", carries: ["document"], present: async () => ({ state: "off" }) };
+		expect((await sampleParity(sample, [fake("qdrant", ["m1", "m2", "m3"]), lightragOff])).verdict).toBe("incomplete");
+		const memoryOnly = [memory("m1"), memory("m2")];
+		expect((await sampleParity(memoryOnly, [answering("qdrant", { state: "off" }), answering("anda", { state: "unsupported", reason: "no exact read" })])).verdict).toBe("incomplete");
+	});
+
 	test("a hung plane is failed at the deadline, and an empty sample is not parity", async () => {
 		const hung: PresenceProbe = { plane: "qdrant", carries: ["memory"], present: () => new Promise<never>(() => {}) };
 		expect((await sampleParity(sample, [hung], 10)).planes[0]).toMatchObject({ state: "failed", reason: "timeout" });
