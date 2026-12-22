@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { SURFACES } from "./types.ts";
+import {
+	canAccessSpace,
+	derivedRegistry,
+	driftReport,
+	parseSpaceRegistry,
+	spaceForBank,
+	type SpaceRegistry,
+} from "./memory-space-registry.ts";
+
+const config = { bankPrefix: "sub-" };
+const registryFile = JSON.parse(readFileSync(new URL("./memory-space-registry.json", import.meta.url), "utf8")) as unknown;
+
+describe("XFD-74 bank->space registry + drift (report-only)", () => {
+	test("the registry file matches the derived registry exactly (no drift)", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		expect(parsed).toEqual(derivedRegistry(SURFACES, config));
+		const report = driftReport(parsed, SURFACES, config);
+		expect(report.clean).toBe(true);
+	});
+
+	test("drift lists unmapped banks/spaces and mismatched rows", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const tampered: SpaceRegistry = {
+			version: 1,
+			mappings: parsed.mappings.map((row) => (row.surface === "omp" ? { ...row, space: "sub-other" } : row)),
+		};
+		const report = driftReport(tampered, SURFACES, config, ["sub-omp", "sub-ghost-bank"], ["sub-omp", "sub-ghost-space", "sub-shared"]);
+		expect(report.mismatched.map((row) => row.surface)).toEqual(["omp"]);
+		expect(report.unmappedBanks).toEqual(["sub-ghost-bank"]);
+		// Tampering omp's space also unmaps the observed sub-omp space.
+		expect(report.unmappedSpaces).toEqual(["sub-omp", "sub-ghost-space"]);
+		expect(report.clean).toBe(false);
+	});
+
+	test("a surface missing from the registry is unmapped", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const shrunk: SpaceRegistry = { version: 1, mappings: parsed.mappings.filter((row) => row.surface !== "muse") };
+		const report = driftReport(shrunk, SURFACES, config);
+		expect(report.unmappedSurfaces).toContain("muse");
+	});
+
+	test("cross-scope access is default-deny: own space and shared only, unknown surface nothing", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		expect(canAccessSpace(parsed, "omp", "sub-omp")).toBe(true);
+		expect(canAccessSpace(parsed, "omp", "sub-shared")).toBe(true);
+		expect(canAccessSpace(parsed, "omp", "sub-muse")).toBe(false);
+		expect(canAccessSpace(parsed, "no-such-surface", "sub-shared")).toBe(false);
+		expect(canAccessSpace(parsed, "omp", "sub-ghost")).toBe(false);
+	});
+
+	test("an unmapped bank maps to no space (deny)", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		expect(spaceForBank(parsed, "sub-omp")).toBe("sub-omp");
+		expect(spaceForBank(parsed, "sub-ghost-bank")).toBeNull();
+	});
+
+	test("malformed registry input parses to an empty registry, never throws", () => {
+		expect(parseSpaceRegistry(null)).toEqual({ version: 1, mappings: [] });
+		expect(parseSpaceRegistry({ mappings: [{ surface: 1 }, "junk", null] })).toEqual({ version: 1, mappings: [] });
+	});
+});

@@ -1,0 +1,137 @@
+/**
+ * XFD-74 (Phase 136): the Hindsight bank -> Anda Space mapping registry.
+ *
+ * `memory-space-registry.json` beside this module is the registry file: one
+ * row per surface mapping its Hindsight bank (`sub-<surface>`, via
+ * `bankForSurface`) to its Anda space (`sub-<surface>`, via `spaceForSurface`),
+ * plus the shared row. This module parses the file defensively, reports drift
+ * against the banks/spaces the live code derives, and answers scope questions.
+ * Cross-scope access is default-deny: a surface reaches only its own space and
+ * the shared space; an unmapped bank or space reaches nothing.
+ */
+import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
+import type { HindsightConfig } from "./planes/hindsight.ts";
+
+/** One registry row: a surface, its bank (null only for shared), and its space. */
+export interface SpaceMapping {
+	surface: string;
+	bank: string | null;
+	space: string;
+}
+
+/** The parsed registry file. */
+export interface SpaceRegistry {
+	version: 1;
+	mappings: SpaceMapping[];
+}
+
+/** The drift between the registry and the banks/spaces the code derives today. */
+export interface SpaceDrift {
+	/** Registry rows whose bank or space no longer matches the derived name. */
+	mismatched: { surface: string; expectedBank: string | null; expectedSpace: string | null; foundBank: string | null; foundSpace: string }[];
+	/** Surfaces the code derives but the registry does not map. */
+	unmappedSurfaces: string[];
+	/** Banks present on the plane with no registry row. */
+	unmappedBanks: string[];
+	/** Spaces present on the nexus with no registry row. */
+	unmappedSpaces: string[];
+	/** True when every list above is empty. */
+	clean: boolean;
+}
+
+function stringOrNull(value: unknown): string | null {
+	return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** Parse the registry JSON defensively: malformed rows are dropped, never thrown. */
+export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !("mappings" in raw)) return { version: 1, mappings: [] };
+	const rows: unknown = raw.mappings;
+	if (!Array.isArray(rows)) return { version: 1, mappings: [] };
+	const mappings: SpaceMapping[] = [];
+	for (const row of rows) {
+		if (row === null || typeof row !== "object" || Array.isArray(row)) continue;
+		if (!("surface" in row) || !("space" in row)) continue;
+		const surface = stringOrNull(row.surface);
+		const space = stringOrNull(row.space);
+		if (surface === null || space === null) continue;
+		mappings.push({ surface, bank: "bank" in row ? stringOrNull(row.bank) : null, space });
+	}
+	return { version: 1, mappings };
+}
+
+/** The registry the code derives today from the surface list: `sub-<surface>` bank and space per surface, plus shared. */
+export function derivedRegistry(surfaces: readonly string[], config: Pick<HindsightConfig, "bankPrefix">): SpaceRegistry {
+	const mappings: SpaceMapping[] = [];
+	for (const surface of surfaces) {
+		const space = spaceForSurface(surface);
+		if (space === null) continue;
+		// bankForSurface's definition (prefix + surface), inlined so the registry derives from the prefix alone.
+		mappings.push({ surface, bank: `${config.bankPrefix}${surface}`, space });
+	}
+	mappings.push({ surface: "shared", bank: null, space: SHARED_SPACE });
+	return { version: 1, mappings };
+}
+
+/**
+ * Drift of `registry` against the surfaces/banks/spaces observed today.
+ * `observedBanks`/`observedSpaces` are what the planes actually hold; a bank
+ * or space with no registry row is unmapped and therefore unreachable.
+ */
+export function driftReport(
+	registry: SpaceRegistry,
+	surfaces: readonly string[],
+	config: Pick<HindsightConfig, "bankPrefix">,
+	observedBanks: readonly string[] = [],
+	observedSpaces: readonly string[] = [],
+): SpaceDrift {
+	const derived = derivedRegistry(surfaces, config);
+	const bySurface = new Map(registry.mappings.map((row) => [row.surface, row]));
+	const mismatched: SpaceDrift["mismatched"] = [];
+	const unmappedSurfaces: string[] = [];
+	for (const expected of derived.mappings) {
+		const found = bySurface.get(expected.surface);
+		if (found === undefined) {
+			unmappedSurfaces.push(expected.surface);
+		} else if (found.bank !== expected.bank || found.space !== expected.space) {
+			mismatched.push({
+				surface: expected.surface,
+				expectedBank: expected.bank,
+				expectedSpace: expected.space,
+				foundBank: found.bank,
+				foundSpace: found.space,
+			});
+		}
+	}
+	const mappedBanks = new Set(registry.mappings.map((row) => row.bank).filter((bank): bank is string => bank !== null));
+	const mappedSpaces = new Set(registry.mappings.map((row) => row.space));
+	const unmappedBanks = observedBanks.filter((bank) => !mappedBanks.has(bank));
+	const unmappedSpaces = observedSpaces.filter((space) => !mappedSpaces.has(space));
+	return {
+		mismatched,
+		unmappedSurfaces,
+		unmappedBanks,
+		unmappedSpaces,
+		clean: mismatched.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
+	};
+}
+
+/** The Anda space a Hindsight bank maps to, or null when the bank is unmapped (default-deny). */
+export function spaceForBank(registry: SpaceRegistry, bank: string): string | null {
+	return registry.mappings.find((row) => row.bank === bank)?.space ?? null;
+}
+
+/** The Hindsight bank a surface writes to, or null when unmapped. */
+export function bankForMappedSurface(registry: SpaceRegistry, surface: string): string | null {
+	return registry.mappings.find((row) => row.surface === surface)?.bank ?? null;
+}
+
+/**
+ * Cross-scope access, default-deny: a surface reaches its own space and the
+ * shared space, nothing else — and an unknown surface reaches nothing at all.
+ */
+export function canAccessSpace(registry: SpaceRegistry, surface: string, space: string): boolean {
+	const own = registry.mappings.find((row) => row.surface === surface);
+	if (own === undefined) return false;
+	return space === own.space || space === SHARED_SPACE;
+}
