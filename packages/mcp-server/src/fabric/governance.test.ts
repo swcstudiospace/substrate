@@ -193,7 +193,8 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 
 describe("audit records for bare probe successes (XFD-88)", () => {
 	test("a carried value or a non-probe outcome is a succeeded call; only a valueless probe is probed-ok", () => {
-		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "probed-ok" });
+		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "succeeded" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: undefined, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });

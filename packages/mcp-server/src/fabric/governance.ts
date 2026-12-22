@@ -154,7 +154,9 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 				const anyNamed = [...Object.values(facts.endpoints), facts.tei.endpointClass, facts.anda.endpointClass, facts.databend.endpointClass, facts.hindsightEndpoint, facts.lightragEndpoint].some((c) => c !== undefined && c !== null);
 				egress = anyNamed ? "unknown" : "unconfigured";
 			} else if (resource === "corpus") {
-				egress = "unconfigured";
+				// Disabled corpus with gathered evidence (readings, an unread reason, or quarantine/drift counts) may still be read via ingest roots: unknown, never unconfigured.
+				const hasEvidence = facts.corpus.unread !== null || Object.values(facts.corpus.readings).some((v) => v !== null) || facts.corpusQuarantine !== undefined || facts.corpusDrift !== undefined;
+				egress = hasEvidence ? "unknown" : "unconfigured";
 			} else {
 				// A configured store whose endpoint class the boot did not name has
 				// unknown egress: never invent a direct-internet classification.
@@ -188,16 +190,13 @@ export interface PlaneAuditRecord {
  */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
 	if (result.ok) {
-		const hasDefinedValue = "value" in result && (result as { value?: unknown }).value !== undefined;
-		if (hasDefinedValue) return { plane, outcome: "succeeded" };
-		const outcome = "outcome" in result ? (result as { outcome?: unknown }).outcome : undefined;
-		if (outcome === "probed") return { plane, outcome: "probed-ok" };
-		// An explicit `value: undefined` (a void call such as a publish) is a succeeded call, indistinguishable from a
-		// valueless probe only when no outcome names it; outcome `probed` above wins over it.
+		// A `value` key (even explicitly `undefined`, a void call) is a call result: PlaneCallResult always
+		// carries it and PlaneProbeResult never does, so its presence wins over any outcome field.
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		// No carried value and no outcome: a bare or extra-field (latency/state) result is a probe. Any named
-		// outcome (known or not, e.g. `published`/`pulled`/`deleted`) is a succeeded call, never a probe.
-		if (outcome === undefined) return { plane, outcome: "probed-ok" };
+		const outcome = "outcome" in result ? (result as { outcome?: unknown }).outcome : undefined;
+		// Only an explicit probe outcome is a probe. A bare `{ ok: true }` (or extra fields) with no outcome
+		// proves neither, so it records as a succeeded call rather than silently understating calls as probes.
+		if (outcome === "probed") return { plane, outcome: "probed-ok" };
 		return { plane, outcome: "succeeded" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };

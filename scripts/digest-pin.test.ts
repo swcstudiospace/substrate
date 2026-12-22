@@ -93,10 +93,11 @@ export function imageReferences(text: string): string[] {
 	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
 		if (line.startsWith("#") || line.startsWith("//")) continue;
-		const dockerRun = line.match(/\bdocker\s+run\b(.*)$/);
-		if (dockerRun?.[1]) {
+		for (const dockerRun of line.matchAll(/\bdocker\s+run\b/g)) {
+			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`) is its own run: its first positional is its image, even when bare.
+			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/;|&&|\|\||\|/)[0] ?? "";
 			let seenPositional = false;
-			const tokens = shellTokens(dockerRun[1]);
+			const tokens = shellTokens(segment);
 			for (let i = 0; i < tokens.length; i += 1) {
 				const raw = cleanToken(tokens[i] as string);
 				if (NON_IMAGE_FLAGS.has(raw.split("=")[0] as string)) { if (!raw.includes("=")) i += 1; continue; }
@@ -286,6 +287,13 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const separate = imageReferences("docker run --platform linux/amd64 myimage");
 		expect(separate).toContain("myimage");
 		expect(separate).not.toContain("linux/amd64");
+	});
+
+	test("a second docker run chained on one logical line is scanned as its own run, bare image included", () => {
+		const pin = "847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8";
+		expect(imageReferences(`docker run pinned@sha256:${pin}; docker run evilbare`)).toContain("evilbare");
+		expect(imageReferences("true && docker run evilbare")).toContain("evilbare");
+		expect(imageReferences(`docker run pinned@sha256:${pin} && docker run evilbare --rm`)).toContain("evilbare");
 	});
 
 	test("a payload variable without a slash or a tag is inventoried at its assignment", () => {
