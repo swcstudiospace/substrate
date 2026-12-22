@@ -47,6 +47,10 @@ function derivedSpaceFor(surface: string): string | null {
 	return surface === "shared" ? SHARED_SPACE : spaceForSurface(surface);
 }
 
+function derivedBankFor(surface: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): string | null {
+	return surface === "shared" ? null : bankForSurface(config, surface);
+}
+
 /** Parse the registry JSON defensively: malformed rows are dropped, never thrown. */
 export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	const empty: SpaceRegistry = { version: 1, mappings: [] };
@@ -163,21 +167,21 @@ export function driftReportFromEnv(
 }
 
 /** The Anda space a Hindsight bank maps to, or null when the bank is unmapped (default-deny). */
-export function spaceForBank(registry: SpaceRegistry, bank: string): string | null {
+export function spaceForBank(registry: SpaceRegistry, bank: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): string | null {
 	const matches = registry.mappings.filter((row) => row.bank === bank);
 	if (matches.length !== 1) return null;
 	const row = matches[0] as SpaceMapping;
-	// A tampered/duplicate row must not map a bank to an arbitrary space: the row's space must be the derived one for its surface.
-	if (row.space !== derivedSpaceFor(row.surface)) return null;
+	// A tampered/duplicate row must not map a bank to an arbitrary space: both halves must be the derived ones for its surface.
+	if (row.space !== derivedSpaceFor(row.surface) || row.bank !== derivedBankFor(row.surface, config)) return null;
 	return row.space;
 }
 
 /** The Hindsight bank a surface writes to, or null when unmapped. */
-export function bankForMappedSurface(registry: SpaceRegistry, surface: string): string | null {
+export function bankForMappedSurface(registry: SpaceRegistry, surface: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): string | null {
 	const matches = registry.mappings.filter((row) => row.surface === surface);
 	if (matches.length !== 1) return null;
 	const row = matches[0] as SpaceMapping;
-	if (row.space !== derivedSpaceFor(surface)) return null;
+	if (row.space !== derivedSpaceFor(surface) || row.bank !== derivedBankFor(surface, config)) return null;
 	return row.bank;
 }
 

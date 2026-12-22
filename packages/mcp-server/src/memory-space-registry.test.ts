@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { SURFACES } from "./types.ts";
 import {
+	bankForMappedSurface,
 	canAccessSpace,
 	derivedRegistry,
 	driftReport,
@@ -73,6 +74,21 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		expect(spaceForBank(parsed, "sub-omp")).toBe("sub-omp");
 		expect(spaceForBank(parsed, "sub-ghost-bank")).toBeNull();
+	});
+
+	test("a swapped-bank registry maps neither bank nor surface (bank half is validated)", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const swapped: SpaceRegistry = {
+			version: 1,
+			mappings: parsed.mappings.map((row) =>
+				row.surface === "omp" ? { ...row, bank: "sub-muse" } : row.surface === "muse" ? { ...row, bank: "sub-omp" } : row,
+			),
+		};
+		expect(spaceForBank(swapped, "sub-muse")).toBeNull();
+		expect(spaceForBank(swapped, "sub-omp")).toBeNull();
+		expect(bankForMappedSurface(swapped, "omp")).toBeNull();
+		expect(bankForMappedSurface(swapped, "muse")).toBeNull();
+		expect(bankForMappedSurface(parsed, "omp")).toBe("sub-omp");
 	});
 
 	test("malformed registry input parses to an empty registry, never throws", () => {
