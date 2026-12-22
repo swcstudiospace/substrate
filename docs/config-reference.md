@@ -631,9 +631,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_TEST_PG_URL` | secret-ref | none | scratch postgres URL | the live index tests are skipped. See `docs/ci.md` | scripts/verify.ts, mirror-smoke.ts | yes |
-| `SUBSTRATE_TEST_NATS_URL` | secret-ref | none | test NATS broker URL | the live NATS JetStream test is skipped. See `docs/ci.md` | scripts/verify.ts | no |
-| `SUBSTRATE_CONFORMANCE_REDIS_URL` | secret-ref | none | loopback redis URL | the live cache-conformance cases are skipped. See `docs/ci.md` | scripts/verify.ts | no |
-| `SUBSTRATE_CONFORMANCE_DRAGONFLY_URL` | secret-ref | none | loopback dragonfly URL | the live cache-conformance dragonfly cases are skipped. See `docs/ci.md` | scripts/verify.ts | no |
+| `SUBSTRATE_TEST_NATS_URL` | secret-ref | none | test NATS broker URL | the live NATS JetStream test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_CONFORMANCE_REDIS_URL` | secret-ref | none | loopback redis URL | the live cache-conformance cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_CONFORMANCE_DRAGONFLY_URL` | secret-ref | none | loopback dragonfly URL | the live cache-conformance dragonfly cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_SMOKE_REPO` | string | swcstudiospace/agent-substrate | owner/repo | the default repo. See `docs/grok-bot.md` | scripts/grok-connector-smoke.ts | yes |
 | `SUBSTRATE_REHEARSAL_OPERATOR_TOKEN` | secret-ref | none | harness-minted token | the dependent smoke falls back to SUBSTRATE_TOKEN. See `docs/rehearsal.md` | scripts/rehearsal.ts, skills-propose-smoke.ts | no |
 | `SUBSTRATE_REHEARSAL_PG_IMAGE` | string | postgres:16 | image reference | postgres:16. See `docs/rehearsal.md` | scripts/rehearsal.ts | no |
@@ -642,7 +642,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_REHEARSAL_SKILLS_REPO` | path | none | harness-owned | the skills smokes refuse to run. See `docs/rehearsal.md` | scripts/skills-sync-smoke.ts, skills-propose-smoke.ts | no |
 | `SUBSTRATE_REHEARSAL_SKILLS_STATE` | path | none | harness-owned | the skills smokes refuse to run. See `docs/rehearsal.md` | scripts/skills-sync-smoke.ts, skills-propose-smoke.ts | no |
 | `SUBSTRATE_REHEARSAL_TOKENS_DIR` | path | none | harness-owned | the smokes refuse to run. See `docs/rehearsal.md` | scripts/desktop-smoke.ts, skills-sync-smoke.ts | no |
-| `SUBSTRATE_REHEARSAL_NAME` | string | none | run name the rehearsal wrote to consumer.env | empty: the run-name comparison is skipped. See `docs/rehearsal.md` | scripts/docs-smoke.ts | no |
+| `SUBSTRATE_REHEARSAL_NAME` | string | none | run name the rehearsal wrote to consumer.env | empty: the run-name comparison is skipped and the verify skip note names it as an unset gate. See `docs/rehearsal.md` | scripts/docs-smoke.ts, scripts/verify.ts | yes |
 | `SUBSTRATE_REHEARSAL_DOCS_STATE_FILE` | path | none | file inside the rehearsal run directory | empty: the docs state is read as absent. See `docs/rehearsal.md` | scripts/docs-smoke.ts | no |
 | `SUBSTRATE_STANDIN_FIXTURE_URL` | string | none | recording stand-in endpoint recorded in the run state | empty: the docs smoke names no verifiable stand-in. See `docs/rehearsal.md` | scripts/docs-smoke.ts | no |
 | `SUBSTRATE_STANDIN_FIXTURE_READY` | toggle | none | 1 | empty: the recorded stand-in is not marked ready. See `docs/rehearsal.md` | scripts/docs-smoke.ts | no |

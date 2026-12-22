@@ -116,7 +116,9 @@ export function parseCatalogue(raw: unknown): Catalogue {
 
 /** Open HITL questions: Appendix B items with no `**Answered` marker. */
 export function openHitlItems(catalogueMarkdown: string): HitlItem[] {
-	const appendix = catalogueMarkdown.slice(catalogueMarkdown.indexOf("## Appendix B"));
+	const appendixStart = catalogueMarkdown.indexOf("## Appendix B");
+	if (appendixStart < 0) throw new Error("catalogue markdown has no '## Appendix B' heading");
+	const appendix = catalogueMarkdown.slice(appendixStart);
 	const items: HitlItem[] = [];
 	for (const line of appendix.split("\n")) {
 		const match = /^-\s+\*\*(Q\d+)\s+([^.]+)\./.exec(line);
@@ -134,10 +136,17 @@ export function openHitlItems(catalogueMarkdown: string): HitlItem[] {
 export function parkedItems(source: string, summaryText: string): ParkedItem[] {
 	const items: ParkedItem[] = [];
 	let inParked = false;
+	let parkedLevel = 0;
 	for (const rawLine of summaryText.split("\n")) {
 		const line = rawLine.trim();
-		if (line.startsWith("#")) {
-			inParked = /^#{1,6}\s.*parked/i.test(line);
+		const heading = /^(#{1,6})\s/.exec(line);
+		if (heading !== null) {
+			const level = heading[1]?.length ?? 0;
+			// A deeper sub-heading inside the parked section does not end it;
+			// only a heading at the parked heading's level or above does.
+			if (inParked && level > parkedLevel) continue;
+			inParked = /parked/i.test(line);
+			parkedLevel = level;
 			continue;
 		}
 		if (!inParked) continue;

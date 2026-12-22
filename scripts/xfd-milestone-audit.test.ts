@@ -39,6 +39,8 @@ describe("xfd milestone audit", () => {
 			{ id: "Q2", title: "Cloud accounts, regions, cost" },
 			{ id: "Q8", title: "Live windows" },
 		]);
+		// An absent appendix fails loudly instead of rendering zero open items.
+		expect(() => openHitlItems("# Catalogue\n\n- **Q1 X.** Text?")).toThrow("## Appendix B");
 	});
 
 	test("parked items are read only under a Parked heading", () => {
@@ -52,11 +54,15 @@ describe("xfd milestone audit", () => {
 			"| XFD-98 | local .planning only |",
 			"| XFD-100 | MF16 and NF21 owner-held |",
 			"",
+			"### Notes",
+			"",
+			"| XFD-101 | after a nested heading |",
+			"",
 			"## Proof commands",
 			"",
 			"| XFD-99 | generator test |",
 		].join("\n");
-		expect(parkedItems("138-quality-gates", summary).map((item) => item.id)).toEqual(["XFD-98", "XFD-100"]);
+		expect(parkedItems("138-quality-gates", summary).map((item) => item.id)).toEqual(["XFD-98", "XFD-100", "XFD-101"]);
 	});
 
 	test("parseCatalogue maps a missing linear key to null and rejects malformed features", () => {

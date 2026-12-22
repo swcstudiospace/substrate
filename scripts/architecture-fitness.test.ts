@@ -15,11 +15,16 @@
  *     listed with their reason.
  *
  * R5  A plane implementation file lives in `packages/mcp-server/src/planes/`.
- *     "Plane implementation" is defined from the tree: a non-test source file
- *     under `packages/mcp-server/src/` outside `planes/` whose basename stem
- *     carries a `plane`/`planes`/`dataplane` token, or equals the stem of a
- *     non-test file inside `planes/` (a second `nats.ts` outside the folder).
- *     Existing exceptions are listed with their reason; new ones fail.
+ *     "Plane implementation" is anchored to the `DataPlane` contract in
+ *     `planes/plane-kit.ts` (`implements DataPlane`, `extends PlaneCore`, or a
+ *     `DataPlane` annotation): a non-test file under
+ *     `packages/mcp-server/src/` outside `planes/` is flagged only when it
+ *     actually implements a plane AND its stem carries a
+ *     `plane`/`planes`/`dataplane` token or equals a `planes/` stem (a second
+ *     `nats.ts` outside the folder). A stem or token alone never flags a file,
+ *     so adding `planes/cache.ts` cannot flag the unrelated `src/cache.ts`.
+ *     Existing exceptions are listed with their reason; a new flagged file
+ *     fails, but a stale exception (rename/removal) does not.
  *     (R4 — the xstate server-import ban — is owned by phase 134, not here.)
  */
 import { describe, expect, test } from "bun:test";
@@ -107,15 +112,26 @@ function stemOf(rel: string): string {
 	return base.endsWith(".ts") ? base.slice(0, -3) : base;
 }
 
+/** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts). */
+const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\b/];
+
+function implementsDataPlane(path: string): boolean {
+	const text = readFileSync(path, "utf8");
+	return PLANE_IMPL_MARKERS.some((marker) => marker.test(text));
+}
+
 /**
  * R5 predicate: is this repo-relative path a plane implementation file
  * outside `planes/`? `planeStems` are the stems of the non-test files inside
  * `planes/` today, so the predicate follows the tree as planes are added.
+ * `implementsPlane` anchors the stem/token branches to files that actually
+ * implement a plane, so mere stem reuse outside `planes/` is not flagged.
  */
-function isPlaneImplementationOutsidePlanes(rel: string, planeStems: ReadonlySet<string>): boolean {
+function isPlaneImplementationOutsidePlanes(rel: string, planeStems: ReadonlySet<string>, implementsPlane: boolean): boolean {
 	if (!rel.startsWith("packages/mcp-server/src/")) return false;
 	if (rel.startsWith("packages/mcp-server/src/planes/")) return false;
 	if (rel.includes("/__fixtures__/")) return false;
+	if (!implementsPlane) return false;
 	const stem = stemOf(rel);
 	if (planeStems.has(stem)) return true;
 	return /(^|-)(plane|planes|dataplane)(-|$)/.test(stem);
@@ -187,17 +203,22 @@ describe("architecture fitness", () => {
 	test("R5: plane implementation files live in planes/, except the listed controllers and adapters", () => {
 		const planeStems = new Set(sourceFiles(PLANES, []).map((file) => stemOf(relPath(file))));
 		// Planted violations: the predicate catches a new plane file outside
-		// planes/ by token and by stem, and accepts the same names inside it.
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems)).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/kafka.ts", planeStems)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.ts", planeStems)).toBe(true);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/nats.ts", planeStems)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/kafka-plane.ts", planeStems)).toBe(false);
-		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", planeStems)).toBe(false);
+		// planes/ by token and by stem, accepts the same names inside it, and
+		// does not flag a stem/token match that implements no plane.
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/kafka.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.ts", planeStems, true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/nats.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/kafka-plane.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", planeStems, false)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", new Set(["cache"]), false)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, false)).toBe(false);
 		const found: string[] = [];
 		for (const file of files) {
 			const rel = relPath(file);
-			if (isPlaneImplementationOutsidePlanes(rel, planeStems)) found.push(rel);
+			const implementsPlane =
+				rel.startsWith("packages/mcp-server/src/") && !rel.startsWith("packages/mcp-server/src/planes/") && implementsDataPlane(file);
+			if (isPlaneImplementationOutsidePlanes(rel, planeStems, implementsPlane)) found.push(rel);
 		}
 		// Each exception predates R5 and is kept beside the code it serves; a
 		// new plane client must be created inside planes/ instead.
@@ -213,7 +234,9 @@ describe("architecture fitness", () => {
 			// Forget-to-Hindsight-delete adapter, kept beside pure memory-forget.ts.
 			"packages/mcp-server/src/memory-forget-plane.ts",
 		];
-		expect(sortedUnique(found)).toEqual(sortedUnique(allowed));
+		// Subset, not equality: a new flagged file fails, but a legitimate
+		// plane addition or a rename/removal of a listed exception does not.
+		expect(found.filter((rel) => !allowed.includes(rel))).toEqual([]);
 	});
 
 	test("R3: every source file that calls fetch bounds the call in the same file, except listed pass-throughs", () => {
