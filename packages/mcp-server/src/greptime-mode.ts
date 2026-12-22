@@ -49,7 +49,7 @@ export function assertGreptimeEnforceAllowed(
 ): void {
 	if (mode !== "enforce") return;
 	const row = greptimeEvidenceRow(evidenceRaw);
-	if (row !== null && recordedRows.some((recorded) => recorded.trim().toLowerCase() === row)) return;
+	if (row !== null && recordedRows.some((recorded) => greptimeEvidenceRow(recorded) === row)) return;
 	throw new Error(
 		"SUBSTRATE_RECALL_GREPTIME=enforce refused: no recorded shadow-soak evidence row (set SUBSTRATE_RECALL_GREPTIME_EVIDENCE to a row recorded in RECORDED_GREPTIME_SOAK_ROWS from the soak record, or set SUBSTRATE_RECALL_GREPTIME=on)",
 	);
