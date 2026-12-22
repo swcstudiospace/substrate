@@ -43,6 +43,13 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome.sources[1]?.ref).toBeUndefined();
 	});
 
+	test("F-4: malformed derived hits fail closed into a refused export, never a throw", () => {
+		for (const bad of [null, undefined, { bank: "b", id: "i", text: "t", related: [{ commit: 1 }] }, { bank: "b", id: "i", text: "t", related: [{}] }]) {
+			const refs = recallRefsOfHits([bad] as never);
+			expect(exportRecallProvenance(refs)).toMatchObject({ ok: false, reason: "invalid" });
+		}
+	});
+
 	test("oversize source count is refused whole, never truncated", () => {
 		const sources = Array.from({ length: RECALL_PROVENANCE_MAX_SOURCES + 1 }, (_, index) => ({
 			plane: "index",

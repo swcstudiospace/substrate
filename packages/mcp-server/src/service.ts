@@ -7056,7 +7056,8 @@ export class Substrate {
 				...(context.limit !== undefined ? { limit: context.limit } : {}),
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
-					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
+					// XFD-78: per-hit lag from entry freshness (`created` age) so a >1-day-old index hit is down-weighted/flagged stale on the real recall path, not only in tests.
+					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id, ...(Number.isFinite(Date.parse(entry.created)) ? { lagMs: Math.max(0, Date.now() - Date.parse(entry.created)) } : {}) })),
 					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank })),
 					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
 				},

@@ -121,8 +121,16 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 
 /** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */
 export function recallRefsOfHits(hits: readonly ProvenanceableHit[]): RecallSourceRef[] {
+	if (!Array.isArray(hits)) return [];
 	return hits.map((hit) => {
-		const related = hit.related?.[0];
+		// Fail closed like `exportRecallProvenance`: a malformed hit becomes an invalid source the exporter refuses whole, never a throw or an `undefined:undefined` ref.
+		if (hit === null || typeof hit !== "object" || typeof hit.bank !== "string" || typeof hit.id !== "string" || typeof hit.text !== "string") {
+			return { plane: "", id: "", text: "" };
+		}
+		const related = Array.isArray(hit.related) ? hit.related[0] : undefined;
+		if (related !== undefined && (related === null || typeof related !== "object" || typeof related.commit !== "string" || typeof related.source_path !== "string")) {
+			return { plane: "", id: "", text: "" };
+		}
 		return {
 			plane: hit.bank,
 			id: hit.id,

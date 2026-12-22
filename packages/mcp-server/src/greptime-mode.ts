@@ -15,7 +15,7 @@ export function parseGreptimeRecallMode(raw: string | undefined): GreptimeRecall
 }
 
 /** A soak-evidence row id shape: `MF7-SOAK-<YYYY-MM-DD>-<sha256hex>`. Format only — matching the shape proves nothing was recorded. */
-const EVIDENCE_ROW_RE = /^MF7-SOAK-\d{4}-\d{2}-\d{2}-[0-9a-f]{64}$/;
+const EVIDENCE_ROW_RE = /^MF7-SOAK-\d{4}-\d{2}-\d{2}-[0-9a-fA-F]{64}$/;
 
 /**
  * The soak evidence rows actually recorded for this promotion. Empty today:
@@ -30,7 +30,9 @@ export const RECORDED_GREPTIME_SOAK_ROWS: readonly string[] = [];
 /** The evidence row in `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` when its format is valid, or null when absent/malformed. Format only, not a recorded-row check. */
 export function greptimeEvidenceRow(raw: string | undefined): string | null {
 	const value = raw?.trim();
-	return value !== undefined && EVIDENCE_ROW_RE.test(value) ? value : null;
+	if (value === undefined || !EVIDENCE_ROW_RE.test(value)) return null;
+	// Normalize the sha256 hex to lowercase so an uppercase operator-recorded row matches the recorded registry.
+	return `${value.slice(0, -64)}${value.slice(-64).toLowerCase()}`;
 }
 
 /**
@@ -47,7 +49,7 @@ export function assertGreptimeEnforceAllowed(
 ): void {
 	if (mode !== "enforce") return;
 	const row = greptimeEvidenceRow(evidenceRaw);
-	if (row !== null && recordedRows.includes(row)) return;
+	if (row !== null && recordedRows.some((recorded) => recorded.trim().toLowerCase() === row)) return;
 	throw new Error(
 		"SUBSTRATE_RECALL_GREPTIME=enforce refused: no recorded shadow-soak evidence row (set SUBSTRATE_RECALL_GREPTIME_EVIDENCE to a row recorded in RECORDED_GREPTIME_SOAK_ROWS from the soak record, or set SUBSTRATE_RECALL_GREPTIME=on)",
 	);

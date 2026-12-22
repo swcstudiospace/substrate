@@ -241,7 +241,7 @@ describe("composeRecall composition", () => {
 		expect(result.statePath).toEqual(["idle", "loading", "degraded"]);
 	});
 
-	test("nexus not-configured with no hits is empty with no degraded reason (F-2)", async () => {
+	test("nexus not-configured with no hits is empty but keeps nexus_unavailable (F-3 contract)", async () => {
 		const { deps } = makeHarness({
 			nexusRecall: async () => ({ ok: false, reason: "not-configured" }),
 		});
@@ -250,7 +250,7 @@ describe("composeRecall composition", () => {
 
 		expect(result.state).toBe("empty");
 		expect(result.nexus).toBe("not-configured");
-		expect(result.degradedReasons).toEqual([]);
+		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
 		expect(result.hits).toEqual([]);
 		expect(result.statePath).toEqual(["idle", "loading", "empty"]);
 	});
@@ -492,7 +492,8 @@ describe("composeRecall persistence and identity", () => {
 		});
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "not-configured" });
-		expect(result.degradedReasons).toEqual([]);
+		expect(result.state).toBe("degraded");
+		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
 		expect(result.nexus).toBe("not-configured");
 	});
 
@@ -507,6 +508,18 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.source).toBe("index");
 		expect(result.hits[0]?.score).toBe(0.8);
 		expect(result.hits[0]?.stale).toBe(true);
+	});
+
+	test("F-1: a per-hit lagMs from the producing plane down-weights and flags stale without planeLagMs", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "fresh", "fresh text", 0.8)],
+			hindsight: async () => [{ ...hit("hindsight", "stale", "stale text", 0.8), lagMs: 2 * 86_400_000 }],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		const stale = result.hits.find((entry) => entry.source === "hindsight");
+		expect(stale?.score).toBeCloseTo(0.4);
+		expect(stale?.stale).toBe(true);
 	});
 
 	test("F-3: a >24.8-day finite deadline does not spuriously time out a fast plane", async () => {

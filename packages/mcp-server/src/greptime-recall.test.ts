@@ -31,6 +31,10 @@ describe("XFD-76 greptime promotion gate", () => {
 		expect(() => assertGreptimeEnforceAllowed("on", undefined)).not.toThrow();
 		expect(() => assertGreptimeEnforceAllowed("off", undefined)).not.toThrow();
 		expect(greptimeEvidenceRow(evidence)).toBe(evidence);
+		const upper = `MF7-SOAK-2026-12-22-${"A".repeat(64)}`;
+		expect(greptimeEvidenceRow(upper)).toBe(evidence);
+		expect(() => assertGreptimeEnforceAllowed("enforce", upper, [evidence])).not.toThrow();
+		expect(() => assertGreptimeEnforceAllowed("enforce", evidence, [upper])).not.toThrow();
 		expect(greptimeEvidenceRow("MF7-SOAK-2026-12-22-short")).toBeNull();
 	});
 });

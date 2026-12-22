@@ -132,6 +132,13 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.skippedPlanes).toContain("index");
 	});
 
+	test("F-6: a positive fractional topK clamps to at least 1 instead of skipping every plane", async () => {
+		const port = portServing((plane, query) => GOLDEN_RECALL_FIXTURES.find((e) => e.query === query)?.expected[plane] ?? []);
+		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 0.9);
+		expect(report.skippedPlanes).toEqual([]);
+		expect(report.perPlane.find((t) => t.plane === "index")?.queries).toBeGreaterThan(0);
+	});
+
 	test("F-3: a >24.8-day finite timeout does not spuriously skip a fast plane", async () => {
 		const port = portServing((plane, query) => GOLDEN_RECALL_FIXTURES.find((e) => e.query === query)?.expected[plane] ?? []);
 		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 5, 30 * 86_400_000);

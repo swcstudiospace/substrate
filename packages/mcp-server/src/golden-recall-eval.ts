@@ -145,7 +145,7 @@ export async function evaluateGoldenRecall(
 	topK: number = GOLDEN_RECALL_TOP_K,
 	timeoutMs: number = GOLDEN_RECALL_CALL_TIMEOUT_MS,
 ): Promise<GoldenEvalReport> {
-	const effectiveTopK = Number.isFinite(topK) && topK > 0 ? Math.floor(topK) : 0;
+	const effectiveTopK = Number.isFinite(topK) && topK > 0 ? Math.max(1, Math.floor(topK)) : 0;
 	// A misconfigured topK (≤0/NaN) makes hits impossible: skip/no-op whole rather than manufacturing regressions.
 	if (effectiveTopK === 0) {
 		return {

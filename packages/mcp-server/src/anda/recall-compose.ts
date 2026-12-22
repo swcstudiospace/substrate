@@ -24,7 +24,8 @@
  * Non-error recompositions are written back; a served-stale result is never re-stored (that would refresh its age).
  *
  * Degradation: a nexus that answers `not-configured` (or is unconfigured, absent a timeout) reports
- * `nexus: "not-configured"` with no degraded reason; any other nexus refusal, timeout, or rejecting port
+ * `nexus: "not-configured"` and adds `nexus_unavailable` (explicit contract: monitors keying on that
+ * marker/state must keep firing for a missing nexus); any other nexus refusal, timeout, or rejecting port
  * reports `nexus: "unavailable"` and adds `nexus_unavailable`; the other sources still answer. A throwing source adds `source_failed:<name>`. When hits exist alongside any degraded
  * reason the state is `degraded`; when no hits exist and at least one source (or the nexus) succeeded the state is
  * `empty` — degraded reasons are still populated, so an empty answer can be explained. `error` is reserved for
@@ -62,6 +63,8 @@ export interface SourceHit {
 	provenance: string | null;
 	/** XFD-72: the producing plane's own id for this hit, when it has one. */
 	id?: string;
+	/** XFD-78: this hit's plane sync lag in ms, when the producing plane reports it; stale when above the threshold. */
+	lagMs?: number;
 	/** XFD-77/78: every plane that contributed this merged hit; present only on a multi-source or id-carrying merge. */
 	sources?: RecallPlaneProvenance[];
 	/** XFD-78: true on the merged hit whenever any contributing plane was stale, even if the surviving hit came from a fresh plane. */
@@ -78,6 +81,8 @@ export interface RecallPlaneResult {
 export const RECALL_STALE_LAG_MS = 86_400_000;
 /** XFD-78: the score multiplier a stale plane's hits carry into the merge. */
 export const RECALL_STALE_SCORE_FACTOR = 0.5;
+/** XFD-72: default per-plane deadlines applied when a caller omits one, so no production fan-out is unbounded. Explicit `Infinity` opts a plane out. */
+export const RECALL_DEFAULT_PLANE_DEADLINES_MS: Record<RecallSourceName, number> = { anda: 5_000, index: 5_000, hindsight: 10_000, lightrag: 30_000 };
 
 /** The record of one composition run handed to `persistRun`. Counts and hashes only; no question text. */
 export interface RecallRunRecord {
@@ -119,7 +124,7 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
-	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent (or infinite) planes are unbounded, while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
+	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; an absent plane uses {@link RECALL_DEFAULT_PLANE_DEADLINES_MS} (infinite opts out), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
@@ -322,7 +327,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
 	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
-	const deadlines = input.planeDeadlinesMs ?? {};
+	const deadlines: Record<RecallSourceName, number> = {
+		anda: input.planeDeadlinesMs?.anda ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.anda,
+		index: input.planeDeadlinesMs?.index ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.index,
+		hindsight: input.planeDeadlinesMs?.hindsight ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.hindsight,
+		lightrag: input.planeDeadlinesMs?.lightrag ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.lightrag,
+	};
 	const nexusUnconfigured = deps.nexus.configured === false;
 	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
 		const raced = await withinDeadline(async () => {
@@ -367,7 +377,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			nexusUnconfigured || (nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured")
 				? "not-configured"
 				: "unavailable";
-		if (nexusStatus === "unavailable") degradedReasons.push("nexus_unavailable");
+		// Explicit contract (F-3): a missing nexus adds `nexus_unavailable` too, so degraded-state monitors keep firing.
+		degradedReasons.push("nexus_unavailable");
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
@@ -401,8 +412,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 
 	// XFD-78: a stale plane (lag above threshold) is down-weighted before the merge and flagged in provenance.
 	const staleLagMs = input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0 ? input.staleLagMs : RECALL_STALE_LAG_MS;
-	const isStalePlane = (plane: RecallSourceName): boolean => {
-		const lag = input.planeLagMs?.[plane];
+	const isStalePlane = (hit: SourceHit): boolean => {
+		const lag = input.planeLagMs?.[hit.source] ?? hit.lagMs;
 		return lag !== undefined && Number.isFinite(lag) && lag > staleLagMs;
 	};
 
@@ -413,7 +424,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		const normalized = normalizeText(hit.text);
 		if (normalized === "") continue;
 		const hash = sha256Hex(normalized);
-		const stale = isStalePlane(hit.source);
+		const stale = isStalePlane(hit);
 		const effective = stale ? { ...hit, score: hit.score * RECALL_STALE_SCORE_FACTOR } : hit;
 		const entry: RecallPlaneProvenance = { plane: hit.source, id: hit.id ?? null, hash, ...(stale ? { stale: true } : {}) };
 		const entryKey = `${hit.source}\u0000${entry.id ?? ""}`;
