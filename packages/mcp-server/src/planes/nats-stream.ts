@@ -161,15 +161,13 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 			// rebuilding from only the template fields would silently reset operator/broker settings outside the
 			// template. Strip only computed read-only fields (created/state/…) that streams.update rejects.
 			const { config: current } = await jsm.streams.info(name);
-			const merged: Record<string, unknown> = { ...(current as Record<string, unknown>), ...config };
-			for (const readOnly of ["created", "state", "cluster", "consumers", "messages", "first_seq", "last_seq", "consumer_count", "deleted"]) delete merged[readOnly];
+			const merged: Partial<StreamUpdateConfig> = { ...current };
+			Object.assign(merged, config);
+			merged.subjects = [...(merged.subjects ?? [])];
+			for (const readOnly of ["created", "state", "cluster", "consumers", "messages", "first_seq", "last_seq", "consumer_count", "deleted"]) delete (merged as Record<string, unknown>)[readOnly];
 			// Live payload shape: JetStream's streams.update takes a full StreamConfig including `name`
 			// (same shape as streams.add), so retain it; only computed read-only fields are omitted above.
-			// The merged broker config is `Record<string, unknown>` by construction, so it crosses into JetStream's
-			// typed update surface through `unknown`: `subjects` is normalized to a mutable `string[]` above, which the
-			// readonly template tuple type cannot represent.
-			const updateConfig = { ...merged, subjects: [...((merged.subjects as string[] | undefined) ?? [])] } as unknown as Partial<StreamUpdateConfig>;
-			await jsm.streams.update(name, updateConfig);
+			await jsm.streams.update(name, merged);
 		},
 	};
 }
