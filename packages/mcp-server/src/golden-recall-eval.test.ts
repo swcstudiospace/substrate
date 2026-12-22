@@ -1,0 +1,54 @@
+import { describe, expect, test } from "bun:test";
+import {
+	evaluateGoldenRecall,
+	GOLDEN_RECALL_FIXTURES,
+	type GoldenPlane,
+	type GoldenPlanePort,
+} from "./golden-recall-eval.ts";
+
+function portServing(serves: (plane: GoldenPlane, query: string) => readonly string[]): GoldenPlanePort {
+	return { topIds: async (plane, query) => serves(plane, query) };
+}
+
+describe("XFD-79 golden recall eval (report-only)", () => {
+	test("per-plane hit counts report over the fixed fixtures", async () => {
+		const port = portServing((plane, query) => {
+			const fixture = GOLDEN_RECALL_FIXTURES.find((entry) => entry.query === query);
+			return fixture?.expected[plane] ?? [];
+		});
+		const report = await evaluateGoldenRecall(port, {});
+		expect(report.regressions).toBe(0);
+		expect(report.findings).toEqual([]);
+		expect(report.perPlane.find((tally) => tally.plane === "index")).toMatchObject({ hits: 3, expected: 3, queries: 3 });
+		expect(report.perPlane.find((tally) => tally.plane === "greptime")).toMatchObject({ hits: 2, expected: 2, queries: 2 });
+	});
+
+	test("a drop below baseline is a labeled regression finding, not a silent pass", async () => {
+		const port = portServing(() => []);
+		const report = await evaluateGoldenRecall(port, { index: 3, hindsight: 2 });
+		expect(report.regressions).toBeGreaterThan(0);
+		const indexFinding = report.findings.find((finding) => finding.plane === "index");
+		expect(indexFinding?.kind).toBe("regression");
+		expect(indexFinding).toMatchObject({ baselineHits: 3, actualHits: 0 });
+	});
+
+	test("a down live twin leg skips clean: no finding, listed as skipped", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane, query) => {
+				if (plane === "lightrag") throw new Error("twin leg down");
+				const fixture = GOLDEN_RECALL_FIXTURES.find((entry) => entry.query === query);
+				return fixture?.expected[plane] ?? [];
+			},
+		};
+		const report = await evaluateGoldenRecall(port, { lightrag: 99 });
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")?.hits).toBe(0);
+	});
+
+	test("only the top K ids count as hits", async () => {
+		const port = portServing(() => ["noise-1", "noise-2", "noise-3", "noise-4", "noise-5", "idx-deploy-freeze"]);
+		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 5);
+		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(0);
+	});
+});

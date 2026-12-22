@@ -1,0 +1,65 @@
+import { describe, expect, test } from "bun:test";
+import {
+	exportRecallProvenance,
+	recallContentHash,
+	recallRefsOfHits,
+	RECALL_PROVENANCE_MAX_SOURCES,
+} from "./recall-provenance-export.ts";
+
+describe("XFD-80 provenance export for memory answers", () => {
+	test("each source carries plane, id, commit/file ref and the sha256 content hash", () => {
+		const outcome = exportRecallProvenance([
+			{ plane: "hindsight", id: "hind-1", ref: "abc1234:src/recall.ts", text: "deploy freeze notes" },
+			{ plane: "index", id: "idx-1", text: "deploy freeze notes" },
+		]);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]).toEqual({
+			plane: "hindsight",
+			id: "hind-1",
+			ref: "abc1234:src/recall.ts",
+			hash: recallContentHash("deploy freeze notes"),
+		});
+		expect(outcome.sources[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
+		expect(outcome.sources[1]?.ref).toBeUndefined();
+		expect(outcome.bytes).toBeGreaterThan(0);
+	});
+
+	test("derived hits export with bank as plane and the related commit/file as ref", () => {
+		const refs = recallRefsOfHits([
+			{ bank: "sub-omp", id: "doc-1", text: "shared memory", related: [{ commit: "deadbeef", source_path: "src/a.ts" }] },
+			{ bank: "sub-muse", id: "doc-2", text: "other memory" },
+		]);
+		const outcome = exportRecallProvenance(refs);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]).toMatchObject({ plane: "sub-omp", id: "doc-1", ref: "deadbeef:src/a.ts" });
+		expect(outcome.sources[1]?.ref).toBeUndefined();
+	});
+
+	test("oversize source count is refused whole, never truncated", () => {
+		const sources = Array.from({ length: RECALL_PROVENANCE_MAX_SOURCES + 1 }, (_, index) => ({
+			plane: "index",
+			id: `id-${index}`,
+			text: "text",
+		}));
+		const outcome = exportRecallProvenance(sources);
+		expect(outcome).toMatchObject({ ok: false, reason: "oversize" });
+	});
+
+	test("oversize serialized export is refused whole", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: "x".repeat(250), text: "t".repeat(20_000) }]);
+		// The hash is fixed-size, so force the byte cap via many max-length ids instead.
+		const many = exportRecallProvenance(
+			Array.from({ length: 50 }, (_, index) => ({ plane: "hindsight", id: `${index}-${"y".repeat(240)}`, ref: "z".repeat(250), text: "t" })),
+		);
+		expect(many.ok).toBe(false);
+		if (!many.ok) expect(many.reason).toBe("oversize");
+		expect(outcome.ok).toBe(true);
+	});
+
+	test("invalid sources (empty plane/id, overlong ref) are refused", () => {
+		expect(exportRecallProvenance([{ plane: "", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: "r".repeat(300), text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+	});
+});

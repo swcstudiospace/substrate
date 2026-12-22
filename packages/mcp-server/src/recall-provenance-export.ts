@@ -1,0 +1,103 @@
+/**
+ * XFD-80 (Phase 136): provenance export for memory recall answers.
+ *
+ * Each exported source carries plane, id, a commit/file ref when the hit
+ * carries one, and the sha256 content hash of its text (the T0 provenance
+ * hash shape). The export is bounded by the existing caps discipline — a
+ * maximum source count, a maximum field length, and a maximum total byte
+ * size — and an oversize export is REFUSED whole (`{ ok: false }`), never
+ * truncated into a silently shorter answer.
+ */
+import { createHash } from "node:crypto";
+import { redact } from "./redact.ts";
+
+/** The most sources one export may carry. */
+export const RECALL_PROVENANCE_MAX_SOURCES = 50;
+/** The longest one plane/id/ref field may be, characters. */
+export const RECALL_PROVENANCE_MAX_FIELD_CHARS = 256;
+/** The most bytes the serialized export may occupy. */
+export const RECALL_PROVENANCE_MAX_BYTES = 16_384;
+
+/** One source to export: its plane and id, an optional commit/file ref, and the text hashed. */
+export interface RecallSourceRef {
+	plane: string;
+	id: string;
+	/** A commit/file reference (e.g. `abc1234:src/file.ts`) when the hit carries one; omitted otherwise. */
+	ref?: string;
+	text: string;
+}
+
+/** One exported source: plane, id, ref when present, and the sha256 hex of the text. */
+export interface RecallProvenanceSource {
+	plane: string;
+	id: string;
+	ref?: string;
+	hash: string;
+}
+
+/** The export outcome: the sources, or the refusal (oversize or invalid) with its reason. */
+export type RecallProvenanceExport =
+	| { ok: true; sources: RecallProvenanceSource[]; bytes: number }
+	| { ok: false; reason: "oversize" | "invalid"; detail: string };
+
+/** The structural subset of a derived recall hit the export reads. */
+export interface ProvenueableHit {
+	bank: string;
+	id: string;
+	text: string;
+	related?: readonly { commit: string; source_path: string }[];
+}
+
+/** The sha256 hex of one source's text — the content hash every exported source carries. */
+export function recallContentHash(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function boundedField(value: string): string | null {
+	const clean = redact(value).trim();
+	return clean === "" || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS ? null : clean;
+}
+
+/**
+ * Export the provenance of one memory answer. Refuses (never truncates) when
+ * a source is invalid (empty/oversize plane or id), when there are more than
+ * {@link RECALL_PROVENANCE_MAX_SOURCES} sources, or when the serialized export
+ * exceeds {@link RECALL_PROVENANCE_MAX_BYTES}.
+ */
+export function exportRecallProvenance(sources: readonly RecallSourceRef[]): RecallProvenanceExport {
+	if (sources.length > RECALL_PROVENANCE_MAX_SOURCES) {
+		return { ok: false, reason: "oversize", detail: `${sources.length} sources exceed the ${RECALL_PROVENANCE_MAX_SOURCES} cap` };
+	}
+	const out: RecallProvenanceSource[] = [];
+	for (const source of sources) {
+		const plane = boundedField(source.plane);
+		const id = boundedField(source.id);
+		if (plane === null || id === null) {
+			return { ok: false, reason: "invalid", detail: "every source needs a non-empty plane and id within the field cap" };
+		}
+		const ref = source.ref === undefined ? undefined : boundedField(source.ref);
+		if (source.ref !== undefined && ref === null) {
+			return { ok: false, reason: "invalid", detail: "a source ref exceeds the field cap" };
+		}
+		const cleanRef: string | undefined = ref ?? undefined;
+		out.push({ plane, id, ...(cleanRef !== undefined ? { ref: cleanRef } : {}), hash: recallContentHash(source.text) });
+	}
+	const bytes = new TextEncoder().encode(JSON.stringify(out)).byteLength;
+	if (bytes > RECALL_PROVENANCE_MAX_BYTES) {
+		return { ok: false, reason: "oversize", detail: `${bytes} bytes exceed the ${RECALL_PROVENANCE_MAX_BYTES} cap` };
+	}
+	return { ok: true, sources: out, bytes };
+}
+
+/** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */
+export function recallRefsOfHits(hits: readonly ProvenueableHit[]): RecallSourceRef[] {
+	return hits.map((hit) => {
+		const related = hit.related?.[0];
+		return {
+			plane: hit.bank,
+			id: hit.id,
+			text: hit.text,
+			...(related !== undefined ? { ref: `${related.commit}:${related.source_path}` } : {}),
+		};
+	});
+}
