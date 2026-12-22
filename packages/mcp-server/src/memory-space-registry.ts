@@ -10,6 +10,7 @@
  * the shared space; an unmapped bank or space reaches nothing.
  */
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
+import { SURFACES } from "./types.ts";
 import { bankForSurface, hindsightBankPrefixFromEnv, type HindsightConfig } from "./planes/hindsight.ts";
 
 /** One registry row: a surface, its bank (null only for shared), and its space. */
@@ -43,7 +44,13 @@ function stringOrNull(value: unknown): string | null {
 	return typeof value === "string" && value !== "" && !/[\s\p{Cc}]/u.test(value) ? value : null;
 }
 
+/** Only surfaces the code declares (plus `shared`) derive anything: a well-formed but unknown name maps nothing. */
+function isKnownSurface(surface: string): boolean {
+	return surface === "shared" || (SURFACES as readonly string[]).includes(surface);
+}
+
 function derivedSpaceFor(surface: string): string | null {
+	if (!isKnownSurface(surface)) return null;
 	return surface === "shared" ? SHARED_SPACE : spaceForSurface(surface);
 }
 
@@ -195,8 +202,8 @@ export function canAccessSpace(registry: SpaceRegistry, surface: string, space: 
 	// Authorize against the derived space AND bank, not the registry file's claim: a
 	// tampered row must match both halves exactly. `shared` is the special
 	// SHARED_SPACE row (bank null), not a derived `sub-<surface>` row.
-	const derived = surface === "shared" ? SHARED_SPACE : spaceForSurface(surface);
-	const derivedBank = surface === "shared" ? null : bankForSurface(config, surface);
+	const derived = derivedSpaceFor(surface);
+	const derivedBank = derivedBankFor(surface, config);
 	if (derived === null || own.space !== derived || own.bank !== derivedBank) return false;
 	return space === derived || space === SHARED_SPACE;
 }
