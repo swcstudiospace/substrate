@@ -338,9 +338,10 @@ export class FabricOutbox {
 			// only inside the deadline (each write row-locks until commit; see DrainOptions.onShed).
 			let shedRecorded = 0;
 			for (const entry of shed) {
-				// No deadline break here: rows counted as shed during the scan (which may have outlived the
-				// deadline in peekPending) must still get their recorded error, up to the batch bound — otherwise
-				// they are counted as deferred yet never recorded, unlike the wrap path.
+				// Recording stops at the deadline (see DrainOptions.onShed): rows counted as shed during a scan
+				// that outlived the deadline stay counted but unrecorded, never costing batch extra round-trips
+				// past the drain budget.
+				if (this.clock() >= deadline) break;
 				if (shedRecorded >= batch) break;
 				if (entry.error === undefined) continue;
 				// Peeked shed ids are unlocked: re-claim (SKIP LOCKED) before recording, so a row a concurrent

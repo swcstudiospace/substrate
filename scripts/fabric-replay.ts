@@ -22,6 +22,8 @@ function parse(argv: string[]): { from: number; to: number; json: boolean } | nu
 		if (arg === "--dry-run") continue;
 		if (arg === "--json") json = true;
 		else if (arg === "--from" || arg === "--to") {
+			// A repeated range flag is ambiguous: refuse it as usage, as the CLI wrapper does.
+			if ((arg === "--from" && from !== null) || (arg === "--to" && to !== null)) return null;
 			// Decimal only: Number() would also accept 0x10, 1e3 and ""/undefined quirks the usage does not imply.
 			const raw = argv[++i];
 			if (raw === undefined || !/^[0-9]+$/.test(raw)) return null;

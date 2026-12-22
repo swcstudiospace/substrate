@@ -2244,7 +2244,6 @@ export class Substrate {
 	private readonly fabricSequenceGaps = new SequenceGapDetector();
 	/** XFD-05: periodic/shutdown flush of a gap recorded on the last publish before the relay goes idle. */
 	private sequenceGapTimer: ReturnType<typeof setInterval> | null = null;
-	private sequenceGapSink: Publish | null = null;
 	private sequenceGapFlushPromise: Promise<void> | null = null;
 	// phase-G8:begin
 	private readonly eventStream: StreamBackend | null;
@@ -8271,27 +8270,26 @@ export class Substrate {
 	/**
 	 * XFD-05 wiring on the production relay publish path: a payload carrying an aggregate id (`aggregate_id`,
 	 * `aggregate`, `graph_id` or `session_id`) plus a sequence number (`_seq`, `sequence` or `seq`) is fed to the
-	 * sequence-gap detector, and any pending counts-only gap alert flushes through the same sink after the publish
-	 * lands. Fail-soft: observing or flushing never breaks the publish itself. `handleDelivery` has no in-process
+	 * sequence-gap detector. The window-summarised alert is enqueued into the fabric outbox (never published
+	 * inline from a relay publish), so the derived subject passes through the OutboxShedGate on a later drain.
+	 * Fail-soft: observing or flushing never breaks the publish itself. `handleDelivery` has no in-process
 	 * pull consumer to wire into (no production loop calls `NatsPlane.pull`); it remains the consumer-side library.
 	 */
-	/** Flushes any pending gap alert through the relay sink; fail-soft and re-entrancy-guarded (timer + shutdown). */
+	/** Enqueues any pending window-summarised gap alert into the fabric outbox; fail-soft and re-entrancy-guarded (timer + shutdown). */
 	private async flushSequenceGaps(): Promise<void> {
-		if (this.sequenceGapSink === null) return;
-		// A caller that arrives mid-flush (timer, post-publish, or the shutdown flush in stopFabricDataplane)
+		if (this.fabricOutbox === null) return;
+		// A caller that arrives mid-flush (timer or the shutdown flush in stopFabricDataplane)
 		// awaits the in-flight flush instead of returning early, then flushes again for any gap that arrived
-		// after that flush peeked, so shutdown cannot null the sink or close the plane under a live publish.
-		// Loop instead of recursing: each awaited in-flight flush publishes at least the gap it peeked, and
-		// this caller then flushes again for any gap that arrived after that flush peeked.
+		// after that flush peeked.
 		while (this.sequenceGapFlushPromise !== null) {
 			await this.sequenceGapFlushPromise;
 		}
-		if (this.sequenceGapSink === null) return;
-		const sink = this.sequenceGapSink;
+		if (this.fabricOutbox === null) return;
+		const outbox = this.fabricOutbox;
 		const flushing = (async () => {
 			try {
 				await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
-					await sink(alertSubject, alert, key);
+					await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: key, subject: alertSubject, payload: alert }));
 				});
 			} catch (cause) {
 				process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
@@ -8306,10 +8304,10 @@ export class Substrate {
 	}
 
 	private withSequenceGapObservation(sink: Publish): Publish {
-		// The post-publish flush below alone strands a gap recorded on the last publish before the relay goes
-		// idle (or whose own publish/flush failed): no later publish arrives to flush it. A periodic timer (and
-		// the shutdown flush in stopFabricDataplane) guarantee it is eventually sent.
-		this.sequenceGapSink = sink;
+		// No flush from inside this publish: the alert is window-summarised and enqueued by the periodic
+		// timer (and the shutdown flush in stopFabricDataplane), so a slow alert never consumes the drain
+		// deadline after the main publish landed. A periodic timer (and the shutdown flush) guarantee a gap
+		// recorded on the last publish before the relay goes idle is eventually enqueued.
 		if (this.sequenceGapTimer === null) {
 			this.sequenceGapTimer = setInterval(() => {
 				void this.flushSequenceGaps();
@@ -8321,8 +8319,9 @@ export class Substrate {
 			const aggregate = [record?.aggregate_id, record?.aggregate, record?.graph_id, record?.session_id].find((value) => typeof value === "string" && value !== "");
 			const sequence = [record?._seq, record?.sequence, record?.seq].find((value) => Number.isSafeInteger(value) && (value as number) >= 0);
 			// Observe only after the sink lands: a failed fan-out publish leaves the row pending for retry, and
-			// recording/flushing first would deliver (and commit) the alert for a row that is later republished
-			// and re-observed, double-counting its gap.
+			// recording first would count the alert for a row that is later republished
+			// and re-observed, double-counting its gap. No flush here: the timer/shutdown flush enqueues the
+			// window-summarised alert into the outbox, outside this drain's deadline and transaction.
 			await sink(subject, payload, msgId);
 			if (typeof aggregate === "string" && aggregate !== "" && typeof sequence === "number") {
 				try {
@@ -8330,11 +8329,6 @@ export class Substrate {
 				} catch {
 					// Observation is telemetry; a bad sequence never breaks the publish.
 				}
-			}
-			try {
-				await this.flushSequenceGaps();
-			} catch (cause) {
-				process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
 			}
 		};
 	}
@@ -8361,14 +8355,12 @@ export class Substrate {
 		// phase-G19:end
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
-		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. Runs while the
-		// planes are still open — the captured sink may be the CDC FanOut holding the Redpanda publisher from
-		// extraPlanes, so flushing after extraPlanes.stop() would strand it; only NATS would still be open.
-		// The relay is stopped first so no publish races the flush. Fail-soft inside flushSequenceGaps.
+		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
+		// window-summarised alert into the durable outbox (the relay is stopped first so no publish races it);
+		// the row publishes on a later drain once shedding allows. Fail-soft inside flushSequenceGaps.
 		await this.flushSequenceGaps();
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
-		this.sequenceGapSink = null;
 		this.fabricFanOut = null;
 		await this.natsPlane?.close();
 		this.natsPlane = null;
