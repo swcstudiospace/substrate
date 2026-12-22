@@ -1,0 +1,33 @@
+{
+	"ledger_periods": [
+		{"id":1,"name":"period_start","type":"timestamptz","required":true},
+		{"id":2,"name":"period_end","type":"timestamptz","required":true},
+		{"id":3,"name":"grain","type":"string","required":true},
+		{"id":4,"name":"root","type":"string","required":true},
+		{"id":5,"name":"event_count","type":"long","required":true},
+		{"id":6,"name":"tx_sig","type":"string","required":false},
+		{"id":7,"name":"cluster","type":"string","required":false},
+		{"id":8,"name":"verdict","type":"string","required":false},
+		{"id":9,"name":"archive_sha256","type":"string","required":false},
+		{"id":10,"name":"archived_at","type":"timestamptz","required":false}
+	],
+	"ledger_events": [
+		{"id":1,"name":"session_id","type":"string","required":true},
+		{"id":2,"name":"ts","type":"timestamptz","required":true},
+		{"id":3,"name":"event_id","type":"string","required":true},
+		{"id":4,"name":"hash","type":"string","required":true},
+		{"id":5,"name":"prev","type":"string","required":true}
+	],
+	"recall_events": [
+		{"id":1,"name":"event_id","type":"string","required":true},
+		{"id":2,"name":"at","type":"timestamptz","required":true},
+		{"id":3,"name":"surface","type":"string","required":true},
+		{"id":4,"name":"query_hash","type":"string","required":true},
+		{"id":5,"name":"scope_kind","type":"string","required":true},
+		{"id":6,"name":"entries","type":"long","required":true},
+		{"id":7,"name":"derived","type":"long","required":true},
+		{"id":8,"name":"degraded","type":"long","required":true},
+		{"id":9,"name":"latency_ms","type":"long","required":true},
+		{"id":10,"name":"hybrid","type":"string","required":true}
+	]
+}

@@ -24,6 +24,7 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Implemented default-off; live promotion pending |
 | Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Implemented default-off; live promotion pending |
 | ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
+| Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
 
 ## The six services and where they live
 
@@ -349,6 +350,18 @@ Events added, all published straight to the NATS plane and only while `SUBSTRATE
 
 They do not pass through the outbox, so an envelope the broker did not take is logged or counted, not replayed. The `anchors` and
 `anda_decision_links` rows are the record.
+
+### Iceberg lakehouse over R2 (v1.19 phase 130, XFD-11 to XFD-20)
+
+ADR [0026](adr/0026-iceberg-catalog-and-writer.md), runbook [iceberg-lakehouse](runbooks/iceberg-lakehouse.md). Everything is off or unset by default, and the
+server never opens the catalog: `scripts/iceberg-lakehouse.ts` does.
+
+- **Role.** Derived and rebuildable. The period archive in the bucket stays the record; a period is re-verified before its rows are written.
+- **Tables.** `ledger_periods` (one row per archived day, and room for the anchored hours of XFD-68), `ledger_events` (the hash chain, no content), `recall_events` (a query
+  hash and counts). Columns only ever grow, by nullable ones: `fixtures/iceberg-schemas.json`.
+- **Readers.** Databend runs the `wh_v_ledger_chain` check over `ledger_events`; ClickHouse runs recall attribution over `recall_events`. Both are `SELECT` only.
+- **R2.** With `SUBSTRATE_R2_ENDPOINT` set the archive bucket is on R2 and the TTL gate also needs a bucket lock. `SUBSTRATE_R2_BUDGET_ALERT=on` adds an `r2` row of
+  call counts to `fabric_status`; it throttles nothing.
 
 ## v1.18 recall, cognition and analytics (phases 120-122)
 

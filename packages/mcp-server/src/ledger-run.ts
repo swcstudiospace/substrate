@@ -107,7 +107,7 @@ if (command.command === "coverage") {
 // export-period / verify-period: one UTC day through the archive bucket's ports, resolved and refused by periodPorts.
 if (command.command === "export-period" || command.command === "verify-period") {
 	const period = periodPorts(
-		{ bucket: config.fabricDataplane.ledgerArchiveBucket, prefix: config.fabricDataplane.ledgerArchivePrefix },
+		{ bucket: config.fabricDataplane.ledgerArchiveBucket, prefix: config.fabricDataplane.ledgerArchivePrefix, r2: config.fabricDataplane.r2 },
 		{ source: () => greptime },
 	);
 	if (!period.ok) exitUsage(period.refusal);

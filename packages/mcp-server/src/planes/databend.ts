@@ -47,6 +47,10 @@ export const WH_TABLES = ["wh_events", "wh_memory", "wh_graph_nodes", "wh_resour
 export const WH_VIEWS = ["wh_v_memory_recent", "wh_v_graph_open_leases", "wh_v_steering", "wh_v_loop_coverage", "wh_v_anda_formation_health", "wh_v_anchor_coverage", "wh_v_resource_usage", "wh_v_graph_blocked", "wh_v_error_burn", "wh_v_anda_recall_trend", "wh_v_ledger_chain", "wh_v_sync_lag", "wh_v_lease_turnover", "wh_v_docs_provenance_gap", "wh_v_anchor_event_gap", "wh_v_hindsight_bank_trend", "wh_v_anda_recall_sources", "wh_v_anda_sessions", "wh_v_anda_decisions_daily", "wh_v_swarm_handoffs", "wh_v_sync_dlq_trend", "wh_v_graph_progress", "wh_v_resource_stale", "wh_v_corpus_lag", "wh_v_anchor_trend", "wh_v_handoff_formation", "wh_v_anda_settlement_lag", "wh_v_anda_nexus_trend", "wh_v_anda_recall_perf", "wh_v_contradictions", "wh_v_memory_clusters", "wh_v_memory_health"] as const;
 export type WhView = (typeof WH_VIEWS)[number];
 
+/** The chain check behind `wh_v_ledger_chain` (WH-1), over any relation with `session_id, ts, event_id, hash, prev`: one row per event whose `prev` is not its predecessor's hash. */
+export const ledgerChainSql = (source: string): string =>
+	`SELECT session_id, ts, event_id, hash, prev, expected_prev FROM (SELECT session_id, ts, event_id, hash, prev, coalesce(lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id), '') AS expected_prev FROM ${source} WHERE hash <> '') AS chained WHERE prev <> expected_prev`;
+
 /** One search hit across the warehouse tables. Names and text only; never a URL or a credential. */
 export interface WarehouseHit {
 	kind: string;

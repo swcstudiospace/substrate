@@ -58,6 +58,8 @@ These run only when their variable names a scratch service, and skip with a prin
 | `SUBSTRATE_TEST_QDRANT_URL` | Qdrant REST | the in-memory fake and the server agree (`planes/qdrant.twin.test.ts`) |
 | `SUBSTRATE_TEST_CLICKHOUSE_URL` | ClickHouse HTTP; its default user may create databases | migration round trip and the telemetry rows (`clickhouse-twin.test.ts`), in a database it drops |
 | `SUBSTRATE_TEST_REDPANDA_PROXY_URL` | Redpanda HTTP Proxy, with the topic `fabric-telemetry.recall` created | redelivery and commit (`planes/redpanda.twin.test.ts`), and the telemetry test through a real broker |
+| `SUBSTRATE_TEST_ICEBERG_CATALOG_URL` with `SUBSTRATE_TEST_ICEBERG_S3_URL` | the catalog and bucket of `infra/iceberg-twin` (`http://127.0.0.1:18181`, `http://127.0.0.1:18333`) | write, read back, maintenance and the restore drill (`iceberg-lakehouse.twin.test.ts`), in a namespace of its own |
+| `SUBSTRATE_TEST_DATABEND_URL` | the twin's Databend (`http://127.0.0.1:18000`) | the ledger chain over Iceberg matches the warehouse table; the twin's ClickHouse (`http://127.0.0.1:18123`) does the same for recall telemetry |
 
 ### Code ratchet
 

@@ -21,6 +21,7 @@ import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
 import { hasAnchorGap } from "../loop-anchor-economics.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
+import { R2_BUDGET_WARN, R2_FREE_CLASS_A, R2_FREE_CLASS_B, type R2Usage } from "../r2.ts";
 import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
 	DB_PLANES,
@@ -109,7 +110,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(facts.r2 !== undefined ? { r2: facts.r2 } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -283,6 +284,25 @@ export function archiveRow(input: { read: ArchiveRead | "failed" | null }, check
 	const ageMs = Date.parse(checkedAt) - Date.parse(input.read.verifiedAt);
 	if (!Number.isFinite(ageMs)) return unknown;
 	return { ...base, state: "ok", lastVerifiedPeriod: input.read.period, ageS: Math.max(0, Math.round(ageMs / 1000)) };
+}
+/** The R2 operation row (XFD-19). Counts and limits only: no bucket, account, endpoint or key. */
+export interface R2StatusRow {
+	resource: "r2";
+	/** `degraded` once either class reached {@link R2_BUDGET_WARN} of the free monthly allowance. Report only: nothing is throttled. */
+	state: "ok" | "degraded" | "unconfigured";
+	classA: number;
+	classB: number;
+	classALimit: number;
+	classBLimit: number;
+	since: string | null;
+	source: "r2.counters";
+	checkedAt: string;
+}
+/** The R2 row: unconfigured with no R2 endpoint, else judged by the larger share of the two allowances. Pure. */
+export function r2Row(usage: R2Usage | null, checkedAt: string): R2StatusRow {
+	const { classA, classB, since } = usage ?? { classA: 0, classB: 0, since: null };
+	const share = Math.max(classA / R2_FREE_CLASS_A, classB / R2_FREE_CLASS_B);
+	return { resource: "r2", state: usage === null ? "unconfigured" : share >= R2_BUDGET_WARN ? "degraded" : "ok", classA, classB, classALimit: R2_FREE_CLASS_A, classBLimit: R2_FREE_CLASS_B, since, source: "r2.counters", checkedAt };
 }
 /** The devnet anchor row (XFD-67). Counts only: no root, signature or endpoint. */
 export interface AnchorStatusRow {

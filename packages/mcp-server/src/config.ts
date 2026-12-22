@@ -12,6 +12,7 @@ import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
+import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
@@ -2455,6 +2456,10 @@ export interface FabricDataplaneSettings {
 	ledgerArchiveBucket: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`: the key prefix the archive uses in that bucket. */
 	ledgerArchivePrefix: string;
+	/** The `SUBSTRATE_R2_*` settings (XFD-11): the archive bucket is on R2. Null with `SUBSTRATE_R2_ENDPOINT` unset, and Bun's S3 environment applies. */
+	r2: R2Settings | null;
+	/** `SUBSTRATE_R2_BUDGET_ALERT=on`: `fabric_status` carries the R2 operation counters (XFD-19). Report only. */
+	r2BudgetAlert: boolean;
 	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
 	ledgerDivergence: boolean;
 }
@@ -2524,6 +2529,16 @@ function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>):
 	}
 }
 
+/** The R2 settings; a bad endpoint or a missing key refuses boot, naming the variable only. */
+function loadR2SettingsForBoot(env: Record<string, string | undefined>): R2Settings | null {
+	try {
+		return loadR2Settings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
 /** The fabric dataplane settings. A NATS mode that is not off with no valid `SUBSTRATE_NATS_URL` refuses boot: the message names the variable only. */
 export function loadFabricDataplaneSettings(env: Record<string, string | undefined>): FabricDataplaneSettings {
 	const nats = parseNatsMode(env.SUBSTRATE_NATS);
@@ -2538,6 +2553,8 @@ export function loadFabricDataplaneSettings(env: Record<string, string | undefin
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
+		r2: loadR2SettingsForBoot(env),
+		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
 		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
 	};
 }

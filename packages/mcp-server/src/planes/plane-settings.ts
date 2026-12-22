@@ -2,7 +2,8 @@
  * The v1.18 plane flags, read once at boot (NF1, NF3, NF4, NF5, NF7, NF8). Every value is off or unset by default. A plane
  * whose mode is not off must name a valid URL: boot refuses otherwise, naming the variable and never echoing the value.
  */
-import { PlaneConfigError, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
+import { loadIcebergSettings } from "./iceberg.ts";
+import { type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
 export interface ExtraPlaneSettings {
 	qdrant: { mode: PlaneMode; url: string | null; apiKey: string | undefined };
@@ -24,8 +25,8 @@ export function loadExtraPlaneSettings(env: Record<string, string | undefined>):
 	const qdrantMode = parsePlaneMode("SUBSTRATE_QDRANT", env.SUBSTRATE_QDRANT);
 	const redpandaMode = parsePlaneMode("SUBSTRATE_REDPANDA", env.SUBSTRATE_REDPANDA);
 	const clickhouseMode = parsePlaneMode("SUBSTRATE_CLICKHOUSE", env.SUBSTRATE_CLICKHOUSE);
-	// XFD-68 builds the `ledger_periods` rows; the catalog that would hold them is phase 130 (XFD-12), so on is refused, never ignored.
-	if (parsePlaneMode("SUBSTRATE_ICEBERG", env.SUBSTRATE_ICEBERG) !== "off") throw new PlaneConfigError("SUBSTRATE_ICEBERG must be off: no Iceberg catalog is wired");
+	// The server opens no catalog: the lakehouse runs from `scripts/iceberg-lakehouse.ts`. A bad value still refuses boot here, so one shared env file cannot hold it unseen.
+	loadIcebergSettings(env);
 	return {
 		qdrant: { mode: qdrantMode, url: qdrantMode === "off" ? null : parsePlaneUrl("SUBSTRATE_QDRANT_URL", env.SUBSTRATE_QDRANT_URL), apiKey: nonEmpty(env.SUBSTRATE_QDRANT_API_KEY) },
 		redpanda: { mode: redpandaMode, proxyUrl: redpandaMode === "off" ? null : parsePlaneUrl("SUBSTRATE_REDPANDA_PROXY_URL", env.SUBSTRATE_REDPANDA_PROXY_URL) },

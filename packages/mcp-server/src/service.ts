@@ -356,6 +356,7 @@ import type { PlanHint } from "./plan-hint.ts";
 import { armBelief } from "./confidence-calibration.ts";
 import { anyRecallEnhance } from "./recall-enhance.ts";
 import { RecallEnhanceRuntime, type RecallEnhanceStats } from "./recall-enhance-runtime.ts";
+import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
@@ -2215,6 +2216,8 @@ export class Substrate {
 	private readonly retainOutbox: RetainOutbox;
 	// v1.17 phase 112 (fabric dataplane): null unless SUBSTRATE_FABRIC_OUTBOX is on and SUBSTRATE_NATS is not off; off builds and opens nothing.
 	private readonly natsMode: NatsMode;
+	/** XFD-19: the archive bucket's R2 calls from this process. */
+	private readonly r2Counters = new R2Counters();
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
@@ -2543,8 +2546,9 @@ export class Substrate {
 				gate: config.fabricDataplane.ledgerArchiveGate,
 				bucket: config.fabricDataplane.ledgerArchiveBucket,
 				prefix: config.fabricDataplane.ledgerArchivePrefix,
+				r2: config.fabricDataplane.r2,
 			},
-			{ source: () => this.greptime },
+			{ source: () => this.greptime, counters: this.r2Counters },
 		);
 		// v1.17: feed every successful period verification into the fabric's archive row (AC-MF5-4).
 		const gatedArchive = archiveGate.flag === "on" && "ports" in archiveGate ? { ...archiveGate, ports: { ...archiveGate.ports, onVerified: (period: string, verifiedAt: string) => this.recordArchiveVerified(period, verifiedAt) } } : archiveGate;
@@ -16646,6 +16650,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.config.fabricDataplane.r2BudgetAlert ? { r2Usage: () => (this.config.fabricDataplane.r2 === null ? null : this.r2Counters.read()) } : {}),
 			...(this.extraPlanes !== null ? { analyticsStats: () => this.extraPlanes?.analytics.stats() ?? null } : {}),
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),

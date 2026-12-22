@@ -27,7 +27,8 @@ describe("loadExtraPlaneSettings", () => {
 	});
 });
 
-test("Iceberg has no catalog yet: off and unset boot, anything else refuses naming the flag (XFD-68)", () => {
+test("the server's boot accepts a complete Iceberg setting and refuses a bad one by name, though it opens no catalog (XFD-12)", () => {
 	expect(() => loadExtraPlaneSettings({ SUBSTRATE_ICEBERG: "off" })).not.toThrow();
+	expect(() => loadExtraPlaneSettings({ SUBSTRATE_ICEBERG: "enforce", SUBSTRATE_ICEBERG_CATALOG_URL: "https://catalog.test/a/b" })).not.toThrow();
 	for (const mode of ["shadow", "enforce", "yes"]) expect(() => loadExtraPlaneSettings({ SUBSTRATE_ICEBERG: mode })).toThrow("SUBSTRATE_ICEBERG");
 });

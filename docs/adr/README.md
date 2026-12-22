@@ -22,6 +22,7 @@ code.
 | [0022](0022-vector-stream-olap-planes.md) | Qdrant, Redpanda and ClickHouse as derived, flag-off dataplanes beside NATS and Databend; no new authoritative store | Accepted (decision recorded; flags off, no deploy) | Phase 119 (NF1–NF9) |
 | [0023](0023-memory-fabric-intelligence-v118.md) | v1.18 recall on the vector plane, cognition (class tag, consolidation, hints, calibration), analytics on the stream and OLAP planes | Accepted (decision recorded; flags off, no deploy) | Phases 120–123 (NF10–NF30) |
 | [0024](0024-consolidated-data-plane.md) | Consolidated data plane: one bus (NATS), one warehouse (Databend), one telemetry store (GreptimeDB), one archive (Iceberg on R2); retires Redpanda/ClickHouse/Qdrant planes; GreptimeDB stays as telemetry | Accepted (decision recorded; phased, flag-gated) | Substrate 50 Phase 0 (P-SPE-39) |
+| [0026](0026-iceberg-catalog-and-writer.md) | Iceberg lakehouse: R2 Data Catalog as the catalog, a small writer of our own, the ledger archive as the source; derived, never the record | Accepted (decision recorded; flags off, nothing provisioned) | Phase 130 (XFD-11–XFD-20) |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.

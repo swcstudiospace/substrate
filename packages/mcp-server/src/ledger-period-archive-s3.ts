@@ -12,6 +12,7 @@
  */
 import { normalizePrefix, S3BlobStore, type S3Like } from "./blob-store-s3.ts";
 import type { ArchiveObjectStore } from "./ledger-period-archive.ts";
+import { createR2Client, type R2Counters, type R2Settings } from "./r2.ts";
 
 export type ArchiveStoreRule = "bad_key" | "io";
 
@@ -79,6 +80,10 @@ export interface BunS3ArchiveStoreOptions {
 	bucket: string;
 	/** Key prefix, default `ledger-archive/`. Manifests sit under it; event blobs sit under `<prefix>blobs/`. */
 	prefix?: string;
+	/** The R2 account to use instead of Bun's own S3 environment (XFD-11). Absent: the environment, as before. */
+	r2?: R2Settings | undefined;
+	/** Counts the calls sent to R2 (XFD-19). Used only with `r2`. */
+	counters?: R2Counters | undefined;
 }
 
 export interface BunS3ArchiveStores {
@@ -87,13 +92,13 @@ export interface BunS3ArchiveStores {
 }
 
 /**
- * The archive's manifest store and blob store over one `Bun.S3Client` for `bucket`. Credentials come from Bun's
- * standard S3 environment, which the client reads itself; nothing here reads, names or logs a credential value.
+ * The archive's manifest store and blob store over one S3 client for `bucket`: the R2 client when `r2` is set, else a
+ * `Bun.S3Client` on Bun's standard S3 environment, which it reads itself. Nothing here logs a credential value.
  * Build it only when `SUBSTRATE_LEDGER_ARCHIVE_GATE` is on.
  */
 export function createBunS3ArchiveStore(options: BunS3ArchiveStoreOptions): BunS3ArchiveStores {
 	const prefix = normalizePrefix(options.prefix ?? "ledger-archive/");
-	const client = new Bun.S3Client({ bucket: options.bucket });
+	const client = options.r2 !== undefined ? createR2Client(options.r2, options.bucket, options.counters) : new Bun.S3Client({ bucket: options.bucket });
 	return {
 		objects: new S3ArchiveObjectStore(client, { prefix }),
 		blobs: new S3BlobStore(client, { prefix: `${prefix}blobs/` }),

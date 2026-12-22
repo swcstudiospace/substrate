@@ -16,7 +16,8 @@ import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
-import type { AnchorStatusRow, ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
+import type { AnchorStatusRow, ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow, R2StatusRow } from "./status.ts";
+import type { R2Usage } from "../r2.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -136,6 +137,8 @@ export interface FabricStatus {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
+	/** The R2 operation row (XFD-19). Absent while `SUBSTRATE_R2_BUDGET_ALERT` is off. */
+	r2?: R2StatusRow;
 	/** The devnet anchor row (XFD-67): the gap in hours since the newest anchored hour. Absent when the anchors table was not read. */
 	anchor?: AnchorStatusRow;
 }
@@ -218,6 +221,8 @@ export interface FabricFacts {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
+	/** The R2 operation row (XFD-19). Absent while its flag is off. */
+	r2?: R2StatusRow;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -433,6 +438,8 @@ export interface FabricSources {
 	fabricOutbox?(): Promise<OutboxLagReading>;
 	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
 	archiveRead?(): Promise<ArchiveRead | null>;
+	/** The R2 calls this process counted (XFD-19), or null with no R2 endpoint set. Absent while the flag is off: no `r2` row is served. */
+	r2Usage?(): R2Usage | null;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */

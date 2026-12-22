@@ -1,0 +1,47 @@
+# The Iceberg twin (v1.19 phase 130, XFD-12): a REST catalog and an S3 bucket on loopback, standing in for R2 Data Catalog and R2.
+# Scratch only. Nothing here is installed, scheduled or reachable off the host, and the keys below are throwaway values that open
+# only this twin. Commands: docs/runbooks/iceberg-lakehouse.md, "Twin".
+#
+#   docker compose -p xfd130 -f infra/iceberg-twin/compose.yml up -d --wait                      catalog and bucket
+#   docker compose -p xfd130 -f infra/iceberg-twin/compose.yml --profile engines up -d --wait    ClickHouse and Databend as well
+#   docker compose -p xfd130 -f infra/iceberg-twin/compose.yml --profile engines down -v         remove everything
+services:
+  s3:
+    image: chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    container_name: xfd130-s3
+    command: ["server", "-dir=/data", "-ip=s3", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=128", "-volume.max=20", "-s3", "-s3.config=/etc/twin-s3.json"]
+    volumes: ["./s3.json:/etc/twin-s3.json:ro"]
+    ports: ["127.0.0.1:18333:8333"]
+    healthcheck:
+      # The bucket is made here, so healthy means a bucket that answers.
+      test: ["CMD-SHELL", "echo 's3.bucket.list' | weed shell -master=s3:9333 | grep -q lakehouse || (echo 's3.bucket.create -name lakehouse' | weed shell -master=s3:9333 && exit 1)"]
+      interval: 3s
+      timeout: 20s
+      retries: 30
+  catalog:
+    image: apache/iceberg-rest-fixture@sha256:8c410dd65cfff228f825625a89679c79819e26cb77c7bd57400887df700b167a
+    container_name: xfd130-catalog
+    depends_on: { s3: { condition: service_healthy } }
+    environment:
+      AWS_ACCESS_KEY_ID: twin-access
+      AWS_SECRET_ACCESS_KEY: twin-secret
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://lakehouse/warehouse
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://s3:8333
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    ports: ["127.0.0.1:18181:8181"]
+  clickhouse:
+    profiles: [engines]
+    image: clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+    container_name: xfd130-clickhouse
+    environment: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
+    ports: ["127.0.0.1:18123:8123"]
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"], interval: 3s, retries: 30 }
+  databend:
+    profiles: [engines]
+    image: datafuselabs/databend@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+    container_name: xfd130-databend
+    environment: { QUERY_DEFAULT_USER: twin, QUERY_DEFAULT_PASSWORD: twin-secret }
+    ports: ["127.0.0.1:18000:8000"]
+    healthcheck: { test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/health || curl -fsS http://127.0.0.1:8000/v1/health"], interval: 3s, retries: 40 }

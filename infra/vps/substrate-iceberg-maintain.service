@@ -1,0 +1,37 @@
+[Unit]
+Description=Agent Substrate Iceberg maintenance plan: list the snapshots to expire and the files to compact, changing nothing (substrate-iceberg-maintain.timer; staged, opt-in)
+Documentation=https://github.com/swcstudiospace/agent-substrate
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/agent-substrate/current/scripts/iceberg-lakehouse.ts
+
+[Service]
+Type=oneshot
+# --dry-run only (XFD-15): the plan goes to the journal. Applying it is an operator command, never this
+# unit: docs/runbooks/iceberg-lakehouse.md. With SUBSTRATE_ICEBERG off, the default, the command opens
+# nothing and exits 0. Staged, not installed.
+EnvironmentFile=-/etc/substrate/substrate.env
+WorkingDirectory=/opt/agent-substrate/current
+ExecStart=/root/.local/share/reflex/bun/bin/bun scripts/iceberg-lakehouse.ts maintain --dry-run
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=substrate-iceberg-maintain
+
+Slice=substrate.slice
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryMax=512M
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
