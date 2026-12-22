@@ -50,6 +50,15 @@ describe("placeRoute (XFD-22)", () => {
 		}
 	});
 
+	test("a caller policy cannot widen past its class or today's placement ceiling", () => {
+		// Mismatched class: an index-read policy must not route presence reads to a cloud store.
+		expect(placeRoute(today("presence"), ALL_UP, { policy: { dataClass: "index-read", residency: "derived-cloud-ok", stores: ["timescaledb-cloud", "dragonfly"] } }).stores).toEqual(["dragonfly"]);
+		// Presence is local-only in PLACEMENT, so even a cloud-ok policy naming spacetimedb-cloud stays local.
+		expect(placeRoute(today("presence"), ALL_UP, { policy: { dataClass: "presence", residency: "cloud-ok", stores: ["spacetimedb-cloud", "dragonfly"] } })).toEqual({ dataClass: "presence", stores: ["dragonfly"], reason: "local-only" });
+		// index-read's ceiling is derived-cloud-ok, so a cloud-ok policy still keeps writes local.
+		expect(placeRoute(today("index-read"), ALL_UP, { access: "write", policy: { dataClass: "index-read", residency: "cloud-ok", stores: ["timescaledb-cloud", "timescaledb"] } }).reason).toBe("local-writes");
+	});
+
 	test("a cloud store already in the incoming route is dropped for a local-only class", () => {
 		expect(placeRoute({ dataClass: "ledger", stores: ["databend-cloud", "greptime"] }, ALL_UP)).toEqual({ dataClass: "ledger", stores: ["greptime"], reason: "local-only" });
 	});

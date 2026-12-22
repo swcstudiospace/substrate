@@ -32,7 +32,14 @@ export function assertIndexRead(text: string): void {
 	if (REFUSED_WORDS.test(bare)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
 }
 
-/** A client that checks every tagged or `unsafe` statement and refuses the rest of the client surface (`begin`, `reserve`, `options`, ...). */
+/** Client methods that would start/commit a transaction, pin a connection or send a prepared statement past the guard. */
+const MUTATING_SQL = new Set(["begin", "reserve", "close", "file", "query"]);
+
+/**
+ * A client that checks every tagged or `unsafe` statement and refuses the mutating client surface (`begin`, `reserve`, ...).
+ * Symbols and other metadata pass through to the target: Bun and Node touch `Symbol.toPrimitive`, inspect symbols and
+ * similar properties on a legitimate read, and refusing them would break reads that never write.
+ */
 export function readOnlySql(sql: SQL): SQL {
 	return new Proxy(sql, {
 		apply(target, self, args: unknown[]) {
@@ -48,7 +55,10 @@ export function readOnlySql(sql: SQL): SQL {
 					return target.unsafe(text, params);
 				};
 			}
-			throw new CloudWriteRefused(`the client's ${String(property)} is not available`);
+			if (typeof property === "string" && MUTATING_SQL.has(property)) {
+				throw new CloudWriteRefused(`the client's ${property} is not available`);
+			}
+			return Reflect.get(target, property, target);
 		},
 	});
 }

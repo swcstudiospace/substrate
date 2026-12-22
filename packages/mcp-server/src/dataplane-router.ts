@@ -131,10 +131,16 @@ export function placeRoute(
 	const { dataClass } = route;
 	const policy = options.policy ?? PLACEMENT[dataClass];
 	const stores = route.stores.filter((store) => !isCloudStore(store));
-	if (policy.residency === "local-only" || isAuthoritative(dataClass)) return { dataClass, stores, reason: "local-only" };
-	const candidates = policy.stores.filter(isCloudStore);
+	// A caller-supplied policy is only trusted for its own class, and today's placement for the class is the ceiling:
+	// a policy may narrow residency or stores, never widen them past what PLACEMENT allows the class.
+	const ceiling = PLACEMENT[dataClass];
+	if (policy.dataClass !== dataClass) return { dataClass, stores, reason: "local-only" };
+	const rank = (residency: Residency): number => (residency === "local-only" ? 0 : residency === "derived-cloud-ok" ? 1 : 2);
+	const residency = rank(policy.residency) < rank(ceiling.residency) ? policy.residency : ceiling.residency;
+	if (residency === "local-only" || isAuthoritative(dataClass)) return { dataClass, stores, reason: "local-only" };
+	const candidates = policy.stores.filter(isCloudStore).filter((store) => ceiling.stores.includes(store));
 	if (candidates.length === 0) return { dataClass, stores, reason: "no-cloud-store" };
-	if (options.access === "write" && policy.residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
+	if (options.access === "write" && residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
 	const up = candidates.filter((store) => cloud[store] === "ok");
 	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };
 	return { dataClass, stores: [...up, ...stores], reason: "cloud-ok" };

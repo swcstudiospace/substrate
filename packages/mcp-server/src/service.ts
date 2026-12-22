@@ -2636,9 +2636,12 @@ export class Substrate {
 		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
 		const localWarehouse = createDatabendClient(config.databend, { fetch: this.databendFetch });
 		const hosted = config.cloudPlanes.databend;
-		if (config.databend !== null && hosted !== null && hosted.mode === "enforce") {
-			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: stores?.databendCloudFetch ?? fetch });
+		if (config.databend !== null && hosted !== null && hosted.mode !== "off") {
 			const { timeoutMs } = config.databend;
+			// The twin goes through the shared databend gate like the local warehouse, so its breaker sheds and counts it.
+			const twinFetch = gatedFetch(this.planes.gate("databend"), stores?.databendCloudFetch ?? fetch, databendOp);
+			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: twinFetch });
+			// Shadow constructs the plane too, probe-only: it is probed and reported, but reads stay local until enforce.
 			this.databendCloud = new CloudPlane({
 				name: "databend-cloud",
 				mode: hosted.mode,
@@ -2649,7 +2652,7 @@ export class Substrate {
 				},
 				closePort: async () => {},
 			});
-			this.databendClient = withWarehouseCloud(localWarehouse, twin, this.databendCloud, timeoutMs);
+			this.databendClient = hosted.mode === "enforce" ? withWarehouseCloud(localWarehouse, twin, this.databendCloud, timeoutMs) : localWarehouse;
 		} else {
 			this.databendCloud = null;
 			this.databendClient = localWarehouse;

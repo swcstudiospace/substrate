@@ -267,7 +267,7 @@ describe("XFD-28: a hosted store that goes dark leaves the local answers standin
 		expect(calls).toBe(before);
 	});
 
-	test("databend-cloud: shadow never reads the twin", async () => {
+	test("databend-cloud: shadow probes and reports the twin but never reads it", async () => {
 		let calls = 0;
 		const { substrate } = serviceWith(
 			{ DATABEND_URL: "http://127.0.0.1:1", DATABEND_CLOUD_URL: "http://127.0.0.1:2", SUBSTRATE_DATABEND: "shadow" },
@@ -280,9 +280,12 @@ describe("XFD-28: a hosted store that goes dark leaves the local answers standin
 			},
 		);
 		substrate.startCloudPlanes();
+		await Bun.sleep(5);
+		expect(calls).toBeGreaterThan(0);
+		expect(await cloudRowsOf(substrate)).toMatchObject([{ resource: "databend-cloud", mode: "shadow" }]);
+		const probed = calls;
 		await substrate.warehouseSearch({ query: "x" });
-		expect(calls).toBe(0);
-		expect(await cloudRowsOf(substrate)).toEqual([]);
+		expect(calls).toBe(probed);
 	});
 
 	test("dragonfly-cloud: a server that accepts and never answers costs one deadline, the loader answers, and the row is degraded", async () => {
