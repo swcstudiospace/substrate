@@ -16,27 +16,31 @@
  * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
  *     statically known import outside a future `packages/ui/**` package
  *     fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
- *     `.mjs`/`.cjs`, test files included, `.d.ts` excluded) anywhere in the
- *     tree — `packages/`, `scripts/`, `tools/`, the repo root, or any other
- *     top-level package — and so does an `xstate`/`@xstate/*` entry in any
- *     dependency field (`dependencies`, `devDependencies`,
- *     `peerDependencies`, `optionalDependencies`, `bundledDependencies`,
- *     `bundleDependencies`, `overrides`, `pnpm.overrides`, `catalog`,
- *     `catalogs`, `workspaces.catalog(s)`) of any `package.json` in the
- *     tree, or in `catalog`/`catalogs`/`overrides` of any
- *     `pnpm-workspace.yaml`, outside `packages/ui/`. Statically known
- *     covers literal/concatenated/template specifiers, specifiers held by
- *     an in-scope `const` or never-reassigned `let`/`var`, unshadowed
- *     `require` (including `const`/`let` aliases of it), and
- *     `createRequire(…)(…)` calls. It does not cover parameter-derived,
- *     reassigned, or otherwise computed/member-expression specifiers, so
- *     R4 is a gate on statically resolvable forms, not a proof against
- *     deliberately obfuscated dynamic loading. The allowlist is empty: no
- *     UI package exists yet, so the count is zero.
+ *     `.mjs`/`.cjs`/`.d.ts`, test files included) anywhere in the tree —
+ *     `packages/`, `scripts/`, `tools/`, the repo root, any other
+ *     top-level package, and hidden (dot-prefixed) directories — except
+ *     `node_modules/` and VCS metadata (`.git`/`.hg`/`.svn`) — and so
+ *     does an `xstate`/`@xstate/*` entry in any dependency field
+ *     (`dependencies`, `devDependencies`, `peerDependencies`,
+ *     `optionalDependencies`, `bundledDependencies`, `bundleDependencies`,
+ *     `overrides`, `pnpm.overrides`, `resolutions`, `catalog`, `catalogs`,
+ *     `workspaces.catalog(s)`) of any `package.json` in the tree, or in
+ *     `catalog`/`catalogs`/`overrides` of any `pnpm-workspace.yaml`,
+ *     outside `packages/ui/`. Statically known covers
+ *     literal/concatenated/template specifiers, specifiers held by an
+ *     in-scope `const` or never-reassigned `let`/`var`, unshadowed
+ *     `require` (including `const`/`let` aliases of it), and direct
+ *     `createRequire(…)(…)` calls (bare `createRequire`, or one imported
+ *     directly from `node:module`/`module`; a `createRequire` re-exported
+ *     through another module is not tracked). It does not cover
+ *     parameter-derived, reassigned, or otherwise computed/member-expression
+ *     specifiers, so R4 is a gate on statically resolvable forms, not a
+ *     proof against deliberately obfuscated dynamic loading. The allowlist
+ *     is empty: no UI package exists yet, so the count is zero.
  */
 import { describe, expect, test } from "bun:test";
 import ts from "typescript";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -63,20 +67,44 @@ function sourceFiles(dir: string, out: string[]): string[] {
 
 const R4_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
-/** R4 scans every JS/TS extension (test files included; `.d.ts` excluded). */
+/**
+ * R4 skips only `node_modules` and VCS metadata. Hidden (dot-prefixed)
+ * directories and `dist`/`coverage` are scanned, so they cannot hide an
+ * import; symlinked directories are visited once per real path.
+ */
+const R4_SKIPPED_DIRS: Record<string, true> = { node_modules: true, ".git": true, ".hg": true, ".svn": true };
+
+/** R4 scans every JS/TS extension, test files and `.d.ts` included. */
 function isR4SourcePath(path: string): boolean {
 	const lower = path.toLowerCase();
-	if (lower.endsWith(".d.ts")) return false;
 	return R4_SOURCE_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
+/** Real path of `path`, or undefined when it cannot be resolved. */
+function tryRealpath(path: string): string | undefined {
+	try {
+		return realpathSync(path);
+	} catch {
+		return undefined;
+	}
+}
+
 /** Every R4-scanned source file in the tree, from the repo root down. */
-function r4SourceFiles(dir: string, out: string[]): string[] {
+function r4SourceFiles(dir: string, out: string[], seen: Set<string> = new Set()): string[] {
+	if (seen.size === 0) {
+		const root = tryRealpath(dir);
+		if (root !== undefined) seen.add(root);
+	}
 	for (const name of readdirSync(dir)) {
-		if (name.startsWith(".") || SKIPPED_DIRS[name] === true) continue;
+		if (R4_SKIPPED_DIRS[name] === true) continue;
 		const path = join(dir, name);
 		if (statSync(path).isDirectory()) {
-			r4SourceFiles(path, out);
+			const real = tryRealpath(path);
+			if (real !== undefined) {
+				if (seen.has(real)) continue;
+				seen.add(real);
+			}
+			r4SourceFiles(path, out, seen);
 			continue;
 		}
 		if (isR4SourcePath(path)) out.push(path);
@@ -145,11 +173,19 @@ function sortedUnique(values: Iterable<string>): string[] {
  * the shim's own import site instead.
  */
 function isXStateSpecifier(spec: string): boolean {
-	let normalized = spec.split("\\").join("/");
-	try {
-		normalized = decodeURIComponent(normalized);
-	} catch {
-		normalized = normalized.replace(/%2f/gi, "/").replace(/%5c/gi, "/");
+	// Decode repeatedly (double-encoded forms) and split backslashes after
+	// each decode, so `%5c` becomes a path separator it can match on.
+	let normalized = spec;
+	for (let i = 0; i < 5; i++) {
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(normalized);
+		} catch {
+			decoded = normalized.replace(/%2f/gi, "/").replace(/%5c/gi, "/");
+		}
+		decoded = decoded.split("\\").join("/");
+		if (decoded === normalized) break;
+		normalized = decoded;
 	}
 	const core = normalized.split(/[?#]/)[0] ?? normalized;
 	if (core === "xstate" || core.startsWith("xstate/") || core.startsWith("@xstate/")) return true;
@@ -164,7 +200,7 @@ function isXStateSpecifier(spec: string): boolean {
 
 /** The one path where XState may live (ADR 0025); the package does not exist yet. */
 function isUiPackagePath(rel: string): boolean {
-	const normalized = rel.split("\\").join("/");
+	const normalized = rel.split("\\").join("/").replace(/^\.\//, "");
 	return normalized === "packages/ui" || normalized.startsWith("packages/ui/");
 }
 
@@ -507,6 +543,7 @@ function xstateDependencyViolations(entries: readonly { rel: string; manifest: u
 		for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) collectMapDeps(found, entry.rel, field, manifest[field]);
 		for (const field of ["bundledDependencies", "bundleDependencies"]) collectArrayDeps(found, entry.rel, field, manifest[field]);
 		collectOverrideDeps(found, entry.rel, "overrides", manifest.overrides);
+		collectOverrideDeps(found, entry.rel, "resolutions", manifest.resolutions);
 		if (isRecord(manifest.pnpm)) {
 			collectOverrideDeps(found, entry.rel, "pnpm.overrides", manifest.pnpm.overrides);
 			collectMapDeps(found, entry.rel, "pnpm.catalog", manifest.pnpm.catalog);
@@ -528,15 +565,26 @@ function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: st
 	for (const entry of entries) {
 		if (isUiPackagePath(entry.rel)) continue;
 		let section: string | undefined;
+		let catalogIndent: number | undefined;
 		for (const line of entry.text.split("\n")) {
 			const trimmed = line.trim();
 			if (trimmed === "" || trimmed.startsWith("#")) continue;
 			const indent = line.length - line.trimStart().length;
 			if (indent === 0) {
 				section = /^(catalog|catalogs|overrides):/.exec(trimmed)?.[1];
+				catalogIndent = undefined;
 				continue;
 			}
-			if (section === undefined || (section === "catalogs" && indent < 4)) continue;
+			if (section === undefined) continue;
+			if (section === "catalogs") {
+				// Catalog names sit at the first indented level (any width,
+				// tabs included); dependencies sit deeper than their name.
+				if (catalogIndent === undefined) {
+					catalogIndent = indent;
+					continue;
+				}
+				if (indent <= catalogIndent) continue;
+			}
 			const match = /^@xstate\/[^\s:]+/.exec(trimmed) ?? /^xstate(?:\/[^\s:]+)?(?=[\s:])/.exec(trimmed) ?? /^-\s+(@xstate\/[^\s]+|xstate(?:\/[^\s]+)?)\s*$/.exec(trimmed);
 			const name = match?.[1] ?? match?.[0];
 			if (name !== undefined && isXStateSpecifier(name)) found.push(`${entry.rel} -> ${section}.${name}`);
@@ -545,12 +593,21 @@ function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: st
 	return sortedUnique(found);
 }
 
-function treePathsNamed(dir: string, fileName: string, out: string[]): string[] {
+function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<string> = new Set()): string[] {
+	if (seen.size === 0) {
+		const root = tryRealpath(dir);
+		if (root !== undefined) seen.add(root);
+	}
 	for (const name of readdirSync(dir)) {
-		if (name.startsWith(".") || SKIPPED_DIRS[name] === true) continue;
+		if (R4_SKIPPED_DIRS[name] === true) continue;
 		const path = join(dir, name);
 		if (statSync(path).isDirectory()) {
-			treePathsNamed(path, fileName, out);
+			const real = tryRealpath(path);
+			if (real !== undefined) {
+				if (seen.has(real)) continue;
+				seen.add(real);
+			}
+			treePathsNamed(path, fileName, out, seen);
 			continue;
 		}
 		if (name === fileName) out.push(path);
@@ -739,6 +796,7 @@ describe("architecture fitness", () => {
 				{ rel: "tools/x/package.json", manifest: { bundledDependencies: ["xstate"] } },
 				{ rel: "tools/y/package.json", manifest: { bundleDependencies: ["@xstate/vue"] } },
 				{ rel: "package.json", manifest: { overrides: { foo: { xstate: "^5.0.0" } } } },
+				{ rel: "package.json", manifest: { resolutions: { xstate: "5" } } },
 				{ rel: "package.json", manifest: { pnpm: { overrides: { "@xstate/react": "^5.0.0" } } } },
 				{ rel: "package.json", manifest: { catalog: { xstate: "^5.0.0" } } },
 				{ rel: "package.json", manifest: { catalogs: { default: { "@xstate/react": "^5.0.0" } } } },
@@ -752,6 +810,7 @@ describe("architecture fitness", () => {
 			"package.json -> catalogs.default.@xstate/react",
 			"package.json -> devDependencies.@xstate/react",
 			"package.json -> overrides.xstate",
+			"package.json -> resolutions.xstate",
 			"package.json -> pnpm.overrides.@xstate/react",
 			"package.json -> workspaces.catalog.xstate",
 			"packages/cli/package.json -> optionalDependencies.@xstate/react",
@@ -766,8 +825,16 @@ describe("architecture fitness", () => {
 			xstatePnpmWorkspaceViolations([
 				{ rel: "pnpm-workspace.yaml", text: ["packages:", "  - 'packages/*'", "catalog:", "  xstate: ^5.0.0", "catalogs:", "  default:", "    @xstate/react: ^5.0.0", "overrides:", "  foo:", "    xstate: ^5.0.0", ""].join("\n") },
 				{ rel: "packages/ui/pnpm-workspace.yaml", text: "catalog:\n  xstate: ^5.0.0\n" },
+				// Non-4-space indents (3-space deps, tab-indented catalogs) still flag.
+				{ rel: "pnpm-workspace.yaml", text: "catalogs:\n  default:\n   xstate: ^5.0.0\n" },
+				{ rel: "pnpm-workspace.yaml", text: "catalogs:\n\tdefault:\n\t\t@xstate/react: ^5.0.0\n" },
 			]),
-		).toEqual(["pnpm-workspace.yaml -> catalog.xstate", "pnpm-workspace.yaml -> catalogs.@xstate/react", "pnpm-workspace.yaml -> overrides.xstate"]);
+		).toEqual([
+			"pnpm-workspace.yaml -> catalog.xstate",
+			"pnpm-workspace.yaml -> catalogs.@xstate/react",
+			"pnpm-workspace.yaml -> catalogs.xstate",
+			"pnpm-workspace.yaml -> overrides.xstate",
+		]);
 	});
 
 	test("R4 planted: shadowed require is not CommonJS; require aliases, createRequire, and never-reassigned let specifiers are caught", () => {
@@ -795,7 +862,7 @@ describe("architecture fitness", () => {
 	});
 
 	test("R4 planted: encoded and node_modules-relative specifiers match, local relative shims do not", () => {
-		for (const spec of ["xstate%2freact", "@xstate%2freact", "./node_modules/xstate", "node_modules/xstate", "../node_modules/@xstate/react", "..\\node_modules\\xstate", "xstate?query"]) {
+		for (const spec of ["xstate%2freact", "@xstate%2freact", "xstate%252freact", "@xstate%252freact", "node_modules%5cxstate", "./node_modules/xstate", "node_modules/xstate", "../node_modules/@xstate/react", "..\\node_modules\\xstate", "xstate?query"]) {
 			expect(isXStateSpecifier(spec)).toBe(true);
 		}
 		for (const spec of ["./xstate", "./shim", "xstateish", "@xstate", "typescript"]) {
@@ -808,7 +875,8 @@ describe("architecture fitness", () => {
 
 	test("R4 planted: enumeration covers every JS/TS extension at the root and in new top-level packages", () => {
 		for (const path of ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs", "deep/b.js"]) expect(isR4SourcePath(path)).toBe(true);
-		for (const path of ["a.d.ts", "a.json", "a.md", "a.yaml"]) expect(isR4SourcePath(path)).toBe(false);
+		for (const path of ["a.d.ts", "deep/b.d.ts"]) expect(isR4SourcePath(path)).toBe(true);
+		for (const path of ["a.json", "a.md", "a.yaml"]) expect(isR4SourcePath(path)).toBe(false);
 		expect(
 			xstateImportViolations([
 				{ rel: "new-top-level/src/x.js", specs: ["xstate"] },

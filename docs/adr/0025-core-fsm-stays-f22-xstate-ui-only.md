@@ -55,23 +55,26 @@ client-side statechart library.
    source, and never in any `package.json` dependency field
    (`dependencies`, `devDependencies`, `peerDependencies`,
    `optionalDependencies`, `bundledDependencies`, `bundleDependencies`,
-   `overrides`, `pnpm.overrides`, `catalog`, `catalogs`,
+   `overrides`, `pnpm.overrides`, `resolutions`, `catalog`, `catalogs`,
    `workspaces.catalog(s)`) or `pnpm-workspace.yaml`
    `catalog`/`catalogs`/`overrides` outside `packages/ui/**`. This is
    enforced by architecture-fitness rule R4 in
    `scripts/architecture-fitness.test.ts` (import scan over every
-   `.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs` file in the tree,
-   test files included and `.d.ts` excluded, plus the manifest scans
-   above), with an empty allowlist: today, and until a UI package is
-   deliberately created under HITL Q5, the only compliant count is zero.
-   R4 resolves statically known specifiers — literals, concatenations and
-   templates, `const`/never-reassigned-`let`/`var` holders, unshadowed
-   `require` and its aliases, and `createRequire(…)(…)` calls, including
-   URL-encoded and `node_modules`-relative forms; a shadowed local
-   `require` is not treated as CommonJS. Parameter-derived, reassigned,
-   or otherwise computed/member-expression specifiers are not resolved,
-   so R4 gates statically resolvable forms rather than proving out
-   deliberately obfuscated dynamic loading.
+   `.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.d.ts` file in
+   the tree, test files and hidden directories included, except
+   `node_modules/` and VCS metadata, plus the manifest scans above), with
+   an empty allowlist: today, and until a UI package is deliberately
+   created under HITL Q5, the only compliant count is zero. R4 resolves
+   statically known specifiers — literals, concatenations and templates,
+   `const`/never-reassigned-`let`/`var` holders, unshadowed `require` and
+   its aliases, and direct `createRequire(…)(…)` calls (bare, or imported
+   directly from `node:module`/`module`; a `createRequire` re-exported
+   through another module is not tracked), including URL-encoded
+   (repeatedly decoded) and `node_modules`-relative forms; a shadowed
+   local `require` is not treated as CommonJS. Parameter-derived,
+   reassigned, or otherwise computed/member-expression specifiers are not
+   resolved, so R4 gates statically resolvable forms rather than proving
+   out deliberately obfuscated dynamic loading.
 3. **Removable per XFD-60.** A UI machine is a view over server events, so it
    must be deletable without touching server truth. If no shipped UI surface
    consumes a machine by a phase audit, its features close as
