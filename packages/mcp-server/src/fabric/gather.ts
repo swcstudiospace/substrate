@@ -8,6 +8,7 @@
  * the facts, and nothing throws to the caller.
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
+import { LAG_BUDGET_S, LAG_PLANES, lagRow, type LagSources, type PlaneLagRow } from "./lag.ts";
 import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
@@ -72,6 +73,20 @@ export async function gatherArchiveRow(options: {
 	return archiveRow({ read: settled.ok ? settled.value : "failed" }, options.checkedAt);
 }
 
+/**
+ * The per-plane lag rows (XFD-32), one for each plane that has a source. Each read rides the deadline on its own: one that
+ * outlasts it, or throws, makes that plane's row `unknown` and no other's. Never throws.
+ */
+export async function gatherLagRows(sources: LagSources, options: { checkedAt: string; databendBudgetS: number; deadlineMs?: number }): Promise<PlaneLagRow[]> {
+	const rows = LAG_PLANES.map(async (plane) => {
+		const source = sources[plane];
+		if (source === undefined) return null;
+		const settled = await within(source, options.deadlineMs ?? FABRIC_SOURCE_DEADLINE_MS);
+		return lagRow(plane, settled.ok ? settled.value : null, options.checkedAt, plane === "databend" ? options.databendBudgetS : LAG_BUDGET_S[plane]);
+	});
+	return (await Promise.all(rows)).filter((row) => row !== null);
+}
+
 /** The source phrase for one plane: the path read, with the reason it was not read when it was not. */
 function sourceOf(path: string, read: Read<unknown>): string {
 	return read.ok ? `health().${path}` : `health().${path}: ${read.reason}`;
@@ -125,7 +140,7 @@ export async function gatherFabricFacts(
 	// v1.17 MF5: the outbox row rides the same deadline; absent source (flag off) makes the row unknown, with no read.
 	const fabricOutboxSource = sources.fabricOutbox;
 	const archiveReadSource = sources.archiveRead;
-	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead, outboxRelayRead, archiveRowResult] = await Promise.all([
+	const [greptimeRead, indexRead, hindsightRead, lightragRead, teiRead, andaRead, databendRead, costRead, corpusRead, dragonflyRead, anchorRead, leaseRead, ingestLagRead, realmLeaseRead, leaseDriftRead, rollupFreshnessRead, historySpanRead, reverifyBacklogRead, andaRecallRunsRead, requiresIncompleteRead, gateOpenRead, corpusQuarantineRead, andaDecisionsRead, skillsProposedRead, sharedContextKeysRead, warehouseCoverageRead, outboxRelayRead, archiveRowResult, lag] = await Promise.all([
 		within(() => parts.greptime, deadlineMs),
 		within(() => parts.index, deadlineMs),
 		within(() => parts.hindsight, deadlineMs),
@@ -154,6 +169,7 @@ export async function gatherFabricFacts(
 		warehouseCoverageSource !== undefined ? within(() => warehouseCoverageSource(), deadlineMs) : Promise.resolve(null),
 		gatherOutboxRow({ enabled: fabricOutboxSource !== undefined, read: fabricOutboxSource, checkedAt, deadlineMs }),
 		gatherArchiveRow({ read: archiveReadSource, checkedAt, deadlineMs }),
+		gatherLagRows(sources.planeLag?.() ?? {}, { checkedAt, databendBudgetS: sources.config.databendFreshnessS, deadlineMs }),
 	]);
 	const dragonflyVerdict: DragonflyReadinessVerdict | null = dragonflyRead === null ? null : dragonflyRead.ok ? dragonflyRead.value : { state: "unavailable", reasons: [`probe ${dragonflyRead.reason}`], metrics: {}, checkedAt };
 	const snapshot = sources.snapshot();
@@ -285,6 +301,7 @@ export async function gatherFabricFacts(
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,
 		archive: archiveRowResult,
+		...(lag.length > 0 ? { lag } : {}),
 		railway,
 		corpus: {
 			enabled: config.corpusEnabled,
