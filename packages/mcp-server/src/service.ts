@@ -8316,7 +8316,7 @@ export class Substrate {
 		}
 		return async (subject, payload, msgId) => {
 			const record = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
-			const aggregate = record?.aggregate_id ?? record?.aggregate ?? record?.graph_id ?? record?.session_id;
+			const aggregate = [record?.aggregate_id, record?.aggregate, record?.graph_id, record?.session_id].find((value) => typeof value === "string" && value !== "");
 			const sequence = [record?._seq, record?.sequence, record?.seq].find((value) => Number.isSafeInteger(value) && (value as number) >= 0);
 			// Observe only after the sink lands: a failed fan-out publish leaves the row pending for retry, and
 			// recording/flushing first would deliver (and commit) the alert for a row that is later republished
@@ -8357,13 +8357,15 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
-		await this.extraPlanes?.stop();
-		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. Runs while the
-		// plane is still open; fail-soft inside flushSequenceGaps.
+		// planes are still open — the captured sink may be the CDC FanOut holding the Redpanda publisher from
+		// extraPlanes, so flushing after extraPlanes.stop() would strand it; only NATS would still be open.
+		// The relay is stopped first so no publish races the flush. Fail-soft inside flushSequenceGaps.
 		await this.flushSequenceGaps();
+		await this.extraPlanes?.stop();
+		this.extraPlanes = null;
 		this.sequenceGapSink = null;
 		this.fabricFanOut = null;
 		await this.natsPlane?.close();

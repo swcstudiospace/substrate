@@ -369,7 +369,10 @@ export class FabricOutbox {
 					const isShed = cause instanceof Error && (cause as { code?: unknown }).code === "shed-derived";
 					if (isShed && this.store.recordShedDeferral !== undefined) await this.store.recordShedDeferral(tx, row.id, redact(cause.message));
 					else await this.store.recordPublishFailure(tx, row.id, redact(cause instanceof Error ? cause.message : String(cause)));
-					report.failed++;
+					// A wrapped shed was never attempted, like a claim-time shed: count under `shed`, not `failed`,
+					// so a shed-only drain does not read as failed (which status/lastPassOk consume).
+					if (isShed) report.shed = (report.shed ?? 0) + 1;
+					else report.failed++;
 					continue;
 				}
 				await this.store.markPublished(tx, row.id, this.clock());

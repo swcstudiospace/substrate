@@ -159,7 +159,8 @@ describe("shedding through the real outbox drain", () => {
 
 		gate.observe({ depth: (await outbox.lag()).pending });
 		const first = await outbox.drainOnce({ publish, deadlineMs: 1_000 });
-		expect(first).toMatchObject({ claimed: 4, published: 2, failed: 2 });
+		// Wrapped sheds count under `shed`, not `failed` (never attempted), like claim-time sheds.
+		expect(first).toMatchObject({ claimed: 4, published: 2, failed: 0, shed: 2 });
 		expect(published).toEqual(["a1", "a2"]);
 		expect((await outbox.lag()).pending).toBe(2);
 		const shedRows = store.outboxRows().filter((row) => row.publishedAt === null);
