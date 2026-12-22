@@ -106,10 +106,11 @@ describe("gatherFabricFacts", () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
 		expect(facts.planes).toEqual([]);
 		expect(facts.showback).toEqual([]);
-		expect(buildFabricStatus(facts).showback).toEqual([]);
-		// Status restores the prior omission: gathered-empty planes are absent (not-gathered contract), never [].
+		// Status omits both gathered-empty rows alike: planes and showback are absent together, never one [] and the other absent.
 		expect(buildFabricStatus(facts).planes).toBeUndefined();
 		expect("planes" in buildFabricStatus(facts)).toBe(false);
+		expect(buildFabricStatus(facts).showback).toBeUndefined();
+		expect("showback" in buildFabricStatus(facts)).toBe(false);
 	});
 
 	test("every plane that answers reports its real state", async () => {
