@@ -134,10 +134,16 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	return FABRIC_RESOURCES.map((resource) => {
 		let egress = egressByResource.get(resource);
 		if (egress === undefined) {
-			// A configured store whose endpoint class the boot did not name has
-			// unknown egress: never invent a direct-internet classification.
-			const reading = facts.services[resource as keyof typeof facts.services] as { configured?: boolean } | undefined;
-			egress = reading?.configured ? "unknown" : "unconfigured";
+			// `tailscale-proxy`/`corpus` are not service readings: with no proxy plane / corpus disabled they are
+			// unconfigured, never `unknown` via a cast into `facts.services`.
+			if (resource === "tailscale-proxy" || resource === "corpus") {
+				egress = "unconfigured";
+			} else {
+				// A configured store whose endpoint class the boot did not name has
+				// unknown egress: never invent a direct-internet classification.
+				const reading: { configured?: boolean } | undefined = facts.services[resource];
+				egress = reading?.configured ? "unknown" : "unconfigured";
+			}
 		}
 		return { resource, storeClass: STORE_CLASSIFICATION[resource], egress };
 	});
@@ -161,8 +167,11 @@ export interface PlaneAuditRecord {
 /** The audit record for one settled plane call or probe. Pure. A bare successful probe (`{ ok: true }`, no `outcome`/`value`) also reads `probed-ok`. */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
 	if (result.ok) {
+		// An explicit `outcome: "probed"` is the probe discriminant and wins over a carried `value`:
+		// a probe that returns a value is still a probe, never a succeeded call.
+		if ("outcome" in result && result.outcome === "probed") return { plane, outcome: "probed-ok" };
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		if ("outcome" in result && result.outcome !== "probed") return { plane, outcome: "succeeded" };
+		if ("outcome" in result) return { plane, outcome: "succeeded" };
 		return { plane, outcome: "probed-ok" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
@@ -289,7 +298,8 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				// An unrecognised gate is never consulted implicitly: fail closed.
 				gateState = "blocked-per-plane-flag";
 			} else {
-				gateState = "candidate";
+				// `none` with a TTL is contradictory (no gate guards expiry): never an ungated candidate.
+				gateState = "no-ttl";
 			}
 		}
 		return { plane: candidate.plane, id: candidate.id, ageDays: candidate.ageDays, gateState, deletes: false };

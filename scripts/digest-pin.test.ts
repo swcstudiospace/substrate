@@ -27,7 +27,9 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 
 const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
-const IMAGE_TOKEN = /^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:\/[a-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
+const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
+/** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
+const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs"]);
 
 /** Strip surrounding quotes and trailing shell separators from one token. */
 function cleanToken(token: string): string {
@@ -88,7 +90,10 @@ export function imageReferences(text: string): string[] {
 		if (dockerRun?.[1]) {
 			const tokens = shellTokens(dockerRun[1]);
 			for (let i = 0; i < tokens.length; i += 1) {
-				const ref = cleanToken(tokens[i] as string);
+				const raw = cleanToken(tokens[i] as string);
+				if (NON_IMAGE_FLAGS.has(raw.split("=")[0] as string)) { if (!raw.includes("=")) i += 1; continue; }
+				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) continue;
+				const ref = raw;
 				const imageFlag = ref.match(/^--image=(.+)$/);
 				if (imageFlag?.[1]) { refs.add(refFromValue(imageFlag[1])); continue; }
 				if (ref === "--image") {
@@ -186,6 +191,12 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const refs = imageReferences("docker run 10.0.0.1:5000/app:v1 10.0.0.1:5000");
 		expect(refs).toContain("10.0.0.1:5000/app:v1");
 		expect(refs).not.toContain("10.0.0.1:5000");
+	});
+
+	test("docker run scan skips mount/volume path values and reads uppercase registry paths", () => {
+		const refs = imageReferences("docker run --mount type=bind,source=/host/path,target=/app --volume /data:/data:ro --add-host app localhost:5000 MyReg.Example/App:v1 /bin/sh");
+		expect(refs).toContain("MyReg.Example/App:v1");
+		expect(refs.some((r) => r.includes("/host/path") || r.includes("/data:") || r.includes("/bin/sh") || r.includes("localhost"))).toBe(false);
 	});
 
 	test("docker run scan excludes a bare host:port non-image argument", () => {

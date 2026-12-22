@@ -185,9 +185,11 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 });
 
 describe("audit records for bare probe successes (XFD-88)", () => {
-	test("a bare { ok: true } probe reads probed-ok, while a valued call with a stray outcome still reads succeeded", () => {
+	test("outcome:'probed' wins over a carried value; bare probe is probed-ok, valued/non-probed call is succeeded", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "probed-ok" });
-		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "probed-ok" });
+		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
 	});
 });
@@ -255,6 +257,8 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged })[0]?.gateState).toBe("blocked-per-plane-flag");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: true } })[0]?.gateState).toBe("candidate");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: false } })[0]?.gateState).toBe("blocked-per-plane-flag");
+		// gate 'none' with a TTL is contradictory: never an ungated candidate.
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("no-ttl");
 	});
 
 	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {
