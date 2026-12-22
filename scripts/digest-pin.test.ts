@@ -61,14 +61,14 @@ function shellTokens(text: string): string[] {
 	return tokens;
 }
 
-/** The image reference carried by one raw value, quotes stripped. A whole-token `${VAR}` or `${VAR:-default}` yields `${VAR}`: the environment can supply VAR at runtime, so the `:-default` never proves the pulled image; only a same-file literal assignment (see `inventoryReferences`) proves it. */
+/** The image reference carried by one raw value, quotes stripped. Any `${VAR}` or `${VAR:-default}` (whole-token or embedded in a larger token) yields `${VAR}` with the default stripped: the environment can supply VAR at runtime, so the `:-default` never proves the pulled image, wherever it sits in the token; only a same-file literal assignment (see `inventoryReferences`) proves it. */
 function refFromValue(raw: string): string {
 	const value = raw.trim();
 	const whole = value.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]+))?\}$/);
 	if (whole?.[1]) return `\${${whole[1]}}`;
-	const templated = value.match(/:-([^}\s"']+)/);
-	if (templated?.[1]) return cleanToken(templated[1]);
-	return cleanToken(value.split(/\s+/)[0] ?? "");
+	const first = value.split(/\s+/)[0] ?? "";
+	if (first.includes("${")) return cleanToken(first.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, "${$1}"));
+	return cleanToken(first);
 }
 
 function filesUnder(dir: string): string[] {
@@ -87,8 +87,7 @@ export function imageReferences(text: string): string[] {
 	const assignments: Array<{ name: string; ref: string }> = [];
 	const dockerImageVars = new Set<string>();
 	const noteImageVar = (value: string) => {
-		const name = refFromValue(value).match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/)?.[1];
-		if (name) dockerImageVars.add(name);
+		for (const m of refFromValue(value).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) if (m[1]) dockerImageVars.add(m[1]);
 	};
 	const logical = text.replace(/\\\r?\n/g, " ");
 	for (const rawLine of logical.split("\n")) {
@@ -140,6 +139,7 @@ export function imageReferences(text: string): string[] {
 		if (yamlImage?.[1]) {
 			const ref = refFromValue(yamlImage[1]);
 			if (ref) refs.add(ref);
+			noteImageVar(yamlImage[1]);
 		}
 		const from = line.match(/^FROM\s+(.+)$/i);
 		if (from?.[1]) {
@@ -147,7 +147,7 @@ export function imageReferences(text: string): string[] {
 			for (let i = 0; i < parts.length; i += 1) {
 				const token = cleanToken(parts[i] as string);
 				if (token.startsWith("--")) { if (!token.includes("=")) i += 1; continue; }
-				if (token) refs.add(refFromValue(token));
+				if (token) { refs.add(refFromValue(token)); noteImageVar(token); }
 				break;
 			}
 		}
@@ -290,6 +290,13 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("PAYLOAD=myimage:1.0")).toContain("myimage:1.0");
 		const viaRun = imageReferences("PAYLOAD=attacker/image\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
 		expect(viaRun).toContain("attacker/image");
+	});
+
+	test("a templated default embedded in a larger token never proves the image, and a lowercase YAML-routed payload is inventoried", () => {
+		const pin = "847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8";
+		expect(imageReferences(`docker run \${PAYLOAD:-pinned@sha256:${pin}}/x`)).toContain(`\${PAYLOAD}/x`);
+		expect(imageReferences(`docker run registry/\${PAYLOAD:-pinned@sha256:${pin}}`)).toContain("registry/${PAYLOAD}");
+		expect(imageReferences(`payload=attacker/image\nimage: \${payload:-pinned@sha256:${pin}}`)).toContain("attacker/image");
 	});
 
 	test("a systemd template unit name is not an image reference", () => {

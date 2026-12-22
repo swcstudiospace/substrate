@@ -108,7 +108,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(facts.showback !== undefined ? { showback: facts.showback } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes?.length ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(facts.showback !== undefined ? { showback: facts.showback } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */

@@ -107,7 +107,9 @@ describe("gatherFabricFacts", () => {
 		expect(facts.planes).toEqual([]);
 		expect(facts.showback).toEqual([]);
 		expect(buildFabricStatus(facts).showback).toEqual([]);
-		expect(buildFabricStatus(facts).planes).toEqual([]);
+		// Status restores the prior omission: gathered-empty planes are absent (not-gathered contract), never [].
+		expect(buildFabricStatus(facts).planes).toBeUndefined();
+		expect("planes" in buildFabricStatus(facts)).toBe(false);
 	});
 
 	test("every plane that answers reports its real state", async () => {

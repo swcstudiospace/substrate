@@ -133,6 +133,11 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	setIfNamed("databend", facts.databend.endpointClass);
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
+	// An explicitly-present null endpoint (boot named the store but could not classify its URL) is a configured
+	// store with unknown egress, even when the services reading is absent/false: never `unconfigured`. Absent
+	// (undefined, never forwarded) keeps the configured fallback below.
+	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null) egressByResource.set("hindsight", "unknown");
+	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null) egressByResource.set("lightrag", "unknown");
 	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
 	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
 	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
@@ -190,9 +195,9 @@ export function auditRecordForResult(plane: string, result: PlaneCallResult<unkn
 		// An explicit `value: undefined` (a void call such as a publish) is a succeeded call, indistinguishable from a
 		// valueless probe only when no outcome names it; outcome `probed` above wins over it.
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		// No carried value: a bare or extra-field (latency/state) result with no outcome, or with an outcome that is
-		// not a known call outcome (`published`/`pulled`), is a probe. Known call outcomes succeed.
-		if (outcome === undefined || (outcome !== "published" && outcome !== "pulled")) return { plane, outcome: "probed-ok" };
+		// No carried value and no outcome: a bare or extra-field (latency/state) result is a probe. Any named
+		// outcome (known or not, e.g. `published`/`pulled`/`deleted`) is a succeeded call, never a probe.
+		if (outcome === undefined) return { plane, outcome: "probed-ok" };
 		return { plane, outcome: "succeeded" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
@@ -306,7 +311,7 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				gateState = "not-expired";
 			} else if (
 				row.gate === "ledger-archive" &&
-				(!ledgerPlan.setTtlProposed || (ledgerPlan.expiringDays !== undefined && !ledgerPlan.expiringDays.includes(candidate.id)))
+				(!ledgerPlan.setTtlProposed || ledgerPlan.expiringDays === undefined || !ledgerPlan.expiringDays.includes(candidate.id))
 			) {
 				gateState = "blocked-archive-gate";
 			} else if (row.gate === "per-plane-flag") {
