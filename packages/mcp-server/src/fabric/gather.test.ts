@@ -205,6 +205,19 @@ describe("gatherFabricFacts", () => {
 		expect(rowOf(facts, "tei").state).toBe("unavailable");
 	});
 
+	test("hindsight and lightrag endpoint classes from config reach the facts (loopback is not unknown egress)", async () => {
+		const base = sources();
+		const facts = await gatherFabricFacts({ ...base, config: { ...base.config, hindsightEndpoint: "loopback", lightragEndpoint: "loopback" } });
+		expect(facts.hindsightEndpoint).toBe("loopback");
+		expect(facts.lightragEndpoint).toBe("loopback");
+		const { residencyInventory } = await import("./governance.ts");
+		expect(residencyInventory(facts).find((row) => row.resource === "hindsight")?.egress).toBe("none-loopback");
+		expect(residencyInventory(facts).find((row) => row.resource === "lightrag")?.egress).toBe("none-loopback");
+		const absent = await gatherFabricFacts(sources());
+		expect(absent.hindsightEndpoint).toBeUndefined();
+		expect(absent.lightragEndpoint).toBeUndefined();
+	});
+
 	test("an unconfigured TEI is unconfigured and has no detail", async () => {
 		const base = sources();
 		const facts = await gatherFabricFacts({

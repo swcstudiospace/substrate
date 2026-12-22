@@ -86,14 +86,22 @@ export function imageReferences(text: string): string[] {
 		if (line.startsWith("#") || line.startsWith("//")) continue;
 		const dockerRun = line.match(/\bdocker\s+run\b(.*)$/);
 		if (dockerRun?.[1]) {
-			for (const token of shellTokens(dockerRun[1])) {
-				const ref = cleanToken(token);
+			const tokens = shellTokens(dockerRun[1]);
+			for (let i = 0; i < tokens.length; i += 1) {
+				const ref = cleanToken(tokens[i] as string);
 				const imageFlag = ref.match(/^--image=(.+)$/);
-				if (imageFlag?.[1]) { refs.add(cleanToken(imageFlag[1])); continue; }
-				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) refs.add(ref);
+				if (imageFlag?.[1]) { refs.add(refFromValue(imageFlag[1])); continue; }
+				if (ref === "--image") {
+					const next = tokens[i + 1];
+					if (next !== undefined) refs.add(refFromValue(cleanToken(next)));
+					i += 1;
+					continue;
+				}
+				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); continue; }
+				if (IMAGE_TOKEN.test(ref) && (/[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/")) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) refs.add(ref);
 			}
 		}
-		const assignment = line.match(/^[A-Z0-9_]*IMAGE\s*[:=]\s*(.+)$/);
+		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?[A-Za-z0-9_]*image[A-Za-z0-9_]*\s*[:=]\s*(.+)$/i);
 		if (assignment?.[1]) {
 			const ref = refFromValue(assignment[1]);
 			if (ref) refs.add(ref);
@@ -103,8 +111,16 @@ export function imageReferences(text: string): string[] {
 			const ref = refFromValue(yamlImage[1]);
 			if (ref) refs.add(ref);
 		}
-		const from = line.match(/^FROM\s+(\S+)/);
-		if (from?.[1]) refs.add(cleanToken(from[1]));
+		const from = line.match(/^FROM\s+(.+)$/i);
+		if (from?.[1]) {
+			const parts = shellTokens(from[1]);
+			for (let i = 0; i < parts.length; i += 1) {
+				const token = cleanToken(parts[i] as string);
+				if (token.startsWith("--")) { if (!token.includes("=")) i += 1; continue; }
+				if (token) refs.add(refFromValue(token));
+				break;
+			}
+		}
 	}
 	return [...refs].filter((ref) => ref !== "");
 }
@@ -182,5 +198,18 @@ describe("digest-pin inventory (XFD-87)", () => {
 	test("an image routed through a variable without a default is scanned, not dropped", () => {
 		expect(imageReferences('image: "${SOME_IMAGE}"')).toContain("${SOME_IMAGE}");
 		expect(imageReferences('SOME_IMAGE="${SOME_IMAGE}"')).toContain("${SOME_IMAGE}");
+	});
+
+	test("docker run records untagged and variable images, assignment prefixes and FROM flags are scanned", () => {
+		expect(imageReferences("docker run myreg/app")).toContain("myreg/app");
+		expect(imageReferences("docker run $IMAGE")).toContain("$IMAGE");
+		expect(imageReferences("docker run --image $IMAGE")).toContain("$IMAGE");
+		expect(imageReferences("docker run --image=${IMAGE:-myreg/app:1}")).toContain("myreg/app:1");
+		expect(imageReferences("ARG IMAGE=myreg/app:1")).toContain("myreg/app:1");
+		expect(imageReferences("export APP_IMAGE=myreg/app:1")).toContain("myreg/app:1");
+		expect(imageReferences("image_name=myreg/app:1")).toContain("myreg/app:1");
+		const from = imageReferences("FROM --platform=linux/amd64 img:tag AS base");
+		expect(from).toContain("img:tag");
+		expect(from).not.toContain("--platform=linux/amd64");
 	});
 });

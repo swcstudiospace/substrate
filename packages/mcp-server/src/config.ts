@@ -2933,6 +2933,10 @@ export interface DbEndpointSettings {
 	databend?: EndpointClass;
 	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
+	/** The class of `HINDSIGHT_URL`, present only when it is set. Report-only: never refuses boot. */
+	hindsight?: EndpointClass;
+	/** The class of the effective LightRAG URL (`SUBSTRATE_LIGHTRAG_URL`, else `LIGHTRAG_URL`), present only when one is set. Report-only: never refuses boot. */
+	lightrag?: EndpointClass;
 }
 
 /** The configured data-plane URLs, in the order the boot names them. */
@@ -3014,6 +3018,10 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
+	const hindsightUrl = env.HINDSIGHT_URL?.trim();
+	if (hindsightUrl) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
+	const lightragUrl = env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim();
+	if (lightragUrl) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
 	return result;
 }
 

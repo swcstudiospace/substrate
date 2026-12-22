@@ -16788,6 +16788,8 @@ export class Substrate {
 				teiEndpoint: dbEndpoints.tei ?? null,
 				andaEndpoint: dbEndpoints.anda ?? null,
 				databendEndpoint: dbEndpoints.databend ?? null,
+				hindsightEndpoint: dbEndpoints.hindsight ?? null,
+				lightragEndpoint: dbEndpoints.lightrag ?? null,
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },

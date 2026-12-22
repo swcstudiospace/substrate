@@ -389,6 +389,10 @@ export interface FabricConfigView {
 	andaEndpoint: EndpointClass | null;
 	/** The class of `DATABEND_URL`; null when it is unset. */
 	databendEndpoint: EndpointClass | null;
+	/** The class of `HINDSIGHT_URL`; null when unset. Optional so older test sources keep the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the effective LightRAG URL; null when unset. Optional so older test sources keep the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
 	/** `SUBSTRATE_CORPUS=on`. */

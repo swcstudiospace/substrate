@@ -270,6 +270,8 @@ export async function gatherFabricFacts(
 		tei: { endpointClass: config.teiEndpoint, ...snapshot.tei },
 		anda: { endpointClass: config.andaEndpoint, ...snapshot.anda },
 		databend: { endpointClass: config.databendEndpoint, ...snapshot.databend },
+		...(config.hindsightEndpoint !== undefined ? { hindsightEndpoint: config.hindsightEndpoint } : {}),
+		...(config.lightragEndpoint !== undefined ? { lightragEndpoint: config.lightragEndpoint } : {}),
 		cache: {
 			mode: cache.mode,
 			hits: cache.hits,
