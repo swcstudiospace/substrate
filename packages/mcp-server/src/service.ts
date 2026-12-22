@@ -65,7 +65,7 @@ import {
 	type ScriptOutcome,
 } from "./cache.ts";
 import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
-import type { DbPlane } from "./db-endpoints.ts";
+import type { DbPlane, EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
 	DatasetListCache,
@@ -445,7 +445,11 @@ import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotReg
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
-import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
+import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
+import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
+import { CloudPlane, readPlaced } from "./planes/cloud.ts";
+import { databendCloudConfig, withWarehouseCloud } from "./planes/databend-cloud.ts";
+import { type ReadCopyPort, sqlReadCopyPort, TimescaleCloudPlane } from "./planes/timescale-cloud.ts";
 import { SHARED_PREFIX } from "./fabric/shared-context.ts";
 import { episodicPayload, parseEpisodicEvents, episodesForGraph, episodesForSession, type EpisodicRecord, type LinkedEpisodic } from "./fabric/episodic.ts";
 import { parseRealmLeaseHints } from "./fabric/realm-leases.ts";
@@ -1976,6 +1980,12 @@ function productionEventBus(config: SubstrateConfig): EventBus | null {
 	});
 }
 
+/** XFD-27: a hosted store's transport error can name its host, so health shows that there was one and not its text. Every other endpoint class is unchanged. */
+function withholdCloudError(breaker: BreakerSnapshot | null, endpointClass: EndpointClass | undefined): BreakerSnapshot | null {
+	if (breaker === null || breaker.lastError === null || endpointClass !== "cloud-tls") return breaker;
+	return { ...breaker, lastError: "withheld: hosted endpoint" };
+}
+
 /** The presence store (phase 52): Dragonfly on the cache endpoint, or null when that endpoint is unset or refused. Connects on first use. */
 function productionPresence(config: SubstrateConfig): DragonflyPresenceStore | null {
 	if (!config.dragonflyUrl || config.dragonflyRefused !== null) return null;
@@ -2157,6 +2167,9 @@ export class Substrate {
 	private readonly databendFetch: FetchLike;
 	/** The Databend warehouse client (ADR 0016): null-configured without `DATABEND_URL`, when every call answers `not-configured` and sends nothing. */
 	private readonly databendClient: DatabendClient;
+	/** v1.19 phase 131: the hosted read copies. Null, and nothing constructed, while their URLs are unset. */
+	private readonly indexCloud: TimescaleCloudPlane | null;
+	private readonly databendCloud: CloudPlane | null;
 	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
 	private readonly andaWiring: AndaWiring | null;
 	/** MF21 memory receipts: the wiring the governance gate is handed, undefined while `SUBSTRATE_MEMORY_RECEIPTS` is off. */
@@ -2427,6 +2440,9 @@ export class Substrate {
 			docRefreshCursorPath?: string;
 			// phase-114c:end
 			databendFetch?: FetchLike;
+			/** The hosted warehouse twin's transport and the hosted index copy's port (tests). */
+			databendCloudFetch?: FetchLike;
+			indexCloudPort?: ReadCopyPort;
 			/** Tests inject the planning refresh's hash store; it is used only while `SUBSTRATE_PLANNING_HASH_STORE` is on. Production uses the index's table, or memory without an index. */
 			planningHashes?: PlanningHashStore;
 			/** Tests inject the corpus manifest, the LightRAG bulk plane, the root clock, the anchor verifier and the clock an ingest request is timed with; production builds them from the index, `config.lightrag` and the devnet reads, and times with `performance.now`. */
@@ -2600,7 +2616,28 @@ export class Substrate {
 		this.teiFetch = gatedFetch(this.planes.gate("tei"), stores?.teiFetch ?? fetch, teiOp);
 		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
 		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
-		this.databendClient = createDatabendClient(config.databend, { fetch: this.databendFetch });
+		const localWarehouse = createDatabendClient(config.databend, { fetch: this.databendFetch });
+		const hosted = config.cloudPlanes.databend;
+		if (config.databend !== null && hosted !== null && hosted.mode === "enforce") {
+			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: stores?.databendCloudFetch ?? fetch });
+			const { timeoutMs } = config.databend;
+			this.databendCloud = new CloudPlane({
+				name: "databend-cloud",
+				mode: hosted.mode,
+				endpointClass: hosted.endpointClass,
+				deadlineMs: timeoutMs,
+				probePort: async () => {
+					if (!(await twin.probe(timeoutMs)).ok) throw new Error("the hosted warehouse did not answer");
+				},
+				closePort: async () => {},
+			});
+			this.databendClient = withWarehouseCloud(localWarehouse, twin, this.databendCloud, timeoutMs);
+		} else {
+			this.databendCloud = null;
+			this.databendClient = localWarehouse;
+		}
+		const hostedIndex = config.cloudPlanes.index;
+		this.indexCloud = hostedIndex === null ? null : new TimescaleCloudPlane({ port: stores?.indexCloudPort ?? sqlReadCopyPort(hostedIndex.url), endpointClass: hostedIndex.endpointClass });
 		// Shadow and enforce both construct a live client; off (or no Anda URL) keeps the null-configured
 		// client, which sends nothing at all. A per-feature mode on its own constructs it too: the Wave B
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
@@ -4751,7 +4788,7 @@ export class Substrate {
 		const limit = typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.min(50, Math.max(1, Math.floor(input.limit))) : 25;
 		const repoFilter = typeof input.repo === "string" && input.repo !== "" ? scopeRepoId(input.repo) : null;
 		try {
-			const graphs = await index.recentGraphs(Date.now() - days * 86_400_000, 200);
+			const graphs = await this.recentGraphsPlaced(index, Date.now() - days * 86_400_000, 200);
 			const healths: LoopHealth[] = [];
 			let skipped = 0;
 			let outOfScope = 0;
@@ -5211,7 +5248,7 @@ export class Substrate {
 			const enforced = this.config.repoScope.enforced;
 			const targetRepo = scopeRepoId(target.repo ?? null);
 			if (enforced && targetRepo === "") return { status: 403, body: { ok: false, error: "graph-repo-unresolved", problem: "the graph has no resolvable repository, so it cannot be placed in a grant" } };
-			const recent = await this.index.recentGraphs(Date.now() - PHASE_ENTRY_WINDOW_MS, PHASE_ENTRY_SCAN);
+			const recent = await this.recentGraphsPlaced(this.index, Date.now() - PHASE_ENTRY_WINDOW_MS, PHASE_ENTRY_SCAN);
 			const similar: SimilarPhase[] = [];
 			// `scanned` counts eligible candidates examined before `limit` matches are reached: same-repository (and,
 			// under scope, granted) candidates, including those with no matching node; other/ungranted repositories and
@@ -8224,6 +8261,37 @@ export class Substrate {
 		});
 	}
 
+	/** v1.19 phase 131: starts the first probe of each hosted copy without waiting for it. Nothing to do while none is configured. */
+	startCloudPlanes(): void {
+		this.indexCloud?.revive();
+		this.databendCloud?.revive();
+	}
+
+	/**
+	 * XFD-23: which graphs were touched lately, a days-wide list whose readers then load each graph from the local index, so a copy
+	 * that lags by minutes changes nothing they act on. No other read uses the hosted copy.
+	 */
+	private recentGraphsPlaced(index: IndexStore, sinceMs: number, limit: number): ReturnType<IndexStore["recentGraphs"]> {
+		const plane = this.indexCloud;
+		const local = () => index.recentGraphs(sinceMs, limit);
+		if (plane === null) return local();
+		return readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex((copy) => copy.recentGraphs(sinceMs, limit)), local });
+	}
+
+	/** The hosted store rows, or none: classes, states and enums only. */
+	private cloudRows(checkedAt: string): CloudStatusRow[] {
+		const rows = [this.indexCloud, this.databendCloud].flatMap((plane) => (plane === null ? [] : [cloudRow(plane.store, plane.cloudSnapshot(), checkedAt)]));
+		if (this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? "closed", checkedAt));
+		return rows;
+	}
+
+	/** XFD-24: why `SUBSTRATE_DRAGONFLY_GATE=enforce` may not boot on this cache, or null. Reads the cache only under `enforce` with the cache on. */
+	async counterGateRefusal(): Promise<ReturnType<typeof counterGateRefusal>> {
+		const { dragonflyGate: gate, cacheEnabled: countersOnCache, cacheCommandTimeoutMs } = this.config;
+		if (gate !== "enforce" || !countersOnCache) return null;
+		return counterGateRefusal({ gate, countersOnCache, invariant: counterInvariant(await readInfoMemory(this.cache.redisClient(), cacheCommandTimeoutMs)) });
+	}
+
 	/** The CDC sink behind the NATS publish: the Redpanda publish when its toggle and plane are on, else `primary` unchanged. */
 	private withCdcSink(primary: Publish): Publish {
 		return this.extraPlanes === null ? primary : this.extraPlanes.withCdc(primary, (cause) => process.stderr.write(`[substrate] cdc relay publish failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`));
@@ -8249,6 +8317,7 @@ export class Substrate {
 		// phase-G19:end
 		await this.extraPlanes?.stop();
 		this.extraPlanes = null;
+		await Promise.all([this.indexCloud?.close(), this.databendCloud?.close()]);
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
 		await this.natsPlane?.close();
@@ -16172,10 +16241,10 @@ export class Substrate {
 		};
 		const planes = {} as SubstrateHealth["planes"];
 		for (const plane of PLANES) {
-			planes[plane] = { ok: ok[plane], breaker: breakers[plane], lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
+			planes[plane] = { ok: ok[plane], breaker: plane === "cache" ? withholdCloudError(breakers[plane], this.config.dbEndpoints.classes.dragonfly) : breakers[plane], lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
 		}
 		const eventsWritable = this.eventsWritableOf(greptimeReading);
-		const databendBreaker = this.planes.gate("databend").breaker?.snapshot() ?? null;
+		const databendBreaker = withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend);
 		const databendSeen = this.databendClient.snapshot();
 		const andaBreaker = this.planes.gate("anda").breaker?.snapshot() ?? null;
 		const andaSeen = this.andaClient.snapshot();
@@ -16576,6 +16645,7 @@ export class Substrate {
 			...(this.extraPlanes !== null ? { analyticsStats: () => this.extraPlanes?.analytics.stats() ?? null } : {}),
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),
 			...(this.recallEnhancer !== null ? { recallEnhanceStats: () => this.recallEnhancer?.stats() ?? null } : {}),
+			cloudRows: (checkedAt) => this.cloudRows(checkedAt),
 			...(this.extraPlanes !== null ? { planeSnapshots: () => this.extraPlanes?.snapshots() ?? {} } : {}),
 			natsSnapshot: () => { const plane = this.natsPlane; if (plane !== null) return plane.snapshot(); if (this.natsMode === "off") return { mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; return { mode: this.natsMode, probe: "failed" as const, lastCall: "failed" as const, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }; },
 			health: () => {

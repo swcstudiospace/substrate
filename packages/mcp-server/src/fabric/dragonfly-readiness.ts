@@ -290,3 +290,33 @@ export function makeDragonflyProbe(
 		return probeDragonflyReadiness(deps, config);
 	};
 }
+
+/**
+ * XFD-24: whether the cache can be trusted with the counters it holds (cache generations and admission buckets). Redis states
+ * it as a `volatile-*` or `noeviction` policy. Dragonfly has no such setting; its INFO reports `noeviction` for a plain store
+ * and `eviction` under `--cache_mode`, where any key may go. See ADR 0012 and ADR 0026.
+ */
+export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
+
+/** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. */
+export function counterInvariant(infoMemory: string | null): CounterInvariant {
+	const policy = infoFields(infoMemory, ["maxmemory_policy"]).get("maxmemory_policy");
+	if (policy === undefined || policy === "") return "unproven";
+	return policy === "noeviction" || policy.startsWith("volatile-") ? "proven" : "evicts-counters";
+}
+
+/** Null lets the server boot. Only `enforce` with counters on the cache can refuse, and only `proven` satisfies it. */
+export function counterGateRefusal(input: { gate: "off" | "enforce"; countersOnCache: boolean; invariant: CounterInvariant }): Exclude<CounterInvariant, "proven"> | null {
+	if (input.gate !== "enforce" || !input.countersOnCache || input.invariant === "proven") return null;
+	return input.invariant;
+}
+
+/** One `INFO memory` read under the command deadline, or null when it cannot be had. */
+export async function readInfoMemory(redis: CacheRedis | null, commandTimeoutMs: number = COMMAND_TIMEOUT_MS): Promise<string | null> {
+	if (redis?.info === undefined) return null;
+	try {
+		return await bounded(redis.info("memory"), commandTimeoutMs);
+	} catch {
+		return null;
+	}
+}

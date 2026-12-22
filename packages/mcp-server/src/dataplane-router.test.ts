@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DATA_CLASSES, TODAY, routeDataClass, type PlaneStates } from "./dataplane-router.ts";
+import { CLOUD_STORES, type CloudStates, DATA_CLASSES, type DataClass, PLACEMENT, type Residency, TODAY, isCloudStore, placeRoute, placementProblem, routeDataClass, type PlaneStates } from "./dataplane-router.ts";
 
 const ALL_OK: PlaneStates = { qdrant: "ok", redpanda: "ok", clickhouse: "ok" };
 
@@ -28,5 +28,51 @@ describe("routeDataClass", () => {
 		expect(routeDataClass("event-queue", ALL_OK, { enabled: true })).toEqual({ dataClass: "event-queue", stores: ["nats"], reason: "no-candidate" });
 		expect(TODAY.ledger).toEqual(["greptime"]);
 		expect(TODAY.cache).toEqual(["dragonfly"]);
+	});
+});
+
+describe("placeRoute (XFD-22)", () => {
+	const ALL_UP: CloudStates = Object.fromEntries(CLOUD_STORES.map((store) => [store, "ok"]));
+	const RESIDENCIES: readonly Residency[] = ["local-only", "derived-cloud-ok", "cloud-ok"];
+	const today = (dataClass: DataClass) => ({ dataClass, stores: TODAY[dataClass] });
+
+	test("matrix: a local-only or authoritative class never gets a cloud store, even from a policy that names every one", () => {
+		for (const dataClass of DATA_CLASSES) {
+			for (const residency of RESIDENCIES) {
+				for (const access of ["read", "write"] as const) {
+					const { stores } = placeRoute(today(dataClass), ALL_UP, { access, policy: { dataClass, residency, stores: [...CLOUD_STORES, ...TODAY[dataClass]] } });
+					const allowed = !["ledger", "index", "coordination"].includes(dataClass) && (residency === "cloud-ok" || (residency === "derived-cloud-ok" && access === "read"));
+					expect({ dataClass, residency, access, cloud: stores.some(isCloudStore) }).toEqual({ dataClass, residency, access, cloud: allowed });
+					// The local route is always there, in order, at the end.
+					expect(stores.slice(-TODAY[dataClass].length)).toEqual([...TODAY[dataClass]]);
+				}
+			}
+		}
+	});
+
+	test("a cloud store already in the incoming route is dropped for a local-only class", () => {
+		expect(placeRoute({ dataClass: "ledger", stores: ["databend-cloud", "greptime"] }, ALL_UP)).toEqual({ dataClass: "ledger", stores: ["greptime"], reason: "local-only" });
+	});
+
+	test("today's placement is sound, and a contradictory policy is named", () => {
+		for (const dataClass of DATA_CLASSES) expect(placementProblem(PLACEMENT[dataClass])).toBeNull();
+		expect(placementProblem({ dataClass: "index", residency: "derived-cloud-ok", stores: ["timescaledb"] })).toContain("authoritative");
+		expect(placementProblem({ dataClass: "presence", residency: "local-only", stores: ["spacetimedb-cloud"] })).toContain("local-only");
+	});
+
+	test("reads use an ok cloud store first, any other state and every write stay local", () => {
+		expect(placeRoute(today("index-read"), ALL_UP)).toEqual({ dataClass: "index-read", stores: ["timescaledb-cloud", "timescaledb"], reason: "cloud-ok" });
+		expect(placeRoute(today("telemetry-olap"), ALL_UP).stores).toEqual(["databend-cloud", "databend"]);
+		expect(placeRoute(today("cache"), ALL_UP).stores).toEqual(["dragonfly-cloud", "dragonfly"]);
+		expect(placeRoute(today("index-read"), ALL_UP, { access: "write" })).toMatchObject({ stores: ["timescaledb"], reason: "local-writes" });
+		for (const state of ["unknown", "degraded", "unavailable", "unconfigured"] as const) {
+			expect(placeRoute(today("index-read"), { "timescaledb-cloud": state })).toMatchObject({ stores: ["timescaledb"], reason: "cloud-not-ok" });
+		}
+		expect(placeRoute(today("index-read"), {}).reason).toBe("cloud-not-ok");
+		expect(placeRoute(today("telemetry-olap"), ALL_UP, { policy: { dataClass: "telemetry-olap", residency: "cloud-ok", stores: ["databend"] } }).reason).toBe("no-cloud-store");
+	});
+
+	test("the new authoritative classes are never re-routed by the v1.18 router either", () => {
+		for (const c of ["index", "coordination"] as const) expect(routeDataClass(c, ALL_OK, { enabled: true })).toEqual({ dataClass: c, stores: ["timescaledb"], reason: "authoritative" });
 	});
 });

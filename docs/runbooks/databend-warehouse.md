@@ -816,3 +816,15 @@ fabric databend/anda/hindsight `ok`, anda `lifecycle: ready` with live
 `warehouseReconciliation.match=true`; the agreement/fusion probes recorded
 honest nulls where the anda leg returned zero hits. This supersedes §14.9's
 pending-proof status for the deployed server. F2/F3 remain default-off.
+
+## Hosted twin (v1.19 phase 131)
+
+`--target=cloud` points the same sync at a second, derived warehouse with its own URL and credentials. Off by default; ADR 0026.
+
+- Plan, sends nothing and needs no account: `bun scripts/databend-sync.ts --target=cloud --dry-run`. The summary's `ddl` list names every
+  database, table, column and view statement with `recorded` `same`, `changed`, `new` or `removed` against
+  `scripts/databend-ddl.recorded.json`, the DDL reviewed for the twin's first apply.
+- Fill it: set `SUBSTRATE_DB_CLOUD_SUFFIXES`, `DATABEND_CLOUD_URL`, `DATABEND_CLOUD_USER`, `DATABEND_CLOUD_PASSWORD` and
+  `SUBSTRATE_DATABEND=shadow`, then run the sync with `--target=cloud`. With the mode off it exits 2 before any request.
+- Read from it: `SUBSTRATE_DATABEND=enforce` and restart. `DATABEND_URL` must stay set; it is the fallback.
+- Rollback: `SUBSTRATE_DATABEND=off` and restart. The twin may be dropped; the local warehouse was never changed.

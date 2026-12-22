@@ -6,7 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
-import { type DbPlane, classifyEndpoint, parseProxyAllow } from "./db-endpoints.ts";
+import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 const NONE = parseProxyAllow(undefined);
@@ -117,5 +117,61 @@ describe("parseProxyAllow", () => {
 		const message = parseMessage("example.test:5432,,other.example.test:5432");
 		expect(message).toContain("SUBSTRATE_DB_PROXY_ALLOW");
 		expect(message).toContain("entry 2");
+	});
+});
+
+describe("the cloud-tls class (XFD-21)", () => {
+	const CLOUD = parseCloudSuffixes("db.example.test, .Other.example");
+
+	test("classification matrix: TLS under a listed suffix is cloud-tls, plaintext there is refused, everything else is unchanged", () => {
+		const matrix: [DbPlane | "databend", string, "tls" | "plaintext" | null, EndpointClass][] = [
+			["postgres", "postgres://u:p@a.db.example.test:5432/x?sslmode=require", "tls", "cloud-tls"],
+			["postgres", "postgresql://a.db.example.test/x?sslmode=verify-ca", "tls", "cloud-tls"],
+			["postgres", "postgres://A.DB.example.test./x?sslmode=verify-full", "tls", "cloud-tls"],
+			["postgres", "postgres://a.db.example.test/x", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=prefer", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=require&sslmode=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=require&ssl-mode=disable", "plaintext", "direct"],
+			["postgres", "postgres://a.db.example.test/x?sslmode=require&host=elsewhere.test", "plaintext", "direct"],
+			["dragonfly", "rediss://db.example.test:6385", "tls", "cloud-tls"],
+			["dragonfly", "redis://db.example.test:6385", "plaintext", "direct"],
+			["databend", "https://t.other.example", "tls", "cloud-tls"],
+			["databend", "http://t.other.example", "plaintext", "direct"],
+			["greptime", "https://g.other.example", "tls", "cloud-tls"],
+			// Not under a listed suffix, though the text looks close.
+			["databend", "https://notdb.example.test", null, "direct"],
+			["databend", "https://db.example.test.evil.test", null, "direct"],
+			["databend", "https://evil.test/db.example.test", null, "direct"],
+			["databend", "https://db.example.test@evil.test", null, "direct"],
+			// Loopback keeps its rule, TLS or not.
+			["postgres", "postgres://127.0.0.1/x", null, "loopback"],
+			["dragonfly", "rediss://localhost:6379", null, "loopback"],
+			["postgres", "not a url", null, "direct"],
+		];
+		for (const [plane, url, cloud, endpointClass] of matrix) {
+			expect({ url, cloud: cloudEndpoint(url, CLOUD), endpointClass: classifyEndpoint(plane, url, NONE, CLOUD) }).toEqual({ url, cloud, endpointClass });
+		}
+	});
+
+	test("the proxy list cannot turn a plaintext cloud URL into an accepted one", () => {
+		expect(classifyEndpoint("dragonfly", "redis://a.db.example.test:6379", parseProxyAllow("a.db.example.test:6379"), CLOUD)).toBe("direct");
+	});
+
+	test("with no suffix listed no URL is cloud-tls", () => {
+		for (const raw of [undefined, "", "  "]) expect(parseCloudSuffixes(raw)).toEqual([]);
+		expect(classifyEndpoint("dragonfly", "rediss://a.db.example.test:6379", NONE)).toBe("direct");
+	});
+
+	test("a malformed suffix is named by position, never by text", () => {
+		for (const bad of ["com", "*.zq-marker.test", "https://zq-marker.test", "zq-marker.test:443", "10.0.0.1", "zq_marker.test", ""]) {
+			let message = "";
+			try {
+				parseCloudSuffixes(`db.example.test,${bad}`);
+			} catch (error) {
+				message = error instanceof Error ? error.message : "";
+			}
+			expect({ bad, message }).toEqual({ bad, message: "SUBSTRATE_DB_CLOUD_SUFFIXES: entry 2 is not a domain suffix of at least two labels" });
+		}
 	});
 });

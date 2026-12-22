@@ -65,7 +65,7 @@ function endpointsPrivateCheck(facts: FabricFacts): FabricCheck {
 	if (direct.length > 0) {
 		return { id, status: "FAIL", evidence: `direct endpoint(s) under policy ${facts.endpointPolicy}: ${direct.join(", ")}` };
 	}
-	return { id, status: "PASS", evidence: `${planes.length} configured endpoint(s), all loopback or proxy` };
+	return { id, status: "PASS", evidence: `${planes.length} configured endpoint(s), all loopback${planes.some((plane) => facts.endpoints[plane] === "cloud-tls") ? ", cloud-tls" : ""} or proxy` };
 }
 
 /**

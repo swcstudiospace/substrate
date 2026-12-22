@@ -10,7 +10,7 @@ import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
-import type { NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
+import type { CloudStatusRow, NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
@@ -128,6 +128,8 @@ export interface FabricStatus {
 	nats?: NatsStatusRow;
 	/** The v1.18 plane rows (NF6: qdrant, redpanda, clickhouse): `unknown` until a probe has answered. Absent when no plane snapshots were gathered, so output is unchanged with every plane off. */
 	planes?: PlaneStatusRow[] | undefined;
+	/** The hosted store rows (v1.19 phase 131). Absent while no hosted store is configured, so output is unchanged. */
+	cloud?: CloudStatusRow[] | undefined;
 	/** The v1.18 recall intelligence counters (phase 120). Absent with every switch off, so output is unchanged. */
 	recallEnhance?: RecallEnhanceStats | undefined;
 	/** The v1.18 cognition counters (phase 121). Absent with every switch off, so output is unchanged. */
@@ -211,6 +213,7 @@ export interface FabricFacts {
 	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
 	nats?: NatsStatusRow;
 	planes?: PlaneStatusRow[] | undefined;
+	cloud?: CloudStatusRow[] | undefined;
 	recallEnhance?: RecallEnhanceStats | undefined;
 	cognition?: CognitionStats | undefined;
 	analytics?: AnalyticsStats | undefined;
@@ -435,6 +438,8 @@ export interface FabricSources {
 	natsSnapshot?(): NatsSnapshot | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
+	/** The hosted store rows (v1.19 phase 131), read at the moment of the call. Absent while none is configured. */
+	cloudRows?(checkedAt: string): CloudStatusRow[];
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;
 	/** The v1.18 cognition counters (phase 121). Absent or null with every switch off: no field is served. */

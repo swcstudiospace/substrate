@@ -362,7 +362,7 @@ describe("parseRedisUrl refuses plaintext non-loopback redis (DOCS-06)", () => {
 		const config = loadConfig({ DRAGONFLY_URL: "redis://user:pass@cache.example.com:6379/0" });
 		expect(config.cacheEnabled).toBe(false);
 		expect(config.dragonflyUrl).toBeUndefined();
-		expect(config.dragonflyRefused).toContain("cache.example.com");
+		expect(config.dragonflyRefused).toContain("DRAGONFLY_URL");
 		const loopback = loadConfig({ DRAGONFLY_URL: " redis://127.0.0.1:6379 " });
 		expect(loopback.cacheEnabled).toBe(true);
 		expect(loopback.dragonflyUrl).toBe("redis://127.0.0.1:6379");
@@ -501,7 +501,7 @@ describe("data-plane endpoint policy (phase 48)", () => {
 		const otherPort = loadConfig({ SUBSTRATE_DB_PROXY_ALLOW: "cache.test.invalid:6379", DRAGONFLY_URL: "redis://cache.test.invalid:6380/0" });
 		expect(otherPort.cacheEnabled).toBe(false);
 		expect(otherPort.dragonflyUrl).toBeUndefined();
-		expect(otherPort.dragonflyRefused).toContain("cache.test.invalid");
+		expect(otherPort.dragonflyRefused).toContain("DRAGONFLY_URL");
 		expect(otherPort.dbEndpoints.classes.dragonfly).toBe("direct");
 	});
 

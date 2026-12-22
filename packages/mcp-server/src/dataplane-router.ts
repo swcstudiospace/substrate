@@ -5,13 +5,21 @@
  * Contract: with `SUBSTRATE_DATAPLANE_ROUTER` off, or every new plane off or not `ok`, the route equals {@link TODAY}, the fixed
  * route table recorded in `docs/data-planes.md`. A new plane is only ever PREPENDED, and only while its status row is `ok`, so
  * a down plane falls through to today's store. Authoritative classes (`ledger`, `cache`) are never routed.
+ *
+ * XFD-22 adds placement: every data class has a {@link PlacementPolicy} (its residency and the stores it may ever name), and
+ * {@link placeRoute} puts a cloud store in front of a local route only when the policy, the access and the store's state allow
+ * it. The local route always stays behind it, so a cloud store that goes down falls back to the local ones.
  */
 import type { NatsRowState, PlaneResourceName } from "./fabric/status.ts";
 
-export const DATA_CLASSES = ["vector-recall", "cdc-stream", "telemetry-olap", "event-queue", "ledger", "cache"] as const;
+export const DATA_CLASSES = ["vector-recall", "cdc-stream", "telemetry-olap", "event-queue", "ledger", "cache", "index", "index-read", "coordination", "presence"] as const;
 export type DataClass = (typeof DATA_CLASSES)[number];
 
-export type StoreName = "qdrant" | "lightrag" | "hindsight" | "redpanda" | "nats-outbox" | "clickhouse" | "databend" | "nats" | "greptime" | "dragonfly";
+export type StoreName = "qdrant" | "lightrag" | "hindsight" | "redpanda" | "nats-outbox" | "clickhouse" | "databend" | "nats" | "greptime" | "dragonfly" | "timescaledb" | CloudStoreName;
+
+/** The hosted stores (v1.19 phase 131). Each holds a derived copy or a cache, never the system of record. */
+export const CLOUD_STORES = ["timescaledb-cloud", "dragonfly-cloud", "databend-cloud", "spacetimedb-cloud"] as const;
+export type CloudStoreName = (typeof CLOUD_STORES)[number];
 
 /** Today's fixed routes (before v1.18): the first store is the primary, the rest are fallbacks. */
 export const TODAY: Readonly<Record<DataClass, readonly StoreName[]>> = {
@@ -21,6 +29,10 @@ export const TODAY: Readonly<Record<DataClass, readonly StoreName[]>> = {
 	"event-queue": ["nats"],
 	ledger: ["greptime"],
 	cache: ["dragonfly"],
+	index: ["timescaledb"],
+	"index-read": ["timescaledb"],
+	coordination: ["timescaledb"],
+	presence: ["dragonfly"],
 };
 
 /** The new plane, if any, that may take the primary slot of a class. Classes absent here have no candidate. */
@@ -44,9 +56,86 @@ export type PlaneStates = Partial<Record<PlaneResourceName, NatsRowState>>;
 export function routeDataClass(dataClass: DataClass, states: PlaneStates, options: { enabled: boolean }): Route {
 	const today = TODAY[dataClass];
 	if (!options.enabled) return { dataClass, stores: today, reason: "router-off" };
-	if (dataClass === "ledger" || dataClass === "cache") return { dataClass, stores: today, reason: "authoritative" };
+	if (dataClass === "cache" || isAuthoritative(dataClass)) return { dataClass, stores: today, reason: "authoritative" };
 	const candidate = CANDIDATE[dataClass];
 	if (candidate === undefined) return { dataClass, stores: today, reason: "no-candidate" };
 	if (states[candidate] !== "ok") return { dataClass, stores: today, reason: "plane-not-ok" };
 	return { dataClass, stores: [candidate, ...today.filter((s) => s !== candidate)], reason: "plane-ok" };
+}
+
+/** Where a class may live. `derived-cloud-ok`: a cloud copy may answer reads, writes stay local. `cloud-ok`: the cloud store may take both. */
+export type Residency = "local-only" | "derived-cloud-ok" | "cloud-ok";
+
+export interface PlacementPolicy {
+	dataClass: DataClass;
+	residency: Residency;
+	/** Every store the class may ever be routed to. */
+	stores: readonly StoreName[];
+}
+
+/** The systems of record. They stay local whatever a policy says, until an owner decision changes this list. */
+const AUTHORITATIVE: readonly DataClass[] = ["ledger", "index", "coordination"];
+
+function isAuthoritative(dataClass: DataClass): boolean {
+	return AUTHORITATIVE.includes(dataClass);
+}
+
+export function isCloudStore(store: StoreName): store is CloudStoreName {
+	return (CLOUD_STORES as readonly string[]).includes(store);
+}
+
+const local = (dataClass: DataClass, ...candidates: StoreName[]): PlacementPolicy => ({ dataClass, residency: "local-only", stores: [...candidates, ...TODAY[dataClass]] });
+const derived = (dataClass: DataClass, ...candidates: StoreName[]): PlacementPolicy => ({ dataClass, residency: "derived-cloud-ok", stores: [...candidates, ...TODAY[dataClass]] });
+
+/** Today's placement. `presence` is local-only: the SpacetimeDB spike (XFD-26) is a no-go until its criteria are measured. */
+export const PLACEMENT: Readonly<Record<DataClass, PlacementPolicy>> = {
+	"vector-recall": local("vector-recall", "qdrant"),
+	"cdc-stream": local("cdc-stream", "redpanda"),
+	"telemetry-olap": derived("telemetry-olap", "databend-cloud", "clickhouse"),
+	"event-queue": local("event-queue"),
+	ledger: local("ledger"),
+	cache: derived("cache", "dragonfly-cloud"),
+	index: local("index"),
+	"index-read": derived("index-read", "timescaledb-cloud"),
+	coordination: local("coordination"),
+	presence: local("presence"),
+};
+
+/** Why a policy is refused, or null when it is sound: a local-only or authoritative class may name no cloud store. */
+export function placementProblem(policy: PlacementPolicy): string | null {
+	if (isAuthoritative(policy.dataClass) && policy.residency !== "local-only") return `${policy.dataClass} is authoritative and must be local-only`;
+	if (policy.residency === "local-only" && policy.stores.some(isCloudStore)) return `${policy.dataClass} is local-only and may not name a cloud store`;
+	return null;
+}
+
+export type CloudStates = Partial<Record<CloudStoreName, NatsRowState>>;
+export type PlacementReason = "local-only" | "no-cloud-store" | "local-writes" | "cloud-not-ok" | "cloud-ok";
+
+export interface PlacedRoute {
+	dataClass: DataClass;
+	/** Primary first. The last entry is always a local store. */
+	stores: readonly StoreName[];
+	reason: PlacementReason;
+}
+
+/**
+ * Applies placement to a local route. Pure. A cloud store is only ever prepended, and only when the class's residency allows it,
+ * the access is one it may take and its state is `ok`. A policy that contradicts itself is held to its stricter half: a local-only
+ * or authoritative class never gets a cloud store, whatever `stores` names.
+ */
+export function placeRoute(
+	route: Pick<Route, "dataClass" | "stores">,
+	cloud: CloudStates,
+	options: { access?: "read" | "write"; policy?: PlacementPolicy } = {},
+): PlacedRoute {
+	const { dataClass } = route;
+	const policy = options.policy ?? PLACEMENT[dataClass];
+	const stores = route.stores.filter((store) => !isCloudStore(store));
+	if (policy.residency === "local-only" || isAuthoritative(dataClass)) return { dataClass, stores, reason: "local-only" };
+	const candidates = policy.stores.filter(isCloudStore);
+	if (candidates.length === 0) return { dataClass, stores, reason: "no-cloud-store" };
+	if (options.access === "write" && policy.residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
+	const up = candidates.filter((store) => cloud[store] === "ok");
+	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };
+	return { dataClass, stores: [...up, ...stores], reason: "cloud-ok" };
 }

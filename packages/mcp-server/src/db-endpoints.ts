@@ -6,14 +6,25 @@
  * SUBSTRATE_DB_PROXY_ALLOW (`proxy`), or anything else (`direct`). The result
  * carries no URL, host text or credential; callers report only the plane and
  * the class.
+ *
+ * XFD-21 adds `cloud-tls`: a TLS endpoint whose host is under a suffix the
+ * operator listed in SUBSTRATE_DB_CLOUD_SUFFIXES. With no suffix listed (the
+ * default) the class cannot occur and every other answer is what it was.
  */
 
 export type DbPlane = "greptime" | "postgres" | "dragonfly";
 
-export type EndpointClass = "loopback" | "proxy" | "direct";
+export type EndpointClass = "loopback" | "proxy" | "cloud-tls" | "direct";
 
 /** Keys are "host:port" with the host lowercased and canonicalised. */
 export type ProxyAllow = ReadonlySet<string>;
+
+/** Lowercased host suffixes with no leading dot; a host matches one exactly or at a label boundary. */
+export type CloudSuffixes = readonly string[];
+const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
+const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
+/** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
+const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -43,14 +54,46 @@ export function parseProxyAllow(raw: string | undefined): ProxyAllow {
 	return keys;
 }
 
+/** `SUBSTRATE_DB_CLOUD_SUFFIXES`: comma-separated domain suffixes of at least two labels. Throws naming the variable and the entry's position, never the entry. */
+export function parseCloudSuffixes(raw: string | undefined): CloudSuffixes {
+	if (raw === undefined || raw.trim() === "") return NO_CLOUD_SUFFIXES;
+	return raw.split(",").map((entry, index) => {
+		const suffix = SUFFIX_ENTRY.exec(entry.trim())?.[1];
+		if (suffix === undefined) {
+			throw new Error(`SUBSTRATE_DB_CLOUD_SUFFIXES: entry ${index + 1} is not a domain suffix of at least two labels`);
+		}
+		return suffix.toLowerCase();
+	});
+}
+
+/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
+function requiresTls(url: URL): boolean {
+	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
+	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
+	const names = [...url.searchParams.keys()].map((name) => name.toLowerCase());
+	if (names.some((name) => name === "host" || name === "hostaddr" || name === "port" || name === "service")) return false;
+	const modes = url.searchParams.getAll("sslmode");
+	return names.filter((name) => /^ssl[-_]?mode$/.test(name)).length === 1 && modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
+}
+
+/** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). */
+export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "plaintext" | null {
+	const target = endpointTarget(url);
+	if (target === undefined || !suffixes.some((suffix) => target.host === suffix || target.host.endsWith(`.${suffix}`))) return null;
+	return requiresTls(new URL(url)) ? "tls" : "plaintext";
+}
+
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
-export function classifyEndpoint(_plane: DbPlane | "tei" | "anda" | "databend", url: string | undefined, allow: ProxyAllow): EndpointClass {
+export function classifyEndpoint(_plane: DbPlane | "tei" | "anda" | "databend", url: string | undefined, allow: ProxyAllow, suffixes: CloudSuffixes = NO_CLOUD_SUFFIXES): EndpointClass {
 	if (url === undefined || url === "") return "direct";
 	const target = endpointTarget(url);
 	if (target === undefined) return "direct";
 	if (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host)) {
 		return "loopback";
 	}
+	// Before the proxy list, so a listed host:port cannot turn a plaintext cloud URL into an accepted one.
+	const cloud = cloudEndpoint(url, suffixes);
+	if (cloud !== null) return cloud === "tls" ? "cloud-tls" : "direct";
 	return allow.has(`${target.host}:${target.port}`) ? "proxy" : "direct";
 }
 

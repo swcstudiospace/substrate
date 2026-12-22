@@ -17,6 +17,7 @@
  * ok otherwise. A reading nobody has taken yet is not a breach, so a corpus that has not ingested or been evaluated is ok.
  */
 import { sloBreaches } from "@substrate/corpus";
+import type { CloudStoreName } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
@@ -64,7 +65,7 @@ export function proxyRow(facts: FabricFacts): FabricResourceStatus {
 		};
 	}
 	const direct = classes.includes("direct");
-	const endpointClass: EndpointClass = direct ? "direct" : classes.includes("proxy") ? "proxy" : "loopback";
+	const endpointClass: EndpointClass = direct ? "direct" : classes.includes("cloud-tls") ? "cloud-tls" : classes.includes("proxy") ? "proxy" : "loopback";
 	return {
 		resource: "tailscale-proxy",
 		endpointClass,
@@ -108,7 +109,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.cloud !== undefined && facts.cloud.length > 0 ? { cloud: facts.cloud } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -194,6 +195,48 @@ export function planeState(snapshot: PlaneSnapshot): NatsRowState {
 export function planeRow(resource: PlaneResourceName, snapshot: PlaneSnapshot | null, checkedAt: string): PlaneStatusRow {
 	const snap: PlaneSnapshot = snapshot ?? { mode: "off", probe: null, lastCall: null, breaker: "closed", succeeded: 0, failed: 0, skipped: 0 };
 	return { resource, state: planeState(snap), mode: snap.mode, breaker: snap.breaker, source: `${resource}.probe`, checkedAt };
+}
+
+/** Why a hosted store is not serving (XFD-28). Closed, so no error text, host or credential can reach a row. */
+export type CloudReason = "not-probed" | "breaker-open" | "timeout" | "error";
+
+/** What a hosted plane's row reads: the shared plane counters, its endpoint class and why the last call failed. */
+export interface CloudSnapshot extends PlaneSnapshot {
+	endpointClass: EndpointClass;
+	lastFailure: CloudReason | null;
+}
+
+/** A hosted store's row (v1.19 phase 131). `reason` is null only while the state is `ok`. */
+export interface CloudStatusRow {
+	resource: CloudStoreName;
+	endpointClass: EndpointClass;
+	state: "unknown" | "ok" | "degraded";
+	mode: PlaneMode;
+	reason: CloudReason | null;
+	source: `${CloudStoreName}.probe`;
+	checkedAt: string;
+}
+
+/** `unknown` until a probe answered; any fault is `degraded`, never `unavailable`, because the local store is serving. Pure. */
+export function cloudState(snapshot: CloudSnapshot): CloudStatusRow["state"] {
+	const state = planeState(snapshot);
+	return state === "unknown" || state === "ok" ? state : "degraded";
+}
+
+export function cloudRow(resource: CloudStoreName, snapshot: CloudSnapshot, checkedAt: string): CloudStatusRow {
+	const state = cloudState(snapshot);
+	const reason = state === "ok" ? null : state === "unknown" ? "not-probed" : snapshot.breaker === "open" ? "breaker-open" : (snapshot.lastFailure ?? "error");
+	return { resource, endpointClass: snapshot.endpointClass, state, mode: snapshot.mode, reason, source: `${resource}.probe`, checkedAt };
+}
+
+/** The row for a hosted Dragonfly, which is the cache itself (`DRAGONFLY_URL`) and so has no plane: read from the cache's own counters. Pure. */
+export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState, checkedAt: string): CloudStatusRow {
+	const failed = cache.mode === "degraded" || breaker !== "closed";
+	return cloudRow(
+		"dragonfly-cloud",
+		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : cache.connected ? "ok" : null, lastCall: null, breaker, succeeded: 0, failed: 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
+		checkedAt,
+	);
 }
 
 /** The NATS row's state: `unknown` until a probe has answered, so the row is never `ok` on a guess. */

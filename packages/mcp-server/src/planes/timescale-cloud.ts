@@ -1,0 +1,117 @@
+/**
+ * The hosted TimescaleDB read copy of the index (v1.19 phase 131, XFD-23). The local index stays the system of record; this copy
+ * is only ever read, and only when `SUBSTRATE_INDEX_CLOUD_URL` is set.
+ *
+ * Three locks keep it read-only: the statement guard refuses anything but a plain read before it is sent, every read runs in a
+ * `READ ONLY` transaction, and the session starts with `default_transaction_read_only=on`. A refused statement is the caller's
+ * mistake, so it is thrown rather than counted against the plane or answered from the local store.
+ */
+import { SQL } from "bun";
+import type { EndpointClass } from "../db-endpoints.ts";
+import { IndexStore, indexPoolSettingsFromEnv, indexSqlOptions } from "../index-store.ts";
+import { CloudPlane } from "./cloud.ts";
+import { PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallResult } from "./plane-kit.ts";
+
+/** A statement or client call the read copy refuses to send. Names the rule, never the statement. */
+export class CloudWriteRefused extends PlaneArgumentError {
+	constructor(problem: string) {
+		super(`the hosted index copy is read-only: ${problem}`);
+		this.name = "CloudWriteRefused";
+	}
+}
+
+/** Words that write, lock or leave the transaction, or run another statement. `into` covers `SELECT ... INTO`; `share` and `update` cover the row locks. */
+const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|truncate|grant|revoke|copy|call|do|lock|share|vacuum|analyze|reindex|cluster|refresh|comment|set|reset|notify|listen|unlisten|prepare|execute|begin|commit|rollback|savepoint|nextval|setval|set_config|pg_advisory\w*|pg_notify|dblink\w*|lo_\w+)\b/i;
+
+/** Accepts one `SELECT` or `WITH` statement made of plain reads. Fails closed: text it cannot tokenise simply (escape strings, dollar quotes) is refused. */
+export function assertIndexRead(text: string): void {
+	if (/\be'|\$[a-z_]*\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
+	const bare = text.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ").trim().replace(/;\s*$/, "");
+	if (!/^(select|with)\b/i.test(bare)) throw new CloudWriteRefused("a statement must start with SELECT or WITH");
+	if (bare.includes(";")) throw new CloudWriteRefused("one statement at a time");
+	if (REFUSED_WORDS.test(bare)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
+}
+
+/** A client that checks every tagged or `unsafe` statement and refuses the rest of the client surface (`begin`, `reserve`, `options`, ...). */
+export function readOnlySql(sql: SQL): SQL {
+	return new Proxy(sql, {
+		apply(target, self, args: unknown[]) {
+			const first = args[0];
+			// A tagged template carries `raw`; anything else is Bun's value helper (`sql(list)`), which sends nothing by itself.
+			if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
+			return Reflect.apply(target, self, args);
+		},
+		get(target, property) {
+			if (property === "unsafe") {
+				return (text: string, params?: unknown[]) => {
+					assertIndexRead(text);
+					return target.unsafe(text, params);
+				};
+			}
+			throw new CloudWriteRefused(`the client's ${String(property)} is not available`);
+		},
+	});
+}
+
+/** The transport the plane needs: run `work` inside one read-only transaction. */
+export interface ReadCopyPort {
+	transaction<T>(work: (sql: SQL) => Promise<T>): Promise<T>;
+	close(): Promise<void>;
+}
+
+/** The live port. Lazy: no connection opens until the first transaction. */
+export function sqlReadCopyPort(url: string): ReadCopyPort {
+	const options = indexSqlOptions(indexPoolSettingsFromEnv());
+	const sql = new SQL(url, { ...options, connection: { ...options.connection, default_transaction_read_only: "on" } });
+	return {
+		transaction: async <T>(work: (tx: SQL) => Promise<T>): Promise<T> => (await sql.begin("read only", (tx: SQL) => work(tx))) as T,
+		close: () => sql.close({ timeout: 1 }),
+	};
+}
+
+export interface TimescaleCloudOptions {
+	port: ReadCopyPort;
+	endpointClass: EndpointClass;
+	deadlineMs?: number | undefined;
+	breaker?: PlaneBreakerSettings | undefined;
+	now?: (() => number) | undefined;
+	reprobeMs?: number | undefined;
+}
+
+export class TimescaleCloudPlane extends CloudPlane {
+	private readonly port: ReadCopyPort;
+
+	constructor(options: TimescaleCloudOptions) {
+		super({
+			...options,
+			name: "timescaledb-cloud",
+			mode: "enforce",
+			// An empty copy answers every read with nothing, which would hide the local rows, so it does not count as up.
+			probePort: () =>
+				options.port.transaction(async (sql) => {
+					const rows: unknown[] = await readOnlySql(sql)`select 1 as present from graph_index limit 1`;
+					if (rows.length === 0) throw new Error("the hosted index copy is empty");
+				}),
+			closePort: () => options.port.close(),
+		});
+		this.port = options.port;
+	}
+
+	/** Runs `work` against an index store that can only read. Throws {@link CloudWriteRefused} for a refused statement; every other fault settles. */
+	async readIndex<T>(work: (index: IndexStore) => Promise<T>): Promise<PlaneCallResult<T>> {
+		let refused: CloudWriteRefused | null = null;
+		const result = await this.read(() =>
+			this.port.transaction(async (sql): Promise<T | null> => {
+				try {
+					return await work(new IndexStore("", { sql: readOnlySql(sql) }));
+				} catch (cause) {
+					if (!(cause instanceof CloudWriteRefused)) throw cause;
+					refused = cause;
+					return null;
+				}
+			}),
+		);
+		if (refused !== null) throw refused;
+		return result as PlaneCallResult<T>;
+	}
+}
