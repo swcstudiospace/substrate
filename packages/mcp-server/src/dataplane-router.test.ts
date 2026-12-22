@@ -41,7 +41,8 @@ describe("placeRoute (XFD-22)", () => {
 			for (const residency of RESIDENCIES) {
 				for (const access of ["read", "write"] as const) {
 					const { stores } = placeRoute(today(dataClass), ALL_UP, { access, policy: { dataClass, residency, stores: [...CLOUD_STORES, ...TODAY[dataClass]] } });
-					const allowed = !["ledger", "index", "coordination"].includes(dataClass) && (residency === "cloud-ok" || (residency === "derived-cloud-ok" && access === "read"));
+					// Today's placement is the ceiling: only these three classes may read a hosted copy, none may write one, and a policy can only narrow that.
+					const allowed = ["telemetry-olap", "cache", "index-read"].includes(dataClass) && residency !== "local-only" && access === "read";
 					expect({ dataClass, residency, access, cloud: stores.some(isCloudStore) }).toEqual({ dataClass, residency, access, cloud: allowed });
 					// The local route is always there, in order, at the end.
 					expect(stores.slice(-TODAY[dataClass].length)).toEqual([...TODAY[dataClass]]);
