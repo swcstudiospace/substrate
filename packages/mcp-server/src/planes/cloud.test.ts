@@ -300,6 +300,11 @@ describe("XFD-28: a hosted store that goes dark leaves the local answers standin
 		}
 	});
 
+	test("dragonfly-cloud: no row while the cache is off", async () => {
+		const { substrate } = serviceWith({ DRAGONFLY_URL: `rediss://x.${SUFFIX}:6379`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_CACHE: "0" });
+		expect(await cloudRowsOf(substrate)).toEqual([]);
+	});
+
 	test("spacetimedb-cloud: presence is never routed to it, up or down", () => {
 		for (const state of ["ok", "degraded", "unknown"] as const) {
 			expect(placeRoute({ dataClass: "presence", stores: ["dragonfly"] }, { "spacetimedb-cloud": state }).stores).toEqual(["dragonfly"]);

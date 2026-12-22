@@ -44,7 +44,10 @@ describe("SpacetimeDB presence spike (XFD-26)", () => {
 		try {
 			mkdirSync(join(root, "packages/x"), { recursive: true });
 			writeFileSync(join(root, "packages/x/a.ts"), 'import { DbConnection } from "spacetimedb";\n');
-			expect(await productionUses(root)).toEqual(["packages/x/a.ts"]);
+			writeFileSync(join(root, "packages/x/b.ts"), 'import "spacetimedb";\n');
+			writeFileSync(join(root, "packages/x/c.ts"), 'const m = await import("spacetimedb");\n');
+			writeFileSync(join(root, "packages/x/d.ts"), 'const m = require("@clockworklabs/spacetime-db");\n');
+			expect(await productionUses(root)).toEqual(["packages/x/a.ts", "packages/x/b.ts", "packages/x/c.ts", "packages/x/d.ts"]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

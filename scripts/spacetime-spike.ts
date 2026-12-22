@@ -70,7 +70,7 @@ export async function productionUses(root: string = ROOT): Promise<string[]> {
 	const found: string[] = [];
 	for await (const path of new Bun.Glob("packages/**/*.ts").scan({ cwd: root })) {
 		if (path.includes("node_modules/") || path.endsWith(".test.ts") || path.endsWith("/flag-registry.ts")) continue;
-		if (/SUBSTRATE_SPACETIME|from ["'][^"']*spacetime/i.test(readFileSync(join(root, path), "utf8"))) found.push(path);
+		if (/SUBSTRATE_SPACETIME|(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'][^"']*spacetime/i.test(readFileSync(join(root, path), "utf8"))) found.push(path);
 	}
 	return found.sort();
 }

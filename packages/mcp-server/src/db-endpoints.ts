@@ -66,21 +66,45 @@ export function parseCloudSuffixes(raw: string | undefined): CloudSuffixes {
 	});
 }
 
+const PG_REDIRECT_PARAMS: ReadonlySet<string> = new Set(["host", "hostaddr", "port", "service"]);
+
+/** Whether a Postgres URL redirects its host or port in the query string, so its URL hostname does not name the peer. */
+function pgHostRedirect(url: URL): boolean {
+	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
+	return [...url.searchParams.keys()].some((name) => PG_REDIRECT_PARAMS.has(name.toLowerCase()));
+}
+
 /** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
 function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
+	if (pgHostRedirect(url)) return false;
 	const names = [...url.searchParams.keys()].map((name) => name.toLowerCase());
-	if (names.some((name) => name === "host" || name === "hostaddr" || name === "port" || name === "service")) return false;
 	const modes = url.searchParams.getAll("sslmode");
 	return names.filter((name) => /^ssl[-_]?mode$/.test(name)).length === 1 && modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }
 
-/** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). */
+/** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). A Postgres `host`/`hostaddr` query value names the peer too, so it is matched as well. */
 export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "plaintext" | null {
-	const target = endpointTarget(url);
-	if (target === undefined || !suffixes.some((suffix) => target.host === suffix || target.host.endsWith(`.${suffix}`))) return null;
-	return requiresTls(new URL(url)) ? "tls" : "plaintext";
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return null;
+	}
+	const hosts = [canonicalHost(parsed.hostname)].filter((host): host is string => host !== undefined);
+	if (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") {
+		for (const [name, value] of parsed.searchParams) {
+			const lowered = name.toLowerCase();
+			if (lowered !== "host" && lowered !== "hostaddr") continue;
+			for (const piece of value.split(",")) {
+				const host = canonicalHost(piece.trim());
+				if (host !== undefined && host !== "") hosts.push(host);
+			}
+		}
+	}
+	if (!hosts.some((host) => suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) return null;
+	return requiresTls(parsed) ? "tls" : "plaintext";
 }
 
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
@@ -88,12 +112,21 @@ export function classifyEndpoint(_plane: DbPlane | "tei" | "anda" | "databend", 
 	if (url === undefined || url === "") return "direct";
 	const target = endpointTarget(url);
 	if (target === undefined) return "direct";
-	if (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host)) {
+	// A Postgres host redirect runs before the loopback shortcut: the URL hostname is not the peer, so loopback must not accept it.
+	let parsed: URL | undefined;
+	try {
+		parsed = new URL(url);
+	} catch {
+		parsed = undefined;
+	}
+	const redirected = parsed !== undefined && pgHostRedirect(parsed);
+	if (!redirected && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
 		return "loopback";
 	}
 	// Before the proxy list, so a listed host:port cannot turn a plaintext cloud URL into an accepted one.
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud !== null) return cloud === "tls" ? "cloud-tls" : "direct";
+	if (redirected) return "direct";
 	return allow.has(`${target.host}:${target.port}`) ? "proxy" : "direct";
 }
 

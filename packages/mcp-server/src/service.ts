@@ -8301,7 +8301,7 @@ export class Substrate {
 	/** The hosted store rows, or none: classes, states and enums only. */
 	private cloudRows(checkedAt: string): CloudStatusRow[] {
 		const rows = [this.indexCloud, this.databendCloud].flatMap((plane) => (plane === null ? [] : [cloudRow(plane.store, plane.cloudSnapshot(), checkedAt)]));
-		if (this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? "closed", checkedAt));
+		if (this.config.cacheEnabled && this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? "closed", checkedAt));
 		return rows;
 	}
 

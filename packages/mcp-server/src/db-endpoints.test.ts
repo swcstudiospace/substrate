@@ -154,6 +154,15 @@ describe("the cloud-tls class (XFD-21)", () => {
 		}
 	});
 
+	test("a Postgres host redirect is not loopback, and a cloud hostaddr is plaintext cloud", () => {
+		const redirected = "postgres://127.0.0.1/db?hostaddr=a.db.example.test&sslmode=disable";
+		expect(cloudEndpoint(redirected, CLOUD)).toBe("plaintext");
+		expect(classifyEndpoint("postgres", redirected, NONE, CLOUD)).toBe("direct");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?host=elsewhere.test", NONE, CLOUD)).toBe("direct");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?port=9999", NONE, CLOUD)).toBe("direct");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?service=x", NONE, CLOUD)).toBe("direct");
+	});
+
 	test("the proxy list cannot turn a plaintext cloud URL into an accepted one", () => {
 		expect(classifyEndpoint("dragonfly", "redis://a.db.example.test:6379", parseProxyAllow("a.db.example.test:6379"), CLOUD)).toBe("direct");
 	});
