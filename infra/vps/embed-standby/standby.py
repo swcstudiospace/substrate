@@ -636,8 +636,16 @@ class StandbyHandler(BaseHTTPRequestHandler):
         # The socket now speaks WebSocket frames, not HTTP: never let the
         # handler loop re-parse leftover frame bytes as a next request.
         self.close_connection = True
+        # Idle-socket timeout must strictly exceed the longest dispatch
+        # wait. Both were hard-coded/derived at 30 s, so a bridge silent
+        # for >30 s while generating a reply (no interim frame) was
+        # reaped here before its reply could arrive, and env-raised
+        # dispatch timeouts (>30 s, up to 120 s) were unreachable.
+        # _bridge_dispatch_timeout_s() is already validated/clamped
+        # (default 30 s); the +30 s margin also covers the ~26 s
+        # link.ping cadence plus jitter on an idle link.
         try:
-            self.connection.settimeout(30)
+            self.connection.settimeout(_bridge_dispatch_timeout_s() + 30.0)
         except OSError:
             pass
         fragments = bytearray()
@@ -653,6 +661,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     return
                 fin, opcode, payload = frame
                 if opcode == 0x8:  # close: echo code (if any) and end
+                    # Type-only log (existing discipline: never payloads):
+                    # distinguishes a peer-initiated close (rotation)
+                    # from a listener-side socket-timeout reap in journals.
+                    print("bridge close received", flush=True)
                     # Best-effort echo: retry on lock timeout so brief
                     # contention with a normal writer does not silently
                     # drop the close frame; still bounded, then cleanup.

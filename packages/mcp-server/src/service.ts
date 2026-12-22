@@ -467,6 +467,10 @@ import { type RecallFeedbackReply, type RecallFeedbackRequest, writeRecallFeedba
 // phase-116b:begin
 import type { AdmissionPorts } from "./anda/write-admission.ts";
 // phase-116b:end
+import { OutboxShedGate } from "./fabric/outbox-shed.ts";
+import { FanOutPublisher } from "./fabric/fanout.ts";
+import { SequenceGapDetector, flushSequenceGapAlert } from "./fabric/sequence-gap.ts";
+import { redpandaPublisher } from "./cdc-relay.ts";
 import { FabricRelay, NATS_RELAY_DRAIN_MS, NATS_RELAY_INTERVAL_MS, natsPublisher, startNatsPlane, type NatsMode, type NatsPlane } from "./planes/nats.ts";
 // phase-116a:begin
 import { PredictivePrefetch } from "./recall-prefetch.ts";
@@ -2219,6 +2223,8 @@ export class Substrate {
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
+	/** v1.19 XFD-07: the outbox-depth shed gate the relay publishes through; its gauge is counts and enums only. */
+	readonly outboxShedGate = new OutboxShedGate();
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
@@ -2234,6 +2240,18 @@ export class Substrate {
 	private readonly predictivePrefetch: PredictivePrefetch;
 	// phase-116a:end
 	private fabricRelay: FabricRelay | null = null;
+	/** XFD-09: the relay's per-plane fan-out verdicts/compare, when the CDC sink is on. Read via `fabricFanOutStatus()`. */
+	fabricFanOut: FanOutPublisher | null = null;
+
+	/** XFD-09 status exposure: per-plane verdicts and shadow comparison for the CDC fan-out, or null when it is off. */
+	fabricFanOutStatus(): { verdicts: ReturnType<FanOutPublisher["snapshot"]>; compare: ReturnType<FanOutPublisher["compare"]> } | null {
+		return this.fabricFanOut === null ? null : { verdicts: this.fabricFanOut.snapshot(), compare: this.fabricFanOut.compare() };
+	}
+	/** XFD-05: fed from the relay publish path when a payload carries an aggregate id plus a sequence number. */
+	private readonly fabricSequenceGaps = new SequenceGapDetector();
+	/** XFD-05: periodic/shutdown flush of a gap recorded on the last publish before the relay goes idle. */
+	private sequenceGapTimer: ReturnType<typeof setInterval> | null = null;
+	private sequenceGapFlushPromise: Promise<void> | null = null;
 	// phase-G8:begin
 	private readonly eventStream: StreamBackend | null;
 	private readonly streamStats: StreamStats = { appended: 0, failed: 0, last_error: null };
@@ -8193,9 +8211,11 @@ export class Substrate {
 		}
 		const relay = new FabricRelay({
 			outbox: this.fabricOutbox,
-			publish: this.withCdcSink(plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane)),
+			publish: this.withSequenceGapObservation(this.withCdcSink(plane === null ? async (): Promise<void> => { throw new Error("NATS publish failed: nats-unavailable"); } : natsPublisher(plane))),
 			intervalMs: NATS_RELAY_INTERVAL_MS,
 			deadlineMs: NATS_RELAY_DRAIN_MS,
+			// v1.19 XFD-07: derived subjects wait while the backlog is past its SLO or the breaker is not closed. The backlog is read every tenth drain.
+			shed: { gate: this.outboxShedGate, breaker: () => this.natsPlane?.snapshot().breaker, everyTicks: 10 },
 			onError: (cause) => process.stderr.write(`[substrate] fabric relay drain failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`),
 		});
 		relay.start();
@@ -8232,13 +8252,99 @@ export class Substrate {
 		});
 	}
 
-	/** The CDC sink behind the NATS publish: the Redpanda publish when its toggle and plane are on, else `primary` unchanged. */
+	/**
+	 * The CDC sink behind the NATS publish (XFD-09): when the CDC relay toggle and the Redpanda plane are on, the
+	 * relay publishes through a `FanOutPublisher` (NATS primary, Redpanda secondary in its configured mode) so every
+	 * publish records a per-plane verdict and shadow counts stay comparable; otherwise `primary` unchanged.
+	 */
 	private withCdcSink(primary: Publish): Publish {
-		return this.extraPlanes === null ? primary : this.extraPlanes.withCdc(primary, (cause) => process.stderr.write(`[substrate] cdc relay publish failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`));
+		const redpanda = this.extraPlanes?.redpanda ?? null;
+		if (this.extraPlanes === null || redpanda === null || this.config.extraPlanes.redpanda.mode === "off" || !this.config.extraPlanes.cdcRelay) {
+			this.fabricFanOut = null;
+			return primary;
+		}
+		const redpandaPlane = { name: "redpanda", mode: this.config.extraPlanes.redpanda.mode, publish: redpandaPublisher(redpanda) };
+		const fan = new FanOutPublisher(
+			// NATS off: Redpanda is the sole sink, so it is the primary — a no-op shadow primary would
+			// resolve (and mark the row published) even when the failing Redpanda never accepted it.
+			// A null plane in enforce keeps the throwing primary, so the fan-out fails closed.
+			this.natsMode === "off" ? [redpandaPlane] : [{ name: "nats", mode: this.natsMode, publish: primary }, redpandaPlane],
+			{ onSecondaryError: (plane, cause) => process.stderr.write(`[substrate] cdc relay publish failed (${plane}): ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`) },
+		);
+		this.fabricFanOut = fan;
+		return fan.publish;
+	}
+
+	/**
+	 * XFD-05 wiring on the production relay publish path: a payload carrying an aggregate id (`aggregate_id`,
+	 * `aggregate`, `graph_id` or `session_id`) plus a sequence number (`_seq`, `sequence` or `seq`) is fed to the
+	 * sequence-gap detector. The window-summarised alert is enqueued into the fabric outbox (never published
+	 * inline from a relay publish), so the derived subject passes through the OutboxShedGate on a later drain.
+	 * Fail-soft: observing or flushing never breaks the publish itself. `handleDelivery` has no in-process
+	 * pull consumer to wire into (no production loop calls `NatsPlane.pull`); it remains the consumer-side library.
+	 */
+	/** Enqueues any pending window-summarised gap alert into the fabric outbox; fail-soft and re-entrancy-guarded (timer + shutdown). */
+	private async flushSequenceGaps(): Promise<void> {
+		if (this.fabricOutbox === null) return;
+		// A caller that arrives mid-flush (timer or the shutdown flush in stopFabricDataplane)
+		// awaits the in-flight flush instead of returning early, then flushes again for any gap that arrived
+		// after that flush peeked.
+		while (this.sequenceGapFlushPromise !== null) {
+			await this.sequenceGapFlushPromise;
+		}
+		if (this.fabricOutbox === null) return;
+		const outbox = this.fabricOutbox;
+		const flushing = (async () => {
+			try {
+				await flushSequenceGapAlert(this.fabricSequenceGaps, async (alertSubject, alert, key) => {
+					await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: key, subject: alertSubject, payload: alert }));
+				});
+			} catch (cause) {
+				process.stderr.write(`[substrate] sequence-gap alert flush failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`);
+			}
+		})();
+		this.sequenceGapFlushPromise = flushing;
+		try {
+			await flushing;
+		} finally {
+			if (this.sequenceGapFlushPromise === flushing) this.sequenceGapFlushPromise = null;
+		}
+	}
+
+	private withSequenceGapObservation(sink: Publish): Publish {
+		// No flush from inside this publish: the alert is window-summarised and enqueued by the periodic
+		// timer (and the shutdown flush in stopFabricDataplane), so a slow alert never consumes the drain
+		// deadline after the main publish landed. A periodic timer (and the shutdown flush) guarantee a gap
+		// recorded on the last publish before the relay goes idle is eventually enqueued.
+		if (this.sequenceGapTimer === null) {
+			this.sequenceGapTimer = setInterval(() => {
+				void this.flushSequenceGaps();
+			}, 60_000);
+			this.sequenceGapTimer.unref?.();
+		}
+		return async (subject, payload, msgId) => {
+			const record = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+			const aggregate = [record?.aggregate_id, record?.aggregate, record?.graph_id, record?.session_id].find((value) => typeof value === "string" && value !== "");
+			const sequence = [record?._seq, record?.sequence, record?.seq].find((value) => Number.isSafeInteger(value) && (value as number) >= 0);
+			// Observe only after the sink lands: a failed fan-out publish leaves the row pending for retry, and
+			// recording first would count the alert for a row that is later republished
+			// and re-observed, double-counting its gap. No flush here: the timer/shutdown flush enqueues the
+			// window-summarised alert into the outbox, outside this drain's deadline and transaction.
+			await sink(subject, payload, msgId);
+			if (typeof aggregate === "string" && aggregate !== "" && typeof sequence === "number") {
+				try {
+					this.fabricSequenceGaps.observe(aggregate, sequence);
+				} catch {
+					// Observation is telemetry; a bad sequence never breaks the publish.
+				}
+			}
+		};
 	}
 
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
+		this.sequenceGapTimer = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);
 		this.anomalyTimer = null;
 		if (this.canaryTimer !== null) this.canaryTimer.stop();
@@ -8255,10 +8361,15 @@ export class Substrate {
 		// phase-G19:begin
 		this.stopDrills();
 		// phase-G19:end
-		await this.extraPlanes?.stop();
-		this.extraPlanes = null;
 		await this.fabricRelay?.stop();
 		this.fabricRelay = null;
+		// Shutdown flush: a gap recorded on the last publish before idle must not be stranded. It enqueues the
+		// window-summarised alert into the durable outbox (the relay is stopped first so no publish races it);
+		// the row publishes on a later drain once shedding allows. Fail-soft inside flushSequenceGaps.
+		await this.flushSequenceGaps();
+		await this.extraPlanes?.stop();
+		this.extraPlanes = null;
+		this.fabricFanOut = null;
 		await this.natsPlane?.close();
 		this.natsPlane = null;
 	}
