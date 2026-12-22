@@ -1,4 +1,4 @@
-# ADR 0026: Hosted databases hold read copies, never the system of record (v1.19 phase 131)
+# ADR 0027: Hosted databases hold read copies, never the system of record (v1.19 phase 131)
 
 - **Status:** Accepted (decision recorded; every flag defaults off, no account, no cloud call, no purchase)
 - **Date:** 2026-12-22

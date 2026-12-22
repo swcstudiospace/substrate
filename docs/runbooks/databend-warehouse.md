@@ -819,7 +819,7 @@ pending-proof status for the deployed server. F2/F3 remain default-off.
 
 ## Hosted twin (v1.19 phase 131)
 
-`--target=cloud` points the same sync at a second, derived warehouse with its own URL and credentials. Off by default; ADR 0026.
+`--target=cloud` points the same sync at a second, derived warehouse with its own URL and credentials. Off by default; ADR 0027.
 
 - Plan, sends nothing and needs no account: `bun scripts/databend-sync.ts --target=cloud --dry-run`. The summary's `ddl` list names every
   database, table, column and view statement with `recorded` `same`, `changed`, `new` or `removed` against

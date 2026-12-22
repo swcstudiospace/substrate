@@ -294,7 +294,7 @@ export function makeDragonflyProbe(
 /**
  * XFD-24: whether the cache can be trusted with the counters it holds (cache generations and admission buckets). Redis states
  * it as a `volatile-*` or `noeviction` policy. Dragonfly has no such setting; its INFO reports `noeviction` for a plain store
- * and `eviction` under `--cache_mode`, where any key may go. See ADR 0012 and ADR 0026.
+ * and `eviction` under `--cache_mode`, where any key may go. See ADR 0012 and ADR 0027.
  */
 export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
 

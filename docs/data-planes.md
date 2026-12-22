@@ -328,7 +328,7 @@ set. They did not run in this phase.
 ## Hosted read copies (v1.19 phase 131)
 
 All off by default; off opens no connection and leaves every answer and status byte as it was. No hosted store is a system of
-record. See ADR 0026. There is no account yet, so none of this has run against a real cloud.
+record. See ADR 0027. There is no account yet, so none of this has run against a real cloud.
 
 | Flag | Default | Allowed | Off or unset behavior |
 |---|---|---|---|

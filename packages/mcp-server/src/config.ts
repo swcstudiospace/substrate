@@ -2961,7 +2961,7 @@ function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
 
 /**
  * The cloud half of the endpoint policy (XFD-21), under either policy: a URL under a listed suffix must force TLS, and a store
- * that is a system of record may not be there at all (ADR 0026). Names the variable, never the URL.
+ * that is a system of record may not be there at all (ADR 0027). Names the variable, never the URL.
  */
 function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean): void {
 	const cloud = cloudEndpoint(url, suffixes);
