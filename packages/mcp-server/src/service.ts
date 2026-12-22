@@ -31,7 +31,11 @@ import {
 	type PlaneSample,
 	type RecallPrefetchResult,
 	type ServedTokenTool,
+	AUX_PLANES,
+	type BreakerState,
 	type ConsistencySloResult,
+	type PlaneCallSample,
+	type PlaneGaugeReading,
 	type PlaneSloResult,
 	evaluateConsistencySlos,
 } from "@substrate/observability";
@@ -361,6 +365,8 @@ import { anyRecallEnhance } from "./recall-enhance.ts";
 import { RecallEnhanceRuntime, type RecallEnhanceStats } from "./recall-enhance-runtime.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
+import { createSupersetPort, SupersetPlane, type SupersetPort } from "./planes/superset.ts";
+import { SupersetAlertBridge } from "./superset/alert-bridge.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
@@ -1376,6 +1382,10 @@ export interface SubstrateObserver {
 	cached?(sample: CacheSample): void;
 	/** One outbound call to a data plane, as its gate observed it (uplift-2 R2). */
 	plane?(sample: PlaneSample): void;
+	/** One call on a fabric plane (NATS, Qdrant, Redpanda, ClickHouse, Superset; XFD-41). Spans only: these planes have no availability objective. */
+	fabricPlaneCall?(sample: PlaneCallSample): void;
+	/** Offered once at construction (XFD-42): `read` answers the breakers, the outbox depth and the sync lags. It bounds each read and does not reject. */
+	planeGauges?(source: { read(): Promise<PlaneGaugeReading> }): void;
 	/** One admission budget decision (uplift-3 N3), as `server.ts` took it. */
 	admission?(sample: { surface: string; klass: AdmissionClass; decision: AdmissionDecision }): void;
 	/** One finished docs search, end to end, cached or loaded (uplift-3 N5). */
@@ -2221,6 +2231,9 @@ export class Substrate {
 	private natsPlane: NatsPlane | null = null;
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes. Null until `startExtraPlanes` ran with any plane not off. */
 	private extraPlanes: ExtraPlanes | null = null;
+	/** v1.19 phase 133: the Superset plane, null while `SUBSTRATE_SUPERSET` is off, and the bridge its alerts come in through. */
+	readonly superset: SupersetPlane | null;
+	readonly supersetAlerts = new SupersetAlertBridge(() => this.natsPlane);
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
@@ -2414,6 +2427,8 @@ export class Substrate {
 			// phase-120a:begin
 			/** Tests inject the v1.18 planes (a fake `fetch` under them); production starts them through `startExtraPlanes`. */
 			extraPlanes?: ExtraPlanes;
+			/** Tests inject the Superset port; production builds the HTTP one from the settings. */
+			supersetPort?: SupersetPort;
 			// phase-120a:end
 			// phase-114b:begin
 			/** Tests inject the fabric store the docs formation claims through; production uses the Postgres store when a Postgres URL is set. */
@@ -2486,6 +2501,7 @@ export class Substrate {
 		if (config.corpus.enabled) this.observer.corpusFreshness?.({ newestAtMs: () => this.corpusSlo.newestAtMs() });
 		// The last scheduled reconcile's verdict as a gauge (phase 78), read at snapshot time from the stored run.
 		this.observer.reconcileClean?.({ read: () => (this.reconcileLast === null ? null : this.reconcileLast.clean ? 1 : 0) });
+		this.observer.planeGauges?.({ read: () => this.planeGaugeReading() });
 		if (config.indexArchive.dir !== null) {
 			const watch = new IndexArchiveWatch(config.indexArchive.dir);
 			this.indexArchiveWatch = watch;
@@ -2656,6 +2672,7 @@ export class Substrate {
 		this.docFormation = docStore === null ? null : createDocFormation(true, { store: docStore, port: this.andaClient, surface: "docs" });
 		// phase-114b:end
 		this.extraPlanes = stores?.extraPlanes ?? null;
+		this.superset = config.superset === null ? null : new SupersetPlane({ port: stores?.supersetPort ?? createSupersetPort(config.superset), observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
 		// phase-120a:begin
 		// v1.18 phase 120 (NF10-NF15): built only when a recall intelligence switch is on; otherwise null and the memory search is unchanged.
 		this.recallEnhancer = !anyRecallEnhance(config.recallEnhance)
@@ -8184,7 +8201,7 @@ export class Substrate {
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
 		if (this.natsMode === "off") return;
-		const plane = await startNatsPlane({ mode: this.natsMode, servers });
+		const plane = await startNatsPlane({ mode: this.natsMode, servers, observe: (sample) => this.observer.fabricPlaneCall?.(sample) });
 		this.natsPlane = plane;
 		await plane?.probe();
 		if (this.fabricOutbox === null) return;
@@ -8211,7 +8228,7 @@ export class Substrate {
 	 */
 	async startExtraPlanes(settings: ExtraPlaneSettings, analytics: AnalyticsSettings = ANALYTICS_OFF): Promise<void> {
 		if (!anyExtraPlane(settings)) return;
-		const planes = await ExtraPlanes.start(settings, { analytics, onDriftAlert: (state) => process.stderr.write(`[substrate] embedding drift: bank ${state.bank} moved ${state.drift?.toFixed(3) ?? "?"} from its baseline\n`) });
+		const planes = await ExtraPlanes.start(settings, { analytics, observe: (sample) => this.observer.fabricPlaneCall?.(sample), onDriftAlert: (state) => process.stderr.write(`[substrate] embedding drift: bank ${state.bank} moved ${state.drift?.toFixed(3) ?? "?"} from its baseline\n`) });
 		this.extraPlanes = planes;
 		const index = this.index;
 		if (!settings.vectorSync || planes.qdrant === null || index === null) return;
@@ -8419,6 +8436,22 @@ export class Substrate {
 			...(databend.configured ? { databend: () => warehouseFreshAt(databend) } : {}),
 			...(this.extraPlanes?.lagSources(async () => outboxFreshAt(await this.fabricOutboxLag(), Date.now())) ?? {}),
 		};
+	}
+
+	/** XFD-42: one scrape of the plane gauges. Breakers answer from memory; the outbox and each lag ride the fabric's source deadline. */
+	private async planeGaugeReading(): Promise<PlaneGaugeReading> {
+		const breakers: Partial<Record<string, BreakerState>> = {};
+		const configured = { ...this.planesConfigured(), tei: this.teiClient.configured, anda: this.andaClient.configured, databend: this.databendClient.configured };
+		for (const plane of [...PLANES, ...AUX_PLANES]) {
+			const breaker = configured[plane] ? this.planes.gate(plane).breaker : null;
+			if (breaker !== null) breakers[plane] = breaker.state();
+		}
+		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
+		const [outbox, lag] = await Promise.all([
+			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_HEALTH_WINDOW_MS),
+			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
+		]);
+		return { breakers, outboxDepth: outbox?.ok ? outbox.value.pending : null, lagSeconds: Object.fromEntries(lag.flatMap((row) => (row.lagS === null ? [] : [[row.resource, row.lagS]]))) };
 	}
 
 	/** XFD-40: the consistency budgets `GET /slo` serves. Every read is one lag sample per configured plane, as with the plane objectives. */

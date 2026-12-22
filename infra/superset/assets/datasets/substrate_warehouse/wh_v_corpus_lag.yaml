@@ -1,0 +1,33 @@
+table_name: wh_v_corpus_lag
+description: "Documents and hours since the last change, per dataset. Operator only: names datasets."
+main_dttm_col: newest_updated_at
+schema: substrate_warehouse
+uuid: a45dbd19-4c7a-54cd-94d7-facf7d1b2b97
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: dataset
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: doc_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: newest_updated_at
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: lag_hours
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: documents
+    expression: "sum(doc_count)"
+  - metric_name: max_lag_hours
+    expression: "max(lag_hours)"

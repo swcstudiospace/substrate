@@ -1,0 +1,26 @@
+table_name: wh_v_anda_recall_sources
+description: "Recall runs per day and source set."
+main_dttm_col: day
+schema: substrate_warehouse
+uuid: "4692da72-983d-5942-a615-e8fdabf46813"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: day
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: sources_used
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: run_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: runs
+    expression: "sum(run_count)"

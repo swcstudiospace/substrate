@@ -45,6 +45,8 @@ export const REST_ROUTE_POLICY: Readonly<Record<string, Declaration>> = {
 	"/livez": GLOBAL("liveness of the process; it reads no repository data"),
 	"/metrics": GLOBAL("process counters; they carry no repository content"),
 	"/slo": GLOBAL("service-level aggregates across every surface; they carry no repository content"),
+	"/superset/alert": GLOBAL("one fired Superset alert, published as counts; it names no repository"),
+	"/superset/view": GLOBAL("an ops dashboard over aggregate warehouse views; they carry no repository content"),
 	"/slo/history": GLOBAL("service-level aggregates over time; they carry no repository content"),
 	"/rag/state": GLOBAL("the RAG state machine snapshot; it names no repository"),
 	"/mcp": GLOBAL("the MCP transport; each tool it carries is checked against MCP_TOOL_POLICY before it runs"),

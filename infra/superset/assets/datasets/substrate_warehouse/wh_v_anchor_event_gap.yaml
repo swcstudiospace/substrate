@@ -1,0 +1,31 @@
+table_name: wh_v_anchor_event_gap
+description: "Hours since the newest anchor."
+main_dttm_col: null
+schema: substrate_warehouse
+uuid: "25d687d4-dd7c-50f0-9764-bc95cb7bdefd"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: anchored_hours
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: first_anchor
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: last_anchor
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: lag_hours
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: gap_hours
+    expression: "max(lag_hours)"

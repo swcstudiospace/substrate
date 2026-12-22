@@ -1,0 +1,43 @@
+# The Superset twin (phase 133, XFD-44): a deployment record. Nothing starts it, and no unit or script here refers to it.
+#
+#   docker compose -f infra/superset/compose.yaml run --rm bootstrap
+#   docker compose -f infra/superset/compose.yaml up -d superset
+#
+# Read docs/runbooks/superset-twin.md first: it lists what must be set and checked. Each secret is named, never written.
+name: substrate-superset-twin
+
+x-superset: &superset
+  build:
+    context: .
+  image: substrate-superset-twin:6.1.0
+  environment:
+    SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set SUPERSET_SECRET_KEY}
+    SUPERSET_GUEST_TOKEN_SECRET: ${SUPERSET_GUEST_TOKEN_SECRET:?set SUPERSET_GUEST_TOKEN_SECRET}
+    SUPERSET_WAREHOUSE_URI: ${SUPERSET_WAREHOUSE_URI:?set SUPERSET_WAREHOUSE_URI}
+    SUPERSET_EMBED_ORIGIN: ${SUPERSET_EMBED_ORIGIN:-}
+  volumes:
+    - superset_home:/app/superset_home
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 2g
+
+services:
+  superset:
+    <<: *superset
+    ports:
+      - "127.0.0.1:${SUPERSET_PORT:-8088}:8088"
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8088/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  bootstrap:
+    <<: *superset
+    profiles: [bootstrap]
+    command: ["sh", "-c", "superset db upgrade && superset init && python /app/twin/bootstrap.py"]
+
+volumes:
+  superset_home:
