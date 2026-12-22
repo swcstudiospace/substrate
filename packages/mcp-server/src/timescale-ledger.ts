@@ -26,6 +26,18 @@ export type {
 
 const IN_BATCH = 500;
 
+/**
+ * The correlation column on the Timescale mirror of `agent_events` (v1.19 phase 133, XFD-43). Expand-only: one nullable column,
+ * no row rewritten, and a release that does not know it keeps inserting because every insert names its columns. `down` is the
+ * contract step, run by an operator once no writer of this release is left; nothing here runs it. The value is the event's own
+ * `trace_id`, which is outside the hash of an event that has none, so the chain is the same with or without the column.
+ */
+export const TRACE_ID_MIGRATION = {
+	phase: "expand",
+	sql: `ALTER TABLE "agent_events" ADD COLUMN IF NOT EXISTS "trace_id" text`,
+	down: `ALTER TABLE "agent_events" DROP COLUMN IF EXISTS "trace_id"`,
+} as const;
+
 function ms(value: unknown): number {
 	if (value instanceof Date) return value.getTime();
 	if (typeof value === "number") return value;
@@ -46,6 +58,8 @@ export class TimescaleLedger {
 	private readonly clock: () => number;
 	private modeCheckedAt = 0;
 	private mode: boolean | null = null;
+	/** Whether the mirror has `trace_id` yet, as the last {@link ensureMode} probe saw it. */
+	private traceColumn = false;
 
 	constructor(url: string, options: TimescaleLedgerOptions = {}) {
 		this.sql = new SQL(url);
@@ -78,6 +92,7 @@ export class TimescaleLedger {
 			PRIMARY KEY ("ts", "id")
 		)`);
 		await this.sql.unsafe(`SELECT create_hypertable('"agent_events"', 'ts', if_not_exists => TRUE)`);
+		await this.expandTraceId();
 		await this.sql.unsafe(`CREATE TABLE IF NOT EXISTS "event_ingest" (
 			"ingested_at" timestamptz NOT NULL,
 			"event_id" text NOT NULL,
@@ -103,6 +118,12 @@ export class TimescaleLedger {
 		await this.sql.unsafe(`CREATE INDEX IF NOT EXISTS "agent_events_kind_ts_idx" ON "agent_events" ("kind", "ts" DESC)`);
 		await this.sql.unsafe(`CREATE INDEX IF NOT EXISTS "agent_events_id_idx" ON "agent_events" ("id")`);
 		await this.sql.unsafe(`CREATE INDEX IF NOT EXISTS "event_ingest_event_idx" ON "event_ingest" ("event_id", "ingested_at")`);
+	}
+
+	/** Applies {@link TRACE_ID_MIGRATION}'s expand step. Safe to run again. */
+	async expandTraceId(): Promise<void> {
+		await this.sql.unsafe(TRACE_ID_MIGRATION.sql);
+		this.mode = null;
 	}
 
 	/** Empty the eval tables so reruns start from the same state. */
@@ -144,9 +165,14 @@ export class TimescaleLedger {
 			event.hash,
 			event.prev,
 		];
+		const columns: string[] = [...EVENT_COLUMNS];
+		// A mirror the expand step has not reached yet takes the insert as before.
+		if (this.traceColumn) {
+			columns.push("trace_id");
+			values.push(event.trace_id ?? null);
+		}
 		await this.sql.unsafe(
-			`INSERT INTO "agent_events" (${EVENT_COLUMNS.map((c) => `"${c}"`).join(", ")}) VALUES ` +
-				`($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			`INSERT INTO "agent_events" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
 			values as Array<string | number | null>,
 		);
 		await this.recordIngest(event);
@@ -168,7 +194,8 @@ export class TimescaleLedger {
 	private async ensureMode(): Promise<boolean> {
 		const now = Date.now();
 		if (this.mode !== null && now - this.modeCheckedAt < 30_000) return this.mode;
-		await this.sql.unsafe(`SELECT 1 AS ok`);
+		const found = (await this.sql.unsafe(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = ANY(current_schemas(false)) AND table_name = 'agent_events' AND column_name = 'trace_id'`)) as unknown[];
+		this.traceColumn = found.length > 0;
 		this.mode = true;
 		this.modeCheckedAt = now;
 		return true;
