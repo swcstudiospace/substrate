@@ -133,16 +133,22 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	setIfNamed("databend", facts.databend.endpointClass);
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
-	// The proxy's own endpoint class is `proxy` (egress `tailscale`) only while some data plane actually rides it;
-	// a direct sibling does not make the proxy direct-internet, and all-loopback planes leave the proxy unconfigured.
-	if (DB_PLANES.some((plane) => facts.endpoints[plane] === "proxy")) egressByResource.set("tailscale-proxy", egressOf("proxy"));
-	if (facts.corpus.enabled) egressByResource.set("corpus", "none-loopback");
+	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
+	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
+	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
+	const anyProxy = [...Object.values(facts.endpoints), facts.tei.endpointClass, facts.anda.endpointClass, facts.databend.endpointClass, facts.hindsightEndpoint, facts.lightragEndpoint].includes("proxy");
+	if (anyProxy) egressByResource.set("tailscale-proxy", egressOf("proxy"));
+	// Corpus `enabled` only means SUBSTRATE_CORPUS=on; it does not prove a loopback source, so egress is unknown, never none-loopback.
+	if (facts.corpus.enabled) egressByResource.set("corpus", "unknown");
 	return FABRIC_RESOURCES.map((resource) => {
 		let egress = egressByResource.get(resource);
 		if (egress === undefined) {
 			// `tailscale-proxy`/`corpus` are not service readings: with no proxy plane / corpus disabled they are
 			// unconfigured, never `unknown` via a cast into `facts.services`.
-			if (resource === "tailscale-proxy" || resource === "corpus") {
+			if (resource === "tailscale-proxy") {
+				const anyNamed = [...Object.values(facts.endpoints), facts.tei.endpointClass, facts.anda.endpointClass, facts.databend.endpointClass, facts.hindsightEndpoint, facts.lightragEndpoint].some((c) => c !== undefined && c !== null);
+				egress = anyNamed ? "unknown" : "unconfigured";
+			} else if (resource === "corpus") {
 				egress = "unconfigured";
 			} else {
 				// A configured store whose endpoint class the boot did not name has
@@ -177,9 +183,17 @@ export interface PlaneAuditRecord {
  */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
 	if (result.ok) {
+		const hasDefinedValue = "value" in result && (result as { value?: unknown }).value !== undefined;
+		if (hasDefinedValue) return { plane, outcome: "succeeded" };
+		const outcome = "outcome" in result ? (result as { outcome?: unknown }).outcome : undefined;
+		if (outcome === "probed") return { plane, outcome: "probed-ok" };
+		// An explicit `value: undefined` (a void call such as a publish) is a succeeded call, indistinguishable from a
+		// valueless probe only when no outcome names it; outcome `probed` above wins over it.
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		const probe = !("outcome" in result) || result.outcome === "probed";
-		return { plane, outcome: probe ? "probed-ok" : "succeeded" };
+		// No carried value: a bare or extra-field (latency/state) result with no outcome, or with an outcome that is
+		// not a known call outcome (`published`/`pulled`), is a probe. Known call outcomes succeed.
+		if (outcome === undefined || (outcome !== "published" && outcome !== "pulled")) return { plane, outcome: "probed-ok" };
+		return { plane, outcome: "succeeded" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
 	if (result.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
@@ -297,7 +311,7 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				gateState = "blocked-archive-gate";
 			} else if (row.gate === "per-plane-flag") {
 				// Fail closed: a per-plane-flag gate needs that plane's flag explicitly on.
-				const flagged = options.perPlaneFlags?.[candidate.plane] === true || options.perPlaneFlags?.[row.plane] === true;
+				const flagged = options.perPlaneFlags?.[retentionPlaneOf(row.plane)] === true;
 				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
 			} else if (row.gate === "ledger-archive") {
 				gateState = "candidate";

@@ -76,7 +76,7 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
-		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("none-loopback");
+		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("unknown");
 	});
 
 	test("a configured store with an absent/null endpoint class reads unknown egress, never unconfigured", () => {
@@ -86,9 +86,9 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 	});
 
-	test("proxy egress reads the proxy's own class: a direct sibling stays tailscale, all-loopback leaves it unconfigured", () => {
+	test("proxy egress reads the proxy's own class: a direct sibling stays tailscale, all-loopback reads unknown (proxy may serve non-DB planes)", () => {
 		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "proxy", postgres: "direct", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
-		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "loopback", postgres: "loopback", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("unconfigured");
+		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "loopback", postgres: "loopback", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("unknown");
 	});
 
 	test("an unconfigured store egresses nowhere, and a direct endpoint is direct-internet", () => {

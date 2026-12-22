@@ -106,6 +106,8 @@ describe("gatherFabricFacts", () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
 		expect(facts.planes).toEqual([]);
 		expect(facts.showback).toEqual([]);
+		expect(buildFabricStatus(facts).showback).toEqual([]);
+		expect(buildFabricStatus(facts).planes).toEqual([]);
 	});
 
 	test("every plane that answers reports its real state", async () => {

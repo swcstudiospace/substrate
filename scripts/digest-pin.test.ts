@@ -18,8 +18,6 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"ghcr.io/hkuds/lightrag:v1.5.7": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"timescale/timescaledb:2.15.3-pg16": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
-	"greptime/greptimedb:v1.1.4": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"hindsight-api:0.9.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"linuxserver/webtop:ubuntu-xfce": "2026-12-22: desktop image, --pull never; no digest recorded in repo",
 	"node:24-bookworm-slim": "2026-12-22: sandbox base image built locally; no digest recorded in repo",
@@ -61,10 +59,12 @@ function shellTokens(text: string): string[] {
 	return tokens;
 }
 
-/** The image reference carried by one raw value: a `${VAR:-default}` yields its default, quotes are stripped. */
+/** The image reference carried by one raw value, quotes stripped. A whole-token `${VAR}` or `${VAR:-default}` yields `${VAR}`: the environment can supply VAR at runtime, so the `:-default` never proves the pulled image; only a same-file literal assignment (see `inventoryReferences`) proves it. */
 function refFromValue(raw: string): string {
 	const value = raw.trim();
-	const templated = value.match(/^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]+))?\}$/) ?? value.match(/:-([^}\s"']+)/);
+	const whole = value.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]+))?\}$/);
+	if (whole?.[1]) return `\${${whole[1]}}`;
+	const templated = value.match(/:-([^}\s"']+)/);
 	if (templated?.[1]) return cleanToken(templated[1]);
 	return cleanToken(value.split(/\s+/)[0] ?? "");
 }
@@ -102,12 +102,15 @@ export function imageReferences(text: string): string[] {
 					i += 1;
 					continue;
 				}
-				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) continue;
+				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) { seenPositional = true; continue; }
 				const ref = raw;
-				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); continue; }
+				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); seenPositional = true; continue; }
 				// The first positional token is the image even when bare (`docker run myimage`); later
 				// tokens are command arguments and keep the stricter `/` or `:tag`/`@digest` shape.
-				if (IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (!seenPositional || /[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/"))) { refs.add(ref); seenPositional = true; }
+				// Every positional consumes the slot, whether or not it matches the image shape.
+				const firstPositional = !seenPositional;
+				seenPositional = true;
+				if (IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (firstPositional || /[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/"))) { refs.add(ref); }
 			}
 		}
 		// A variable named for an image may hold any image-shaped or variable value. Any other variable is
@@ -144,7 +147,7 @@ export function imageReferences(text: string): string[] {
 function inventoryReferences(text: string): string[] {
 	return imageReferences(text).filter((ref) => {
 		const name = ref.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/)?.[1];
-		return name === undefined || !new RegExp(`^\\s*${name}=["']?[A-Za-z0-9]`, "m").test(text);
+		return name === undefined || !new RegExp(`^\\s*${name}\\s*[:=]`, "m").test(text);
 	});
 }
 
@@ -168,11 +171,9 @@ const EXPECTED_EXCEPTIONS: readonly string[] = [
 	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1",
 	"ghcr.io/hkuds/lightrag:v1.5.7",
 	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu",
-	"greptime/greptimedb:v1.1.4",
 	"hindsight-api:0.9.1",
 	"linuxserver/webtop:ubuntu-xfce",
 	"node:24-bookworm-slim",
-	"timescale/timescaledb:2.15.3-pg16",
 ];
 
 describe("digest-pin inventory (XFD-87)", () => {
@@ -240,7 +241,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("docker run myreg/app")).toContain("myreg/app");
 		expect(imageReferences("docker run $IMAGE")).toContain("$IMAGE");
 		expect(imageReferences("docker run --image $IMAGE")).toContain("$IMAGE");
-		expect(imageReferences("docker run --image=${IMAGE:-myreg/app:1}")).toContain("myreg/app:1");
+		expect(imageReferences("docker run --image=${IMAGE:-myreg/app:1}")).toContain("${IMAGE}");
 		expect(imageReferences("ARG IMAGE=myreg/app:1")).toContain("myreg/app:1");
 		expect(imageReferences("export APP_IMAGE=myreg/app:1")).toContain("myreg/app:1");
 		expect(imageReferences("image_name=myreg/app:1")).toContain("myreg/app:1");

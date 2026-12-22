@@ -63,6 +63,12 @@ function allowKey(entry: string): string | undefined {
 	return host === undefined ? undefined : `${host}:${port}`;
 }
 
+/** Whether `url` yields a classifiable endpoint target (parseable, with a non-empty canonical host). Report-only callers must leave a URL without one unset instead of letting `classifyEndpoint` invent `direct`. */
+export function hasEndpointTarget(url: string): boolean {
+	const target = endpointTarget(url);
+	return target !== undefined && target.host !== "";
+}
+
 function endpointTarget(url: string): { host: string; port: string } | undefined {
 	let parsed: URL;
 	try {
