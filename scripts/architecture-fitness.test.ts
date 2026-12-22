@@ -315,6 +315,10 @@ function collectPatternIdentifiers(expr: ts.Node, out: Set<string>): void {
 		out.add(expr.text);
 		return;
 	}
+	if (ts.isBinaryExpression(expr) && expr.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && expr.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+		collectPatternIdentifiers(expr.left, out);
+		return;
+	}
 	if (ts.isObjectLiteralExpression(expr)) {
 		for (const el of expr.properties) {
 			if (ts.isShorthandPropertyAssignment(el)) out.add(el.name.text);
@@ -571,6 +575,15 @@ function scopeFromStatements(statements: readonly ts.Statement[], enclosing: rea
 		}
 	}
 	const reassigned = collectReassignedNames(statements);
+	// A multiply-declared (hoisted `var`) name collapses to reassigned once;
+	// otherwise conflicting initializers would flip its binding every pass.
+	const declarationCounts = new Map<string, number>();
+	for (const list of lists) {
+		for (const decl of list.declarations) {
+			if (ts.isIdentifier(decl.name)) declarationCounts.set(decl.name.text, (declarationCounts.get(decl.name.text) ?? 0) + 1);
+		}
+	}
+	for (const [name, count] of declarationCounts) if (count > 1) reassigned.add(name);
 	// Fixpoint, so a binding chain resolves whatever the declaration order.
 	let changed = true;
 	while (changed) {
@@ -1144,6 +1157,9 @@ describe("architecture fitness", () => {
 				'const outerConst = "xstate";',
 				'function letShadow() { let outerConst = "typescript"; return import(outerConst); }',
 				"const outerConstUse = () => import(outerConst);",
+				'let destrArr = "typescript"; [destrArr = "xstate"] = ["y"]; const destrArrUse = () => import(destrArr);',
+				'let destrObj = "xstate"; ({p: destrObj = "typescript"} = {p: "y"}); const destrObjUse = () => import(destrObj);',
+				'var dupSpec = "typescript"; var dupSpec = "xstate"; const dupSpecUse = () => import(dupSpec);',
 				"",
 			].join("\n"),
 			ts.ScriptTarget.Latest,
