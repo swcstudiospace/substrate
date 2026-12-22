@@ -33,6 +33,7 @@ export interface SpacePlan {
 
 /** Why a name may not be provisioned: only `sub-<surface>` and `sub-shared` are substrate spaces. */
 function refusalReason(space: string): string | null {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0/DEL control characters in untrusted space names
 	if (typeof space !== "string" || /[\s\u0000-\u001f\u007f]/.test(space)) return "space name contains whitespace or control characters";
 	if (space === SHARED_SPACE) return null;
 	if (!space.startsWith("sub-")) return `space ${space} is not a substrate space (must be sub-<surface> or sub-shared)`;

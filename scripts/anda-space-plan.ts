@@ -22,7 +22,7 @@ const usage = (): never => {
 let existingValue: string | undefined;
 let apply = false;
 for (let i = 0; i < args.length; i++) {
-	const arg = args[i]!;
+	const arg = args[i] ?? "";
 	if (arg === "--apply") {
 		if (apply) usage();
 		apply = true;
@@ -31,7 +31,7 @@ for (let i = 0; i < args.length; i++) {
 		existingValue = arg.slice("--existing=".length);
 	} else if (arg === "--existing") {
 		if (existingValue !== undefined || i + 1 >= args.length) usage();
-		existingValue = args[++i]!;
+		existingValue = args[++i] ?? "";
 	} else usage();
 }
 if (apply) {
@@ -41,7 +41,9 @@ if (apply) {
 }
 const existing = (existingValue ?? "").split(",").map((space) => space.trim()).filter((space) => space !== "");
 // Control/whitespace in a name would forge extra plan lines in logs; refuse at usage instead of printing it.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0/DEL control characters in untrusted names
 if (existing.some((space) => /[\s\u0000-\u001f\u007f]/.test(space))) usage();
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes C0/DEL control characters before untrusted names are printed
 const safe = (value: string): string => value.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const plan = planSpaceProvisioning(desiredSpaces(SURFACES), existing);
 for (const entry of plan.entries) {

@@ -99,7 +99,7 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 			expect(canAccessSpace(tampered, "omp", "sub-omp")).toBe(false);
 			expect(canAccessSpace(tampered, "omp", "sub-shared")).toBe(false);
 		}
-		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, parsed.mappings[0]!] }, SURFACES, config);
+		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, ...parsed.mappings.slice(0, 1)] }, SURFACES, config);
 		expect(dup.clean).toBe(false);
 	});
 });

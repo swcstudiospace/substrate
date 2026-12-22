@@ -20,20 +20,22 @@ const usage = (): never => {
 };
 const values = new Map<string, string>();
 for (let i = 0; i < args.length; i++) {
-	const arg = args[i]!;
+	const arg = args[i] ?? "";
 	const flag = arg.startsWith("--banks=") ? "--banks" : arg.startsWith("--spaces=") ? "--spaces" : arg === "--banks" || arg === "--spaces" ? arg : usage();
 	if (values.has(flag)) usage();
 	if (arg.includes("=")) values.set(flag, arg.slice(flag.length + 1));
 	else {
 		if (i + 1 >= args.length) usage();
-		values.set(flag, args[++i]!);
+		values.set(flag, args[++i] ?? "");
 	}
 }
 const csv = (flag: string): string[] => (values.get(flag) ?? "").split(",").map((value) => value.trim()).filter((value) => value !== "");
 const banks = csv("--banks");
 const spaces = csv("--spaces");
 // Control/whitespace in a name would forge extra drift lines in logs; refuse at usage instead of printing it.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0/DEL control characters in untrusted names
 if ([...banks, ...spaces].some((value) => /[\s\u0000-\u001f\u007f]/.test(value))) usage();
+// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes C0/DEL control characters before untrusted names are printed
 const safe = (value: string | null): string => String(value).replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json();
 const report = driftReportFromEnv(parseSpaceRegistry(raw), SURFACES, banks, spaces);
