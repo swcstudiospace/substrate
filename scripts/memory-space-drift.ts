@@ -33,10 +33,8 @@ const csv = (flag: string): string[] => (values.get(flag) ?? "").split(",").map(
 const banks = csv("--banks");
 const spaces = csv("--spaces");
 // Control/whitespace in a name would forge extra drift lines in logs; refuse at usage instead of printing it.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0/DEL control characters in untrusted names
-if ([...banks, ...spaces].some((value) => /[\s\u0000-\u001f\u007f]/.test(value))) usage();
-// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes C0/DEL control characters before untrusted names are printed
-const safe = (value: string | null): string => String(value).replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+if ([...banks, ...spaces].some((value) => /[\s\p{Cc}]/u.test(value))) usage();
+const safe = (value: string | null): string => String(value).replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json();
 const report = driftReportFromEnv(parseSpaceRegistry(raw), SURFACES, banks, spaces);
 for (const row of report.mismatched) {

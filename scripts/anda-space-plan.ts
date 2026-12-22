@@ -41,10 +41,8 @@ if (apply) {
 }
 const existing = (existingValue ?? "").split(",").map((space) => space.trim()).filter((space) => space !== "");
 // Control/whitespace in a name would forge extra plan lines in logs; refuse at usage instead of printing it.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects C0/DEL control characters in untrusted names
-if (existing.some((space) => /[\s\u0000-\u001f\u007f]/.test(space))) usage();
-// biome-ignore lint/suspicious/noControlCharactersInRegex: escapes C0/DEL control characters before untrusted names are printed
-const safe = (value: string): string => value.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+if (existing.some((space) => /[\s\p{Cc}]/u.test(space))) usage();
+const safe = (value: string): string => value.replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const plan = planSpaceProvisioning(desiredSpaces(SURFACES), existing);
 for (const entry of plan.entries) {
 	if (entry.action === "refuse") console.log(`refuse ${safe(entry.space)} (${safe(entry.reason)})`);
