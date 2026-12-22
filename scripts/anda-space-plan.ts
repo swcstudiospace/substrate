@@ -40,6 +40,7 @@ if (apply) {
 	console.error(`refused: ${refused.reason}`);
 	process.exit(2);
 }
+if (existingValue !== undefined && (existingValue.trim() === "" || existingValue.split(",").some((part) => part.trim() === ""))) usage();
 const existing = (existingValue ?? "").split(",").map((space) => space.trim()).filter((space) => space !== "");
 // Control/whitespace in a name would forge extra plan lines in logs; refuse at usage instead of printing it.
 if (existing.some((space) => /[\s\p{Cc}]/u.test(space))) usage();

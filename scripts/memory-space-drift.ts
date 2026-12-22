@@ -30,7 +30,13 @@ for (let i = 0; i < args.length; i++) {
 		values.set(flag, args[++i] ?? "");
 	}
 }
-const csv = (flag: string): string[] => (values.get(flag) ?? "").split(",").map((value) => value.trim()).filter((value) => value !== "");
+const csv = (flag: string): string[] => {
+	const value = values.get(flag);
+	if (value === undefined) return [];
+	const parts = value.split(",").map((entry) => entry.trim());
+	if (parts.some((part) => part === "")) usage(); // present-but-empty flag is a usage error, never silently omitted
+	return parts;
+};
 const banks = csv("--banks");
 const spaces = csv("--spaces");
 // Control/whitespace in a name would forge extra drift lines in logs; refuse at usage instead of printing it.

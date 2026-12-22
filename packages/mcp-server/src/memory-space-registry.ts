@@ -55,10 +55,11 @@ function derivedSpaceFor(surface: string): string | null {
 }
 
 function derivedBankFor(surface: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): string | null {
+	if (!isKnownSurface(surface)) return null; // align with derivedSpaceFor: unknown surfaces derive nothing, not a bank name
 	return surface === "shared" ? null : bankForSurface(config, surface);
 }
 
-/** Parse the registry JSON defensively: malformed rows are dropped, never thrown. */
+/** Parse the registry JSON defensively: malformed rows fail closed to empty, never thrown. Duplicate/conflicting rows are preserved so drift reporting can localize them; accessors still deny duplicates (exactly-one match + derived equality). */
 export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	const empty: SpaceRegistry = { version: 1, mappings: [] };
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !("mappings" in raw)) return empty;
@@ -76,7 +77,8 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 		const bank = row.bank === null ? null : stringOrNull(row.bank);
 		// A present bank must be null or a non-empty string; a non-string bank is malformed, never coerced to null.
 		if (row.bank !== null && bank === null) return empty;
-		if (surface === null || space === null || seen.has(surface) || seenSpaces.has(space) || (bank !== null && seenBanks.has(bank))) return empty;
+		if (surface === null || space === null) return empty;
+		// Duplicates are preserved for driftReport localization; spaceForBank/canAccessSpace deny non-unique matches.
 		seen.add(surface);
 		seenSpaces.add(space);
 		if (bank !== null) seenBanks.add(bank);

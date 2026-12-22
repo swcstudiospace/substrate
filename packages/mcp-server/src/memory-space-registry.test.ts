@@ -96,16 +96,16 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(parseSpaceRegistry({ mappings: [{ surface: 1 }, "junk", null] })).toEqual({ version: 1, mappings: [] });
 	});
 
-	test("a non-string bank or a duplicate surface fails closed to empty, never coerced", () => {
+	test("F-8: a non-string bank fails closed to empty; duplicates are preserved for drift localization but deny access", () => {
 		expect(parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
-		expect(
-			parseSpaceRegistry({
-				mappings: [
-					{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
-					{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
-				],
-			}),
-		).toEqual({ version: 1, mappings: [] });
+		const dup = parseSpaceRegistry({
+			mappings: [
+				{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+				{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+			],
+		});
+		expect(dup.mappings).toHaveLength(2);
+		expect(canAccessSpace(dup, "omp", "sub-omp")).toBe(false);
 	});
 
 	test("a tampered bank half authorizes nothing even when the space matches", () => {
@@ -129,7 +129,8 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(driftReport(ghost, SURFACES, config).clean).toBe(false);
 		expect(spaceForBank(ghost, "sub-ghost")).toBeNull();
 		expect(parseSpaceRegistry({ mappings: [{ surface: "omp ", bank: "sub-omp", space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
-		expect(parseSpaceRegistry({ mappings: [{ surface: "a", bank: "sub-x", space: "sub-a" }, { surface: "b", bank: "sub-x", space: "sub-b" }] })).toEqual({ version: 1, mappings: [] });
+		// F-8: duplicate banks parse preserved (drift/access deny), not collapsed to empty.
+		expect(parseSpaceRegistry({ mappings: [{ surface: "a", bank: "sub-x", space: "sub-a" }, { surface: "b", bank: "sub-x", space: "sub-b" }] }).mappings).toHaveLength(2);
 		const prev = process.env.HINDSIGHT_BANK_PREFIX;
 		process.env.HINDSIGHT_BANK_PREFIX = "cust-";
 		try {

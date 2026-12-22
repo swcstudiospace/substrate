@@ -31,6 +31,13 @@ describe("XFD-73 space provisioning plan (dry-run)", () => {
 		expect(plan.refused).toBe(3);
 	});
 
+	test("F-9: sub-shared is only the exact shared row, appended once by desiredSpaces", () => {
+		expect(desiredSpaces(["shared", "omp", "shared"])).toEqual(["sub-omp", "sub-shared"]);
+		const plan = planSpaceProvisioning(desiredSpaces(["shared"]), ["sub-shared"]);
+		expect(plan.entries).toEqual([{ space: "sub-shared", action: "exists" }]);
+		expect(planSpaceProvisioning(["sub-Shared"], []).entries[0]?.action).toBe("refuse");
+	});
+
 	test("the apply path is absent and refuses", () => {
 		const outcome = applySpacePlan(planSpaceProvisioning(["sub-omp"], []));
 		expect(outcome.ok).toBe(false);

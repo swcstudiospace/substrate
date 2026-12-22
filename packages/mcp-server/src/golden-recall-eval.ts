@@ -115,7 +115,8 @@ async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: st
 		(value) => ({ kind: "value" as const, value }),
 		(error: unknown) => ({ kind: "error" as const, error }),
 	);
-	if (timeoutMs === Number.POSITIVE_INFINITY) {
+	// Finite deadlines above the setTimeout ceiling (2^31-1 ms) overflow to immediate fire; treat as unbounded.
+	if (timeoutMs === Number.POSITIVE_INFINITY || timeoutMs > 2_147_483_647) {
 		const outcome = await settled;
 		if (outcome.kind === "error") throw outcome.error;
 		return outcome.value;
@@ -145,6 +146,15 @@ export async function evaluateGoldenRecall(
 	timeoutMs: number = GOLDEN_RECALL_CALL_TIMEOUT_MS,
 ): Promise<GoldenEvalReport> {
 	const effectiveTopK = Number.isFinite(topK) && topK > 0 ? Math.floor(topK) : 0;
+	// A misconfigured topK (≤0/NaN) makes hits impossible: skip/no-op whole rather than manufacturing regressions.
+	if (effectiveTopK === 0) {
+		return {
+			perPlane: GOLDEN_PLANES.map((plane) => ({ plane, hits: 0, expected: 0, queries: 0 })),
+			findings: [],
+			skippedPlanes: [...GOLDEN_PLANES],
+			regressions: 0,
+		};
+	}
 	const tallies = new Map<GoldenPlane, GoldenPlaneTally>(GOLDEN_PLANES.map((plane) => [plane, { plane, hits: 0, expected: 0, queries: 0 }]));
 	const skipped = new Set<GoldenPlane>();
 	for (const plane of GOLDEN_PLANES) {

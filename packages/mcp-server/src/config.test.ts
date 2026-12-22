@@ -46,10 +46,10 @@ const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
 
 describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
-	test("loadConfig pure readers can inspect an enforce config; the boot gate refuses it without a recorded soak row", () => {
+	test("loadConfig itself refuses enforce without a recorded soak row (F-1), and the boot gate agrees", () => {
 		const env = { SUBSTRATE_RECALL_GREPTIME: "enforce" };
-		expect(loadConfig(env).recallGreptimeMode).toBe("enforce");
-		expect(() => assertGreptimeEnforceBoot(loadConfig(env), env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => assertGreptimeEnforceBoot({ recallGreptimeMode: "enforce" }, env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
 	});
 
 	test("enforce with a well-formed but unrecorded evidence row refuses at the boot gate (no soak row is recorded yet)", () => {
@@ -57,7 +57,8 @@ describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
 			SUBSTRATE_RECALL_GREPTIME: "enforce",
 			SUBSTRATE_RECALL_GREPTIME_EVIDENCE: `MF7-SOAK-2026-12-22-${"b".repeat(64)}`,
 		};
-		expect(() => assertGreptimeEnforceBoot(loadConfig(env), env)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
+		expect(() => assertGreptimeEnforceBoot({ recallGreptimeMode: "enforce" }, env)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
 	});
 
 	test("on boots without evidence (shadow unchanged); unset is off", () => {

@@ -121,10 +121,22 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);
 	});
 
-	test("F-8: a negative topK counts zero hits, never slice-from-end", async () => {
-		const port = portServing(() => ["noise-1", "idx-deploy-freeze"]);
-		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, -1);
-		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(0);
+	test("F-11: a non-positive topK is a no-op skip, never a manufactured regression", async () => {
+		let calls = 0;
+		const port: GoldenPlanePort = { topIds: async () => { calls += 1; return ["idx-deploy-freeze"]; } };
+		const report = await evaluateGoldenRecall(port, { index: 3 }, GOLDEN_RECALL_FIXTURES, -1);
+		expect(calls).toBe(0);
+		expect(report.findings).toEqual([]);
+		expect(report.regressions).toBe(0);
+		expect(report.perPlane.find((tally) => tally.plane === "index")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
+		expect(report.skippedPlanes).toContain("index");
+	});
+
+	test("F-3: a >24.8-day finite timeout does not spuriously skip a fast plane", async () => {
+		const port = portServing((plane, query) => GOLDEN_RECALL_FIXTURES.find((e) => e.query === query)?.expected[plane] ?? []);
+		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 5, 30 * 86_400_000);
+		expect(report.skippedPlanes).toEqual([]);
+		expect(report.perPlane.find((t) => t.plane === "index")?.hits).toBe(3);
 	});
 
 	test("only the top K ids count as hits", async () => {

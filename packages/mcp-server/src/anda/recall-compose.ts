@@ -23,9 +23,9 @@
  * entry older than staleMs, or no entry, is a miss. With no cache injected every composition is `cache: "bypass"`.
  * Non-error recompositions are written back; a served-stale result is never re-stored (that would refresh its age).
  *
- * Degradation: a nexus that answers `not-configured` reports `nexus: "not-configured"`, any other nexus refusal
- * (or a rejecting port implementation) reports `nexus: "unavailable"`; both add `nexus_unavailable` and the other
- * sources still answer. A throwing source adds `source_failed:<name>`. When hits exist alongside any degraded
+ * Degradation: a nexus that answers `not-configured` (or is unconfigured, absent a timeout) reports
+ * `nexus: "not-configured"` with no degraded reason; any other nexus refusal, timeout, or rejecting port
+ * reports `nexus: "unavailable"` and adds `nexus_unavailable`; the other sources still answer. A throwing source adds `source_failed:<name>`. When hits exist alongside any degraded
  * reason the state is `degraded`; when no hits exist and at least one source (or the nexus) succeeded the state is
  * `empty` — degraded reasons are still populated, so an empty answer can be explained. `error` is reserved for
  * total failure with no stale value to serve, and for an empty query (which makes zero calls of any kind).
@@ -198,7 +198,9 @@ async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined
 		(value) => ({ kind: "value" as const, value }),
 		(error: unknown) => ({ kind: "error" as const, error }),
 	);
-	if (ms === undefined || ms === Number.POSITIVE_INFINITY) {
+	// Finite deadlines above the setTimeout ceiling (2^31-1 ms, ~24.8 days) overflow to an immediate fire in
+	// Node/Bun; treat them as unbounded instead of spuriously timing out a fast plane.
+	if (ms === undefined || ms === Number.POSITIVE_INFINITY || ms > 2_147_483_647) {
 		const outcome = await settled;
 		if (outcome.kind === "error") throw outcome.error;
 		return { done: true, value: outcome.value };
@@ -356,12 +358,16 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 				provenance: hit.provenance,
 			});
 		}
+	} else if (nexusSettled.timedOut) {
+		// A deadline expiry is unavailability even for an unconfigured nexus: timeout takes precedence.
+		nexusStatus = "unavailable";
+		degradedReasons.push("nexus_unavailable");
 	} else {
 		nexusStatus =
 			nexusUnconfigured || (nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured")
 				? "not-configured"
 				: "unavailable";
-		degradedReasons.push("nexus_unavailable");
+		if (nexusStatus === "unavailable") degradedReasons.push("nexus_unavailable");
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
@@ -415,15 +421,19 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		if (existing === undefined) {
 			merged.set(hash, { hit: { ...effective }, hash, provenances: new Map([[entryKey, entry]]), survivorStale: stale });
 		} else {
-			const maxScore = Math.max(existing.hit.score, effective.score);
 			if (existing.survivorStale && !stale) {
-				// Fresh duplicate survives over a stale first hit: its fields win; stale flag/provenances still propagate.
-				existing.hit = { ...effective, score: maxScore };
+				// Fresh duplicate survives over a stale first hit: its fields AND its own score win — the stale
+				// hit's halved score must not be re-attached to the fresh hit. Stale flag/other provenances propagate.
+				existing.hit = { ...effective };
 				existing.survivorStale = false;
+			} else if (!existing.survivorStale && stale) {
+				// A stale duplicate never raises a fresh survivor's score.
 			} else {
-				existing.hit.score = maxScore;
+				existing.hit.score = Math.max(existing.hit.score, effective.score);
 			}
-			if (!existing.provenances.has(entryKey)) existing.provenances.set(entryKey, entry);
+			const prior = existing.provenances.get(entryKey);
+			// A fresh entry replaces a stale entry for the same plane+id, so stale does not persist after replacement.
+			if (prior === undefined || (prior.stale === true && !stale)) existing.provenances.set(entryKey, entry);
 		}
 	}
 	const composedHits = [...merged.values()]

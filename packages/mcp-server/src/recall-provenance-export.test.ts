@@ -77,10 +77,15 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome).toMatchObject({ ok: false, reason: "invalid" });
 	});
 
-	test("the content hash is the unredacted XFD-77 join hash: sha256 of normalizeText(text)", () => {
+	test("F-5: secret-bearing text is refused whole; no hash of it is emitted", () => {
 		const text = `token is ${secret} end`;
-		expect(recallContentHash(text)).toBe(createHash("sha256").update(normalizeText(text)).digest("hex"));
-		expect(recallContentHash(text)).not.toBe(recallContentHash("token is [REDACTED] end"));
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text }])).toMatchObject({ ok: false, reason: "invalid" });
+	});
+
+	test("F-6: identity fields with surrounding whitespace are refused, never trim-accepted", () => {
+		expect(exportRecallProvenance([{ plane: "index", id: " idx-1 ", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: " index", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: " abc:src/a.ts ", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
 	});
 
 	test("F-5: a null source entry and oversize text refuse without throwing", () => {

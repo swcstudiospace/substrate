@@ -241,7 +241,7 @@ describe("composeRecall composition", () => {
 		expect(result.statePath).toEqual(["idle", "loading", "degraded"]);
 	});
 
-	test("nexus not-configured with no hits is empty, still carrying the degraded reason", async () => {
+	test("nexus not-configured with no hits is empty with no degraded reason (F-2)", async () => {
 		const { deps } = makeHarness({
 			nexusRecall: async () => ({ ok: false, reason: "not-configured" }),
 		});
@@ -250,7 +250,7 @@ describe("composeRecall composition", () => {
 
 		expect(result.state).toBe("empty");
 		expect(result.nexus).toBe("not-configured");
-		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
+		expect(result.degradedReasons).toEqual([]);
 		expect(result.hits).toEqual([]);
 		expect(result.statePath).toEqual(["idle", "loading", "empty"]);
 	});
@@ -492,6 +492,27 @@ describe("composeRecall persistence and identity", () => {
 		});
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "not-configured" });
+		expect(result.degradedReasons).toEqual([]);
+		expect(result.nexus).toBe("not-configured");
+	});
+
+	test("F-4: fresh survivor keeps its own score, not the stale hit's halved score", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => ({ ok: true, value: { hits: [{ concept: "stale", text: "Same Text", score: 1.9, actor: null, provenance: null }], briefing: null } }),
+			index: async () => [hit("index", "fresh", "same text", 0.8)],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { anda: 2 * 86_400_000 } }, deps);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.source).toBe("index");
+		expect(result.hits[0]?.score).toBe(0.8);
+		expect(result.hits[0]?.stale).toBe(true);
+	});
+
+	test("F-3: a >24.8-day finite deadline does not spuriously time out a fast plane", async () => {
+		const { deps } = makeHarness({ withCache: false, hindsight: async () => [hit("hindsight", "quick", "quick text", 0.9)] });
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 30 * 86_400_000 } }, deps);
+		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "ok" });
 	});
 
 	test("a zero plane deadline is already expired (timed-out), never unbounded", async () => {

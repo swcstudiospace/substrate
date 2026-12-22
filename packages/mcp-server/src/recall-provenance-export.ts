@@ -63,6 +63,7 @@ export function recallContentHash(text: string): string {
 function boundedField(value: string): string | null {
 	if (typeof value !== "string") return null;
 	const clean = value.trim();
+	if (value !== clean) return null; // surrounding whitespace would silently mutate identity; refuse, never trim-accept
 	// Identity fields are refused, never rewritten: a value redaction would alter does not round-trip to the plane's real id.
 	if (clean === "" || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(clean) !== clean) return null;
 	return clean;
@@ -95,15 +96,17 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		if (plane === null || id === null) {
 			return { ok: false, reason: "invalid", detail: "every source needs a non-empty plane and id within the field cap" };
 		}
-		if (typeof source.text !== "string" || redact(source.text).trim() === "") {
-			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash" };
+		if (typeof source.text !== "string" || redact(source.text).trim() === "" || redact(source.text) !== source.text) {
+			// Secret-bearing text is refused whole: hashing it would emit a deterministic hash enabling offline confirmation.
+			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash that redaction would not alter" };
 		}
 		if (typeof source.plane !== "string" || typeof source.id !== "string" || (source.ref !== undefined && typeof source.ref !== "string")) {
 			return { ok: false, reason: "invalid", detail: "every source needs string plane, id and ref fields" };
 		}
 		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong or redaction-altering ref refuses.
-		const refText = source.ref === undefined ? "" : source.ref.trim();
-		if (refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
+		const rawRef = source.ref ?? "";
+		const refText = rawRef.trim();
+		if ((refText !== "" && rawRef !== refText) || refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
 			return { ok: false, reason: "invalid", detail: "a source ref exceeds the field cap" };
 		}
 		const cleanRef: string | undefined = refText === "" ? undefined : refText;
