@@ -26,8 +26,21 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 };
 
 const PINNED = /@sha256:[0-9a-f]{64}$/;
-/** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. */
-const IMAGE_TOKEN = /^[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._-]+)+(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
+/** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
+const IMAGE_TOKEN = /^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:\/[a-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
+
+/** Strip surrounding quotes and trailing shell separators from one token. */
+function cleanToken(token: string): string {
+	return token.replace(/^["']+/, "").replace(/["']+$/, "").replace(/[,;]+$/, "");
+}
+
+/** The image reference carried by one raw value: a `${VAR:-default}` yields its default, quotes are stripped. */
+function refFromValue(raw: string): string {
+	const value = raw.trim();
+	const templated = value.match(/^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]+))?\}$/) ?? value.match(/:-([^}\s"']+)/);
+	if (templated?.[1]) return cleanToken(templated[1]);
+	return cleanToken(value.split(/\s+/)[0] ?? "");
+}
 
 function filesUnder(dir: string): string[] {
 	const out: string[] = [];
@@ -39,29 +52,47 @@ function filesUnder(dir: string): string[] {
 	return out;
 }
 
-/** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments and `FROM` lines. */
-function imageReferences(text: string): string[] {
+/** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
+export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
-	for (const rawLine of text.split("\n")) {
+	const logical = text.replace(/\\\r?\n/g, " ");
+	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
-		if (line.startsWith("#")) continue;
-		const unquoted = line.replace(/"[^"]*"/g, '""');
-		if (unquoted.includes("docker run")) {
-			for (const token of unquoted.split(/\s+/)) {
-				const ref = token.replace(/^["']|["']$/g, "");
-				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "")) refs.add(ref);
+		if (line.startsWith("#") || line.startsWith("//")) continue;
+		const dockerRun = line.match(/\bdocker\s+run\b(.*)$/);
+		if (dockerRun?.[1]) {
+			for (const token of dockerRun[1].split(/\s+/)) {
+				const ref = cleanToken(token);
+				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^\d+\.\d+\.\d+\.\d+:/.test(ref)) refs.add(ref);
 			}
 		}
-		const assignment = line.match(/^[A-Z_]*IMAGE=(?:"\$\{[A-Z_]+:-([^}]+)\}"|"([^"]+)"|(\S+))$/);
-		if (assignment) refs.add(assignment[1] ?? assignment[2] ?? assignment[3] ?? "");
+		const assignment = line.match(/^[A-Z0-9_]*IMAGE\s*[:=]\s*(.+)$/);
+		if (assignment?.[1]) {
+			const ref = refFromValue(assignment[1]);
+			if (ref && !ref.startsWith("$")) refs.add(ref);
+		}
+		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
+		if (yamlImage?.[1]) {
+			const ref = refFromValue(yamlImage[1]);
+			if (ref && !ref.startsWith("$")) refs.add(ref);
+		}
 		const from = line.match(/^FROM\s+(\S+)/);
-		if (from?.[1]) refs.add(from[1]);
+		if (from?.[1]) refs.add(cleanToken(from[1]));
 	}
 	return [...refs].filter((ref) => ref !== "");
 }
 
 const SCANNED = [
-	...filesUnder(join(ROOT, "infra")).filter((path) => /\.(service|sh)$/.test(path) || path.endsWith("Dockerfile")),
+	...filesUnder(join(ROOT, "infra")).filter((path) => {
+		const base = path.split("/").pop() ?? "";
+		return (
+			/\.(service|sh|ya?ml|env)(\.|$)/.test(path) ||
+			/(^|\/)Dockerfile(\.|$)/.test(path) ||
+			base.startsWith(".env") ||
+			base.includes(".env.") ||
+			base.includes("compose")
+		);
+	}),
 	join(ROOT, "scripts/substrate-install.sh"),
 ];
 

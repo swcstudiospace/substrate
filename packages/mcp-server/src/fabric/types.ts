@@ -219,6 +219,12 @@ export interface FabricFacts {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
+	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
+	showback?: ShowbackRow[];
+	/** The class of the Hindsight URL (null when unset), when the boot names it. Absent: residency reads the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the LightRAG URL (null when unset), when the boot names it. Absent: residency reads the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */

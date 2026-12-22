@@ -116,11 +116,24 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	egressByResource.set("tei", egressOf(facts.tei.endpointClass));
 	egressByResource.set("anda", egressOf(facts.anda.endpointClass));
 	egressByResource.set("databend", egressOf(facts.databend.endpointClass));
-	return FABRIC_RESOURCES.map((resource) => ({
-		resource,
-		storeClass: STORE_CLASSIFICATION[resource],
-		egress: egressByResource.get(resource) ?? "unconfigured",
-	}));
+	if (facts.hindsightEndpoint !== undefined) egressByResource.set("hindsight", egressOf(facts.hindsightEndpoint));
+	if (facts.lightragEndpoint !== undefined) egressByResource.set("lightrag", egressOf(facts.lightragEndpoint));
+	const dbClasses = DB_PLANES.map((plane) => facts.endpoints[plane]).filter((cls) => cls !== undefined);
+	if (dbClasses.length > 0) {
+		const worst = dbClasses.includes("direct") ? "direct" : dbClasses.includes("proxy") ? "proxy" : "loopback";
+		egressByResource.set("tailscale-proxy", egressOf(worst));
+	}
+	if (facts.corpus.enabled) egressByResource.set("corpus", "none-loopback");
+	return FABRIC_RESOURCES.map((resource) => {
+		let egress = egressByResource.get(resource);
+		if (egress === undefined) {
+			// A configured store whose endpoint class the boot did not name still
+			// egresses somewhere: report the worst class, never nowhere.
+			const reading = facts.services[resource as keyof typeof facts.services] as { configured?: boolean } | undefined;
+			egress = reading?.configured ? "direct-internet" : "unconfigured";
+		}
+		return { resource, storeClass: STORE_CLASSIFICATION[resource], egress };
+	});
 }
 
 // ── Audit-record completeness (XFD-88) ──────────────────────────────────────
@@ -164,9 +177,29 @@ export interface RetentionRow {
  * `LEDGER_TTL` only behind the verified-archive gate; the index sweeps only
  * under its own flag; every other plane here expires nothing in code.
  */
+/**
+ * Retention-plane aliases to fabric resource names: the ledger is the
+ * Greptime plane and the index is TimescaleDB (`postgres` is the index's
+ * data-plane name). Candidates and table lookups are normalised through
+ * {@link retentionPlaneOf} so either vocabulary reaches the same row.
+ */
+export const RETENTION_RESOURCE_ALIASES: Readonly<Record<string, string>> = {
+	ledger: "greptime",
+	index: "timescaledb-index",
+	postgres: "timescaledb-index",
+};
+
+/** Back-compatible export name for {@link RETENTION_RESOURCE_ALIASES}. */
+export const RETENTION_PLANE_ALIASES = RETENTION_RESOURCE_ALIASES;
+
+/** The fabric resource name for a retention plane name (`ledger`/`index`/`postgres` map onto `greptime`/`timescaledb-index`). Pure. */
+export function retentionPlaneOf(plane: string): string {
+	return RETENTION_RESOURCE_ALIASES[plane] ?? plane;
+}
+
 export const RETENTION_TABLE: readonly RetentionRow[] = [
-	{ plane: "ledger", ttl: LEDGER_TTL, gate: "ledger-archive" },
-	{ plane: "index", ttl: null, gate: "per-plane-flag" },
+	{ plane: "greptime", ttl: LEDGER_TTL, gate: "ledger-archive" },
+	{ plane: "timescaledb-index", ttl: null, gate: "per-plane-flag" },
 	{ plane: "dragonfly", ttl: null, gate: "none" },
 	{ plane: "databend", ttl: null, gate: "none" },
 	{ plane: "qdrant", ttl: null, gate: "none" },
@@ -183,7 +216,12 @@ export interface ExpiryCandidate {
 }
 
 /** The gate state of one candidate in a dry run. */
-export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "no-ttl";
+export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "no-ttl" | "not-expired";
+
+function ttlDaysOf(ttl: string): number | null {
+	const match = /^(\d+)d$/.exec(ttl.trim());
+	return match ? Number(match[1]) : null;
+}
 
 /** One dry-run expiry row. `deletes` is the literal `false`: a dry run deletes nothing. */
 export interface ExpiryRow {
@@ -202,11 +240,25 @@ export interface ExpiryRow {
  * deleted and no delete callback exists to call. Pure.
  */
 export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan: RetentionPlan): ExpiryRow[] {
-	const ttlByPlane = new Map(RETENTION_TABLE.map((row) => [row.plane, row.ttl]));
+	const rowByPlane = new Map(RETENTION_TABLE.map((row) => [row.plane, row]));
 	return candidates.map((candidate) => {
-		const ttl = ttlByPlane.get(candidate.plane);
-		const gateState: ExpiryGateState =
-			ttl === null || ttl === undefined ? "no-ttl" : ledgerPlan.setTtlProposed ? "candidate" : "blocked-archive-gate";
+		const row = rowByPlane.get(retentionPlaneOf(candidate.plane));
+		let gateState: ExpiryGateState;
+		if (row === undefined || row.ttl === null) {
+			gateState = "no-ttl";
+		} else {
+			const ttlDays = ttlDaysOf(row.ttl);
+			if (!Number.isFinite(candidate.ageDays) || (ttlDays !== null && candidate.ageDays < ttlDays)) {
+				gateState = "not-expired";
+			} else if (
+				row.gate === "ledger-archive" &&
+				(!ledgerPlan.setTtlProposed || (ledgerPlan.expiringDays !== undefined && !ledgerPlan.expiringDays.includes(candidate.id)))
+			) {
+				gateState = "blocked-archive-gate";
+			} else {
+				gateState = "candidate";
+			}
+		}
 		return { plane: candidate.plane, id: candidate.id, ageDays: candidate.ageDays, gateState, deletes: false };
 	});
 }

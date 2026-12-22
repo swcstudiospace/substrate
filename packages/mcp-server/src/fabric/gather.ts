@@ -9,6 +9,7 @@
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
 import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
+import { showbackRowFromSnapshot } from "./governance.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
 export const FABRIC_SOURCE_DEADLINE_MS = 1500;
@@ -257,6 +258,9 @@ export async function gatherFabricFacts(
 	const warehouseCoverage = warehouseCoverageRead?.ok ? warehouseCoverageRead.value : null;
 	const warehouse = warehouseCoverage === null ? null : (() => { const newestMs = warehouseCoverage.newestIngestedAt === null ? Number.NaN : Date.parse(warehouseCoverage.newestIngestedAt); const lagMs = Number.isFinite(newestMs) ? Date.parse(checkedAt) - newestMs : Number.NaN; return { newestIngestedAt: warehouseCoverage.newestIngestedAt, lagSeconds: Number.isFinite(lagMs) ? Math.max(0, Math.floor(lagMs / 1000)) : null, totalRows: warehouseCoverage.totalRows, thresholdS: config.databendFreshnessS, andaRecallWorst: typeof warehouseCoverage.andaRecallWorst === "number" && Number.isFinite(warehouseCoverage.andaRecallWorst) ? warehouseCoverage.andaRecallWorst : null }; })();
 
+	const planeSnapshotMap = sources.planeSnapshots?.();
+	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => planeSnapshotMap[name] != null).map((name) => showbackRowFromSnapshot(name, planeSnapshotMap[name] as NonNullable<typeof planeSnapshotMap[typeof name]>));
+
 	return {
 		checkedAt,
 		endpointPolicy: config.endpointPolicy,
@@ -280,7 +284,8 @@ export async function gatherFabricFacts(
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
 		nats: (() => { const snap = sources.natsSnapshot?.(); if (snap !== null && snap !== undefined) return natsRow(snap, checkedAt); if (sources.natsSnapshot !== undefined) return { resource: "nats" as const, state: "unknown" as const, mode: "off" as const, breaker: "closed" as const, source: "nats.probe" as const, checkedAt }; return natsRow({ mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt); })(),
-		planes: (() => { const snaps = sources.planeSnapshots?.(); if (snaps === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in snaps).map((name) => planeRow(name, snaps[name] ?? null, checkedAt)); })(),
+		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
+		...(showbackRows !== undefined && showbackRows.length > 0 ? { showback: showbackRows } : {}),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,

@@ -61,6 +61,11 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "greptime")).toMatchObject({ storeClass: "authoritative", egress: "tailscale" });
 		expect(rows.find((row) => row.resource === "timescaledb-index")).toMatchObject({ storeClass: "authoritative", egress: "none-loopback" });
 		expect(rows.find((row) => row.resource === "databend")).toMatchObject({ storeClass: "derived", egress: "none-loopback" });
+		// Configured non-DB stores egress somewhere even when no endpoint class was named.
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).not.toBe("unconfigured");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).not.toBe("unconfigured");
+		expect(rows.find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
+		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("none-loopback");
 	});
 
 	test("an unconfigured store egresses nowhere, and a direct endpoint is direct-internet", () => {
@@ -116,7 +121,7 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 	];
 
 	for (const { name, make } of rigs) {
-		test(`${name}: succeeded, failed-error, failed-timeout and skipped-off each leave a closed-vocabulary record with no error text`, async () => {
+		test(`${name}: succeeded, failed-error, failed-timeout, failed-breaker-open and skipped-off each leave a closed-vocabulary record with no error text`, async () => {
 			const records: string[] = [];
 			const record = (result: unknown) => {
 				const row = auditRecordForResult(name, result as Parameters<typeof auditRecordForResult>[1]);
@@ -133,6 +138,22 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 			on.port.hangNext();
 			expect(record(await on.call()).outcome).toBe("failed-timeout");
 			expect(record(await on.plane.probe()).outcome).toBe("probed-ok");
+
+			// Drive the breaker open through the real plane: failures until a call
+			// settles via the open breaker without touching the port.
+			let breakerOutcome: string | undefined;
+			for (let i = 0; i < 12 && breakerOutcome === undefined; i += 1) {
+				on.port.failNext(1);
+				const callsBefore = on.port.calls;
+				const outcome = record(await on.call()).outcome;
+				if (outcome === "failed-breaker-open") {
+					breakerOutcome = outcome;
+					expect(on.port.calls).toBe(callsBefore);
+				} else {
+					expect(outcome).toBe("failed-error");
+				}
+			}
+			expect(breakerOutcome).toBe("failed-breaker-open");
 
 			const off = make("off");
 			expect(record(await off.call()).outcome).toBe("skipped-off");
@@ -168,8 +189,22 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		});
 
 	test("the table names a TTL and gate per plane that exists, ledger behind the archive gate", () => {
-		expect(RETENTION_TABLE.find((row) => row.plane === "ledger")).toEqual({ plane: "ledger", ttl: "180d", gate: "ledger-archive" });
-		expect(RETENTION_TABLE.find((row) => row.plane === "index")?.gate).toBe("per-plane-flag");
+		expect(RETENTION_TABLE.find((row) => row.plane === "greptime")).toEqual({ plane: "greptime", ttl: "180d", gate: "ledger-archive" });
+		expect(RETENTION_TABLE.find((row) => row.plane === "timescaledb-index")?.gate).toBe("per-plane-flag");
+	});
+
+	test("fabric names and retention aliases reach the same row, and only an old proposed day is a candidate", () => {
+		const rows = dryRunExpiry(
+			[
+				{ plane: "greptime", id: "2026-01-01", ageDays: 200 },
+				{ plane: "greptime", id: "2026-01-01", ageDays: 10 },
+				{ plane: "ledger", id: "2099-01-01", ageDays: 400 },
+				{ plane: "timescaledb-index", id: "sweep-class-a", ageDays: 200 },
+			],
+			openPlan(),
+		);
+		expect(rows.map((row) => row.gateState)).toEqual(["candidate", "not-expired", "blocked-archive-gate", "no-ttl"]);
+		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 200 }], blockedPlan())[0]?.gateState).toBe("blocked-archive-gate");
 	});
 
 	test("archive-gate refusal: an unverified archive blocks ledger candidates and nothing deletes", () => {
