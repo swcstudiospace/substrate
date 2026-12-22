@@ -259,7 +259,8 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		// A hand-built plan with no expiringDays fails the archive gate closed.
-		const handPlan = { ...openPlan(), expiringDays: undefined } as ReturnType<typeof openPlan>;
+		const handPlan = openPlan();
+		Reflect.deleteProperty(handPlan, "expiringDays");
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 200 }], handPlan)[0]?.gateState).toBe("blocked-archive-gate");
 	});
 

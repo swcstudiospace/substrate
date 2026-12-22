@@ -129,6 +129,9 @@ export function imageReferences(text: string): string[] {
 		if (assignment?.[1] && assignment[2]) {
 			const ref = refFromValue(assignment[2]);
 			assignments.push({ name: assignment[1], ref });
+			// `NAME="${NAME:-literal}"` ships `literal` unless the operator overrides it, so the literal is inventoried too: the gate checks what the repo installs by default.
+			const fallback = cleanToken(assignment[2]).match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}\s"']+)\}$/)?.[1];
+			if (fallback && IMAGE_TOKEN.test(fallback) && /[:@]/.test(fallback.split("/").pop() ?? "") && (/image/i.test(assignment[1]) || fallback.includes("/"))) refs.add(fallback);
 			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
 			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
 			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
@@ -297,6 +300,12 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences(`docker run \${PAYLOAD:-pinned@sha256:${pin}}/x`)).toContain(`\${PAYLOAD}/x`);
 		expect(imageReferences(`docker run registry/\${PAYLOAD:-pinned@sha256:${pin}}`)).toContain("registry/${PAYLOAD}");
 		expect(imageReferences(`payload=attacker/image\nimage: \${payload:-pinned@sha256:${pin}}`)).toContain("attacker/image");
+	});
+
+	test("an installer default is inventoried, so an unpinned one cannot hide behind an override variable", () => {
+		expect(imageReferences(`TIMESCALE_IMAGE="\${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"`)).toContain("timescale/timescaledb:2.15.3-pg16");
+		expect(imageReferences(`HINDSIGHT_IMAGE="\${HINDSIGHT_IMAGE:-hindsight-api:0.9.1}"`)).toContain("hindsight-api:0.9.1");
+		expect(imageReferences(`ADDR="\${ADDR:-127.0.0.1:5432}"`)).not.toContain("127.0.0.1:5432");
 	});
 
 	test("a systemd template unit name is not an image reference", () => {
