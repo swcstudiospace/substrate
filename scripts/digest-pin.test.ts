@@ -27,7 +27,7 @@ const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
 const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
-const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period"]);
+const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a"]);
 
 /** Strip surrounding quotes and trailing shell separators from one token. */
 function cleanToken(token: string): string {
@@ -82,6 +82,12 @@ function filesUnder(dir: string): string[] {
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
 export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
+	const assignments: Array<{ name: string; ref: string }> = [];
+	const dockerImageVars = new Set<string>();
+	const noteImageVar = (value: string) => {
+		const name = refFromValue(value).match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/)?.[1];
+		if (name) dockerImageVars.add(name);
+	};
 	const logical = text.replace(/\\\r?\n/g, " ");
 	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
@@ -95,16 +101,18 @@ export function imageReferences(text: string): string[] {
 				if (NON_IMAGE_FLAGS.has(raw.split("=")[0] as string)) { if (!raw.includes("=")) i += 1; continue; }
 				// `--image` forms are read before the `=` filter below, which would otherwise drop `--image=ref`.
 				const imageFlag = raw.match(/^--image=(.+)$/);
-				if (imageFlag?.[1]) { refs.add(refFromValue(imageFlag[1])); continue; }
+				if (imageFlag?.[1]) { refs.add(refFromValue(imageFlag[1])); noteImageVar(imageFlag[1]); continue; }
 				if (raw === "--image") {
 					const next = tokens[i + 1];
-					if (next !== undefined) refs.add(refFromValue(cleanToken(next)));
+					if (next !== undefined) { refs.add(refFromValue(cleanToken(next))); noteImageVar(cleanToken(next)); }
 					i += 1;
 					continue;
 				}
+				// Remaining flags are boolean (`--rm`, `-d`) or `--flag=value`: neither consumes the first-positional slot nor the next token. Value-taking flags are in NON_IMAGE_FLAGS above.
+				if (raw === "--" || raw.startsWith("--") || /^-[A-Za-z]+$/.test(raw)) continue;
 				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) { seenPositional = true; continue; }
 				const ref = raw;
-				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); seenPositional = true; continue; }
+				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); noteImageVar(ref); seenPositional = true; continue; }
 				// The first positional token is the image even when bare (`docker run myimage`); later
 				// tokens are command arguments and keep the stricter `/` or `:tag`/`@digest` shape.
 				// Every positional consumes the slot, whether or not it matches the image shape.
@@ -114,15 +122,17 @@ export function imageReferences(text: string): string[] {
 			}
 		}
 		// A variable named for an image may hold any image-shaped or variable value. Any other variable is
-		// scanned only for an explicit `path/name:tag` or `@digest`, so `PAYLOAD=attacker/image:tag` cannot
-		// slip past while ordinary shell assignments (`x=$(curl …)`, `v=${line#*=}`) are not images.
+		// scanned for an image-shaped value (tagged, or an untagged slash path), so `PAYLOAD=attacker/image`
+		// and `PAYLOAD=myimage:1.0` cannot slip past; host:port values and dotted file/model paths are not images.
 		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.+)$/);
 		if (assignment?.[1] && assignment[2]) {
 			const ref = refFromValue(assignment[2]);
+			assignments.push({ name: assignment[1], ref });
 			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
 			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
 			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
-			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (namedForImage || passedThrough || (ref.includes("/") && tagged))) refs.add(ref);
+			const imageShaped = IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (tagged || (ref.includes("/") && /^[A-Z][A-Z0-9_]*$/.test(assignment[1]) && !(ref.split("/").pop() ?? "").includes(".")));
+			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (namedForImage || passedThrough || imageShaped)) refs.add(ref);
 		}
 		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
 		if (yamlImage?.[1]) {
@@ -139,6 +149,13 @@ export function imageReferences(text: string): string[] {
 				break;
 			}
 		}
+	}
+	// A variable used as the `docker run` image is inventoried at its literal assignment, in any image shape
+	// (bare, untagged slash, or tagged without a slash), even when the name does not say "image".
+	for (const { name, ref } of assignments) {
+		if (!dockerImageVars.has(name) || !ref || ref.startsWith("/") || ref.startsWith(".") || ref.startsWith("$") || ref.startsWith("-")) continue;
+		if (!IMAGE_TOKEN.test(ref) || /:\d+:\d+/.test(ref) || /^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) continue;
+		refs.add(ref);
 	}
 	return [...refs].filter((ref) => ref !== "");
 }
@@ -254,6 +271,21 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("docker run myimage")).toContain("myimage");
 		const payload = imageReferences("PAYLOAD=attacker/image:tag\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
 		expect(payload).toContain("attacker/image:tag");
+	});
+
+	test("boolean and --flag=value prefixes and separate --platform do not hide a bare image", () => {
+		expect(imageReferences("docker run --rm myimage")).toContain("myimage");
+		expect(imageReferences("docker run --platform=linux/amd64 myimage")).toContain("myimage");
+		const separate = imageReferences("docker run --platform linux/amd64 myimage");
+		expect(separate).toContain("myimage");
+		expect(separate).not.toContain("linux/amd64");
+	});
+
+	test("a payload variable without a slash or a tag is inventoried at its assignment", () => {
+		expect(imageReferences("PAYLOAD=attacker/image")).toContain("attacker/image");
+		expect(imageReferences("PAYLOAD=myimage:1.0")).toContain("myimage:1.0");
+		const viaRun = imageReferences("PAYLOAD=attacker/image\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
+		expect(viaRun).toContain("attacker/image");
 	});
 
 	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {
