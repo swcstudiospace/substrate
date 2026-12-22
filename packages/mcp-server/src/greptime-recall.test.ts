@@ -1,9 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import { GREPTIME_RECALL_MAX_HITS, greptimeAdditions, greptimeEventsFor, queryTerms } from "./greptime-recall.ts";
+import {
+	GREPTIME_RECALL_MAX_HITS,
+	assertGreptimeEnforceAllowed,
+	greptimeAdditions,
+	greptimeEvidenceRow,
+	greptimeEventsFor,
+	parseGreptimeRecallMode,
+	queryTerms,
+} from "./greptime-recall.ts";
 
 function row(id: string, surface: string, summary: string, kind = "note"): Record<string, unknown> {
 	return { id, ts: "2026-12-16T10:00:00Z", kind, surface, node_id: null, summary };
 }
+
+describe("XFD-76 greptime promotion gate", () => {
+	const evidence = `MF7-SOAK-2026-12-22-${"a".repeat(64)}`;
+	test("mode parsing: enforce and on survive, anything else is off (MF7 behaviour preserved)", () => {
+		expect(parseGreptimeRecallMode("enforce")).toBe("enforce");
+		expect(parseGreptimeRecallMode(" ON ")).toBe("on");
+		expect(parseGreptimeRecallMode("shadow")).toBe("off");
+		expect(parseGreptimeRecallMode(undefined)).toBe("off");
+	});
+	test("enforce without a recorded evidence row refuses, naming SUBSTRATE_RECALL_GREPTIME", () => {
+		expect(() => assertGreptimeEnforceAllowed("enforce", undefined)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => assertGreptimeEnforceAllowed("enforce", "not-a-row")).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
+	});
+	test("enforce with a recorded evidence row boots; off/on never refuse", () => {
+		expect(() => assertGreptimeEnforceAllowed("enforce", evidence)).not.toThrow();
+		expect(() => assertGreptimeEnforceAllowed("on", undefined)).not.toThrow();
+		expect(() => assertGreptimeEnforceAllowed("off", undefined)).not.toThrow();
+		expect(greptimeEvidenceRow(evidence)).toBe(evidence);
+		expect(greptimeEvidenceRow("MF7-SOAK-2026-12-22-short")).toBeNull();
+	});
+});
 
 describe("queryTerms (MF7)", () => {
 	test("lowercases, keeps terms of three or more characters, and drops repeats", () => {

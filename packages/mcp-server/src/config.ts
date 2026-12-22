@@ -29,6 +29,7 @@ import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
+import { assertGreptimeEnforceAllowed, type GreptimeRecallMode, parseGreptimeRecallMode } from "./greptime-recall.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
@@ -931,6 +932,8 @@ export interface SubstrateConfig {
 	// phase-113g:begin
 	/** `SUBSTRATE_RECALL_GREPTIME=on` (default off): a memory search also offers up to five of the caller's own surface's recent events from its served graphs that name a query term (MF7). */
 	recallGreptime: boolean;
+	/** XFD-76: `off | on | enforce`. `enforce` boots only with a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row; otherwise loadConfig refuses naming the variable. `recallGreptime` stays true for both `on` and `enforce`. */
+	recallGreptimeMode: GreptimeRecallMode;
 	// phase-113g:end
 	// phase-121e:begin
 	/** `SUBSTRATE_RECALL_REPLAY=on` (default off): each recall the substrate computes publishes one replay record to `fabric-cdc.recall` (NF21). */
@@ -1759,6 +1762,9 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, probes: ConfigProbes = {}): SubstrateConfig {
+	// XFD-76: the greptime promotion gate refuses boot before anything reads the mode.
+	const recallGreptimeMode = parseGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME);
+	assertGreptimeEnforceAllowed(recallGreptimeMode, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
 	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);
@@ -1872,7 +1878,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
 		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
 		// phase-113g:begin
-		recallGreptime: (env.SUBSTRATE_RECALL_GREPTIME?.trim().toLowerCase() ?? "") === "on",
+		recallGreptime: recallGreptimeMode !== "off",
+		recallGreptimeMode,
 		// phase-113g:end
 		// phase-121e:begin
 		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",

@@ -44,6 +44,27 @@ const OPERATOR_TOKEN = `operator-${randomUUID()}`;
 const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
 
+describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
+	test("enforce without an evidence row refuses boot, naming the variable", () => {
+		expect(() => loadConfig({ SUBSTRATE_RECALL_GREPTIME: "enforce" })).toThrow("SUBSTRATE_RECALL_GREPTIME");
+	});
+
+	test("enforce with a recorded evidence row boots and enables the leg", () => {
+		const config = loadConfig({
+			SUBSTRATE_RECALL_GREPTIME: "enforce",
+			SUBSTRATE_RECALL_GREPTIME_EVIDENCE: `MF7-SOAK-2026-12-22-${"b".repeat(64)}`,
+		});
+		expect(config.recallGreptimeMode).toBe("enforce");
+		expect(config.recallGreptime).toBe(true);
+	});
+
+	test("on boots without evidence (shadow unchanged); unset is off", () => {
+		expect(loadConfig({ SUBSTRATE_RECALL_GREPTIME: "on" }).recallGreptimeMode).toBe("on");
+		expect(loadConfig({}).recallGreptimeMode).toBe("off");
+		expect(loadConfig({}).recallGreptime).toBe(false);
+	});
+});
+
 describe("SUBSTRATE_ALLOW_ANONYMOUS", () => {
 	test("unset with a token keeps today's rule: untokened callers are refused", () => {
 		const config = loadConfig({ SUBSTRATE_TOKEN_GROK_BOT: "tok-grok" });

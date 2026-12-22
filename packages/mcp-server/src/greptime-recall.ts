@@ -9,6 +9,38 @@ import type { DerivedMemoryHit } from "./memory-recall.ts";
 import type { MergedMemoryResults } from "./memory-search.ts";
 import { normalizeRecallText } from "./anda/wiring.ts";
 
+/** XFD-76 (Phase 136): the greptime leg's modes. `enforce` is the promotion past shadow/on and is gated below. */
+export type GreptimeRecallMode = "off" | "on" | "enforce";
+
+/** Parse `SUBSTRATE_RECALL_GREPTIME`: `enforce` promotes, `on` enables (shadow), anything else is off — today's behaviour preserved. */
+export function parseGreptimeRecallMode(raw: string | undefined): GreptimeRecallMode {
+	const value = raw?.trim().toLowerCase();
+	return value === "enforce" ? "enforce" : value === "on" ? "on" : "off";
+}
+
+/** A recorded soak-evidence row id: `MF7-SOAK-<YYYY-MM-DD>-<sha256hex>`. Anything else is no row. */
+const EVIDENCE_ROW_RE = /^MF7-SOAK-\d{4}-\d{2}-\d{2}-[0-9a-f]{64}$/;
+
+/** The validated evidence row in `SUBSTRATE_RECALL_GREPTIME_EVIDENCE`, or null when absent/malformed. */
+export function greptimeEvidenceRow(raw: string | undefined): string | null {
+	const value = raw?.trim();
+	return value !== undefined && EVIDENCE_ROW_RE.test(value) ? value : null;
+}
+
+/**
+ * XFD-76 promotion gate, mirroring the MF7 closure pattern: `enforce` may boot
+ * only with a recorded evidence row present. Without one it refuses by name —
+ * the error names `SUBSTRATE_RECALL_GREPTIME` (and the evidence variable that
+ * satisfies it). `off`/`on` never refuse here.
+ */
+export function assertGreptimeEnforceAllowed(mode: GreptimeRecallMode, evidenceRaw: string | undefined): void {
+	if (mode !== "enforce") return;
+	if (greptimeEvidenceRow(evidenceRaw) !== null) return;
+	throw new Error(
+		"SUBSTRATE_RECALL_GREPTIME=enforce refused: no recorded shadow-soak evidence row (set SUBSTRATE_RECALL_GREPTIME_EVIDENCE=MF7-SOAK-<YYYY-MM-DD>-<sha256> from the soak record, or set SUBSTRATE_RECALL_GREPTIME=on)",
+	);
+}
+
 /** The newest events read per served graph. */
 export const GREPTIME_RECALL_ROWS = 100;
 /** The most served graphs read in one search. */
