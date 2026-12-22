@@ -13,6 +13,12 @@
  *     call in the same file with `AbortSignal.timeout`, `AbortController`, or
  *     `withDeadline`. Pass-through wrappers whose caller supplies the bound are
  *     listed with their reason.
+ * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
+ *     import outside a future `packages/ui/**` package fails in non-test
+ *     source under `packages/`, `scripts/`, or `tools/`, and so does an
+ *     `xstate`/`@xstate/*` entry in `dependencies`/`devDependencies` of the
+ *     root or any package `package.json` outside `packages/ui/`. The
+ *     allowlist is empty: no UI package exists yet, so the count is zero.
  */
 import { describe, expect, test } from "bun:test";
 import ts from "typescript";
@@ -91,6 +97,71 @@ function resolvesInto(file: string, spec: string, target: string): boolean {
 
 function sortedUnique(values: Iterable<string>): string[] {
 	return [...new Set(values)].sort();
+}
+
+/** The XState package family: `xstate`, its subpaths, and `@xstate/*`. */
+function isXStateSpecifier(spec: string): boolean {
+	return spec === "xstate" || spec.startsWith("xstate/") || spec.startsWith("@xstate/");
+}
+
+/** The one path where XState may live (ADR 0025); the package does not exist yet. */
+function isUiPackagePath(rel: string): boolean {
+	const normalized = rel.split("\\").join("/");
+	return normalized === "packages/ui" || normalized.startsWith("packages/ui/");
+}
+
+/** Every module specifier in a file, including dynamic `import("…")` calls. */
+function allSpecifiers(sf: ts.SourceFile): string[] {
+	const specs = moduleSpecifiers(sf);
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length === 1) {
+			const arg = node.arguments[0];
+			if (arg !== undefined && ts.isStringLiteral(arg)) specs.push(arg.text);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(sf);
+	return specs;
+}
+
+function xstateImportViolations(entries: readonly { rel: string; specs: readonly string[] }[]): string[] {
+	const found: string[] = [];
+	for (const entry of entries) {
+		if (isUiPackagePath(entry.rel)) continue;
+		for (const spec of entry.specs) {
+			if (isXStateSpecifier(spec)) found.push(`${entry.rel} -> ${spec}`);
+		}
+	}
+	return sortedUnique(found);
+}
+
+function xstateDependencyViolations(entries: readonly { rel: string; manifest: unknown }[]): string[] {
+	const found: string[] = [];
+	for (const entry of entries) {
+		if (isUiPackagePath(entry.rel)) continue;
+		if (entry.manifest === null || typeof entry.manifest !== "object" || Array.isArray(entry.manifest)) continue;
+		for (const field of ["dependencies", "devDependencies"]) {
+			const deps = (entry.manifest as Record<string, unknown>)[field];
+			if (deps === null || typeof deps !== "object" || Array.isArray(deps)) continue;
+			for (const name of Object.keys(deps)) {
+				if (isXStateSpecifier(name)) found.push(`${entry.rel} -> ${field}.${name}`);
+			}
+		}
+	}
+	return sortedUnique(found);
+}
+
+function manifestPaths(dir: string, out: string[]): string[] {
+	for (const name of readdirSync(dir)) {
+		if (name.startsWith(".") || SKIPPED_DIRS[name] === true) continue;
+		const path = join(dir, name);
+		if (statSync(path).isDirectory()) {
+			manifestPaths(path, out);
+			continue;
+		}
+		if (name === "package.json") out.push(path);
+	}
+	return out;
 }
 
 describe("architecture fitness", () => {
@@ -173,5 +244,47 @@ describe("architecture fitness", () => {
 			"scripts/ledger-read-eval/run.ts",
 		];
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
+	});
+
+	test("R4: no xstate import outside a future packages/ui/** in non-test source (empty allowlist)", () => {
+		const entries = files.map((file) => ({ rel: relPath(file), specs: allSpecifiers(parse(file)) }));
+		expect(xstateImportViolations(entries)).toEqual([]);
+	});
+
+	test("R4 planted: an xstate import in a package or script source fails, one under packages/ui/** passes", () => {
+		const planted = ts.createSourceFile("planted.ts", 'import { createMachine } from "xstate";\nconst ui = () => import("@xstate/react");\n', ts.ScriptTarget.Latest, true);
+		expect(allSpecifiers(planted)).toEqual(["xstate", "@xstate/react"]);
+		expect(
+			xstateImportViolations([
+				{ rel: "packages/mcp-server/src/planted.ts", specs: ["xstate"] },
+				{ rel: "scripts/planted.ts", specs: ["xstate/react"] },
+				{ rel: "packages/cli/src/planted.ts", specs: allSpecifiers(planted) },
+				{ rel: "packages/ui/src/planted.ts", specs: ["xstate"] },
+				{ rel: "packages/mcp-server/src/clean.ts", specs: ["typescript"] },
+			]),
+		).toEqual([
+			"packages/cli/src/planted.ts -> @xstate/react",
+			"packages/cli/src/planted.ts -> xstate",
+			"packages/mcp-server/src/planted.ts -> xstate",
+			"scripts/planted.ts -> xstate/react",
+		]);
+	});
+
+	test("R4: no xstate dependency in the root or any package package.json outside packages/ui/**", () => {
+		const paths = [join(ROOT, "package.json"), ...manifestPaths(resolve(ROOT, "packages"), [])];
+		const entries = paths.map((path) => ({ rel: relPath(path), manifest: JSON.parse(readFileSync(path, "utf8")) as unknown }));
+		expect(entries.length).toBeGreaterThan(10);
+		expect(xstateDependencyViolations(entries)).toEqual([]);
+	});
+
+	test("R4 planted: an xstate dependency outside packages/ui/** fails, inside it passes", () => {
+		expect(
+			xstateDependencyViolations([
+				{ rel: "packages/mcp-server/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
+				{ rel: "package.json", manifest: { devDependencies: { "@xstate/react": "^5.0.0" } } },
+				{ rel: "packages/ui/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
+				{ rel: "packages/cli/package.json", manifest: { dependencies: { typescript: "^5.9.3" } } },
+			]),
+		).toEqual(["package.json -> devDependencies.@xstate/react", "packages/mcp-server/package.json -> dependencies.xstate"]);
 	});
 });
