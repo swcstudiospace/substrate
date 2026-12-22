@@ -66,9 +66,6 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	const rows: unknown = raw.mappings;
 	if (!Array.isArray(rows)) return empty;
 	const mappings: SpaceMapping[] = [];
-	const seen = new Set<string>();
-	const seenBanks = new Set<string>();
-	const seenSpaces = new Set<string>();
 	for (const row of rows) {
 		if (row === null || typeof row !== "object" || Array.isArray(row)) return empty;
 		if (!("surface" in row) || !("space" in row) || !("bank" in row)) return empty;
@@ -79,9 +76,6 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 		if (row.bank !== null && bank === null) return empty;
 		if (surface === null || space === null) return empty;
 		// Duplicates are preserved for driftReport localization; spaceForBank/canAccessSpace deny non-unique matches.
-		seen.add(surface);
-		seenSpaces.add(space);
-		if (bank !== null) seenBanks.add(bank);
 		mappings.push({ surface, bank, space });
 	}
 	return { version: 1, mappings };

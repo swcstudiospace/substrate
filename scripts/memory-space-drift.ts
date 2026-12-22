@@ -42,7 +42,8 @@ const spaces = csv("--spaces");
 // Control/whitespace in a name would forge extra drift lines in logs; refuse at usage instead of printing it.
 if ([...banks, ...spaces].some((value) => /[\s\p{Cc}]/u.test(value))) usage();
 const safe = (value: string | null): string => String(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u${c.codePointAt(0)?.toString(16).padStart(4, "0")}`);
-const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json();
+// Malformed/unreadable JSON fails closed: parseSpaceRegistry(null) is empty, so the run reports drift (exit 1), never a stack trace.
+const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json().catch(() => null);
 const report = driftReportFromEnv(parseSpaceRegistry(raw), SURFACES, banks, spaces);
 for (const row of report.mismatched) {
 	console.log(`mismatched ${safe(row.surface)}: registry bank=${safe(row.foundBank)} space=${safe(row.foundSpace)}, derived bank=${safe(row.expectedBank)} space=${safe(row.expectedSpace)}`);
