@@ -70,7 +70,9 @@ const R4_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mj
 /**
  * R4 skips only `node_modules` and VCS metadata. Hidden (dot-prefixed)
  * directories and `dist`/`coverage` are scanned, so they cannot hide an
- * import; symlinked directories are visited once per real path.
+ * import; symlinked directories are visited once per (real path,
+ * `packages/ui/**` membership), so an alias under `packages/ui/**` cannot
+ * hide the same real directory outside it (or vice versa).
  */
 const R4_SKIPPED_DIRS: Record<string, true> = { node_modules: true, ".git": true, ".hg": true, ".svn": true };
 
@@ -89,11 +91,19 @@ function tryRealpath(path: string): string | undefined {
 	}
 }
 
+/** Dedup key for a traversed directory: real path plus `packages/ui/**` membership of the logical path. */
+function realSeenKey(path: string, real: string): string {
+	const rel = relPath(path);
+	const normalized = path.split("\\").join("/");
+	const inUi = rel.startsWith("..") ? normalized.includes("/packages/ui/") || normalized.endsWith("/packages/ui") : isUiPackagePath(rel);
+	return `${real}\0${inUi}`;
+}
+
 /** Every R4-scanned source file in the tree, from the repo root down. */
 function r4SourceFiles(dir: string, out: string[], seen: Set<string> = new Set()): string[] {
 	if (seen.size === 0) {
 		const root = tryRealpath(dir);
-		if (root !== undefined) seen.add(root);
+		if (root !== undefined) seen.add(realSeenKey(dir, root));
 	}
 	for (const name of readdirSync(dir)) {
 		if (R4_SKIPPED_DIRS[name] === true) continue;
@@ -101,8 +111,9 @@ function r4SourceFiles(dir: string, out: string[], seen: Set<string> = new Set()
 		if (statSync(path).isDirectory()) {
 			const real = tryRealpath(path);
 			if (real !== undefined) {
-				if (seen.has(real)) continue;
-				seen.add(real);
+				const key = realSeenKey(path, real);
+				if (seen.has(key)) continue;
+				seen.add(key);
 			}
 			r4SourceFiles(path, out, seen);
 			continue;
@@ -248,7 +259,7 @@ function staticString(node: ts.Node, scopes: readonly Scope[]): string | undefin
 		const binding = lookupScoped(scopes, node.text);
 		return binding?.kind === "string" ? binding.value : undefined;
 	}
-	if (ts.isParenthesizedExpression(node)) return staticString(node.expression, scopes);
+	if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return staticString(node.expression, scopes);
 	if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
 		const left = staticString(node.left, scopes);
 		const right = staticString(node.right, scopes);
@@ -302,20 +313,156 @@ function collectPatternIdentifiers(expr: ts.Node, out: Set<string>): void {
 	}
 }
 
-/** Names assigned anywhere under `roots` (conservative: nested scopes included). */
+/** True for a `var` declaration list (neither `let` nor `const`). */
+function isVarDeclarationList(list: ts.VariableDeclarationList): boolean {
+	return (list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) === 0;
+}
+
+/** Names bound directly by a statement list; `var` names only when `includeVar`. */
+function declaredNamesFromStatements(statements: readonly ts.Statement[], includeVar: boolean): Set<string> {
+	const out = new Set<string>();
+	const addName = (name: ts.DeclarationName | undefined): void => {
+		if (name !== undefined) out.add(name.text);
+	};
+	for (const stmt of statements) {
+		if (ts.isVariableStatement(stmt)) {
+			if (!includeVar && isVarDeclarationList(stmt.declarationList)) continue;
+			for (const decl of stmt.declarationList.declarations) {
+				const names: string[] = [];
+				collectBindingNames(decl.name, names);
+				for (const name of names) out.add(name);
+			}
+		} else if (
+			ts.isFunctionDeclaration(stmt) ||
+			ts.isClassDeclaration(stmt) ||
+			ts.isEnumDeclaration(stmt) ||
+			ts.isInterfaceDeclaration(stmt) ||
+			ts.isTypeAliasDeclaration(stmt)
+		) {
+			addName(stmt.name);
+		} else if (ts.isImportDeclaration(stmt) && stmt.importClause !== undefined) {
+			addName(stmt.importClause.name);
+			const bindings = stmt.importClause.namedBindings;
+			if (bindings !== undefined && ts.isNamespaceImport(bindings)) addName(bindings.name);
+			else if (bindings !== undefined && ts.isNamedImports(bindings)) for (const element of bindings.elements) addName(element.name);
+		} else if (ts.isImportEqualsDeclaration(stmt)) {
+			addName(stmt.name);
+		}
+	}
+	return out;
+}
+
+/** `var` declaration lists under `roots`, without crossing function/class/static-block/namespace boundaries. */
+function collectVarDeclarationLists(roots: Iterable<ts.Node>): ts.VariableDeclarationList[] {
+	const lists: ts.VariableDeclarationList[] = [];
+	const visit = (node: ts.Node): void => {
+		if (ts.isFunctionLike(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node) || ts.isClassStaticBlockDeclaration(node) || ts.isModuleDeclaration(node)) return;
+		if (
+			(ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+			node.initializer !== undefined &&
+			ts.isVariableDeclarationList(node.initializer) &&
+			isVarDeclarationList(node.initializer)
+		) {
+			lists.push(node.initializer);
+		}
+		if (ts.isVariableStatement(node) && isVarDeclarationList(node.declarationList)) lists.push(node.declarationList);
+		ts.forEachChild(node, visit);
+	};
+	for (const root of roots) visit(root);
+	return lists;
+}
+
+function hoistedVarNames(roots: Iterable<ts.Node>): Set<string> {
+	const out = new Set<string>();
+	for (const list of collectVarDeclarationLists(roots)) {
+		for (const decl of list.declarations) {
+			const names: string[] = [];
+			collectBindingNames(decl.name, names);
+			for (const name of names) out.add(name);
+		}
+	}
+	return out;
+}
+
+/** Names bound by the scope `node` itself introduces, for shadowing checks in `collectReassignedNames`. */
+function scopeNamesForNode(node: ts.Node): Set<string> {
+	if (ts.isSourceFile(node)) return new Set([...declaredNamesFromStatements(node.statements, true), ...hoistedVarNames(node.statements)]);
+	if (ts.isModuleBlock(node)) return new Set([...declaredNamesFromStatements(node.statements, true), ...hoistedVarNames(node.statements)]);
+	if (ts.isBlock(node)) return declaredNamesFromStatements(node.statements, false);
+	if (ts.isClassStaticBlockDeclaration(node)) return new Set([...declaredNamesFromStatements(node.body.statements, true), ...hoistedVarNames(node.body.statements)]);
+	if (ts.isCaseBlock(node)) return declaredNamesFromStatements(node.clauses.flatMap((clause) => [...clause.statements]), false);
+	if (ts.isFunctionLike(node)) {
+		const out = new Set<string>();
+		if (ts.isFunctionExpression(node) && node.name !== undefined) out.add(node.name.text);
+		for (const param of node.parameters) {
+			const names: string[] = [];
+			collectBindingNames(param.name, names);
+			for (const name of names) out.add(name);
+		}
+		if (node.body !== undefined && ts.isBlock(node.body)) {
+			for (const name of declaredNamesFromStatements(node.body.statements, true)) out.add(name);
+			for (const name of hoistedVarNames(node.body.statements)) out.add(name);
+		}
+		return out;
+	}
+	if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name !== undefined) return new Set([node.name.text]);
+	if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
+		const out = new Set<string>();
+		const names: string[] = [];
+		collectBindingNames(node.variableDeclaration.name, names);
+		for (const name of names) out.add(name);
+		return out;
+	}
+	if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) && node.initializer !== undefined && ts.isVariableDeclarationList(node.initializer)) {
+		// A `var` loop variable belongs to the enclosing function/module scope, not the loop.
+		if (isVarDeclarationList(node.initializer)) return new Set();
+		const out = new Set<string>();
+		for (const decl of node.initializer.declarations) {
+			const names: string[] = [];
+			collectBindingNames(decl.name, names);
+			for (const name of names) out.add(name);
+		}
+		return out;
+	}
+	return new Set();
+}
+
+/**
+ * Names assigned under `roots` that resolve to a binding in the scope the
+ * roots belong to. Assignments shadowed by an intervening declaration
+ * (nested function/block/class/catch/loop scope) are excluded, while
+ * assignments in nested blocks or closures without such a declaration
+ * still count against the enclosing binding.
+ */
 function collectReassignedNames(roots: Iterable<ts.Node>): Set<string> {
 	const out = new Set<string>();
+	const shadowCounts = new Map<string, number>();
+	const addAssigned = (expr: ts.Node): void => {
+		const names = new Set<string>();
+		collectPatternIdentifiers(expr, names);
+		for (const name of names) if ((shadowCounts.get(name) ?? 0) === 0) out.add(name);
+	};
 	const visit = (node: ts.Node): void => {
+		const scopeNames = scopeNamesForNode(node);
+		for (const name of scopeNames) shadowCounts.set(name, (shadowCounts.get(name) ?? 0) + 1);
 		if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-			collectPatternIdentifiers(node.left, out);
+			addAssigned(node.left);
 		}
 		if (
 			(ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node)) &&
 			(node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
 		) {
-			collectPatternIdentifiers(node.operand, out);
+			addAssigned(node.operand);
+		}
+		if ((ts.isForInStatement(node) || ts.isForOfStatement(node)) && node.initializer !== undefined && !ts.isVariableDeclarationList(node.initializer)) {
+			addAssigned(node.initializer);
 		}
 		ts.forEachChild(node, visit);
+		for (const name of scopeNames) {
+			const count = (shadowCounts.get(name) ?? 1) - 1;
+			if (count <= 0) shadowCounts.delete(name);
+			else shadowCounts.set(name, count);
+		}
 	};
 	for (const root of roots) visit(root);
 	return out;
@@ -360,9 +507,12 @@ function fillKnownValues(list: ts.VariableDeclarationList, scope: Map<string, Bi
 /**
  * The scope formed by a statement list: every directly declared name is
  * bound (unknown unless a `const` string initializer is known), so inner
- * declarations shadow outer ones of the same name.
+ * declarations shadow outer ones of the same name. With `hoistVars` (a
+ * function, module, namespace, or static-block scope) `var` declarations
+ * from nested blocks are bound here too, as JavaScript hoisting requires;
+ * in a plain block they are left to that enclosing scope.
  */
-function scopeFromStatements(statements: readonly ts.Statement[], enclosing: readonly Scope[]): Map<string, Binding> {
+function scopeFromStatements(statements: readonly ts.Statement[], enclosing: readonly Scope[], hoistVars = false): Map<string, Binding> {
 	const scope = new Map<string, Binding>();
 	const lists: ts.VariableDeclarationList[] = [];
 	const bindUnknown = (name: string): void => {
@@ -370,6 +520,7 @@ function scopeFromStatements(statements: readonly ts.Statement[], enclosing: rea
 	};
 	for (const stmt of statements) {
 		if (ts.isVariableStatement(stmt)) {
+			if (!hoistVars && isVarDeclarationList(stmt.declarationList)) continue;
 			placeholderNames(stmt.declarationList, scope);
 			lists.push(stmt.declarationList);
 		} else if (
@@ -398,6 +549,12 @@ function scopeFromStatements(statements: readonly ts.Statement[], enclosing: rea
 			}
 		} else if (ts.isImportEqualsDeclaration(stmt)) {
 			bindUnknown(stmt.name.text);
+		}
+	}
+	if (hoistVars) {
+		for (const list of collectVarDeclarationLists(statements)) {
+			placeholderNames(list, scope);
+			if (!lists.includes(list)) lists.push(list);
 		}
 	}
 	const reassigned = collectReassignedNames(statements);
@@ -435,15 +592,17 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 			childScopes = [...scopes, scope];
 		};
 		if (ts.isSourceFile(node)) {
-			pushScope(scopeFromStatements(node.statements, scopes));
+			pushScope(scopeFromStatements(node.statements, scopes, true));
 		} else if (ts.isBlock(node) || ts.isModuleBlock(node)) {
-			pushScope(scopeFromStatements(node.statements, scopes));
+			pushScope(scopeFromStatements(node.statements, scopes, ts.isModuleBlock(node) || ts.isFunctionLike(node.parent) || ts.isClassStaticBlockDeclaration(node.parent)));
 		} else if (ts.isClassStaticBlockDeclaration(node)) {
-			pushScope(scopeFromStatements(node.body.statements, scopes));
+			pushScope(scopeFromStatements(node.body.statements, scopes, true));
 		} else if (ts.isCaseBlock(node)) {
 			pushScope(scopeFromStatements(node.clauses.flatMap((clause) => [...clause.statements]), scopes));
 		} else if (ts.isFunctionLike(node)) {
 			pushScope(scopeFromParameters(node));
+		} else if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name !== undefined) {
+			pushScope(new Map<string, Binding>([[node.name.text, UNKNOWN_BINDING]]));
 		} else if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
 			const scope = new Map<string, Binding>();
 			const names: string[] = [];
@@ -452,10 +611,18 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 			pushScope(scope);
 		} else if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
 			const initializer = node.initializer;
-			if (initializer !== undefined && ts.isVariableDeclarationList(initializer)) {
+			// A `var` loop variable is hoisted to the enclosing function/module scope, already in `scopes`.
+			if (initializer !== undefined && ts.isVariableDeclarationList(initializer) && !isVarDeclarationList(initializer)) {
 				const scope = new Map<string, Binding>();
 				placeholderNames(initializer, scope);
-				const reassigned = collectReassignedNames([node]);
+				const parts: ts.Node[] = [initializer, node.statement];
+				if (ts.isForStatement(node)) {
+					if (node.condition !== undefined) parts.push(node.condition);
+					if (node.incrementor !== undefined) parts.push(node.incrementor);
+				} else {
+					parts.push(node.expression);
+				}
+				const reassigned = collectReassignedNames(parts);
 				let changed = true;
 				while (changed) changed = fillKnownValues(initializer, scope, scopes, reassigned);
 				pushScope(scope);
@@ -561,35 +728,165 @@ function xstateDependencyViolations(entries: readonly { rel: string; manifest: u
 	return sortedUnique(found);
 }
 
-/** `xstate`/`@xstate/*` keys under `catalog:`/`catalogs:`/`overrides:` in a pnpm workspace file. */
+function unquoteYamlScalar(raw: string): string {
+	const trimmed = raw.trim();
+	if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+		try {
+			return JSON.parse(trimmed) as string;
+		} catch {
+			return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+		}
+	}
+	if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1).replace(/''/g, "'");
+	return trimmed;
+}
+
+/** Keys in a YAML flow fragment, with their brace/bracket depth; comments end the fragment. */
+function yamlFlowScan(text: string, startDepth: number): { keys: { name: string; depth: number }[]; endDepth: number } {
+	const keys: { name: string; depth: number }[] = [];
+	let depth = startDepth;
+	let i = 0;
+	while (i < text.length) {
+		const ch = text[i] as string;
+		if (ch === "#") break;
+		if (ch === "{" || ch === "[") {
+			depth++;
+			i++;
+			continue;
+		}
+		if (ch === "}" || ch === "]") {
+			depth = Math.max(0, depth - 1);
+			i++;
+			continue;
+		}
+		if (ch === "," || ch === " " || ch === "\t") {
+			i++;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			let j = i + 1;
+			let raw = "";
+			while (j < text.length) {
+				const c = text[j] as string;
+				if (ch === '"' && c === "\\" && j + 1 < text.length) {
+					raw += text[j + 1] as string;
+					j += 2;
+					continue;
+				}
+				if (c === ch) {
+					if (ch === "'" && text[j + 1] === "'") {
+						raw += "'";
+						j += 2;
+						continue;
+					}
+					break;
+				}
+				raw += c;
+				j++;
+			}
+			let k = j + 1;
+			while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+			if (text[k] === ":") keys.push({ name: raw, depth });
+			i = text[k] === ":" ? k + 1 : j + 1;
+			continue;
+		}
+		let j = i;
+		while (j < text.length && !/[\s,{}[\]#:]/.test(text[j] as string)) j++;
+		if (j === i) {
+			i++;
+			continue;
+		}
+		const token = text.slice(i, j);
+		let k = j;
+		while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+		if (text[k] === ":") keys.push({ name: token, depth });
+		i = text[k] === ":" ? k + 1 : j;
+	}
+	return { keys, endDepth: depth };
+}
+
+const YAML_KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^:\s#][^:#]*?)\s*:(.*)$/;
+
+/**
+ * `xstate`/`@xstate/*` keys under `catalog:`/`catalogs:`/`overrides:` in a
+ * pnpm workspace file, in block or flow style, with quoted keys or space
+ * before the colon.
+ */
 function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: string }[]): string[] {
 	const found: string[] = [];
 	for (const entry of entries) {
 		if (isUiPackagePath(entry.rel)) continue;
 		let section: string | undefined;
 		let catalogIndent: number | undefined;
+		let flowDepth = 0;
+		let flowMode: "catalog" | "catalogs" | "overrides" | undefined;
+		const recordFlow = (text: string, mode: "catalog" | "catalogs" | "overrides"): void => {
+			const scanned = yamlFlowScan(text, flowDepth);
+			for (const key of scanned.keys) {
+				const isDep = mode === "overrides" ? key.depth >= 1 : mode === "catalog" ? key.depth === 1 : key.depth === 2;
+				if (isDep && section !== undefined && isXStateSpecifier(key.name)) found.push(`${entry.rel} -> ${section}.${key.name}`);
+			}
+			flowDepth = scanned.endDepth;
+			flowMode = flowDepth > 0 ? mode : undefined;
+		};
 		for (const line of entry.text.split("\n")) {
 			const trimmed = line.trim();
 			if (trimmed === "" || trimmed.startsWith("#")) continue;
+			if (flowDepth > 0 && flowMode !== undefined) {
+				recordFlow(line, flowMode);
+				continue;
+			}
 			const indent = line.length - line.trimStart().length;
 			if (indent === 0) {
-				section = /^(catalog|catalogs|overrides):/.exec(trimmed)?.[1];
 				catalogIndent = undefined;
+				const match = YAML_KEY_LINE.exec(trimmed);
+				const key = match === null ? undefined : unquoteYamlScalar(match[1] as string);
+				section = key === "catalog" || key === "catalogs" || key === "overrides" ? key : undefined;
+				if (section === undefined || match === null) continue;
+				const rest = (match[2] as string).trim();
+				if (rest.startsWith("{") || rest.startsWith("[")) {
+					flowDepth = 0;
+					recordFlow(rest, section === "catalogs" ? "catalogs" : section);
+				}
 				continue;
 			}
 			if (section === undefined) continue;
+			let content = trimmed;
+			let isListItem = false;
+			if (content.startsWith("- ") || content === "-") {
+				isListItem = true;
+				content = content.slice(1).trim();
+			}
+			const match = YAML_KEY_LINE.exec(content);
+			if (match === null) {
+				if (!isListItem) continue;
+				const name = unquoteYamlScalar(content);
+				if (!isXStateSpecifier(name)) continue;
+				if (section === "catalogs") {
+					if (catalogIndent === undefined) catalogIndent = indent;
+					else if (indent > catalogIndent) found.push(`${entry.rel} -> ${section}.${name}`);
+				} else found.push(`${entry.rel} -> ${section}.${name}`);
+				continue;
+			}
+			const name = unquoteYamlScalar(match[1] as string);
+			const rest = (match[2] as string).trim();
 			if (section === "catalogs") {
 				// Catalog names sit at the first indented level (any width,
 				// tabs included); dependencies sit deeper than their name.
-				if (catalogIndent === undefined) {
-					catalogIndent = indent;
+				if (catalogIndent === undefined) catalogIndent = indent;
+				if (indent <= catalogIndent) {
+					if (rest.startsWith("{") || rest.startsWith("[")) {
+						flowDepth = 0;
+						recordFlow(rest, "catalog");
+					}
 					continue;
 				}
-				if (indent <= catalogIndent) continue;
 			}
-			const match = /^@xstate\/[^\s:]+/.exec(trimmed) ?? /^xstate(?:\/[^\s:]+)?(?=[\s:])/.exec(trimmed) ?? /^-\s+(@xstate\/[^\s]+|xstate(?:\/[^\s]+)?)\s*$/.exec(trimmed);
-			const name = match?.[1] ?? match?.[0];
-			if (name !== undefined && isXStateSpecifier(name)) found.push(`${entry.rel} -> ${section}.${name}`);
+			if (isXStateSpecifier(name)) found.push(`${entry.rel} -> ${section}.${name}`);
+			if (rest.startsWith("{") || rest.startsWith("[")) {
+				flowDepth = 0;
+				recordFlow(rest, section === "overrides" ? "overrides" : "catalog");
+			}
 		}
 	}
 	return sortedUnique(found);
@@ -598,7 +895,7 @@ function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: st
 function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<string> = new Set()): string[] {
 	if (seen.size === 0) {
 		const root = tryRealpath(dir);
-		if (root !== undefined) seen.add(root);
+		if (root !== undefined) seen.add(realSeenKey(dir, root));
 	}
 	for (const name of readdirSync(dir)) {
 		if (R4_SKIPPED_DIRS[name] === true) continue;
@@ -606,8 +903,9 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 		if (statSync(path).isDirectory()) {
 			const real = tryRealpath(path);
 			if (real !== undefined) {
-				if (seen.has(real)) continue;
-				seen.add(real);
+				const key = realSeenKey(path, real);
+				if (seen.has(key)) continue;
+				seen.add(key);
 			}
 			treePathsNamed(path, fileName, out, seen);
 			continue;
