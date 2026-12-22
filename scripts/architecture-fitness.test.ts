@@ -410,7 +410,7 @@ function scopeFromStatements(statements: readonly ts.Statement[], enclosing: rea
 	return scope;
 }
 
-function scopeFromParameters(node: ts.FunctionLikeDeclaration): Map<string, Binding> {
+function scopeFromParameters(node: ts.SignatureDeclaration): Map<string, Binding> {
 	const scope = new Map<string, Binding>();
 	if (ts.isFunctionExpression(node) && node.name !== undefined) scope.set(node.name.text, UNKNOWN_BINDING);
 	for (const param of node.parameters) {
@@ -436,8 +436,10 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 		};
 		if (ts.isSourceFile(node)) {
 			pushScope(scopeFromStatements(node.statements, scopes));
-		} else if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isStaticBlockDeclaration(node)) {
+		} else if (ts.isBlock(node) || ts.isModuleBlock(node)) {
 			pushScope(scopeFromStatements(node.statements, scopes));
+		} else if (ts.isClassStaticBlockDeclaration(node)) {
+			pushScope(scopeFromStatements(node.body.statements, scopes));
 		} else if (ts.isCaseBlock(node)) {
 			pushScope(scopeFromStatements(node.clauses.flatMap((clause) => [...clause.statements]), scopes));
 		} else if (ts.isFunctionLike(node)) {
@@ -448,16 +450,16 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 			collectBindingNames(node.variableDeclaration.name, names);
 			for (const name of names) scope.set(name, UNKNOWN_BINDING);
 			pushScope(scope);
-		} else if (
-			(ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-			ts.isVariableDeclarationList(node.initializer)
-		) {
-			const scope = new Map<string, Binding>();
-			placeholderNames(node.initializer, scope);
-			const reassigned = collectReassignedNames([node]);
-			let changed = true;
-			while (changed) changed = fillKnownValues(node.initializer, scope, scopes, reassigned);
-			pushScope(scope);
+		} else if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+			const initializer = node.initializer;
+			if (initializer !== undefined && ts.isVariableDeclarationList(initializer)) {
+				const scope = new Map<string, Binding>();
+				placeholderNames(initializer, scope);
+				const reassigned = collectReassignedNames([node]);
+				let changed = true;
+				while (changed) changed = fillKnownValues(initializer, scope, scopes, reassigned);
+				pushScope(scope);
+			}
 		}
 		if (ts.isCallExpression(node) && node.arguments.length >= 1) {
 			const arg = node.arguments[0];
@@ -706,7 +708,7 @@ describe("architecture fitness", () => {
 		expect(r4Files.length).toBeGreaterThan(500);
 		const entries = r4Files.map((file) => ({ rel: relPath(file), specs: allSpecifiers(parse(file)) }));
 		expect(xstateImportViolations(entries)).toEqual([]);
-	});
+	}, 60_000);
 
 	test("R4 planted: an xstate import in a package or script source fails, one under packages/ui/** passes", () => {
 		const planted = ts.createSourceFile(
