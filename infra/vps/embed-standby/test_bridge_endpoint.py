@@ -941,5 +941,86 @@ class BridgeEndpointTest(unittest.TestCase):
             sock.close()
 
 
+    def test_bridge_health_requires_bearer_and_reports_shape(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(b"GET /bridge/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            response = sock.recv(4096).decode("latin1")
+            self.assertTrue(response.startswith("HTTP/1.1 401"), response)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/bridge/health", headers={"Authorization": f"Bearer {TOKEN}"})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode())
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(payload["status"], "ok")
+        self.assertIsInstance(payload["live_bridge"], bool)
+        self.assertIn("uptime_s", payload)
+        self.assertEqual(payload["version"], "embed-standby-bridge/1")
+
+    def test_bridge_health_accepts_query_string_and_trailing_slash(self):
+        for path in ("/bridge/health?probe=1", "/bridge/health/"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", path, headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 200, path)
+        # Only the single documented trailing slash is normalised; extra
+        # slashes are non-canonical and must not alias the health route.
+        for path in ("/bridge/health//", "/bridge/health////"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", path, headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 404, path)
+
+    def test_unreadable_link_token_file_falls_back_to_bearer_token(self):
+        import unittest.mock as mock
+
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        try:
+            bearer_file.write("bearer-token-value\n")
+            bearer_file.close()
+            # Missing configured file (fresh install) must degrade
+            # gracefully: fall back to BEARER_TOKEN, else '' (hellos
+            # refused) -- never raise at import/startup.
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing", "BEARER_TOKEN": "env-token"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "env-token")
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": bearer_file.name + ".missing"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "")
+        finally:
+            bearer_file.close()
+            try:
+                os.unlink(bearer_file.name)
+            except FileNotFoundError:
+                pass
+
+    def test_link_token_file_preferred_over_bearer_token_file(self):
+        import unittest.mock as mock
+
+        link_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".link")
+        bearer_file = tempfile.NamedTemporaryFile("w", delete=False, suffix=".bearer2")
+        try:
+            link_file.write("link-token-value\n")
+            link_file.close()
+            bearer_file.write("bearer-token-value\n")
+            bearer_file.close()
+            with mock.patch.dict(os.environ, {"LINK_TOKEN_FILE": link_file.name, "BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "link-token-value")
+            # clear=True so a real LINK_TOKEN_FILE in the outer env can
+            # never leak into this sub-case (no in-place pop needed).
+            with mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": bearer_file.name, "BEARER_TOKEN": "env-token"}, clear=True):
+                self.assertEqual(standby._load_bearer_token(), "bearer-token-value")
+        finally:
+            link_file.close()
+            bearer_file.close()
+            for path in (link_file.name, bearer_file.name):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()
