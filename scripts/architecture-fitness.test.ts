@@ -14,12 +14,25 @@
  *     `withDeadline`. Pass-through wrappers whose caller supplies the bound are
  *     listed with their reason.
  * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
- *     import outside a future `packages/ui/**` package fails in non-test
- *     source under `packages/`, `scripts/`, or `tools/`, and so does an
- *     `xstate`/`@xstate/*` entry in `dependencies`/`devDependencies` of any
- *     `package.json` in the tree (root, `packages/**`, `scripts/**`,
- *     `tools/**`, or a future top-level package) outside `packages/ui/`. The
- *     allowlist is empty: no UI package exists yet, so the count is zero.
+ *     statically known import outside a future `packages/ui/**` package
+ *     fails in any JS/TS source (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/
+ *     `.mjs`/`.cjs`, test files included, `.d.ts` excluded) anywhere in the
+ *     tree — `packages/`, `scripts/`, `tools/`, the repo root, or any other
+ *     top-level package — and so does an `xstate`/`@xstate/*` entry in any
+ *     dependency field (`dependencies`, `devDependencies`,
+ *     `peerDependencies`, `optionalDependencies`, `bundledDependencies`,
+ *     `bundleDependencies`, `overrides`, `pnpm.overrides`, `catalog`,
+ *     `catalogs`, `workspaces.catalog(s)`) of any `package.json` in the
+ *     tree, or in `catalog`/`catalogs`/`overrides` of any
+ *     `pnpm-workspace.yaml`, outside `packages/ui/`. Statically known
+ *     covers literal/concatenated/template specifiers, specifiers held by
+ *     an in-scope `const` or never-reassigned `let`/`var`, unshadowed
+ *     `require` (including `const`/`let` aliases of it), and
+ *     `createRequire(…)(…)` calls. It does not cover parameter-derived,
+ *     reassigned, or otherwise computed/member-expression specifiers, so
+ *     R4 is a gate on statically resolvable forms, not a proof against
+ *     deliberately obfuscated dynamic loading. The allowlist is empty: no
+ *     UI package exists yet, so the count is zero.
  */
 import { describe, expect, test } from "bun:test";
 import ts from "typescript";
@@ -44,6 +57,29 @@ function sourceFiles(dir: string, out: string[]): string[] {
 		if (!path.endsWith(".ts")) continue;
 		if (path.endsWith(".d.ts") || path.endsWith(".test.ts") || path.endsWith(".test-support.ts")) continue;
 		out.push(path);
+	}
+	return out;
+}
+
+const R4_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/** R4 scans every JS/TS extension (test files included; `.d.ts` excluded). */
+function isR4SourcePath(path: string): boolean {
+	const lower = path.toLowerCase();
+	if (lower.endsWith(".d.ts")) return false;
+	return R4_SOURCE_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+/** Every R4-scanned source file in the tree, from the repo root down. */
+function r4SourceFiles(dir: string, out: string[]): string[] {
+	for (const name of readdirSync(dir)) {
+		if (name.startsWith(".") || SKIPPED_DIRS[name] === true) continue;
+		const path = join(dir, name);
+		if (statSync(path).isDirectory()) {
+			r4SourceFiles(path, out);
+			continue;
+		}
+		if (isR4SourcePath(path)) out.push(path);
 	}
 	return out;
 }
@@ -100,9 +136,30 @@ function sortedUnique(values: Iterable<string>): string[] {
 	return [...new Set(values)].sort();
 }
 
-/** The XState package family: `xstate`, its subpaths, and `@xstate/*`. */
+/**
+ * The XState package family: `xstate`, its subpaths, and `@xstate/*`, in
+ * bare, URL-encoded (`xstate%2f…`), query/hash-carrying, or
+ * `node_modules`-relative (`./node_modules/xstate`,
+ * `../node_modules/@xstate/react`) forms. A plain relative `./xstate` is
+ * not matched: it names a local file, and a re-export shim is caught at
+ * the shim's own import site instead.
+ */
 function isXStateSpecifier(spec: string): boolean {
-	return spec === "xstate" || spec.startsWith("xstate/") || spec.startsWith("@xstate/");
+	let normalized = spec.split("\\").join("/");
+	try {
+		normalized = decodeURIComponent(normalized);
+	} catch {
+		normalized = normalized.replace(/%2f/gi, "/").replace(/%5c/gi, "/");
+	}
+	const core = normalized.split(/[?#]/)[0] ?? normalized;
+	if (core === "xstate" || core.startsWith("xstate/") || core.startsWith("@xstate/")) return true;
+	const segments = core.split("/");
+	for (let i = 0; i + 1 < segments.length; i++) {
+		if (segments[i] !== "node_modules") continue;
+		if (segments[i + 1] === "xstate") return true;
+		if (segments[i + 1] === "@xstate" && segments[i + 2] !== undefined && segments[i + 2] !== "") return true;
+	}
+	return false;
 }
 
 /** The one path where XState may live (ADR 0025); the package does not exist yet. */
@@ -112,15 +169,20 @@ function isUiPackagePath(rel: string): boolean {
 }
 
 /**
- * One lexical scope: a name maps to its statically known `const` string
- * value, or `undefined` when bound but not statically known (parameter,
- * `let`/`var`, import, destructured binding, ...). The `undefined` entry
- * shadows any outer binding of the same name, so an import through it
- * resolves to nothing instead of to an unrelated outer `const`.
+ * One lexical scope: a name maps to its statically known binding — a
+ * `const` (or never-reassigned `let`/`var`) string value, the CommonJS
+ * `require` function, or `createRequire` — or to `unknown` when bound but
+ * not statically known (parameter, reassigned `let`/`var`, import,
+ * destructured binding, ...). An `unknown` entry shadows any outer
+ * binding of the same name, so a specifier (or a `require` call) through
+ * it resolves to nothing instead of to an unrelated outer binding. No
+ * entry at all means the name is unbound in every enclosing scope.
  */
-type Scope = ReadonlyMap<string, string | undefined>;
+type Binding = { readonly kind: "string"; readonly value: string } | { readonly kind: "unknown" } | { readonly kind: "require" } | { readonly kind: "createRequire" };
+const UNKNOWN_BINDING: Binding = { kind: "unknown" };
+type Scope = ReadonlyMap<string, Binding>;
 
-function lookupScoped(scopes: readonly Scope[], name: string): string | undefined {
+function lookupScoped(scopes: readonly Scope[], name: string): Binding | undefined {
 	for (let i = scopes.length - 1; i >= 0; i--) {
 		const scope = scopes[i];
 		if (scope?.has(name)) return scope.get(name);
@@ -128,14 +190,28 @@ function lookupScoped(scopes: readonly Scope[], name: string): string | undefine
 	return undefined;
 }
 
+/** True when the binding is `require`: an alias, or bare unbound `require`. */
+function bindingIsRequire(binding: Binding | undefined, name: string): boolean {
+	return binding?.kind === "require" || (binding === undefined && name === "require");
+}
+
+/** True when the binding is `createRequire`: an alias/import, or bare unbound `createRequire`. */
+function bindingIsCreateRequire(binding: Binding | undefined, name: string): boolean {
+	return binding?.kind === "createRequire" || (binding === undefined && name === "createRequire");
+}
+
 /**
  * Statically known string value of a specifier expression, if any.
- * Identifiers resolve only to an in-scope `const` string binding; `let`/`var`
- * bindings (which assignments can change) and parameters never resolve.
+ * Identifiers resolve only to an in-scope known string binding (`const`,
+ * or a `let`/`var` proven never reassigned in its scope); parameters and
+ * reassigned bindings never resolve.
  */
 function staticString(node: ts.Node, scopes: readonly Scope[]): string | undefined {
 	if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-	if (ts.isIdentifier(node)) return lookupScoped(scopes, node.text);
+	if (ts.isIdentifier(node)) {
+		const binding = lookupScoped(scopes, node.text);
+		return binding?.kind === "string" ? binding.value : undefined;
+	}
 	if (ts.isParenthesizedExpression(node)) return staticString(node.expression, scopes);
 	if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
 		const left = staticString(node.left, scopes);
@@ -164,25 +240,81 @@ function collectBindingNames(name: ts.BindingName, out: string[]): void {
 	}
 }
 
-function placeholderNames(list: ts.VariableDeclarationList, scope: Map<string, string | undefined>): void {
+function placeholderNames(list: ts.VariableDeclarationList, scope: Map<string, Binding>): void {
 	for (const decl of list.declarations) {
 		const names: string[] = [];
 		collectBindingNames(decl.name, names);
 		for (const name of names) {
-			if (!scope.has(name)) scope.set(name, undefined);
+			if (!scope.has(name)) scope.set(name, UNKNOWN_BINDING);
 		}
 	}
 }
 
-/** One pass filling in known `const` string values; true if anything changed. */
-function fillConstValues(list: ts.VariableDeclarationList, scope: Map<string, string | undefined>, enclosing: readonly Scope[]): boolean {
-	if ((list.flags & ts.NodeFlags.Const) === 0) return false;
+function collectPatternIdentifiers(expr: ts.Node, out: Set<string>): void {
+	if (ts.isIdentifier(expr)) {
+		out.add(expr.text);
+		return;
+	}
+	if (ts.isObjectLiteralExpression(expr)) {
+		for (const el of expr.properties) {
+			if (ts.isShorthandPropertyAssignment(el)) out.add(el.name.text);
+			else if (ts.isPropertyAssignment(el)) collectPatternIdentifiers(el.initializer, out);
+			else if (ts.isSpreadAssignment(el)) collectPatternIdentifiers(el.expression, out);
+		}
+	} else if (ts.isArrayLiteralExpression(expr)) {
+		for (const el of expr.elements) collectPatternIdentifiers(el, out);
+	}
+}
+
+/** Names assigned anywhere under `roots` (conservative: nested scopes included). */
+function collectReassignedNames(roots: Iterable<ts.Node>): Set<string> {
+	const out = new Set<string>();
+	const visit = (node: ts.Node): void => {
+		if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+			collectPatternIdentifiers(node.left, out);
+		}
+		if (
+			(ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node)) &&
+			(node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+		) {
+			collectPatternIdentifiers(node.operand, out);
+		}
+		ts.forEachChild(node, visit);
+	};
+	for (const root of roots) visit(root);
+	return out;
+}
+
+function bindingsEqual(a: Binding | undefined, b: Binding): boolean {
+	if (a === undefined || a.kind !== b.kind) return false;
+	return a.kind !== "string" || b.kind !== "string" || a.value === b.value;
+}
+
+/** Known binding for an initializer: string, `require` alias, or `createRequire(…)` factory result. */
+function bindingForInitializer(init: ts.Expression, scopes: readonly Scope[]): Binding | undefined {
+	if (ts.isIdentifier(init)) {
+		const binding = lookupScoped(scopes, init.text);
+		if (bindingIsRequire(binding, init.text)) return { kind: "require" };
+		if (bindingIsCreateRequire(binding, init.text)) return { kind: "createRequire" };
+	}
+	if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && bindingIsCreateRequire(lookupScoped(scopes, init.expression.text), init.expression.text)) {
+		return { kind: "require" };
+	}
+	const value = staticString(init, scopes);
+	return value === undefined ? undefined : { kind: "string", value };
+}
+
+/** One pass filling in known values (`const`, plus never-reassigned `let`/`var`); true if anything changed. */
+function fillKnownValues(list: ts.VariableDeclarationList, scope: Map<string, Binding>, enclosing: readonly Scope[], reassigned: ReadonlySet<string>): boolean {
+	const isConstDecl = (list.flags & ts.NodeFlags.Const) !== 0;
 	let changed = false;
 	for (const decl of list.declarations) {
 		if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) continue;
-		const value = staticString(decl.initializer, [...enclosing, scope]);
-		if (value !== undefined && scope.get(decl.name.text) !== value) {
-			scope.set(decl.name.text, value);
+		const name = decl.name.text;
+		if (!isConstDecl && reassigned.has(name)) continue;
+		const value = bindingForInitializer(decl.initializer, [...enclosing, scope]);
+		if (value !== undefined && !bindingsEqual(scope.get(name), value)) {
+			scope.set(name, value);
 			changed = true;
 		}
 	}
@@ -194,11 +326,11 @@ function fillConstValues(list: ts.VariableDeclarationList, scope: Map<string, st
  * bound (unknown unless a `const` string initializer is known), so inner
  * declarations shadow outer ones of the same name.
  */
-function scopeFromStatements(statements: readonly ts.Statement[], enclosing: readonly Scope[]): Map<string, string | undefined> {
-	const scope = new Map<string, string | undefined>();
+function scopeFromStatements(statements: readonly ts.Statement[], enclosing: readonly Scope[]): Map<string, Binding> {
+	const scope = new Map<string, Binding>();
 	const lists: ts.VariableDeclarationList[] = [];
 	const bindUnknown = (name: string): void => {
-		if (!scope.has(name)) scope.set(name, undefined);
+		if (!scope.has(name)) scope.set(name, UNKNOWN_BINDING);
 	};
 	for (const stmt of statements) {
 		if (ts.isVariableStatement(stmt)) {
@@ -221,28 +353,34 @@ function scopeFromStatements(statements: readonly ts.Statement[], enclosing: rea
 			if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
 				bindUnknown(bindings.name.text);
 			} else if (bindings !== undefined && ts.isNamedImports(bindings)) {
-				for (const element of bindings.elements) bindUnknown(element.name.text);
+				const mod = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
+				for (const element of bindings.elements) {
+					const imported = element.propertyName?.text ?? element.name.text;
+					if (imported === "createRequire" && (mod === "node:module" || mod === "module")) scope.set(element.name.text, { kind: "createRequire" });
+					else bindUnknown(element.name.text);
+				}
 			}
 		} else if (ts.isImportEqualsDeclaration(stmt)) {
 			bindUnknown(stmt.name.text);
 		}
 	}
-	// Fixpoint, so a `const` chain resolves whatever the declaration order.
+	const reassigned = collectReassignedNames(statements);
+	// Fixpoint, so a binding chain resolves whatever the declaration order.
 	let changed = true;
 	while (changed) {
 		changed = false;
-		for (const list of lists) changed = fillConstValues(list, scope, enclosing) || changed;
+		for (const list of lists) changed = fillKnownValues(list, scope, enclosing, reassigned) || changed;
 	}
 	return scope;
 }
 
-function scopeFromParameters(node: ts.FunctionLikeDeclaration): Map<string, string | undefined> {
-	const scope = new Map<string, string | undefined>();
-	if (ts.isFunctionExpression(node) && node.name !== undefined) scope.set(node.name.text, undefined);
+function scopeFromParameters(node: ts.FunctionLikeDeclaration): Map<string, Binding> {
+	const scope = new Map<string, Binding>();
+	if (ts.isFunctionExpression(node) && node.name !== undefined) scope.set(node.name.text, UNKNOWN_BINDING);
 	for (const param of node.parameters) {
 		const names: string[] = [];
 		collectBindingNames(param.name, names);
-		for (const name of names) scope.set(name, undefined);
+		for (const name of names) scope.set(name, UNKNOWN_BINDING);
 	}
 	return scope;
 }
@@ -257,7 +395,7 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 	const specs = moduleSpecifiers(sf);
 	const visit = (node: ts.Node, scopes: readonly Scope[]): void => {
 		let childScopes = scopes;
-		const pushScope = (scope: Map<string, string | undefined>): void => {
+		const pushScope = (scope: Map<string, Binding>): void => {
 			childScopes = [...scopes, scope];
 		};
 		if (ts.isSourceFile(node)) {
@@ -269,25 +407,32 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 		} else if (ts.isFunctionLike(node)) {
 			pushScope(scopeFromParameters(node));
 		} else if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
-			const scope = new Map<string, string | undefined>();
+			const scope = new Map<string, Binding>();
 			const names: string[] = [];
 			collectBindingNames(node.variableDeclaration.name, names);
-			for (const name of names) scope.set(name, undefined);
+			for (const name of names) scope.set(name, UNKNOWN_BINDING);
 			pushScope(scope);
 		} else if (
 			(ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
 			ts.isVariableDeclarationList(node.initializer)
 		) {
-			const scope = new Map<string, string | undefined>();
+			const scope = new Map<string, Binding>();
 			placeholderNames(node.initializer, scope);
+			const reassigned = collectReassignedNames([node]);
 			let changed = true;
-			while (changed) changed = fillConstValues(node.initializer, scope, scopes);
+			while (changed) changed = fillKnownValues(node.initializer, scope, scopes, reassigned);
 			pushScope(scope);
 		}
 		if (ts.isCallExpression(node) && node.arguments.length >= 1) {
 			const arg = node.arguments[0];
 			const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-			const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+			let isRequire = false;
+			if (ts.isIdentifier(node.expression)) {
+				isRequire = bindingIsRequire(lookupScoped(childScopes, node.expression.text), node.expression.text);
+			} else if (ts.isCallExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
+				// `createRequire(…)("…")` / alias-produced factory called inline.
+				isRequire = bindingIsCreateRequire(lookupScoped(childScopes, node.expression.expression.text), node.expression.expression.text);
+			}
 			if (arg !== undefined && (isDynamicImport || isRequire)) {
 				const value = staticString(arg, childScopes);
 				if (value !== undefined) specs.push(value);
@@ -318,33 +463,103 @@ function xstateImportViolations(entries: readonly { rel: string; specs: readonly
 	return sortedUnique(found);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function collectMapDeps(found: string[], rel: string, field: string, deps: unknown): void {
+	if (!isRecord(deps)) return;
+	for (const name of Object.keys(deps)) {
+		if (isXStateSpecifier(name)) found.push(`${rel} -> ${field}.${name}`);
+	}
+}
+
+function collectArrayDeps(found: string[], rel: string, field: string, deps: unknown): void {
+	if (!Array.isArray(deps)) return;
+	for (const name of deps) {
+		if (typeof name === "string" && isXStateSpecifier(name)) found.push(`${rel} -> ${field}.${name}`);
+	}
+}
+
+function collectOverrideDeps(found: string[], rel: string, field: string, value: unknown): void {
+	if (Array.isArray(value)) {
+		for (const item of value) collectOverrideDeps(found, rel, field, item);
+		return;
+	}
+	if (!isRecord(value)) return;
+	for (const [name, nested] of Object.entries(value)) {
+		if (isXStateSpecifier(name)) found.push(`${rel} -> ${field}.${name}`);
+		collectOverrideDeps(found, rel, field, nested);
+	}
+}
+
+function collectCatalogDeps(found: string[], rel: string, field: string, catalogs: unknown): void {
+	if (!isRecord(catalogs)) return;
+	for (const [catalog, deps] of Object.entries(catalogs)) collectMapDeps(found, rel, `${field}.${catalog}`, deps);
+}
+
+/** Every manifest field that can declare a dependency, outside `packages/ui/**`. */
 function xstateDependencyViolations(entries: readonly { rel: string; manifest: unknown }[]): string[] {
 	const found: string[] = [];
 	for (const entry of entries) {
-		if (isUiPackagePath(entry.rel)) continue;
-		if (entry.manifest === null || typeof entry.manifest !== "object" || Array.isArray(entry.manifest)) continue;
-		for (const field of ["dependencies", "devDependencies"]) {
-			const deps = (entry.manifest as Record<string, unknown>)[field];
-			if (deps === null || typeof deps !== "object" || Array.isArray(deps)) continue;
-			for (const name of Object.keys(deps)) {
-				if (isXStateSpecifier(name)) found.push(`${entry.rel} -> ${field}.${name}`);
-			}
+		if (isUiPackagePath(entry.rel) || !isRecord(entry.manifest)) continue;
+		const manifest = entry.manifest;
+		for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) collectMapDeps(found, entry.rel, field, manifest[field]);
+		for (const field of ["bundledDependencies", "bundleDependencies"]) collectArrayDeps(found, entry.rel, field, manifest[field]);
+		collectOverrideDeps(found, entry.rel, "overrides", manifest.overrides);
+		if (isRecord(manifest.pnpm)) {
+			collectOverrideDeps(found, entry.rel, "pnpm.overrides", manifest.pnpm.overrides);
+			collectMapDeps(found, entry.rel, "pnpm.catalog", manifest.pnpm.catalog);
+			collectCatalogDeps(found, entry.rel, "pnpm.catalogs", manifest.pnpm.catalogs);
+		}
+		collectMapDeps(found, entry.rel, "catalog", manifest.catalog);
+		collectCatalogDeps(found, entry.rel, "catalogs", manifest.catalogs);
+		if (isRecord(manifest.workspaces)) {
+			collectMapDeps(found, entry.rel, "workspaces.catalog", manifest.workspaces.catalog);
+			collectCatalogDeps(found, entry.rel, "workspaces.catalogs", manifest.workspaces.catalogs);
 		}
 	}
 	return sortedUnique(found);
 }
 
-function manifestPaths(dir: string, out: string[]): string[] {
+/** `xstate`/`@xstate/*` keys under `catalog:`/`catalogs:`/`overrides:` in a pnpm workspace file. */
+function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: string }[]): string[] {
+	const found: string[] = [];
+	for (const entry of entries) {
+		if (isUiPackagePath(entry.rel)) continue;
+		let section: string | undefined;
+		for (const line of entry.text.split("\n")) {
+			const trimmed = line.trim();
+			if (trimmed === "" || trimmed.startsWith("#")) continue;
+			const indent = line.length - line.trimStart().length;
+			if (indent === 0) {
+				section = /^(catalog|catalogs|overrides):/.exec(trimmed)?.[1];
+				continue;
+			}
+			if (section === undefined || (section === "catalogs" && indent < 4)) continue;
+			const match = /^@xstate\/[^\s:]+/.exec(trimmed) ?? /^xstate(?:\/[^\s:]+)?(?=[\s:])/.exec(trimmed) ?? /^-\s+(@xstate\/[^\s]+|xstate(?:\/[^\s]+)?)\s*$/.exec(trimmed);
+			const name = match?.[1] ?? match?.[0];
+			if (name !== undefined && isXStateSpecifier(name)) found.push(`${entry.rel} -> ${section}.${name}`);
+		}
+	}
+	return sortedUnique(found);
+}
+
+function treePathsNamed(dir: string, fileName: string, out: string[]): string[] {
 	for (const name of readdirSync(dir)) {
 		if (name.startsWith(".") || SKIPPED_DIRS[name] === true) continue;
 		const path = join(dir, name);
 		if (statSync(path).isDirectory()) {
-			manifestPaths(path, out);
+			treePathsNamed(path, fileName, out);
 			continue;
 		}
-		if (name === "package.json") out.push(path);
+		if (name === fileName) out.push(path);
 	}
 	return out;
+}
+
+function manifestPaths(dir: string, out: string[]): string[] {
+	return treePathsNamed(dir, "package.json", out);
 }
 
 describe("architecture fitness", () => {
@@ -429,8 +644,10 @@ describe("architecture fitness", () => {
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
 	});
 
-	test("R4: no xstate import outside a future packages/ui/** in non-test source (empty allowlist)", () => {
-		const entries = files.map((file) => ({ rel: relPath(file), specs: allSpecifiers(parse(file)) }));
+	test("R4: no xstate import outside a future packages/ui/** in any JS/TS source in the tree (empty allowlist)", () => {
+		const r4Files = r4SourceFiles(ROOT, []);
+		expect(r4Files.length).toBeGreaterThan(500);
+		const entries = r4Files.map((file) => ({ rel: relPath(file), specs: allSpecifiers(parse(file)) }));
 		expect(xstateImportViolations(entries)).toEqual([]);
 	});
 
@@ -493,9 +710,10 @@ describe("architecture fitness", () => {
 			ts.ScriptTarget.Latest,
 			true,
 		);
-		// Inner const wins over the outer one, the parameter and the `let`
-		// shadow their outer consts, and a reassigned `let` never resolves.
-		expect(allSpecifiers(scoped)).toEqual(["xstate", "typescript", "xstate", "xstate"]);
+		// Inner const wins over the outer one, the parameter and the inner
+		// `let` shadow their outer consts, a never-reassigned `let` resolves,
+		// and a reassigned `let` never resolves.
+		expect(allSpecifiers(scoped)).toEqual(["xstate", "typescript", "xstate", "typescript", "xstate"]);
 		expect(xstateImportViolations([{ rel: "packages/cli/src/planted.ts", specs: allSpecifiers(scoped) }])).toEqual(["packages/cli/src/planted.ts -> xstate"]);
 	});
 
@@ -504,6 +722,8 @@ describe("architecture fitness", () => {
 		const entries = paths.map((path) => ({ rel: relPath(path), manifest: JSON.parse(readFileSync(path, "utf8")) as unknown }));
 		expect(entries.length).toBeGreaterThan(10);
 		expect(xstateDependencyViolations(entries)).toEqual([]);
+		const yamlEntries = treePathsNamed(ROOT, "pnpm-workspace.yaml", []).map((path) => ({ rel: relPath(path), text: readFileSync(path, "utf8") }));
+		expect(xstatePnpmWorkspaceViolations(yamlEntries)).toEqual([]);
 	});
 
 	test("R4 planted: an xstate dependency outside packages/ui/** fails, inside it passes", () => {
@@ -514,15 +734,87 @@ describe("architecture fitness", () => {
 				{ rel: "scripts/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
 				{ rel: "tools/example/package.json", manifest: { devDependencies: { "@xstate/react": "^5.0.0" } } },
 				{ rel: "new-top-level/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
-				{ rel: "packages/ui/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
-				{ rel: "packages/cli/package.json", manifest: { dependencies: { typescript: "^5.9.3" } } },
+				{ rel: "packages/cli/package.json", manifest: { peerDependencies: { xstate: "^5.0.0" } } },
+				{ rel: "packages/cli/package.json", manifest: { optionalDependencies: { "@xstate/react": "^5.0.0" } } },
+				{ rel: "tools/x/package.json", manifest: { bundledDependencies: ["xstate"] } },
+				{ rel: "tools/y/package.json", manifest: { bundleDependencies: ["@xstate/vue"] } },
+				{ rel: "package.json", manifest: { overrides: { foo: { xstate: "^5.0.0" } } } },
+				{ rel: "package.json", manifest: { pnpm: { overrides: { "@xstate/react": "^5.0.0" } } } },
+				{ rel: "package.json", manifest: { catalog: { xstate: "^5.0.0" } } },
+				{ rel: "package.json", manifest: { catalogs: { default: { "@xstate/react": "^5.0.0" } } } },
+				{ rel: "package.json", manifest: { workspaces: { packages: ["packages/*"], catalog: { xstate: "^5.0.0" } } } },
+				{ rel: "packages/ui/package.json", manifest: { dependencies: { xstate: "^5.0.0" }, peerDependencies: { xstate: "^5.0.0" }, catalog: { xstate: "^5.0.0" } } },
+				{ rel: "packages/cli/package.json", manifest: { workspaces: ["packages/*"], dependencies: { typescript: "^5.9.3" } } },
 			]),
 		).toEqual([
 			"new-top-level/package.json -> dependencies.xstate",
+			"package.json -> catalog.xstate",
+			"package.json -> catalogs.default.@xstate/react",
 			"package.json -> devDependencies.@xstate/react",
+			"package.json -> overrides.xstate",
+			"package.json -> pnpm.overrides.@xstate/react",
+			"package.json -> workspaces.catalog.xstate",
+			"packages/cli/package.json -> optionalDependencies.@xstate/react",
+			"packages/cli/package.json -> peerDependencies.xstate",
 			"packages/mcp-server/package.json -> dependencies.xstate",
 			"scripts/package.json -> dependencies.xstate",
 			"tools/example/package.json -> devDependencies.@xstate/react",
+			"tools/x/package.json -> bundledDependencies.xstate",
+			"tools/y/package.json -> bundleDependencies.@xstate/vue",
 		]);
+		expect(
+			xstatePnpmWorkspaceViolations([
+				{ rel: "pnpm-workspace.yaml", text: ["packages:", "  - 'packages/*'", "catalog:", "  xstate: ^5.0.0", "catalogs:", "  default:", "    @xstate/react: ^5.0.0", "overrides:", "  foo:", "    xstate: ^5.0.0", ""].join("\n") },
+				{ rel: "packages/ui/pnpm-workspace.yaml", text: "catalog:\n  xstate: ^5.0.0\n" },
+			]),
+		).toEqual(["pnpm-workspace.yaml -> catalog.xstate", "pnpm-workspace.yaml -> catalogs.@xstate/react", "pnpm-workspace.yaml -> overrides.xstate"]);
+	});
+
+	test("R4 planted: shadowed require is not CommonJS; require aliases, createRequire, and never-reassigned let specifiers are caught", () => {
+		const src = ts.createSourceFile(
+			"planted-require.ts",
+			[
+				'function shadowedParam(require: (s: string) => string) { return require("xstate"); }',
+				'function shadowedLocal() { const require = (s: string) => s; return require("xstate"); }',
+				'function shadowedFn() { function require() { return "x"; } return require("xstate"); }',
+				'const r = require; const viaAlias = () => r("xstate");',
+				'const cr = createRequire(import.meta.url); const viaFactory = () => cr("xstate");',
+				'const viaDirect = () => createRequire(import.meta.url)("xstate");',
+				'import { createRequire as cr2 } from "node:module";',
+				'const viaImported = () => cr2(import.meta.url)("xstate");',
+				'let aliasLet = require; const viaLetAlias = () => aliasLet("xstate");',
+				'let reassignedAlias = require; reassignedAlias = (s: string) => s; const viaReassigned = () => reassignedAlias("xstate");',
+				'let dynSpec = "xstate"; const viaLetSpec = () => import(dynSpec);',
+				'let dynReassigned = "typescript"; dynReassigned = "xstate"; const viaReassignedSpec = () => import(dynReassigned);',
+				"",
+			].join("\n"),
+			ts.ScriptTarget.Latest,
+			true,
+		);
+		expect(allSpecifiers(src)).toEqual(["node:module", "xstate", "xstate", "xstate", "xstate", "xstate", "xstate"]);
+	});
+
+	test("R4 planted: encoded and node_modules-relative specifiers match, local relative shims do not", () => {
+		for (const spec of ["xstate%2freact", "@xstate%2freact", "./node_modules/xstate", "node_modules/xstate", "../node_modules/@xstate/react", "..\\node_modules\\xstate", "xstate?query"]) {
+			expect(isXStateSpecifier(spec)).toBe(true);
+		}
+		for (const spec of ["./xstate", "./shim", "xstateish", "@xstate", "typescript"]) {
+			expect(isXStateSpecifier(spec)).toBe(false);
+		}
+		expect(xstateImportViolations([{ rel: "packages/ui/src/x.js", specs: ["./node_modules/xstate"] }, { rel: "packages/cli/src/x.ts", specs: ["./node_modules/xstate"] }])).toEqual([
+			"packages/cli/src/x.ts -> ./node_modules/xstate",
+		]);
+	});
+
+	test("R4 planted: enumeration covers every JS/TS extension at the root and in new top-level packages", () => {
+		for (const path of ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs", "deep/b.js"]) expect(isR4SourcePath(path)).toBe(true);
+		for (const path of ["a.d.ts", "a.json", "a.md", "a.yaml"]) expect(isR4SourcePath(path)).toBe(false);
+		expect(
+			xstateImportViolations([
+				{ rel: "new-top-level/src/x.js", specs: ["xstate"] },
+				{ rel: "root-file.mjs", specs: ["@xstate/react"] },
+				{ rel: "packages/ui/src/x.tsx", specs: ["xstate"] },
+			]),
+		).toEqual(["new-top-level/src/x.js -> xstate", "root-file.mjs -> @xstate/react"]);
 	});
 });

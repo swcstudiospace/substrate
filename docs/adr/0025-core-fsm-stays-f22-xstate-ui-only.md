@@ -51,12 +51,27 @@ client-side statechart library.
 2. **XState is UI-only.** Any future use of `xstate` (including `@xstate/*`
    packages) lives in a UI package at `packages/ui/**` and nowhere else:
    never in `packages/mcp-server`, `packages/cli`, any other server package,
-   `scripts/**`, or `tools/**` source, and never in their `package.json`
-   `dependencies`/`devDependencies`. This is enforced by architecture-fitness
-   rule R4 in `scripts/architecture-fitness.test.ts` (import scan over the
-   same non-test `.ts` tree as R1–R3, plus a `package.json` dependency scan),
-   with an empty allowlist: today, and until a UI package is deliberately
-   created under HITL Q5, the only compliant count is zero.
+   `scripts/**`, `tools/**`, repo-root, or any other top-level-package
+   source, and never in any `package.json` dependency field
+   (`dependencies`, `devDependencies`, `peerDependencies`,
+   `optionalDependencies`, `bundledDependencies`, `bundleDependencies`,
+   `overrides`, `pnpm.overrides`, `catalog`, `catalogs`,
+   `workspaces.catalog(s)`) or `pnpm-workspace.yaml`
+   `catalog`/`catalogs`/`overrides` outside `packages/ui/**`. This is
+   enforced by architecture-fitness rule R4 in
+   `scripts/architecture-fitness.test.ts` (import scan over every
+   `.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs` file in the tree,
+   test files included and `.d.ts` excluded, plus the manifest scans
+   above), with an empty allowlist: today, and until a UI package is
+   deliberately created under HITL Q5, the only compliant count is zero.
+   R4 resolves statically known specifiers — literals, concatenations and
+   templates, `const`/never-reassigned-`let`/`var` holders, unshadowed
+   `require` and its aliases, and `createRequire(…)(…)` calls, including
+   URL-encoded and `node_modules`-relative forms; a shadowed local
+   `require` is not treated as CommonJS. Parameter-derived, reassigned,
+   or otherwise computed/member-expression specifiers are not resolved,
+   so R4 gates statically resolvable forms rather than proving out
+   deliberately obfuscated dynamic loading.
 3. **Removable per XFD-60.** A UI machine is a view over server events, so it
    must be deletable without touching server truth. If no shipped UI surface
    consumes a machine by a phase audit, its features close as
