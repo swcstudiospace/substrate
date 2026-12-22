@@ -64,6 +64,9 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 export function derivedRegistry(surfaces: readonly string[], config: Pick<HindsightConfig, "bankPrefix">): SpaceRegistry {
 	const mappings: SpaceMapping[] = [];
 	for (const surface of surfaces) {
+		// `shared` is the special row pushed below (bank null, space SHARED_SPACE); never also derive a
+		// `sub-shared` bank/space row for it, or the registry would carry the shared surface twice.
+		if (surface === "shared") continue;
 		const space = spaceForSurface(surface);
 		if (space === null) continue;
 		mappings.push({ surface, bank: bankForSurface(config, surface), space });
@@ -148,7 +151,8 @@ export function canAccessSpace(registry: SpaceRegistry, surface: string, space: 
 	if (own === undefined) return false;
 	// Authorize against the derived space, not the registry file's claim: a
 	// tampered row must first match `spaceForSurface(surface)` exactly.
-	const derived = spaceForSurface(surface);
+	// `shared` is the special SHARED_SPACE row, not a derived `sub-<surface>` space.
+	const derived = surface === "shared" ? SHARED_SPACE : spaceForSurface(surface);
 	if (derived === null || own.space !== derived) return false;
 	return space === derived || space === SHARED_SPACE;
 }

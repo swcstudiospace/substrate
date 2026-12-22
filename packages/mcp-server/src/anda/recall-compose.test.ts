@@ -452,6 +452,78 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.sources?.map((entry) => entry.id)).toEqual([null, "idx-9"]);
 	});
 
+	test("a zero plane deadline is already expired (timed-out), never unbounded", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+			hindsight: async () => [hit("hindsight", "quick", "quick text", 0.9)],
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 0 } },
+			deps,
+		);
+		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "timed-out" });
+		expect(result.degradedReasons).toContain("source_timed_out:hindsight");
+		expect(result.hits).toEqual([hit("index", "kept", "kept text", 0.3)]);
+	});
+
+	test("a plane rejecting after its deadline settles timed-out and its late rejection is swallowed", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+			hindsight: async () => {
+				await new Promise<void>((resolve) => setTimeout(resolve, 20));
+				throw new Error("late hindsight failure");
+			},
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 5 } },
+			deps,
+		);
+		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "timed-out" });
+		expect(result.hits).toEqual([hit("index", "kept", "kept text", 0.3)]);
+	});
+
+	test("nexus timeout reports nexus_unavailable once, with no duplicate source_timed_out:anda", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => new Promise<never>(() => {}),
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { anda: 5 } },
+			deps,
+		);
+		expect(result.planeResults).toContainEqual({ name: "anda", status: "timed-out" });
+		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
+		expect(result.hits).toEqual([hit("index", "kept", "kept text", 0.3)]);
+	});
+
+	test("XFD-78/F-7: a fresh duplicate survives over a stale first hit (anda stale, index fresh)", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => ({
+				ok: true,
+				value: { hits: [{ concept: "stale-concept", text: "Same Text", score: 0.9, actor: null, provenance: "stale-prov" }], briefing: null },
+			}),
+			index: async () => [{ ...hit("index", "fresh-concept", "same text", 0.8), id: "idx-fresh" }],
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { anda: 2 * 86_400_000 } },
+			deps,
+		);
+		expect(result.hits).toHaveLength(1);
+		const merged = result.hits[0];
+		expect(merged?.source).toBe("index");
+		expect(merged?.concept).toBe("fresh-concept");
+		expect(merged?.id).toBe("idx-fresh");
+		expect(merged?.score).toBe(0.8);
+		expect(merged?.stale).toBe(true);
+		expect(merged?.provenance).toBe("anda,index");
+		expect(merged?.sources?.map((entry) => entry.plane)).toEqual(["anda", "index"]);
+		expect(merged?.sources?.find((entry) => entry.plane === "anda")?.stale).toBe(true);
+	});
+
 	test("empty query is an error with zero calls of any kind", async () => {
 		const { deps, calls } = makeHarness();
 

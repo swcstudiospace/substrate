@@ -21,6 +21,14 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(report.clean).toBe(true);
 	});
 
+	test("derivedRegistry never duplicates the shared row when surfaces include 'shared'", () => {
+		const derived = derivedRegistry(SURFACES, config);
+		expect(derivedRegistry([...SURFACES, "shared"], config)).toEqual(derived);
+		expect(derived.mappings.filter((row) => row.surface === "shared")).toEqual([
+			{ surface: "shared", bank: null, space: "sub-shared" },
+		]);
+	});
+
 	test("drift lists unmapped banks/spaces and mismatched rows", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		const tampered: SpaceRegistry = {
@@ -46,6 +54,9 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		expect(canAccessSpace(parsed, "omp", "sub-omp")).toBe(true);
 		expect(canAccessSpace(parsed, "omp", "sub-shared")).toBe(true);
+		// The shared surface itself reaches only the shared space (its special row, spaceForSurface aside).
+		expect(canAccessSpace(parsed, "shared", "sub-shared")).toBe(true);
+		expect(canAccessSpace(parsed, "shared", "sub-omp")).toBe(false);
 		expect(canAccessSpace(parsed, "omp", "sub-muse")).toBe(false);
 		expect(canAccessSpace(parsed, "no-such-surface", "sub-shared")).toBe(false);
 		expect(canAccessSpace(parsed, "omp", "sub-ghost")).toBe(false);

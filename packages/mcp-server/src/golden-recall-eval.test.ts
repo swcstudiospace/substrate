@@ -73,6 +73,35 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
 	});
 
+	test("a zero per-call deadline is already expired: a hung plane skips clean instead of hanging", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane) => {
+				if (plane === "lightrag") return new Promise<readonly string[]>(() => {});
+				return [];
+			},
+		};
+		const fixtures = [{ query: "deploy freeze policy", expected: { lightrag: ["lr-deploy-freeze"] } }];
+		const report = await evaluateGoldenRecall(port, {}, fixtures, 5, 0);
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+		expect(report.findings).toEqual([]);
+	});
+
+	test("a plane rejecting after its deadline skips clean and its late rejection is swallowed", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane) => {
+				if (plane === "lightrag") {
+					await new Promise<void>((resolve) => setTimeout(resolve, 20));
+					throw new Error("late twin-leg failure");
+				}
+				return [];
+			},
+		};
+		const fixtures = [{ query: "deploy freeze policy", expected: { lightrag: ["lr-deploy-freeze"] } }];
+		const report = await evaluateGoldenRecall(port, {}, fixtures, 5, 5);
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+		expect(report.findings).toEqual([]);
+	});
+
 	test("no baseline entry for a plane manufactures no regression finding", async () => {
 		const report = await evaluateGoldenRecall(portServing(() => []), { index: 3 });
 		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);

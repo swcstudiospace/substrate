@@ -8,7 +8,9 @@
  *
  * Merge rule (the one rule, tested): hits are deduplicated by normalized text (trim, lowercase, collapse
  * whitespace), processed in the fixed source order `anda`, `index`, `hindsight`, `lightrag` regardless of which
- * source answered first. The first hit in that order keeps its `source`, `concept` and `text`; the merged hit's
+ * source answered first. The first hit in that order keeps its `source`, `concept` and `text` — except when that
+ * first hit is stale (XFD-78) and a later duplicate is fresh, in which case the fresh hit's fields survive (the
+ * merged hit is still flagged stale and carries both provenances); the merged hit's
  * `score` is the maximum score across the duplicates; when more than one source contributed, `provenance` is the
  * comma-joined, alphabetically sorted contributing source names (a singleton keeps its own provenance). Hits are
  * then sorted by score descending, concept ascending, then text and source ascending so the order is total, and
@@ -117,7 +119,7 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
-	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent planes are unbounded (today's behaviour). */
+	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent (or infinite) planes are unbounded, while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without waiting. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
@@ -176,16 +178,51 @@ type SettledSource =
 	| { name: RecallSourceName; ok: true; hits: SourceHit[] }
 	| { name: RecallSourceName; ok: false; timedOut?: boolean };
 
-/** XFD-72: race one call against its plane deadline. Absent or non-positive deadlines never race; a rejection inside the deadline propagates as a failure, never a timeout. */
-async function withinDeadline<T>(work: Promise<T>, ms: number | undefined): Promise<{ done: true; value: T } | { done: false }> {
-	if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return { done: true, value: await work };
-	const EXPIRED = Symbol("plane-deadline");
-	const { promise: expired, resolve } = Promise.withResolvers<typeof EXPIRED>();
-	const handle = setTimeout(() => resolve(EXPIRED), ms);
-	handle.unref?.();
+/** Unref a timer handle when the runtime supports it (Node); numeric browser handles have no `unref` and are left alone. */
+function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
 	try {
-		const raced = await Promise.race([work, expired]);
-		return raced === EXPIRED ? { done: false } : { done: true, value: raced };
+		(handle as { unref?: () => unknown }).unref?.call(handle);
+	} catch {
+		// A runtime whose handle rejects `unref` must not break the race.
+	}
+}
+
+/**
+ * XFD-72: race one call against its plane deadline. The call is a thunk started inside the race, and its promise
+ * is wrapped in a settled outcome up front, so a rejection landing after the deadline is consumed by that wrapper
+ * and can never surface as an unhandled rejection. The timer is always cleared. Absent or infinite deadlines are
+ * unbounded; a present deadline ≤ 0 or NaN is already expired. A rejection inside the deadline propagates as a
+ * failure, never a timeout.
+ */
+async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined): Promise<{ done: true; value: T } | { done: false }> {
+	let started: Promise<T>;
+	try {
+		started = Promise.resolve(start());
+	} catch (error) {
+		started = Promise.reject(error);
+	}
+	const settled = started.then(
+		(value) => ({ kind: "value" as const, value }),
+		(error: unknown) => ({ kind: "error" as const, error }),
+	);
+	if (ms === undefined || ms === Number.POSITIVE_INFINITY) {
+		const outcome = await settled;
+		if (outcome.kind === "error") throw outcome.error;
+		return { done: true, value: outcome.value };
+	}
+	if (!Number.isFinite(ms) || ms <= 0) return { done: false };
+	const EXPIRED = Symbol("plane-deadline");
+	let resolveExpired!: (value: typeof EXPIRED) => void;
+	const expired = new Promise<typeof EXPIRED>((resolve) => {
+		resolveExpired = resolve;
+	});
+	const handle = setTimeout(() => resolveExpired(EXPIRED), ms);
+	unrefTimer(handle);
+	try {
+		const raced = await Promise.race([settled, expired]);
+		if (raced === EXPIRED) return { done: false };
+		if (raced.kind === "error") throw raced.error;
+		return { done: true, value: raced.value };
 	} finally {
 		clearTimeout(handle);
 	}
@@ -198,7 +235,7 @@ async function settleSource(
 	deadlineMs?: number,
 ): Promise<SettledSource> {
 	try {
-		const raced = await withinDeadline(call(), deadlineMs);
+		const raced = await withinDeadline(call, deadlineMs);
 		if (!raced.done) return { name, ok: false, timedOut: true };
 		return { name, ok: true, hits: raced.value.map((hit) => ({ ...hit, source: name })) };
 	} catch {
@@ -293,14 +330,13 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
 	const deadlines = input.planeDeadlinesMs ?? {};
 	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
-		const work = (async () => {
+		const raced = await withinDeadline(async () => {
 			try {
 				return await deps.nexus.recall({ space: input.space, query: input.query, limit });
 			} catch {
 				return null;
 			}
-		})();
-		const raced = await withinDeadline(work, deadlines.anda);
+		}, deadlines.anda);
 		return raced.done ? { result: raced.value, timedOut: false } : { result: null, timedOut: true };
 	})();
 	const [nexusSettled, indexResult, hindsightResult, lightragResult] = await Promise.all([
@@ -352,9 +388,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			if (name !== "anda") {
 				failedSources += 1;
 				degradedReasons.push(settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
-			} else if (settled.timedOut === true) {
-				degradedReasons.push("source_timed_out:anda");
 			}
+			// An anda timeout is already reported as `nexus_unavailable` above; `planeResults` still records it timed-out.
 			continue;
 		}
 		planeResults.push({ name, status: "ok" });
@@ -371,7 +406,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 
 	// Dedup on the content-hash join key (XFD-77): sha256 of the normalized text — the same memory in
 	// three planes is one cited result carrying all three plane+id provenances (XFD-72).
-	const merged = new Map<string, { hit: SourceHit; hash: string; provenances: Map<string, RecallPlaneProvenance> }>();
+	const merged = new Map<string, { hit: SourceHit; hash: string; provenances: Map<string, RecallPlaneProvenance>; survivorStale: boolean }>();
 	for (const hit of rawHits) {
 		const normalized = normalizeText(hit.text);
 		if (normalized === "") continue;
@@ -382,9 +417,16 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		const entryKey = `${hit.source}\u0000${entry.id ?? ""}`;
 		const existing = merged.get(hash);
 		if (existing === undefined) {
-			merged.set(hash, { hit: { ...effective }, hash, provenances: new Map([[entryKey, entry]]) });
+			merged.set(hash, { hit: { ...effective }, hash, provenances: new Map([[entryKey, entry]]), survivorStale: stale });
 		} else {
-			existing.hit.score = Math.max(existing.hit.score, effective.score);
+			const maxScore = Math.max(existing.hit.score, effective.score);
+			if (existing.survivorStale && !stale) {
+				// Fresh duplicate survives over a stale first hit: its fields win; stale flag/provenances still propagate.
+				existing.hit = { ...effective, score: maxScore };
+				existing.survivorStale = false;
+			} else {
+				existing.hit.score = maxScore;
+			}
 			if (!existing.provenances.has(entryKey)) existing.provenances.set(entryKey, entry);
 		}
 	}
