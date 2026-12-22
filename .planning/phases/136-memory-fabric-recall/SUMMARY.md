@@ -22,7 +22,7 @@ Branch `gsd/v119-p136-memory-recall` → main. Catalogue:
 |---|---|
 | 71 MF16 exact-read | **Spec only:** `MF16-EXACT-READ-SPEC.md` beside this file proposes the minimal one-method `NexusPort.exactRead` slice + an owner decision-record template (approve slice vs waive condition 3). No lane tally fabricated; v1.17 archive stays held pending the owner. |
 | 75 LightRAG LLM-mode | **Parked — operator decision.** No change made: LightRAG stays naive-only (`SUBSTRATE_LIGHTRAG_QUERY_MODE` unchanged). Decision (execute graph/hybrid in a bounded window, or re-record naive-only with a review date) belongs to the operator; record the outcome in `docs/data-planes.md` lineage when taken. |
-| 76 live soak | Gate + tests implemented; the shadow soak window and evidence row itself are an operator-run live step (no live window run in this PR). |
+| 76 live soak | Gate + tests implemented; the shadow soak window and evidence row itself are an operator-run live step (no live window run in this PR). The gate's recorded-row registry (`RECORDED_GREPTIME_SOAK_ROWS`) is empty until that row exists, so `enforce` refuses boot on any merely well-formed id. |
 
 ## Gates run in this clone
 

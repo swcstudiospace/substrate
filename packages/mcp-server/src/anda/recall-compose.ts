@@ -155,8 +155,8 @@ export function recallCacheKey(space: string, query: string): string {
 	return `anda:recall:v1:${space}:${sha256Hex(query)}`;
 }
 
-/** The dedup key for one hit's text: trimmed, lowercased, whitespace collapsed. */
-function normalizeText(text: string): string {
+/** The dedup key for one hit's text — and the text the XFD-77 content-hash join hashes: trimmed, lowercased, whitespace collapsed. Exported so every content-hash contract hashes the same normalized text. */
+export function normalizeText(text: string): string {
 	return text.trim().toLowerCase().replace(/\s+/g, " ");
 }
 

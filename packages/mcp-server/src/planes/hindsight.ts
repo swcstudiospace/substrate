@@ -56,12 +56,16 @@ export function hindsightOp(method: string, url: string): string {
  * The desk gateway holds its own copies of the URL and key for its own paths;
  * agent-facing recall and retain through the substrate never touch them.
  */
+/** The configured bank prefix alone (`HINDSIGHT_BANK_PREFIX`, default `sub-`), for callers that derive bank names without a full plane config. */
+export function hindsightBankPrefixFromEnv(env: Record<string, string | undefined> = process.env): string {
+	return env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
+}
+
 export function hindsightFromEnv(env: Record<string, string | undefined> = process.env): HindsightConfig | null {
 	const url = env.HINDSIGHT_URL?.trim();
 	const apiKey = env.HINDSIGHT_API_KEY?.trim();
 	if (!url || !apiKey) return null;
-	const prefix = env.HINDSIGHT_BANK_PREFIX?.trim() || "sub-";
-	return { url: url.replace(/\/+$/, ""), apiKey, bankPrefix: prefix };
+	return { url: url.replace(/\/+$/, ""), apiKey, bankPrefix: hindsightBankPrefixFromEnv(env) };
 }
 
 /**

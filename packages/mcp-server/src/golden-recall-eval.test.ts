@@ -43,7 +43,26 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		const report = await evaluateGoldenRecall(port, { lightrag: 99 });
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
 		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")?.hits).toBe(0);
+		// A skipped plane reports the full golden denominator, not a partial prefix.
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 2, queries: 2 });
+	});
+
+	test("a plane failing mid-run still reports the full denominator and no hits", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane, query) => {
+				if (plane === "lightrag" && query !== "deploy freeze policy") throw new Error("twin leg down mid-run");
+				const fixture = GOLDEN_RECALL_FIXTURES.find((entry) => entry.query === query);
+				return fixture?.expected[plane] ?? [];
+			},
+		};
+		const report = await evaluateGoldenRecall(port, {});
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 2, queries: 2 });
+	});
+
+	test("no baseline entry for a plane manufactures no regression finding", async () => {
+		const report = await evaluateGoldenRecall(portServing(() => []), { index: 3 });
+		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);
 	});
 
 	test("only the top K ids count as hits", async () => {

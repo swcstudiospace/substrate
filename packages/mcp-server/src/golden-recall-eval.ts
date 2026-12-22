@@ -111,14 +111,18 @@ export async function evaluateGoldenRecall(
 		for (const fixture of fixtures) {
 			const expected = fixture.expected[plane];
 			if (expected === undefined || expected.length === 0) continue;
-			if (skipped.has(plane)) continue;
+			// Count every fixture in the denominator even once the plane is
+			// down: a skipped plane reports the full golden denominator, not
+			// the partial prefix that ran before it failed.
 			tally.queries += 1;
 			tally.expected += expected.length;
+			if (skipped.has(plane)) continue;
 			let ids: readonly string[];
 			try {
 				ids = await port.topIds(plane, fixture.query, topK);
 			} catch {
 				skipped.add(plane);
+				tally.hits = 0;
 				continue;
 			}
 			const top = new Set(ids.slice(0, topK));
@@ -131,7 +135,10 @@ export async function evaluateGoldenRecall(
 	const findings: GoldenFinding[] = [];
 	for (const tally of perPlane) {
 		if (skipped.has(tally.plane)) continue;
-		const baselineHits = baseline[tally.plane] ?? tally.expected;
+		// No recorded baseline for the plane: nothing to regress from, so no
+		// finding — never manufacture a perfect-score baseline.
+		const baselineHits = baseline[tally.plane];
+		if (baselineHits === undefined) continue;
 		if (tally.hits < baselineHits) {
 			findings.push({
 				kind: "regression",

@@ -18,10 +18,20 @@ export function parseGreptimeRecallMode(raw: string | undefined): GreptimeRecall
 	return value === "enforce" ? "enforce" : value === "on" ? "on" : "off";
 }
 
-/** A recorded soak-evidence row id: `MF7-SOAK-<YYYY-MM-DD>-<sha256hex>`. Anything else is no row. */
+/** A soak-evidence row id shape: `MF7-SOAK-<YYYY-MM-DD>-<sha256hex>`. Format only — matching the shape proves nothing was recorded. */
 const EVIDENCE_ROW_RE = /^MF7-SOAK-\d{4}-\d{2}-\d{2}-[0-9a-f]{64}$/;
 
-/** The validated evidence row in `SUBSTRATE_RECALL_GREPTIME_EVIDENCE`, or null when absent/malformed. */
+/**
+ * The soak evidence rows actually recorded for this promotion. Empty today:
+ * the Phase 136 SUMMARY records that no live shadow-soak window has run yet
+ * (operator step), so there is no recorded row to boot `enforce` on. An
+ * operator records a real row here — in a code change reviewed with the soak
+ * record — once the window has run; a well-formed but unrecorded id (any
+ * fabricated 64-hex) never satisfies the gate.
+ */
+export const RECORDED_GREPTIME_SOAK_ROWS: readonly string[] = [];
+
+/** The evidence row in `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` when its format is valid, or null when absent/malformed. Format only, not a recorded-row check. */
 export function greptimeEvidenceRow(raw: string | undefined): string | null {
 	const value = raw?.trim();
 	return value !== undefined && EVIDENCE_ROW_RE.test(value) ? value : null;
@@ -29,15 +39,21 @@ export function greptimeEvidenceRow(raw: string | undefined): string | null {
 
 /**
  * XFD-76 promotion gate, mirroring the MF7 closure pattern: `enforce` may boot
- * only with a recorded evidence row present. Without one it refuses by name —
- * the error names `SUBSTRATE_RECALL_GREPTIME` (and the evidence variable that
- * satisfies it). `off`/`on` never refuse here.
+ * only with a recorded evidence row — one present in `recordedRows` (the
+ * recorded registry by default), not merely shaped like one. Without one it
+ * refuses by name — the error names `SUBSTRATE_RECALL_GREPTIME` (and the
+ * evidence variable that satisfies it). `off`/`on` never refuse here.
  */
-export function assertGreptimeEnforceAllowed(mode: GreptimeRecallMode, evidenceRaw: string | undefined): void {
+export function assertGreptimeEnforceAllowed(
+	mode: GreptimeRecallMode,
+	evidenceRaw: string | undefined,
+	recordedRows: readonly string[] = RECORDED_GREPTIME_SOAK_ROWS,
+): void {
 	if (mode !== "enforce") return;
-	if (greptimeEvidenceRow(evidenceRaw) !== null) return;
+	const row = greptimeEvidenceRow(evidenceRaw);
+	if (row !== null && recordedRows.includes(row)) return;
 	throw new Error(
-		"SUBSTRATE_RECALL_GREPTIME=enforce refused: no recorded shadow-soak evidence row (set SUBSTRATE_RECALL_GREPTIME_EVIDENCE=MF7-SOAK-<YYYY-MM-DD>-<sha256> from the soak record, or set SUBSTRATE_RECALL_GREPTIME=on)",
+		"SUBSTRATE_RECALL_GREPTIME=enforce refused: no recorded shadow-soak evidence row (set SUBSTRATE_RECALL_GREPTIME_EVIDENCE to a row recorded in RECORDED_GREPTIME_SOAK_ROWS from the soak record, or set SUBSTRATE_RECALL_GREPTIME=on)",
 	);
 }
 

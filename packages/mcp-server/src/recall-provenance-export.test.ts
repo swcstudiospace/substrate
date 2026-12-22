@@ -25,6 +25,10 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome.bytes).toBeGreaterThan(0);
 	});
 
+	test("the content hash is the compose join-key hash: case/whitespace variants hash alike", () => {
+		expect(recallContentHash("  Deploy   Freeze\nNotes ")).toBe(recallContentHash("deploy freeze notes"));
+	});
+
 	test("derived hits export with bank as plane and the related commit/file as ref", () => {
 		const refs = recallRefsOfHits([
 			{ bank: "sub-omp", id: "doc-1", text: "shared memory", related: [{ commit: "deadbeef", source_path: "src/a.ts" }] },

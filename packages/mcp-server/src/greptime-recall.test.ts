@@ -25,8 +25,9 @@ describe("XFD-76 greptime promotion gate", () => {
 		expect(() => assertGreptimeEnforceAllowed("enforce", undefined)).toThrow("SUBSTRATE_RECALL_GREPTIME");
 		expect(() => assertGreptimeEnforceAllowed("enforce", "not-a-row")).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
 	});
-	test("enforce with a recorded evidence row boots; off/on never refuse", () => {
-		expect(() => assertGreptimeEnforceAllowed("enforce", evidence)).not.toThrow();
+	test("a well-formed but unrecorded evidence row still refuses; only a recorded row boots", () => {
+		expect(() => assertGreptimeEnforceAllowed("enforce", evidence)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
+		expect(() => assertGreptimeEnforceAllowed("enforce", evidence, [evidence])).not.toThrow();
 		expect(() => assertGreptimeEnforceAllowed("on", undefined)).not.toThrow();
 		expect(() => assertGreptimeEnforceAllowed("off", undefined)).not.toThrow();
 		expect(greptimeEvidenceRow(evidence)).toBe(evidence);

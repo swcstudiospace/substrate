@@ -9,6 +9,7 @@
  * truncated into a silently shorter answer.
  */
 import { createHash } from "node:crypto";
+import { normalizeText } from "./anda/recall-compose.ts";
 import { redact } from "./redact.ts";
 
 /** The most sources one export may carry. */
@@ -48,9 +49,13 @@ export interface ProvenueableHit {
 	related?: readonly { commit: string; source_path: string }[];
 }
 
-/** The sha256 hex of one source's text — the content hash every exported source carries. */
+/**
+ * The sha256 hex of one source's text — the content hash every exported source carries. Hashes the
+ * compose-normalized text (the XFD-77 join key: trim, lowercase, collapse whitespace), so the same
+ * memory exported here carries the same hash as its `RecallPlaneProvenance` join key.
+ */
 export function recallContentHash(text: string): string {
-	return createHash("sha256").update(text).digest("hex");
+	return createHash("sha256").update(normalizeText(text)).digest("hex");
 }
 
 function boundedField(value: string): string | null {
