@@ -40,7 +40,11 @@ export interface SpaceDrift {
 }
 
 function stringOrNull(value: unknown): string | null {
-	return typeof value === "string" && value !== "" ? value : null;
+	return typeof value === "string" && value !== "" && !/[\s\p{Cc}]/u.test(value) ? value : null;
+}
+
+function derivedSpaceFor(surface: string): string | null {
+	return surface === "shared" ? SHARED_SPACE : spaceForSurface(surface);
 }
 
 /** Parse the registry JSON defensively: malformed rows are dropped, never thrown. */
@@ -51,16 +55,21 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	if (!Array.isArray(rows)) return empty;
 	const mappings: SpaceMapping[] = [];
 	const seen = new Set<string>();
+	const seenBanks = new Set<string>();
+	const seenSpaces = new Set<string>();
 	for (const row of rows) {
 		if (row === null || typeof row !== "object" || Array.isArray(row)) return empty;
 		if (!("surface" in row) || !("space" in row) || !("bank" in row)) return empty;
 		const surface = stringOrNull(row.surface);
 		const space = stringOrNull(row.space);
+		const bank = row.bank === null ? null : stringOrNull(row.bank);
 		// A present bank must be null or a non-empty string; a non-string bank is malformed, never coerced to null.
-		if (row.bank !== null && stringOrNull(row.bank) === null) return empty;
-		if (surface === null || space === null || seen.has(surface)) return empty;
+		if (row.bank !== null && bank === null) return empty;
+		if (surface === null || space === null || seen.has(surface) || seenSpaces.has(space) || (bank !== null && seenBanks.has(bank))) return empty;
 		seen.add(surface);
-		mappings.push({ surface, bank: row.bank === null ? null : stringOrNull(row.bank), space });
+		seenSpaces.add(space);
+		if (bank !== null) seenBanks.add(bank);
+		mappings.push({ surface, bank, space });
 	}
 	return { version: 1, mappings };
 }
@@ -119,6 +128,13 @@ export function driftReport(
 			mismatched.push({ surface, expectedBank: expected?.bank ?? null, expectedSpace: expected?.space ?? null, foundBank: found?.bank ?? null, foundSpace: found?.space ?? "" });
 		}
 	}
+	// Registry rows for surfaces the code no longer derives are drift too, even when unique and unobserved.
+	const derivedSurfaces = new Set(derived.mappings.map((row) => row.surface));
+	for (const row of registry.mappings) {
+		if (!derivedSurfaces.has(row.surface) && !mismatched.some((entry) => entry.surface === row.surface)) {
+			mismatched.push({ surface: row.surface, expectedBank: null, expectedSpace: null, foundBank: row.bank, foundSpace: row.space });
+		}
+	}
 	const mappedBanks = new Set(registry.mappings.map((row) => row.bank).filter((bank): bank is string => bank !== null));
 	const mappedSpaces = new Set(registry.mappings.map((row) => row.space));
 	const unmappedBanks = observedBanks.filter((bank) => !mappedBanks.has(bank));
@@ -148,19 +164,28 @@ export function driftReportFromEnv(
 
 /** The Anda space a Hindsight bank maps to, or null when the bank is unmapped (default-deny). */
 export function spaceForBank(registry: SpaceRegistry, bank: string): string | null {
-	return registry.mappings.find((row) => row.bank === bank)?.space ?? null;
+	const matches = registry.mappings.filter((row) => row.bank === bank);
+	if (matches.length !== 1) return null;
+	const row = matches[0] as SpaceMapping;
+	// A tampered/duplicate row must not map a bank to an arbitrary space: the row's space must be the derived one for its surface.
+	if (row.space !== derivedSpaceFor(row.surface)) return null;
+	return row.space;
 }
 
 /** The Hindsight bank a surface writes to, or null when unmapped. */
 export function bankForMappedSurface(registry: SpaceRegistry, surface: string): string | null {
-	return registry.mappings.find((row) => row.surface === surface)?.bank ?? null;
+	const matches = registry.mappings.filter((row) => row.surface === surface);
+	if (matches.length !== 1) return null;
+	const row = matches[0] as SpaceMapping;
+	if (row.space !== derivedSpaceFor(surface)) return null;
+	return row.bank;
 }
 
 /**
  * Cross-scope access, default-deny: a surface reaches its own space and the
  * shared space, nothing else — and an unknown surface reaches nothing at all.
  */
-export function canAccessSpace(registry: SpaceRegistry, surface: string, space: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: "sub-" }): boolean {
+export function canAccessSpace(registry: SpaceRegistry, surface: string, space: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): boolean {
 	const own = registry.mappings.find((row) => row.surface === surface);
 	if (own === undefined) return false;
 	// Authorize against the derived space AND bank, not the registry file's claim: a

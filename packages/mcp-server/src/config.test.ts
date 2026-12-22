@@ -46,10 +46,8 @@ const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
 
 describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
-	test("loadConfig is pure: enforce parses without throwing; only the boot gate refuses", () => {
-		const config = loadConfig({ SUBSTRATE_RECALL_GREPTIME: "enforce" });
-		expect(config.recallGreptimeMode).toBe("enforce");
-		expect(() => assertGreptimeEnforceBoot(config, {})).toThrow("SUBSTRATE_RECALL_GREPTIME");
+	test("loadConfig itself refuses enforce without a recorded soak row (F-1)", () => {
+		expect(() => loadConfig({ SUBSTRATE_RECALL_GREPTIME: "enforce" })).toThrow("SUBSTRATE_RECALL_GREPTIME");
 	});
 
 	test("enforce with a well-formed but unrecorded evidence row refuses at the boot gate (no soak row is recorded yet)", () => {

@@ -79,6 +79,11 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(recallContentHash(`token is ${secret} end`)).toBe(recallContentHash("token is [REDACTED] end"));
 	});
 
+	test("F-5: a null source entry and oversize text refuse without throwing", () => {
+		expect(exportRecallProvenance([null] as never)).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "t".repeat(70_000) }])).toMatchObject({ ok: false, reason: "oversize" });
+	});
+
 	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {
 		expect(exportRecallProvenance([{ plane: "", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "" }])).toMatchObject({ ok: false, reason: "invalid" });

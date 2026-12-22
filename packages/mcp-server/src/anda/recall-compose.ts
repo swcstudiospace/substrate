@@ -379,7 +379,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		if (!settled.ok) {
 			// A not-configured nexus is configuration state, not a failed plane call.
 			const status: RecallPlaneResult["status"] =
-				name === "anda" && nexusStatus === "not-configured" ? "not-configured" : settled.timedOut === true ? "timed-out" : "failed";
+				settled.timedOut === true ? "timed-out" : name === "anda" && nexusStatus === "not-configured" ? "not-configured" : "failed";
 			planeResults.push({ name, status });
 			if (name !== "anda") {
 				failedSources += 1;

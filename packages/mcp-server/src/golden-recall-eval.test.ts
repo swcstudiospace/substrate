@@ -121,6 +121,12 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);
 	});
 
+	test("F-8: a negative topK counts zero hits, never slice-from-end", async () => {
+		const port = portServing(() => ["noise-1", "idx-deploy-freeze"]);
+		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, -1);
+		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(0);
+	});
+
 	test("only the top K ids count as hits", async () => {
 		const port = portServing(() => ["noise-1", "noise-2", "noise-3", "noise-4", "noise-5", "idx-deploy-freeze"]);
 		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 5);

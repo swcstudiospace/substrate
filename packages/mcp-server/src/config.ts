@@ -1768,6 +1768,13 @@ export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallG
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, probes: ConfigProbes = {}): SubstrateConfig {
 	const recallGreptimeMode = parseGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME);
+	// XFD-76 gate lives here, not only in the MCP entry point, so every process
+	// that builds config via loadConfig refuses enforce without a recorded row.
+	try {
+		assertGreptimeEnforceAllowed(recallGreptimeMode, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
+	} catch (error) {
+		throw new ConfigError(error instanceof Error ? error.message : String(error));
+	}
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
 	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);

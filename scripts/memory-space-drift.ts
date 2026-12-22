@@ -25,7 +25,8 @@ for (let i = 0; i < args.length; i++) {
 	if (values.has(flag)) usage();
 	if (arg.includes("=")) values.set(flag, arg.slice(flag.length + 1));
 	else {
-		if (i + 1 >= args.length) usage();
+		const next = args[i + 1];
+		if (next === undefined || next.startsWith("--")) usage();
 		values.set(flag, args[++i] ?? "");
 	}
 }
@@ -34,7 +35,7 @@ const banks = csv("--banks");
 const spaces = csv("--spaces");
 // Control/whitespace in a name would forge extra drift lines in logs; refuse at usage instead of printing it.
 if ([...banks, ...spaces].some((value) => /[\s\p{Cc}]/u.test(value))) usage();
-const safe = (value: string | null): string => String(value).replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const safe = (value: string | null): string => String(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u${c.codePointAt(0)?.toString(16).padStart(4, "0")}`);
 const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json();
 const report = driftReportFromEnv(parseSpaceRegistry(raw), SURFACES, banks, spaces);
 for (const row of report.mismatched) {

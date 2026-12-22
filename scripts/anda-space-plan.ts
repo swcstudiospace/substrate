@@ -30,7 +30,8 @@ for (let i = 0; i < args.length; i++) {
 		if (existingValue !== undefined) usage();
 		existingValue = arg.slice("--existing=".length);
 	} else if (arg === "--existing") {
-		if (existingValue !== undefined || i + 1 >= args.length) usage();
+		const next = args[i + 1];
+		if (existingValue !== undefined || next === undefined || next.startsWith("--")) usage();
 		existingValue = args[++i] ?? "";
 	} else usage();
 }
@@ -42,7 +43,7 @@ if (apply) {
 const existing = (existingValue ?? "").split(",").map((space) => space.trim()).filter((space) => space !== "");
 // Control/whitespace in a name would forge extra plan lines in logs; refuse at usage instead of printing it.
 if (existing.some((space) => /[\s\p{Cc}]/u.test(space))) usage();
-const safe = (value: string): string => value.replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const safe = (value: string): string => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u${c.codePointAt(0)?.toString(16).padStart(4, "0")}`);
 const plan = planSpaceProvisioning(desiredSpaces(SURFACES), existing);
 for (const entry of plan.entries) {
 	if (entry.action === "refuse") console.log(`refuse ${safe(entry.space)} (${safe(entry.reason)})`);

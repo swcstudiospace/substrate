@@ -18,6 +18,8 @@ export const RECALL_PROVENANCE_MAX_SOURCES = 50;
 export const RECALL_PROVENANCE_MAX_FIELD_CHARS = 256;
 /** The most bytes the serialized export may occupy. */
 export const RECALL_PROVENANCE_MAX_BYTES = 16_384;
+/** The longest source text hashed before refusal; checked before any redaction/hashing work. */
+export const RECALL_PROVENANCE_MAX_TEXT_CHARS = 65_536;
 
 /** One source to export: its plane and id, an optional commit/file ref, and the text hashed. */
 export interface RecallSourceRef {
@@ -73,11 +75,21 @@ function boundedField(value: string): string | null {
  * exceeds {@link RECALL_PROVENANCE_MAX_BYTES}.
  */
 export function exportRecallProvenance(sources: readonly RecallSourceRef[]): RecallProvenanceExport {
+	if (!Array.isArray(sources)) {
+		return { ok: false, reason: "invalid", detail: "sources must be an array" };
+	}
 	if (sources.length > RECALL_PROVENANCE_MAX_SOURCES) {
 		return { ok: false, reason: "oversize", detail: `${sources.length} sources exceed the ${RECALL_PROVENANCE_MAX_SOURCES} cap` };
 	}
 	const out: RecallProvenanceSource[] = [];
 	for (const source of sources) {
+		if (source === null || typeof source !== "object") {
+			return { ok: false, reason: "invalid", detail: "every source must be an object with plane, id and text" };
+		}
+		// Bound text before any redaction/hashing work so a huge text cannot force unbounded CPU/memory.
+		if (typeof source.text === "string" && source.text.length > RECALL_PROVENANCE_MAX_TEXT_CHARS) {
+			return { ok: false, reason: "oversize", detail: `source text exceeds the ${RECALL_PROVENANCE_MAX_TEXT_CHARS} char cap` };
+		}
 		const plane = boundedField(source.plane);
 		const id = boundedField(source.id);
 		if (plane === null || id === null) {

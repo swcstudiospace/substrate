@@ -144,6 +144,7 @@ export async function evaluateGoldenRecall(
 	topK: number = GOLDEN_RECALL_TOP_K,
 	timeoutMs: number = GOLDEN_RECALL_CALL_TIMEOUT_MS,
 ): Promise<GoldenEvalReport> {
+	const effectiveTopK = Number.isFinite(topK) && topK > 0 ? Math.floor(topK) : 0;
 	const tallies = new Map<GoldenPlane, GoldenPlaneTally>(GOLDEN_PLANES.map((plane) => [plane, { plane, hits: 0, expected: 0, queries: 0 }]));
 	const skipped = new Set<GoldenPlane>();
 	for (const plane of GOLDEN_PLANES) {
@@ -160,12 +161,12 @@ export async function evaluateGoldenRecall(
 			tally.expected += expected.length;
 			let ids: readonly string[];
 			try {
-				ids = await topIdsWithin(port, plane, fixture.query, topK, timeoutMs);
+				ids = await topIdsWithin(port, plane, fixture.query, effectiveTopK, timeoutMs);
 			} catch {
 				skipped.add(plane);
 				continue;
 			}
-			const top = new Set(ids.slice(0, topK));
+			const top = new Set(ids.slice(0, effectiveTopK));
 			for (const id of expected) {
 				if (top.has(id)) tally.hits += 1;
 			}

@@ -102,4 +102,22 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, ...parsed.mappings.slice(0, 1)] }, SURFACES, config);
 		expect(dup.clean).toBe(false);
 	});
+
+	test("F-2/F-3/F-4: ghost surface drifts, tampered/duplicate rows map nothing, env prefix is the default", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const ghost: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "ghost", bank: "sub-ghost", space: "sub-ghost" }] };
+		expect(driftReport(ghost, SURFACES, config).clean).toBe(false);
+		expect(spaceForBank(ghost, "sub-ghost")).toBeNull();
+		expect(parseSpaceRegistry({ mappings: [{ surface: "omp ", bank: "sub-omp", space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
+		expect(parseSpaceRegistry({ mappings: [{ surface: "a", bank: "sub-x", space: "sub-a" }, { surface: "b", bank: "sub-x", space: "sub-b" }] })).toEqual({ version: 1, mappings: [] });
+		const prev = process.env.HINDSIGHT_BANK_PREFIX;
+		process.env.HINDSIGHT_BANK_PREFIX = "cust-";
+		try {
+			const cust = derivedRegistry(SURFACES, { bankPrefix: "cust-" });
+			expect(canAccessSpace(cust, "omp", "sub-omp")).toBe(true);
+		} finally {
+			if (prev === undefined) delete process.env.HINDSIGHT_BANK_PREFIX;
+			else process.env.HINDSIGHT_BANK_PREFIX = prev;
+		}
+	});
 });

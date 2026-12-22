@@ -470,6 +470,20 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "timed-out" });
 	});
 
+	test("F-9: an already-expired anda deadline is timed-out even when the nexus is unconfigured", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => ({ ok: false, reason: "not-configured" }),
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+		});
+		// configured=false path: nexus port here reports not-configured; deadline 0 expires before any call.
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { anda: 0 } },
+			deps,
+		);
+		expect(result.planeResults).toContainEqual({ name: "anda", status: "timed-out" });
+	});
+
 	test("a not-configured nexus is not a failed anda plane", async () => {
 		const { deps } = makeHarness({
 			withCache: false,
