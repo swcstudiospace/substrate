@@ -1,0 +1,106 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_python//python:defs.bzl", "py_test")
+
+# Bazel smoke tests for the baseline. Real targets live next to their sources.
+sh_test(
+    name = "bazel_smoke",
+    srcs = ["//bazel:smoke_test.sh"],
+    size = "small",
+)
+
+py_test(
+    name = "python_smoke",
+    srcs = ["//bazel:python_smoke_test.py"],
+    main = "//bazel:python_smoke_test.py",
+    python_version = "3.13",
+)
+
+# The tree the wrapper-first Bun targets run: the whole repository.
+# Bazel has no Bun ruleset and rules_js does not consume bun.lock, so the
+# Bun suites are wrapped, not re-platformed — see docs/bazel.md.
+filegroup(
+    name = "bun_tree",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/node_modules/**",
+            "**/dist/**",
+            # Bazel convenience symlinks into the output tree.
+            "bazel-bin/**",
+            "bazel-out/**",
+            "bazel-testlogs/**",
+            "bazel-substrate/**",
+            ".git/**",
+        ],
+    ),
+)
+
+# One wrapped suite per Bun workspace package (plus scripts/, infra/ and
+# packages/graph, which the root `bun test` in CI also discovers), each run
+# by the repository's own runner inside a writable copy of the tree
+# (//bazel:run_bun_suite.sh). Baselines measured on Texas (bun 1.5.0) from a
+# fresh origin/main checkout before introduction; see docs/bazel.md.
+_BUN_SUITES_GREEN = [
+    ("packages/cli", "bun_test_cli"),
+    ("packages/host", "bun_test_host"),
+    ("packages/collectors", "bun_test_collectors"),
+    ("packages/projector", "bun_test_projector"),
+    ("packages/ledger", "bun_test_ledger"),
+    ("packages/observability", "bun_test_observability"),
+    ("packages/audit", "bun_test_audit"),
+    ("packages/evidence", "bun_test_evidence"),
+    ("packages/worktree-snapshot", "bun_test_worktree_snapshot"),
+    ("packages/fleet", "bun_test_fleet"),
+    ("packages/corpus", "bun_test_corpus"),
+    ("packages/graph", "bun_test_graph"),
+    ("infra", "bun_test_infra"),
+]
+
+[sh_test(
+    name = name,
+    srcs = ["//bazel:run_bun_suite.sh"],
+    args = [scope],
+    data = [":bun_tree"],
+    size = "large",
+    timeout = "long",
+) for scope, name in _BUN_SUITES_GREEN]
+
+# The scripts/ suite (68 files, 1,615 tests), same wrapper, declared manual
+# at introduction: its Texas baseline is red by exactly three tests, all in
+# one host-sensitive class, reproduced with the plain runner from a fresh
+# origin/main checkout — the "offline exposure" tests score the repo's
+# systemd units with the HOST's systemd-analyze (substrate-databend-backup /
+# -prune / -sync .service exposure ceilings), and this host's systemd scores
+# them above the ceilings calibrated on the estate's other hosts.
+# Baseline: 1,589 pass, 23 skip, 3 fail. The legacy CI keeps covering the
+# suite; drop the tag when the baseline is green on the estate's hosts.
+sh_test(
+    name = "bun_test_scripts",
+    srcs = ["//bazel:run_bun_suite.sh"],
+    args = ["scripts"],
+    data = [":bun_tree"],
+    size = "large",
+    timeout = "long",
+    tags = ["manual"],
+)
+
+# The mcp-server suite (603 files, 11,698 tests), same wrapper, declared
+# manual at introduction: its Texas baseline is red by exactly one test,
+# reproduced deterministically with the plain runner from a fresh
+# origin/main checkout, i.e. pre-existing and unrelated to Bazel —
+# packages/mcp-server/src/ledger-archive.test.ts, "archiveWindow > refuses
+# before writing: a filesystem below the floor, an unreadable df, the
+# working tree, the release root, a checkout, an unclosed day, an archived
+# day" (expect(...).toThrow at line 295; the suite's filesystem-refusal
+# cases are host-layout sensitive). Baseline: 11,333 pass, 364 skip, 1 fail.
+# The legacy CI keeps covering the suite; drop the tag when the baseline
+# is green on the estate's hosts.
+sh_test(
+    name = "bun_test_mcp_server",
+    srcs = ["//bazel:run_bun_suite.sh"],
+    args = ["packages/mcp-server"],
+    data = [":bun_tree"],
+    size = "large",
+    timeout = "long",
+    tags = ["manual"],
+)

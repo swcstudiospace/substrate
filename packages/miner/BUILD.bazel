@@ -1,0 +1,30 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# The miner package (src layout, as its pyproject declares). Tests import it
+# as substrate_miner, the way the legacy pytest pythonpath=["src"] does.
+py_library(
+    name = "miner",
+    srcs = glob(["src/**/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = ["@pip//httpx"],
+)
+
+# The package's pytest suite, run through the shared Bazel pytest entry
+# point (//bazel:pytest_main.py), which points pytest at this package's
+# tests/ so its own pyproject.toml config applies, exactly like the legacy
+# `python -m pytest packages/miner/tests` invocation in CI.
+py_test(
+    name = "miner_tests",
+    srcs = [
+        "//bazel:pytest_main.py",
+    ] + glob(["tests/**/*.py"]),
+    args = ["packages/miner"],
+    data = ["pyproject.toml"],
+    main = "//bazel:pytest_main.py",
+    deps = [
+        ":miner",
+        "@pip//httpx",
+        "@pip//pytest",
+    ],
+)

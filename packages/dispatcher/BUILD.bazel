@@ -1,0 +1,36 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# The dispatcher package (src layout, as its pyproject declares). Tests
+# import it as substrate_dispatcher, the way the legacy pytest
+# pythonpath=["src"] does.
+py_library(
+    name = "dispatcher",
+    srcs = glob(["src/**/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = ["@pip//httpx"],
+)
+
+# The package's pytest suite, run through the shared Bazel pytest entry
+# point (//bazel:pytest_main.py), which points pytest at this package's
+# tests/ so its own pyproject.toml config applies, exactly like the legacy
+# `python -m pytest packages/dispatcher/tests` invocation in CI.
+py_test(
+    name = "dispatcher_tests",
+    srcs = [
+        "//bazel:pytest_main.py",
+    ] + glob(["tests/**/*.py"]),
+    args = ["packages/dispatcher"],
+    data = ["pyproject.toml"],
+    # The suite's modules import each other as top-level modules
+    # (from test_dispatch import ...); the legacy pytest run puts the
+    # tests directory on sys.path for these non-package test files, and
+    # this imports entry mirrors that.
+    imports = ["tests"],
+    main = "//bazel:pytest_main.py",
+    deps = [
+        ":dispatcher",
+        "@pip//httpx",
+        "@pip//pytest",
+    ],
+)

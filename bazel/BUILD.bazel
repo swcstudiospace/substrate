@@ -1,0 +1,9 @@
+# Support files for the Bazel introduction: smoke tests, suite wrappers and
+# the shared pytest entry point. See docs/bazel.md.
+exports_files([
+    "pytest_main.py",
+    "python_smoke_test.py",
+    "requirements_py.txt",
+    "run_bun_suite.sh",
+    "smoke_test.sh",
+])
