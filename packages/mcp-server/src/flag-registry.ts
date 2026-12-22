@@ -1533,6 +1533,9 @@ export const FLAGS: readonly FlagSpec[] = [
 
 	// ── harness ───────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_TEST_PG_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "scratch postgres URL", unset: "the live index tests are skipped", readBy: "scripts/verify.ts, mirror-smoke.ts", documented: true, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_TEST_NATS_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "test NATS broker URL", unset: "the live NATS JetStream test is skipped", readBy: "scripts/verify.ts", documented: false, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_CONFORMANCE_REDIS_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "loopback redis URL", unset: "the live cache-conformance cases are skipped", readBy: "scripts/verify.ts", documented: false, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_CONFORMANCE_DRAGONFLY_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "loopback dragonfly URL", unset: "the live cache-conformance dragonfly cases are skipped", readBy: "scripts/verify.ts", documented: false, doc: "docs/ci.md" },
 	{ name: "SUBSTRATE_SMOKE_REPO", kind: "string", plane: "harness", default: "swcstudiospace/agent-substrate", allowed: "owner/repo", unset: "the default repo", readBy: "scripts/grok-connector-smoke.ts", documented: true, doc: "docs/grok-bot.md" },
 	{ name: "SUBSTRATE_REHEARSAL_OPERATOR_TOKEN", kind: "secret-ref", plane: "harness", default: "none", allowed: "harness-minted token", unset: "the dependent smoke falls back to SUBSTRATE_TOKEN", readBy: "scripts/rehearsal.ts, skills-propose-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_REHEARSAL_PG_IMAGE", kind: "string", plane: "harness", default: "postgres:16", allowed: "image reference", unset: "postgres:16", readBy: "scripts/rehearsal.ts", documented: false, doc: "docs/rehearsal.md" },
