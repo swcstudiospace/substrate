@@ -19,6 +19,7 @@
 import { sloBreaches } from "@substrate/corpus";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
+import { hasAnchorGap } from "../loop-anchor-economics.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
@@ -108,7 +109,7 @@ export function buildFabricStatus(facts: FabricFacts): FabricStatus {
 	];
 	const counts: FabricStatus["counts"] = { ok: 0, degraded: 0, unavailable: 0, unconfigured: 0 };
 	for (const row of resources) counts[row.state] += 1;
-	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}) };
+	return { checkedAt: at, resources, counts, ...(facts.outboxRelay !== undefined ? { outbox: facts.outboxRelay } : {}), ...(facts.nats !== undefined ? { nats: facts.nats } : {}), ...(facts.planes !== undefined && facts.planes.length > 0 ? { planes: facts.planes } : {}), ...(facts.recallEnhance !== undefined ? { recallEnhance: facts.recallEnhance } : {}), ...(facts.cognition !== undefined ? { cognition: facts.cognition } : {}), ...(facts.analytics !== undefined ? { analytics: facts.analytics } : {}), ...(facts.archive !== undefined ? { archive: facts.archive } : {}), ...(facts.anchor !== undefined ? { anchor: anchorRow(facts.anchor, at) } : {}) };
 }
 
 /** The embedding service's row: its class is `TEI_URL`'s, and a configured one carries the model, its source, the dimension and the latency the client saw. */
@@ -282,6 +283,23 @@ export function archiveRow(input: { read: ArchiveRead | "failed" | null }, check
 	const ageMs = Date.parse(checkedAt) - Date.parse(input.read.verifiedAt);
 	if (!Number.isFinite(ageMs)) return unknown;
 	return { ...base, state: "ok", lastVerifiedPeriod: input.read.period, ageS: Math.max(0, Math.round(ageMs / 1000)) };
+}
+/** The devnet anchor row (XFD-67). Counts only: no root, signature or endpoint. */
+export interface AnchorStatusRow {
+	resource: "anchor";
+	state: NatsRowState;
+	/** Whole hours from the newest anchored hour to the current one; 1 is the steady state; null when nothing was ever anchored. */
+	gapHours: number | null;
+	/** Eligible hours with events and no anchor, inside the coverage lookback. */
+	uncoveredHours: number;
+	more: boolean;
+	source: "anchors";
+	checkedAt: string;
+}
+/** The anchor row: unknown when no hour was ever anchored, degraded when the newest anchor is more than two hours old, else ok. Pure. */
+export function anchorRow(reading: { lagHours: number | null; uncovered: number; more: boolean }, checkedAt: string): AnchorStatusRow {
+	const state = reading.lagHours === null ? "unknown" : hasAnchorGap(reading.lagHours) ? "degraded" : "ok";
+	return { resource: "anchor", state, gapHours: reading.lagHours, uncoveredHours: reading.uncovered, more: reading.more, source: "anchors", checkedAt };
 }
 export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
 	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;

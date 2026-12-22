@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { AndaDecisionLinkRow, AndaRecallRunRow } from "../greptime.ts";
+import type { DecisionEnvelope } from "./decision-events.ts";
 import type { NexusPort, NexusResult, ObserveReceipt, RecallOutput } from "./port.ts";
 import { ANDA_FORMATION_DEAD_FALLBACK_PATH, ANDA_FORMATION_QUEUE_FALLBACK_PATH, ANDA_SALIENCE_FALLBACK_PATH, AndaWiring, formationDeadLetterPath, formationQueueJournalPath, salienceFromReceipt, salienceJournalPath, type AndaEvidenceStore, type AndaWiringDeps } from "./wiring.ts";
 
@@ -413,5 +414,57 @@ describe("NX journals (queue + salience)", () => {
 			restore();
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("decision events (XFD-69)", () => {
+	const SIG = `${"5".repeat(87)}k`;
+	const SIGNER = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
+
+	async function decided(over: Partial<AndaWiringDeps>, options: { formed?: number; bus?: "ok" | "down" } = {}) {
+		const envelopes: DecisionEnvelope[] = [];
+		const memos: string[] = [];
+		const { instance, store } = wiring({
+			port: stubPort({ observe: () => ({ receiptId: "r", formed: options.formed ?? 2 }) }),
+			ledgerMode: "enforce",
+			submitMemo: async (memo) => {
+				memos.push(memo);
+				return SIG;
+			},
+			decisionEvents: {
+				readBack: { signer: SIGNER, transactionMemo: async () => ({ memo: memos[0] ?? null, payer: SIGNER, payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1 }) },
+				publish: async (envelope) => {
+					envelopes.push(envelope);
+					if (options.bus === "down") throw new Error("nats down");
+				},
+			},
+			...over,
+		});
+		instance.noteWrite({ id: "m1", surface: "muse", text: "A fact.", accepted: true });
+		const { decisions } = await instance.drainFormation();
+		await instance.drainFormation();
+		return { envelopes, memos, decisions, instance, store };
+	}
+
+	test("a decision over the threshold is sent once, read back and announced once", async () => {
+		const { envelopes, memos, decisions } = await decided({});
+		expect(memos).toHaveLength(1);
+		expect(envelopes).toEqual([{ subject: "fabric.anda.decision.ledgered", payload: { decision_id: String(decisions[0]?.idempotencyKey), tx_sig: SIG }, dedupeKey: `decision:${decisions[0]?.idempotencyKey}` }]);
+	});
+	test("a failed send is announced once as failed and never sent again", async () => {
+		let sends = 0;
+		const { envelopes } = await decided({ submitMemo: async () => { sends += 1; throw new Error("rpc down"); } });
+		expect(sends).toBe(1);
+		expect(envelopes.map((e) => [e.subject, e.payload.reason])).toEqual([["fabric.anda.decision.failed", "send-failed"]]);
+	});
+	test("below the threshold, or in shadow, nothing is announced", async () => {
+		expect((await decided({}, { formed: 0 })).envelopes).toEqual([]);
+		expect((await decided({ ledgerMode: "shadow" })).envelopes).toEqual([]);
+	});
+	test("a bus that is down leaves the decision ledgered and sends no second transaction", async () => {
+		const { decisions, memos, store } = await decided({}, { bus: "down" });
+		expect(decisions.map((d) => d.state)).toEqual(["ledgered"]);
+		expect(memos).toHaveLength(1);
+		expect(store.links[0]?.tx_ref).toBe(SIG);
 	});
 });

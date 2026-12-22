@@ -195,6 +195,50 @@ export function planReanchor(input: {
 }
 
 // ---------------------------------------------------------------------------
+// The gap plan (XFD-67): closed hours that were never anchored
+// ---------------------------------------------------------------------------
+
+/** One hour the gap plan would anchor, and what would anchor it. */
+export interface PlannedGapHour {
+	period_start: string;
+	/** `hourly-job`: inside the job's lookback, so its next runs take it. `period-run`: older, so an operator names it with `--period`. */
+	via: "hourly-job" | "period-run";
+}
+
+export interface AnchorGapPlan {
+	/** Always true: this value is a plan, and nothing was or can be sent from it. */
+	dry_run: true;
+	newest_anchored_hour: string | null;
+	gap_hours: number | null;
+	/** Hours with events and no anchor, ascending. Hours of the gap that hold no event never get an anchor and are not listed. */
+	hours: PlannedGapHour[];
+}
+
+/**
+ * Plan the anchoring of hours that hold events and no anchors row: a stopped job, not a devnet reset ({@link planReanchor} is for
+ * rows whose signature a reset wiped). Pure and unable to send. `lookbackMs` is the hourly job's own lookback. Throws `TypeError`
+ * for an hour that is not a whole UTC hour or a non-finite `nowMs`.
+ */
+export function planAnchorGap(input: { newestAnchoredHour: string | null; uncoveredHours: readonly string[]; lookbackMs: number; nowMs: number }): AnchorGapPlan {
+	const { newestAnchoredHour, uncoveredHours, lookbackMs, nowMs } = input;
+	if (!Number.isFinite(nowMs)) throw new TypeError("planAnchorGap: nowMs must be a finite number");
+	const starts = new Set<number>();
+	for (const period of uncoveredHours) {
+		const hour = parseHour(period);
+		if (hour === null) throw new TypeError("planAnchorGap: an uncovered hour is not a whole UTC hour");
+		starts.add(hour);
+	}
+	const newest = newestAnchoredHour === null ? null : parseHour(newestAnchoredHour);
+	if (newestAnchoredHour !== null && newest === null) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
+	return {
+		dry_run: true,
+		newest_anchored_hour: newestAnchoredHour,
+		gap_hours: newest === null ? null : Math.floor((nowMs - newest) / HOUR_MS),
+		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= nowMs - lookbackMs ? "hourly-job" : "period-run" })),
+	};
+}
+
+// ---------------------------------------------------------------------------
 // The `anchor.reanchor` ledger event
 // ---------------------------------------------------------------------------
 

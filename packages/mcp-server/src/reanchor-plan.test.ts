@@ -9,6 +9,7 @@ import {
 	buildReanchorEvent,
 	type HourChainEvidence,
 	parseReanchorPayload,
+	planAnchorGap,
 	planReanchor,
 	ReanchorEventError,
 } from "./reanchor-plan.ts";
@@ -270,5 +271,26 @@ describe("the phase 59b events are valid ledger events", () => {
 		expect(reanchorRow).toMatchObject({ phase: 59, kind: "note", surface: "caller", actions: ["anchor.reanchor"], carriesRepo: false, periodic: false });
 		expect(parseRotationPayload(rotateRow?.sample().payload)).toMatchObject({ action: "anchor.signer.rotate" });
 		expect(parseReanchorPayload(reanchorRow?.sample().payload)).toMatchObject({ action: "anchor.reanchor" });
+	});
+});
+
+describe("planAnchorGap (XFD-67)", () => {
+	const lookbackMs = 7 * 24 * HOUR_MS;
+	test("lists the uncovered hours ascending and splits them at the hourly job's lookback", () => {
+		const now = Date.UTC(2026, 11, 21, 9, 30);
+		const plan = planAnchorGap({ newestAnchoredHour: "2026-11-28T00:00:00.000Z", uncoveredHours: ["2026-12-21T07:00:00.000Z", "2026-11-28T01:00:00.000Z", "2026-11-28T01:00:00.000Z"], lookbackMs, nowMs: now });
+		expect(plan).toEqual({
+			dry_run: true,
+			newest_anchored_hour: "2026-11-28T00:00:00.000Z",
+			gap_hours: 561,
+			hours: [
+				{ period_start: "2026-11-28T01:00:00.000Z", via: "period-run" },
+				{ period_start: "2026-12-21T07:00:00.000Z", via: "hourly-job" },
+			],
+		});
+	});
+	test("no uncovered hour is an empty plan; a ledger never anchored has no gap length; a broken hour throws", () => {
+		expect(planAnchorGap({ newestAnchoredHour: null, uncoveredHours: [], lookbackMs, nowMs: NOW })).toEqual({ dry_run: true, newest_anchored_hour: null, gap_hours: null, hours: [] });
+		expect(() => planAnchorGap({ newestAnchoredHour: null, uncoveredHours: ["2026-12-21T07:30:00.000Z"], lookbackMs, nowMs: NOW })).toThrow(TypeError);
 	});
 });

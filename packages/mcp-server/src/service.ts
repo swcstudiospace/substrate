@@ -360,6 +360,7 @@ import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
 import { anchorFormationMemory } from "./anda/anchor-mirror.ts";
+import type { DecisionEnvelope } from "./anda/decision-events.ts";
 import { makeDecisionSubmitter } from "./anda/ledger-submit.ts";
 import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
@@ -443,7 +444,10 @@ import { assembleSessionContext, HANDOFF_READ_LIMIT, OPEN_GRAPHS_READ_LIMIT, pla
 import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS, snapshotNotAllowed } from "./session-snapshot.ts";
 import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotRegistryRow, SnapshotRefusal, SnapshotScope, SnapshotWorktreeRow } from "./session-snapshot.ts";
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
-import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
+import { type RecallRoute, routeRecall, skippedForOutage } from "./dataplane-router.ts";
+import { planeState } from "./fabric/status.ts";
+import type { DragonflyReadinessVerdict, FabricSources, FabricState, FabricStatus } from "./fabric/types.ts";
+import { anchorGapAlert } from "./loop-anchor-economics.ts";
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
 import { SHARED_PREFIX } from "./fabric/shared-context.ts";
@@ -2637,6 +2641,17 @@ export class Substrate {
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
+						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off"
+							? {
+									decisionEvents: {
+										readBack: { signer: config.solana.pubkey, transactionMemo: (signature: string) => this.anchorVerifyPorts().rpc().transactionMemo(signature, "confirmed") },
+										publish: async (envelope: DecisionEnvelope) => {
+											const published = await this.natsPlane?.publish(envelope.subject, envelope.payload, { dedupeKey: envelope.dedupeKey });
+											if (published?.ok !== true) throw new Error("decision envelope was not published");
+										},
+									},
+								}
+							: {}),
 					});
 		// phase-114b:begin
 		// v1.17 phase 114 (MF15, MF16): the attention read and the lane playbook. Each is off unless its flag is on; the attention read also needs the Nexus configured.
@@ -2655,7 +2670,7 @@ export class Substrate {
 			? null
 			: new RecallEnhanceRuntime({
 					settings: config.recallEnhance,
-					qdrant: () => this.extraPlanes?.qdrant ?? null,
+					qdrant: () => (this.recallRoute().stores.includes("qdrant") ? (this.extraPlanes?.qdrant ?? null) : null),
 					embed: async (texts) => {
 						const result = await this.teiClient.embed(texts);
 						return result.ok ? result.vectors.map((v) => Array.from(v)) : null;
@@ -6849,7 +6864,8 @@ export class Substrate {
 			refreshAt: (merged) => earliestRefreshAt(merged.entries.flatMap((entry) => [entry.reverify_after, entry.expires_at])),
 			// A degraded answer (outage, partial) is still the answer, but it
 			// must not sit in the cache: the next search re-probes the plane.
-			store: (merged) => !merged.degraded,
+			// Nor must an answer that skipped a store for an outage.
+			store: (merged) => !merged.degraded && !skippedForOutage(merged.skipped_stores),
 			load: async () => {
 				// phase-120b:begin
 				const enhance = this.recallEnhancer;
@@ -6870,17 +6886,20 @@ export class Substrate {
 				// F3: the warehouse leg starts with the others, in parallel, under the warehouse client's own timeout; off starts nothing.
 				// phase-113b: the intent route sizes each leg; off, every leg is called as before.
 				const mix = await this.recallMixFor(query);
+				// XFD-65: the stores plane health rules out, named on the answer. Empty while the router is off.
+				const skipped = this.skippedRecallStores();
 				const warehouseRead = this.config.warehouseMemoryMerge === "off" ? null : this.routedWarehouseHits(query, limit, mix);
 				const [entries, recall] = await Promise.all([
 					this.index ? this.index.searchMemory(query, scope, limit, includeSuperseded, read) : Promise.resolve([]),
 					this.routedRecall({ query }, surface, this.config.hindsightBudgets.searchRecallBudgetMs, callerRepo, mix),
 				]);
 				const merged = mergeDerivedHits(entries, recall, scope, { surface, repo: callerRepo, granted: this.memoryGrant(surface) });
-				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, ...(limit !== undefined ? { limit } : {}) });
+				const withAnda = await this.andaRecallHook(merged, { query, entries, recall, surface, mix, skipped, ...(limit !== undefined ? { limit } : {}) });
 				// phase-113g:begin
 				const withGreptime = await this.withGreptimeLeg(query, surface, mix, withAnda);
 				// phase-113g:end
-				const base = warehouseRead === null ? withGreptime : this.warehouseMemoryHook(withGreptime, await warehouseRead, { scope, surface, repo: callerRepo });
+				const answered = warehouseRead === null ? withGreptime : this.warehouseMemoryHook(withGreptime, await warehouseRead, { scope, surface, repo: callerRepo });
+				const base = skipped.length === 0 ? answered : { ...answered, skipped_stores: skipped };
 				// phase-120b:begin
 				// phase-121e:begin
 				if (enhance === null || early === null || early.served !== null) return this.recordReplayRecall(query, surface, base, null);
@@ -7026,7 +7045,7 @@ export class Substrate {
 	 */
 	private async andaRecallHook(
 		merged: MergedMemoryResults,
-		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number; mix?: RecallSourceMix | null },
+		context: { query: string; entries: MemoryEntry[]; recall: RecallReply; surface: string; limit?: number; mix?: RecallSourceMix | null; skipped: RecallRoute["skipped"] },
 	): Promise<MergedMemoryResults> {
 		const wiring = this.andaWiring;
 		// phase-113b: a zero Anda share calls no composition; a null mix (flag off) changes nothing.
@@ -7036,6 +7055,7 @@ export class Substrate {
 				query: context.query,
 				surface: context.surface,
 				...(context.limit !== undefined ? { limit: context.limit } : {}),
+				skipped: context.skipped.flatMap(({ store, reason }) => (store === "qdrant" ? [] : [{ store, reason }])),
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
 					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
@@ -8202,6 +8222,7 @@ export class Substrate {
 	 * Every plane off returns at once and constructs nothing. Call before `startFabricDataplane` so the CDC sink is ready.
 	 */
 	async startExtraPlanes(settings: ExtraPlaneSettings, analytics: AnalyticsSettings = ANALYTICS_OFF): Promise<void> {
+		this.recallRouterOn = settings.router;
 		if (!anyExtraPlane(settings)) return;
 		const planes = await ExtraPlanes.start(settings, { analytics, onDriftAlert: (state) => process.stderr.write(`[substrate] embedding drift: bank ${state.bank} moved ${state.drift?.toFixed(3) ?? "?"} from its baseline\n`) });
 		this.extraPlanes = planes;
@@ -8222,6 +8243,58 @@ export class Substrate {
 				},
 			},
 		});
+	}
+
+	/** The dedupe key of the last anchor gap announced by this process. */
+	private announcedAnchorGap: string | null = null;
+
+	/**
+	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
+	 * single across restarts within its window). Counts only. With NATS off, or no gap, nothing is sent; a publish that fails is
+	 * tried again on the next status read. Never rejects.
+	 */
+	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
+		const row = status.anchor;
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more }, Date.parse(status.checkedAt));
+		if (alert === null) return "none";
+		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
+		if (this.natsPlane === null) return "not-published";
+		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
+		this.announcedAnchorGap = alert.dedupeKey;
+		const published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey });
+		if (published.ok) return "announced";
+		this.announcedAnchorGap = null;
+		return "not-published";
+	}
+
+	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */
+	private recallRouterOn = false;
+
+	/**
+	 * XFD-65: the derived recall stores to ask now. Every reading is one already held: Qdrant's row state, and the breakers and
+	 * configuration of LightRAG and the Nexus. {@link skippedRecallStores} probes a skipped Qdrant off the path, because nothing else
+	 * would call it and its row would stay unavailable; an open breaker turns half-open by itself.
+	 */
+	private recallRoute(): RecallRoute {
+		if (!this.recallRouterOn) return routeRecall({}, { enabled: false });
+		const gated = (plane: "lightrag" | "anda", configured: boolean): FabricState => {
+			if (!configured) return "unconfigured";
+			const breaker = this.planes.gate(plane).breaker?.state() ?? "closed";
+			return breaker === "open" ? "unavailable" : breaker === "half-open" ? "degraded" : "ok";
+		};
+		const qdrant = this.extraPlanes?.qdrant ?? null;
+		return routeRecall(
+			{ qdrant: qdrant === null ? "unconfigured" : planeState(qdrant.snapshot()), lightrag: gated("lightrag", this.config.lightrag !== null), anda: gated("anda", this.andaClient.configured) },
+			{ enabled: true },
+		);
+	}
+
+	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
+	private skippedRecallStores(): RecallRoute["skipped"] {
+		const composing = this.andaWiring?.recallActive === true;
+		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : composing));
+		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
+		return skipped;
 	}
 
 	/** The CDC sink behind the NATS publish: the Redpanda publish when its toggle and plane are on, else `primary` unchanged. */

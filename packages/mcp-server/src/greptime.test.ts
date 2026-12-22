@@ -3257,3 +3257,22 @@ describe("the read-only census and lag queries (G17, G18)", () => {
 		expect(sql.some((statement) => /^(INSERT|DELETE|ALTER|DROP|UPDATE)/i.test(statement))).toBe(false);
 	});
 });
+
+describe("anchorCoverage over a whole gap (XFD-67)", () => {
+	test("reads back to the newest anchored hour and lists every uncovered hour, past the lookback and the cap", async () => {
+		const HOUR = 3_600_000;
+		const H = Date.UTC(2026, 11, 21, 9);
+		const newest = Date.UTC(2026, 10, 28);
+		const gap = Array.from({ length: (H - newest) / HOUR - 1 }, (_, i) => newest + (i + 1) * HOUR);
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes('ORDER BY "period_start" DESC')) return records(["period_start"], [[newest]]);
+			if (statement.includes("date_bin")) return records(["hour", "n"], gap.map((hour) => [hour / 1000, 2]));
+			return records(["period_start"], []);
+		});
+		const client = new GreptimeClient(config);
+		const coverage = await client.anchorCoverage({ now: H + 60_000 * 30, wholeGap: true });
+		expect(coverage).toMatchObject({ newestAnchoredHour: "2026-11-28T00:00:00.000Z", lagHours: 561, more: false });
+		expect(coverage.uncoveredHours).toHaveLength(gap.length);
+		expect(sql.find((s) => s.includes("date_bin"))).toContain("'2026-11-28T00:00:00.000Z'");
+	});
+});

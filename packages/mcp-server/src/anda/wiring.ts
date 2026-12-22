@@ -33,9 +33,10 @@ import { appendFile } from "node:fs/promises";
 import type { AndaMode } from "../config.ts";
 import type { AndaRecallRunRow, GreptimeClient } from "../greptime.ts";
 import { createFormationOutbox, type DrainResult, type EnqueueResult, type FormationEntry, type FormationMemory, type FormationOutbox } from "./formation.ts";
+import { decisionEnvelope, type DecisionEnvelope, type DecisionReadBack } from "./decision-events.ts";
 import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerDeps, type LedgerLink } from "./ledger-decision.ts";
 import { spaceForSurface, type NexusPort, type ObserveReceipt, type RecallInput } from "./port.ts";
-import { composeRecall, type ComposedRecall, type RecallRunRecord, type SourceHit } from "./recall-compose.ts";
+import { composeRecall, type ComposedRecall, type ComposeRecallInput, type RecallRunRecord, type SourceHit } from "./recall-compose.ts";
 import { createProbeCache, probeFirst, scoreParity, type ParityReport, type ProbeCache } from "./reliability.ts";
 
 /** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
@@ -62,6 +63,11 @@ export interface AndaWiringDeps {
 	 * operator gate opens; while absent, above-threshold decisions record as Ledger-Deferred.
 	 */
 	submitMemo?: (memo: string) => Promise<string>;
+	/**
+	 * XFD-69: the devnet read-back and the fabric publish of a threshold-passing decision. Present only when the real submitter is
+	 * enforcing and NATS is not off; absent, a decision settles exactly as before and nothing is read back or published.
+	 */
+	decisionEvents?: { readBack: DecisionReadBack; publish(envelope: DecisionEnvelope): Promise<void> } | undefined;
 	/** The clock, ms since the epoch. */
 	now?: () => number;
 }
@@ -241,6 +247,8 @@ export class AndaWiring {
 		sources: AndaSearchSources;
 		/** Whether the composed run's row is written to `anda_recall_runs`. Absent or true: written (memory_search). False: a read only (the brief). */
 		persist?: boolean;
+		/** XFD-65: stores the recall router skipped, passed through to the composition. */
+		skipped?: ComposeRecallInput["skipped"];
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;
 		const space = spaceForSurface(input.surface);
@@ -266,7 +274,7 @@ export class AndaWiring {
 		let composed: ComposedRecall;
 		try {
 			composed = await composeRecall(
-				{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}) },
+				{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}), ...(input.skipped !== undefined ? { skipped: input.skipped } : {}) },
 				{
 					nexus: port,
 					indexSearch: async () => input.sources.indexHits,
@@ -513,6 +521,12 @@ export class AndaWiring {
 		);
 		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
 		this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
+		const events = this.#deps.decisionEvents;
+		if (events !== undefined && this.#deps.ledgerMode === "enforce" && salience >= this.#deps.ledgerThreshold) {
+			const envelope = await decisionEnvelope(outcome, events.readBack);
+			// The decision stands whatever the bus does: a lost envelope is counted, never retried into a second send.
+			if (envelope !== null) await events.publish(envelope).catch(() => { this.#persistFailures += 1; });
+		}
 		return outcome;
 	}
 

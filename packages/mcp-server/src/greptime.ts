@@ -2591,19 +2591,22 @@ export class GreptimeClient {
 	 *
 	 * `lagHours` is counted in whole hours from the newest anchored hour to the
 	 * hour `now` falls in, so `1` means every eligible hour is anchored. Throws on
-	 * a failed read; `/healthz` turns that into `null` with the reason.
+	 * a failed read; `/healthz` turns that into `null` with the reason. `wholeGap` widens the window to the
+	 * newest anchored hour and lifts the list's cap; the served probes never pass it.
 	 */
-	async anchorCoverage(options: { now?: number } = {}): Promise<AnchorCoverage> {
+	async anchorCoverage(options: { now?: number; wholeGap?: boolean } = {}): Promise<AnchorCoverage> {
 		const now = options.now ?? this.clock();
 		const currentHour = hourStart(now);
 		const at = (ms: number): string => this.q(new Date(ms).toISOString());
-		const windowStart = hourStart(now - COVERAGE_LOOKBACK_MS);
+		const lookbackStart = hourStart(now - COVERAGE_LOOKBACK_MS);
 
 		const newest = await this.sql(`SELECT "period_start" FROM "anchors" ORDER BY "period_start" DESC LIMIT 1`, this.timeoutMs, "coverage");
 		const newestMs = newest.length > 0 ? epochMsAnyUnit(newest[0]?.period_start) : Number.NaN;
 		const newestAnchoredHour = Number.isFinite(newestMs) ? hourIso(newestMs) : null;
 		const lagHours = Number.isFinite(newestMs) ? Math.round((currentHour - hourStart(newestMs)) / HOUR_MS) : null;
 
+		// `wholeGap` reaches back to the newest anchored hour and lists every uncovered hour, for the gap plan (XFD-67).
+		const windowStart = options.wholeGap === true && Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : lookbackStart;
 		const anchored = new Set((await this.anchorsBetween(windowStart, currentHour)).map((row) => hourStart(Date.parse(row.period_start))));
 
 		const histogram = await this.sql(
@@ -2624,7 +2627,7 @@ export class GreptimeClient {
 			if (now - hour < COVERAGE_ELIGIBLE_AGE_MS || !isClosed(hour, now, INGEST_LAG_MS)) continue;
 			if (!anchored.has(hour)) uncovered.push(hour);
 		}
-		const more = uncovered.length > COVERAGE_MAX_UNCOVERED;
+		const more = options.wholeGap !== true && uncovered.length > COVERAGE_MAX_UNCOVERED;
 		const uncoveredHours = (more ? uncovered.slice(uncovered.length - COVERAGE_MAX_UNCOVERED) : uncovered).map(hourIso);
 
 		const notes = await this.sql(

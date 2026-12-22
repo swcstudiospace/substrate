@@ -5,6 +5,7 @@
  *
  * With `SUBSTRATE_RECALL_HYBRID` off and every toggle off nothing here runs (the service builds no runtime).
  */
+import { skippedForOutage } from "./dataplane-router.ts";
 import { createHash } from "node:crypto";
 import { grantedToCaller } from "./memory-policy.ts";
 import type { QdrantPlane } from "./planes/qdrant.ts";
@@ -154,7 +155,7 @@ export class RecallEnhanceRuntime {
 	remember(context: EnhanceContext, result: MergedMemoryResults): void {
 		try {
 			const s = this.deps.settings;
-			if (result.degraded) return;
+			if (result.degraded || skippedForOutage(result.skipped_stores)) return;
 			const now = this.deps.now();
 			if (s.negative && result.entries.length === 0 && result.derived.length === 0) {
 				this.negative.remember(context.namespace, context.query, context.epoch, now);

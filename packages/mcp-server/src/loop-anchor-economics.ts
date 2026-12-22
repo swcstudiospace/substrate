@@ -100,6 +100,45 @@ export function anchorCost(input: AnchorCostInput): AnchorCost {
 	return { latencyMs: input.latencyMs, rateLimited: input.rateLimited };
 }
 
+/** The newest anchored hour may be this many hours behind the current one before the ledger has an anchor gap (XFD-67). The steady state is 1. */
+export const ANCHOR_GAP_LIMIT_HOURS = 2;
+
+/** The subject the gap alert is published on. */
+export const ANCHOR_GAP_SUBJECT = "fabric.alert.anchor.gap";
+
+/** What the coverage read found; counts only. */
+export interface AnchorGapInput {
+	/** Whole hours from the newest anchored hour to the current one; null when no hour was ever anchored. */
+	lagHours: number | null;
+	/** Eligible hours with events and no anchor, inside the coverage lookback. */
+	uncovered: number;
+	/** Whether the uncovered count was capped. */
+	more: boolean;
+}
+
+export interface AnchorGapAlert {
+	subject: typeof ANCHOR_GAP_SUBJECT;
+	/** One key per gap: the newest anchored hour it starts from, so a gap that keeps growing alerts once. */
+	dedupeKey: string;
+	payload: { gap_hours: number; uncovered_hours: number; more: boolean };
+}
+
+/** Whether the newest anchor is older than {@link ANCHOR_GAP_LIMIT_HOURS}. A ledger that was never anchored has no gap to measure. */
+export function hasAnchorGap(lagHours: number | null): lagHours is number {
+	return lagHours !== null && lagHours > ANCHOR_GAP_LIMIT_HOURS;
+}
+
+/** The alert for one coverage reading at `nowMs`, or null when anchoring is current. Counts only: no root, signature or endpoint. */
+export function anchorGapAlert(input: AnchorGapInput, nowMs: number): AnchorGapAlert | null {
+	if (!hasAnchorGap(input.lagHours) || !Number.isFinite(nowMs)) return null;
+	const newestHourMs = (Math.floor(nowMs / 3_600_000) - input.lagHours) * 3_600_000;
+	return {
+		subject: ANCHOR_GAP_SUBJECT,
+		dedupeKey: `anchor-gap:${new Date(newestHourMs).toISOString()}`,
+		payload: { gap_hours: input.lagHours, uncovered_hours: input.uncovered, more: input.more },
+	};
+}
+
 /** The severity of one board finding. */
 export type AnchorFindingSeverity = "info" | "warn" | "error";
 

@@ -72,7 +72,7 @@ export interface ComposedRecall {
 	hits: SourceHit[];
 	cache: "hit" | "miss" | "stale" | "bypass";
 	nexus: "used" | "unavailable" | "not-configured";
-	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `cache_stale`, `persist_failed`. */
+	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `source_skipped:<name>:<reason>`, `cache_stale`, `persist_failed`. */
 	degradedReasons: string[];
 	/** The operation machine's path through this run, recorded via `transitionOperation`. */
 	statePath: OperationState[];
@@ -90,6 +90,8 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
+	/** XFD-65: stores the router skipped, with why. A skipped store is never called, adds `source_skipped:<name>:<reason>`, and counts as one that did not answer. */
+	skipped?: readonly { store: "lightrag" | "anda"; reason: string }[] | undefined;
 }
 
 /**
@@ -238,8 +240,13 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		}
 	}
 
+	const skippedReason = (store: "lightrag" | "anda"): string | null => input.skipped?.find((s) => s.store === store)?.reason ?? null;
+	const nexusSkipped = skippedReason("anda");
+	const lightragSkipped = skippedReason("lightrag");
+
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
 	const nexusCall = (async () => {
+		if (nexusSkipped !== null) return null;
 		try {
 			return await deps.nexus.recall({ space: input.space, query: input.query, limit });
 		} catch {
@@ -250,7 +257,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		nexusCall,
 		settleSource("index", () => deps.indexSearch(input.query, limit)),
 		settleSource("hindsight", () => deps.hindsightRecall(input.query, limit)),
-		settleSource("lightrag", () => deps.lightragSearch(input.query, limit)),
+		lightragSkipped !== null ? Promise.resolve<SettledSource>({ name: "lightrag", ok: false }) : settleSource("lightrag", () => deps.lightragSearch(input.query, limit)),
 	]);
 
 	const degradedReasons: string[] = [];
@@ -274,7 +281,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured"
 				? "not-configured"
 				: "unavailable";
-		degradedReasons.push("nexus_unavailable");
+		degradedReasons.push(nexusSkipped !== null ? `source_skipped:anda:${nexusSkipped}` : "nexus_unavailable");
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
@@ -291,7 +298,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		if (!settled.ok) {
 			if (name !== "anda") {
 				failedSources += 1;
-				degradedReasons.push(`source_failed:${name}`);
+				degradedReasons.push(name === "lightrag" && lightragSkipped !== null ? `source_skipped:lightrag:${lightragSkipped}` : `source_failed:${name}`);
 			}
 			continue;
 		}
