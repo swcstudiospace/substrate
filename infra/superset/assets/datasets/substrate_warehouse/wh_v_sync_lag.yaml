@@ -1,0 +1,33 @@
+table_name: wh_v_sync_lag
+description: "Rows and hours since the last sync, per warehouse table."
+main_dttm_col: newest_ingested_at
+schema: substrate_warehouse
+uuid: "82930d6c-3022-5fb5-be19-10f6ceacb015"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: table_name
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: rows
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: newest_ingested_at
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: lag_hours
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: max_lag_hours
+    expression: "max(lag_hours)"
+  - metric_name: row_total
+    expression: "sum(rows)"

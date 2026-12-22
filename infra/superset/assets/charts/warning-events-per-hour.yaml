@@ -1,0 +1,15 @@
+slice_name: Warning events per hour
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: hour_bucket
+  time_grain_sqla: null
+  metrics:
+    - warnings
+  groupby: []
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: e5a5972e-4df5-5030-aebd-fd9d7fea4dee
+dataset_uuid: ba36ce91-6e71-537a-8a97-7aa47335cb32
+version: "1.0.0"

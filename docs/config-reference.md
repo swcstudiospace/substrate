@@ -479,6 +479,10 @@ Which environment a name belongs in is part of the row: the server's shared env 
 
 | Name | Kind | Default | Allowed | Unset means | Read by | In `.env.example` |
 | --- | --- | --- | --- | --- | --- | --- |
+| `SUBSTRATE_SUPERSET` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: nothing is sent to Superset, and POST /superset/alert and GET /superset/view answer 404. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
+| `SUBSTRATE_SUPERSET_URL` | string | unset | https:// URL with a host, or http:// with a loopback host only | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
+| `SUBSTRATE_SUPERSET_USER` | string | unset | Superset user holding the substrate_service role and no other | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
+| `SUBSTRATE_SUPERSET_PASSWORD` | secret-ref | unset | that user's password | required while SUBSTRATE_SUPERSET is on, and boot refuses without it; ignored while off. See `docs/runbooks/superset-twin.md` | mcp-server/planes/superset.ts | yes |
 | `SUBSTRATE_ANOMALY_DETECT` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no source's latency or error-rate series is read and no fabric.alert.anomaly alert is published | mcp-server/config.ts | no |
 | `SUBSTRATE_RAILWAY_BUDGET_USD` | number | 50 | positive USD per month | 50: the owner's ceiling; a projected monthly total above it reads over-budget. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
 | `SUBSTRATE_RAILWAY_PROJECT_IDS` | list | none | comma separated Railway project ids | no project is summed; the cost report has no usage to price. See `docs/data-planes.md` | mcp-server/railway.ts | yes |
@@ -633,6 +637,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_TEST_PG_URL` | secret-ref | none | scratch postgres URL | the live index tests are skipped. See `docs/ci.md` | scripts/verify.ts, mirror-smoke.ts | yes |
 | `SUBSTRATE_TEST_NATS_URL` | secret-ref | none | test NATS broker URL | the live NATS JetStream test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_TEST_SUPERSET` | toggle | none | on, beside the SUBSTRATE_SUPERSET_* variables of a scratch twin | the live Superset query smoke is skipped. See `docs/ci.md` | scripts/verify.ts, superset-smoke.ts | yes |
 | `SUBSTRATE_CONFORMANCE_REDIS_URL` | secret-ref | none | loopback redis URL | the live cache-conformance cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_CONFORMANCE_DRAGONFLY_URL` | secret-ref | none | loopback dragonfly URL | the live cache-conformance dragonfly cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_SMOKE_REPO` | string | swcstudiospace/agent-substrate | owner/repo | the default repo. See `docs/grok-bot.md` | scripts/grok-connector-smoke.ts | yes |

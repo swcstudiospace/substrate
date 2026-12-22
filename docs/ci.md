@@ -38,6 +38,8 @@ bun test packages/mcp-server/src/index-store.lease.test.ts
 bun run test-stack stop
 ```
 
+The Superset query smoke runs in `bun test` when `SUBSTRATE_TEST_SUPERSET=on` and the `SUBSTRATE_SUPERSET_*` variables name a scratch twin ([runbook](runbooks/superset-twin.md)). Without them it skips.
+
 For an end-to-end proof against a booted twin instead (server plus scratch ledger), use the rehearsal twin ([`rehearsal.md`](rehearsal.md)), which writes an env file that exports the variable:
 
 ```sh

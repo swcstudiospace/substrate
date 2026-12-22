@@ -1,0 +1,12 @@
+database_name: substrate_warehouse
+sqlalchemy_uri: "databend://superset_reader@databend:8000/substrate_warehouse"
+expose_in_sqllab: false
+allow_run_async: false
+allow_ctas: false
+allow_cvas: false
+allow_dml: false
+allow_csv_upload: false
+extra:
+  allows_virtual_table_explore: false
+uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"

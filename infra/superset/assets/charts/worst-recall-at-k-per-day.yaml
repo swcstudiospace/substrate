@@ -1,0 +1,16 @@
+slice_name: Worst recall at k per day
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - worst_recall
+    - avg_recall
+  groupby: []
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: bc8e1019-6fcb-5c6c-841d-72c3e761d448
+dataset_uuid: "8597be1c-a785-50eb-bf5d-18b826f9bff1"
+version: "1.0.0"

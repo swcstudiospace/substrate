@@ -173,6 +173,8 @@ export function retryAfterSeconds(retryAfterMs: number): number {
 export const ROUTE_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	"/brief": "read",
 	"/evidence": "read",
+	"/superset/view": "read",
+	"/superset/alert": "write",
 	"/events/query": "read",
 	"/events/stream": "read",
 	"/memory/recall": "read",

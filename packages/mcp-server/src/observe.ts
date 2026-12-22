@@ -44,10 +44,13 @@ import {
 	// phase-G20:end
 	evaluatePlaneSlos,
 	evaluateSlos,
+	installPlaneGauges,
 	loadObservabilityConfig,
 	parseTraceparent,
+	recordPlaneSpan,
 	restoreCheckpoint,
 	serializeCheckpoint,
+	setScopeSpan,
 	sloCatalogue,
 	servedTokensBySurface,
 	snapshotCheckpoint,
@@ -56,6 +59,7 @@ import {
 	type ClaimOutcome,
 	type MetricSnapshot,
 	type NotifyRecord,
+	type PlaneGaugeReading,
 	type PlaneName,
 	type PlaneSloResult,
 	type SloCheckpoint,
@@ -117,6 +121,8 @@ const KNOWN_ROUTES = [
 	"/events/dead-letters",
 	"/events/dead-letters/replay",
 	"/repo-scope/status",
+	"/superset/alert",
+	"/superset/view",
 ] as const;
 
 export function normalizeRoute(pathname: string): string {
@@ -225,6 +231,8 @@ export interface Observability {
 	 */
 	readonly notifyRecords: Record<string, NotifyRecord>;
 	snapshot(): MetricSnapshot[];
+	/** XFD-42: reads the plane gauges' sources, so the next snapshot is current. With no metrics endpoint set it reads nothing. Never rejects. */
+	refreshPlaneGauges(): Promise<void>;
 	evaluate(): SloResult[];
 	/**
 	 * The per-plane availability verdicts over the rolling hour (uplift-2 R2).
@@ -340,6 +348,18 @@ export function createObservability(
 	const capacityRing = new CapacityRing(restored?.capacity ?? []);
 	/** How much of `tracer.dropped` has already been added to the monotonic counter. */
 	let reportedSpanDrops = 0;
+	// XFD-41: a plane call is a span only when traces have somewhere to go; otherwise the buffer would fill with spans nobody drains.
+	const tracesPlanes = settings.otlp.tracesEndpoint.length > 0;
+	// XFD-42: the plane gauges exist only when metrics have somewhere to go.
+	const gaugesPlanes = settings.otlp.metricsEndpoint.length > 0;
+	let readPlaneGauges: (() => Promise<PlaneGaugeReading>) | null = null;
+	let planeGauges: PlaneGaugeReading | null = null;
+	if (gaugesPlanes) installPlaneGauges(instruments.registry, () => planeGauges);
+	async function refreshPlaneGauges(): Promise<void> {
+		if (readPlaneGauges === null) return;
+		// A read that failed leaves no reading, so the gauges lose their points rather than repeat old ones.
+		planeGauges = await readPlaneGauges().catch(() => null);
+	}
 	let checkpointTimer: ReturnType<typeof setInterval> | null = null;
 	/** One write at a time: a slow disk must not pile up `.part` renames. */
 	let checkpointInFlight: Promise<CheckpointWrite> | null = null;
@@ -349,6 +369,7 @@ export function createObservability(
 	const exporter = settings.exportEnabled
 		? new PeriodicExporter({
 				exporter: new OtlpExporter(settings.otlp, { redact }),
+				beforeSnapshot: refreshPlaneGauges,
 				snapshot: () => instruments.snapshot(),
 				drainSpans: () => tracer.drain(),
 				startedAt: instruments.registry.startedAt,
@@ -406,6 +427,13 @@ export function createObservability(
 		},
 		plane(sample) {
 			instruments.recordPlane(sample);
+			if (tracesPlanes) recordPlaneSpan(tracer, sample);
+		},
+		fabricPlaneCall(sample) {
+			if (tracesPlanes) recordPlaneSpan(tracer, sample);
+		},
+		planeGauges(source) {
+			if (gaugesPlanes) readPlaneGauges = source.read;
 		},
 		admission(sample) {
 			instruments.recordAdmission(sample);
@@ -530,6 +558,7 @@ export function createObservability(
 		exporter,
 		observer,
 		snapshot: () => instruments.snapshot(),
+		refreshPlaneGauges,
 		evaluate: () => evaluateSlos(instruments.snapshot(), slos),
 		evaluatePlanes: (configured) =>
 			evaluatePlaneSlos(instruments.snapshot(), {
@@ -1072,7 +1101,7 @@ export function startRequestSpan(
 	route: string,
 	surface: Surface | null,
 ): Span {
-	return observability.tracer.startSpan(`${req.method ?? "GET"} ${route}`, {
+	const span = observability.tracer.startSpan(`${req.method ?? "GET"} ${route}`, {
 		kind: SPAN_KIND.server,
 		parent: traceparentOf(req),
 		attributes: {
@@ -1081,6 +1110,8 @@ export function startRequestSpan(
 			"substrate.surface": surface,
 		},
 	});
+	setScopeSpan(span.context);
+	return span;
 }
 
 // ── evidence ─────────────────────────────────────────────────────────────────

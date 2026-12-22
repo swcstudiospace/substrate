@@ -1,0 +1,33 @@
+table_name: wh_v_graph_progress
+description: "Step counts per graph. Operator only: names graph ids."
+main_dttm_col: null
+schema: substrate_warehouse
+uuid: dfe1dfa3-c270-5121-9bef-3b8cc1b8c454
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: graph_id
+    type: VARCHAR
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: total_steps
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: done_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: blocked_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: steps
+    expression: "sum(total_steps)"
+  - metric_name: blocked
+    expression: "sum(blocked_count)"
