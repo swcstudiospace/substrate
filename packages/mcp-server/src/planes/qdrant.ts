@@ -175,12 +175,15 @@ export function createFakeQdrantPort(): FakeQdrantPort {
 			await gate.gate();
 			const c = fake.collections.get(collection);
 			if (c === undefined) throw new Error("no such collection");
+			// Qdrant answers with an error too, though it may already have stored the batch's good points; the retry overwrites them by id.
+			if (points.some((p) => p.vector.length !== c.spec.size)) throw new Error("vector dimension mismatch");
 			for (const p of points) c.points.set(p.id, p);
 		},
 		async search(collection, request) {
 			await gate.gate();
 			const c = fake.collections.get(collection);
 			if (c === undefined) throw new Error("no such collection");
+			if (request.vector.length !== c.spec.size) throw new Error("vector dimension mismatch");
 			return [...c.points.values()]
 				.filter((p) => matches(p.payload, request.filter))
 				.map((p) => ({ id: p.id, score: cosine(p.vector, request.vector), payload: p.payload }))

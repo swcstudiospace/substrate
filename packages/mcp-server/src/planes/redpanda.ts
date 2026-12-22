@@ -188,47 +188,87 @@ export function createFakeRedpandaPort(): FakeRedpandaPort {
 	return fake;
 }
 
+/** The records media type, for produce and fetch. */
 const KAFKA_JSON = "application/vnd.kafka.json.v2+json";
+/** The control media type: Redpanda answers 415 to a consumer create, subscription, commit or delete sent as {@link KAFKA_JSON}. */
+const KAFKA_CONTROL = "application/vnd.kafka.v2+json";
 
-/** The live adapter over the Redpanda HTTP Proxy (pandaproxy). One consumer instance per group, created on first poll. */
+interface ConsumerInstance {
+	base: string;
+	topics: string;
+	/** Records fetched and not committed. The proxy hands a record to an instance once, so a poll serves these before it fetches more. */
+	held: RedpandaRecord[];
+}
+
+/**
+ * The live adapter over the Redpanda HTTP Proxy (pandaproxy). One consumer instance per group, created on first poll and replaced
+ * after a failed one. A new instance starts at the oldest retained record, not at the group's committed offset (seen on v25.2.1), so a
+ * restart replays the topic: a handler must drop repeats by dedupe key, as the telemetry sink does.
+ */
 export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = fetch): RedpandaPort {
 	/** Every request is aborted after the hard ceiling, so a hung server never leaves a socket open past the plane deadline's bookkeeping. */
 	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
-	const instances = new Map<string, { base: string; topics: string }>();
+	const control = (target: string, method: "POST" | "DELETE", body?: unknown): Promise<Response> => http(target, { method, headers: { "content-type": KAFKA_CONTROL }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+	const instances = new Map<string, ConsumerInstance>();
 	const json = async (response: Response): Promise<unknown> => {
 		if (!response.ok) throw new Error(`redpanda http ${response.status}`);
 		const text = await response.text();
 		return text === "" ? null : (JSON.parse(text) as unknown);
 	};
-	const instanceFor = async (group: string, topics: readonly string[]): Promise<string> => {
+	const drop = async (group: string): Promise<void> => {
+		const have = instances.get(group);
+		instances.delete(group);
+		if (have !== undefined) await control(have.base, "DELETE").catch(() => undefined);
+	};
+	const instanceFor = async (group: string, topics: readonly string[]): Promise<ConsumerInstance> => {
 		const wanted = [...topics].sort().join(",");
 		const have = instances.get(group);
-		if (have !== undefined && have.topics === wanted) return have.base;
-		const created = (await json(await http(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }) }))) as { base_uri: string };
-		await json(await http(`${created.base_uri}/subscription`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ topics }) }));
-		instances.set(group, { base: created.base_uri, topics: wanted });
-		return created.base_uri;
+		if (have !== undefined && have.topics === wanted) return have;
+		await drop(group);
+		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
+		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: [] };
+		instances.set(group, instance);
+		await json(await control(`${instance.base}/subscription`, "POST", { topics }));
+		return instance;
 	};
 	return {
 		async produce(topic, records) {
-			await json(await http(`${proxyUrl}/topics/${encodeURIComponent(topic)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ records: records.map((r) => ({ key: r.key, value: { dedupe_key: r.dedupeKey, body: r.value } })) }) }));
+			const reply = (await json(await http(`${proxyUrl}/topics/${encodeURIComponent(topic)}`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ records: records.map((r) => ({ key: r.key, value: { dedupe_key: r.dedupeKey, body: r.value } })) }) }))) as { offsets?: { error_code?: number }[] } | null;
+			// A record the broker refused (an unknown topic, say) is an error code inside a 200 reply.
+			const refused = reply?.offsets?.find((o) => (o.error_code ?? 0) !== 0);
+			if (refused !== undefined) throw new Error(`redpanda refused a record: kafka error ${refused.error_code}`);
 		},
 		async poll(group, topics, max, timeoutMs) {
-			const base = await instanceFor(group, topics);
-			const rows = (await json(await http(`${base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key: string; body: string } }[];
-			return rows.slice(0, max).map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value.body, dedupeKey: r.value.dedupe_key }));
+			try {
+				const instance = await instanceFor(group, topics);
+				if (instance.held.length > 0) return instance.held.slice(0, max);
+				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
+				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
+				instance.held.push(...rows.map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` })));
+				return instance.held.slice(0, max);
+			} catch (cause) {
+				// The proxy forgets instances when it restarts, and a reply lost half way took its records with it: start over.
+				await drop(group);
+				throw cause;
+			}
 		},
 		async commit(group, offsets) {
 			const have = instances.get(group);
 			if (have === undefined) throw new Error("no consumer instance for group");
-			await json(await http(`${have.base}/offsets`, { method: "POST", headers: { "content-type": KAFKA_JSON }, body: JSON.stringify({ partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }) }));
+			try {
+				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
+			} catch (cause) {
+				// Kept, a forgotten instance would serve the same held batch and fail the same commit for good.
+				await drop(group);
+				throw cause;
+			}
+			have.held = have.held.filter((r) => !offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset));
 		},
 		async probe() {
 			await json(await http(`${proxyUrl}/brokers`));
 		},
 		async close() {
-			for (const { base } of instances.values()) await http(base, { method: "DELETE", headers: { "content-type": KAFKA_JSON } }).catch(() => undefined);
-			instances.clear();
+			for (const group of [...instances.keys()]) await drop(group);
 		},
 	};
 }

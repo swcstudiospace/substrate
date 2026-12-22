@@ -200,6 +200,7 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | `SUBSTRATE_CLICKHOUSE_URL` | string | unset | https:// URL with a host, or http:// with a loopback host only (the ClickHouse HTTP interface) | required while SUBSTRATE_CLICKHOUSE is shadow or enforce, and boot refuses without it or with a plaintext non-loopback URL; ignored while off | mcp-server/planes/clickhouse.ts | no |
 | `SUBSTRATE_CLICKHOUSE_USER` | string | unset | ClickHouse user name | no authorization header is sent; ignored while SUBSTRATE_CLICKHOUSE is off | mcp-server/planes/clickhouse.ts | no |
 | `SUBSTRATE_CLICKHOUSE_PASSWORD` | secret-ref | unset | ClickHouse password, sent in a basic-auth header | an empty password is sent with the user; ignored while SUBSTRATE_CLICKHOUSE is off | mcp-server/planes/clickhouse.ts | no |
+| `SUBSTRATE_ICEBERG` | mode | off | off (shadow and enforce are parsed and refuse boot until an Iceberg catalog is wired, v1.19 phase 130) | off: no ledger_periods row is written anywhere | mcp-server/planes/plane-settings.ts | no |
 | `SUBSTRATE_VECTOR_SYNC` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: no memory entry is embedded or upserted into Qdrant and the sync cursor never moves | mcp-server/embedding-sync.ts | no |
 | `SUBSTRATE_CDC_RELAY` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: the outbox relay does not publish to Redpanda | mcp-server/cdc-relay.ts | no |
 | `SUBSTRATE_DATAPLANE_ROUTER` | toggle | off | on \| off (case- and space-insensitive; anything else is off) | off: every data class keeps its fixed route and no plane state is consulted | mcp-server/dataplane-router.ts | no |
@@ -632,6 +633,9 @@ Which environment a name belongs in is part of the row: the server's shared env 
 | --- | --- | --- | --- | --- | --- | --- |
 | `SUBSTRATE_TEST_PG_URL` | secret-ref | none | scratch postgres URL | the live index tests are skipped. See `docs/ci.md` | scripts/verify.ts, mirror-smoke.ts | yes |
 | `SUBSTRATE_TEST_NATS_URL` | secret-ref | none | test NATS broker URL | the live NATS JetStream test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_TEST_QDRANT_URL` | secret-ref | none | scratch Qdrant REST URL | the live Qdrant twin test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_TEST_CLICKHOUSE_URL` | secret-ref | none | scratch ClickHouse HTTP URL whose default user may create databases | the live ClickHouse telemetry and migration twin tests are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
+| `SUBSTRATE_TEST_REDPANDA_PROXY_URL` | secret-ref | none | scratch Redpanda HTTP Proxy URL, with the topic fabric-telemetry.recall created | the live Redpanda twin test is skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_CONFORMANCE_REDIS_URL` | secret-ref | none | loopback redis URL | the live cache-conformance cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_CONFORMANCE_DRAGONFLY_URL` | secret-ref | none | loopback dragonfly URL | the live cache-conformance dragonfly cases are skipped. See `docs/ci.md` | scripts/verify.ts | yes |
 | `SUBSTRATE_SMOKE_REPO` | string | swcstudiospace/agent-substrate | owner/repo | the default repo. See `docs/grok-bot.md` | scripts/grok-connector-smoke.ts | yes |

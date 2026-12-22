@@ -1,0 +1,40 @@
+/**
+ * ClickHouse schema migrations as reviewed statement pairs (XFD-64). The substrate never runs DDL: an operator applies a pair from
+ * `docs/runbooks/clickhouse-telemetry.md`, and the plane client keeps its insert-only, single-SELECT guard whatever the schema is.
+ *
+ * Expand, then contract. An `expand` only adds, so the running release keeps working before and after it, and its `down` puts the
+ * schema back byte for byte. A `contract` removes what no release reads any more and ships on its own, later.
+ */
+import { RECALL_EVENTS_DDL, RECALL_EVENTS_TABLE } from "./recall-telemetry.ts";
+import { CLICKHOUSE_TABLE_PREFIX } from "./planes/clickhouse.ts";
+
+export interface ClickHouseMigration {
+	/** `NNNN-name`, ascending and never reused. */
+	id: string;
+	phase: "expand" | "contract";
+	/** Statements in order. */
+	up: readonly string[];
+	/** Undoes `up`, in order. */
+	down: readonly string[];
+}
+
+export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL], down: [`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`] }];
+
+const TARGET = new RegExp(`^(?:CREATE TABLE(?: IF NOT EXISTS)?|DROP TABLE(?: IF EXISTS)?|ALTER TABLE) (${CLICKHOUSE_TABLE_PREFIX}[a-z0-9_]+)\\b`);
+const EXPANDS = /^CREATE TABLE |^ALTER TABLE \S+ ADD (?:COLUMN|INDEX) /;
+
+/** The rule a migration list breaks, or null. Every statement names one `substrate_*` table, an `expand` only adds, and ids ascend. */
+export function migrationProblem(migrations: readonly ClickHouseMigration[]): string | null {
+	let previous = "";
+	for (const { id, phase, up, down } of migrations) {
+		if (!/^\d{4}-[a-z0-9-]+$/.test(id) || id.slice(0, 4) <= previous) return `${id}: ids are NNNN-name and ascend`;
+		previous = id.slice(0, 4);
+		if (up.length === 0 || down.length === 0) return `${id}: needs both an up and a down`;
+		for (const statement of [...up, ...down]) {
+			if (!TARGET.test(statement) || statement.includes(";")) return `${id}: a statement must be one CREATE, ALTER or DROP TABLE on ${CLICKHOUSE_TABLE_PREFIX}*`;
+		}
+		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
+		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (s.startsWith("ALTER") && /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s)))) return `${id}: an expand may only add`;
+	}
+	return null;
+}
