@@ -154,6 +154,41 @@ describe("FanOutPublisher", () => {
 		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "enforce", primary: 3, secondary: 3, delta: 0 }]);
 	});
 
+	test("a secondary-only overflow does not evict a primary-only id when no paired id exists (F-1)", async () => {
+		let failK1Once = true;
+		const fan = new FanOutPublisher(
+			[
+				{
+					name: "nats",
+					mode: "shadow",
+					publish: async (_s: string, _p: unknown, msgId: string) => {
+						if (["k2", "k3", "k4"].includes(msgId)) throw new Error("nats-down");
+					},
+				},
+				{
+					name: "redpanda",
+					mode: "enforce",
+					publish: async (_s: string, _p: unknown, msgId: string) => {
+						if (msgId === "k1" && failK1Once) {
+							failK1Once = false;
+							throw new Error("503");
+						}
+					},
+				},
+			],
+			{ maxTrackedMessages: 2 },
+		);
+		// k1 is primary-only (enforce failed, still pending); k2-k4 are secondary-only (shadow primary failed).
+		await expect(fan.publish("fabric.lease.claim", {}, "k1")).rejects.toThrow();
+		await fan.publish("fabric.lease.claim", {}, "k2");
+		await fan.publish("fabric.lease.claim", {}, "k3");
+		await fan.publish("fabric.lease.claim", {}, "k4");
+		// The secondary overflow evicts its oldest (k2), not the within-bound primary-only k1.
+		expect(fan.trackedMsgIds).toBe(3);
+		await fan.publish("fabric.lease.claim", {}, "k1");
+		expect(fan.compare()).toEqual([{ plane: "redpanda", mode: "enforce", primary: 1, secondary: 4, delta: 3 }]);
+	});
+
 	test("a failed shadow primary is not counted as accepted in compare (F-2)", async () => {
 		const fan = new FanOutPublisher([
 			{ name: "nats", mode: "shadow", publish: async () => { throw new Error("nats-unavailable"); } },

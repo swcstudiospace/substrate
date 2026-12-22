@@ -204,7 +204,7 @@ export class FanOutPublisher {
 			let oldest: string | undefined;
 			for (const id of primarySet) if (secondarySet.has(id)) { oldest = id; break; }
 			if (oldest === undefined) for (const id of secondarySet) if (primarySet.has(id)) { oldest = id; break; }
-			oldest ??= primarySet.keys().next().value ?? secondarySet.keys().next().value;
+			oldest ??= (primarySet.size > this.maxTrackedMessages ? primarySet.keys().next().value : secondarySet.keys().next().value);
 			if (oldest === undefined) break;
 			primarySet.delete(oldest);
 			secondarySet.delete(oldest);
