@@ -79,4 +79,27 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(parseSpaceRegistry(null)).toEqual({ version: 1, mappings: [] });
 		expect(parseSpaceRegistry({ mappings: [{ surface: 1 }, "junk", null] })).toEqual({ version: 1, mappings: [] });
 	});
+
+	test("a non-string bank or a duplicate surface fails closed to empty, never coerced", () => {
+		expect(parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
+		expect(
+			parseSpaceRegistry({
+				mappings: [
+					{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+					{ surface: "omp", bank: "sub-omp", space: "sub-omp" },
+				],
+			}),
+		).toEqual({ version: 1, mappings: [] });
+	});
+
+	test("a tampered bank half authorizes nothing even when the space matches", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		for (const bank of ["sub-muse", null]) {
+			const tampered: SpaceRegistry = { version: 1, mappings: parsed.mappings.map((row) => (row.surface === "omp" ? { ...row, bank } : row)) };
+			expect(canAccessSpace(tampered, "omp", "sub-omp")).toBe(false);
+			expect(canAccessSpace(tampered, "omp", "sub-shared")).toBe(false);
+		}
+		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, parsed.mappings[0]!] }, SURFACES, config);
+		expect(dup.clean).toBe(false);
+	});
 });

@@ -4,6 +4,7 @@ import { applySpacePlan, desiredSpaces, planSpaceProvisioning, planSpacesFromPor
 describe("XFD-73 space provisioning plan (dry-run)", () => {
 	test("desired spaces are sub-<surface> per surface plus sub-shared, deduped", () => {
 		expect(desiredSpaces(["omp", "muse", "shared", "Bad Surface", "omp"])).toEqual(["sub-omp", "sub-muse", "sub-shared"]);
+		expect(desiredSpaces(["shared", "omp"])).toEqual(["sub-omp", "sub-shared"]);
 	});
 
 	test("plan diffs create vs exists against a fake Nexus port and provisions nothing", async () => {

@@ -1761,10 +1761,13 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 	};
 }
 
+/** XFD-76 boot gate: call after `loadConfig` at server boot only, so pure config readers (tests, config-reference generation) can inspect an `enforce` config without throwing. */
+export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode">, env: Record<string, string | undefined> = process.env): void {
+	assertGreptimeEnforceAllowed(config.recallGreptimeMode, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env, probes: ConfigProbes = {}): SubstrateConfig {
-	// XFD-76: the greptime promotion gate refuses boot before anything reads the mode.
 	const recallGreptimeMode = parseGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME);
-	assertGreptimeEnforceAllowed(recallGreptimeMode, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
 	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);

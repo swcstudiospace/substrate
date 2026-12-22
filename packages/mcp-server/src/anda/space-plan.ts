@@ -33,9 +33,12 @@ export interface SpacePlan {
 
 /** Why a name may not be provisioned: only `sub-<surface>` and `sub-shared` are substrate spaces. */
 function refusalReason(space: string): string | null {
+	if (typeof space !== "string" || /[\s\u0000-\u001f\u007f]/.test(space)) return "space name contains whitespace or control characters";
 	if (space === SHARED_SPACE) return null;
 	if (!space.startsWith("sub-")) return `space ${space} is not a substrate space (must be sub-<surface> or sub-shared)`;
-	if (spaceForSurface(space.slice("sub-".length)) === null) return `space ${space} does not name a valid surface`;
+	const suffix = space.slice("sub-".length);
+	// The shared space is only the exact SHARED_SPACE row above, never a derived sub-<surface> for surface "shared".
+	if (suffix === "shared" || spaceForSurface(suffix) !== space) return `space ${space} does not name a valid surface`;
 	return null;
 }
 
@@ -44,6 +47,7 @@ export function desiredSpaces(surfaces: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
 	for (const surface of surfaces) {
+		if (surface === "shared") continue; // shared is appended once below, matching derivedRegistry's special row
 		const space = spaceForSurface(surface);
 		if (space !== null && !seen.has(space)) {
 			seen.add(space);

@@ -104,6 +104,7 @@ async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: st
 	// The port is called exactly once here; its promise is wrapped in a settled outcome up front, so a
 	// rejection landing after the timeout is consumed and can never surface as an unhandled rejection.
 	// `timeoutMs` ≤ 0 or NaN is already expired (immediate timeout); only an infinite deadline is unbounded.
+	if (timeoutMs !== Number.POSITIVE_INFINITY && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new Error("golden recall: plane call timed out");
 	let started: Promise<readonly string[]>;
 	try {
 		started = Promise.resolve(port.topIds(plane, query, topK));
@@ -119,18 +120,13 @@ async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: st
 		if (outcome.kind === "error") throw outcome.error;
 		return outcome.value;
 	}
-	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("golden recall: plane call timed out");
 	const EXPIRED = Symbol("golden-recall-deadline");
 	let resolveExpired!: (value: typeof EXPIRED) => void;
 	const expired = new Promise<typeof EXPIRED>((resolve) => {
 		resolveExpired = resolve;
 	});
+	// Ref'd while awaited so a hung plane that is the only pending handle cannot let the process exit before the deadline.
 	const handle = setTimeout(() => resolveExpired(EXPIRED), timeoutMs);
-	try {
-		(handle as { unref?: () => unknown }).unref?.call(handle);
-	} catch {
-		// A runtime whose handle rejects `unref` (or a numeric browser handle) must not break the race.
-	}
 	try {
 		const raced = await Promise.race([settled, expired]);
 		if (raced === EXPIRED) throw new Error("golden recall: plane call timed out");

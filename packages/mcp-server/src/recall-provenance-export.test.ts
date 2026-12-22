@@ -6,6 +6,8 @@ import {
 	RECALL_PROVENANCE_MAX_SOURCES,
 } from "./recall-provenance-export.ts";
 
+const secret = ["sk-", "ant-", "a".repeat(30)].join("");
+
 describe("XFD-80 provenance export for memory answers", () => {
 	test("each source carries plane, id, commit/file ref and the sha256 content hash", () => {
 		const outcome = exportRecallProvenance([
@@ -53,7 +55,6 @@ describe("XFD-80 provenance export for memory answers", () => {
 
 	test("oversize serialized export is refused whole", () => {
 		const outcome = exportRecallProvenance([{ plane: "index", id: "x".repeat(250), text: "t".repeat(20_000) }]);
-		// The hash is fixed-size, so force the byte cap via many max-length ids instead.
 		const many = exportRecallProvenance(
 			Array.from({ length: 50 }, (_, index) => ({ plane: "hindsight", id: `${index}-${"y".repeat(240)}`, ref: "z".repeat(250), text: "t" })),
 		);
@@ -67,6 +68,15 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome.ok).toBe(true);
 		if (!outcome.ok) return;
 		expect(outcome.sources[0]?.ref).toBeUndefined();
+	});
+
+	test("a secret-shaped id is refused whole, never rewritten to a redaction marker", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: secret, text: "t" }]);
+		expect(outcome).toMatchObject({ ok: false, reason: "invalid" });
+	});
+
+	test("the content hash is over the redacted text the export validates", () => {
+		expect(recallContentHash(`token is ${secret} end`)).toBe(recallContentHash("token is [REDACTED] end"));
 	});
 
 	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {

@@ -86,6 +86,20 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings).toEqual([]);
 	});
 
+	test("an expired-before-start deadline does not invoke the plane port at all", async () => {
+		let calls = 0;
+		const port: GoldenPlanePort = {
+			topIds: async (plane) => {
+				if (plane === "lightrag") calls += 1;
+				return [];
+			},
+		};
+		const fixtures = [{ query: "deploy freeze policy", expected: { lightrag: ["lr-deploy-freeze"] } }];
+		const report = await evaluateGoldenRecall(port, {}, fixtures, 5, 0);
+		expect(calls).toBe(0);
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+	});
+
 	test("a plane rejecting after its deadline skips clean and its late rejection is swallowed", async () => {
 		const port: GoldenPlanePort = {
 			topIds: async (plane) => {

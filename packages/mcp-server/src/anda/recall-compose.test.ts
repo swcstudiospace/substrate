@@ -452,6 +452,34 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.sources?.map((entry) => entry.id)).toEqual([null, "idx-9"]);
 	});
 
+	test("an expired-before-start deadline does not invoke the plane call at all", async () => {
+		let hindsightCalls = 0;
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+			hindsight: async () => {
+				hindsightCalls += 1;
+				return [hit("hindsight", "quick", "quick text", 0.9)];
+			},
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 0 } },
+			deps,
+		);
+		expect(hindsightCalls).toBe(0);
+		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "timed-out" });
+	});
+
+	test("a not-configured nexus is not a failed anda plane", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => ({ ok: false, reason: "not-configured" }),
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		expect(result.planeResults).toContainEqual({ name: "anda", status: "not-configured" });
+	});
+
 	test("a zero plane deadline is already expired (timed-out), never unbounded", async () => {
 		const { deps } = makeHarness({
 			withCache: false,

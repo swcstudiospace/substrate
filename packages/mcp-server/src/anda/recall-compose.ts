@@ -71,7 +71,7 @@ export interface SourceHit {
 /** XFD-72: one plane's deadline outcome in a fan-out. A late plane is `timed-out`, never `ok`. */
 export interface RecallPlaneResult {
 	name: RecallSourceName;
-	status: "ok" | "timed-out" | "failed";
+	status: "ok" | "timed-out" | "failed" | "not-configured";
 }
 
 /** XFD-78: a plane lag above this is stale — down-weighted and flagged, never silently equal-ranked. One day, the recency half-life norm. */
@@ -119,7 +119,7 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
-	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent (or infinite) planes are unbounded, while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without waiting. */
+	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent (or infinite) planes are unbounded, while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
@@ -178,15 +178,6 @@ type SettledSource =
 	| { name: RecallSourceName; ok: true; hits: SourceHit[] }
 	| { name: RecallSourceName; ok: false; timedOut?: boolean };
 
-/** Unref a timer handle when the runtime supports it (Node); numeric browser handles have no `unref` and are left alone. */
-function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
-	try {
-		(handle as { unref?: () => unknown }).unref?.call(handle);
-	} catch {
-		// A runtime whose handle rejects `unref` must not break the race.
-	}
-}
-
 /**
  * XFD-72: race one call against its plane deadline. The call is a thunk started inside the race, and its promise
  * is wrapped in a settled outcome up front, so a rejection landing after the deadline is consumed by that wrapper
@@ -195,6 +186,8 @@ function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
  * failure, never a timeout.
  */
 async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined): Promise<{ done: true; value: T } | { done: false }> {
+	// Expired before start: never invoke the call, so its side effects never run.
+	if (ms !== undefined && ms !== Number.POSITIVE_INFINITY && (!Number.isFinite(ms) || ms <= 0)) return { done: false };
 	let started: Promise<T>;
 	try {
 		started = Promise.resolve(start());
@@ -210,14 +203,13 @@ async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined
 		if (outcome.kind === "error") throw outcome.error;
 		return { done: true, value: outcome.value };
 	}
-	if (!Number.isFinite(ms) || ms <= 0) return { done: false };
 	const EXPIRED = Symbol("plane-deadline");
 	let resolveExpired!: (value: typeof EXPIRED) => void;
 	const expired = new Promise<typeof EXPIRED>((resolve) => {
 		resolveExpired = resolve;
 	});
+	// Ref'd on purpose while awaited: if the hung plane is the only pending handle, an unref'd timer could let the process exit before the deadline fires.
 	const handle = setTimeout(() => resolveExpired(EXPIRED), ms);
-	unrefTimer(handle);
 	try {
 		const raced = await Promise.race([settled, expired]);
 		if (raced === EXPIRED) return { done: false };
@@ -329,6 +321,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
 	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
 	const deadlines = input.planeDeadlinesMs ?? {};
+	const nexusUnconfigured = deps.nexus.configured === false;
 	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
 		const raced = await withinDeadline(async () => {
 			try {
@@ -365,7 +358,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		}
 	} else {
 		nexusStatus =
-			nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured"
+			nexusUnconfigured || (nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured")
 				? "not-configured"
 				: "unavailable";
 		degradedReasons.push("nexus_unavailable");
@@ -384,7 +377,10 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	for (const name of SOURCE_ORDER) {
 		const settled = settledByName[name];
 		if (!settled.ok) {
-			planeResults.push({ name, status: settled.timedOut === true ? "timed-out" : "failed" });
+			// A not-configured nexus is configuration state, not a failed plane call.
+			const status: RecallPlaneResult["status"] =
+				name === "anda" && nexusStatus === "not-configured" ? "not-configured" : settled.timedOut === true ? "timed-out" : "failed";
+			planeResults.push({ name, status });
 			if (name !== "anda") {
 				failedSources += 1;
 				degradedReasons.push(settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);

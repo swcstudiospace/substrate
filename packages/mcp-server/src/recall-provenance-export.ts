@@ -55,12 +55,15 @@ export interface ProvenanceableHit {
  * memory exported here carries the same hash as its `RecallPlaneProvenance` join key.
  */
 export function recallContentHash(text: string): string {
-	return createHash("sha256").update(normalizeText(text)).digest("hex");
+	return createHash("sha256").update(normalizeText(redact(text))).digest("hex");
 }
 
 function boundedField(value: string): string | null {
-	const clean = redact(value).trim();
-	return clean === "" || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS ? null : clean;
+	if (typeof value !== "string") return null;
+	const clean = value.trim();
+	// Identity fields are refused, never rewritten: a value redaction would alter does not round-trip to the plane's real id.
+	if (clean === "" || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(clean) !== clean) return null;
+	return clean;
 }
 
 /**
@@ -83,9 +86,12 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		if (typeof source.text !== "string" || redact(source.text).trim() === "") {
 			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash" };
 		}
-		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong ref refuses.
-		const refText = source.ref === undefined ? "" : redact(source.ref).trim();
-		if (refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS) {
+		if (typeof source.plane !== "string" || typeof source.id !== "string" || (source.ref !== undefined && typeof source.ref !== "string")) {
+			return { ok: false, reason: "invalid", detail: "every source needs string plane, id and ref fields" };
+		}
+		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong or redaction-altering ref refuses.
+		const refText = source.ref === undefined ? "" : source.ref.trim();
+		if (refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
 			return { ok: false, reason: "invalid", detail: "a source ref exceeds the field cap" };
 		}
 		const cleanRef: string | undefined = refText === "" ? undefined : refText;

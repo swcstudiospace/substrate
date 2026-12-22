@@ -2,7 +2,7 @@
 /**
  * XFD-73 (Phase 136): Anda Space provisioning PLAN command — dry-run diff only.
  *
- * Usage: bun scripts/anda-space-plan.ts [--existing=<space,space,...>] [--apply]
+ * Usage: bun scripts/anda-space-plan.ts [--existing=<space,space,...> | --existing <space,space,...>] [--apply]
  *
  * Prints the create/exists/refuse diff for the desired spaces
  * (`sub-<surface>` for every substrate surface, plus `sub-shared`) against the
@@ -15,27 +15,38 @@ import { applySpacePlan, planSpaceProvisioning, desiredSpaces } from "../package
 import { SURFACES } from "../packages/mcp-server/src/types.ts";
 
 const args = Bun.argv.slice(2);
-// Usage validation first: unknown or duplicated flags are exit 2 even alongside --apply.
-const existingArgs = args.filter((arg) => arg.startsWith("--existing="));
-const unknown = args.filter((arg) => !arg.startsWith("--existing=") && arg !== "--apply");
-if (unknown.length > 0 || existingArgs.length > 1) {
+const usage = (): never => {
 	console.error(`usage: bun scripts/anda-space-plan.ts [--existing=<space,space,...>] [--apply]`);
 	process.exit(2);
+};
+let existingValue: string | undefined;
+let apply = false;
+for (let i = 0; i < args.length; i++) {
+	const arg = args[i]!;
+	if (arg === "--apply") {
+		if (apply) usage();
+		apply = true;
+	} else if (arg.startsWith("--existing=")) {
+		if (existingValue !== undefined) usage();
+		existingValue = arg.slice("--existing=".length);
+	} else if (arg === "--existing") {
+		if (existingValue !== undefined || i + 1 >= args.length) usage();
+		existingValue = args[++i]!;
+	} else usage();
 }
-if (args.includes("--apply")) {
+if (apply) {
 	const refused = applySpacePlan(planSpaceProvisioning(desiredSpaces(SURFACES), []));
 	console.error(`refused: ${refused.reason}`);
 	process.exit(2);
 }
-const existingArg = existingArgs[0];
-const existing = (existingArg?.slice("--existing=".length) ?? "")
-	.split(",")
-	.map((space) => space.trim())
-	.filter((space) => space !== "");
+const existing = (existingValue ?? "").split(",").map((space) => space.trim()).filter((space) => space !== "");
+// Control/whitespace in a name would forge extra plan lines in logs; refuse at usage instead of printing it.
+if (existing.some((space) => /[\s\u0000-\u001f\u007f]/.test(space))) usage();
+const safe = (value: string): string => value.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const plan = planSpaceProvisioning(desiredSpaces(SURFACES), existing);
 for (const entry of plan.entries) {
-	if (entry.action === "refuse") console.log(`refuse ${entry.space} (${entry.reason})`);
-	else console.log(`${entry.action} ${entry.space}`);
+	if (entry.action === "refuse") console.log(`refuse ${safe(entry.space)} (${safe(entry.reason)})`);
+	else console.log(`${entry.action} ${safe(entry.space)}`);
 }
 console.log(`plan: ${plan.creates} to create, ${plan.existing} exist, ${plan.refused} refused (dry-run; nothing provisioned)`);
 process.exit(plan.refused > 0 ? 1 : 0);
