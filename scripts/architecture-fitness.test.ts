@@ -111,20 +111,41 @@ function isUiPackagePath(rel: string): boolean {
 	return normalized === "packages/ui" || normalized.startsWith("packages/ui/");
 }
 
-/** Statically known string value of a specifier expression, if any. */
-function staticString(node: ts.Node, vars: ReadonlyMap<string, string>): string | undefined {
+/**
+ * One lexical scope: a name maps to its statically known `const` string
+ * value, or `undefined` when bound but not statically known (parameter,
+ * `let`/`var`, import, destructured binding, ...). The `undefined` entry
+ * shadows any outer binding of the same name, so an import through it
+ * resolves to nothing instead of to an unrelated outer `const`.
+ */
+type Scope = ReadonlyMap<string, string | undefined>;
+
+function lookupScoped(scopes: readonly Scope[], name: string): string | undefined {
+	for (let i = scopes.length - 1; i >= 0; i--) {
+		const scope = scopes[i];
+		if (scope?.has(name)) return scope.get(name);
+	}
+	return undefined;
+}
+
+/**
+ * Statically known string value of a specifier expression, if any.
+ * Identifiers resolve only to an in-scope `const` string binding; `let`/`var`
+ * bindings (which assignments can change) and parameters never resolve.
+ */
+function staticString(node: ts.Node, scopes: readonly Scope[]): string | undefined {
 	if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-	if (ts.isIdentifier(node)) return vars.get(node.text);
-	if (ts.isParenthesizedExpression(node)) return staticString(node.expression, vars);
+	if (ts.isIdentifier(node)) return lookupScoped(scopes, node.text);
+	if (ts.isParenthesizedExpression(node)) return staticString(node.expression, scopes);
 	if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-		const left = staticString(node.left, vars);
-		const right = staticString(node.right, vars);
+		const left = staticString(node.left, scopes);
+		const right = staticString(node.right, scopes);
 		return left === undefined || right === undefined ? undefined : left + right;
 	}
 	if (ts.isTemplateExpression(node)) {
 		let out = node.head.text;
 		for (const span of node.templateSpans) {
-			const value = staticString(span.expression, vars);
+			const value = staticString(span.expression, scopes);
 			if (value === undefined) return undefined;
 			out += value + span.literal.text;
 		}
@@ -133,29 +154,142 @@ function staticString(node: ts.Node, vars: ReadonlyMap<string, string>): string 
 	return undefined;
 }
 
+function collectBindingNames(name: ts.BindingName, out: string[]): void {
+	if (ts.isIdentifier(name)) {
+		out.push(name.text);
+		return;
+	}
+	for (const element of name.elements) {
+		if (ts.isBindingElement(element)) collectBindingNames(element.name, out);
+	}
+}
+
+function placeholderNames(list: ts.VariableDeclarationList, scope: Map<string, string | undefined>): void {
+	for (const decl of list.declarations) {
+		const names: string[] = [];
+		collectBindingNames(decl.name, names);
+		for (const name of names) {
+			if (!scope.has(name)) scope.set(name, undefined);
+		}
+	}
+}
+
+/** One pass filling in known `const` string values; true if anything changed. */
+function fillConstValues(list: ts.VariableDeclarationList, scope: Map<string, string | undefined>, enclosing: readonly Scope[]): boolean {
+	if ((list.flags & ts.NodeFlags.Const) === 0) return false;
+	let changed = false;
+	for (const decl of list.declarations) {
+		if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) continue;
+		const value = staticString(decl.initializer, [...enclosing, scope]);
+		if (value !== undefined && scope.get(decl.name.text) !== value) {
+			scope.set(decl.name.text, value);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+/**
+ * The scope formed by a statement list: every directly declared name is
+ * bound (unknown unless a `const` string initializer is known), so inner
+ * declarations shadow outer ones of the same name.
+ */
+function scopeFromStatements(statements: readonly ts.Statement[], enclosing: readonly Scope[]): Map<string, string | undefined> {
+	const scope = new Map<string, string | undefined>();
+	const lists: ts.VariableDeclarationList[] = [];
+	const bindUnknown = (name: string): void => {
+		if (!scope.has(name)) scope.set(name, undefined);
+	};
+	for (const stmt of statements) {
+		if (ts.isVariableStatement(stmt)) {
+			placeholderNames(stmt.declarationList, scope);
+			lists.push(stmt.declarationList);
+		} else if (
+			(ts.isFunctionDeclaration(stmt) ||
+				ts.isClassDeclaration(stmt) ||
+				ts.isEnumDeclaration(stmt) ||
+				ts.isInterfaceDeclaration(stmt) ||
+				ts.isTypeAliasDeclaration(stmt)) &&
+			stmt.name !== undefined
+		) {
+			bindUnknown(stmt.name.text);
+		} else if (ts.isImportDeclaration(stmt) && stmt.importClause !== undefined) {
+			const clause = stmt.importClause;
+			const defaultName: string | undefined = clause.name?.text;
+			if (defaultName !== undefined) bindUnknown(defaultName);
+			const bindings = clause.namedBindings;
+			if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
+				bindUnknown(bindings.name.text);
+			} else if (bindings !== undefined && ts.isNamedImports(bindings)) {
+				for (const element of bindings.elements) bindUnknown(element.name.text);
+			}
+		} else if (ts.isImportEqualsDeclaration(stmt)) {
+			bindUnknown(stmt.name.text);
+		}
+	}
+	// Fixpoint, so a `const` chain resolves whatever the declaration order.
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const list of lists) changed = fillConstValues(list, scope, enclosing) || changed;
+	}
+	return scope;
+}
+
+function scopeFromParameters(node: ts.FunctionLikeDeclaration): Map<string, string | undefined> {
+	const scope = new Map<string, string | undefined>();
+	if (ts.isFunctionExpression(node) && node.name !== undefined) scope.set(node.name.text, undefined);
+	for (const param of node.parameters) {
+		const names: string[] = [];
+		collectBindingNames(param.name, names);
+		for (const name of names) scope.set(name, undefined);
+	}
+	return scope;
+}
+
 /**
  * Every module specifier in a file: static imports/exports, dynamic
- * `import("…")` (any arity, string/template/concatenated/variable specifier),
- * CommonJS `require("…")`, `import x = require("…")`, and `import("…")` types.
+ * `import("…")` (any arity, string/template/concatenated specifier, or a
+ * specifier held by an in-scope `const` string), CommonJS `require("…")`,
+ * `import x = require("…")`, and `import("…")` types.
  */
 function allSpecifiers(sf: ts.SourceFile): string[] {
 	const specs = moduleSpecifiers(sf);
-	const vars = new Map<string, string>();
-	const collect = (node: ts.Node): void => {
-		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
-			const value = staticString(node.initializer, vars);
-			if (value !== undefined) vars.set(node.name.text, value);
+	const visit = (node: ts.Node, scopes: readonly Scope[]): void => {
+		let childScopes = scopes;
+		const pushScope = (scope: Map<string, string | undefined>): void => {
+			childScopes = [...scopes, scope];
+		};
+		if (ts.isSourceFile(node)) {
+			pushScope(scopeFromStatements(node.statements, scopes));
+		} else if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isStaticBlockDeclaration(node)) {
+			pushScope(scopeFromStatements(node.statements, scopes));
+		} else if (ts.isCaseBlock(node)) {
+			pushScope(scopeFromStatements(node.clauses.flatMap((clause) => [...clause.statements]), scopes));
+		} else if (ts.isFunctionLike(node)) {
+			pushScope(scopeFromParameters(node));
+		} else if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
+			const scope = new Map<string, string | undefined>();
+			const names: string[] = [];
+			collectBindingNames(node.variableDeclaration.name, names);
+			for (const name of names) scope.set(name, undefined);
+			pushScope(scope);
+		} else if (
+			(ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+			ts.isVariableDeclarationList(node.initializer)
+		) {
+			const scope = new Map<string, string | undefined>();
+			placeholderNames(node.initializer, scope);
+			let changed = true;
+			while (changed) changed = fillConstValues(node.initializer, scope, scopes);
+			pushScope(scope);
 		}
-		ts.forEachChild(node, collect);
-	};
-	collect(sf);
-	const visit = (node: ts.Node): void => {
 		if (ts.isCallExpression(node) && node.arguments.length >= 1) {
 			const arg = node.arguments[0];
 			const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
 			const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
 			if (arg !== undefined && (isDynamicImport || isRequire)) {
-				const value = staticString(arg, vars);
+				const value = staticString(arg, childScopes);
 				if (value !== undefined) specs.push(value);
 			}
 		}
@@ -164,12 +298,12 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 			if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) specs.push(arg.text);
 		}
 		if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-			const value = staticString(node.moduleReference.expression, vars);
+			const value = staticString(node.moduleReference.expression, childScopes);
 			if (value !== undefined) specs.push(value);
 		}
-		ts.forEachChild(node, visit);
+		ts.forEachChild(node, (child) => visit(child, childScopes));
 	};
-	visit(sf);
+	visit(sf, []);
 	return specs;
 }
 
@@ -336,6 +470,33 @@ describe("architecture fitness", () => {
 			"packages/mcp-server/src/planted.ts -> xstate",
 			"scripts/planted.ts -> xstate/react",
 		]);
+	});
+
+	test("R4 planted: variable specifiers resolve only to an in-scope const, shadowed bindings win", () => {
+		const scoped = ts.createSourceFile(
+			"planted-scoped.ts",
+			[
+				'function shadowed() { const s = "xstate"; return import(s); }',
+				'const s = "typescript";',
+				"const outerUse = () => import(s);",
+				'const p = "xstate";',
+				"function paramShadow(p: string) { return import(p); }",
+				"const pUse = () => import(p);",
+				'let reassigned = "typescript";',
+				'reassigned = "xstate";',
+				"const reassignedUse = () => import(reassigned);",
+				'const outerConst = "xstate";',
+				'function letShadow() { let outerConst = "typescript"; return import(outerConst); }',
+				"const outerConstUse = () => import(outerConst);",
+				"",
+			].join("\n"),
+			ts.ScriptTarget.Latest,
+			true,
+		);
+		// Inner const wins over the outer one, the parameter and the `let`
+		// shadow their outer consts, and a reassigned `let` never resolves.
+		expect(allSpecifiers(scoped)).toEqual(["xstate", "typescript", "xstate", "xstate"]);
+		expect(xstateImportViolations([{ rel: "packages/cli/src/planted.ts", specs: allSpecifiers(scoped) }])).toEqual(["packages/cli/src/planted.ts -> xstate"]);
 	});
 
 	test("R4: no xstate dependency in any package.json in the tree outside packages/ui/**", () => {
