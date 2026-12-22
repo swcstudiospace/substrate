@@ -5,7 +5,7 @@
  *
  * Off (`SUBSTRATE_QDRANT` unset or `off`) opens nothing and sends nothing.
  */
-import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
+import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallObserver, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
 /** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
 const HTTP_ABORT_MS = 30_000;
@@ -82,24 +82,25 @@ export interface QdrantPlaneOptions {
 	deadlineMs?: number | undefined;
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
+	observe?: PlaneCallObserver | undefined;
 }
 
 export class QdrantPlane extends PlaneCore {
 	private readonly port: QdrantPort;
 
 	constructor(options: QdrantPlaneOptions) {
-		super({ name: "qdrant", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now });
+		super({ name: "qdrant", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now, observe: options.observe });
 		this.port = options.port;
 	}
 
 	async getCollection(name: string): Promise<PlaneCallResult<CollectionInfo | null>> {
-		return this.run(() => this.port.getCollection(name));
+		return this.run(() => this.port.getCollection(name), undefined, "collection.get");
 	}
 
 	async createCollection(spec: CollectionSpec): Promise<PlaneCallResult<void>> {
 		if (!(spec.size > 0) || !Number.isInteger(spec.size)) throw new QdrantArgumentError("Qdrant vector size must be a positive integer");
 		if (!/^[a-z][a-z0-9_]{0,127}$/.test(spec.name)) throw new QdrantArgumentError("Qdrant collection name must match ^[a-z][a-z0-9_]{0,127}$");
-		return this.run(() => this.port.createCollection(spec));
+		return this.run(() => this.port.createCollection(spec), undefined, "collection.create");
 	}
 
 	async upsert(collection: string, points: readonly VectorPoint[]): Promise<PlaneCallResult<number>> {
@@ -110,19 +111,19 @@ export class QdrantPlane extends PlaneCore {
 		return this.run(async () => {
 			await this.port.upsert(collection, points);
 			return points.length;
-		});
+		}, undefined, "points.upsert");
 	}
 
 	async search(collection: string, request: SearchRequest): Promise<PlaneCallResult<SearchHit[]>> {
 		if (request.vector.length === 0) throw new QdrantArgumentError("Qdrant search vector must be non-empty");
 		if (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > QDRANT_MAX_SEARCH_LIMIT) throw new QdrantArgumentError(`Qdrant search limit must be an integer from 1 to ${QDRANT_MAX_SEARCH_LIMIT}`);
-		return this.run(() => this.port.search(collection, request));
+		return this.run(() => this.port.search(collection, request), undefined, "points.search");
 	}
 
 	/** Ids of points whose payload matches the equality filter (capped at `limit`, 1..1000). */
 	async findIds(collection: string, filter: Readonly<Record<string, string | number | boolean>>, limit = 1): Promise<PlaneCallResult<string[]>> {
 		if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new QdrantArgumentError("Qdrant scroll limit must be an integer from 1 to 1000");
-		return this.run(() => this.port.scrollIds(collection, filter, limit));
+		return this.run(() => this.port.scrollIds(collection, filter, limit), undefined, "points.scroll");
 	}
 
 	async deletePoints(collection: string, ids: readonly string[]): Promise<PlaneCallResult<number>> {
@@ -130,7 +131,7 @@ export class QdrantPlane extends PlaneCore {
 		return this.run(async () => {
 			await this.port.deletePoints(collection, ids);
 			return ids.length;
-		});
+		}, undefined, "points.delete");
 	}
 }
 
@@ -265,8 +266,8 @@ export function createQdrantPort(url: string, apiKey: string | undefined, fetchI
 }
 
 /** Builds the plane from flag values. Returns null when off: nothing is constructed and nothing is opened. */
-export async function startQdrantPlane(options: { mode: QdrantMode; url: string | undefined; apiKey?: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined}): Promise<QdrantPlane | null> {
+export async function startQdrantPlane(options: { mode: QdrantMode; url: string | undefined; apiKey?: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined; observe?: PlaneCallObserver | undefined }): Promise<QdrantPlane | null> {
 	if (options.mode === "off") return null;
 	const url = parsePlaneUrl("SUBSTRATE_QDRANT_URL", options.url);
-	return new QdrantPlane({ mode: options.mode, port: createQdrantPort(url, options.apiKey, options.fetchImpl), deadlineMs: options.deadlineMs });
+	return new QdrantPlane({ mode: options.mode, port: createQdrantPort(url, options.apiKey, options.fetchImpl), deadlineMs: options.deadlineMs, observe: options.observe });
 }

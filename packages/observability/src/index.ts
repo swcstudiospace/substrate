@@ -54,10 +54,25 @@ export {
 	formatTraceparent,
 	newSpanId,
 	newTraceId,
+	currentSpanContext,
 	parseTraceparent,
+	runInSpanScope,
+	setScopeSpan,
 	shouldSample,
 	withSpan,
 } from "./trace.ts";
+
+export {
+	type PlaneCallSample,
+	type PlaneGaugeReading,
+	FABRIC_OUTBOX_DEPTH_METRIC,
+	PLANE_BREAKER_METRIC,
+	PLANE_SYNC_LAG_METRIC,
+	TELEMETRY_PLANES,
+	installPlaneGauges,
+	opClass,
+	recordPlaneSpan,
+} from "./plane-telemetry.ts";
 
 export {
 	type ExportResult,

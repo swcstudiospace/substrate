@@ -11,6 +11,7 @@
  * because the substrate must fail open: a collector that stops accepting spans
  * costs the traces, never the host's memory.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import type { Attributes, AttributeValue } from "./metrics.ts";
 import { cleanAttributes } from "./metrics.ts";
@@ -140,6 +141,8 @@ export class Tracer {
 			kind?: SpanKind;
 			attributes?: Record<string, AttributeValue | null | undefined>;
 			parent?: SpanContext | null;
+			/** When the work began, for a span recorded after the fact. Default: now. */
+			startEpochMs?: number;
 		} = {},
 	): Span {
 		const parent = options.parent ?? null;
@@ -156,7 +159,7 @@ export class Tracer {
 			parentSpanId: parent?.spanId ?? null,
 			name,
 			kind: options.kind ?? SPAN_KIND.internal,
-			startEpochMs: this.now(),
+			startEpochMs: options.startEpochMs ?? this.now(),
 			endEpochMs: 0,
 			attributes: cleanAttributes(options.attributes ?? {}),
 			status: { code: SPAN_STATUS.unset },
@@ -204,6 +207,11 @@ export class Tracer {
 		this.buffer.push(record);
 	}
 
+	/** This tracer's clock, so a span recorded after the fact starts on the same one it ends on. */
+	clock(): number {
+		return this.now();
+	}
+
 	/** Hand every buffered span to the caller and clear the buffer. */
 	drain(): SpanRecord[] {
 		return this.buffer.splice(0, this.buffer.length);
@@ -229,4 +237,23 @@ export async function withSpan<T>(
 	} finally {
 		span.end();
 	}
+}
+
+/** The request span plane calls made under it become children of. A holder, because the scope opens before the span exists. */
+const spanScope = new AsyncLocalStorage<{ context: SpanContext | null }>();
+
+/** Runs `fn` in a scope of its own; {@link setScopeSpan} names its span once there is one. */
+export function runInSpanScope<T>(fn: () => T): T {
+	return spanScope.run({ context: null }, fn);
+}
+
+/** Names the current scope's span. Outside a scope this does nothing. */
+export function setScopeSpan(context: SpanContext): void {
+	const scope = spanScope.getStore();
+	if (scope !== undefined) scope.context = context;
+}
+
+/** The current scope's span, or null for background work, whose calls each start their own trace. */
+export function currentSpanContext(): SpanContext | null {
+	return spanScope.getStore()?.context ?? null;
 }
