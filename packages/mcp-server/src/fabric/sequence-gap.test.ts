@@ -170,6 +170,30 @@ describe("flushSequenceGapAlert", () => {
 		expect(await flushSequenceGapAlert(d, async () => { throw new Error("must not publish"); })).toBeNull();
 	});
 
+	test("successive alerts in the same millisecond get distinct dedupe keys, a retry reuses its key (F-2)", async () => {
+		const d = new SequenceGapDetector({ now: () => 1_000 });
+		d.observe("a", 1);
+		d.observe("a", 3);
+		const keys: string[] = [];
+		await expect(
+			flushSequenceGapAlert(d, async (_subject, _payload, key) => {
+				keys.push(key);
+				throw new Error("enqueue down");
+			}),
+		).rejects.toThrow("enqueue down");
+		await flushSequenceGapAlert(d, async (_subject, _payload, key) => {
+			keys.push(key);
+		});
+		expect(keys[1]).toBe(keys[0]);
+		d.observe("a", 5);
+		await flushSequenceGapAlert(d, async (_subject, _payload, key) => {
+			keys.push(key);
+		});
+		expect(keys).toHaveLength(3);
+		expect(keys[2]).not.toBe(keys[0]);
+		expect(keys[2]?.startsWith("seqgap:1000:1000:")).toBe(true);
+	});
+
 	test("drainAlert clears the uncommitted alert: new gaps peek fresh counts, not the drained alert", () => {
 		const d = new SequenceGapDetector({ now: () => 0 });
 		d.observe("a", 1);

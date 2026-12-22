@@ -40,6 +40,8 @@ interface PendingGap {
 
 interface PeekSnapshot {
 	alert: SequenceGapAlert;
+	/** Monotonic per-detector alert sequence, stamped at peek time so successive windows in the same millisecond dedupe distinctly. */
+	alertSeq: number;
 	entries: Map<string, { entry: PendingGap; gaps: number; missing: number }>;
 	unattributed: PendingGap;
 	unattributedAggregates: number;
@@ -60,6 +62,9 @@ export class SequenceGapDetector {
 	private readonly snapshotOrder: PeekSnapshot[] = [];
 	private readonly liveSnapshots = new Set<PeekSnapshot>();
 	private readonly snapshotByAlert = new WeakMap<object, PeekSnapshot>();
+	/** Alert sequence by alert object, kept past commit so a retried flush derives the same dedupe key for the same alert. */
+	private readonly alertSeqByAlert = new WeakMap<object, number>();
+	private nextAlertSeq = 0;
 	private windowStart: number;
 	/** The alert a flush peeked but has not committed yet, so a retry reuses its window bounds and dedupe key verbatim. */
 	private uncommittedAlert: SequenceGapAlert | null = null;
@@ -114,10 +119,12 @@ export class SequenceGapDetector {
 		// Keyed by the returned alert object (WeakMap), never by counts/timestamps: identical totals at the same
 		// now() from repeated peeks must not collapse into one snapshot whose per-aggregate split another peek
 		// overwrote. Intervening peeks never evict an in-flight snapshot; only the 16-oldest bound prunes.
-		const snapshot: PeekSnapshot = { alert: { ...alert }, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0, evictedGaps: 0, evictedMissing: 0 };
+		const alertSeq = ++this.nextAlertSeq;
+		const snapshot: PeekSnapshot = { alert: { ...alert }, alertSeq, entries, unattributed: { ...this.unattributed }, unattributedAggregates: this.unattributedAggregates, evictedEntries: 0, evictedGaps: 0, evictedMissing: 0 };
 		this.snapshotOrder.push(snapshot);
 		this.liveSnapshots.add(snapshot);
 		this.snapshotByAlert.set(alert, snapshot);
+		this.alertSeqByAlert.set(alert, alertSeq);
 		while (this.snapshotOrder.length > 16) {
 			const oldest = this.snapshotOrder.shift() as PeekSnapshot;
 			this.liveSnapshots.delete(oldest);
@@ -130,6 +137,12 @@ export class SequenceGapDetector {
 	 * window bounds, same dedupe key — even if the clock moved or new gaps arrived since the failed attempt; the new
 	 * gaps are not in its snapshot, so committing it leaves them pending for the next window.
 	 */
+	/** Dedupe key for an alert: window bounds plus its monotonic peek sequence, so successive [t,t] windows stay distinct while a retry of the same alert reuses its key. */
+	alertDedupeKey(alert: SequenceGapAlert): string {
+		const seq = this.alertSeqByAlert.get(alert) ?? this.snapshotByAlert.get(alert)?.alertSeq;
+		return seq === undefined ? `seqgap:${alert.window_start_ms}:${alert.window_end_ms}` : `seqgap:${alert.window_start_ms}:${alert.window_end_ms}:${seq}`;
+	}
+
 	peekUncommittedAlert(): SequenceGapAlert | null {
 		if (this.uncommittedAlert !== null) {
 			// A committed or drained alert is no longer pending: its snapshot is gone (or the totals are).
@@ -254,8 +267,9 @@ export class SequenceGapDetector {
 
 /**
  * Publishes the window's alert, if any, through `publish` (an outbox enqueue or a plane publish). The dedupe key is the
- * window's bounds. The window is committed only after `publish` resolves, so a rejected publish leaves the alert intact
- * for a retried flush. Resolves to the alert sent, or null.
+ * window's bounds plus the alert's monotonic peek sequence (see `alertDedupeKey`), so successive windows flushed in the
+ * same millisecond cannot collide while a retry of the same alert reuses its key. The window is committed only after
+ * `publish` resolves, so a rejected publish leaves the alert intact for a retried flush. Resolves to the alert sent, or null.
  */
 export async function flushSequenceGapAlert(
 	detector: SequenceGapDetector,
@@ -263,7 +277,7 @@ export async function flushSequenceGapAlert(
 ): Promise<SequenceGapAlert | null> {
 	const alert = detector.peekUncommittedAlert();
 	if (alert === null) return null;
-	await publish(SEQUENCE_GAP_SUBJECT, alert, `seqgap:${alert.window_start_ms}:${alert.window_end_ms}`);
+	await publish(SEQUENCE_GAP_SUBJECT, alert, detector.alertDedupeKey(alert));
 	detector.commitAlert(alert);
 	return alert;
 }

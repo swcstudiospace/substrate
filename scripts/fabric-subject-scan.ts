@@ -121,7 +121,7 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 		} else if (kind === ts.SyntaxKind.EqualsToken && assignTarget !== null) {
 			awaitingPrefixValue = true;
 		} else {
-			if (awaitingPrefixValue && kind === ts.SyntaxKind.StringLiteral && scanner.getTokenValue() === PREFIX && assignTarget !== null) prefixVars.add(assignTarget);
+			if (awaitingPrefixValue && (kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral) && scanner.getTokenValue() === PREFIX && assignTarget !== null) prefixVars.add(assignTarget);
 			awaitingPrefixValue = false;
 			// Keep the target across a `: string` (or other keyword type) annotation so a typed prefix
 			// constant (`const P: string = "fabric."; P + suffix`) is tracked like the untyped case.

@@ -147,6 +147,12 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 		expect(scanSubjectLiterals('const P = "fabric."; subject.startsWith(P)')).toEqual([]);
 	});
 
+	test("a no-substitution template prefix constant completed with + is flagged like the string case (F-1)", () => {
+		const dynamic = scanSubjectLiterals("const P = `fabric.`; const s = P + suffix;");
+		expect(dynamic.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+		expect(scanSubjectLiterals("const P = `fabric.`; subject.startsWith(P)")).toEqual([]);
+	});
+
 	test("a prefix constant completed with += is flagged like the + case", () => {
 		const dynamic = scanSubjectLiterals('let P = "fabric."; P += suffix;');
 		expect(dynamic.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
