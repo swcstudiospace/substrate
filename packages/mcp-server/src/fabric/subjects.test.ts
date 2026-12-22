@@ -158,6 +158,15 @@ describe("scanSubjectLiterals (the lint gate's reader)", () => {
 		expect(scanSubjectLiterals('const P: string = "fabric."; subject.startsWith(P)')).toEqual([]);
 	});
 
+	test("a prefix constant interpolated into prose is flagged nowhere: it builds no subject", () => {
+		expect(scanSubjectLiterals('const P = "fabric."; const m = `starting with "${P}"`;')).toEqual([]);
+	});
+
+	test("a prefix constant opening a template is flagged like the + case", () => {
+		const dynamic = scanSubjectLiterals('const P = "fabric."; const s = `${P}alert.anomaly`;');
+		expect(dynamic.map((hit) => literalAllowed(hit.literal))).toEqual([false]);
+	});
+
 	test("every fabric subject literal in non-test source is registered", () => {
 		const offenders: string[] = [];
 		for (const file of sourceFiles()) {

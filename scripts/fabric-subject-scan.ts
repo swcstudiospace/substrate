@@ -68,6 +68,8 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 	};
 	/** Brace depth at each open template placeholder, so the matching `}` is rescanned as template continuation. */
 	const templateDepths: number[] = [];
+	/** Head text of each open template, parallel to `templateDepths`: a prefix-var placeholder only completes a subject when the head is empty or itself starts with the prefix. */
+	const templateHeads: string[] = [];
 	let depth = 0;
 	let previous: ts.SyntaxKind | null = null;
 	/** A bare `"fabric."` string waiting to see whether a `+` follows it. */
@@ -96,11 +98,16 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 			pendingBare = null;
 		}
 		if (pendingPrefixVar !== null) {
-			// `P + suffix`, `P += suffix`, and a bare placeholder `${P}...` (closed by TemplateTail/TemplateMiddle)
+			// `P + suffix`, `P += suffix`, and a subject-building placeholder `${P}...` (closed by TemplateTail/TemplateMiddle)
 			// all complete the prefix dynamically; the template head/tail text does not contain P. The one exception
 			// is `${P}>`: completed only by `>` it is the exempt stream wildcard `fabric.>`, not a bare-prefix subject.
+			// A placeholder in prose (head neither empty nor starting with the prefix, e.g. an error message naming
+			// the prefix) builds no subject and is not flagged.
+			const head = templateHeads[templateHeads.length - 1];
+			const subjectTemplate = head === undefined || head === "" || head.startsWith(PREFIX);
 			const streamWildcardTail = kind === ts.SyntaxKind.TemplateTail && scanner.getTokenValue() === ">";
-			if (!streamWildcardTail && (kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken || kind === ts.SyntaxKind.TemplateTail || kind === ts.SyntaxKind.TemplateMiddle)) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
+			const completes = kind === ts.SyntaxKind.PlusToken || kind === ts.SyntaxKind.PlusEqualsToken || ((kind === ts.SyntaxKind.TemplateTail || kind === ts.SyntaxKind.TemplateMiddle) && subjectTemplate);
+			if (!streamWildcardTail && completes) found.push({ literal: PREFIX, line: lineOf(pendingPrefixVar) });
 			pendingPrefixVar = null;
 		}
 		if (kind === ts.SyntaxKind.Identifier && previous === ts.SyntaxKind.ColonToken) {
@@ -129,8 +136,10 @@ export function scanSubjectLiterals(text: string): SubjectLiteral[] {
 		} else if (kind === ts.SyntaxKind.TemplateHead) {
 			templateDepths.push(depth);
 			const value = scanner.getTokenValue();
+			templateHeads.push(value);
 			if (value.startsWith(PREFIX)) found.push({ literal: value, line: lineOf(start) });
 		}
+		if (kind === ts.SyntaxKind.TemplateTail) templateHeads.pop();
 		previous = kind;
 	}
 	return found;
