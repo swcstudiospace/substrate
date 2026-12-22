@@ -79,6 +79,13 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("none-loopback");
 	});
 
+	test("a configured store with an absent/null endpoint class reads unknown egress, never unconfigured", () => {
+		const rows = residencyInventory(healthyFacts({ endpoints: {}, anda: { endpointClass: null, version: null, latencyMs: null, lifecycle: "unconfigured" }, hindsightEndpoint: null, lightragEndpoint: null }));
+		expect(rows.find((row) => row.resource === "greptime")?.egress).toBe("unknown");
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+	});
+
 	test("proxy egress reads the proxy's own class: a direct sibling stays tailscale, all-loopback leaves it unconfigured", () => {
 		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "proxy", postgres: "direct", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
 		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "loopback", postgres: "loopback", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("unconfigured");
@@ -185,12 +192,13 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 });
 
 describe("audit records for bare probe successes (XFD-88)", () => {
-	test("outcome:'probed' wins over a carried value; bare probe is probed-ok, valued/non-probed call is succeeded", () => {
+	test("a carried value means a succeeded call even with outcome:'probed'; a valueless ok is a probed-ok", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "probed-ok" });
-		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "probed-ok" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });
-		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
+		expect(auditRecordForResult("nats", { ok: true, value: 1, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
+		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "probed-ok" });
 	});
 });
 
@@ -257,8 +265,8 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged })[0]?.gateState).toBe("blocked-per-plane-flag");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: true } })[0]?.gateState).toBe("candidate");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: false } })[0]?.gateState).toBe("blocked-per-plane-flag");
-		// gate 'none' with a TTL is contradictory: never an ungated candidate.
-		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("no-ttl");
+		// gate 'none' with a TTL is contradictory: blocked-no-gate surfaces it, never masked as no-ttl or a candidate.
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
 	});
 
 	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {

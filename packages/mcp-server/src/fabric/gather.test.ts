@@ -102,6 +102,12 @@ describe("gatherFabricFacts", () => {
 		expect(buildFabricStatus(facts).showback).toEqual(facts.showback);
 	});
 
+	test("a gathered empty plane snapshot map still carries showback: [] (absence means not gathered)", async () => {
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
+		expect(facts.planes).toEqual([]);
+		expect(facts.showback).toEqual([]);
+	});
+
 	test("every plane that answers reports its real state", async () => {
 		const facts = await gatherFabricFacts(sources());
 		expect(facts.checkedAt).toBe(NOW);
@@ -216,6 +222,10 @@ describe("gatherFabricFacts", () => {
 		const absent = await gatherFabricFacts(sources());
 		expect(absent.hindsightEndpoint).toBeUndefined();
 		expect(absent.lightragEndpoint).toBeUndefined();
+		// Configured but unclassified (null class from an unparseable/absent URL): unknown, never unconfigured/direct.
+		const unclassified = await gatherFabricFacts({ ...base, config: { ...base.config, hindsightEndpoint: null, lightragEndpoint: null } });
+		expect(residencyInventory(unclassified).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(residencyInventory(unclassified).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 	});
 
 	test("an unconfigured TEI is unconfigured and has no detail", async () => {

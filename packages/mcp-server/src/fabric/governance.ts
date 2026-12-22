@@ -121,12 +121,18 @@ export interface ResidencyRow {
  */
 export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	const egressByResource = new Map<FabricResourceName, EgressClass>();
-	for (const plane of DB_PLANES) egressByResource.set(RESOURCE_OF_PLANE[plane], egressOf(facts.endpoints[plane]));
-	egressByResource.set("tei", egressOf(facts.tei.endpointClass));
-	egressByResource.set("anda", egressOf(facts.anda.endpointClass));
-	egressByResource.set("databend", egressOf(facts.databend.endpointClass));
-	if (facts.hindsightEndpoint !== undefined) egressByResource.set("hindsight", egressOf(facts.hindsightEndpoint));
-	if (facts.lightragEndpoint !== undefined) egressByResource.set("lightrag", egressOf(facts.lightragEndpoint));
+	// Only a named (non-null) class sets egress here. A configured store whose class is absent/null
+	// (never named by the boot, or unclassifiable at config time) falls through to the configured
+	// fallback below and reads `unknown`, never an invented `unconfigured`/`direct-internet`.
+	const setIfNamed = (resource: FabricResourceName, endpointClass: EndpointClass | null | undefined) => {
+		if (endpointClass !== undefined && endpointClass !== null) egressByResource.set(resource, egressOf(endpointClass));
+	};
+	for (const plane of DB_PLANES) setIfNamed(RESOURCE_OF_PLANE[plane], facts.endpoints[plane]);
+	setIfNamed("tei", facts.tei.endpointClass);
+	setIfNamed("anda", facts.anda.endpointClass);
+	setIfNamed("databend", facts.databend.endpointClass);
+	setIfNamed("hindsight", facts.hindsightEndpoint);
+	setIfNamed("lightrag", facts.lightragEndpoint);
 	// The proxy's own endpoint class is `proxy` (egress `tailscale`) only while some data plane actually rides it;
 	// a direct sibling does not make the proxy direct-internet, and all-loopback planes leave the proxy unconfigured.
 	if (DB_PLANES.some((plane) => facts.endpoints[plane] === "proxy")) egressByResource.set("tailscale-proxy", egressOf("proxy"));
@@ -167,11 +173,10 @@ export interface PlaneAuditRecord {
 /** The audit record for one settled plane call or probe. Pure. A bare successful probe (`{ ok: true }`, no `outcome`/`value`) also reads `probed-ok`. */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
 	if (result.ok) {
-		// An explicit `outcome: "probed"` is the probe discriminant and wins over a carried `value`:
-		// a probe that returns a value is still a probe, never a succeeded call.
-		if ("outcome" in result && result.outcome === "probed") return { plane, outcome: "probed-ok" };
+		// The discriminant is `value`, not `outcome`: a call result carries a value (even when it also
+		// carries outcome:"probed"), a probe result never does. Value wins, so a succeeded call that
+		// happens to carry a probe outcome is still `succeeded`, never `probed-ok`.
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		if ("outcome" in result) return { plane, outcome: "succeeded" };
 		return { plane, outcome: "probed-ok" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
@@ -242,7 +247,7 @@ export interface ExpiryCandidate {
 }
 
 /** The gate state of one candidate in a dry run. */
-export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "blocked-per-plane-flag" | "no-ttl" | "not-expired";
+export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "blocked-per-plane-flag" | "blocked-no-gate" | "no-ttl" | "not-expired";
 
 /** Optional dry-run inputs: per-plane flag state for `per-plane-flag` gates (absent means every such gate is blocked), and a retention table override for callers modelling a future plane. */
 export interface DryRunExpiryOptions {
@@ -294,12 +299,13 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
 			} else if (row.gate === "ledger-archive") {
 				gateState = "candidate";
-			} else if (row.gate !== "none") {
+			} else if (row.gate === "none") {
+				// `none` with a parseable TTL is contradictory (no gate guards expiry): surface the
+				// misconfiguration as blocked, never mask it as `no-ttl` and never an ungated candidate.
+				gateState = "blocked-no-gate";
+			} else {
 				// An unrecognised gate is never consulted implicitly: fail closed.
 				gateState = "blocked-per-plane-flag";
-			} else {
-				// `none` with a TTL is contradictory (no gate guards expiry): never an ungated candidate.
-				gateState = "no-ttl";
 			}
 		}
 		return { plane: candidate.plane, id: candidate.id, ageDays: candidate.ageDays, gateState, deletes: false };

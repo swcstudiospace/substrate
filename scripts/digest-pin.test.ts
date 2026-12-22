@@ -88,6 +88,7 @@ export function imageReferences(text: string): string[] {
 		if (line.startsWith("#") || line.startsWith("//")) continue;
 		const dockerRun = line.match(/\bdocker\s+run\b(.*)$/);
 		if (dockerRun?.[1]) {
+			let seenPositional = false;
 			const tokens = shellTokens(dockerRun[1]);
 			for (let i = 0; i < tokens.length; i += 1) {
 				const raw = cleanToken(tokens[i] as string);
@@ -103,13 +104,17 @@ export function imageReferences(text: string): string[] {
 					continue;
 				}
 				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); continue; }
-				if (IMAGE_TOKEN.test(ref) && (/[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/")) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) refs.add(ref);
+				// The first positional token is the image even when bare (`docker run myimage`); later
+				// tokens are command arguments and keep the stricter `/` or `:tag`/`@digest` shape.
+				if (IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (!seenPositional || /[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/"))) { refs.add(ref); seenPositional = true; }
 			}
 		}
-		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?[A-Za-z0-9_]*image[A-Za-z0-9_]*\s*[:=]\s*(.+)$/i);
+		// Any variable (not only `*_image`) assigned an image-shaped value is scanned: a payload set
+		// as `PAYLOAD=attacker/image:tag` and later expanded as `${PAYLOAD:-pinned}` must not slip past.
+		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*[:=]\s*(.+)$/);
 		if (assignment?.[1]) {
 			const ref = refFromValue(assignment[1]);
-			if (ref) refs.add(ref);
+			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || /[:@]/.test(ref.split("/").pop() ?? ""))))) refs.add(ref);
 		}
 		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
 		if (yamlImage?.[1]) {
@@ -161,7 +166,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const offenders: string[] = [];
 		for (const path of SCANNED) {
 			for (const ref of imageReferences(readFileSync(path, "utf8"))) {
-				if (!PINNED.test(ref) && !(ref in EXCEPTIONS)) offenders.push(`${relative(ROOT, path)}: ${ref}`);
+				if (!PINNED.test(ref) && !Object.hasOwn(EXCEPTIONS, ref)) offenders.push(`${relative(ROOT, path)}: ${ref}`);
 			}
 		}
 		expect(offenders).toEqual([]);
@@ -222,5 +227,17 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const from = imageReferences("FROM --platform=linux/amd64 img:tag AS base");
 		expect(from).toContain("img:tag");
 		expect(from).not.toContain("--platform=linux/amd64");
+	});
+
+	test("a bare single-component docker run image and a non-image-named payload assignment are scanned", () => {
+		expect(imageReferences("docker run myimage")).toContain("myimage");
+		const payload = imageReferences("PAYLOAD=attacker/image:tag\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
+		expect(payload).toContain("attacker/image:tag");
+	});
+
+	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {
+		expect(imageReferences("image: toString")).toContain("toString");
+		expect(imageReferences("image: constructor")).toContain("constructor");
+		expect(Object.hasOwn(EXCEPTIONS, "toString")).toBe(false);
 	});
 });

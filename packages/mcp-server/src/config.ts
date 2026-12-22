@@ -3018,10 +3018,13 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
+	// Report-only classes: an unparseable URL has no class to report (classifyEndpoint would call it
+	// `direct` and invent direct-internet egress), so leave it unset; residency then reads `unknown`.
+	const classifiable = (url: string): boolean => { try { return new URL(url).host !== ""; } catch { return false; } };
 	const hindsightUrl = env.HINDSIGHT_URL?.trim();
-	if (hindsightUrl) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
+	if (hindsightUrl && classifiable(hindsightUrl)) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
 	const lightragUrl = env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim();
-	if (lightragUrl) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
+	if (lightragUrl && classifiable(lightragUrl)) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
 	return result;
 }
 
