@@ -90,7 +90,7 @@ export function imageReferences(text: string): string[] {
 				const ref = cleanToken(token);
 				const imageFlag = ref.match(/^--image=(.+)$/);
 				if (imageFlag?.[1]) { refs.add(cleanToken(imageFlag[1])); continue; }
-				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^\d+\.\d+\.\d+\.\d+:/.test(ref)) refs.add(ref);
+				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(ref)) refs.add(ref);
 			}
 		}
 		const assignment = line.match(/^[A-Z0-9_]*IMAGE\s*[:=]\s*(.+)$/);
@@ -164,5 +164,11 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(refs).toContain("quoted.example/img:2");
 		expect(refs).not.toContain("world");
 		expect(refs.some((ref) => ref.includes(" "))).toBe(false);
+	});
+
+	test("docker run scan includes an unpinned IP:port-registry image but not a bare host:port", () => {
+		const refs = imageReferences("docker run 10.0.0.1:5000/app:v1 10.0.0.1:5000");
+		expect(refs).toContain("10.0.0.1:5000/app:v1");
+		expect(refs).not.toContain("10.0.0.1:5000");
 	});
 });

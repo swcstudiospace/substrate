@@ -215,6 +215,12 @@ export const RETENTION_TABLE: readonly RetentionRow[] = [
 	{ plane: "redpanda", ttl: null, gate: "none" },
 	{ plane: "clickhouse", ttl: null, gate: "none" },
 	{ plane: "nats", ttl: null, gate: "none" },
+	{ plane: "lightrag", ttl: null, gate: "none" },
+	{ plane: "hindsight", ttl: null, gate: "none" },
+	{ plane: "anda", ttl: null, gate: "none" },
+	{ plane: "tei", ttl: null, gate: "none" },
+	{ plane: "tailscale-proxy", ttl: null, gate: "none" },
+	{ plane: "corpus", ttl: null, gate: "none" },
 ];
 
 /** One expiry candidate as injected by the caller: a plane, an id and its age in days. */

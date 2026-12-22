@@ -203,6 +203,15 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 	test("the table names a TTL and gate per plane that exists, ledger behind the archive gate", () => {
 		expect(RETENTION_TABLE.find((row) => row.plane === "greptime")).toEqual({ plane: "greptime", ttl: "180d", gate: "ledger-archive" });
 		expect(RETENTION_TABLE.find((row) => row.plane === "timescaledb-index")?.gate).toBe("per-plane-flag");
+		for (const resource of FABRIC_RESOURCES) {
+			const row = RETENTION_TABLE.find((entry) => entry.plane === resource);
+			expect(row, `RETENTION_TABLE row for ${resource}`).toBeDefined();
+			expect(["ledger-archive", "per-plane-flag", "none"]).toContain(row?.gate);
+			expect(row?.ttl === null || typeof row?.ttl === "string").toBe(true);
+		}
+		for (const plane of ["lightrag", "hindsight", "anda", "tei", "tailscale-proxy", "corpus"]) {
+			expect(RETENTION_TABLE.find((row) => row.plane === plane)).toEqual({ plane, ttl: null, gate: "none" });
+		}
 	});
 
 	test("fabric names and retention aliases reach the same row, and only an old proposed day is a candidate", () => {

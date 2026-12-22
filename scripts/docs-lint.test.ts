@@ -165,8 +165,18 @@ describe("the committed documents", () => {
 		const red = readFileSync(join(REPO_ROOT, "docs/runbooks/substrate-red.md"), "utf8");
 		expect(red).toContain("(fabric-plane-outages.md)");
 		const runbook = readFileSync(join(REPO_ROOT, "docs/runbooks/fabric-plane-outages.md"), "utf8");
-		for (const plane of ["Qdrant", "Redpanda", "ClickHouse", "NATS", "Databend", "Hindsight", "LightRAG"]) {
+		for (const plane of ["Qdrant", "Redpanda", "ClickHouse", "NATS", "Databend", "Hindsight", "LightRAG", "TEI", "Dragonfly", "Greptime", "TimescaleDB"]) {
 			expect(runbook).toContain(plane);
+		}
+		// Row-specific fragments (not just the scope sentence) so deleting a detection row fails here.
+		for (const row of [
+			"TEI (embeddings) | `resources[]` entry `tei`",
+			"Dragonfly (cache) | `resources[]` entry `dragonfly`",
+			"Greptime (ledger) | `resources[]` entry `greptime`",
+			"TimescaleDB (index) | `resources[]` entry `timescaledb-index`",
+			"Dragonfly / TEI / Greptime / TimescaleDB",
+		]) {
+			expect(runbook).toContain(row);
 		}
 		// Built from parts: the store lock forbids naming the Hindsight env prefix outside the MCP server.
 		for (const flag of ["SUBSTRATE_QDRANT=off", "SUBSTRATE_REDPANDA=off", "SUBSTRATE_CLICKHOUSE=off", "SUBSTRATE_NATS=off", "DATABEND_URL", `${"HIND"}SIGHT_URL`, "LIGHTRAG_URL"]) {
