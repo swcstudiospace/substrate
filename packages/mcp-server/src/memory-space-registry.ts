@@ -10,7 +10,7 @@
  * the shared space; an unmapped bank or space reaches nothing.
  */
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
-import { bankForSurface, type HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, hindsightBankPrefixFromEnv, type HindsightConfig } from "./planes/hindsight.ts";
 
 /** One registry row: a surface, its bank (null only for shared), and its space. */
 export interface SpaceMapping {
@@ -113,6 +113,20 @@ export function driftReport(
 		unmappedSpaces,
 		clean: mismatched.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
 	};
+}
+
+/**
+ * Drift report with the bank prefix read from the environment. This is the seam operator scripts use:
+ * `planes/hindsight` stays reachable only through substrate-mcp (store-lock), so scripts must not import it.
+ */
+export function driftReportFromEnv(
+	registry: SpaceRegistry,
+	surfaces: readonly string[],
+	observedBanks: readonly string[] = [],
+	observedSpaces: readonly string[] = [],
+	env: Record<string, string | undefined> = process.env,
+): SpaceDrift {
+	return driftReport(registry, surfaces, { bankPrefix: hindsightBankPrefixFromEnv(env) }, observedBanks, observedSpaces);
 }
 
 /** The Anda space a Hindsight bank maps to, or null when the bank is unmapped (default-deny). */

@@ -10,8 +10,7 @@
  * registry row (unmapped = default-deny unreachable). Exit 0 = clean,
  * 1 = drift, 2 = usage.
  */
-import { driftReport, parseSpaceRegistry } from "../packages/mcp-server/src/memory-space-registry.ts";
-import { hindsightBankPrefixFromEnv } from "../packages/mcp-server/src/planes/hindsight.ts";
+import { driftReportFromEnv, parseSpaceRegistry } from "../packages/mcp-server/src/memory-space-registry.ts";
 import { SURFACES } from "../packages/mcp-server/src/types.ts";
 
 const args = Bun.argv.slice(2);
@@ -27,7 +26,7 @@ if (unknown.length > 0 || duplicated) {
 	process.exit(2);
 }
 const raw: unknown = await Bun.file(new URL("../packages/mcp-server/src/memory-space-registry.json", import.meta.url)).json();
-const report = driftReport(parseSpaceRegistry(raw), SURFACES, { bankPrefix: hindsightBankPrefixFromEnv() }, csv("--banks"), csv("--spaces"));
+const report = driftReportFromEnv(parseSpaceRegistry(raw), SURFACES, csv("--banks"), csv("--spaces"));
 for (const row of report.mismatched) {
 	console.log(`mismatched ${row.surface}: registry bank=${row.foundBank} space=${row.foundSpace}, derived bank=${row.expectedBank} space=${row.expectedSpace}`);
 }
