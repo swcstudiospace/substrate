@@ -1,0 +1,212 @@
+/**
+ * Security, governance and cost report rows (phase 137, XFD-85…90): per-plane
+ * usage showback (counts and bytes only — currency is never computed here),
+ * the data-residency inventory over the existing store registry, audit-record
+ * completeness for plane calls, and the retention table with a dry-run expiry
+ * listing. Every builder is pure and report-only: nothing is priced, routed,
+ * deleted or sent. The router-matrix leg of the residency inventory (XFD-22,
+ * phase 131) is parked, so egress is read from the endpoint classes the boot
+ * already names, not from a placement policy.
+ */
+import type { EndpointClass } from "../db-endpoints.ts";
+import { LEDGER_TTL, type RetentionPlan } from "../loop-retention.ts";
+import type { PlaneCallResult, PlaneProbeResult, PlaneSnapshot } from "../planes/plane-kit.ts";
+import { DB_PLANES, FABRIC_RESOURCES, RESOURCE_OF_PLANE, type FabricFacts, type FabricResourceName } from "./types.ts";
+
+/** One plane's usage reading: requests served, and bytes in each direction when measured. */
+export interface ShowbackReading {
+	plane: string;
+	requests: number;
+	bytesIn: number | null;
+	bytesOut: number | null;
+}
+
+/**
+ * One showback row: counts and bytes, never a price. `priced` is the literal
+ * `false` so a reader can prove no currency math reached this surface; an
+ * unmeasured count is `null`, never a fabricated zero.
+ */
+export interface ShowbackRow {
+	plane: string;
+	requests: number | null;
+	bytesIn: number | null;
+	bytesOut: number | null;
+	priced: false;
+}
+
+function countOrNull(value: number | null): number | null {
+	return value !== null && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+}
+
+/** The showback row for one reading. Pure. */
+export function showbackRow(reading: ShowbackReading): ShowbackRow {
+	return {
+		plane: reading.plane,
+		requests: countOrNull(reading.requests),
+		bytesIn: countOrNull(reading.bytesIn),
+		bytesOut: countOrNull(reading.bytesOut),
+		priced: false,
+	};
+}
+
+/** Showback rows for every reading, in input order. Pure. */
+export function buildShowbackRows(readings: readonly ShowbackReading[]): ShowbackRow[] {
+	return readings.map(showbackRow);
+}
+
+/**
+ * The showback row a plane snapshot already counts: every settled call is a
+ * request, and bytes stay `null` because the snapshot measures none. Pure.
+ */
+export function showbackRowFromSnapshot(plane: string, snapshot: PlaneSnapshot): ShowbackRow {
+	return showbackRow({ plane, requests: snapshot.succeeded + snapshot.failed + snapshot.skipped, bytesIn: null, bytesOut: null });
+}
+
+// ── Data-residency inventory (XFD-86, minimal) ──────────────────────────────
+
+/** Whether a store holds the only copy of its data (`authoritative`) or a rebuildable mirror (`derived`). */
+export type StoreClass = "authoritative" | "derived";
+
+/**
+ * The classification of every row of the existing store registry
+ * (`FABRIC_RESOURCES`): the ledger and the index hold state nothing else can
+ * rebuild; the cache, the mirrored planes and the warehouse are derived.
+ */
+export const STORE_CLASSIFICATION: Readonly<Record<FabricResourceName, StoreClass>> = {
+	dragonfly: "derived",
+	"timescaledb-index": "authoritative",
+	greptime: "authoritative",
+	lightrag: "derived",
+	hindsight: "derived",
+	anda: "derived",
+	tei: "derived",
+	databend: "derived",
+	"tailscale-proxy": "derived",
+	corpus: "derived",
+};
+
+/** Where data of one endpoint class can leave the host. */
+export type EgressClass = "none-loopback" | "tailscale" | "direct-internet" | "unconfigured";
+
+/** The egress class of an endpoint class. Pure. */
+export function egressOf(endpointClass: EndpointClass | null | undefined): EgressClass {
+	if (endpointClass === undefined || endpointClass === null) return "unconfigured";
+	if (endpointClass === "loopback") return "none-loopback";
+	if (endpointClass === "proxy") return "tailscale";
+	return "direct-internet";
+}
+
+/** One store in the residency inventory: its class, its resource and where its data can egress. */
+export interface ResidencyRow {
+	resource: FabricResourceName;
+	storeClass: StoreClass;
+	egress: EgressClass;
+}
+
+/**
+ * The residency inventory over the existing registry: one row per fabric
+ * resource, classified authoritative/derived, with the egress its configured
+ * endpoint class allows (`unconfigured` while no endpoint is set). The
+ * router-matrix leg (placement by XFD-22) is parked; this reads only the
+ * endpoint classes the boot already gathered. Pure.
+ */
+export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
+	const egressByResource = new Map<FabricResourceName, EgressClass>();
+	for (const plane of DB_PLANES) egressByResource.set(RESOURCE_OF_PLANE[plane], egressOf(facts.endpoints[plane]));
+	egressByResource.set("tei", egressOf(facts.tei.endpointClass));
+	egressByResource.set("anda", egressOf(facts.anda.endpointClass));
+	egressByResource.set("databend", egressOf(facts.databend.endpointClass));
+	return FABRIC_RESOURCES.map((resource) => ({
+		resource,
+		storeClass: STORE_CLASSIFICATION[resource],
+		egress: egressByResource.get(resource) ?? "unconfigured",
+	}));
+}
+
+// ── Audit-record completeness (XFD-88) ──────────────────────────────────────
+
+/** The closed outcome vocabulary of a plane audit record. No other value reaches an audit record. A failed probe reads as its `failed-*` outcome, like a failed call. */
+export const AUDIT_OUTCOMES = ["succeeded", "skipped-off", "failed-timeout", "failed-error", "failed-breaker-open", "probed-ok"] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+
+/**
+ * One audit record: a plane name and a closed outcome. That is the whole
+ * shape by construction, so no URL, key, payload or error text can reach it.
+ */
+export interface PlaneAuditRecord {
+	plane: string;
+	outcome: AuditOutcome;
+}
+
+/** The audit record for one settled plane call or probe. Pure. */
+export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult): PlaneAuditRecord {
+	if (result.ok) return { plane, outcome: "outcome" in result && result.outcome === "probed" ? "probed-ok" : "succeeded" };
+	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
+	if (result.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
+	return { plane, outcome: result.reason === "timeout" ? "failed-timeout" : "failed-error" };
+}
+
+// ── Retention table and dry-run expiry (XFD-89) ─────────────────────────────
+
+/** What must hold before a plane's expiry may even be proposed. */
+export type RetentionGate = "ledger-archive" | "per-plane-flag" | "none";
+
+/** One row of the retention table: a plane, its TTL when one is enforced, and its gate. */
+export interface RetentionRow {
+	plane: string;
+	/** The enforced TTL, or `null` while the plane expires nothing. */
+	ttl: string | null;
+	gate: RetentionGate;
+}
+
+/**
+ * The retention table per plane that exists on main. The ledger expires at
+ * `LEDGER_TTL` only behind the verified-archive gate; the index sweeps only
+ * under its own flag; every other plane here expires nothing in code.
+ */
+export const RETENTION_TABLE: readonly RetentionRow[] = [
+	{ plane: "ledger", ttl: LEDGER_TTL, gate: "ledger-archive" },
+	{ plane: "index", ttl: null, gate: "per-plane-flag" },
+	{ plane: "dragonfly", ttl: null, gate: "none" },
+	{ plane: "databend", ttl: null, gate: "none" },
+	{ plane: "qdrant", ttl: null, gate: "none" },
+	{ plane: "redpanda", ttl: null, gate: "none" },
+	{ plane: "clickhouse", ttl: null, gate: "none" },
+	{ plane: "nats", ttl: null, gate: "none" },
+];
+
+/** One expiry candidate as injected by the caller: a plane, an id and its age in days. */
+export interface ExpiryCandidate {
+	plane: string;
+	id: string;
+	ageDays: number;
+}
+
+/** The gate state of one candidate in a dry run. */
+export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "no-ttl";
+
+/** One dry-run expiry row. `deletes` is the literal `false`: a dry run deletes nothing. */
+export interface ExpiryRow {
+	plane: string;
+	id: string;
+	ageDays: number;
+	gateState: ExpiryGateState;
+	deletes: false;
+}
+
+/**
+ * The dry-run expiry listing for `candidates` against the ledger retention
+ * plan: ledger candidates are `candidate` only when the plan proposes the
+ * TTL (verified archive covering every expiring day), otherwise
+ * `blocked-archive-gate`; a plane with no TTL reads `no-ttl`. Nothing is
+ * deleted and no delete callback exists to call. Pure.
+ */
+export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan: RetentionPlan): ExpiryRow[] {
+	const ttlByPlane = new Map(RETENTION_TABLE.map((row) => [row.plane, row.ttl]));
+	return candidates.map((candidate) => {
+		const ttl = ttlByPlane.get(candidate.plane);
+		const gateState: ExpiryGateState =
+			ttl === null || ttl === undefined ? "no-ttl" : ledgerPlan.setTtlProposed ? "candidate" : "blocked-archive-gate";
+		return { plane: candidate.plane, id: candidate.id, ageDays: candidate.ageDays, gateState, deletes: false };
+	});
+}

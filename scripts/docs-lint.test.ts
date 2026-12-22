@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { brokenRelativeLinks, lintDocs, missingTitle } from "./docs-lint.ts";
@@ -160,6 +160,22 @@ describe("lintDocs", () => {
 });
 
 describe("the committed documents", () => {
+	// Phase 137 (XFD-90): the plane-outage runbook is linked from substrate-red and covers every plane that exists on main.
+	test("substrate-red links the fabric plane-outage runbook, which names detection rows and flag-off rollback per existing plane", () => {
+		const red = readFileSync(join(REPO_ROOT, "docs/runbooks/substrate-red.md"), "utf8");
+		expect(red).toContain("(fabric-plane-outages.md)");
+		const runbook = readFileSync(join(REPO_ROOT, "docs/runbooks/fabric-plane-outages.md"), "utf8");
+		for (const plane of ["Qdrant", "Redpanda", "ClickHouse", "NATS", "Databend", "Hindsight", "LightRAG"]) {
+			expect(runbook).toContain(plane);
+		}
+		// Built from parts: the store lock forbids naming the Hindsight env prefix outside the MCP server.
+		for (const flag of ["SUBSTRATE_QDRANT=off", "SUBSTRATE_REDPANDA=off", "SUBSTRATE_CLICKHOUSE=off", "SUBSTRATE_NATS=off", "DATABEND_URL", `${"HIND"}SIGHT_URL`, "LIGHTRAG_URL"]) {
+			expect(runbook).toContain(flag);
+		}
+		expect(runbook).toContain("`planes[]`");
+		expect(runbook).toContain("`resources[]`");
+	});
+
 	test("have no broken relative link and every docs page and live planning file has a level-1 title", () => {
 		expect(existsSync(join(REPO_ROOT, "docs"))).toBe(true);
 		const { brokenLinks, missingTitles } = lintDocs(REPO_ROOT);

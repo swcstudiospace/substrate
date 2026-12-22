@@ -1,0 +1,187 @@
+/**
+ * Phase 137 (XFD-85…90): showback rows carry counts/bytes and never a price,
+ * the residency inventory classifies every store in the existing registry,
+ * every plane call over the fakes leaves an audit record in the closed outcome
+ * vocabulary with no secret text, and the retention dry run lists candidates
+ * with their gate state while deleting nothing.
+ */
+import { describe, expect, test } from "bun:test";
+import { planRetention } from "../loop-retention.ts";
+import { createFakeClickHousePort, ClickHousePlane } from "../planes/clickhouse.ts";
+import { createFakeQdrantPort, QdrantPlane } from "../planes/qdrant.ts";
+import { createFakeRedpandaPort, RedpandaPlane } from "../planes/redpanda.ts";
+import { NatsPlane, type NatsPort } from "../planes/nats.ts";
+import { FakeGate } from "../planes/plane-kit.ts";
+import { healthyFacts, unconfiguredFacts } from "./fixtures.ts";
+import {
+	AUDIT_OUTCOMES,
+	auditRecordForResult,
+	buildShowbackRows,
+	dryRunExpiry,
+	egressOf,
+	RETENTION_TABLE,
+	residencyInventory,
+	STORE_CLASSIFICATION,
+	showbackRow,
+	showbackRowFromSnapshot,
+} from "./governance.ts";
+import { FABRIC_RESOURCES } from "./types.ts";
+
+describe("showback rows (XFD-85)", () => {
+	test("counts and bytes appear, and the row is never priced", () => {
+		expect(buildShowbackRows([{ plane: "qdrant", requests: 12, bytesIn: 400, bytesOut: 900 }])).toEqual([
+			{ plane: "qdrant", requests: 12, bytesIn: 400, bytesOut: 900, priced: false },
+		]);
+	});
+
+	test("an unmeasured or impossible count is null, never a fabricated zero or price", () => {
+		const row = showbackRow({ plane: "nats", requests: Number.NaN, bytesIn: -1, bytesOut: null });
+		expect(row).toEqual({ plane: "nats", requests: null, bytesIn: null, bytesOut: null, priced: false });
+		expect(Object.keys(row).sort()).toEqual(["bytesIn", "bytesOut", "plane", "priced", "requests"]);
+	});
+
+	test("a plane snapshot counts every settled call as a request and measures no bytes", async () => {
+		const plane = new QdrantPlane({ mode: "shadow", port: createFakeQdrantPort() });
+		await plane.getCollection("c");
+		expect(showbackRowFromSnapshot("qdrant", plane.snapshot())).toEqual({
+			plane: "qdrant",
+			requests: 1,
+			bytesIn: null,
+			bytesOut: null,
+			priced: false,
+		});
+	});
+});
+
+describe("residency inventory (XFD-86 minimal)", () => {
+	test("every store in the existing registry is classified, and the ledger and index are authoritative", () => {
+		const rows = residencyInventory(healthyFacts());
+		expect(rows.map((row) => row.resource)).toEqual([...FABRIC_RESOURCES]);
+		for (const row of rows) expect(STORE_CLASSIFICATION[row.resource]).toBe(row.storeClass);
+		expect(rows.find((row) => row.resource === "greptime")).toMatchObject({ storeClass: "authoritative", egress: "tailscale" });
+		expect(rows.find((row) => row.resource === "timescaledb-index")).toMatchObject({ storeClass: "authoritative", egress: "none-loopback" });
+		expect(rows.find((row) => row.resource === "databend")).toMatchObject({ storeClass: "derived", egress: "none-loopback" });
+	});
+
+	test("an unconfigured store egresses nowhere, and a direct endpoint is direct-internet", () => {
+		expect(residencyInventory(unconfiguredFacts()).every((row) => row.egress === "unconfigured")).toBe(true);
+		expect(egressOf("direct")).toBe("direct-internet");
+		expect(egressOf(undefined)).toBe("unconfigured");
+	});
+});
+
+describe("audit-record completeness over the plane fakes (XFD-88)", () => {
+	const rigs = [
+		{
+			name: "qdrant",
+			make: (mode: "off" | "shadow") => {
+				const port = createFakeQdrantPort();
+				const plane = new QdrantPlane({ mode, port, deadlineMs: 25 });
+				return { plane, port, call: () => plane.getCollection("c") };
+			},
+		},
+		{
+			name: "redpanda",
+			make: (mode: "off" | "shadow") => {
+				const port = createFakeRedpandaPort();
+				const plane = new RedpandaPlane({ mode, port, deadlineMs: 25 });
+				return { plane, port, call: () => plane.publish("fabric-x", { key: "k", value: "v", dedupeKey: "d" }) };
+			},
+		},
+		{
+			name: "clickhouse",
+			make: (mode: "off" | "shadow") => {
+				const port = createFakeClickHousePort();
+				const plane = new ClickHousePlane({ mode, port, deadlineMs: 25 });
+				return { plane, port, call: () => plane.insertRows("substrate_t", [{ a: 1 }]) };
+			},
+		},
+		{
+			name: "nats",
+			make: (mode: "off" | "shadow") => {
+				const gate = new FakeGate();
+				const port: NatsPort = {
+					publish: () => gate.gate(),
+					pull: async () => {
+						await gate.gate();
+						return [];
+					},
+					probe: () => gate.gate(),
+					close: async () => {},
+				};
+				const plane = new NatsPlane({ mode, port, deadlineMs: 25 });
+				return { plane, port: gate, call: () => plane.publish("fabric.a.b", { key: "k", value: "v" }, { dedupeKey: "d" }) };
+			},
+		},
+	];
+
+	for (const { name, make } of rigs) {
+		test(`${name}: succeeded, failed-error, failed-timeout and skipped-off each leave a closed-vocabulary record with no error text`, async () => {
+			const records: string[] = [];
+			const record = (result: unknown) => {
+				const row = auditRecordForResult(name, result as Parameters<typeof auditRecordForResult>[1]);
+				expect(AUDIT_OUTCOMES).toContain(row.outcome);
+				expect(Object.keys(row).sort()).toEqual(["outcome", "plane"]);
+				records.push(JSON.stringify(row));
+				return row;
+			};
+
+			const on = make("shadow");
+			expect(record(await on.call()).outcome).toBe("succeeded");
+			on.port.failNext(1);
+			expect(record(await on.call()).outcome).toBe("failed-error");
+			on.port.hangNext();
+			expect(record(await on.call()).outcome).toBe("failed-timeout");
+			expect(record(await on.plane.probe()).outcome).toBe("probed-ok");
+
+			const off = make("off");
+			expect(record(await off.call()).outcome).toBe("skipped-off");
+			expect(off.port.calls).toBe(0);
+
+			for (const text of records) {
+				expect(text).not.toContain("fake port failure");
+				expect(text).not.toMatch(/https?:|api[_-]?key|password|bearer/i);
+			}
+		});
+	}
+});
+
+describe("retention table and dry-run expiry (XFD-89)", () => {
+	const candidates = [
+		{ plane: "ledger", id: "2026-01-01", ageDays: 200 },
+		{ plane: "index", id: "sweep-class-a", ageDays: 200 },
+		{ plane: "dragonfly", id: "cache-key", ageDays: 200 },
+	];
+	const blockedPlan = () =>
+		planRetention({
+			expiringDays: ["2026-01-01"],
+			verifiedDays: [],
+			archived: [{ hour: "2026-01-01T00", root: "root-a", eventCount: 3 }],
+			anchored: [{ hour: "2026-01-01T00", root: "root-b" }],
+		});
+	const openPlan = () =>
+		planRetention({
+			expiringDays: ["2026-01-01"],
+			verifiedDays: ["2026-01-01"],
+			archived: [{ hour: "2026-01-01T00", root: "root-a", eventCount: 3 }],
+			anchored: [{ hour: "2026-01-01T00", root: "root-a" }],
+		});
+
+	test("the table names a TTL and gate per plane that exists, ledger behind the archive gate", () => {
+		expect(RETENTION_TABLE.find((row) => row.plane === "ledger")).toEqual({ plane: "ledger", ttl: "180d", gate: "ledger-archive" });
+		expect(RETENTION_TABLE.find((row) => row.plane === "index")?.gate).toBe("per-plane-flag");
+	});
+
+	test("archive-gate refusal: an unverified archive blocks ledger candidates and nothing deletes", () => {
+		const rows = dryRunExpiry(candidates, blockedPlan());
+		expect(rows).toContainEqual({ plane: "ledger", id: "2026-01-01", ageDays: 200, gateState: "blocked-archive-gate", deletes: false });
+		expect(rows.find((row) => row.plane === "dragonfly")?.gateState).toBe("no-ttl");
+		expect(rows.every((row) => row.deletes === false)).toBe(true);
+	});
+
+	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {
+		const rows = dryRunExpiry(candidates, openPlan());
+		expect(rows.find((row) => row.plane === "ledger")?.gateState).toBe("candidate");
+		expect(rows.every((row) => row.deletes === false)).toBe(true);
+	});
+});
