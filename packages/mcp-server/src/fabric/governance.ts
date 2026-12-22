@@ -170,14 +170,16 @@ export interface PlaneAuditRecord {
 	outcome: AuditOutcome;
 }
 
-/** The audit record for one settled plane call or probe. Pure. A bare successful probe (`{ ok: true }`, no `outcome`/`value`) also reads `probed-ok`. */
+/**
+ * The audit record for one settled plane call or probe. Pure. A result is `probed-ok` only when it is a probe: a
+ * bare `{ ok: true }` or `outcome: "probed"`, with no carried value. A carried value, or any other outcome
+ * (a NATS publish settles as `outcome: "published"` with no value), is a succeeded call.
+ */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
 	if (result.ok) {
-		// The discriminant is `value`, not `outcome`: a call result carries a value (even when it also
-		// carries outcome:"probed"), a probe result never does. Value wins, so a succeeded call that
-		// happens to carry a probe outcome is still `succeeded`, never `probed-ok`.
 		if ("value" in result) return { plane, outcome: "succeeded" };
-		return { plane, outcome: "probed-ok" };
+		const probe = !("outcome" in result) || result.outcome === "probed";
+		return { plane, outcome: probe ? "probed-ok" : "succeeded" };
 	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
 	if (result.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };

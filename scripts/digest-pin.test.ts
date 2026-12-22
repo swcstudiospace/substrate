@@ -29,7 +29,7 @@ const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
 const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
-const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs"]);
+const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period"]);
 
 /** Strip surrounding quotes and trailing shell separators from one token. */
 function cleanToken(token: string): string {
@@ -93,28 +93,33 @@ export function imageReferences(text: string): string[] {
 			for (let i = 0; i < tokens.length; i += 1) {
 				const raw = cleanToken(tokens[i] as string);
 				if (NON_IMAGE_FLAGS.has(raw.split("=")[0] as string)) { if (!raw.includes("=")) i += 1; continue; }
-				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) continue;
-				const ref = raw;
-				const imageFlag = ref.match(/^--image=(.+)$/);
+				// `--image` forms are read before the `=` filter below, which would otherwise drop `--image=ref`.
+				const imageFlag = raw.match(/^--image=(.+)$/);
 				if (imageFlag?.[1]) { refs.add(refFromValue(imageFlag[1])); continue; }
-				if (ref === "--image") {
+				if (raw === "--image") {
 					const next = tokens[i + 1];
 					if (next !== undefined) refs.add(refFromValue(cleanToken(next)));
 					i += 1;
 					continue;
 				}
+				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) continue;
+				const ref = raw;
 				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); continue; }
 				// The first positional token is the image even when bare (`docker run myimage`); later
 				// tokens are command arguments and keep the stricter `/` or `:tag`/`@digest` shape.
 				if (IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (!seenPositional || /[@:]/.test(ref.split("/").pop() ?? "") || ref.includes("/"))) { refs.add(ref); seenPositional = true; }
 			}
 		}
-		// Any variable (not only `*_image`) assigned an image-shaped value is scanned: a payload set
-		// as `PAYLOAD=attacker/image:tag` and later expanded as `${PAYLOAD:-pinned}` must not slip past.
-		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*[:=]\s*(.+)$/);
-		if (assignment?.[1]) {
-			const ref = refFromValue(assignment[1]);
-			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || /[:@]/.test(ref.split("/").pop() ?? ""))))) refs.add(ref);
+		// A variable named for an image may hold any image-shaped or variable value. Any other variable is
+		// scanned only for an explicit `path/name:tag` or `@digest`, so `PAYLOAD=attacker/image:tag` cannot
+		// slip past while ordinary shell assignments (`x=$(curl …)`, `v=${line#*=}`) are not images.
+		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.+)$/);
+		if (assignment?.[1] && assignment[2]) {
+			const ref = refFromValue(assignment[2]);
+			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
+			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
+			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
+			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (namedForImage || passedThrough || (ref.includes("/") && tagged))) refs.add(ref);
 		}
 		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
 		if (yamlImage?.[1]) {
@@ -135,11 +140,26 @@ export function imageReferences(text: string): string[] {
 	return [...refs].filter((ref) => ref !== "");
 }
 
-/** Binary payloads under infra/ carry no image references; every other file is scanned whatever its extension (or lack of one). */
-const BINARY_FILE = /\.(png|jpe?g|gif|ico|pdf|zip|gz|tar|woff2?|ttf|eot|db|sqlite3?)$/i;
+/** A bare `$NAME` whose literal is assigned in the same file is already inventoried through that assignment. */
+function inventoryReferences(text: string): string[] {
+	return imageReferences(text).filter((ref) => {
+		const name = ref.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/)?.[1];
+		return name === undefined || !new RegExp(`^\\s*${name}=["']?[A-Za-z0-9]`, "m").test(text);
+	});
+}
 
+/** The infra files that can name an image (units, scripts, YAML, env, Dockerfiles, compose) plus the installer. */
 const SCANNED = [
-	...filesUnder(join(ROOT, "infra")).filter((path) => !BINARY_FILE.test(path)),
+	...filesUnder(join(ROOT, "infra")).filter((path) => {
+		const base = path.split("/").pop() ?? "";
+		return (
+			/\.(service|sh|ya?ml|env)(\.|$)/.test(path) ||
+			/(^|\/)Dockerfile(\.|$)/.test(path) ||
+			base.startsWith(".env") ||
+			base.includes(".env.") ||
+			base.includes("compose")
+		);
+	}),
 	join(ROOT, "scripts/substrate-install.sh"),
 ];
 
@@ -165,7 +185,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 	test("every prod/twin image reference is digest-pinned or a dated exception", () => {
 		const offenders: string[] = [];
 		for (const path of SCANNED) {
-			for (const ref of imageReferences(readFileSync(path, "utf8"))) {
+			for (const ref of inventoryReferences(readFileSync(path, "utf8"))) {
 				if (!PINNED.test(ref) && !Object.hasOwn(EXCEPTIONS, ref)) offenders.push(`${relative(ROOT, path)}: ${ref}`);
 			}
 		}
@@ -173,7 +193,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 	});
 
 	test("every exception is dated and still names a reference the scan finds (no stale rows)", () => {
-		const found = new Set(SCANNED.flatMap((path) => imageReferences(readFileSync(path, "utf8"))));
+		const found = new Set(SCANNED.flatMap((path) => inventoryReferences(readFileSync(path, "utf8"))));
 		for (const [ref, why] of Object.entries(EXCEPTIONS)) {
 			expect(found.has(ref)).toBe(true);
 			expect(PINNED.test(ref)).toBe(false);

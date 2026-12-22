@@ -192,13 +192,13 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 });
 
 describe("audit records for bare probe successes (XFD-88)", () => {
-	test("a carried value means a succeeded call even with outcome:'probed'; a valueless ok is a probed-ok", () => {
+	test("a carried value or a non-probe outcome is a succeeded call; only a valueless probe is probed-ok", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("nats", { ok: true, value: 1, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
-		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "probed-ok" });
+		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
 	});
 });
 
@@ -229,7 +229,7 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		for (const resource of FABRIC_RESOURCES) {
 			const row = RETENTION_TABLE.find((entry) => entry.plane === resource);
 			expect(row, `RETENTION_TABLE row for ${resource}`).toBeDefined();
-			expect(["ledger-archive", "per-plane-flag", "none"]).toContain(row?.gate);
+			expect(["ledger-archive", "per-plane-flag", "none"]).toContain(row?.gate ?? "");
 			expect(row?.ttl === null || typeof row?.ttl === "string").toBe(true);
 		}
 		for (const plane of ["lightrag", "hindsight", "anda", "tei", "tailscale-proxy", "corpus"]) {

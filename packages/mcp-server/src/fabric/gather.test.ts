@@ -94,7 +94,7 @@ function rowOf(facts: FabricFacts, resource: string) {
 
 describe("gatherFabricFacts", () => {
 	test("a gathered plane with a null snapshot still gets a showback row with unmeasured counts, served by status too", async () => {
-		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({ qdrant: null, redpanda: { mode: "shadow", probe: "ok", lastCall: "succeeded", breaker: "closed", succeeded: 2, failed: 1, skipped: 9 } }) }));
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({ qdrant: null, redpanda: { mode: "shadow", probe: "ok", lastCall: "ok", breaker: "closed", succeeded: 2, failed: 1, skipped: 9 } }) }));
 		expect(facts.showback).toEqual([
 			{ plane: "qdrant", requests: null, bytesIn: null, bytesOut: null, priced: false },
 			{ plane: "redpanda", requests: 3, bytesIn: null, bytesOut: null, priced: false },
