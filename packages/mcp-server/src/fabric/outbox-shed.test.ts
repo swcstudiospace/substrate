@@ -378,6 +378,45 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(store.peeksAfter[1]).toBe(2);
 	});
 
+	test("a deadline-interrupted peek scan resumes before the first admitted row of the whole scan (F-1)", async () => {
+		let now = 0;
+		let peeks = 0;
+		class ExpiringPageStore extends MemoryFabricStore {
+			peeksAfter: Array<number | undefined> = [];
+			override async peekPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+				this.peeksAfter.push(afterId);
+				const page = await super.peekPending(tx, limit, afterId);
+				if (++peeks === 2) now = 10_000;
+				return page;
+			}
+		}
+		const store = new ExpiringPageStore();
+		const outbox = new FabricOutbox(store, { clock: () => now });
+		await outbox.transaction(async (tx) => {
+			await outbox.enqueue(tx, { dedupeKey: "d1", subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "d2", subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a2", subject: "fabric.lease.claim", payload: {} });
+		});
+		const published: string[] = [];
+		const drain = () =>
+			outbox.drainOnce({
+				publish: async (_s, _p, msgId) => {
+					published.push(msgId);
+				},
+				batch: 2,
+				deadlineMs: 1_000,
+				admitSubject: (subject) => subject !== "fabric.alert.anomaly",
+				onShed: () => "shed-error",
+			});
+		// Page 1 claims a1, page 2 hits the deadline: a1 is claimed-but-deferred, so the cursor must resume before it.
+		expect(await drain()).toMatchObject({ claimed: 1, published: 0, deferred: 1 });
+		now = 0;
+		expect(await drain()).toMatchObject({ published: 2 });
+		expect(published).toEqual(["a1", "a2"]);
+		expect(store.peeksAfter[2]).toBe(1);
+	});
+
 	test("a backlog read that fails keeps the last decision and the drain still runs", async () => {
 		const { FabricRelay } = await import("../planes/nats.ts");
 		const outbox = new FabricOutbox(new MemoryFabricStore());

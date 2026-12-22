@@ -193,11 +193,25 @@ describe("handleDelivery", () => {
 		expect(sink.letters).toHaveLength(0);
 	});
 
-	test("a delivery with no per-message identity at the terminal bound is terminated, not redelivered forever", async () => {
+	test("a delivery with no per-message identity lands one dead letter via the payload-hash fallback, never dropped (F-2)", async () => {
+		const sink = dlqSink();
 		const state: { settled: string | null } = { settled: null };
 		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { state.settled = "acked"; }, nak: async () => { state.settled = "naked"; }, term: async () => { state.settled = "terminated"; } };
-		expect(await handleDelivery(delivery, async () => {}, { publishDlq: async () => {} })).toBe("dlq-unavailable");
+		expect(await handleDelivery(delivery, async () => {}, { publishDlq: sink.publish })).toBe("dead-lettered");
 		expect(state.settled).toBe("terminated");
+		expect(sink.letters).toHaveLength(1);
+		// A repeated attempt for the same payload reuses the fallback key, so the sink keeps one letter.
+		expect(await handleDelivery(delivery, async () => {}, { publishDlq: sink.publish })).toBe("dead-lettered");
+		expect(sink.letters).toHaveLength(1);
+		// A handler-poisoned valid payload from such a port is dead-lettered too, not silently terminated.
+		const poisoned: NatsDelivery = { subject: "fabric.alert.anomaly", payload: JSON.stringify({ n: 1 }), ack: async () => {}, nak: async () => {}, term: async () => {} };
+		expect(await handleDelivery(poisoned, async () => { throw new Error("boom"); }, { publishDlq: sink.publish })).toBe("dead-lettered");
+		expect(sink.letters).toHaveLength(2);
+		// Only a failed publish of that letter is the retryable, nak'ing dlq-unavailable case.
+		const downState: { settled: string | null } = { settled: null };
+		const down: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad2", ack: async () => { downState.settled = "acked"; }, nak: async () => { downState.settled = "naked"; }, term: async () => { downState.settled = "terminated"; } };
+		expect(await handleDelivery(down, async () => {}, { publishDlq: async () => { throw new Error("dlq down"); } })).toBe("dlq-unavailable");
+		expect(downState.settled).toBe("naked");
 	});
 
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {

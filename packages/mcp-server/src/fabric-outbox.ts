@@ -234,6 +234,7 @@ export class FabricOutbox {
 				// never reach authoritative rows behind it.
 				let afterId = this.shedScanAfterId;
 				let reachedEnd = false;
+				let firstAdmittedId: number | undefined;
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.peekPending(tx, batch, afterId);
 					if (page.length === 0) {
@@ -258,7 +259,10 @@ export class FabricOutbox {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
 						examinedAfterId = row.id;
-						if (options.admitSubject(row.subject)) admittedIds.push(row.id);
+						if (options.admitSubject(row.subject)) {
+							firstAdmittedId ??= row.id;
+							admittedIds.push(row.id);
+						}
 						else if (admittedIds.length === 0) {
 							noteShed(row);
 							cursorBeforeFirstAdmitted = row.id;
@@ -283,7 +287,10 @@ export class FabricOutbox {
 				}
 				// Persist the cursor only when the deadline interrupted the scan mid-backlog; reaching the end (or
 				// filling the batch in time) clears it so the next drain starts from the oldest pending row again.
-				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : afterId;
+				// A deadline-interrupted scan resumes before the first admitted row of the whole scan, not just the
+				// last page's: rows claimed from earlier pages are deferred unpublished, and a cursor past them
+				// would publish newer rows before them on the next drain (F-1).
+				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : firstAdmittedId !== undefined ? firstAdmittedId - 1 : afterId;
 			} else {
 				// Store without peek: claim-and-filter paging, still bounded by the deadline the old loop ignored.
 				rows = [];

@@ -15,8 +15,10 @@
  *
  * If the dead-letter publish itself fails, the delivery is nak'd rather than terminated: a message is never dropped
  * because the dead-letter path was down. The dead letter's dedupe key derives from the subject, payload and a
- * per-message identity (message id, stream sequence, or the delivery object), so a repeated attempt for the same
- * message publishes it once while distinct messages with identical payloads each keep their own dead letter. The
+ * per-message identity (message id or stream sequence), so a repeated attempt for the same message publishes it
+ * once while distinct messages with identical payloads each keep their own dead letter. A port modelling neither
+ * identity falls back to a payload hash, so one dead letter still lands (identical no-identity payloads share it)
+ * instead of the message being terminated with none. The
  * effective limit comes from `resolveMaxDeliver` — `consumerConfig.max_deliver` when supplied, else `maxDeliver`,
  * else the shared default — and a delivery with no modelled count is treated as the last allowed delivery.
  *
@@ -101,13 +103,14 @@ export function dlqSubjectFor(subject: string): string {
 
 /**
  * Per-message identity for the dedupe key: the publish message id or stream sequence when the port carries either.
- * A port modelling neither cannot give a stable identity across redeliveries (a fresh delivery object per attempt
- * would mint a fresh key each time), so this returns null and the caller fails closed: nak, no dead letter.
+ * A port modelling neither falls back to a payload hash: stable across redeliveries of the same payload, so at
+ * least one dead letter lands instead of the delivery being terminated with none (identical no-identity payloads
+ * share that one letter).
  */
-function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string | null {
+function dedupeKeyFor(subject: string, payload: string, delivery: NatsDelivery): string {
 	const identity = delivery.messageId ?? (delivery.streamSequence !== undefined ? `stream:${delivery.streamSequence}` : undefined);
-	if (identity === undefined || identity === "") return null;
-	return `dlq:${createHash("sha256").update(subject).update("\n").update(payload).update("\n").update(identity).digest("hex")}`;
+	const identityKey = identity !== undefined && identity !== "" ? identity : `payload:${createHash("sha256").update(payload).digest("hex")}`;
+	return `dlq:${createHash("sha256").update(subject).update("\n").update(payload).update("\n").update(identityKey).digest("hex")}`;
 }
 
 function backoffFor(deliveries: number, backoff: readonly number[]): number {
@@ -180,14 +183,6 @@ export async function handleDelivery(
 	}
 	const envelope: DeadLetterEnvelope = { reason, deliveries, family: subjectFamily(delivery.subject) };
 	const dedupeKey = dedupeKeyFor(delivery.subject, delivery.payload, delivery);
-	if (dedupeKey === null) {
-		// No per-message identity means no safe dead letter can be minted. Nak'ing would redeliver forever (a decode
-		// error can never decode, and this delivery is already at/beyond the retry bound or uncounted-terminal), so
-		// terminate instead and report dlq-unavailable: the broker stops redelivering even though no letter landed.
-		if (delivery.term !== undefined) await delivery.term().catch(() => {});
-		else await delivery.ack().catch(() => {});
-		return "dlq-unavailable";
-	}
 	let landed: boolean;
 	try {
 		const result = await options.publishDlq(dlqSubjectFor(delivery.subject), envelope, dedupeKey);
