@@ -41,6 +41,14 @@ describe("substrate events", () => {
 		expect(spawned).toBe(false);
 	});
 
+	test("a repeated --from or --to flag prints usage and never spawns", () => {
+		let spawned = false;
+		const run = (args: string[]) => runEvents(args, { err: () => {}, spawnReplay: () => { spawned = true; return 0; } });
+		expect(run(["replay", "--from", "1", "--from", "2", "--to", "9"])).toBe(2);
+		expect(run(["replay", "--from", "1", "--to", "9", "--to", "10"])).toBe(2);
+		expect(spawned).toBe(false);
+	});
+
 	test("any other subcommand prints usage and exits 2", () => {
 		const err: string[] = [];
 		expect(runEvents(["publish"], { err: (text) => err.push(text), spawnReplay: () => 0 })).toBe(2);

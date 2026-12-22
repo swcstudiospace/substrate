@@ -8281,10 +8281,12 @@ export class Substrate {
 		// A caller that arrives mid-flush (timer, post-publish, or the shutdown flush in stopFabricDataplane)
 		// awaits the in-flight flush instead of returning early, then flushes again for any gap that arrived
 		// after that flush peeked, so shutdown cannot null the sink or close the plane under a live publish.
-		if (this.sequenceGapFlushPromise !== null) {
+		// Loop instead of recursing: each awaited in-flight flush publishes at least the gap it peeked, and
+		// this caller then flushes again for any gap that arrived after that flush peeked.
+		while (this.sequenceGapFlushPromise !== null) {
 			await this.sequenceGapFlushPromise;
-			return this.flushSequenceGaps();
 		}
+		if (this.sequenceGapSink === null) return;
 		const sink = this.sequenceGapSink;
 		const flushing = (async () => {
 			try {

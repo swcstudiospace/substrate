@@ -144,10 +144,10 @@ export interface DrainReport {
 	failed: number;
 	/**
 	 * Rows shed at claim time (never attempted): counted separately so a shed-only drain does not read as failed.
-	 * Optional so values constructed before this field existed still type-check; `drainOnce` always sets it.
-	 * Treat an absent value as 0.
+	 * Required: `drainOnce` always sets it, so a report literal missing it fails to type-check instead of
+	 * silently reading as zero sheds.
 	 */
-	shed?: number;
+	shed: number;
 	/** Claimed rows not attempted because the deadline had passed. They stay pending. */
 	deferred: number;
 }
@@ -371,7 +371,7 @@ export class FabricOutbox {
 					else await this.store.recordPublishFailure(tx, row.id, redact(cause instanceof Error ? cause.message : String(cause)));
 					// A wrapped shed was never attempted, like a claim-time shed: count under `shed`, not `failed`,
 					// so a shed-only drain does not read as failed (which status/lastPassOk consume).
-					if (isShed) report.shed = (report.shed ?? 0) + 1;
+					if (isShed) report.shed += 1;
 					else report.failed++;
 					continue;
 				}

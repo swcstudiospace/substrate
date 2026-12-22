@@ -33,6 +33,11 @@ export function runEvents(argv: string[], deps: EventsDeps): number {
 	for (let i = 0; i < rest.length; i++) {
 		const arg = rest[i];
 		if (arg === "--from" || arg === "--to") {
+			// A repeated range flag is ambiguous (which bound wins depends on parser order): refuse it as usage.
+			if ((arg === "--from" && from !== undefined) || (arg === "--to" && to !== undefined)) {
+				deps.err(EVENTS_USAGE);
+				return 2;
+			}
 			const raw = rest[i + 1];
 			if (raw === undefined || !/^[0-9]+$/.test(raw) || Number(raw) < 1 || !Number.isSafeInteger(Number(raw))) {
 				deps.err(EVENTS_USAGE);

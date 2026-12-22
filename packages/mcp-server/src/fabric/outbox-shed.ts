@@ -100,6 +100,8 @@ export class OutboxShedGate {
 			// Split readings trigger and resume on the authoritative backlog only; shed derived rows pending in
 			// the total neither trigger nor hold the gate shut.
 			this.fallbackLatched = false;
+			this.fallbackLatchReadings = 0;
+			this.fallbackLatchDepth = 0;
 			if (!this.depthShedding && split >= this.thresholdRows) {
 				this.depthShedding = true;
 				this.sheddingFromFallback = false;
