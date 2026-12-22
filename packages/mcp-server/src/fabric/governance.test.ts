@@ -79,6 +79,11 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("none-loopback");
 	});
 
+	test("proxy egress reads the proxy's own class: a direct sibling stays tailscale, all-loopback leaves it unconfigured", () => {
+		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "proxy", postgres: "direct", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
+		expect(residencyInventory(healthyFacts({ endpoints: { greptime: "loopback", postgres: "loopback", dragonfly: "loopback" } })).find((row) => row.resource === "tailscale-proxy")?.egress).toBe("unconfigured");
+	});
+
 	test("an unconfigured store egresses nowhere, and a direct endpoint is direct-internet", () => {
 		expect(residencyInventory(unconfiguredFacts()).every((row) => row.egress === "unconfigured")).toBe(true);
 		expect(egressOf("direct")).toBe("direct-internet");
@@ -177,6 +182,14 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 			}
 		});
 	}
+});
+
+describe("audit records for bare probe successes (XFD-88)", () => {
+	test("a bare { ok: true } probe reads probed-ok, while a valued call with a stray outcome still reads succeeded", () => {
+		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "probed-ok" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
+		expect(auditRecordForResult("nats", { ok: true, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
+	});
 });
 
 describe("retention table and dry-run expiry (XFD-89)", () => {

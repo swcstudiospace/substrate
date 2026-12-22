@@ -90,18 +90,18 @@ export function imageReferences(text: string): string[] {
 				const ref = cleanToken(token);
 				const imageFlag = ref.match(/^--image=(.+)$/);
 				if (imageFlag?.[1]) { refs.add(cleanToken(imageFlag[1])); continue; }
-				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(ref)) refs.add(ref);
+				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) refs.add(ref);
 			}
 		}
 		const assignment = line.match(/^[A-Z0-9_]*IMAGE\s*[:=]\s*(.+)$/);
 		if (assignment?.[1]) {
 			const ref = refFromValue(assignment[1]);
-			if (ref && !ref.startsWith("$")) refs.add(ref);
+			if (ref) refs.add(ref);
 		}
 		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
 		if (yamlImage?.[1]) {
 			const ref = refFromValue(yamlImage[1]);
-			if (ref && !ref.startsWith("$")) refs.add(ref);
+			if (ref) refs.add(ref);
 		}
 		const from = line.match(/^FROM\s+(\S+)/);
 		if (from?.[1]) refs.add(cleanToken(from[1]));
@@ -170,5 +170,17 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const refs = imageReferences("docker run 10.0.0.1:5000/app:v1 10.0.0.1:5000");
 		expect(refs).toContain("10.0.0.1:5000/app:v1");
 		expect(refs).not.toContain("10.0.0.1:5000");
+	});
+
+	test("docker run scan excludes a bare host:port non-image argument", () => {
+		const refs = imageReferences("docker run --add-host app localhost:5000 myregistry:5000 example/app:v1");
+		expect(refs).toContain("example/app:v1");
+		expect(refs).not.toContain("localhost:5000");
+		expect(refs).not.toContain("myregistry:5000");
+	});
+
+	test("an image routed through a variable without a default is scanned, not dropped", () => {
+		expect(imageReferences('image: "${SOME_IMAGE}"')).toContain("${SOME_IMAGE}");
+		expect(imageReferences('SOME_IMAGE="${SOME_IMAGE}"')).toContain("${SOME_IMAGE}");
 	});
 });

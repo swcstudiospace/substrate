@@ -127,11 +127,9 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	egressByResource.set("databend", egressOf(facts.databend.endpointClass));
 	if (facts.hindsightEndpoint !== undefined) egressByResource.set("hindsight", egressOf(facts.hindsightEndpoint));
 	if (facts.lightragEndpoint !== undefined) egressByResource.set("lightrag", egressOf(facts.lightragEndpoint));
-	const dbClasses = DB_PLANES.map((plane) => facts.endpoints[plane]).filter((cls) => cls !== undefined);
-	if (dbClasses.length > 0) {
-		const worst = dbClasses.includes("direct") ? "direct" : dbClasses.includes("proxy") ? "proxy" : "loopback";
-		egressByResource.set("tailscale-proxy", egressOf(worst));
-	}
+	// The proxy's own endpoint class is `proxy` (egress `tailscale`) only while some data plane actually rides it;
+	// a direct sibling does not make the proxy direct-internet, and all-loopback planes leave the proxy unconfigured.
+	if (DB_PLANES.some((plane) => facts.endpoints[plane] === "proxy")) egressByResource.set("tailscale-proxy", egressOf("proxy"));
 	if (facts.corpus.enabled) egressByResource.set("corpus", "none-loopback");
 	return FABRIC_RESOURCES.map((resource) => {
 		let egress = egressByResource.get(resource);
@@ -160,9 +158,13 @@ export interface PlaneAuditRecord {
 	outcome: AuditOutcome;
 }
 
-/** The audit record for one settled plane call or probe. Pure. */
-export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult): PlaneAuditRecord {
-	if (result.ok) return { plane, outcome: "outcome" in result && result.outcome === "probed" ? "probed-ok" : "succeeded" };
+/** The audit record for one settled plane call or probe. Pure. A bare successful probe (`{ ok: true }`, no `outcome`/`value`) also reads `probed-ok`. */
+export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
+	if (result.ok) {
+		if ("value" in result) return { plane, outcome: "succeeded" };
+		if ("outcome" in result && result.outcome !== "probed") return { plane, outcome: "succeeded" };
+		return { plane, outcome: "probed-ok" };
+	}
 	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
 	if (result.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
 	return { plane, outcome: result.reason === "timeout" ? "failed-timeout" : "failed-error" };
@@ -281,6 +283,8 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				// Fail closed: a per-plane-flag gate needs that plane's flag explicitly on.
 				const flagged = options.perPlaneFlags?.[candidate.plane] === true || options.perPlaneFlags?.[row.plane] === true;
 				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
+			} else if (row.gate === "ledger-archive") {
+				gateState = "candidate";
 			} else if (row.gate !== "none") {
 				// An unrecognised gate is never consulted implicitly: fail closed.
 				gateState = "blocked-per-plane-flag";
