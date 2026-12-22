@@ -38,10 +38,18 @@
  */
 import { createHash } from "node:crypto";
 import { transitionOperation, type OperationEvent, type OperationState } from "./fsm.ts";
-import type { NexusPort } from "./port.ts";
+import type { NexusPort, NexusResult, RecallOutput } from "./port.ts";
 
 /** The sources one recall question is composed from. Closed, in fixed composition order. */
 export type RecallSourceName = "index" | "hindsight" | "lightrag" | "anda";
+
+/** One plane's contribution to a merged hit (XFD-72/77/78): which plane, its own id, the content hash join key, and the stale flag. */
+export interface RecallPlaneProvenance {
+	plane: RecallSourceName;
+	id: string | null;
+	hash: string;
+	stale?: boolean;
+}
 
 /** One hit from one source, in the shared shape every source adapts to. */
 export interface SourceHit {
@@ -50,7 +58,22 @@ export interface SourceHit {
 	text: string;
 	score: number;
 	provenance: string | null;
+	/** XFD-72: the producing plane's own id for this hit, when it has one. */
+	id?: string;
+	/** XFD-77/78: every plane that contributed this merged hit; present only on a multi-source or id-carrying merge. */
+	sources?: RecallPlaneProvenance[];
 }
+
+/** XFD-72: one plane's deadline outcome in a fan-out. A late plane is `timed-out`, never `ok`. */
+export interface RecallPlaneResult {
+	name: RecallSourceName;
+	status: "ok" | "timed-out" | "failed";
+}
+
+/** XFD-78: a plane lag above this is stale — down-weighted and flagged, never silently equal-ranked. One day, the recency half-life norm. */
+export const RECALL_STALE_LAG_MS = 86_400_000;
+/** XFD-78: the score multiplier a stale plane's hits carry into the merge. */
+export const RECALL_STALE_SCORE_FACTOR = 0.5;
 
 /** The record of one composition run handed to `persistRun`. Counts and hashes only; no question text. */
 export interface RecallRunRecord {
@@ -72,8 +95,10 @@ export interface ComposedRecall {
 	hits: SourceHit[];
 	cache: "hit" | "miss" | "stale" | "bypass";
 	nexus: "used" | "unavailable" | "not-configured";
-	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `cache_stale`, `persist_failed`. */
+	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `source_timed_out:<name>`, `cache_stale`, `persist_failed`. */
 	degradedReasons: string[];
+	/** XFD-72: per-plane outcomes in fixed source order; a late plane reads `timed-out`, never `ok`. Absent only on cache hits stored before XFD-72. */
+	planeResults?: RecallPlaneResult[];
 	/** The operation machine's path through this run, recorded via `transitionOperation`. */
 	statePath: OperationState[];
 	runId: string;
@@ -90,6 +115,12 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
+	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; absent planes are unbounded (today's behaviour). */
+	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
+	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
+	planeLagMs?: Partial<Record<RecallSourceName, number>>;
+	/** XFD-78: the lag in ms above which a plane is stale; default {@link RECALL_STALE_LAG_MS}. */
+	staleLagMs?: number;
 }
 
 /**
@@ -141,16 +172,33 @@ function clampTtlS(ttlS: number | undefined): number {
 
 type SettledSource =
 	| { name: RecallSourceName; ok: true; hits: SourceHit[] }
-	| { name: RecallSourceName; ok: false };
+	| { name: RecallSourceName; ok: false; timedOut?: boolean };
+
+/** XFD-72: race one call against its plane deadline. Absent or non-positive deadlines never race; a rejection inside the deadline propagates as a failure, never a timeout. */
+async function withinDeadline<T>(work: Promise<T>, ms: number | undefined): Promise<{ done: true; value: T } | { done: false }> {
+	if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return { done: true, value: await work };
+	const EXPIRED = Symbol("plane-deadline");
+	const { promise: expired, resolve } = Promise.withResolvers<typeof EXPIRED>();
+	const handle = setTimeout(() => resolve(EXPIRED), ms);
+	handle.unref();
+	try {
+		const raced = await Promise.race([work, expired]);
+		return raced === EXPIRED ? { done: false } : { done: true, value: raced };
+	} finally {
+		clearTimeout(handle);
+	}
+}
 
 /** Wrap one source call so it can never reject: a throw settles to `{ ok: false }`. The producing source stamps its name. */
 async function settleSource(
 	name: RecallSourceName,
 	call: () => Promise<SourceHit[]>,
+	deadlineMs?: number,
 ): Promise<SettledSource> {
 	try {
-		const hits = await call();
-		return { name, ok: true, hits: hits.map((hit) => ({ ...hit, source: name })) };
+		const raced = await withinDeadline(call(), deadlineMs);
+		if (!raced.done) return { name, ok: false, timedOut: true };
+		return { name, ok: true, hits: raced.value.map((hit) => ({ ...hit, source: name })) };
 	} catch {
 		return { name, ok: false };
 	}
@@ -159,8 +207,9 @@ async function settleSource(
 function cloneRecall(value: ComposedRecall): ComposedRecall {
 	return {
 		...value,
-		hits: value.hits.map((hit) => ({ ...hit })),
+		hits: value.hits.map((hit) => ({ ...hit, ...(hit.sources !== undefined ? { sources: hit.sources.map((entry) => ({ ...entry })) } : {}) })),
 		degradedReasons: [...value.degradedReasons],
+		...(value.planeResults !== undefined ? { planeResults: value.planeResults.map((entry) => ({ ...entry })) } : {}),
 		statePath: [...value.statePath],
 	};
 }
@@ -239,19 +288,26 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	}
 
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
-	const nexusCall = (async () => {
-		try {
-			return await deps.nexus.recall({ space: input.space, query: input.query, limit });
-		} catch {
-			return null;
-		}
+	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
+	const deadlines = input.planeDeadlinesMs ?? {};
+	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
+		const work = (async () => {
+			try {
+				return await deps.nexus.recall({ space: input.space, query: input.query, limit });
+			} catch {
+				return null;
+			}
+		})();
+		const raced = await withinDeadline(work, deadlines.anda);
+		return raced.done ? { result: raced.value, timedOut: false } : { result: null, timedOut: true };
 	})();
-	const [nexusResult, indexResult, hindsightResult, lightragResult] = await Promise.all([
+	const [nexusSettled, indexResult, hindsightResult, lightragResult] = await Promise.all([
 		nexusCall,
-		settleSource("index", () => deps.indexSearch(input.query, limit)),
-		settleSource("hindsight", () => deps.hindsightRecall(input.query, limit)),
-		settleSource("lightrag", () => deps.lightragSearch(input.query, limit)),
+		settleSource("index", () => deps.indexSearch(input.query, limit), deadlines.index),
+		settleSource("hindsight", () => deps.hindsightRecall(input.query, limit), deadlines.hindsight),
+		settleSource("lightrag", () => deps.lightragSearch(input.query, limit), deadlines.lightrag),
 	]);
+	const nexusResult = nexusSettled.result;
 
 	const degradedReasons: string[] = [];
 	let nexusStatus: ComposedRecall["nexus"];
@@ -278,45 +334,68 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
-		anda: nexusUsed ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false },
+		anda: nexusUsed ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false, timedOut: nexusSettled.timedOut },
 		index: indexResult,
 		hindsight: hindsightResult,
 		lightrag: lightragResult,
 	};
 	const sourcesUsed: RecallSourceName[] = [];
 	const rawHits: SourceHit[] = [];
+	const planeResults: RecallPlaneResult[] = [];
 	let failedSources = 0;
 	for (const name of SOURCE_ORDER) {
 		const settled = settledByName[name];
 		if (!settled.ok) {
+			planeResults.push({ name, status: settled.timedOut === true ? "timed-out" : "failed" });
 			if (name !== "anda") {
 				failedSources += 1;
-				degradedReasons.push(`source_failed:${name}`);
+				degradedReasons.push(settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
+			} else if (settled.timedOut === true) {
+				degradedReasons.push("source_timed_out:anda");
 			}
 			continue;
 		}
+		planeResults.push({ name, status: "ok" });
 		sourcesUsed.push(name);
 		rawHits.push(...settled.hits);
 	}
 
-	// Dedup by normalized text: first hit (in fixed source order) keeps its fields, score is the max,
-	// and a multi-source hit's provenance becomes the sorted contributing source names.
-	const merged = new Map<string, { hit: SourceHit; sources: Set<RecallSourceName> }>();
+	// XFD-78: a stale plane (lag above threshold) is down-weighted before the merge and flagged in provenance.
+	const staleLagMs = input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0 ? input.staleLagMs : RECALL_STALE_LAG_MS;
+	const isStalePlane = (plane: RecallSourceName): boolean => {
+		const lag = input.planeLagMs?.[plane];
+		return lag !== undefined && Number.isFinite(lag) && lag > staleLagMs;
+	};
+
+	// Dedup on the content-hash join key (XFD-77): sha256 of the normalized text — the same memory in
+	// three planes is one cited result carrying all three plane+id provenances (XFD-72).
+	const merged = new Map<string, { hit: SourceHit; hash: string; provenances: Map<string, RecallPlaneProvenance> }>();
 	for (const hit of rawHits) {
-		const key = normalizeText(hit.text);
-		if (key === "") continue;
-		const existing = merged.get(key);
+		const normalized = normalizeText(hit.text);
+		if (normalized === "") continue;
+		const hash = sha256Hex(normalized);
+		const stale = isStalePlane(hit.source);
+		const effective = stale ? { ...hit, score: hit.score * RECALL_STALE_SCORE_FACTOR } : hit;
+		const entry: RecallPlaneProvenance = { plane: hit.source, id: hit.id ?? null, hash, ...(stale ? { stale: true } : {}) };
+		const entryKey = `${hit.source}\u0000${entry.id ?? ""}`;
+		const existing = merged.get(hash);
 		if (existing === undefined) {
-			merged.set(key, { hit: { ...hit }, sources: new Set([hit.source]) });
+			merged.set(hash, { hit: { ...effective }, hash, provenances: new Map([[entryKey, entry]]) });
 		} else {
-			existing.hit.score = Math.max(existing.hit.score, hit.score);
-			existing.sources.add(hit.source);
+			existing.hit.score = Math.max(existing.hit.score, effective.score);
+			if (!existing.provenances.has(entryKey)) existing.provenances.set(entryKey, entry);
 		}
 	}
 	const composedHits = [...merged.values()]
-		.map(({ hit, sources }) =>
-			sources.size > 1 ? { ...hit, provenance: [...sources].sort().join(",") } : hit,
-		)
+		.map(({ hit, provenances }) => {
+			const entries = [...provenances.values()].sort((a, b) => a.plane.localeCompare(b.plane) || (a.id ?? "").localeCompare(b.id ?? ""));
+			const planes = new Set(entries.map((entry) => entry.plane));
+			const withSources = planes.size > 1 || hit.id !== undefined || entries.some((entry) => entry.stale === true);
+			return {
+				...(planes.size > 1 ? { ...hit, provenance: [...planes].sort().join(",") } : hit),
+				...(withSources ? { sources: entries } : {}),
+			};
+		})
 		.sort(
 			(a, b) =>
 				b.score - a.score ||
@@ -363,6 +442,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		cache: cacheStatus,
 		nexus: nexusStatus,
 		degradedReasons,
+		planeResults,
 		statePath,
 		runId,
 	};

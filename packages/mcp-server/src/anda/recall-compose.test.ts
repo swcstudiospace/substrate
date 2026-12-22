@@ -195,7 +195,18 @@ describe("composeRecall composition", () => {
 		expect(result.hits).toEqual([
 			hit("lightrag", "aardvark", "third", 0.9),
 			hit("hindsight", "beta", "second", 0.9),
-			{ source: "anda", concept: "zeta", text: "Alpha  Fact", score: 0.9, provenance: "anda,index" },
+			{
+				source: "anda",
+				concept: "zeta",
+				text: "Alpha  Fact",
+				score: 0.9,
+				provenance: "anda,index",
+				// XFD-77: the merged hit now also carries every contributing plane's provenance on the content-hash join key.
+				sources: [
+					{ plane: "anda", id: null, hash: expect.any(String) },
+					{ plane: "index", id: null, hash: expect.any(String) },
+				],
+			},
 		]);
 		expect(result.state).toBe("success");
 		expect(result.cache).toBe("miss");
@@ -338,6 +349,82 @@ describe("composeRecall persistence and identity", () => {
 		expect(a.runId).toBe(expected);
 		expect(b.runId).toBe(expected);
 		expect(otherSurface.runId).not.toBe(expected);
+	});
+
+	test("XFD-72: a plane past its deadline is timed-out, never ok, and the rest still answer", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "kept", "kept text", 0.3)],
+			hindsight: async () => {
+				// Real timer on purpose: this test exercises the plane-deadline race against the platform clock.
+				const { promise, resolve } = Promise.withResolvers<void>();
+				setTimeout(resolve, 60);
+				await promise;
+				return [hit("hindsight", "late", "late text", 0.9)];
+			},
+		});
+
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 5 } },
+			deps,
+		);
+
+		expect(result.planeResults).toEqual([
+			{ name: "anda", status: "ok" },
+			{ name: "index", status: "ok" },
+			{ name: "hindsight", status: "timed-out" },
+			{ name: "lightrag", status: "ok" },
+		]);
+		expect(result.degradedReasons).toContain("source_timed_out:hindsight");
+		expect(result.hits).toEqual([hit("index", "kept", "kept text", 0.3)]);
+	});
+
+	test("XFD-72/77: the same memory in three planes merges to one cited result with all plane+id provenances", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			nexusRecall: async () => ({
+				ok: true,
+				value: { hits: [{ concept: "freeze", text: "Deploy freeze on Fridays", score: 0.5, actor: null, provenance: null }], briefing: null },
+			}),
+			index: async () => [{ ...hit("index", "freeze", "deploy freeze on fridays", 0.7), id: "idx-1" }],
+			hindsight: async () => [{ ...hit("hindsight", "freeze", "  DEPLOY   FREEZE ON FRIDAYS ", 0.6), id: "hind-1" }],
+		});
+
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+
+		expect(result.hits).toHaveLength(1);
+		const merged = result.hits[0];
+		expect(merged?.score).toBe(0.7);
+		expect(merged?.provenance).toBe("anda,hindsight,index");
+		expect(merged?.sources?.map((entry) => [entry.plane, entry.id])).toEqual([
+			["anda", null],
+			["hindsight", "hind-1"],
+			["index", "idx-1"],
+		]);
+		const hashes = new Set(merged?.sources?.map((entry) => entry.hash));
+		expect(hashes.size).toBe(1);
+		expect(result.planeResults?.every((entry) => entry.status === "ok")).toBe(true);
+	});
+
+	test("XFD-78: a stale plane is down-weighted and flagged stale, never equal-ranked with fresh", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "fresh", "fresh text", 0.8)],
+			hindsight: async () => [hit("hindsight", "stale", "stale text", 0.8)],
+		});
+
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 2 * 86_400_000 } },
+			deps,
+		);
+
+		expect(result.hits.map((entry) => entry.source)).toEqual(["index", "hindsight"]);
+		const stale = result.hits[1];
+		expect(stale?.score).toBeCloseTo(0.4);
+		expect(stale?.sources).toEqual([
+			expect.objectContaining({ plane: "hindsight", stale: true }),
+		]);
+		expect(result.hits[0]?.sources).toBeUndefined();
 	});
 
 	test("empty query is an error with zero calls of any kind", async () => {
