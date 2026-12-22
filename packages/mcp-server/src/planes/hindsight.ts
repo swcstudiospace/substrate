@@ -87,10 +87,10 @@ export function hindsightBanksFromEnv(env: Record<string, string | undefined> = 
 	return banks.length > 0 ? banks : null;
 }
 
- /** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03). */
- export function bankForSurface(config: HindsightConfig, surface: string): string {
- 	return `${config.bankPrefix}${surface}`;
- }
+/** The writer's bank on retain: `HINDSIGHT_BANK_PREFIX + surface` (D26-03). Takes the prefix alone so pure derivations (the space registry) call this real definition instead of inlining it. */
+export function bankForSurface(config: Pick<HindsightConfig, "bankPrefix">, surface: string): string {
+	return `${config.bankPrefix}${surface}`;
+}
 
 /**
  * Phase 101 F2: the surface that owns relation episodes. The relations bank

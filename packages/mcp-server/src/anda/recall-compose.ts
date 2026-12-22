@@ -62,6 +62,8 @@ export interface SourceHit {
 	id?: string;
 	/** XFD-77/78: every plane that contributed this merged hit; present only on a multi-source or id-carrying merge. */
 	sources?: RecallPlaneProvenance[];
+	/** XFD-78: true on the merged hit whenever any contributing plane was stale, even if the surviving hit came from a fresh plane. */
+	stale?: boolean;
 }
 
 /** XFD-72: one plane's deadline outcome in a fan-out. A late plane is `timed-out`, never `ok`. */
@@ -180,7 +182,7 @@ async function withinDeadline<T>(work: Promise<T>, ms: number | undefined): Prom
 	const EXPIRED = Symbol("plane-deadline");
 	const { promise: expired, resolve } = Promise.withResolvers<typeof EXPIRED>();
 	const handle = setTimeout(() => resolve(EXPIRED), ms);
-	handle.unref();
+	handle.unref?.();
 	try {
 		const raced = await Promise.race([work, expired]);
 		return raced === EXPIRED ? { done: false } : { done: true, value: raced };
@@ -390,9 +392,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		.map(({ hit, provenances }) => {
 			const entries = [...provenances.values()].sort((a, b) => a.plane.localeCompare(b.plane) || (a.id ?? "").localeCompare(b.id ?? ""));
 			const planes = new Set(entries.map((entry) => entry.plane));
-			const withSources = planes.size > 1 || hit.id !== undefined || entries.some((entry) => entry.stale === true);
+			const anyStale = entries.some((entry) => entry.stale === true);
+			const withSources =
+				planes.size > 1 || entries.length > 1 || hit.id !== undefined || entries.some((entry) => entry.id !== null) || anyStale;
 			return {
 				...(planes.size > 1 ? { ...hit, provenance: [...planes].sort().join(",") } : hit),
+				...(anyStale ? { stale: true } : {}),
 				...(withSources ? { sources: entries } : {}),
 			};
 		})

@@ -20,7 +20,9 @@ const csv = (flag: string): string[] => {
 	return (arg?.slice(flag.length + 1) ?? "").split(",").map((value) => value.trim()).filter((value) => value !== "");
 };
 const unknown = args.filter((arg) => !arg.startsWith("--banks=") && !arg.startsWith("--spaces="));
-if (unknown.length > 0) {
+const duplicated =
+	args.filter((arg) => arg.startsWith("--banks=")).length > 1 || args.filter((arg) => arg.startsWith("--spaces=")).length > 1;
+if (unknown.length > 0 || duplicated) {
 	console.error("usage: bun scripts/memory-space-drift.ts [--banks=<bank,bank,...>] [--spaces=<space,space,...>]");
 	process.exit(2);
 }

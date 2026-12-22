@@ -15,17 +15,19 @@ import { applySpacePlan, planSpaceProvisioning, desiredSpaces } from "../package
 import { SURFACES } from "../packages/mcp-server/src/types.ts";
 
 const args = Bun.argv.slice(2);
+// Usage validation first: unknown or duplicated flags are exit 2 even alongside --apply.
+const existingArgs = args.filter((arg) => arg.startsWith("--existing="));
+const unknown = args.filter((arg) => !arg.startsWith("--existing=") && arg !== "--apply");
+if (unknown.length > 0 || existingArgs.length > 1) {
+	console.error(`usage: bun scripts/anda-space-plan.ts [--existing=<space,space,...>] [--apply]`);
+	process.exit(2);
+}
 if (args.includes("--apply")) {
 	const refused = applySpacePlan(planSpaceProvisioning(desiredSpaces(SURFACES), []));
 	console.error(`refused: ${refused.reason}`);
 	process.exit(2);
 }
-const existingArg = args.find((arg) => arg.startsWith("--existing="));
-const unknown = args.filter((arg) => !arg.startsWith("--existing="));
-if (unknown.length > 0) {
-	console.error(`usage: bun scripts/anda-space-plan.ts [--existing=<space,space,...>] [--apply]`);
-	process.exit(2);
-}
+const existingArg = existingArgs[0];
 const existing = (existingArg?.slice("--existing=".length) ?? "")
 	.split(",")
 	.map((space) => space.trim())

@@ -10,7 +10,7 @@
  * the shared space; an unmapped bank or space reaches nothing.
  */
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
-import type { HindsightConfig } from "./planes/hindsight.ts";
+import { bankForSurface, type HindsightConfig } from "./planes/hindsight.ts";
 
 /** One registry row: a surface, its bank (null only for shared), and its space. */
 export interface SpaceMapping {
@@ -66,8 +66,7 @@ export function derivedRegistry(surfaces: readonly string[], config: Pick<Hindsi
 	for (const surface of surfaces) {
 		const space = spaceForSurface(surface);
 		if (space === null) continue;
-		// bankForSurface's definition (prefix + surface), inlined so the registry derives from the prefix alone.
-		mappings.push({ surface, bank: `${config.bankPrefix}${surface}`, space });
+		mappings.push({ surface, bank: bankForSurface(config, surface), space });
 	}
 	mappings.push({ surface: "shared", bank: null, space: SHARED_SPACE });
 	return { version: 1, mappings };
@@ -133,5 +132,9 @@ export function bankForMappedSurface(registry: SpaceRegistry, surface: string): 
 export function canAccessSpace(registry: SpaceRegistry, surface: string, space: string): boolean {
 	const own = registry.mappings.find((row) => row.surface === surface);
 	if (own === undefined) return false;
-	return space === own.space || space === SHARED_SPACE;
+	// Authorize against the derived space, not the registry file's claim: a
+	// tampered row must first match `spaceForSurface(surface)` exactly.
+	const derived = spaceForSurface(surface);
+	if (derived === null || own.space !== derived) return false;
+	return space === derived || space === SHARED_SPACE;
 }

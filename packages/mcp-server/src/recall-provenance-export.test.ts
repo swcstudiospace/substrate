@@ -62,8 +62,17 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome.ok).toBe(true);
 	});
 
-	test("invalid sources (empty plane/id, overlong ref) are refused", () => {
+	test("a blank ref is treated as absent; only an overlong ref refuses", () => {
+		const outcome = exportRecallProvenance([{ plane: "index", id: "id-1", ref: "  ", text: "t" }]);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) return;
+		expect(outcome.sources[0]?.ref).toBeUndefined();
+	});
+
+	test("invalid sources (empty plane/id/text, overlong ref) are refused", () => {
 		expect(exportRecallProvenance([{ plane: "", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "" }])).toMatchObject({ ok: false, reason: "invalid" });
+		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "   " }])).toMatchObject({ ok: false, reason: "invalid" });
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: "r".repeat(300), text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
 	});
 });

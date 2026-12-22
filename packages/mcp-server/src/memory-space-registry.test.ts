@@ -49,6 +49,13 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(canAccessSpace(parsed, "omp", "sub-muse")).toBe(false);
 		expect(canAccessSpace(parsed, "no-such-surface", "sub-shared")).toBe(false);
 		expect(canAccessSpace(parsed, "omp", "sub-ghost")).toBe(false);
+		// A tampered row whose space disagrees with spaceForSurface(surface) authorizes nothing, not even shared.
+		const tampered: SpaceRegistry = {
+			version: 1,
+			mappings: parsed.mappings.map((row) => (row.surface === "omp" ? { ...row, space: "sub-shared" } : row)),
+		};
+		expect(canAccessSpace(tampered, "omp", "sub-shared")).toBe(false);
+		expect(canAccessSpace(tampered, "omp", "sub-omp")).toBe(false);
 	});
 
 	test("an unmapped bank maps to no space (deny)", () => {

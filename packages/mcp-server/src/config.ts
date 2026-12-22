@@ -29,7 +29,7 @@ import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
-import { assertGreptimeEnforceAllowed, type GreptimeRecallMode, parseGreptimeRecallMode } from "./greptime-recall.ts";
+import { assertGreptimeEnforceAllowed, type GreptimeRecallMode, parseGreptimeRecallMode } from "./greptime-mode.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";

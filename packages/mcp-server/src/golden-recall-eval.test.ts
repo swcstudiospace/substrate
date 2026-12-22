@@ -43,11 +43,11 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		const report = await evaluateGoldenRecall(port, { lightrag: 99 });
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
 		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
-		// A skipped plane reports the full golden denominator, not a partial prefix.
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 2, queries: 2 });
+		// Only the fixture actually queried (and failed) counts in the denominator.
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 1, queries: 1 });
 	});
 
-	test("a plane failing mid-run still reports the full denominator and no hits", async () => {
+	test("a plane failing mid-run preserves hits already observed and counts only queried fixtures", async () => {
 		const port: GoldenPlanePort = {
 			topIds: async (plane, query) => {
 				if (plane === "lightrag" && query !== "deploy freeze policy") throw new Error("twin leg down mid-run");
@@ -57,7 +57,20 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		};
 		const report = await evaluateGoldenRecall(port, {});
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 2, queries: 2 });
+		// First fixture hit preserved; second queried and failed; none after it counted.
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 1, expected: 2, queries: 2 });
+	});
+
+	test("a hung plane call times out and skips clean instead of blocking the eval", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane) => {
+				if (plane === "lightrag") return new Promise<readonly string[]>(() => {});
+				return [];
+			},
+		};
+		const report = await evaluateGoldenRecall(port, { lightrag: 99 }, GOLDEN_RECALL_FIXTURES, 5, 10);
+		expect(report.skippedPlanes).toContain("lightrag");
+		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
 	});
 
 	test("no baseline entry for a plane manufactures no regression finding", async () => {

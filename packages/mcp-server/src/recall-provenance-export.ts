@@ -42,7 +42,7 @@ export type RecallProvenanceExport =
 	| { ok: false; reason: "oversize" | "invalid"; detail: string };
 
 /** The structural subset of a derived recall hit the export reads. */
-export interface ProvenueableHit {
+export interface ProvenanceableHit {
 	bank: string;
 	id: string;
 	text: string;
@@ -80,11 +80,15 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		if (plane === null || id === null) {
 			return { ok: false, reason: "invalid", detail: "every source needs a non-empty plane and id within the field cap" };
 		}
-		const ref = source.ref === undefined ? undefined : boundedField(source.ref);
-		if (source.ref !== undefined && ref === null) {
+		if (typeof source.text !== "string" || redact(source.text).trim() === "") {
+			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash" };
+		}
+		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong ref refuses.
+		const refText = source.ref === undefined ? "" : redact(source.ref).trim();
+		if (refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS) {
 			return { ok: false, reason: "invalid", detail: "a source ref exceeds the field cap" };
 		}
-		const cleanRef: string | undefined = ref ?? undefined;
+		const cleanRef: string | undefined = refText === "" ? undefined : refText;
 		out.push({ plane, id, ...(cleanRef !== undefined ? { ref: cleanRef } : {}), hash: recallContentHash(source.text) });
 	}
 	const bytes = new TextEncoder().encode(JSON.stringify(out)).byteLength;
@@ -95,7 +99,7 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 }
 
 /** The export inputs for derived recall hits: plane is the bank, the ref is the first related commit/file when present. */
-export function recallRefsOfHits(hits: readonly ProvenueableHit[]): RecallSourceRef[] {
+export function recallRefsOfHits(hits: readonly ProvenanceableHit[]): RecallSourceRef[] {
 	return hits.map((hit) => {
 		const related = hit.related?.[0];
 		return {

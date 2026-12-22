@@ -97,11 +97,29 @@ export const GOLDEN_RECALL_TOP_K = 5;
  * `regression` finding. A rejecting plane is skipped clean. Never throws for
  * a regression or a down leg — report-only.
  */
+/** Per-call deadline for one `port.topIds`: a hung leg skips clean instead of blocking the eval forever. */
+export const GOLDEN_RECALL_CALL_TIMEOUT_MS = 10_000;
+
+async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: string, topK: number, timeoutMs: number): Promise<readonly string[]> {
+	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return port.topIds(plane, query, topK);
+	let handle: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<never>((_, reject) => {
+		handle = setTimeout(() => reject(new Error("golden recall: plane call timed out")), timeoutMs);
+		handle.unref?.();
+	});
+	try {
+		return await Promise.race([port.topIds(plane, query, topK), expired]);
+	} finally {
+		if (handle !== undefined) clearTimeout(handle);
+	}
+}
+
 export async function evaluateGoldenRecall(
 	port: GoldenPlanePort,
 	baseline: Readonly<Partial<Record<GoldenPlane, number>>>,
 	fixtures: readonly GoldenRecallFixture[] = GOLDEN_RECALL_FIXTURES,
 	topK: number = GOLDEN_RECALL_TOP_K,
+	timeoutMs: number = GOLDEN_RECALL_CALL_TIMEOUT_MS,
 ): Promise<GoldenEvalReport> {
 	const tallies = new Map<GoldenPlane, GoldenPlaneTally>(GOLDEN_PLANES.map((plane) => [plane, { plane, hits: 0, expected: 0, queries: 0 }]));
 	const skipped = new Set<GoldenPlane>();
@@ -111,18 +129,17 @@ export async function evaluateGoldenRecall(
 		for (const fixture of fixtures) {
 			const expected = fixture.expected[plane];
 			if (expected === undefined || expected.length === 0) continue;
-			// Count every fixture in the denominator even once the plane is
-			// down: a skipped plane reports the full golden denominator, not
-			// the partial prefix that ran before it failed.
+			// Only fixtures actually queried count in the denominator; hits
+			// observed before a mid-run failure are preserved, and fixtures
+			// never reached after the failure are not counted.
+			if (skipped.has(plane)) continue;
 			tally.queries += 1;
 			tally.expected += expected.length;
-			if (skipped.has(plane)) continue;
 			let ids: readonly string[];
 			try {
-				ids = await port.topIds(plane, fixture.query, topK);
+				ids = await topIdsWithin(port, plane, fixture.query, topK, timeoutMs);
 			} catch {
 				skipped.add(plane);
-				tally.hits = 0;
 				continue;
 			}
 			const top = new Set(ids.slice(0, topK));

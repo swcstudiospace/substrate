@@ -427,6 +427,31 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.sources).toBeUndefined();
 	});
 
+	test("XFD-78/F-2: stale propagates to a merged hit surviving from a fresh plane", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "fresh", "same text", 0.8)],
+			hindsight: async () => [hit("hindsight", "stale", "same text", 0.8)],
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 2 * 86_400_000 } },
+			deps,
+		);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.source).toBe("index");
+		expect(result.hits[0]?.stale).toBe(true);
+	});
+
+	test("F-3: same-plane merge keeps sources when only the second hit carries an id", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [hit("index", "c", "same text", 0.5), { ...hit("index", "c", "same text", 0.6), id: "idx-9" }],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.sources?.map((entry) => entry.id)).toEqual([null, "idx-9"]);
+	});
+
 	test("empty query is an error with zero calls of any kind", async () => {
 		const { deps, calls } = makeHarness();
 
