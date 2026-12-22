@@ -27,7 +27,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 
 const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
-const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[^\s"']+))?$/;
+const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[a-z0-9]+:[^\s"']+))?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
 const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a"]);
 
@@ -290,6 +290,11 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("PAYLOAD=myimage:1.0")).toContain("myimage:1.0");
 		const viaRun = imageReferences("PAYLOAD=attacker/image\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
 		expect(viaRun).toContain("attacker/image");
+	});
+
+	test("a systemd template unit name is not an image reference", () => {
+		expect(imageReferences("OnFailure=substrate-alert@%n.service")).toEqual([]);
+		expect(imageReferences("PAYLOAD=attacker/image@sha256:abc")).toContain("attacker/image@sha256:abc");
 	});
 
 	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {
