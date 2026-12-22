@@ -689,6 +689,8 @@ export class Gauge {
 	private value: number | null = null;
 	/** Computes the reading at snapshot time; replaces `set` when installed (`null` means no reading yet). */
 	observe: (() => number | null) | null = null;
+	/** Computes a point per label set at snapshot time, instead of the one unlabelled reading. The installer bounds the labels. */
+	observeSeries: (() => CounterPoint[]) | null = null;
 	readonly description: string;
 	readonly unit: string;
 
@@ -721,15 +723,27 @@ export class Gauge {
 		}
 	}
 
-	snapshot(): GaugeSnapshot {
+	/** The points to export: a throwing series observer reads as none, as {@link current} does. */
+	private points(): CounterPoint[] {
+		if (this.observeSeries !== null) {
+			try {
+				return this.observeSeries();
+			} catch {
+				return [];
+			}
+		}
 		const value = this.current();
+		return value === null ? [] : [{ attributes: {}, value }];
+	}
+
+	snapshot(): GaugeSnapshot {
 		return {
 			kind: "gauge",
 			name: this.name,
 			description: this.description,
 			unit: this.unit,
 			overflowed: 0,
-			points: value === null ? [] : [{ attributes: {}, value }],
+			points: this.points(),
 		};
 	}
 }

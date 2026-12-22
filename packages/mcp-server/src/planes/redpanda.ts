@@ -6,7 +6,7 @@
  * The live adapter speaks the Redpanda HTTP Proxy (pandaproxy REST) over `fetch`; there is no Kafka client dependency.
  * Off (`SUBSTRATE_REDPANDA` unset or `off`) opens nothing and sends nothing.
  */
-import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
+import { FakeGate, PlaneArgumentError, PlaneCore, type FakePortHooks, type PlaneBreakerSettings, type PlaneCallObserver, type PlaneCallResult, type PlaneMode, parsePlaneMode, parsePlaneUrl } from "./plane-kit.ts";
 
 /** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
 const HTTP_ABORT_MS = 30_000;
@@ -68,20 +68,21 @@ export interface RedpandaPlaneOptions {
 	deadlineMs?: number | undefined;
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
+	observe?: PlaneCallObserver | undefined;
 }
 
 export class RedpandaPlane extends PlaneCore {
 	private readonly port: RedpandaPort;
 
 	constructor(options: RedpandaPlaneOptions) {
-		super({ name: "redpanda", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now });
+		super({ name: "redpanda", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now, observe: options.observe });
 		this.port = options.port;
 	}
 
 	async publish(topic: string, record: ProduceRecord): Promise<PlaneCallResult<void>> {
 		assertFabricTopic(topic);
 		if (record.key === "" || record.dedupeKey === "") throw new RedpandaArgumentError("Redpanda record needs a non-empty key and dedupe key");
-		return this.run(() => this.port.produce(topic, [record]));
+		return this.run(() => this.port.produce(topic, [record]), undefined, "produce");
 	}
 
 	async poll(group: string, topics: readonly string[], max: number, timeoutMs: number): Promise<PlaneCallResult<RedpandaRecord[]>> {
@@ -89,12 +90,12 @@ export class RedpandaPlane extends PlaneCore {
 		for (const t of topics) assertFabricTopic(t);
 		if (!Number.isInteger(max) || max < 1 || max > REDPANDA_MAX_POLL) throw new RedpandaArgumentError(`Redpanda poll size must be an integer from 1 to ${REDPANDA_MAX_POLL}`);
 		if (!(timeoutMs > 0)) throw new RedpandaArgumentError("Redpanda poll timeout must be positive");
-		return this.run(() => this.port.poll(group, topics, max, timeoutMs), timeoutMs + this.deadlineMs);
+		return this.run(() => this.port.poll(group, topics, max, timeoutMs), timeoutMs + this.deadlineMs, "poll");
 	}
 
 	async commit(group: string, offsets: readonly OffsetCommit[]): Promise<PlaneCallResult<void>> {
 		if (group === "") throw new RedpandaArgumentError("Redpanda consumer group must be non-empty");
-		return this.run(() => this.port.commit(group, offsets));
+		return this.run(() => this.port.commit(group, offsets), undefined, "commit");
 	}
 
 	/**
@@ -234,8 +235,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 }
 
 /** Builds the plane from flag values. Returns null when off: nothing is constructed and nothing is opened. */
-export async function startRedpandaPlane(options: { mode: RedpandaMode; proxyUrl: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined}): Promise<RedpandaPlane | null> {
+export async function startRedpandaPlane(options: { mode: RedpandaMode; proxyUrl: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined; observe?: PlaneCallObserver | undefined }): Promise<RedpandaPlane | null> {
 	if (options.mode === "off") return null;
 	const url = parsePlaneUrl("SUBSTRATE_REDPANDA_PROXY_URL", options.proxyUrl);
-	return new RedpandaPlane({ mode: options.mode, port: createRedpandaPort(url, options.fetchImpl), deadlineMs: options.deadlineMs });
+	return new RedpandaPlane({ mode: options.mode, port: createRedpandaPort(url, options.fetchImpl), deadlineMs: options.deadlineMs, observe: options.observe });
 }

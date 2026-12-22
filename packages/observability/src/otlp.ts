@@ -288,6 +288,8 @@ export class PeriodicExporter {
 			drainSpans: () => SpanRecord[];
 			startedAt: number;
 			intervalMs: number;
+			/** Awaited before each snapshot, for readings that need I/O. It bounds itself; a rejection is ignored, so an export never waits on or fails with it. */
+			beforeSnapshot?: () => Promise<void>;
 			onResult?: (result: { metrics: ExportResult; traces: ExportResult }) => void;
 		},
 	) {}
@@ -305,6 +307,7 @@ export class PeriodicExporter {
 	}
 
 	async flush(): Promise<{ metrics: ExportResult; traces: ExportResult }> {
+		await this.deps.beforeSnapshot?.().catch(() => undefined);
 		const spans = this.deps.drainSpans();
 		const [metrics, traces] = await Promise.all([
 			this.deps.exporter.exportMetrics(this.deps.snapshot(), this.deps.startedAt),
