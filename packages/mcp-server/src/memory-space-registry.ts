@@ -197,8 +197,9 @@ export function bankForMappedSurface(registry: SpaceRegistry, surface: string, c
  * shared space, nothing else — and an unknown surface reaches nothing at all.
  */
 export function canAccessSpace(registry: SpaceRegistry, surface: string, space: string, config: Pick<HindsightConfig, "bankPrefix"> = { bankPrefix: hindsightBankPrefixFromEnv() }): boolean {
-	const own = registry.mappings.find((row) => row.surface === surface);
-	if (own === undefined) return false;
+	const matches = registry.mappings.filter((row) => row.surface === surface);
+	if (matches.length !== 1) return false;
+	const own = matches[0] as SpaceMapping;
 	// Authorize against the derived space AND bank, not the registry file's claim: a
 	// tampered row must match both halves exactly. `shared` is the special
 	// SHARED_SPACE row (bank null), not a derived `sub-<surface>` row.

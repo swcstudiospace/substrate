@@ -117,6 +117,10 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		}
 		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, ...parsed.mappings.slice(0, 1)] }, SURFACES, config);
 		expect(dup.clean).toBe(false);
+		// Duplicate/conflicting rows for a surface fail closed even when the first row is valid.
+		const conflictingDup: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "omp", bank: "sub-omp", space: "sub-other" }] };
+		expect(canAccessSpace(conflictingDup, "omp", "sub-omp")).toBe(false);
+		expect(canAccessSpace(conflictingDup, "omp", "sub-shared")).toBe(false);
 	});
 
 	test("F-2/F-3/F-4: ghost surface drifts, tampered/duplicate rows map nothing, env prefix is the default", () => {

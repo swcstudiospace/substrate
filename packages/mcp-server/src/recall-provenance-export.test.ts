@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { normalizeText } from "./anda/recall-compose.ts";
 import {
 	exportRecallProvenance,
 	recallContentHash,
@@ -75,8 +77,10 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(outcome).toMatchObject({ ok: false, reason: "invalid" });
 	});
 
-	test("the content hash is over the redacted text the export validates", () => {
-		expect(recallContentHash(`token is ${secret} end`)).toBe(recallContentHash("token is [REDACTED] end"));
+	test("the content hash is the unredacted XFD-77 join hash: sha256 of normalizeText(text)", () => {
+		const text = `token is ${secret} end`;
+		expect(recallContentHash(text)).toBe(createHash("sha256").update(normalizeText(text)).digest("hex"));
+		expect(recallContentHash(text)).not.toBe(recallContentHash("token is [REDACTED] end"));
 	});
 
 	test("F-5: a null source entry and oversize text refuse without throwing", () => {

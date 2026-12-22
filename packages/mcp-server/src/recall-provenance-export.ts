@@ -57,7 +57,7 @@ export interface ProvenanceableHit {
  * memory exported here carries the same hash as its `RecallPlaneProvenance` join key.
  */
 export function recallContentHash(text: string): string {
-	return createHash("sha256").update(normalizeText(redact(text))).digest("hex");
+	return createHash("sha256").update(normalizeText(text)).digest("hex");
 }
 
 function boundedField(value: string): string | null {
