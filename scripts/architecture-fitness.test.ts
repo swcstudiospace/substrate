@@ -16,8 +16,9 @@
  * R4  `xstate` (and `@xstate/*`) is UI-only (ADR 0025, XFD-51/XFD-58): any
  *     import outside a future `packages/ui/**` package fails in non-test
  *     source under `packages/`, `scripts/`, or `tools/`, and so does an
- *     `xstate`/`@xstate/*` entry in `dependencies`/`devDependencies` of the
- *     root or any package `package.json` outside `packages/ui/`. The
+ *     `xstate`/`@xstate/*` entry in `dependencies`/`devDependencies` of any
+ *     `package.json` in the tree (root, `packages/**`, `scripts/**`,
+ *     `tools/**`, or a future top-level package) outside `packages/ui/`. The
  *     allowlist is empty: no UI package exists yet, so the count is zero.
  */
 import { describe, expect, test } from "bun:test";
@@ -110,13 +111,61 @@ function isUiPackagePath(rel: string): boolean {
 	return normalized === "packages/ui" || normalized.startsWith("packages/ui/");
 }
 
-/** Every module specifier in a file, including dynamic `import("…")` calls. */
+/** Statically known string value of a specifier expression, if any. */
+function staticString(node: ts.Node, vars: ReadonlyMap<string, string>): string | undefined {
+	if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+	if (ts.isIdentifier(node)) return vars.get(node.text);
+	if (ts.isParenthesizedExpression(node)) return staticString(node.expression, vars);
+	if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+		const left = staticString(node.left, vars);
+		const right = staticString(node.right, vars);
+		return left === undefined || right === undefined ? undefined : left + right;
+	}
+	if (ts.isTemplateExpression(node)) {
+		let out = node.head.text;
+		for (const span of node.templateSpans) {
+			const value = staticString(span.expression, vars);
+			if (value === undefined) return undefined;
+			out += value + span.literal.text;
+		}
+		return out;
+	}
+	return undefined;
+}
+
+/**
+ * Every module specifier in a file: static imports/exports, dynamic
+ * `import("…")` (any arity, string/template/concatenated/variable specifier),
+ * CommonJS `require("…")`, `import x = require("…")`, and `import("…")` types.
+ */
 function allSpecifiers(sf: ts.SourceFile): string[] {
 	const specs = moduleSpecifiers(sf);
+	const vars = new Map<string, string>();
+	const collect = (node: ts.Node): void => {
+		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+			const value = staticString(node.initializer, vars);
+			if (value !== undefined) vars.set(node.name.text, value);
+		}
+		ts.forEachChild(node, collect);
+	};
+	collect(sf);
 	const visit = (node: ts.Node): void => {
-		if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length === 1) {
+		if (ts.isCallExpression(node) && node.arguments.length >= 1) {
 			const arg = node.arguments[0];
-			if (arg !== undefined && ts.isStringLiteral(arg)) specs.push(arg.text);
+			const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+			const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+			if (arg !== undefined && (isDynamicImport || isRequire)) {
+				const value = staticString(arg, vars);
+				if (value !== undefined) specs.push(value);
+			}
+		}
+		if (ts.isImportTypeNode(node)) {
+			const arg = ts.isLiteralTypeNode(node.argument) ? node.argument.literal : node.argument;
+			if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) specs.push(arg.text);
+		}
+		if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+			const value = staticString(node.moduleReference.expression, vars);
+			if (value !== undefined) specs.push(value);
 		}
 		ts.forEachChild(node, visit);
 	};
@@ -252,8 +301,26 @@ describe("architecture fitness", () => {
 	});
 
 	test("R4 planted: an xstate import in a package or script source fails, one under packages/ui/** passes", () => {
-		const planted = ts.createSourceFile("planted.ts", 'import { createMachine } from "xstate";\nconst ui = () => import("@xstate/react");\n', ts.ScriptTarget.Latest, true);
-		expect(allSpecifiers(planted)).toEqual(["xstate", "@xstate/react"]);
+		const planted = ts.createSourceFile(
+			"planted.ts",
+			[
+				'import { createMachine } from "xstate";',
+				'const ui = () => import("@xstate/react");',
+				'const req = require("xstate");',
+				"const tpl = () => import(`@xstate/vue`);",
+				'const concat = () => import("x" + "state");',
+				'const specName = "@xstate/react";',
+				"const dynVar = () => import(specName);",
+				'const dynOpts = () => import("xstate", {});',
+				'const tplExpr = () => import(`x${"state"}`);',
+				"const reqTpl = require(`xstate`);",
+				'type T = import("xstate").Machine;',
+				"",
+			].join("\n"),
+			ts.ScriptTarget.Latest,
+			true,
+		);
+		expect(allSpecifiers(planted)).toEqual(["xstate", "@xstate/react", "xstate", "@xstate/vue", "xstate", "@xstate/react", "xstate", "xstate", "xstate", "xstate"]);
 		expect(
 			xstateImportViolations([
 				{ rel: "packages/mcp-server/src/planted.ts", specs: ["xstate"] },
@@ -264,14 +331,15 @@ describe("architecture fitness", () => {
 			]),
 		).toEqual([
 			"packages/cli/src/planted.ts -> @xstate/react",
+			"packages/cli/src/planted.ts -> @xstate/vue",
 			"packages/cli/src/planted.ts -> xstate",
 			"packages/mcp-server/src/planted.ts -> xstate",
 			"scripts/planted.ts -> xstate/react",
 		]);
 	});
 
-	test("R4: no xstate dependency in the root or any package package.json outside packages/ui/**", () => {
-		const paths = [join(ROOT, "package.json"), ...manifestPaths(resolve(ROOT, "packages"), [])];
+	test("R4: no xstate dependency in any package.json in the tree outside packages/ui/**", () => {
+		const paths = manifestPaths(ROOT, []);
 		const entries = paths.map((path) => ({ rel: relPath(path), manifest: JSON.parse(readFileSync(path, "utf8")) as unknown }));
 		expect(entries.length).toBeGreaterThan(10);
 		expect(xstateDependencyViolations(entries)).toEqual([]);
@@ -282,9 +350,18 @@ describe("architecture fitness", () => {
 			xstateDependencyViolations([
 				{ rel: "packages/mcp-server/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
 				{ rel: "package.json", manifest: { devDependencies: { "@xstate/react": "^5.0.0" } } },
+				{ rel: "scripts/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
+				{ rel: "tools/example/package.json", manifest: { devDependencies: { "@xstate/react": "^5.0.0" } } },
+				{ rel: "new-top-level/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
 				{ rel: "packages/ui/package.json", manifest: { dependencies: { xstate: "^5.0.0" } } },
 				{ rel: "packages/cli/package.json", manifest: { dependencies: { typescript: "^5.9.3" } } },
 			]),
-		).toEqual(["package.json -> devDependencies.@xstate/react", "packages/mcp-server/package.json -> dependencies.xstate"]);
+		).toEqual([
+			"new-top-level/package.json -> dependencies.xstate",
+			"package.json -> devDependencies.@xstate/react",
+			"packages/mcp-server/package.json -> dependencies.xstate",
+			"scripts/package.json -> dependencies.xstate",
+			"tools/example/package.json -> devDependencies.@xstate/react",
+		]);
 	});
 });
