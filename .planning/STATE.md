@@ -1011,6 +1011,13 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - HITL Q1 and Q7 answered 2026-12-21; Q2–Q6 and Q8 remain open (cloud accounts/regions/caps + residency, R2/catalog choice, Superset hosting/auth, XState UI-only scope, MF16 sequencing, live windows). Q1 (tracker): Linear team spectrumwebco (SWC) — parent SWC-670, phase issues SWC-671…SWC-680, and feature issues SWC-681…SWC-727 for XFD-01…XFD-47; XFD-48…XFD-100 have no Linear issue yet (workspace active-issue limit), and Notion rows wait (workspace restricted). Q7 (merge policy): `AGENTS.md` now allows merge to main at Muse 5/5 with all required CI green. The initial sandbox run created no tracker rows (no gh/mcp-linear/mcp-notion there); the tracker creation above was host-side, recorded in catalogue Appendix C. No Notion/PR/cloud writes in this run.
 - Unchanged: MF16 owner-held (v1.17 archive held), NF21 partial (v1.18 archive held), operator-gated phases 46, 61, 66, 67, 68, 71, 74, 76, 77, 78.
 
+## Phase 129 XFD event backbone (2026-12-21)
+
+- Tracking: local only from here (owner 2026-12-21: continue without Linear and Notion when they cannot be used). Linear holds SWC-670…SWC-727 for the parent, phases and XFD-01…47; XFD-48…100 have no issue.
+- Delivered XFD-01…XFD-10, all behind `SUBSTRATE_NATS` (default off, unset in production): stream template, crash-recovery proof, DLQ policy, subject registry + lint gate, sequence-gap alerts, promotion ladder + runbook, outbox-depth shedding wired into the relay, dry-run replay (`substrate events replay`), per-plane fan-out verdicts, fail-open registry snapshot cache. Record: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
+- Live proof against a throwaway loopback JetStream broker (not the host's other NATS server): template apply and re-apply unchanged, publish/dedupe/pull, dry-run replay counts. Pull deadline grace fixes the main-branch live test.
+- Next: phase 130 (Iceberg over R2) waits on HITL Q2/Q3 (R2 bucket, catalog choice). Phases 132, 134, 136–138 can proceed without cloud answers.
+
 ## Phase 131 decision record: idle Railway Dragonfly (XFD-30, SWC-710) — 2026-12-22
 
 - Recorded facts: the Railway Dragonfly (Ultrathink project, 5 GB volume) measured 180–310 ms RTT from the host and is idle; production uses the loopback cache (`docs/data-planes.md`, DragonflyDB wiring row).
