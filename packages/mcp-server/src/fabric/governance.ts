@@ -55,11 +55,13 @@ export function buildShowbackRows(readings: readonly ShowbackReading[]): Showbac
 }
 
 /**
- * The showback row a plane snapshot already counts: every settled call is a
- * request, and bytes stay `null` because the snapshot measures none. Pure.
+ * The showback row a plane snapshot already counts: every served call
+ * (succeeded or failed) is a request; skipped calls served nothing (an off
+ * plane increments `skipped` on every call) and are never counted. Bytes
+ * stay `null` because the snapshot measures none. Pure.
  */
 export function showbackRowFromSnapshot(plane: string, snapshot: PlaneSnapshot): ShowbackRow {
-	return showbackRow({ plane, requests: snapshot.succeeded + snapshot.failed + snapshot.skipped, bytesIn: null, bytesOut: null });
+	return showbackRow({ plane, requests: snapshot.succeeded + snapshot.failed, bytesIn: null, bytesOut: null });
 }
 
 // ── Data-residency inventory (XFD-86, minimal) ──────────────────────────────
@@ -85,15 +87,22 @@ export const STORE_CLASSIFICATION: Readonly<Record<FabricResourceName, StoreClas
 	corpus: "derived",
 };
 
-/** Where data of one endpoint class can leave the host. */
-export type EgressClass = "none-loopback" | "tailscale" | "direct-internet" | "unconfigured";
+/** Where data of one endpoint class can leave the host. `unknown` is fail-closed: the class was never named, so no egress is invented. */
+export type EgressClass = "none-loopback" | "tailscale" | "direct-internet" | "unconfigured" | "unknown";
 
-/** The egress class of an endpoint class. Pure. */
+/** The egress class of an endpoint class. Pure. An unrecognised class reads `unknown`, never a guessed `direct-internet`. */
 export function egressOf(endpointClass: EndpointClass | null | undefined): EgressClass {
 	if (endpointClass === undefined || endpointClass === null) return "unconfigured";
-	if (endpointClass === "loopback") return "none-loopback";
-	if (endpointClass === "proxy") return "tailscale";
-	return "direct-internet";
+	switch (endpointClass) {
+		case "loopback":
+			return "none-loopback";
+		case "proxy":
+			return "tailscale";
+		case "direct":
+			return "direct-internet";
+		default:
+			return "unknown";
+	}
 }
 
 /** One store in the residency inventory: its class, its resource and where its data can egress. */
@@ -127,10 +136,10 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	return FABRIC_RESOURCES.map((resource) => {
 		let egress = egressByResource.get(resource);
 		if (egress === undefined) {
-			// A configured store whose endpoint class the boot did not name still
-			// egresses somewhere: report the worst class, never nowhere.
+			// A configured store whose endpoint class the boot did not name has
+			// unknown egress: never invent a direct-internet classification.
 			const reading = facts.services[resource as keyof typeof facts.services] as { configured?: boolean } | undefined;
-			egress = reading?.configured ? "direct-internet" : "unconfigured";
+			egress = reading?.configured ? "unknown" : "unconfigured";
 		}
 		return { resource, storeClass: STORE_CLASSIFICATION[resource], egress };
 	});
@@ -216,7 +225,13 @@ export interface ExpiryCandidate {
 }
 
 /** The gate state of one candidate in a dry run. */
-export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "no-ttl" | "not-expired";
+export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "blocked-per-plane-flag" | "no-ttl" | "not-expired";
+
+/** Optional dry-run inputs: per-plane flag state for `per-plane-flag` gates (absent means every such gate is blocked), and a retention table override for callers modelling a future plane. */
+export interface DryRunExpiryOptions {
+	perPlaneFlags?: Readonly<Record<string, boolean>>;
+	table?: readonly RetentionRow[];
+}
 
 function ttlDaysOf(ttl: string): number | null {
 	const match = /^(\d+)d$/.exec(ttl.trim());
@@ -239,8 +254,8 @@ export interface ExpiryRow {
  * `blocked-archive-gate`; a plane with no TTL reads `no-ttl`. Nothing is
  * deleted and no delete callback exists to call. Pure.
  */
-export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan: RetentionPlan): ExpiryRow[] {
-	const rowByPlane = new Map(RETENTION_TABLE.map((row) => [row.plane, row]));
+export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan: RetentionPlan, options: DryRunExpiryOptions = {}): ExpiryRow[] {
+	const rowByPlane = new Map((options.table ?? RETENTION_TABLE).map((row) => [row.plane, row]));
 	return candidates.map((candidate) => {
 		const row = rowByPlane.get(retentionPlaneOf(candidate.plane));
 		let gateState: ExpiryGateState;
@@ -248,13 +263,21 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 			gateState = "no-ttl";
 		} else {
 			const ttlDays = ttlDaysOf(row.ttl);
-			if (!Number.isFinite(candidate.ageDays) || (ttlDays !== null && candidate.ageDays < ttlDays)) {
+			// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
+			if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
 				gateState = "not-expired";
 			} else if (
 				row.gate === "ledger-archive" &&
 				(!ledgerPlan.setTtlProposed || (ledgerPlan.expiringDays !== undefined && !ledgerPlan.expiringDays.includes(candidate.id)))
 			) {
 				gateState = "blocked-archive-gate";
+			} else if (row.gate === "per-plane-flag") {
+				// Fail closed: a per-plane-flag gate needs that plane's flag explicitly on.
+				const flagged = options.perPlaneFlags?.[candidate.plane] === true || options.perPlaneFlags?.[row.plane] === true;
+				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
+			} else if (row.gate !== "none") {
+				// An unrecognised gate is never consulted implicitly: fail closed.
+				gateState = "blocked-per-plane-flag";
 			} else {
 				gateState = "candidate";
 			}

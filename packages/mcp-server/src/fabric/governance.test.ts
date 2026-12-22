@@ -40,6 +40,17 @@ describe("showback rows (XFD-85)", () => {
 		expect(Object.keys(row).sort()).toEqual(["bytesIn", "bytesOut", "plane", "priced", "requests"]);
 	});
 
+	test("skipped calls are never counted as requests (an off plane serves nothing)", () => {
+		expect(showbackRowFromSnapshot("qdrant", { mode: "off", probe: null, lastCall: null, breaker: "closed", succeeded: 2, failed: 1, skipped: 100 })).toEqual({
+			plane: "qdrant",
+			requests: 3,
+			bytesIn: null,
+			bytesOut: null,
+			priced: false,
+		});
+		expect(showbackRowFromSnapshot("qdrant", { mode: "off", probe: null, lastCall: null, breaker: "closed", succeeded: 0, failed: 0, skipped: 50 }).requests).toBe(0);
+	});
+
 	test("a plane snapshot counts every settled call as a request and measures no bytes", async () => {
 		const plane = new QdrantPlane({ mode: "shadow", port: createFakeQdrantPort() });
 		await plane.getCollection("c");
@@ -61,9 +72,9 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "greptime")).toMatchObject({ storeClass: "authoritative", egress: "tailscale" });
 		expect(rows.find((row) => row.resource === "timescaledb-index")).toMatchObject({ storeClass: "authoritative", egress: "none-loopback" });
 		expect(rows.find((row) => row.resource === "databend")).toMatchObject({ storeClass: "derived", egress: "none-loopback" });
-		// Configured non-DB stores egress somewhere even when no endpoint class was named.
-		expect(rows.find((row) => row.resource === "hindsight")?.egress).not.toBe("unconfigured");
-		expect(rows.find((row) => row.resource === "lightrag")?.egress).not.toBe("unconfigured");
+		// Configured non-DB stores with no named endpoint class read unknown egress, never an invented direct-internet.
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "tailscale-proxy")?.egress).toBe("tailscale");
 		expect(rows.find((row) => row.resource === "corpus")?.egress).toBe("none-loopback");
 	});
@@ -72,6 +83,7 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(residencyInventory(unconfiguredFacts()).every((row) => row.egress === "unconfigured")).toBe(true);
 		expect(egressOf("direct")).toBe("direct-internet");
 		expect(egressOf(undefined)).toBe("unconfigured");
+		expect(egressOf("bogus" as never)).toBe("unknown");
 	});
 });
 
@@ -212,6 +224,15 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(rows).toContainEqual({ plane: "ledger", id: "2026-01-01", ageDays: 200, gateState: "blocked-archive-gate", deletes: false });
 		expect(rows.find((row) => row.plane === "dragonfly")?.gateState).toBe("no-ttl");
 		expect(rows.every((row) => row.deletes === false)).toBe(true);
+	});
+
+	test("an unparseable TTL fails closed as not-expired, and a per-plane-flag gate needs the plane flag on", () => {
+		const badTtl = dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "soon", gate: "none" }] });
+		expect(badTtl[0]?.gateState).toBe("not-expired");
+		const flagged = [{ plane: "future", ttl: "30d", gate: "per-plane-flag" as const }];
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged })[0]?.gateState).toBe("blocked-per-plane-flag");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: true } })[0]?.gateState).toBe("candidate");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: false } })[0]?.gateState).toBe("blocked-per-plane-flag");
 	});
 
 	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {

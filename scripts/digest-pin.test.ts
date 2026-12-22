@@ -34,6 +34,31 @@ function cleanToken(token: string): string {
 	return token.replace(/^["']+/, "").replace(/["']+$/, "").replace(/[,;]+$/, "");
 }
 
+/** Split shell text into tokens honouring single/double quotes: a quoted value containing spaces stays one token, quotes removed. */
+function shellTokens(text: string): string[] {
+	const tokens: string[] = [];
+	let cur = "";
+	let quote: string | null = null;
+	let has = false;
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i] as string;
+		if (quote !== null) {
+			if (ch === quote) quote = null;
+			else if (ch === "\\" && quote === '"' && i + 1 < text.length) { cur += text[i + 1]; i += 1; }
+			else cur += ch;
+			has = true;
+			continue;
+		}
+		if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
+		if (ch === "\\" && i + 1 < text.length) { cur += text[i + 1]; i += 1; has = true; continue; }
+		if (/\s/.test(ch)) { if (has) { tokens.push(cur); cur = ""; has = false; } continue; }
+		cur += ch;
+		has = true;
+	}
+	if (has) tokens.push(cur);
+	return tokens;
+}
+
 /** The image reference carried by one raw value: a `${VAR:-default}` yields its default, quotes are stripped. */
 function refFromValue(raw: string): string {
 	const value = raw.trim();
@@ -61,8 +86,10 @@ export function imageReferences(text: string): string[] {
 		if (line.startsWith("#") || line.startsWith("//")) continue;
 		const dockerRun = line.match(/\bdocker\s+run\b(.*)$/);
 		if (dockerRun?.[1]) {
-			for (const token of dockerRun[1].split(/\s+/)) {
+			for (const token of shellTokens(dockerRun[1])) {
 				const ref = cleanToken(token);
+				const imageFlag = ref.match(/^--image=(.+)$/);
+				if (imageFlag?.[1]) { refs.add(cleanToken(imageFlag[1])); continue; }
 				if (IMAGE_TOKEN.test(ref) && /[@:]/.test(ref.split("/").pop() ?? "") && !/:\d+:\d+/.test(ref) && !/^\d+\.\d+\.\d+\.\d+:/.test(ref)) refs.add(ref);
 			}
 		}
@@ -82,18 +109,24 @@ export function imageReferences(text: string): string[] {
 	return [...refs].filter((ref) => ref !== "");
 }
 
+/** Binary payloads under infra/ carry no image references; every other file is scanned whatever its extension (or lack of one). */
+const BINARY_FILE = /\.(png|jpe?g|gif|ico|pdf|zip|gz|tar|woff2?|ttf|eot|db|sqlite3?)$/i;
+
 const SCANNED = [
-	...filesUnder(join(ROOT, "infra")).filter((path) => {
-		const base = path.split("/").pop() ?? "";
-		return (
-			/\.(service|sh|ya?ml|env)(\.|$)/.test(path) ||
-			/(^|\/)Dockerfile(\.|$)/.test(path) ||
-			base.startsWith(".env") ||
-			base.includes(".env.") ||
-			base.includes("compose")
-		);
-	}),
+	...filesUnder(join(ROOT, "infra")).filter((path) => !BINARY_FILE.test(path)),
 	join(ROOT, "scripts/substrate-install.sh"),
+];
+
+/** The exact exception set at phase 137. Exceptions only shrink: adding one requires editing this baseline in the same change, so a new unpinned reference cannot slip in by appending to EXCEPTIONS alone. */
+const EXPECTED_EXCEPTIONS: readonly string[] = [
+	"docker.dragonflydb.io/dragonflydb/dragonfly:v2.1",
+	"ghcr.io/hkuds/lightrag:v1.5.7",
+	"ghcr.io/huggingface/text-embeddings-inference:1.5.0-cpu",
+	"greptime/greptimedb:v1.1.4",
+	"hindsight-api:0.9.1",
+	"linuxserver/webtop:ubuntu-xfce",
+	"node:24-bookworm-slim",
+	"timescale/timescaledb:2.15.3-pg16",
 ];
 
 describe("digest-pin inventory (XFD-87)", () => {
@@ -117,7 +150,19 @@ describe("digest-pin inventory (XFD-87)", () => {
 		const found = new Set(SCANNED.flatMap((path) => imageReferences(readFileSync(path, "utf8"))));
 		for (const [ref, why] of Object.entries(EXCEPTIONS)) {
 			expect(found.has(ref)).toBe(true);
+			expect(PINNED.test(ref)).toBe(false);
 			expect(why).toMatch(/^\d{4}-\d{2}-\d{2}:/);
 		}
+		// Exceptions only shrink: the set is pinned to the baseline above, and every unpinned reference found is exactly that set.
+		expect(Object.keys(EXCEPTIONS).sort()).toEqual([...EXPECTED_EXCEPTIONS].sort());
+		expect([...found].filter((ref) => !PINNED.test(ref)).sort()).toEqual(Object.keys(EXCEPTIONS).sort());
+	});
+
+	test("docker run tokenisation keeps quoted values together and reads the attached --image= form", () => {
+		const refs = imageReferences('docker run --env "GREETING=hello world" --image=unpinned.example/app:1.0 "quoted.example/img:2"');
+		expect(refs).toContain("unpinned.example/app:1.0");
+		expect(refs).toContain("quoted.example/img:2");
+		expect(refs).not.toContain("world");
+		expect(refs.some((ref) => ref.includes(" "))).toBe(false);
 	});
 });

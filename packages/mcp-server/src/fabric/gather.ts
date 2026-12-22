@@ -9,7 +9,7 @@
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
 import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
-import { showbackRowFromSnapshot } from "./governance.ts";
+import { showbackRow, showbackRowFromSnapshot } from "./governance.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
 export const FABRIC_SOURCE_DEADLINE_MS = 1500;
@@ -259,7 +259,8 @@ export async function gatherFabricFacts(
 	const warehouse = warehouseCoverage === null ? null : (() => { const newestMs = warehouseCoverage.newestIngestedAt === null ? Number.NaN : Date.parse(warehouseCoverage.newestIngestedAt); const lagMs = Number.isFinite(newestMs) ? Date.parse(checkedAt) - newestMs : Number.NaN; return { newestIngestedAt: warehouseCoverage.newestIngestedAt, lagSeconds: Number.isFinite(lagMs) ? Math.max(0, Math.floor(lagMs / 1000)) : null, totalRows: warehouseCoverage.totalRows, thresholdS: config.databendFreshnessS, andaRecallWorst: typeof warehouseCoverage.andaRecallWorst === "number" && Number.isFinite(warehouseCoverage.andaRecallWorst) ? warehouseCoverage.andaRecallWorst : null }; })();
 
 	const planeSnapshotMap = sources.planeSnapshots?.();
-	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => planeSnapshotMap[name] != null).map((name) => showbackRowFromSnapshot(name, planeSnapshotMap[name] as NonNullable<typeof planeSnapshotMap[typeof name]>));
+	// Mirror `planes` below (`name in snaps`, null included): a gathered plane with a null snapshot gets a showback row with unmeasured counts, so its absence means "not gathered", never "gathered but null".
+	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
 
 	return {
 		checkedAt,
