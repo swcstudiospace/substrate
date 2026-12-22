@@ -37,6 +37,19 @@
  *     specifiers, so R4 is a gate on statically resolvable forms, not a
  *     proof against deliberately obfuscated dynamic loading. The allowlist
  *     is empty: no UI package exists yet, so the count is zero.
+ *
+ * R5  A plane implementation file lives in `packages/mcp-server/src/planes/`.
+ *     "Plane implementation" is anchored to the `DataPlane` contract in
+ *     `planes/plane-kit.ts` (`implements DataPlane`, `extends PlaneCore`, or a
+ *     `DataPlane` annotation): a non-test file under
+ *     `packages/mcp-server/src/` outside `planes/` is flagged only when it
+ *     actually implements a plane AND its stem carries a
+ *     `plane`/`planes`/`dataplane` token or equals a `planes/` stem (a second
+ *     `nats.ts` outside the folder). A stem or token alone never flags a file,
+ *     so adding `planes/cache.ts` cannot flag the unrelated `src/cache.ts`.
+ *     Existing exceptions are listed with their reason; a new flagged file
+ *     fails, but a stale exception (rename/removal) does not.
+ *     (R4 — the xstate server-import ban — is owned by phase 134, not here.)
  */
 import { describe, expect, test } from "bun:test";
 import ts from "typescript";
@@ -322,7 +335,7 @@ function isVarDeclarationList(list: ts.VariableDeclarationList): boolean {
 function declaredNamesFromStatements(statements: readonly ts.Statement[], includeVar: boolean): Set<string> {
 	const out = new Set<string>();
 	const addName = (name: ts.DeclarationName | undefined): void => {
-		if (name !== undefined) out.add(name.text);
+		if (name !== undefined && ts.isIdentifier(name)) out.add(name.text);
 	};
 	for (const stmt of statements) {
 		if (ts.isVariableStatement(stmt)) {
@@ -399,7 +412,7 @@ function scopeNamesForNode(node: ts.Node): Set<string> {
 			collectBindingNames(param.name, names);
 			for (const name of names) out.add(name);
 		}
-		if (node.body !== undefined && ts.isBlock(node.body)) {
+		if ("body" in node && node.body !== undefined && ts.isBlock(node.body)) {
 			for (const name of declaredNamesFromStatements(node.body.statements, true)) out.add(name);
 			for (const name of hoistedVarNames(node.body.statements)) out.add(name);
 		}
@@ -816,7 +829,7 @@ function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: st
 	const found: string[] = [];
 	for (const entry of entries) {
 		if (isUiPackagePath(entry.rel)) continue;
-		let section: string | undefined;
+		let section: "catalog" | "catalogs" | "overrides" | undefined;
 		let catalogIndent: number | undefined;
 		let flowDepth = 0;
 		let flowMode: "catalog" | "catalogs" | "overrides" | undefined;
@@ -918,6 +931,36 @@ function treePathsNamed(dir: string, fileName: string, out: string[], seen: Set<
 function manifestPaths(dir: string, out: string[]): string[] {
 	return treePathsNamed(dir, "package.json", out);
 }
+/** The basename stem of a repo-relative path (`.../nats.ts` -> `nats`). */
+function stemOf(rel: string): string {
+	const base = rel.split("/").pop() ?? rel;
+	return base.endsWith(".ts") ? base.slice(0, -3) : base;
+}
+
+/** Markers that a file actually implements the DataPlane contract (planes/plane-kit.ts). */
+const PLANE_IMPL_MARKERS = [/\bimplements\s+DataPlane\b/, /\bextends\s+PlaneCore\b/, /:\s*DataPlane\b/];
+
+function implementsDataPlane(path: string): boolean {
+	const text = readFileSync(path, "utf8");
+	return PLANE_IMPL_MARKERS.some((marker) => marker.test(text));
+}
+
+/**
+ * R5 predicate: is this repo-relative path a plane implementation file
+ * outside `planes/`? `planeStems` are the stems of the non-test files inside
+ * `planes/` today, so the predicate follows the tree as planes are added.
+ * `implementsPlane` anchors the stem/token branches to files that actually
+ * implement a plane, so mere stem reuse outside `planes/` is not flagged.
+ */
+function isPlaneImplementationOutsidePlanes(rel: string, planeStems: ReadonlySet<string>, implementsPlane: boolean): boolean {
+	if (!rel.startsWith("packages/mcp-server/src/")) return false;
+	if (rel.startsWith("packages/mcp-server/src/planes/")) return false;
+	if (rel.includes("/__fixtures__/")) return false;
+	if (!implementsPlane) return false;
+	const stem = stemOf(rel);
+	if (planeStems.has(stem)) return true;
+	return /(^|-)(plane|planes|dataplane)(-|$)/.test(stem);
+}
 
 describe("architecture fitness", () => {
 	const files = sourceFiles(ROOT + "/packages", []).concat(sourceFiles(ROOT + "/scripts", []), sourceFiles(ROOT + "/tools", []));
@@ -980,6 +1023,45 @@ describe("architecture fitness", () => {
 			"packages/cli/src/worktree/scope.ts -> ../../../mcp-server/src/repo-scope.ts",
 		];
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
+	});
+
+	test("R5: plane implementation files live in planes/, except the listed controllers and adapters", () => {
+		const planeStems = new Set(sourceFiles(PLANES, []).map((file) => stemOf(relPath(file))));
+		// Planted violations: the predicate catches a new plane file outside
+		// planes/ by token and by stem, accepts the same names inside it, and
+		// does not flag a stem/token match that implements no plane.
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/kafka.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/nats.ts", planeStems, true)).toBe(true);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/planes/nats.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/cli/src/kafka-plane.ts", planeStems, true)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", planeStems, false)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/cache.ts", new Set(["cache"]), false)).toBe(false);
+		expect(isPlaneImplementationOutsidePlanes("packages/mcp-server/src/kafka-plane.ts", planeStems, false)).toBe(false);
+		const found: string[] = [];
+		for (const file of files) {
+			const rel = relPath(file);
+			const implementsPlane =
+				rel.startsWith("packages/mcp-server/src/") && !rel.startsWith("packages/mcp-server/src/planes/") && implementsDataPlane(file);
+			if (isPlaneImplementationOutsidePlanes(rel, planeStems, implementsPlane)) found.push(rel);
+		}
+		// Each exception predates R5 and is kept beside the code it serves; a
+		// new plane client must be created inside planes/ instead.
+		const allowed = [
+			// Router selecting a plane per data class; owns no transport.
+			"packages/mcp-server/src/dataplane-router.ts",
+			// Recording docs-plane fake (test double) for rehearsal and client tests.
+			"packages/mcp-server/src/docs-plane-fake.ts",
+			// v1.18 plane controller composing the Qdrant/Redpanda/ClickHouse planes.
+			"packages/mcp-server/src/extra-planes.ts",
+			// Analytics side of the extra planes, held apart from the controller.
+			"packages/mcp-server/src/extra-planes-analytics.ts",
+			// Forget-to-Hindsight-delete adapter, kept beside pure memory-forget.ts.
+			"packages/mcp-server/src/memory-forget-plane.ts",
+		];
+		// Subset, not equality: a new flagged file fails, but a legitimate
+		// plane addition or a rename/removal of a listed exception does not.
+		expect(found.filter((rel) => !allowed.includes(rel))).toEqual([]);
 	});
 
 	test("R3: every source file that calls fetch bounds the call in the same file, except listed pass-throughs", () => {
@@ -1110,8 +1192,8 @@ describe("architecture fitness", () => {
 			"package.json -> catalogs.default.@xstate/react",
 			"package.json -> devDependencies.@xstate/react",
 			"package.json -> overrides.xstate",
-			"package.json -> resolutions.xstate",
 			"package.json -> pnpm.overrides.@xstate/react",
+			"package.json -> resolutions.xstate",
 			"package.json -> workspaces.catalog.xstate",
 			"packages/cli/package.json -> optionalDependencies.@xstate/react",
 			"packages/cli/package.json -> peerDependencies.xstate",

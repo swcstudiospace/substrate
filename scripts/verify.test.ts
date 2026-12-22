@@ -17,6 +17,7 @@ import {
 	parseTestCounts,
 	runStep,
 	selectSteps,
+	SKIP_GATE_ENV_VARS,
 	skipNote,
 	tailLines,
 	type GateStep,
@@ -86,13 +87,21 @@ describe("parseTestCounts and skipNote", () => {
 		expect(parseTestCounts(" 4 pass\n")).toBeNull();
 	});
 
-	test("the skip note appears only when tests were skipped and no scratch database is configured", () => {
+	test("the skip note names every unset gate env var, and is absent when all gates are set", () => {
 		const counts = { pass: 10, skip: 56, fail: 0 };
-		expect(skipNote(counts, {})).toContain("56 tests skipped");
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "" })).toContain("SUBSTRATE_TEST_PG_URL is unset");
+		const all = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
+		// No gates set: the note names them all, so the skips are summarised, never a false pass.
+		expect(skipNote(counts, {})).toBe(
+			`56 tests skipped; unset gate env var(s) that explain skips: ${SKIP_GATE_ENV_VARS.join(", ")} (a skip is not a pass; CI runs the live suites against a scratch Postgres — see docs/ci.md).`,
+		);
+		// One gate set, the rest unset: only the unset ones are named.
+		const partial = skipNote(counts, { SUBSTRATE_TEST_PG_URL: "postgres://scratch" });
+		expect(partial).toContain("SUBSTRATE_TEST_NATS_URL");
+		expect(partial).not.toContain("SUBSTRATE_TEST_PG_URL,");
 		// The live suites trim the value before they skip, so blank counts as unset here too.
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "   " })).toContain("SUBSTRATE_TEST_PG_URL is unset");
-		expect(skipNote(counts, { SUBSTRATE_TEST_PG_URL: "postgres://scratch" })).toBeNull();
+		expect(skipNote(counts, { ...all, SUBSTRATE_TEST_PG_URL: "   " })).toContain("SUBSTRATE_TEST_PG_URL");
+		// Every gate set: no note, whatever the skip count from non-env guards.
+		expect(skipNote(counts, all)).toBeNull();
 		expect(skipNote({ pass: 10, skip: 0, fail: 0 }, {})).toBeNull();
 		expect(skipNote(null, {})).toBeNull();
 	});
@@ -200,7 +209,8 @@ describe("main", () => {
 
 	test("an all-pass run runs the six gate steps in order, reports the suite counts and exits 0", async () => {
 		const { ran, run } = fakeRun();
-		const { result, written } = await quietly(() => main([], { run, env: { SUBSTRATE_TEST_PG_URL: "postgres://scratch" } }));
+		const allGates = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
+		const { result, written } = await quietly(() => main([], { run, env: allGates }));
 
 		expect(result).toBe(0);
 		expect(ran).toEqual(["install", "types", "lint", "tests", "python", "locks"]);
@@ -259,15 +269,17 @@ describe("main", () => {
 		expect(skipped.ran).toEqual(["types", "lint", "python", "locks"]);
 	});
 
-	test("skipped live tests are noted unless a scratch database is configured (blank counts as unset)", async () => {
+	test("skipped live tests are noted with the unset gates, unless every gate is set (blank counts as unset)", async () => {
+		const all = Object.fromEntries(SKIP_GATE_ENV_VARS.map((name) => [name, "set"]));
 		for (const [env, noted] of [
 			[{}, true],
-			[{ SUBSTRATE_TEST_PG_URL: "   " }, true],
-			[{ SUBSTRATE_TEST_PG_URL: "postgres://scratch" }, false],
+			[{ ...all, SUBSTRATE_TEST_PG_URL: "   " }, true],
+			[all, false],
 		] as const) {
 			const { run } = fakeRun();
 			const { written } = await quietly(() => main(["--only", "tests"], { run, env }));
-			expect(written.includes("3 tests skipped because SUBSTRATE_TEST_PG_URL is unset")).toBe(noted);
+			expect(written.includes("3 tests skipped; unset gate env var(s)")).toBe(noted);
+			if (noted) expect(written).toContain("SUBSTRATE_TEST_PG_URL");
 		}
 	});
 });
