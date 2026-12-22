@@ -18,7 +18,7 @@
  * The admin surface is a port, so the module is testable without a broker. `jetStreamStreamAdmin` adapts the live
  * `JetStreamManager`.
  */
-import { DiscardPolicy, type JetStreamManager, RetentionPolicy, StorageType } from "@nats-io/jetstream";
+import { DiscardPolicy, type JetStreamManager, RetentionPolicy, type StreamUpdateConfig, StorageType } from "@nats-io/jetstream";
 
 export const FABRIC_STREAM_NAME = "FABRIC";
 
@@ -165,7 +165,11 @@ export function jetStreamStreamAdmin(jsm: JetStreamManager): StreamAdmin {
 			for (const readOnly of ["created", "state", "cluster", "consumers", "messages", "first_seq", "last_seq", "consumer_count", "deleted"]) delete merged[readOnly];
 			// Live payload shape: JetStream's streams.update takes a full StreamConfig including `name`
 			// (same shape as streams.add), so retain it; only computed read-only fields are omitted above.
-			await jsm.streams.update(name, { ...merged, subjects: [...((merged.subjects as string[] | undefined) ?? [])] } as Partial<FabricStreamTemplate>);
+			// The merged broker config is `Record<string, unknown>` by construction, so it crosses into JetStream's
+			// typed update surface through `unknown`: `subjects` is normalized to a mutable `string[]` above, which the
+			// readonly template tuple type cannot represent.
+			const updateConfig = { ...merged, subjects: [...((merged.subjects as string[] | undefined) ?? [])] } as unknown as Partial<StreamUpdateConfig>;
+			await jsm.streams.update(name, updateConfig);
 		},
 	};
 }

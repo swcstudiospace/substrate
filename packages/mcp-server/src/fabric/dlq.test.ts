@@ -194,10 +194,10 @@ describe("handleDelivery", () => {
 	});
 
 	test("a delivery with no per-message identity at the terminal bound is terminated, not redelivered forever", async () => {
-		let settled: string | null = null;
-		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { settled = "acked"; }, nak: async () => { settled = "naked"; }, term: async () => { settled = "terminated"; } };
+		const state: { settled: string | null } = { settled: null };
+		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", ack: async () => { state.settled = "acked"; }, nak: async () => { state.settled = "naked"; }, term: async () => { state.settled = "terminated"; } };
 		expect(await handleDelivery(delivery, async () => {}, { publishDlq: async () => {} })).toBe("dlq-unavailable");
-		expect(settled).toBe("terminated");
+		expect(state.settled).toBe("terminated");
 	});
 
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {
