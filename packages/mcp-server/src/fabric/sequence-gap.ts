@@ -183,10 +183,12 @@ export class SequenceGapDetector {
 		const takeFrom = (entry: PendingGap): void => {
 			if (gapsLeft <= 0 || entry.gaps <= 0) return;
 			const takeGaps = Math.min(entry.gaps, gapsLeft);
-			// Never take more missing than the alert carries: excess missing stays pending for the next
-			// window instead of being silently discarded by a fabricated/partial alert that cannot
-			// represent the entry whole.
-			const takeMissing = takeGaps === entry.gaps ? Math.min(entry.missing, missingLeft) : Math.min(entry.missing, missingLeft, Math.floor((entry.missing * takeGaps) / entry.gaps));
+			// Taking every gap of an entry must take all its missing, or a gaps=0/missing>0 orphan is
+			// left stranded (peekAlert returns null at gaps===0 and nothing can clear the missing).
+			// An alert that cannot cover the entry whole therefore leaves it intact for the next
+			// window instead of discarding the excess missing or orphaning it.
+			if (takeGaps === entry.gaps && missingLeft < entry.missing) return;
+			const takeMissing = takeGaps === entry.gaps ? entry.missing : Math.min(entry.missing, missingLeft, Math.floor((entry.missing * takeGaps) / entry.gaps));
 			entry.gaps -= takeGaps;
 			entry.missing -= takeMissing;
 			gapsLeft -= takeGaps;

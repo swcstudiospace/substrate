@@ -417,6 +417,92 @@ describe("FabricRelay with the shed gate (XFD-07 wiring)", () => {
 		expect(store.peeksAfter[2]).toBe(1);
 	});
 
+	test("a deadline-interrupted peek scan does not double-count intermediate shed rows (F-2)", async () => {
+		let now = 0;
+		let peeks = 0;
+		class ExpiringPageStore extends MemoryFabricStore {
+			override async peekPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+				const page = await super.peekPending(tx, limit, afterId);
+				if (++peeks === 2) now = 10_000;
+				return page;
+			}
+		}
+		const store = new ExpiringPageStore();
+		const outbox = new FabricOutbox(store, { clock: () => now });
+		await outbox.transaction(async (tx) => {
+			await outbox.enqueue(tx, { dedupeKey: "d1", subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "d2", subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a2", subject: "fabric.lease.claim", payload: {} });
+		});
+		let shedCounted = 0;
+		const published: string[] = [];
+		const drain = () =>
+			outbox.drainOnce({
+				publish: async (_s, _p, msgId) => {
+					published.push(msgId);
+				},
+				batch: 2,
+				deadlineMs: 1_000,
+				admitSubject: (subject) => subject !== "fabric.alert.anomaly",
+				onShed: () => {
+					shedCounted++;
+					return "shed-error";
+				},
+			});
+		expect(await drain()).toMatchObject({ claimed: 1, published: 0, shed: 1 });
+		now = 0;
+		expect(await drain()).toMatchObject({ published: 2, shed: 1 });
+		expect(published).toEqual(["a1", "a2"]);
+		expect(shedCounted).toBe(2);
+	});
+
+	test("a deadline-interrupted fallback scan does not double-count shed rows after the first admitted row (F-1)", async () => {
+		let now = 0;
+		let expire = true;
+		class FallbackStore extends MemoryFabricStore {
+			constructor() {
+				super();
+				Object.assign(this, { peekPending: undefined, claimPendingByIds: undefined });
+			}
+			override async claimPending(tx: FabricTx, limit: number, afterId?: number): Promise<PendingRow[]> {
+				const page = await super.claimPending(tx, limit, afterId);
+				if (expire) {
+					expire = false;
+					now = 10_000;
+				}
+				return page;
+			}
+		}
+		const store = new FallbackStore();
+		const outbox = new FabricOutbox(store, { clock: () => now });
+		await outbox.transaction(async (tx) => {
+			await outbox.enqueue(tx, { dedupeKey: "a1", subject: "fabric.lease.claim", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "d1", subject: "fabric.alert.anomaly", payload: {} });
+			await outbox.enqueue(tx, { dedupeKey: "a2", subject: "fabric.lease.claim", payload: {} });
+		});
+		let shedCounted = 0;
+		const published: string[] = [];
+		const drain = () =>
+			outbox.drainOnce({
+				publish: async (_s, _p, msgId) => {
+					published.push(msgId);
+				},
+				batch: 2,
+				deadlineMs: 1_000,
+				admitSubject: (subject) => subject !== "fabric.alert.anomaly",
+				onShed: () => {
+					shedCounted++;
+					return "shed-error";
+				},
+			});
+		expect(await drain()).toMatchObject({ claimed: 1, published: 0, shed: 0 });
+		now = 0;
+		expect(await drain()).toMatchObject({ published: 2, shed: 1 });
+		expect(published).toEqual(["a1", "a2"]);
+		expect(shedCounted).toBe(1);
+	});
+
 	test("a backlog read that fails keeps the last decision and the drain still runs", async () => {
 		const { FabricRelay } = await import("../planes/nats.ts");
 		const outbox = new FabricOutbox(new MemoryFabricStore());

@@ -108,6 +108,8 @@ export class FanOutPublisher {
 			}
 		}
 		let enforceAccepted = false;
+		let enforceFailed = false;
+		let enforceCause: unknown;
 		for (const plane of secondaries) {
 			if (plane.mode === "off") {
 				this.count(plane.name, "skipped");
@@ -121,14 +123,24 @@ export class FanOutPublisher {
 				this.count(plane.name, "published");
 			} catch (cause) {
 				this.count(plane.name, "failed");
-				if (plane.mode === "enforce") throw cause;
-				try {
-					this.onSecondaryError(plane.name, cause);
-				} catch {
-					// Shadow failures never throw, including from the error reporter itself.
+				// An enforce failure is deferred until every secondary has been attempted and
+				// verdict-counted, so later planes are not skipped for this publish (which would
+				// leave compare() reporting a delta over publishes they never reached).
+				if (plane.mode === "enforce") {
+					if (!enforceFailed) {
+						enforceFailed = true;
+						enforceCause = cause;
+					}
+				} else {
+					try {
+						this.onSecondaryError(plane.name, cause);
+					} catch {
+						// Shadow failures never throw, including from the error reporter itself.
+					}
 				}
 			}
 		}
+		if (enforceFailed) throw enforceCause;
 		if (!primaryPublished && !enforceAccepted) throw primaryCause;
 		if (primaryPublished) this.count(primary.name, "published");
 	};

@@ -184,6 +184,29 @@ describe("FanOutPublisher", () => {
 		await enforceAccepts.publish("fabric.lease.claim", {}, "k");
 	});
 
+	test("an enforce secondary failure still attempts later secondaries before throwing (F-5)", async () => {
+		const reached: string[] = [];
+		const fan = new FanOutPublisher([
+			{ name: "nats", mode: "shadow", publish: async () => { throw new Error("nats-down"); } },
+			{ name: "s1", mode: "shadow", publish: async () => { reached.push("s1"); } },
+			{ name: "s2", mode: "enforce", publish: async () => { reached.push("s2"); throw new Error("s2-down"); } },
+			{ name: "s3", mode: "shadow", publish: async () => { reached.push("s3"); } },
+		]);
+		await expect(fan.publish("fabric.lease.claim", {}, "k")).rejects.toThrow("s2-down");
+		expect(reached).toEqual(["s1", "s2", "s3"]);
+		expect(fan.snapshot()).toEqual({
+			nats: { published: 0, failed: 1, skipped: 0 },
+			s1: { published: 1, failed: 0, skipped: 0 },
+			s2: { published: 0, failed: 1, skipped: 0 },
+			s3: { published: 1, failed: 0, skipped: 0 },
+		});
+		expect(fan.compare()).toEqual([
+			{ plane: "s1", mode: "shadow", primary: 0, secondary: 1, delta: 1 },
+			{ plane: "s2", mode: "enforce", primary: 0, secondary: 0, delta: 0 },
+			{ plane: "s3", mode: "shadow", primary: 0, secondary: 1, delta: 1 },
+		]);
+	});
+
 	test("construction is refused for no planes, duplicate names or an off primary", () => {
 		expect(() => new FanOutPublisher([])).toThrow(TypeError);
 		expect(() => new FanOutPublisher([{ name: "a", mode: "shadow", publish: async () => {} }, { name: "a", mode: "shadow", publish: async () => {} }])).toThrow(TypeError);

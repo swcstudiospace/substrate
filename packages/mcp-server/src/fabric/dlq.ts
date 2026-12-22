@@ -146,7 +146,18 @@ export async function handleDelivery(
 	handler: (subject: string, payload: unknown) => Promise<void>,
 	options: HandleDeliveryOptions,
 ): Promise<DeliveryOutcome> {
-	const maxDeliver = resolveMaxDeliver(options.consumerConfig?.max_deliver ?? options.maxDeliver);
+	// Never reject on a bad partial config: fall back to maxDeliver, then the default, so the
+	// delivery still gets an outcome (acked / retrying / dead-lettered) instead of a rejection.
+	let maxDeliver: number;
+	try {
+		maxDeliver = resolveMaxDeliver(options.consumerConfig?.max_deliver ?? options.maxDeliver);
+	} catch {
+		try {
+			maxDeliver = resolveMaxDeliver(options.maxDeliver);
+		} catch {
+			maxDeliver = DEFAULT_MAX_DELIVER;
+		}
+	}
 	// A port that does not model deliveryCount cannot bound retries: treat the delivery as the last allowed one,
 	// so a failing handler dead-letters instead of retrying forever.
 	const deliveries = delivery.deliveryCount !== undefined && Number.isInteger(delivery.deliveryCount) && delivery.deliveryCount >= 1 ? delivery.deliveryCount : maxDeliver;

@@ -214,6 +214,15 @@ describe("handleDelivery", () => {
 		expect(downState.settled).toBe("naked");
 	});
 
+	test("a bad partial consumerConfig never rejects: it falls back to the default limit (F-3)", async () => {
+		const sink = dlqSink();
+		const ok = new Redelivery("fabric.alert.anomaly", JSON.stringify({}));
+		expect(await handleDelivery(ok.next(), async () => {}, { publishDlq: sink.publish, consumerConfig: { max_deliver: 0 } })).toBe("acked");
+		const bad = new Redelivery("fabric.alert.anomaly", JSON.stringify({}));
+		expect(await handleDelivery(bad.next(), async () => { throw new Error("boom"); }, { publishDlq: sink.publish, consumerConfig: { max_deliver: 0 } })).toBe("retrying");
+		expect(await handleDelivery(new Redelivery("fabric.alert.anomaly", JSON.stringify({})).next(), async () => { throw new Error("boom"); }, { publishDlq: sink.publish, maxDeliver: 0 })).toBe("retrying");
+	});
+
 	test("a delivery from a port that does not model nak or term still settles: ack stands in for term", async () => {
 		let acked = false;
 		const delivery: NatsDelivery = { subject: "fabric.alert.anomaly", payload: "{bad", streamSequence: 9, ack: async () => { acked = true; } };

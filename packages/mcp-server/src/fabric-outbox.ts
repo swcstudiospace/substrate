@@ -235,6 +235,10 @@ export class FabricOutbox {
 				let afterId = this.shedScanAfterId;
 				let reachedEnd = false;
 				let firstAdmittedId: number | undefined;
+				// Shed rows after the whole scan's first admitted row are held until the scan's outcome is known:
+				// a deadline-interrupted scan persists firstAdmittedId-1, so the next drain rescans them and
+				// counting them now would count them again there (in report.shed and via onShed).
+				const heldShed: PendingRow[] = [];
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.peekPending(tx, batch, afterId);
 					if (page.length === 0) {
@@ -250,11 +254,6 @@ export class FabricOutbox {
 					// those admitted ids are claimed, the persistent cursor must not skip past them (F-3).
 					let cursorBeforeFirstAdmitted = previousAfterId;
 					const admittedIds: number[] = [];
-					// Shed rows after the first admitted row are held back until that claim lands in time: when the
-					// deadline expires first, the persisted cursor resumes before the admitted row, so those shed
-					// rows are rescanned next drain and must not be counted now (a single scalar cursor cannot both
-					// precede the admitted row and skip past the shed rows already counted after it).
-					const shedAfterAdmitted: PendingRow[] = [];
 					for (const row of page) {
 						if (previousAfterId !== undefined && row.id <= previousAfterId) continue;
 						if (rows.length + admittedIds.length >= batch) break;
@@ -262,18 +261,14 @@ export class FabricOutbox {
 						if (options.admitSubject(row.subject)) {
 							firstAdmittedId ??= row.id;
 							admittedIds.push(row.id);
-						}
-						else if (admittedIds.length === 0) {
+						} else if (firstAdmittedId === undefined) {
 							noteShed(row);
 							cursorBeforeFirstAdmitted = row.id;
-						} else shedAfterAdmitted.push(row);
+						} else heldShed.push(row);
 					}
 					const claimedInTime = this.clock() < deadline;
 					afterId = claimedInTime || admittedIds.length === 0 ? examinedAfterId : cursorBeforeFirstAdmitted;
-					if (claimedInTime) {
-						for (const row of shedAfterAdmitted) noteShed(row);
-						if (admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
-					}
+					if (claimedInTime && admittedIds.length > 0) rows.push(...(await this.store.claimPendingByIds(tx, admittedIds)));
 					// A peek that ignores afterId returns the same page forever: stop instead of re-shedding it until the deadline.
 					// A deadline-expired page is not stuck — the scan stops on the clock and keeps its resume cursor.
 					if (claimedInTime && previousAfterId !== undefined && (afterId === undefined || afterId <= previousAfterId)) {
@@ -284,6 +279,9 @@ export class FabricOutbox {
 						reachedEnd = true;
 						break;
 					}
+				}
+				if (reachedEnd || this.clock() < deadline) {
+					for (const row of heldShed) noteShed(row);
 				}
 				// Persist the cursor only when the deadline interrupted the scan mid-backlog; reaching the end (or
 				// filling the batch in time) clears it so the next drain starts from the oldest pending row again.
@@ -297,6 +295,7 @@ export class FabricOutbox {
 				let afterId = this.shedScanAfterId;
 				let reachedEnd = false;
 				let firstAdmittedId: number | undefined;
+				const heldShed: PendingRow[] = [];
 				while (rows.length < batch && this.clock() < deadline) {
 					const page = await this.store.claimPending(tx, batch, afterId);
 					if (page.length === 0) {
@@ -311,7 +310,8 @@ export class FabricOutbox {
 						if (options.admitSubject(row.subject)) {
 							firstAdmittedId ??= row.id;
 							rows.push(row);
-						} else noteShed(row);
+						} else if (firstAdmittedId === undefined) noteShed(row);
+						else heldShed.push(row);
 					}
 					// A store on the pre-afterId claimPending(tx, limit) signature ignores afterId and hands back the
 					// same first page: stop after it instead of re-shedding/re-claiming those rows until the deadline
@@ -324,6 +324,9 @@ export class FabricOutbox {
 						reachedEnd = true;
 						break;
 					}
+				}
+				if (reachedEnd || this.clock() < deadline) {
+					for (const row of heldShed) noteShed(row);
 				}
 				// Deadline-interrupted: resume before the first admitted row rather than past claimed-but-unpublished rows (F-3).
 				this.shedScanAfterId = reachedEnd || this.clock() < deadline ? undefined : firstAdmittedId !== undefined ? firstAdmittedId - 1 : afterId;

@@ -76,6 +76,14 @@ describe("SequenceGapDetector", () => {
 		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 2, aggregates: 1 });
 	});
 
+	test("a fallback commit that cannot cover an entry whole leaves it intact, never a gaps=0 orphan (F-4)", () => {
+		const d = new SequenceGapDetector({ now: () => 0 });
+		d.observe("a", 1);
+		d.observe("a", 11);
+		d.commitAlert({ gaps: 1, missing: 1, aggregates: 1, window_start_ms: 0, window_end_ms: 0 });
+		expect(d.peekAlert()).toMatchObject({ gaps: 1, missing: 9, aggregates: 1 });
+	});
+
 	test("evicted aggregates leave the pending-gap identifiers but keep totals (F-3)", () => {
 		const d = new SequenceGapDetector({ maxAggregates: 2, now: () => 0 });
 		d.observe("a", 1);
