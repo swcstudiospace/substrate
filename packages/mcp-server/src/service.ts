@@ -643,6 +643,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, untrustedExecutable } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -2471,6 +2472,8 @@ export class Substrate {
 	readonly sessionState: SessionStatePort | null;
 	/** Phase 67: the long-poll waiters behind `GET /steering/wait`. Woken by `onSteeringQueued`, closed by `stopSteering`. */
 	readonly steeringWaiters: SteeringWaiters;
+	private readonly deltaRun: DeltaRunner | null;
+	private rooms: DeltaRooms | null = null;
 
 	/** `stores` is a test seam; production always builds them from config. */
 	constructor(
@@ -2486,6 +2489,8 @@ export class Substrate {
 			// phase-114a:end
 			skills?: SkillProposer;
 			skillRun?: Runner;
+			/** Tests inject a fake Delta CLI; production runs the configured one. */
+			deltaRun?: DeltaRunner;
 			mirror?: Mirror | null;
 			dodGate?: { fetchImpl?: typeof fetch; hermesLinearUrl?: string; timeoutMs?: number };
 			cache?: ReadThroughCache;
@@ -2983,6 +2988,7 @@ export class Substrate {
 			durable: this.steeringDurable,
 			executeLiveCall: (invocation, effect, dispatch) => this.executeLiveCall(invocation, effect, dispatch),
 		};
+		this.deltaRun = stores?.deltaRun ?? null;
 		this.steeringWaiters = steeringSeam?.waiters ?? new SteeringWaiters();
 		this.sessionState = steeringSeam?.sessionState !== undefined ? steeringSeam.sessionState : steeringInbox !== null ? new LiveSessionStatePort({ authority: this.liveSessions, emit: (event) => this.emit(event) }) : null;
 		this.steeringHints = new SteeringHintAnnouncer({
@@ -11341,6 +11347,71 @@ export class Substrate {
 		return { status: 200, body: { ok: true, scope: gate.scope, mode: this.config.memoryCourt, cases: cases.map((found) => ({ case_id: found.id, status: found.record.status, question: found.record.question, claims: found.record.refs, filed_by: found.record.filed_by, filed_at: found.record.filed_at, ruling: found.record.ruling ?? null })) } };
 	}
 	// phase-F5:end
+
+	// delta-rooms:begin
+	/** The refusal for a room call, or the rooms client and who is calling. */
+	private roomGate(callerSurface: Surface | null, rawGraphId: unknown): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
+		const { mode, organization, cli } = this.config.deltaRooms;
+		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
+		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
+		if (typeof rawGraphId !== "string" || !GRAPH_ID_PATTERN.test(rawGraphId)) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		if (this.rooms === null) {
+			if (organization === "" || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG and SUBSTRATE_DELTA_CLI");
+			if (this.deltaRun === null) {
+				const distrust = untrustedExecutable(cli, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
+				if (distrust !== null) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${distrust}`);
+			}
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization);
+		}
+		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
+	}
+
+	private async roomReply(work: () => Promise<Record<string, unknown>>): Promise<{ status: number; body: Record<string, unknown> }> {
+		try {
+			return { status: 200, body: { ok: true, ...(await work()) } };
+		} catch (cause) {
+			const code = cause instanceof DeltaError ? cause.code : "delta-unavailable";
+			return { status: 502, body: { ok: false, error: "delta-rooms-failed", reason: code, problem: redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200) } };
+		}
+	}
+
+	/** `room_open`: the room for a Graph ID and the caller's inbox in it, created once. */
+	async roomOpen(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id);
+		if (!("rooms" in gate)) return gate;
+		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
+	}
+
+	/**
+	 * `room_post`: redact, record on the ledger, then deliver. A message the ledger did not store is not sent: what agents say to each other leaves this
+	 * host only after it is on the record.
+	 */
+	async roomPost(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id);
+		if (!("rooms" in gate)) return gate;
+		const to = input.to === undefined || input.to === null ? null : input.to;
+		if (to !== null && (typeof to !== "string" || !isSurfaceName(to) || to === gate.surface)) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "to must be another surface's name; omit it to post to the room" } };
+		if (typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "text is required" } };
+		const text = redact(input.text.trim());
+		if (text.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
+		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
+		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
+	}
+
+	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
+	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		const gate = this.roomGate(callerSurface, input.graph_id);
+		if (!("rooms" in gate)) return gate;
+		const source = input.source === "room" ? "room" : "inbox";
+		const limit = Math.max(1, Math.min(typeof input.limit === "number" ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
+		return this.roomReply(async () => {
+			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
+			return { graph_id: gate.graphId, source, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
+		});
+	}
+	// delta-rooms:end
 
 	// phase-F2:begin
 	/**
