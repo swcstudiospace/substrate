@@ -5,7 +5,7 @@ import { deriveBatchEventId } from "../event.ts";
 import type { GreptimeClient } from "../greptime.ts";
 import { Substrate } from "../service.ts";
 import { FakeLedger } from "../session-rollback.testkit.ts";
-import type { EventInput } from "../types.ts";
+import type { EventInput, SubstrateEvent } from "../types.ts";
 import { fakeDatabend } from "./databend.testkit.ts";
 
 /** Spelled in parts so the repo's secret scan does not read this fixture as a committed endpoint. */
@@ -14,6 +14,11 @@ const GREPTIME_URL_KEY = ["GREPTIME", "URL"].join("_");
 const GRAPH = "ut-gpc-graph-1";
 
 class ContinuumLedger extends FakeLedger {
+	async insertEvents(events: readonly SubstrateEvent[]): Promise<{ ingestMissing: string[] }> {
+		this.events.push(...events);
+		return { ingestMissing: [] };
+	}
+
 	async eventsByIds(ids: readonly string[]): Promise<Array<Record<string, unknown>>> {
 		return this.events.filter((event) => ids.includes(event.id)).map((event) => ({ ...event, ts: Date.parse(event.ts), payload: JSON.stringify(event.payload) }));
 	}

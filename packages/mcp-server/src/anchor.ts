@@ -747,7 +747,6 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 					await failHour(periodIso, "store-failed");
 					return result;
 				}
-				await announce("sent", periodIso);
 			}
 			const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
 			if (note?.stored !== true) {
@@ -885,7 +884,6 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			await failHour(periodIso, "store-failed");
 			return result;
 		}
-		await announce("sent", periodIso);
 		// The row is written, so the transaction is never resent: a lost note
 		// is reported as store-failed instead, and the next sweep still skips
 		// this hour by its row. The `sent` envelope waits for the note, so a

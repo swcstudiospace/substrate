@@ -30,7 +30,7 @@ export interface ConsistencyObjective {
 	plane: PlaneName | null;
 }
 
-/** The record classes (ledger, its outbox and its CDC stream) allow one row in a thousand; the rebuildable copies one in a hundred. */
+/** The record classes (ledger, its outbox and its CDC stream, the index and coordination) allow one row in a thousand; the rebuildable copies one in a hundred. */
 export const CONSISTENCY_OBJECTIVES: readonly ConsistencyObjective[] = [
 	{ dataClass: "vector-recall", mismatchTarget: 0.99, lagTarget: 0.99, plane: "lightrag" },
 	{ dataClass: "cdc-stream", mismatchTarget: 0.999, lagTarget: 0.99, plane: null },
@@ -38,6 +38,10 @@ export const CONSISTENCY_OBJECTIVES: readonly ConsistencyObjective[] = [
 	{ dataClass: "event-queue", mismatchTarget: 0.999, lagTarget: 0.99, plane: null },
 	{ dataClass: "ledger", mismatchTarget: 0.999, lagTarget: 0.99, plane: "greptime" },
 	{ dataClass: "cache", mismatchTarget: 0.99, lagTarget: 0.99, plane: "cache" },
+	{ dataClass: "index", mismatchTarget: 0.999, lagTarget: 0.99, plane: "index" },
+	{ dataClass: "index-read", mismatchTarget: 0.99, lagTarget: 0.99, plane: "index" },
+	{ dataClass: "coordination", mismatchTarget: 0.999, lagTarget: 0.99, plane: "index" },
+	{ dataClass: "presence", mismatchTarget: 0.99, lagTarget: 0.99, plane: "cache" },
 ];
 
 /** Readings either counter needs before it is judged. */

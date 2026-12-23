@@ -312,6 +312,7 @@ export async function gatherFabricFacts(
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,
 		archive: archiveRowResult,
+		cloud: sources.cloudRows?.(checkedAt),
 		...(sources.r2Usage !== undefined ? { r2: r2Row(sources.r2Usage(), checkedAt) } : {}),
 		...(lag.length > 0 ? { lag } : {}),
 		railway,

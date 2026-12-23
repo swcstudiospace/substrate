@@ -108,8 +108,8 @@ describe("the embedded view needs the API's own identity", () => {
 		const response = await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, ...BEARER } });
 		expect([response.status, await response.json()]).toEqual([409, { outcome: "nats-off" }]);
 		// An ordinary authenticated surface suffices for the alert; the view stays operator-only.
-		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer [REDACTED]" } })).status).toBe(409);
-		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: "Bearer [REDACTED]" } })).status).toBe(403);
+		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer tok-hermes" } })).status).toBe(409);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: "Bearer tok-hermes" } })).status).toBe(403);
 	});
 });
 

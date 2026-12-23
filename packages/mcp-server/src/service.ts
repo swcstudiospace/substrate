@@ -43,7 +43,7 @@ import {
 } from "@substrate/observability";
 import { createTraceExporter } from "./observe.ts";
 import { createGpcFlow } from "./gpc/flow.ts";
-import { couldBeLoopTransition, judgeTransition } from "./gpc/gate.ts";
+import { couldBeLoopTransition, judgeTransition, unjudgedEvent } from "./gpc/gate.ts";
 import { createGpcLedger } from "./gpc/ledger.ts";
 import { type GpcTransition, transitionFromPayload } from "./gpc/machine.ts";
 import { GpcRuntime } from "./gpc/runtime.ts";
@@ -4167,7 +4167,7 @@ export class Substrate {
 				try {
 					event = normalizeEvent(input, null);
 				} catch {
-					event = input as unknown as SubstrateEvent;
+					event = unjudgedEvent(input);
 				}
 				return { event, stored: false, error: "continuum: unrecordable: a loop transition could not be judged" };
 			}
@@ -6106,7 +6106,7 @@ export class Substrate {
 			let gid: string | null;
 			try {
 				const stored = normalizeEvent(structuredClone(input), null);
-				if (isLoopTransition(stored as unknown as EventInput)) return;
+				if (isLoopTransition(stored)) return;
 				gid = stored.graph_id;
 			} catch {
 				gid = normalizeIdentifier(input?.graph_id);
@@ -9314,7 +9314,7 @@ export class Substrate {
 	 */
 	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent): Promise<EventDelivery> {
 		const continuum = this.continuum;
-		if (continuum?.mode === "enforce" && couldBeLoopTransition(event as unknown as EventInput)) {
+		if (continuum?.mode === "enforce" && couldBeLoopTransition(event)) {
 			// The buffered path is an emit by another door: parked, pre-enforce or dead-lettered transitions are
 			// judged inside the graph turn before any write, exactly as `emit` judges them. Classification is the
 			// fail-closed couldBe check on the stored event, not an exact action match, so a normalized variant
