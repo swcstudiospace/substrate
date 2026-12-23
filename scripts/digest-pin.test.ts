@@ -29,7 +29,7 @@ const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
 const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[a-z0-9]+:[^\s"']+))?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
-const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a"]);
+const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a", "--storage-opt", "--label-file", "--secret"]);
 
 /** Strip surrounding quotes, subshell parentheses and trailing shell separators from one token. */
 function cleanToken(token: string): string {
@@ -59,6 +59,23 @@ function shellTokens(text: string): string[] {
 	}
 	if (has) tokens.push(cur);
 	return tokens;
+}
+
+/** Index of the first unquoted shell separator (`;`, `|`, `&`) in text, or text length: separators inside quotes (or escaped) are data, not run boundaries. */
+function unquotedSeparatorIndex(text: string): number {
+	let quote: string | null = null;
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i] as string;
+		if (quote !== null) {
+			if (ch === "\\" && quote === '"') i += 1;
+			else if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === '"' || ch === "'") { quote = ch; continue; }
+		if (ch === "\\") { i += 1; continue; }
+		if (ch === ";" || ch === "|" || ch === "&") return i;
+	}
+	return text.length;
 }
 
 /** The image reference carried by one raw value, quotes stripped. Any `${VAR}` or `${VAR:-default}` (whole-token or embedded in a larger token) yields `${VAR}` with the default stripped: the environment can supply VAR at runtime, so the `:-default` never proves the pulled image, wherever it sits in the token; only a same-file literal assignment (see `inventoryReferences`) proves it. */
@@ -95,7 +112,8 @@ export function imageReferences(text: string): string[] {
 		if (line.startsWith("#") || line.startsWith("//")) continue;
 		for (const dockerRun of line.matchAll(/\bdocker\s+(?:container\s+)?run\b/g)) {
 			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`, single `&`) is its own run: its first positional is its image, even when bare.
-			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/[;|&]+/)[0] ?? "";
+			const rest = line.slice(dockerRun.index + dockerRun[0].length);
+			const segment = rest.slice(0, unquotedSeparatorIndex(rest));
 			let seenPositional = false;
 			const tokens = shellTokens(segment);
 			for (let i = 0; i < tokens.length; i += 1) {
@@ -129,7 +147,7 @@ export function imageReferences(text: string): string[] {
 		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.+)$/);
 		if (assignment?.[1] && assignment[2]) {
 			const ref = refFromValue(assignment[2]);
-			const fallback = cleanToken(assignment[2]).match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}\s"']+)\}$/)?.[1];
+			const fallback = cleanToken(shellTokens(assignment[2])[0] ?? assignment[2]).match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}\s"']+)\}$/)?.[1];
 			assignments.push({ name: assignment[1], ref, fallback });
 			// `NAME="${NAME:-literal}"` ships `literal` unless the operator overrides it, so the literal is inventoried too: the gate checks what the repo installs by default. An image-named variable inventories its untagged literal too (`IMAGE="${IMAGE:-myreg/app}"`); a non-image name needs a tagged slash path, so file/model defaults stay out.
 			if (fallback && IMAGE_TOKEN.test(fallback) && !/:\d+:\d+/.test(fallback) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(fallback) && (/image/i.test(assignment[1]) || (/[:@]/.test(fallback.split("/").pop() ?? "") && fallback.includes("/")))) refs.add(fallback);
@@ -348,6 +366,25 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("docker run -p8080:80 myimage")).toContain("myimage");
 		expect(imageReferences("docker run -eFOO=bar myimage")).toContain("myimage");
 		expect(imageReferences("docker container run -p8080:80 evilbare")).toContain("evilbare");
+	});
+
+	test("separate-value docker flags do not consume the bare-image slot", () => {
+		expect(imageReferences("docker run --storage-opt size=10g myimage")).toContain("myimage");
+		expect(imageReferences("docker run --storage-opt size=10g myimage")).not.toContain("size=10g");
+		expect(imageReferences("docker run --label-file /tmp/labels.json myimage")).toContain("myimage");
+		expect(imageReferences("docker run --secret mysecret myimage")).toContain("myimage");
+		expect(imageReferences("docker run --secret mysecret myimage")).not.toContain("mysecret");
+	});
+
+	test("a separator inside a quoted flag value does not truncate the docker run", () => {
+		expect(imageReferences("docker run --env 'OPTS=a;b' myreg/app:1")).toContain("myreg/app:1");
+		expect(imageReferences('docker run --env "OPTS=a|b&c" myreg/app:1')).toContain("myreg/app:1");
+	});
+
+	test("a self-default fallback followed by a comment or semicolon is inventoried", () => {
+		expect(imageReferences("IMAGE='${IMAGE:-evil.example/app:1}' # default")).toContain("evil.example/app:1");
+		expect(imageReferences("IMAGE='${IMAGE:-evil.example/app:1}';")).toContain("evil.example/app:1");
+		expect(imageReferences("PAYLOAD='${PAYLOAD:-evil.example/app:1}' # default\ndocker run $PAYLOAD")).toContain("evil.example/app:1");
 	});
 
 	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {
