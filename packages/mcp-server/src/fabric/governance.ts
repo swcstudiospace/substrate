@@ -131,23 +131,23 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	setIfNamed("tei", facts.tei.endpointClass);
 	setIfNamed("anda", facts.anda.endpointClass);
 	setIfNamed("databend", facts.databend.endpointClass);
-	// Configured-but-unclassifiable DB/other planes: an absent endpoint class with a configured
-	// service (or, for tei/anda/databend, a null class whose service reading is absent rather than
-	// positively unconfigured) is `unknown`, never `unconfigured` via the fallback below.
+	// Configured-but-unclassifiable DB/other planes: an absent endpoint class with a positively
+	// configured service is `unknown`, never `unconfigured` via the fallback below. An absent
+	// services reading proves nothing about configuration, so it falls through to `unconfigured`.
 	for (const plane of DB_PLANES) {
 		const resource = RESOURCE_OF_PLANE[plane];
 		if (facts.endpoints[plane] === undefined && facts.services?.[resource]?.configured) egressByResource.set(resource, "unknown");
 	}
-	if (facts.tei.endpointClass === null && facts.services?.tei?.configured !== false) egressByResource.set("tei", "unknown");
-	if (facts.anda.endpointClass === null && facts.services?.anda?.configured !== false) egressByResource.set("anda", "unknown");
-	if (facts.databend.endpointClass === null && facts.services?.databend?.configured !== false) egressByResource.set("databend", "unknown");
+	if (facts.tei.endpointClass === null && facts.services?.tei?.configured === true) egressByResource.set("tei", "unknown");
+	if (facts.anda.endpointClass === null && facts.services?.anda?.configured === true) egressByResource.set("anda", "unknown");
+	if (facts.databend.endpointClass === null && facts.services?.databend?.configured === true) egressByResource.set("databend", "unknown");
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
-	// An explicitly-present null endpoint (boot named the store but could not classify its URL) is a configured
-	// store with unknown egress — unless the services reading positively reports it unconfigured, which wins
-	// (`egressOf(null)` is `unconfigured`). Absent (undefined, never forwarded) keeps the configured fallback.
-	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null && facts.services?.hindsight?.configured !== false) egressByResource.set("hindsight", "unknown");
-	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null && facts.services?.lightrag?.configured !== false) egressByResource.set("lightrag", "unknown");
+	// An explicitly-present null endpoint (boot named the store but could not classify its URL) with a
+	// positively configured service reading is `unknown` egress. An absent or unconfigured reading
+	// falls through to `unconfigured` below instead of inventing `unknown` for an unconfigured store.
+	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null && facts.services?.hindsight?.configured === true) egressByResource.set("hindsight", "unknown");
+	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null && facts.services?.lightrag?.configured === true) egressByResource.set("lightrag", "unknown");
 	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
 	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
 	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
@@ -170,7 +170,7 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 			} else {
 				// A configured store whose endpoint class the boot did not name has
 				// unknown egress: never invent a direct-internet classification.
-				const reading: { configured?: boolean } | undefined = facts.services[resource];
+				const reading: { configured?: boolean } | undefined = facts.services?.[resource];
 				egress = reading?.configured ? "unknown" : "unconfigured";
 			}
 		}
@@ -283,7 +283,7 @@ export interface ExpiryCandidate {
 }
 
 /** The gate state of one candidate in a dry run. */
-export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "blocked-per-plane-flag" | "blocked-no-gate" | "no-ttl" | "not-expired";
+export type ExpiryGateState = "candidate" | "blocked-archive-gate" | "blocked-per-plane-flag" | "blocked-no-gate" | "blocked-unknown-gate" | "no-ttl" | "not-expired";
 
 /** Optional dry-run inputs: per-plane flag state for `per-plane-flag` gates (absent means every such gate is blocked), and a retention table override for callers modelling a future plane. */
 export interface DryRunExpiryOptions {
@@ -332,8 +332,9 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 		if (row === undefined) {
 			gateState = "no-ttl";
 		} else if (row.gate !== "ledger-archive" && row.gate !== "per-plane-flag" && row.gate !== "none") {
-			// Unrecognised gate fails closed before the TTL check, so ttl null never masks it as `no-ttl`.
-			gateState = "blocked-per-plane-flag";
+			// Unrecognised gate fails closed before the TTL and per-plane-flag checks, so ttl null
+			// never masks it as `no-ttl` and a flag can never appear to clear a bogus gate value.
+			gateState = "blocked-unknown-gate";
 		} else if (row.gate === "per-plane-flag" && !flagged) {
 			gateState = "blocked-per-plane-flag";
 		} else if (row.ttl === null) {
@@ -353,10 +354,6 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				// misconfiguration as blocked at any age, never mask it as not-expired/`no-ttl`
 				// and never an ungated candidate. An unparseable TTL still fails closed below.
 				gateState = "blocked-no-gate";
-			} else if (row.gate !== "ledger-archive" && row.gate !== "per-plane-flag" && row.gate !== "none") {
-				// An unrecognised gate is never consulted implicitly: fail closed at any age,
-				// never masked as not-expired by the age/TTL check below.
-				gateState = "blocked-per-plane-flag";
 			} else if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
 				// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
 				gateState = "not-expired";

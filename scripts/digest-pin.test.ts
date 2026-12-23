@@ -31,9 +31,9 @@ const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
 const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a"]);
 
-/** Strip surrounding quotes and trailing shell separators from one token. */
+/** Strip surrounding quotes, subshell parentheses and trailing shell separators from one token. */
 function cleanToken(token: string): string {
-	return token.replace(/^["']+/, "").replace(/["']+$/, "").replace(/[,;]+$/, "");
+	return token.replace(/^["'(]+/, "").replace(/["')]+$/, "").replace(/[,;]+$/, "");
 }
 
 /** Split shell text into tokens honouring single/double quotes: a quoted value containing spaces stays one token, quotes removed. */
@@ -94,8 +94,8 @@ export function imageReferences(text: string): string[] {
 		const line = rawLine.trim();
 		if (line.startsWith("#") || line.startsWith("//")) continue;
 		for (const dockerRun of line.matchAll(/\bdocker\s+(?:container\s+)?run\b/g)) {
-			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`) is its own run: its first positional is its image, even when bare.
-			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/;|&&|\|\||\|/)[0] ?? "";
+			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`, single `&`) is its own run: its first positional is its image, even when bare.
+			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/[;|&]+/)[0] ?? "";
 			let seenPositional = false;
 			const tokens = shellTokens(segment);
 			for (let i = 0; i < tokens.length; i += 1) {
@@ -306,6 +306,9 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences(`docker run pinned@sha256:${pin}; docker run evilbare`)).toContain("evilbare");
 		expect(imageReferences("true && docker run evilbare")).toContain("evilbare");
 		expect(imageReferences(`docker run pinned@sha256:${pin} && docker run evilbare --rm`)).toContain("evilbare");
+		expect(imageReferences(`docker run pinned@sha256:${pin} & docker run evilbare`)).toContain("evilbare");
+		expect(imageReferences("(docker run evilbare)")).toContain("evilbare");
+		expect(imageReferences(`(docker run pinned@sha256:${pin})`)).toContain(`pinned@sha256:${pin}`);
 	});
 
 	test("a payload variable without a slash or a tag is inventoried at its assignment", () => {

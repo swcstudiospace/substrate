@@ -296,6 +296,14 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
 		expect(residencyInventory(base).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(residencyInventory(base).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+		// An absent services reading proves nothing configured: a null class reads `unconfigured`, never `unknown`.
+		const noServices = { ...base, tei: { ...base.tei, endpointClass: null }, databend: { ...base.databend, endpointClass: null } } as Partial<typeof base>;
+		delete noServices.services;
+		const absentRows = residencyInventory(noServices as typeof base);
+		expect(absentRows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
+		expect(absentRows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
+		expect(absentRows.find((row) => row.resource === "tei")?.egress).toBe("unconfigured");
+		expect(absentRows.find((row) => row.resource === "databend")?.egress).toBe("unconfigured");
 		// A hand-built plan with no expiringDays fails the archive gate closed.
 		const handPlan = openPlan();
 		Reflect.deleteProperty(handPlan, "expiringDays");
@@ -322,10 +330,12 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		// 'none' TTL still surfaces blocked-no-gate, and an unrecognised gate fails closed
 		// at any age instead of being masked as not-expired.
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
-		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
-		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
-		// Unrecognised gate with no TTL fails closed too, never masked as `no-ttl` by the null-TTL branch.
-		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-unknown-gate");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-unknown-gate");
+		// Unrecognised gate with no TTL fails closed as its own state, never masked as `no-ttl` by the
+		// null-TTL branch and never misnamed `blocked-per-plane-flag` (a flag cannot clear a bogus gate).
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-unknown-gate");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "bogus" as never }], perPlaneFlags: { future: true } })[0]?.gateState).toBe("blocked-unknown-gate");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "none" }] })[0]?.gateState).toBe("no-ttl");
 	});
 

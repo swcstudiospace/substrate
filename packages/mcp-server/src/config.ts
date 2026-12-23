@@ -3039,8 +3039,9 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
-	// Report-only classes: an unparseable URL has no class to report (classifyEndpoint would call it
-	// `direct` and invent direct-internet egress), so leave it unset; residency then reads `unknown`.
+	// Report-only classes: an unparseable URL has no class to report (`classifyEndpoint` itself
+	// refuses a targetless URL for these planes rather than inventing `direct`), so leave it unset;
+	// residency then reads `unknown` for a positively configured service.
 	// Hindsight/LightRAG are HTTP fetch clients configured with http/https URLs only; both schemes
 	// have default ports in endpointTarget (http 80, https 443), so bare-host URLs for them still
 	// classify via hasEndpointTarget instead of silently reading unknown (pinned in db-endpoints.test.ts).

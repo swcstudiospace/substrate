@@ -82,6 +82,18 @@ describe("classifyEndpoint", () => {
 	});
 });
 
+describe("classifyEndpoint for the report-only planes", () => {
+	test("a targetless URL fails loudly instead of inventing direct egress", () => {
+		for (const plane of ["hindsight", "lightrag"] as const) {
+			for (const url of [undefined, "", "not a url", "custom://example.test", "file:///etc/hosts"]) {
+				expect(() => classifyEndpoint(plane, url, LISTED)).toThrow("no classifiable host:port target");
+			}
+		}
+		// Enforce-checked planes keep their fail-closed `direct` for the same URLs.
+		expect(classifyEndpoint("postgres", "not a url", LISTED)).toBe("direct");
+	});
+});
+
 describe("hasEndpointTarget", () => {
 	test("covers exactly the classify fallback cases: empty/unparseable/hostless/portless have no target", () => {
 		expect(hasEndpointTarget("http://host")).toBe(true);
