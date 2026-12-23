@@ -770,9 +770,11 @@ export class SteeringInbox {
 	private async readBackOpenDirectives(nowMs: number, ttlMs: number): Promise<{ truncated: boolean; errorCode: string | null }> {
 		const read = this.deps.history.readOpenDirectives;
 		if (read === undefined) return { truncated: false, errorCode: null };
-		const last = this.lastReadBackMs;
-		if (last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) return { truncated: false, errorCode: null };
 		const after = this.readBackCursor;
+		const last = this.lastReadBackMs;
+		// The interval bounds starting a new walk (no cursor). A walk already in progress is explicitly exempt for
+		// its immediate next page, so a truncated page does not delay the following one by a whole interval.
+		if (after === null && last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) return { truncated: false, errorCode: null };
 		let result: SteeringOpenReadResult;
 		try {
 			result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT, ...(after === null ? {} : { after }) });
@@ -780,12 +782,25 @@ export class SteeringInbox {
 			this.lastReadBackMs = nowMs;
 			return { truncated: false, errorCode: errnoCode(cause) };
 		}
-		if (!result.ok) {
+		// A malformed-but-type-unsafe read port must not throw out of here: guard the result/value/entries
+		// container shape the same way per-entry checks guard rows, and report it like any other read failure.
+		const raw = result as unknown as { ok?: unknown; value?: unknown; error?: unknown } | null;
+		if (typeof raw !== "object" || raw === null || (raw.ok !== true && raw.ok !== false)) {
 			this.lastReadBackMs = nowMs;
-			const code = errnoCode(result.error);
+			return { truncated: false, errorCode: "UNKNOWN" };
+		}
+		if (!raw.ok) {
+			this.lastReadBackMs = nowMs;
+			const code = errnoCode(raw.error);
 			return { truncated: false, errorCode: code === STEERING_READ_UNAVAILABLE_CODE ? null : code };
 		}
-		const { entries, truncated } = result.value;
+		const container = raw.value as { entries?: unknown; truncated?: unknown } | null;
+		if (typeof container !== "object" || container === null || !Array.isArray(container.entries)) {
+			this.lastReadBackMs = nowMs;
+			return { truncated: false, errorCode: "UNKNOWN" };
+		}
+		const entries: readonly unknown[] = container.entries;
+		const truncated = container.truncated === true;
 		// The id, queue-time and deadline checks below only choose which entries to offer; they are not the validation.
 		// doRestore parses every offered entry with SteeringRestoreEntrySchema (the strict SteeringDirectiveSchema, body
 		// redaction, the acknowledgement shape) and skips any that fails, and it re-applies the agent-author governance,
@@ -812,6 +827,7 @@ export class SteeringInbox {
 			return { truncated, errorCode: STEERING_READ_BACK_NO_CURSOR_CODE };
 		}
 		this.readBackCursor = next;
+		this.lastReadBackMs = nowMs;
 		return { truncated, errorCode: null };
 	}
 
@@ -1096,7 +1112,7 @@ function cursorAfter(entries: readonly unknown[], previous: SteeringOpenReadCurs
 		if (typeof directive !== "object" || directive === null || !("createdAtMs" in directive)) continue;
 		const { createdAtMs } = directive;
 		if (typeof createdAtMs !== "number" || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) continue;
-		if (previous !== null && previous.createdAtMs === createdAtMs && previous.directiveId === directiveId) return null;
+		if (previous !== null && (createdAtMs < previous.createdAtMs || (createdAtMs === previous.createdAtMs && directiveId <= previous.directiveId))) return null;
 		return { createdAtMs, directiveId };
 	}
 	return null;
