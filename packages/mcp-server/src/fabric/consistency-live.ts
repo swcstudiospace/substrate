@@ -250,7 +250,7 @@ export interface EntryItem extends PresenceItem {
  * Asks Qdrant for each entry. `entry` finds the point written FOR this entry: what a forget must have removed. `content` finds a point
  * with the entry's content hash: what parity wants, because the sync keeps one point for two entries with the same text.
  */
-export function qdrantEntryProbe(plane: Pick<QdrantPlane, "findIds"> | null, by: "entry" | "content" = "entry"): PresenceProbe<EntryItem> {
+export function qdrantEntryProbe(plane: Pick<QdrantPlane, "findIds"> | null, by: "entry" | "content" = "entry", shared?: (item: EntryItem) => Promise<boolean>): PresenceProbe<EntryItem> {
 	return {
 		plane: "qdrant",
 		carries: ["memory"],
@@ -260,7 +260,8 @@ export function qdrantEntryProbe(plane: Pick<QdrantPlane, "findIds"> | null, by:
 			for (const item of items) {
 				const found = await plane.findIds(collectionNameForBank(item.kind), by === "content" ? { content_hash: item.contentHash ?? "" } : { entry_id: item.id }, 1);
 				if (!found.ok) return { state: "failed", reason: found.outcome === "skipped" ? "off" : found.reason };
-				if (found.value.length > 0) present.add(item.id);
+				// The sync keeps one point per content hash, under the first entry's id: a point a live entry sharing this hash owns is that entry's, not a survivor (as in the Hindsight probe).
+				if (found.value.length > 0 && (by !== "entry" || shared === undefined || !(await shared(item)))) present.add(item.id);
 			}
 			return { state: "read", present };
 		},
@@ -328,10 +329,10 @@ export function fixedProbe(plane: string, read: PresenceRead): PresenceProbe<Ent
 export const andaEntryProbe = (configured: boolean): PresenceProbe<EntryItem> => fixedProbe("anda", configured ? { state: "unsupported", reason: "the pinned Nexus has no read by entry id (MF16)" } : { state: "off" });
 
 /** Every derived plane a forget has to clear. */
-export function forgetProbes(stores: { hindsight: PresenceProbe<EntryItem>; qdrant: Pick<QdrantPlane, "findIds"> | null; databend: Databend; andaConfigured: boolean }): PresenceProbe<EntryItem>[] {
+export function forgetProbes(stores: { hindsight: PresenceProbe<EntryItem>; qdrant: Pick<QdrantPlane, "findIds"> | null; databend: Databend; andaConfigured: boolean; qdrantShared?: (item: EntryItem) => Promise<boolean> }): PresenceProbe<EntryItem>[] {
 	return [
 		stores.hindsight,
-		qdrantEntryProbe(stores.qdrant),
+		qdrantEntryProbe(stores.qdrant, "entry", stores.qdrantShared),
 		databendEntryProbe(stores.databend),
 		andaEntryProbe(stores.andaConfigured),
 		fixedProbe("lightrag", { state: "not-held", reason: "the docs plane holds repository documents, not memory entries" }),

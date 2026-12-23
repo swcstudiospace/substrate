@@ -356,9 +356,15 @@ function openStores(config: SubstrateConfig, env: Record<string, string | undefi
 			if (sql === null || index === null) return null;
 			const entries = await forgottenEntries(sql, index, forgetId);
 			const hindsight = hindsightEntryProbe(hindsightFromEnv(env), entries, (entry) => index.memoryDocumentShared(entry));
+			// One Qdrant point per content hash: a live entry sharing this hash owns the point, so it is not a survivor.
+			const qdrantShared = async (item: EntryItem): Promise<boolean> => {
+				if (!item.contentHash) return false;
+				const rows = (await sql`select 1 as shared from memory_entries where entry_hash = ${item.contentHash} and kind = ${item.kind} and id <> ${item.id} and superseded_by is null limit 1`) as Array<Record<string, unknown>>;
+				return rows.length > 0;
+			};
 			return {
 				items: [...entries.values()].map((entry): EntryItem => ({ id: entry.id, cls: "memory", kind: entry.kind, contentHash: entry.entry_hash })),
-				probes: forgetProbes({ hindsight, qdrant: (await openPlanes()).qdrant, databend, andaConfigured }),
+				probes: forgetProbes({ hindsight, qdrant: (await openPlanes()).qdrant, databend, andaConfigured, qdrantShared }),
 			};
 		},
 		async backfill(request) {

@@ -104,16 +104,17 @@ export interface ForgetVerification {
 /** XFD-38. After a forget tombstone, every derived plane must answer that it no longer holds the entries. Survivors are listed by id. */
 export async function verifyForget<T extends PresenceItem>(forgetId: string, items: readonly T[], probes: readonly PresenceProbe<T>[], deadlineMs: number = PRESENCE_DEADLINE_MS): Promise<ForgetVerification> {
 	const asked = await askAll(items, probes, deadlineMs);
-	const planes = asked.map((entry) => ({ ...entry.row, confirmed: entry.row.state === "not-held" || (entry.row.state === "read" && entry.held.length === 0), survivors: idsOf(entry.held) }));
-	const configured = planes.filter((plane) => plane.state !== "off");
-	// A plane that cannot hold an entry is absent by construction, but it takes one that was read to confirm anything.
-	const read = planes.some((plane) => plane.state === "read");
+	const planes = asked.map((entry) => ({ ...entry.row, confirmed: entry.row.sampled > 0 && (entry.row.state === "not-held" || (entry.row.state === "read" && entry.held.length === 0)), survivors: idsOf(entry.held) }));
+	const configured = planes.filter((plane) => plane.state !== "off" && plane.sampled > 0);
+	// A plane that cannot hold an entry is absent by construction, but every item needs a read probe that was actually sampled for it: a read of an empty list confirms nothing.
+	const covered = new Set(asked.flatMap((entry) => [...entry.held, ...entry.lacking].map((item) => item.id)));
+	const allCovered = items.length > 0 && items.every((item) => covered.has(item.id));
 	const surviving = asked.filter((entry) => entry.held.length > 0);
 	return {
 		forgetId,
 		entries: items.length,
 		planes,
-		verdict: surviving.length > 0 ? "survivors" : items.length > 0 && read && configured.every((plane) => plane.confirmed) ? "confirmed" : "incomplete",
+		verdict: surviving.length > 0 ? "survivors" : allCovered && configured.every((plane) => plane.confirmed) ? "confirmed" : "incomplete",
 		events: [...surviving.map((entry) => consistencyEvent({ check: "forget", plane: entry.row.plane, code: "survivor", count: entry.held.length, ids: idsOf(entry.held) })), ...failures("forget", asked)],
 	};
 }

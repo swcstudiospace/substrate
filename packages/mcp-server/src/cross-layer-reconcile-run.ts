@@ -294,9 +294,19 @@ async function main(argv: string[]): Promise<number> {
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });
 		process.stderr.write(forget.stderr);
 		if (pairs === null) process.stderr.write(`[cross-layer-reconcile] pairs not run: ${RECONCILE_GRAPHS_ENV} is unset\n`);
-		extra = await ExtraPlanes.start(config.extraPlanes);
-		const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
-		const planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
+		// Text mode prints the forget/pairs report now: a plane that fails to start (or hangs) must not discard it.
+		if (!json) {
+			process.stdout.write(forget.stdout);
+			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+		}
+		let planes: TickResult;
+		try {
+			extra = await ExtraPlanes.start(config.extraPlanes);
+			const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
+			planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
+		} catch {
+			planes = { code: EXIT.failed, stdout: json ? `${JSON.stringify({ planes: null })}\n` : "planes: failed (extra planes failed to start)\n", stderr: "[cross-layer-reconcile] planes failed to start\n" };
+		}
 		process.stderr.write(planes.stderr);
 		let jsonFailed = false;
 		if (json) {
@@ -316,8 +326,7 @@ async function main(argv: string[]): Promise<number> {
 			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
 			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be merged\n");
 		} else {
-			process.stdout.write(forget.stdout);
-			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+			// forget/pairs already printed above, before the planes tick.
 			process.stdout.write(planes.stdout);
 		}
 		return jsonFailed ? EXIT.failed : combineExit(forget, pairs, planes);

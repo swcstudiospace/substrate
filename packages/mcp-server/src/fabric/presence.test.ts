@@ -86,6 +86,24 @@ describe("governed-forget propagation (XFD-38)", () => {
 		expect((await verifyForget("fg_1", [], [clean])).verdict).toBe("incomplete");
 	});
 
+	test("a read probe sampled for none of the items confirms nothing", async () => {
+		const report = await verifyForget("fg_1", [doc("d1")], [fake("qdrant", [])]);
+		expect(report.verdict).toBe("incomplete");
+		expect(report.planes[0]?.confirmed).toBe(false);
+		expect(report.planes[0]?.sampled).toBe(0);
+	});
+
+	test("the Qdrant probe does not report a point a live entry sharing its content hash owns", async () => {
+		const port = createFakeQdrantPort();
+		const plane = new QdrantPlane({ mode: "enforce", port });
+		const collection = collectionNameForBank("fact");
+		await plane.createCollection({ name: collection, size: 2, distance: "Cosine", schemaVersion: 1, payloadIndexes: [] });
+		await plane.upsert(collection, [{ id: "p1", vector: [1, 0], payload: { entry_id: "m1", content_hash: "h1" } }]);
+		const items = [{ id: "m1", cls: "memory" as const, kind: "fact", contentHash: "h1" }];
+		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => true)])).planes[0]?.survivors).toEqual([]);
+		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => false)])).planes[0]?.survivors).toEqual(["m1"]);
+	});
+
 	test("the Qdrant probe finds a surviving point through the real plane client, and its absence after the delete", async () => {
 		const port = createFakeQdrantPort();
 		const plane = new QdrantPlane({ mode: "enforce", port });

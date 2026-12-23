@@ -92,7 +92,11 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 	const keyProblem = (node: ts.Expression): DedupeViolation["reason"] | null => {
 		const value = bare(node);
 		if (ts.isBinaryExpression(value) && (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || value.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return keyProblem(value.right) === null ? null : "a key that can be empty";
-		if (ts.isConditionalExpression(value)) return keyProblem(value.whenTrue) ?? keyProblem(value.whenFalse);
+		if (ts.isConditionalExpression(value)) {
+			const whenTrue = keyProblem(value.whenTrue);
+			const whenFalse = keyProblem(value.whenFalse);
+			return whenTrue ?? whenFalse;
+		}
 		if (ts.isStringLiteralLike(value)) return value.text === "" ? "a key that can be empty" : null;
 		const type = checker.getTypeAtLocation(value);
 		return isSoundString(type) ? null : "no dedupe key";
