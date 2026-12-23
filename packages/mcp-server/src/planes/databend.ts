@@ -333,47 +333,53 @@ type Sent = { ok: true; rows: DatabendRow[]; latencyMs: number } | { ok: false; 
 async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, signal?: AbortSignal): Promise<Sent> {
 	const config = state.config;
 	if (config === null) return { ok: false, reason: "not-configured" };
+	// An already-aborted caller (or plane deadline) never sends a request: the abort listener below would never fire for it.
+	if (signal?.aborted) return { ok: false, reason: "timeout" };
 	const started = state.now();
 	let response: Response;
-	// The caller's deadline aborts the in-flight request itself, not only the caller's race (F-6).
+	// The caller's deadline aborts the in-flight request itself, not only the caller's race (F-6). The timer and
+	// listener stay armed until the body is read, so a response that stalls after its headers is still cut at timeoutMs.
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	const onAbort = (): void => controller.abort();
 	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		response = await state.fetchImpl(`${config.url}/v1/query/`, {
-			method: "POST",
-			headers: {
-				accept: "application/json",
-				"content-type": "application/json",
-				authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
-			},
-			body: JSON.stringify({ sql }),
-			signal: controller.signal,
-		});
-	} catch (cause) {
-		return { ok: false, reason: classifyThrown(cause) };
+		try {
+			response = await state.fetchImpl(`${config.url}/v1/query/`, {
+				method: "POST",
+				headers: {
+					accept: "application/json",
+					"content-type": "application/json",
+					authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
+				},
+				body: JSON.stringify({ sql }),
+				signal: controller.signal,
+			});
+		} catch (cause) {
+			return { ok: false, reason: classifyThrown(cause) };
+		}
+		const latencyMs = Math.max(0, state.now() - started);
+		if (!response.ok) {
+			if (response.status === 401) return { ok: false, reason: "auth" };
+			if (response.status === 403) return { ok: false, reason: "auth" };
+			if (response.status > 499) return { ok: false, reason: "unavailable" };
+			return { ok: false, reason: "bad-response" };
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch {
+			if (controller.signal.aborted || signal?.aborted) return { ok: false, reason: "timeout" };
+			return { ok: false, reason: "bad-response" };
+		}
+		const rows = parseQueryRows(body);
+		if (rows === null) return { ok: false, reason: "bad-response" };
+		state.lastLatencyMs = latencyMs;
+		return { ok: true, rows, latencyMs };
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", onAbort);
 	}
-	const latencyMs = Math.max(0, state.now() - started);
-	if (!response.ok) {
-		if (response.status === 401) return { ok: false, reason: "auth" };
-		if (response.status === 403) return { ok: false, reason: "auth" };
-		if (response.status > 499) return { ok: false, reason: "unavailable" };
-		return { ok: false, reason: "bad-response" };
-	}
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch {
-		return { ok: false, reason: "bad-response" };
-	}
-	const rows = parseQueryRows(body);
-	if (rows === null) return { ok: false, reason: "bad-response" };
-	state.lastLatencyMs = latencyMs;
-	return { ok: true, rows, latencyMs };
 }
 
 function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number {

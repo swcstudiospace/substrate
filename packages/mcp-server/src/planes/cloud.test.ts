@@ -16,6 +16,8 @@ import { buildFabricStatus, type CloudStatusRow } from "../fabric/status.ts";
 import type { IndexStore } from "../index-store.ts";
 import { Substrate } from "../service.ts";
 import { CloudPlane, readPlaced } from "./cloud.ts";
+import { createDatabendClient } from "./databend.ts";
+import { withWarehouseCloud } from "./databend-cloud.ts";
 import { CloudWriteRefused, type ReadCopyPort, TimescaleCloudPlane, assertIndexRead, sqlReadCopyPort } from "./timescale-cloud.ts";
 
 const SENTINEL = { host: "zq-host-sentinel", user: "zq-user-sentinel", password: "zq-pass-sentinel" };
@@ -429,6 +431,90 @@ describe("XFD-27: hosted endpoints stay secret references in every status surfac
 		const { dragonflyRefused } = loadConfig({ DRAGONFLY_URL: hosted("redis", ":6379") });
 		expect(dragonflyRefused).toContain("DRAGONFLY_URL");
 		for (const secret of Object.values(SENTINEL)) expect(dragonflyRefused).not.toContain(secret);
+	});
+});
+
+describe("abort and timeout contract through the warehouse clients", () => {
+	const cfg = { url: "http://127.0.0.1:1", user: "u", password: "p", database: "substrate_warehouse", timeoutMs: 1000 };
+
+	test("sendQuery: an already-aborted signal sends nothing and answers timeout", async () => {
+		let calls = 0;
+		const client = createDatabendClient(cfg, {
+			fetch: (async () => {
+				calls += 1;
+				return Response.json({});
+			}) as unknown as typeof fetch,
+		});
+		const controller = new AbortController();
+		controller.abort();
+		expect(await client.query("SELECT 1", 1000, controller.signal)).toEqual({ ok: false, reason: "timeout" });
+		expect(calls).toBe(0);
+	});
+
+	test("sendQuery: a body that stalls after headers is cut at timeoutMs", async () => {
+		const client = createDatabendClient(cfg, {
+			fetch: (async (_url: string, init?: RequestInit) => {
+				const signal = init?.signal;
+				return {
+					ok: true,
+					status: 200,
+					json: () =>
+						new Promise((_resolve, reject) => {
+							signal?.addEventListener("abort", () => reject(signal.reason));
+						}),
+				};
+			}) as unknown as typeof fetch,
+		});
+		const started = Date.now();
+		expect(await client.query("SELECT 1", 20)).toEqual({ ok: false, reason: "timeout" });
+		expect(Date.now() - started).toBeLessThan(1000);
+	});
+
+	test("withWarehouseCloud forwards a caller signal to the twin and to the local fallback", async () => {
+		const cloudCalls = { n: 0 };
+		const localCalls = { n: 0 };
+		const hanging = (calls: { n: number }) =>
+			(async (_url: string, init?: RequestInit) =>
+				new Promise((_resolve, reject) => {
+					calls.n += 1;
+					init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+				})) as unknown as typeof fetch;
+		const plane = new CloudPlane({ name: "databend-cloud", mode: "enforce", endpointClass: "loopback", deadlineMs: 1000, probePort: async () => {}, closePort: async () => {} });
+		await plane.probe();
+		const wrapped = withWarehouseCloud(createDatabendClient(cfg, { fetch: hanging(localCalls) }), createDatabendClient(cfg, { fetch: hanging(cloudCalls) }), plane, 1000);
+		const caller = new AbortController();
+		const reading = wrapped.query("SELECT 1", 1000, caller.signal);
+		setTimeout(() => caller.abort(), 10);
+		expect(await reading).toEqual({ ok: false, reason: "timeout" });
+		expect(cloudCalls.n).toBe(1);
+		expect(localCalls.n).toBe(0);
+		const aborted = new AbortController();
+		aborted.abort();
+		expect(await wrapped.search("x", 10, { signal: aborted.signal })).toEqual({ ok: false, reason: "timeout" });
+		expect(await wrapped.coverage(aborted.signal)).toEqual({ ok: false, reason: "timeout" });
+		expect(cloudCalls.n).toBe(1);
+		expect(localCalls.n).toBe(0);
+	});
+
+	test("shadow databend-cloud is reprobed on the timer without any warehouse read", async () => {
+		let up = false;
+		const { substrate } = serviceWith(
+			{ DATABEND_URL: "http://127.0.0.1:1", DATABEND_CLOUD_URL: "http://127.0.0.1:2", SUBSTRATE_DATABEND: "shadow" },
+			{
+				databendFetch: async () => Response.json({ state: "Failed" }),
+				databendCloudFetch: async () => {
+					if (!up) throw new Error("down");
+					return Response.json({ state: "Succeeded", schema: [{ name: "version", type: "String" }], data: [["v1"]], error: null });
+				},
+			},
+		);
+		substrate.startCloudPlanes(5);
+		await Bun.sleep(15);
+		expect(await cloudRowsOf(substrate)).toMatchObject([{ resource: "databend-cloud", state: "degraded" }]);
+		up = true;
+		await Bun.sleep(25);
+		expect(await cloudRowsOf(substrate)).toMatchObject([{ resource: "databend-cloud", state: "ok" }]);
+		await substrate.stopFabricDataplane();
 	});
 });
 

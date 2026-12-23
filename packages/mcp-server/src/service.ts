@@ -447,7 +447,7 @@ import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts
 import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
-import { CloudPlane, readPlaced } from "./planes/cloud.ts";
+import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";
 import { databendCloudConfig, withWarehouseCloud } from "./planes/databend-cloud.ts";
 import { type ReadCopyPort, sqlReadCopyPort, TimescaleCloudPlane } from "./planes/timescale-cloud.ts";
 import { SHARED_PREFIX } from "./fabric/shared-context.ts";
@@ -2267,6 +2267,8 @@ export class Substrate {
 	private readonly fabricSequenceGaps = new SequenceGapDetector();
 	/** XFD-05: periodic/shutdown flush of a gap recorded on the last publish before the relay goes idle. */
 	private sequenceGapTimer: ReturnType<typeof setInterval> | null = null;
+	/** Periodic forced reprobe of the hosted copies, so a shadow twin (whose reads never reach it) cannot go stale. */
+	private cloudReprobeTimer: ReturnType<typeof setInterval> | null = null;
 	private sequenceGapFlushPromise: Promise<void> | null = null;
 	// phase-G8:begin
 	private readonly eventStream: StreamBackend | null;
@@ -8300,10 +8302,19 @@ export class Substrate {
 		});
 	}
 
-	/** v1.19 phase 131: starts the first probe of each hosted copy without waiting for it. Nothing to do while none is configured. */
-	startCloudPlanes(): void {
+	/** v1.19 phase 131: starts the first probe of each hosted copy without waiting for it, then reprobes on a timer at the
+	 *  reprobe window. Nothing to do while none is configured. The timer matters in shadow mode for the warehouse twin, whose
+	 *  client is the unwrapped local one: no read ever calls `revive` for it, so without this its row froze at the boot probe. */
+	startCloudPlanes(reprobeMs: number = CLOUD_REPROBE_MS): void {
 		this.indexCloud?.revive();
 		this.databendCloud?.revive();
+		if (this.indexCloud === null && this.databendCloud === null) return;
+		if (this.cloudReprobeTimer !== null) clearInterval(this.cloudReprobeTimer);
+		this.cloudReprobeTimer = setInterval(() => {
+			this.indexCloud?.revive(true);
+			this.databendCloud?.revive(true);
+		}, reprobeMs);
+		this.cloudReprobeTimer.unref?.();
 	}
 
 	/**
@@ -8423,6 +8434,8 @@ export class Substrate {
 
 	/** v1.17 phase 112: stops the relay, waits for the drain in flight, and closes the NATS connection. Nothing to stop when nothing started. */
 	async stopFabricDataplane(): Promise<void> {
+		if (this.cloudReprobeTimer !== null) clearInterval(this.cloudReprobeTimer);
+		this.cloudReprobeTimer = null;
 		if (this.sequenceGapTimer !== null) clearInterval(this.sequenceGapTimer);
 		this.sequenceGapTimer = null;
 		if (this.anomalyTimer !== null) clearInterval(this.anomalyTimer);

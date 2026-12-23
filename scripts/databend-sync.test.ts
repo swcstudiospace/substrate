@@ -865,6 +865,7 @@ describe("--target cloud (XFD-25)", () => {
 		expect(bodies).toEqual({ local: [], cloud: [] });
 		const summary: { target: string; ddl: { statement: string; target: string; recorded: string }[] } = JSON.parse(stdout);
 		expect(summary.target).toBe("cloud");
+		expect(summary.ddl.every((row) => row.recorded === "same")).toBe(true);
 		expect(summary.ddl.filter((row) => row.recorded !== "removed").map((row) => row.statement)).toEqual(schemaStatements().map((row) => row.statement));
 		const listed = summary.ddl.map((row) => row.statement).join("\n");
 		for (const name of new Set(buildSchemaSql("d").join("\n").match(/\bwh_\w+/g))) expect(listed).toContain(name);
@@ -875,7 +876,9 @@ describe("--target cloud (XFD-25)", () => {
 		const current = schemaStatements();
 		expect(new Set(current.map((row) => row.statement)).size).toBe(current.length);
 		expect(Object.keys(recordedDdl).length).toBeGreaterThan(50);
-		const recorded: Record<string, string> = Object.fromEntries(current.map((row) => [row.statement, row.sha256]));
+		// Built from the committed recorded file, not from schemaStatements(): a stale or incomplete file must fail here.
+		const recorded: Record<string, string> = { ...recordedDdl };
+		expect(new Set(Object.keys(recorded))).toEqual(new Set(current.map((row) => row.statement)));
 		expect(diffSchemaDdl(current, recorded).every((row) => row.recorded === "same")).toBe(true);
 		recorded["create table wh_events"] = "0";
 		delete recorded["create view wh_v_steering"];

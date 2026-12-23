@@ -71,10 +71,11 @@ export class CloudPlane extends PlaneCore {
 		return { ...this.snapshot(), endpointClass: this.endpointClass, lastFailure: this.lastFailure };
 	}
 
-	/** Starts a background probe unless one is running or ran inside the window. Never rejects and is never awaited by a read. */
-	revive(): void {
+	/** Starts a background probe unless one is running or ran inside the window. Never rejects and is never awaited by a read.
+	 *  `force` skips the window for the periodic reprobe timer, which throttles itself by firing at the window. */
+	revive(force = false): void {
 		const now = this.clock();
-		if (this.mode === "off" || this.probing !== null || (this.probedAt !== null && now - this.probedAt < this.reprobeMs)) return;
+		if (this.mode === "off" || this.probing !== null || (!force && this.probedAt !== null && now - this.probedAt < this.reprobeMs)) return;
 		this.probedAt = now;
 		this.probing = this.probe().finally(() => {
 			this.probing = null;

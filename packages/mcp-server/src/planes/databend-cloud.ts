@@ -18,7 +18,9 @@ const COVERAGE_TIMEOUTS = 1 + WH_VIEWS.length + 2;
 
 /** `local`, with its reads served by the twin while placement routes to it. A twin that answers a failure counts as a failed call. */
 export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number): DatabendClient {
-	const placed = <T extends { ok: boolean; reason?: string }>(read: (client: DatabendClient, signal: AbortSignal) => Promise<T>, ms = timeoutMs): Promise<T> =>
+	// A caller-supplied signal is forwarded on both paths: combined with the plane deadline for the twin (either
+	// abort wins), and as-is for the local read, so a caller can always cancel through this wrapper.
+	const placed = <T extends { ok: boolean; reason?: string }>(read: (client: DatabendClient, signal: AbortSignal) => Promise<T>, ms = timeoutMs, caller?: AbortSignal): Promise<T> =>
 		readPlaced({
 			dataClass: "telemetry-olap",
 			plane,
@@ -26,23 +28,24 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 				// The plane deadline aborts the twin's in-flight request, so a timed-out read does not leak a hung statement in the background (F-6).
 				const controller = new AbortController();
 				const timer = setTimeout(() => controller.abort(), ms);
+				const signal = caller === undefined ? controller.signal : AbortSignal.any([controller.signal, caller]);
 				return plane.read(async () => {
-					const answer = await read(cloud, controller.signal);
+					const answer = await read(cloud, signal);
 					if (answer.ok) return answer;
 					const failure = new Error("the hosted warehouse did not answer");
 					if (answer.reason === "timeout") failure.name = "TimeoutError";
 					throw failure;
 				}, ms).finally(() => clearTimeout(timer));
 			},
-			local: () => read(local, new AbortController().signal),
+			local: () => read(local, caller ?? new AbortController().signal),
 		});
 	return {
 		configured: local.configured,
-		query: (sql, ms) => placed((client, signal) => client.query(sql, ms, signal), ms ?? timeoutMs),
+		query: (sql, ms, signal) => placed((client, sig) => client.query(sql, ms, sig), ms ?? timeoutMs, signal),
 		probe: (ms) => local.probe(ms),
 		// search() takes no timeout in the client interface; its statements use the client's own timeoutMs, which databendCloudConfig sets to this same timeoutMs, so the plane deadline is threaded explicitly here to match.
-		search: (text, limit, opts) => placed((client, signal) => client.search(text, limit, { ...opts, signal }), timeoutMs),
-		coverage: () => placed((client, signal) => client.coverage(signal), timeoutMs * COVERAGE_TIMEOUTS),
+		search: (text, limit, opts) => placed((client, sig) => client.search(text, limit, { ...opts, signal: sig }), timeoutMs, opts?.signal),
+		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal),
 		snapshot: () => local.snapshot(),
 	};
 }
