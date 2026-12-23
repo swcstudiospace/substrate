@@ -254,11 +254,27 @@ export function tripleCheck(period: string, reads: ManifestReads): TripleReport 
 	const ledger = usable.find((leg) => leg.leg === "ledger");
 	if (usable.length >= 2) {
 		const agreeing = usable.find((leg) => usable.some((other) => other !== leg && same(leg, other)));
-		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named.
+		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named,
+		// but only on the fields where they actually differ from each other.
 		const truth = agreeing ?? ledger;
-		for (const leg of usable) {
-			if (truth === undefined || leg.count !== truth.count) blame(leg.leg, "count");
-			if (truth === undefined || leg.head !== truth.head) blame(leg.leg, "head");
+		if (truth !== undefined) {
+			for (const leg of usable) {
+				if (leg.count !== truth.count) blame(leg.leg, "count");
+				if (leg.head !== truth.head) blame(leg.leg, "head");
+			}
+		} else {
+			for (const [index, leg] of usable.entries()) {
+				for (const other of usable.slice(index + 1)) {
+					if (leg.count !== other.count) {
+						blame(leg.leg, "count");
+						blame(other.leg, "count");
+					}
+					if (leg.head !== other.head) {
+						blame(leg.leg, "head");
+						blame(other.leg, "head");
+					}
+				}
+			}
 		}
 	}
 	for (const leg of usable) {

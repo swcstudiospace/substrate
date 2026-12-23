@@ -58,7 +58,12 @@ export class SupersetAlertBridge {
 		const digest = createHash("sha256").update(body).digest("hex");
 		const earlier = this.seen.get(digest);
 		// Two deliveries at once share one publish; a delivery after a failed one tries again under the same key.
-		if (earlier !== undefined && (await earlier.sent)) return "repeat";
+		if (earlier !== undefined) {
+			if (await earlier.sent) return "repeat";
+			// Another delivery that awaited the same failure may already have started the retry: reuse it, do not publish again.
+			const current = this.seen.get(digest);
+			if (current !== undefined && current !== earlier) return (await current.sent) ? "repeat" : "not-published";
+		}
 		const firstMs = earlier?.atMs ?? atMs;
 		const sent = plane.publish(SUPERSET_ALERT_SUBJECT, payload, { dedupeKey: `superset-alert:${digest.slice(0, 32)}:${Math.floor(firstMs / REPEAT_WINDOW_MS)}` }).then(
 			(result) => result.ok,

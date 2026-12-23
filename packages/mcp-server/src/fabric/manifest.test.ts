@@ -136,6 +136,12 @@ describe("triple-check (XFD-36)", () => {
 		expect(tripleCheck(PERIOD, { ...agreeing(), iceberg: off, databend: read(events(3)) })).toMatchObject({ verdict: "diverged", diverging: [{ leg: "databend" }] });
 		// Two derived legs disagree and the ledger was not read: neither is blamed over the other.
 		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: read(events(3)) }).diverging.map((entry) => entry.leg)).toEqual(["databend", "iceberg"]);
+		// With no ledger, only the fields that actually differ are blamed on both legs.
+		const moved = events().map((row, i) => (i === 3 ? { ...row, hash: h("other head") } : row));
+		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, iceberg: read(moved) }).diverging).toEqual([
+			{ leg: "databend", on: ["head"] },
+			{ leg: "iceberg", on: ["head"] },
+		]);
 	});
 
 	test("an empty period agrees", () => {

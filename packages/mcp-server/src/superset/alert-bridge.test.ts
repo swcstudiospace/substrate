@@ -57,6 +57,13 @@ describe("Superset alert to fabric event", () => {
 		expect(sent.map((message) => message.msgId)).toEqual(again.sent.map((message) => message.msgId));
 	});
 
+	test("concurrent deliveries after a failed publish start only one retry publish", async () => {
+		const { sent, bridge } = harness({ fail: 1 });
+		const outcomes = await Promise.all([bridge.deliver(body()), bridge.deliver(body()), bridge.deliver(body())]);
+		expect([...outcomes].sort()).toEqual(["not-published", "published", "repeat"]);
+		expect(sent).toHaveLength(1);
+	});
+
 	test("no broker, a broker that is off, and a body that is not a notification publish nothing", async () => {
 		expect(await new SupersetAlertBridge(() => null).deliver(body())).toBe("nats-off");
 		const off = harness({ mode: "off" });

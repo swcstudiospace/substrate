@@ -29,7 +29,7 @@ import { EXIT, type TickResult } from "./cross-layer-reconcile-run.ts";
 import type { NoteWriter } from "./cross-layer-reconcile.ts";
 import { directNoteWriter } from "./direct-note-writer.ts";
 import { ExtraPlanes } from "./extra-planes.ts";
-import { BACKFILL_PLANES, type BackfillPlane, type BackfillPorts, type BackfillReport, runBackfill } from "./fabric/backfill.ts";
+import { BACKFILL_MAX_BATCH, BACKFILL_MAX_ROWS, BACKFILL_PLANES, type BackfillPlane, type BackfillPorts, type BackfillReport, runBackfill } from "./fabric/backfill.ts";
 import { type ConsistencyEvent, consistencyEvent, consistencyEventsOn, publishConsistencyEvents } from "./fabric/consistency-events.ts";
 import {
 	andaEntryProbe,
@@ -148,6 +148,8 @@ export function parseConsistencyArgs(argv: readonly string[], nowMs: number): Co
 	const batch = wholeNumber(values.batch);
 	const maxRows = wholeNumber(values["max-rows"]);
 	if (Number.isNaN(batch) || Number.isNaN(maxRows)) return refused("--batch and --max-rows are whole numbers");
+	if (batch !== undefined && (batch < 1 || batch > BACKFILL_MAX_BATCH)) return refused(`--batch is a whole number from 1 to ${BACKFILL_MAX_BATCH}`);
+	if (maxRows !== undefined && (maxRows < 1 || maxRows > BACKFILL_MAX_ROWS)) return refused(`--max-rows is a whole number from 1 to ${BACKFILL_MAX_ROWS}`);
 	const apply = values.apply === true;
 	const cursorFile = values.cursor ?? null;
 	if (apply && cursorFile === null) return refused("--apply needs --cursor FILE, or a stopped run could not resume");

@@ -11,6 +11,7 @@
 export const BACKFILL_PLANES = ["databend", "qdrant", "clickhouse", "iceberg"] as const;
 export type BackfillPlane = (typeof BACKFILL_PLANES)[number];
 
+export const BACKFILL_MAX_BATCH = 1000;
 export const BACKFILL_DEFAULT_BATCH = 200;
 export const BACKFILL_DEFAULT_MAX_ROWS = 10_000;
 export const BACKFILL_MAX_ROWS = 1_000_000;
@@ -75,7 +76,7 @@ function bounded(name: string, value: number | undefined, fallback: number, max:
 
 /** One bounded run. A port that throws stops the run with its reason; everything before it stands and the cursor marks it. */
 export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPorts<Row>, options: BackfillOptions): Promise<BackfillReport> {
-	const batch = bounded("batch", options.batch, BACKFILL_DEFAULT_BATCH, 1000);
+	const batch = bounded("batch", options.batch, BACKFILL_DEFAULT_BATCH, BACKFILL_MAX_BATCH);
 	const maxRows = bounded("max-rows", options.maxRows, BACKFILL_DEFAULT_MAX_ROWS, BACKFILL_MAX_ROWS);
 	const report: BackfillReport = { plane, mode: options.apply ? "apply" : "dry-run", resumed: false, ranges: [], rows: 0, fresh: 0, written: 0, duplicates: 0, stopped: "row-cap", complete: false };
 	const stop = (stopped: BackfillStop): BackfillReport => ({ ...report, stopped, complete: stopped === "exhausted" });
