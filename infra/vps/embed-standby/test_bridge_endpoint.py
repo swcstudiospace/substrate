@@ -120,8 +120,8 @@ class BridgeEndpointTest(unittest.TestCase):
             standby._BRIDGE_LIVE["wfile"] = None
             standby._BRIDGE_LIVE["send_lock"] = None
             standby._BRIDGE_LIVE["sock"] = None
-            standby._BRIDGE_PENDING.clear()
             standby._BRIDGE_INVOKE_PENDING.clear()
+            standby._BRIDGE_EARLY_BUFFERS.clear()
             standby._BRIDGE_EVENT_BUFFERS.clear()
             standby._BRIDGE_PINNED_BUFFERS.clear()
             standby._DRIVER_HANDOFFS.clear()
@@ -373,7 +373,10 @@ class BridgeEndpointTest(unittest.TestCase):
             _send_event(sock, "slow-1", 1, "job.stage", {"status": "RUNNING"})
             _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": "slow-1"})
             status, payload = self._finish_dispatch(pending)
-            self.assertEqual(status, 200)  # accepted and still running, never cancelled
+            self.assertEqual(status, 202)  # still running at deadline, never reported complete
+            self.assertFalse(payload["ok"])
+            self.assertTrue(payload["deadline_exceeded"])
+            self.assertTrue(payload["running"])
             self.assertIsNone(payload["terminal_status"])
             self.assertEqual([e["payload"]["status"] for e in payload["events"]], ["RUNNING"])
         finally:
@@ -1216,31 +1219,43 @@ class BridgeEndpointTest(unittest.TestCase):
         self.assertFalse(standby._driver_invoke_path_allowed("/dispatch/unknown/events"))
         with standby._BRIDGE_STATE_LOCK:
             standby._DRIVER_HANDOFFS["d-unclaimed"] = {"claimed": False, "handed_off_at": time.time()}
-            standby._DRIVER_HANDOFFS["d-claimed"] = {"claimed": True, "claimed_at": time.time(), "handed_off_at": time.time()}
+            standby._DRIVER_HANDOFFS["d-claimed"] = {"claimed": True, "claimed_by": "drv1", "claimed_at": time.time(), "handed_off_at": time.time()}
         self.assertFalse(standby._driver_invoke_path_allowed("/dispatch/d-unclaimed/events"))
-        self.assertTrue(standby._driver_invoke_path_allowed("/dispatch/d-claimed/complete"))
+        self.assertFalse(standby._driver_invoke_path_allowed("/dispatch/d-claimed/complete"))
+        self.assertFalse(standby._driver_invoke_path_allowed("/dispatch/d-claimed/complete", "drv2"))
+        self.assertTrue(standby._driver_invoke_path_allowed("/dispatch/d-claimed/complete", "drv1"))
 
     def test_driver_invoke_propagates_upstream_status(self):
         with standby._BRIDGE_STATE_LOCK:
-            standby._DRIVER_HANDOFFS["d-claimed"] = {"claimed": True, "claimed_at": time.time(), "handed_off_at": time.time()}
-        status, payload = self._post_json("/bridge/driver/invoke", {"path": "/dispatch/d-claimed/events", "body": {}})
+            standby._DRIVER_HANDOFFS["d-claimed"] = {"claimed": True, "claimed_by": "drv1", "claimed_at": time.time(), "handed_off_at": time.time()}
+        status, _ = self._post_json("/bridge/driver/invoke", {"path": "/dispatch/d-claimed/events", "body": {}})
+        self.assertEqual(status, 400)  # driver_id required
+        status, payload = self._post_json("/bridge/driver/invoke", {"path": "/dispatch/d-claimed/events", "body": {}, "driver_id": "drv1"})
         self.assertEqual(status, 503)  # no live bridge: upstream status, not 200
         self.assertEqual(payload["status"], 503)
-        status, _ = self._post_json("/bridge/driver/invoke", {"path": "/dispatch/other/events", "body": {}})
+        self.assertEqual(standby._normalize_driver_status(204, {}), 502)
+        self.assertEqual(standby._normalize_driver_status(200, {"outcome": "refused"}), 502)
+        status, _ = self._post_json("/bridge/driver/invoke", {"path": "/dispatch/other/events", "body": {}, "driver_id": "drv1"})
         self.assertEqual(status, 400)
 
     def test_driver_events_after_seq_drops_missing_seq(self):
         with standby._BRIDGE_STATE_LOCK:
-            standby._DRIVER_HANDOFFS["d1"] = {"claimed": True, "claimed_at": time.time(), "handed_off_at": time.time()}
+            standby._DRIVER_HANDOFFS["d1"] = {"claimed": True, "claimed_by": "drv1", "claimed_at": time.time(), "handed_off_at": time.time()}
             standby._BRIDGE_EVENT_BUFFERS["d1"] = {"events": [
                 {"seq": None, "class": "message", "author": "b", "payload": {}, "ts": ""},
                 {"seq": 3, "class": "message", "author": "b", "payload": {}, "ts": ""},
                 {"seq": 7, "class": "message", "author": "b", "payload": {}, "ts": ""},
             ], "done": threading.Event(), "terminal_status": ""}
-        status, payload = self._get_json("/bridge/driver/events/d1?after_seq=3")
+        status, payload = self._get_json("/bridge/driver/events/d1?after_seq=3&driver_id=drv1")
         self.assertEqual(status, 200)
         self.assertEqual([e["seq"] for e in payload["events"]], [7])
-        status, _ = self._get_json("/bridge/driver/events/nope?after_seq=0")
+        status, _ = self._get_json("/bridge/driver/events/d1?after_seq=3")
+        self.assertEqual(status, 404)  # claiming driver only
+        status, _ = self._get_json("/bridge/driver/events/d1?after_seq=3&after_seq=4&driver_id=drv1")
+        self.assertEqual(status, 400)  # repeated param
+        status, _ = self._get_json("/bridge/driver/events/d1?after_seq=x&driver_id=drv1")
+        self.assertEqual(status, 400)
+        status, _ = self._get_json("/bridge/driver/events/nope?after_seq=0&driver_id=drv1")
         self.assertEqual(status, 404)
 
     def test_driver_claim_idempotent_same_claimer_and_stale_release(self):
@@ -1254,6 +1269,20 @@ class BridgeEndpointTest(unittest.TestCase):
             standby._DRIVER_HANDOFFS["d1"]["claimed_at"] = time.time() - standby._driver_handoff_ttl_s() - 10
         s4, _ = self._post_json("/bridge/driver/claim", {"dispatch_id": "d1", "driver_id": "drv2"})
         self.assertEqual(s4, 200)
+
+    def test_driver_claim_requires_driver_id_and_bound_value_total(self):
+        with standby._BRIDGE_STATE_LOCK:
+            standby._DRIVER_HANDOFFS["d1"] = {"claimed": False, "handed_off_at": time.time()}
+        status, _ = self._post_json("/bridge/driver/claim", {"dispatch_id": "d1"})
+        self.assertEqual(status, 400)
+        big = {f"k{i}": ["x" * 8000] * 100 for i in range(100)}
+        self.assertLessEqual(len(json.dumps(standby._bound_value(big)).encode()), standby.BRIDGE_VALUE_MAX_BYTES + 4096)
+        status, _ = self._post_json("/bridge/dispatch", {"prompt": "x", "tier": 123})
+        self.assertEqual(status, 400)
+        status, _ = self._post_json("/bridge/dispatch", {"prompt": "x", "tool_allowlist": ["t"] * 201})
+        self.assertEqual(status, 400)
+        status, _ = self._post_json("/bridge/dispatch", {"prompt": "x", "tool_allowlist": [1]})
+        self.assertEqual(status, 400)
 
     def test_correlation_and_idempotency_bounded(self):
         sock, _ = self._connect()

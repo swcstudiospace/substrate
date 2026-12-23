@@ -85,7 +85,6 @@ BRIDGE_SUBPROTOCOL = "kanbanos-bridge.v1"
 # Live greeted bridge socket + pending dispatch replies (see _bridge_dispatch).
 _BRIDGE_STATE_LOCK = threading.Lock()
 _BRIDGE_LIVE: dict = {"wfile": None, "send_lock": None, "sock": None, "generation": 0}
-_BRIDGE_PENDING: dict = {}
 # Locks whose writer timed out/raised mid-frame: the connection is dead
 # (socket shut down), so no later writer may reuse the lock and split the
 # abandoned writer's frame. Held by identity; locks are per-connection.
@@ -153,6 +152,15 @@ def _bridge_event_timeout_s() -> float:
     return min(value, 900.0)
 
 
+def _drop_buffer_registries_locked(dispatch_id: str) -> None:
+    """Caller holds lock. Evicting a buffer must clean every registry
+    keyed by dispatch_id (shared, pinned, early, handoff) consistently."""
+    _BRIDGE_EVENT_BUFFERS.pop(dispatch_id, None)
+    _BRIDGE_PINNED_BUFFERS.pop(dispatch_id, None)
+    _BRIDGE_EARLY_BUFFERS.pop(dispatch_id, None)
+    _DRIVER_HANDOFFS.pop(dispatch_id, None)
+
+
 def _bridge_event_buffer_locked(dispatch_id: str):
     """Caller holds _BRIDGE_STATE_LOCK. Fetch-or-create the event buffer.
 
@@ -171,8 +179,7 @@ def _bridge_event_buffer_locked(dispatch_id: str):
             if not done_ids:
                 return None
             for old_id in done_ids[: len(_BRIDGE_EVENT_BUFFERS) - BRIDGE_EVENT_BUFFERS_MAX + 1]:
-                del _BRIDGE_EVENT_BUFFERS[old_id]
-                _DRIVER_HANDOFFS.pop(old_id, None)
+                _drop_buffer_registries_locked(old_id)
         buf = {"events": [], "done": threading.Event(), "terminal_status": "", "terminal_at": None}
         _BRIDGE_EVENT_BUFFERS[dispatch_id] = buf
     return buf
@@ -183,6 +190,9 @@ def _pinned_event_buffer_locked(dispatch_id: str) -> dict:
     dispatch: the shared-table buffer when one fits, else a pinned
     registry entry (only ever created here, for an accepted dispatch)."""
     buf = _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id)
+    if buf is not None:
+        return _adopt_early_buffer_locked(dispatch_id, buf)
+    buf = _adopt_early_buffer_locked(dispatch_id)
     if buf is not None:
         return buf
     buf = _bridge_event_buffer_locked(dispatch_id)
@@ -205,8 +215,7 @@ def _promote_pinned_locked(dispatch_id: str, buf) -> bool:
         if not done_ids:
             return False
         for old_id in done_ids[: len(_BRIDGE_EVENT_BUFFERS) - BRIDGE_EVENT_BUFFERS_MAX + 1]:
-            del _BRIDGE_EVENT_BUFFERS[old_id]
-            _DRIVER_HANDOFFS.pop(old_id, None)
+            _drop_buffer_registries_locked(old_id)
     _BRIDGE_EVENT_BUFFERS[dispatch_id] = buf
     del _BRIDGE_PINNED_BUFFERS[dispatch_id]
     return True
@@ -256,38 +265,94 @@ def _drop_early_buffers_locked() -> None:
         _BRIDGE_EARLY_BUFFERS.clear()
 
 
+def _adopt_early_buffer_locked(dispatch_id: str, target=None):
+    """Caller holds lock. Migrate staged pre-acceptance events for
+    dispatch_id into target (or a fresh shared/pinned buffer)."""
+    early = _BRIDGE_EARLY_BUFFERS.pop(dispatch_id, None)
+    if early is None:
+        return target
+    if target is None:
+        target = _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id)
+    if target is None:
+        target = _bridge_event_buffer_locked(dispatch_id)
+        if target is None:
+            _BRIDGE_PINNED_BUFFERS[dispatch_id] = early
+            return early
+        # Fresh buffer created above is distinct from early: move events.
+        target["events"].extend(early["events"])
+    elif target is not early:
+        target["events"].extend(early["events"])
+    else:
+        return target
+    if early.get("terminal_status") and not target.get("terminal_status"):
+        target["terminal_status"] = early["terminal_status"]
+        target["terminal_at"] = early.get("terminal_at")
+        target["done"].set()
+    # Re-trim to per-dispatch cap keeping the terminal (last) event.
+    if len(target["events"]) > BRIDGE_EVENTS_MAX_PER_DISPATCH:
+        del target["events"][: len(target["events"]) - BRIDGE_EVENTS_MAX_PER_DISPATCH]
+    return target
+
+
 def _bounded_str(value, limit: int = 200):
     return value[:limit] if isinstance(value, str) else None
 
 
-def _bound_value(value, _depth: int = 0):
-    """Bound bridge-supplied JSON: strings to BRIDGE_REPLY_MAX_BYTES,
-    containers to fixed entry counts, scalars kept, anything else
-    stringified bounded. Applied to invoke_result bodies and event
-    payloads before they are stored or echoed to HTTP callers."""
+BRIDGE_VALUE_MAX_BYTES = 65536
+
+
+def _bound_value(value, _depth: int = 0, _budget=None):
+    """Bound bridge-supplied JSON with a TOTAL budget (not only per-node
+    caps): strings/containers consume BRIDGE_VALUE_MAX_BYTES across the
+    whole value, so many large leaves cannot expand to gigabytes."""
+    if _budget is None:
+        _budget = [BRIDGE_VALUE_MAX_BYTES]
     if isinstance(value, str):
-        return value[:BRIDGE_REPLY_MAX_BYTES]
+        take = max(0, min(len(value.encode("utf-8", "ignore")), _budget[0]))
+        # len>take only when budget truncates; char-slice keeps it simple.
+        out = value[:BRIDGE_REPLY_MAX_BYTES]
+        _budget[0] -= len(out.encode("utf-8", "ignore")) + 2
+        if _budget[0] < 0:
+            out = out[: max(0, len(out) + _budget[0])]
+            _budget[0] = 0
+        return out
     if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        _budget[0] -= 8
         return value
-    if _depth > 6:
+    if _depth > 6 or _budget[0] <= 0:
         return None
     if isinstance(value, dict):
-        return {
-            str(k)[:200]: _bound_value(v, _depth + 1)
-            for k, v in list(value.items())[:100]
-        }
+        out = {}
+        for k, v in list(value.items())[:100]:
+            if _budget[0] <= 0:
+                break
+            key = str(k)[:200]
+            _budget[0] -= len(key.encode("utf-8", "ignore")) + 4
+            out[key] = _bound_value(v, _depth + 1, _budget)
+        return out
     if isinstance(value, list):
-        return [_bound_value(v, _depth + 1) for v in value[:1000]]
-    return str(value)[:200]
+        return [_bound_value(v, _depth + 1, _budget) for v in value[:1000] if _budget[0] > 0]
+    text = str(value)[:200]
+    _budget[0] -= len(text) + 2
+    return text
 
 
 def _bound_events_for_response(events: list) -> list:
-    """Cap the echoed event list at one WS frame of JSON, dropping the
-    oldest events first (the terminal event, last, is kept)."""
+    """Cap echoed events at one WS frame, dropping oldest first (terminal
+    last kept). O(n): size each event once, keep the fitting tail."""
     events = list(events)
-    while len(events) > 1 and len(json.dumps(events).encode("utf-8")) > WS_MAX_FRAME_BYTES:
-        events.pop(0)
-    return events
+    sizes = []
+    for e in events:
+        try:
+            sizes.append(len(json.dumps(e).encode("utf-8")) + 1)
+        except (TypeError, ValueError):
+            sizes.append(WS_MAX_FRAME_BYTES + 1)
+    total = sum(sizes)
+    start = 0
+    while len(events) - start > 1 and total > WS_MAX_FRAME_BYTES:
+        total -= sizes[start]
+        start += 1
+    return events[start:]
 
 
 # --- KanbanOS session-driver fulfilment (kanbanos-tools-wiring) -----------
@@ -329,7 +394,7 @@ def _prune_driver_handoffs_locked(now: float | None = None) -> None:
         terminal_at = buf.get("terminal_at") if buf else None
         if isinstance(terminal_at, (int, float)) and now - terminal_at > ttl:
             del _DRIVER_HANDOFFS[dispatch_id]
-            if _BRIDGE_PINNED_BUFFERS.get(dispatch_id) is buf:
+            if buf is not None and _BRIDGE_PINNED_BUFFERS.get(dispatch_id) is buf:
                 del _BRIDGE_PINNED_BUFFERS[dispatch_id]
             continue
         if handoff.get("claimed"):
@@ -374,7 +439,7 @@ def _driver_invoke_path_allowed(path: str, driver_id=None) -> bool:
         if not (handoff and handoff.get("claimed")):
             return False
         claimed_by = handoff.get("claimed_by")
-        return claimed_by is None or _driver_id_from(driver_id) == claimed_by
+        return claimed_by is not None and _driver_id_from(driver_id) == claimed_by
 
 
 # A dispatch.result reply is echoed back to the dispatch caller, so it is
@@ -514,10 +579,10 @@ def _poison_bridge_connection(wfile, send_lock, sock=None) -> None:
             _BRIDGE_LIVE["send_lock"] = None
             _BRIDGE_LIVE["sock"] = None
             _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
-        for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
+        for pending_id, pending_slot in list(_BRIDGE_INVOKE_PENDING.items()):
             if pending_slot.get("wfile") is wfile:
-                del _BRIDGE_PENDING[pending_id]
-                if pending_slot.get("reply") is None and not pending_slot.get("invalid"):
+                del _BRIDGE_INVOKE_PENDING[pending_id]
+                if pending_slot.get("result") is None:
                     pending_slot["failed"] = True
                 pending_slot["event"].set()
 
@@ -638,10 +703,18 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         return 400, {"error": "prompt required"}
     if len(prompt.encode("utf-8")) > BRIDGE_PROMPT_MAX_BYTES:
         return 400, {"error": "prompt too large"}
-    tier = (tier or "ember").strip().lower()
+    if tier is None or tier == "":
+        tier = "ember"
+    if not isinstance(tier, str):
+        return 400, {"error": "tier must be a string"}
+    tier = tier.strip().lower() or "ember"
     if tier not in ("ember", "haiku", "spark", "wonder"):
         return 400, {"error": f"unknown tier: {tier}"}
-    reason = (reason or "").strip()
+    if reason is None:
+        reason = ""
+    if not isinstance(reason, str):
+        return 400, {"error": "reason must be a string"}
+    reason = reason.strip()
     if tier == "wonder" and not reason:
         return 400, {"error": "wonder tier requires a reason"}
     with _BRIDGE_STATE_LOCK:
@@ -673,9 +746,9 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     if workspace:
         arguments["workspace"] = str(workspace)[:500]
     if tool_allowlist:
-        arguments["tool_allowlist"] = [str(t)[:200] for t in tool_allowlist][:200]
+        arguments["tool_allowlist"] = [str(t)[:200] for t in list(tool_allowlist)[:200]]
     if tool_denylist:
-        arguments["tool_denylist"] = [str(t)[:200] for t in tool_denylist][:200]
+        arguments["tool_denylist"] = [str(t)[:200] for t in list(tool_denylist)[:200]]
     frame = json.dumps({
         "type": "invoke",
         "invoke_id": invoke_id,
@@ -806,7 +879,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
                 "handed_off_at": time.time(),
             }
             buf = pinned_buf or _pinned_event_buffer_locked(dispatch_id)
-            events = list(buf["events"])
+            events = _bound_events_for_response(list(buf["events"]))
         return 202, {
             "ok": True,
             "id": dispatch_id,
@@ -861,6 +934,36 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
             "terminal_status": terminal_status,
             "wall_clock_s": round(time.monotonic() - started, 3),
         }
+    if not terminal_status:
+        return 202, {
+            "ok": False,
+            "id": dispatch_id,
+            "reply": {"text": reply_text, "ok": False},
+            "error": "deadline_exceeded",
+            "running": True,
+            "deadline_exceeded": True,
+            "invoke_id": invoke_id,
+            "dispatch_id": dispatch_id,
+            "duplicate_suppressed": bool(body.get("duplicate_suppressed")),
+            "invoke_result": result,
+            "events": events,
+            "terminal_status": None,
+            "wall_clock_s": round(time.monotonic() - started, 3),
+        }
+    if terminal_status == "COMPLETED" and not reply_text.strip():
+        return 502, {
+            "ok": False,
+            "id": dispatch_id,
+            "reply": {"text": reply_text, "ok": False},
+            "error": "empty_reply",
+            "invoke_id": invoke_id,
+            "dispatch_id": dispatch_id,
+            "duplicate_suppressed": bool(body.get("duplicate_suppressed")),
+            "invoke_result": result,
+            "events": events,
+            "terminal_status": terminal_status,
+            "wall_clock_s": round(time.monotonic() - started, 3),
+        }
     return 200, {
         "ok": True,
         "id": dispatch_id,
@@ -873,6 +976,12 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         "terminal_status": terminal_status or None,
         "wall_clock_s": round(time.monotonic() - started, 3),
     }
+
+
+def _normalize_driver_status(status, body) -> int:
+    if isinstance(body, dict) and body.get("outcome") == "refused":
+        return 502
+    return status if isinstance(status, int) and 200 <= status <= 299 and status not in (204, 205) else 502
 
 
 def _bridge_invoke(path: str, body: dict, timeout_s: float = 60.0) -> tuple[int, dict]:
@@ -943,6 +1052,7 @@ def _bridge_invoke(path: str, body: dict, timeout_s: float = 60.0) -> tuple[int,
     slot["event"].wait(max(1.0, min(float(timeout_s), 120.0)))
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_INVOKE_PENDING.pop(invoke_id, None)
+        _drop_early_buffers_locked()
         result = slot["result"]
         failed = slot["failed"]
         if result is None and send_lock in _BRIDGE_POISONED_LOCKS:
@@ -954,8 +1064,7 @@ def _bridge_invoke(path: str, body: dict, timeout_s: float = 60.0) -> tuple[int,
         return 504, {"outcome": "refused", "error_code": "UPSTREAM_ERROR",
                      "detail": "invoke timeout"}
     result_body = _bound_value(result.get("body")) if isinstance(result.get("body"), dict) else {}
-    status = result.get("status")
-    return (status if isinstance(status, int) and 100 <= status <= 599 else 502), result_body
+    return _normalize_driver_status(result.get("status"), result_body), result_body
 
 
 def _bridge_killed() -> bool:
@@ -1359,12 +1468,16 @@ class StandbyHandler(BaseHTTPRequestHandler):
                         slot = _BRIDGE_INVOKE_PENDING.get(msg["invoke_id"])
                         if slot is not None and slot.get("wfile") is self.wfile:
                             _BRIDGE_INVOKE_PENDING.pop(msg["invoke_id"], None)
+                            _body = _bound_value(msg.get("body")) if isinstance(msg.get("body"), dict) else {}
                             slot["result"] = {
                                 "type": "invoke.result",
                                 "invoke_id": msg["invoke_id"],
                                 "status": msg.get("status"),
-                                "body": _bound_value(msg.get("body")) if isinstance(msg.get("body"), dict) else {},
+                                "body": _body,
                             }
+                            _did = _body.get("dispatch_id") if isinstance(_body, dict) else None
+                            if isinstance(_did, str) and _did:
+                                _adopt_early_buffer_locked(_did)
                             slot["event"].set()
                             consumed = True
                     if consumed:
@@ -1377,13 +1490,13 @@ class StandbyHandler(BaseHTTPRequestHandler):
                 ):
                     with _BRIDGE_STATE_LOCK:
                         dispatch_id = msg["dispatch_id"]
-                        buf = _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id)
-                        if buf is None and (dispatch_id in _DRIVER_HANDOFFS or _BRIDGE_INVOKE_PENDING):
-                            # Known origin only (pending invoke whose early
-                            # events may precede its result, or a driver
-                            # handoff): never manufacture buffers for
-                            # unknown/spoofed dispatch_ids.
+                        buf = _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id) or _BRIDGE_EARLY_BUFFERS.get(dispatch_id)
+                        if buf is None and dispatch_id in _DRIVER_HANDOFFS:
                             buf = _bridge_event_buffer_locked(dispatch_id)
+                        elif buf is None and _BRIDGE_INVOKE_PENDING:
+                            # Stage pre-acceptance events; migrated into the
+                            # real buffer on invoke.result / waiter pin.
+                            buf = _early_buffer_locked(dispatch_id)
                         if buf is not None:
                             payload = _bound_value(msg.get("payload")) if isinstance(msg.get("payload"), dict) else {}
                             ev_class = _bounded_str(msg.get("class"))
@@ -1407,7 +1520,6 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                     })
                                     buf["terminal_status"] = str(payload["status"])
                                     buf["done"].set()
-                                    _DRIVER_HANDOFFS.pop(dispatch_id, None)
                                     consumed = True
                                 # Non-terminal over cap: dropped, not
                                 # consumed (falls through to link.received).
@@ -1423,10 +1535,9 @@ class StandbyHandler(BaseHTTPRequestHandler):
                                 if is_terminal:
                                     buf["terminal_status"] = str(payload["status"])
                                     buf["done"].set()
-                                    _DRIVER_HANDOFFS.pop(dispatch_id, None)
                 if not consumed and (
                     isinstance(msg, dict)
-                    and msg.get("type") == "link.dispatch.result"
+                    and False  # legacy pre-v1 reply: no slot is ever populated; falls through to link.received
                     and isinstance(msg.get("id"), str)
                 ):
                     with _BRIDGE_STATE_LOCK:
@@ -1465,12 +1576,6 @@ class StandbyHandler(BaseHTTPRequestHandler):
                     _BRIDGE_LIVE["send_lock"] = None
                     _BRIDGE_LIVE["sock"] = None
                     _BRIDGE_LIVE["generation"] = _BRIDGE_LIVE.get("generation", 0) + 1
-                for pending_id, pending_slot in list(_BRIDGE_PENDING.items()):
-                    if pending_slot.get("wfile") is self.wfile:
-                        del _BRIDGE_PENDING[pending_id]
-                        if pending_slot.get("reply") is None and not pending_slot.get("invalid"):
-                            pending_slot["failed"] = True
-                        pending_slot["event"].set()
                 for invoke_id, invoke_slot in list(_BRIDGE_INVOKE_PENDING.items()):
                     if invoke_slot.get("wfile") is self.wfile:
                         del _BRIDGE_INVOKE_PENDING[invoke_id]
@@ -1505,17 +1610,28 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path.startswith("/bridge/driver/events/"):
             dispatch_id = urlsplit(self.path).path.rsplit("/", 1)[-1]
             query = urlsplit(self.path).query
+            params, _bad = {}, False
+            for pair in (query.split("&") if query else []):
+                if "=" not in pair or pair.split("=", 1)[0] in params:
+                    _bad = True
+                    break
+                params[pair.split("=", 1)[0]] = pair.split("=", 1)[1]
             after_seq = 0
-            for pair in query.split("&"):
-                if pair.startswith("after_seq="):
-                    try:
-                        after_seq = int(pair.split("=", 1)[1])
-                    except ValueError:
-                        after_seq = 0
+            if not _bad and "after_seq" in params:
+                try:
+                    after_seq = int(params["after_seq"])
+                    if after_seq < 0 or str(after_seq) != params["after_seq"].strip().lstrip("+"):
+                        raise ValueError
+                except ValueError:
+                    _bad = True
+            if _bad:
+                self._send_json(400, {"error": "malformed query"})
+                return
+            caller = _driver_id_from(params.get("driver_id") or self.headers.get("X-Driver-Id"))
             with _BRIDGE_STATE_LOCK:
                 _prune_driver_handoffs_locked()
                 handoff = _DRIVER_HANDOFFS.get(dispatch_id)
-                if handoff is None or not handoff.get("claimed"):
+                if handoff is None or not handoff.get("claimed") or caller is None or caller != handoff.get("claimed_by"):
                     # Events are scoped to claimed handoffs.
                     events = None
                     terminal = ""
@@ -1603,13 +1719,23 @@ class StandbyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "prompt too large"})
             return
 
+        for _k in ("tier", "reason", "title", "board_ref", "correlation_id", "idempotency_key", "tool_surface", "workspace"):
+            if _k in body and body.get(_k) is not None and not isinstance(body.get(_k), str):
+                self._send_json(400, {"error": f"{_k} must be a string"})
+                return
+        for _k in ("tool_allowlist", "tool_denylist"):
+            _v = body.get(_k)
+            if _v is not None and (not isinstance(_v, list) or len(_v) > 200 or any(not isinstance(x, str) for x in _v)):
+                self._send_json(400, {"error": f"{_k} must be a list of at most 200 strings"})
+                return
+
         def _opt_str(key: str) -> str:
             value = body.get(key, "")
             return value if isinstance(value, str) else ""
 
         def _opt_list(key: str) -> list:
             value = body.get(key)
-            return value if isinstance(value, list) else []
+            return list(value)[:200] if isinstance(value, list) else []
 
         status, payload = _bridge_dispatch(
             prompt,
@@ -1635,26 +1761,26 @@ class StandbyHandler(BaseHTTPRequestHandler):
         if not isinstance(dispatch_id, str) or not dispatch_id:
             self._send_json(400, {"error": "dispatch_id required"})
             return
-        claimer = body.get("driver_id") or body.get("claimer")
-        claimer = claimer.strip()[:200] if isinstance(claimer, str) and claimer.strip() else None
+        claimer = _driver_id_from(body.get("driver_id") or body.get("claimer"))
+        if claimer is None:
+            self._send_json(400, {"error": "driver_id required"})
+            return
         with _BRIDGE_STATE_LOCK:
             _prune_driver_handoffs_locked()
             handoff = _DRIVER_HANDOFFS.get(dispatch_id)
             if handoff is None:
-                self._send_json(404, {"error": "no such handoff"})
-                return
-            if handoff.get("claimed"):
-                # Idempotent for the same claimer; 409 for anyone else.
-                if claimer is not None and claimer == handoff.get("claimed_by"):
-                    self._send_json(200, dict(handoff))
-                    return
-                self._send_json(409, {"error": "handoff already claimed"})
-                return
-            handoff["claimed"] = True
-            handoff["claimed_by"] = claimer
-            handoff["claimed_at"] = time.time()
-            payload = dict(handoff)
-        self._send_json(200, payload)
+                status, payload = 404, {"error": "no such handoff"}
+            elif handoff.get("claimed"):
+                if claimer == handoff.get("claimed_by"):
+                    status, payload = 200, dict(handoff)
+                else:
+                    status, payload = 409, {"error": "handoff already claimed"}
+            else:
+                handoff["claimed"] = True
+                handoff["claimed_by"] = claimer
+                handoff["claimed_at"] = time.time()
+                status, payload = 200, dict(handoff)
+        self._send_json(status, payload)
 
     def _post_driver_invoke(self) -> None:
         body, error = self._read_json()
@@ -1663,7 +1789,11 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return
         path = body.get("path")
         invoke_body = body.get("body")
-        if not isinstance(path, str) or not _driver_invoke_path_allowed(path):
+        driver_id = _driver_id_from(body.get("driver_id") or body.get("claimer"))
+        if driver_id is None:
+            self._send_json(400, {"error": "driver_id required"})
+            return
+        if not isinstance(path, str) or not _driver_invoke_path_allowed(path, driver_id):
             self._send_json(400, {"error": "path not allowed for driver invoke"})
             return
         if not isinstance(invoke_body, dict):
