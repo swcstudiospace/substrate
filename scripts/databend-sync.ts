@@ -81,7 +81,7 @@
  *
  *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
@@ -94,6 +94,7 @@ import recordedDdl from "./databend-ddl.recorded.json";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
 export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp, type WarehouseRow, type WarehouseValue } from "../packages/mcp-server/src/planes/databend-rows.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
 export const DEDUPE_LIMIT = 200_000;
