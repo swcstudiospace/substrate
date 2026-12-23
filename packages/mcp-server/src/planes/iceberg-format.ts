@@ -389,7 +389,7 @@ function schemaElement(column: Column): Thrift {
 		column.type === "string"
 			? [[6, i32(0)], [9, i32(column.id)], [10, struct([1, struct()])]]
 			: column.type === "timestamptz"
-				? [[6, i32(10)], [9, i32(column.id)], [10, struct([8, struct([1, { t: "bool", v: true }], [2, struct([2, struct()])])])]]
+				? [[6, i32(11)], [9, i32(column.id)], [10, struct([8, struct([1, { t: "bool", v: true }], [2, struct([2, struct()])])])]]
 				: [[9, i32(column.id)]];
 	return struct([1, i32(column.type === "string" ? BYTE_ARRAY : INT64)], [3, i32(column.required ? 0 : 1)], [4, str(column.name)], ...annotation);
 }

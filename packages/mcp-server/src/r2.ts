@@ -136,15 +136,24 @@ export function lockHolds(rule: LockRule, key: string, writtenMs: number, nowMs:
 export function r2RetentionProbe(settings: R2Settings, bucket: string, prefix: string, deps: { readonly fetchImpl?: typeof fetch | undefined; readonly now?: (() => number) | undefined } = {}): (manifest: ArchiveManifest) => Promise<boolean> {
 	const host = R2_HOST.exec(new URL(settings.endpoint).hostname);
 	const base = prefix === "" || prefix.endsWith("/") ? prefix : `${prefix}/`;
+	// Fetched once per probe (one gate check) and reused for every period it verifies.
+	let rulesPromise: Promise<readonly LockRule[]> | null = null;
+	const loadRules = (): Promise<readonly LockRule[]> => {
+		if (rulesPromise !== null) return rulesPromise;
+		rulesPromise = (async () => {
+			if (host === null || settings.apiToken === null) throw new Error("the bucket's lock rules cannot be read: SUBSTRATE_R2_ENDPOINT must be an R2 account endpoint and SUBSTRATE_R2_API_TOKEN set");
+			const headers: Record<string, string> = { authorization: `Bearer ${settings.apiToken}` };
+			if (host[2] !== undefined) headers["cf-r2-jurisdiction"] = host[2];
+			const response = await (deps.fetchImpl ?? fetch)(`https://api.cloudflare.com/client/v4/accounts/${host[1]}/r2/buckets/${encodeURIComponent(bucket)}/lock`, { headers, redirect: "error", signal: AbortSignal.timeout(LOCK_CALL_MS) });
+			if (!response.ok) throw new Error(`the bucket's lock rules could not be read: http ${response.status}`);
+			const answer = LockAnswerSchema.safeParse(await response.json());
+			if (!answer.success) throw new Error("the bucket's lock rules answer is not readable");
+			return answer.data.result.rules ?? [];
+		})();
+		return rulesPromise;
+	};
 	return async (manifest) => {
-		if (host === null || settings.apiToken === null) throw new Error("the bucket's lock rules cannot be read: SUBSTRATE_R2_ENDPOINT must be an R2 account endpoint and SUBSTRATE_R2_API_TOKEN set");
-		const headers: Record<string, string> = { authorization: `Bearer ${settings.apiToken}` };
-		if (host[2] !== undefined) headers["cf-r2-jurisdiction"] = host[2];
-		const response = await (deps.fetchImpl ?? fetch)(`https://api.cloudflare.com/client/v4/accounts/${host[1]}/r2/buckets/${encodeURIComponent(bucket)}/lock`, { headers, redirect: "error", signal: AbortSignal.timeout(LOCK_CALL_MS) });
-		if (!response.ok) throw new Error(`the bucket's lock rules could not be read: http ${response.status}`);
-		const answer = LockAnswerSchema.safeParse(await response.json());
-		if (!answer.success) throw new Error("the bucket's lock rules answer is not readable");
-		const rules = answer.data.result.rules ?? [];
+		const rules = await loadRules();
 		const nowMs = (deps.now ?? Date.now)();
 		const writtenMs = Date.parse(manifest.created_at);
 		return [`${base}${manifestKey(manifest.period)}`, `${base}blobs/${manifest.sha256}`].every((key) => rules.some((rule) => lockHolds(rule, key, writtenMs, nowMs)));

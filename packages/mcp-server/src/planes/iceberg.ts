@@ -361,7 +361,15 @@ export class Lakehouse {
 
 	private key(uri: string): string {
 		if (!uri.startsWith(this.root)) throw new IcebergError("unsupported", "a table object is outside the configured bucket");
-		return uri.slice(this.root.length);
+		const key = uri.slice(this.root.length);
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(key);
+		} catch {
+			throw new IcebergError("unsupported", "a table object is outside the configured bucket");
+		}
+		if (decoded.split("/").some((segment) => segment === "." || segment === "..")) throw new IcebergError("unsupported", "a table object is outside the configured bucket");
+		return key;
 	}
 
 	private async read(uri: string): Promise<Uint8Array> {
@@ -495,7 +503,7 @@ export class Lakehouse {
 			"519": null,
 		};
 		const listPath = `${state.location}/metadata/snap-${id}-${randomUUID()}.avro`;
-		await this.write(listPath, encodeAvro(MANIFEST_FILE, [...change.carried, listed], { "snapshot-id": id, "parent-snapshot-id": state.currentId ?? "null", "sequence-number": String(sequence), "format-version": "2" }));
+		await this.write(listPath, encodeAvro(MANIFEST_FILE, [...change.carried, listed], { "snapshot-id": id, "parent-snapshot-id": state.currentId ?? "-1", "sequence-number": String(sequence), "format-version": "2" }));
 		const carriedRows = change.carried.reduce((sum, m) => sum + Number(m["512"]) + Number(m["513"]), 0);
 		const carriedFiles = change.carried.reduce((sum, m) => sum + Number(m["504"]) + Number(m["505"]), 0);
 		const snapshot = {

@@ -337,8 +337,8 @@ set. They did not run in this phase.
 - **Recall router.** With `SUBSTRATE_DATAPLANE_ROUTER=on`, `memory_search` does not call a derived store (Qdrant, LightRAG, the Nexus)
   whose state is `unavailable`, `unconfigured` or `unknown`. The answer names each one in `skipped_stores` with that reason. `degraded`
   is still asked, so a half-open breaker can close. The index always answers. An answer that missed a store for an outage is not cached.
-- **Iceberg.** `SUBSTRATE_ICEBERG` exists and accepts only `off`: the `ledger_periods` rows are built and tested, and the catalog and
-  the writer are phase 130.
+- **Iceberg.** `SUBSTRATE_ICEBERG` accepts `off`, `shadow` and `enforce` (default `off`): the `ledger_periods` rows are built and
+  tested, and the catalog and writer are as described in the phase 130 section below.
 
 Events added, all published straight to the NATS plane and only while `SUBSTRATE_NATS` is not `off`:
 

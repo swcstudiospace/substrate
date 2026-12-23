@@ -1,10 +1,10 @@
 {
-  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+  "briefHash": "d1a7a26bcd8d4ece946406c42467dd7b7d6938adfc37a0f0831e5cbb0a134ca8",
   "verdict": {
-    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+    "briefHash": "d1a7a26bcd8d4ece946406c42467dd7b7d6938adfc37a0f0831e5cbb0a134ca8",
     "repo": "swcstudiospace/substrate",
-    "pr": 467,
-    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+    "pr": 469,
+    "headSha": "da064abbc47edd5fd56b3c5a99d38a51eb146a3e",
     "round": 2,
     "score": {
       "score": 4,
@@ -24,18 +24,18 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 467,
-        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+        "pr": 469,
+        "headSha": "da064abbc47edd5fd56b3c5a99d38a51eb146a3e",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
-          "lineStart": 87,
+          "path": "packages/mcp-server/src/iceberg-lakehouse.twin.test.ts",
+          "lineStart": 97,
           "side": "RIGHT"
         },
         "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
-        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
+        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `await client.query(`DROP CATALOG IF EXISTS ${run}`, 60_000);`",
         "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
         "disposition": {
           "status": "open",
@@ -49,7 +49,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 36 files"
+        "detail": "11 parts across 46 files"
       },
       {
         "stage": "ember",
@@ -64,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -74,7 +74,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
+        "detail": "2 finding(s) from 2 match(es) on added lines (57 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1798034202910,
-    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
+    "synthesisAt": 1798041639854,
+    "signature": "292fc5a3af18bcacbc6b117acbba69ab151dc66b7e81039b91057afe6d28075d"
   },
   "panelScore": {
     "score": 4,
@@ -201,11 +201,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 6,
+    "openMajors": 2,
+    "openMinors": 5,
     "openNits": 1,
     "minorDeduction": 2,
     "caps": [],
@@ -225,7 +225,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
+      "detail": "2 finding(s) from 2 match(es) on added lines (57 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -235,21 +235,17 @@
   ],
   "diff": {
     "agreed": [
-      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
+      "packages/mcp-server/src/iceberg-lakehouse.twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
     ],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
-      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
-      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
-      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
-      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
-      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
-      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
-      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
+      "docs/adr/readme.md|pattern-consistency|The ADR index now lists ADR 0025 twice, with the new 0026 row inserted between the duplicate 0025 rows. One of the dupli",
+      "docs/data-planes.md|correctness|The phase 135 section still states that SUBSTRATE_ICEBERG accepts only off and that the catalog and writer are phase 130",
+      "packages/mcp-server/src/iceberg-lakehouse.ts|correctness|restoreDrill stores a digest for every indexed day and only clears it when a ledger_events batch for that day is seen, b",
+      "packages/mcp-server/src/planes/iceberg-format.ts|correctness|schemaElement annotates timestamptz columns with converted_type 10, which is TIMESTAMP_MILLIS, while the values written ",
+      "packages/mcp-server/src/planes/iceberg.ts|correctness|commitSnapshot writes the manifest-list property parent-snapshot-id as the literal string null for a table's first snaps",
+      "packages/mcp-server/src/planes/iceberg.ts|security|Lakehouse.key only checks that a URI starts with s3://<bucket>/, so a catalog-supplied location or manifest path contain",
+      "packages/mcp-server/src/r2.ts|optimisation|r2RetentionProbe fetches the bucket lock rules from the Cloudflare API on every invocation with no caching, and verifyTt"
     ]
   },
   "perLens": [
@@ -279,7 +275,7 @@
       "raised": 1,
       "matched": 1,
       "precision": 1,
-      "recall": 0.08333333333333333
+      "recall": 0.125
     },
     {
       "lens": "adversary",
@@ -290,7 +286,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
+    "runId": "ci-swcstudiospace/substrate-469-da064abbc47e",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -112,6 +112,10 @@ describe("append", () => {
 		meta.schemas = schemas;
 		meta.location = "s3://elsewhere/t";
 		await expect(lake.append(LEDGER_EVENTS, "b", rowsFor(2), COMMIT)).rejects.toMatchObject({ rule: "unsupported" });
+		for (const location of ["s3://lake/../outside", "s3://lake/%2e%2e/outside", "s3://lake/%2E%2E/outside"]) {
+			meta.location = location;
+			await expect(lake.append(LEDGER_EVENTS, "b", rowsFor(2), COMMIT)).rejects.toMatchObject({ rule: "unsupported" });
+		}
 		expect(bucket.map.size).toBe(objects);
 	});
 });

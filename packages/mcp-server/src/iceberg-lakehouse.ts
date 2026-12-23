@@ -160,6 +160,7 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 	const failures: string[] = [];
 	const index = new Map<string, ArchiveManifest>();
 	const digests = new Map<string, string>();
+	const zeroDays = new Set<string>();
 	let events = 0;
 	await timed("rebuild manifest index", async () => {
 		for await (const rows of lake.batches(LEDGER_PERIODS)) {
@@ -196,6 +197,7 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 				continue;
 			}
 			events += verified.value.events.length;
+			if (verified.value.events.length === 0) zeroDays.add(period);
 			digests.set(period, chainDigest(verified.value.events.map((event) => ({ ts: instant(event.ts), id: event.id, hash: event.hash }))));
 		}
 	});
@@ -217,6 +219,8 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 				if (chainDigest(of.map((row) => ({ ts: String(row.ts), id: String(row.event_id), hash: String(row.hash) }))) !== expected) failures.push(`${day}: iceberg_events_mismatch`);
 			}
 		}
+		// A verified zero-event day writes no ledger_events batch, so its digest has nothing to clear it.
+		for (const day of zeroDays) digests.delete(day);
 		for (const day of digests.keys()) failures.push(`${day}: iceberg_events_missing`);
 	});
 	if (index.size === 0) failures.push("no period is in the table");
