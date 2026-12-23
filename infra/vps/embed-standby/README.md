@@ -66,6 +66,25 @@ Token contract (all machines): file named by `LINK_TOKEN_FILE` containing the 43
 
 Dev vs prod: VPS is the development endpoint; desktop installs are production. Rotate the token by replacing the file contents on every machine + restarting listeners (values never logged). Dispatch semantics (queue claim/advance via `link.sync`) are tracked in kanbanos SPE-53033.
 
+### Dispatch over the bridge
+
+`POST /bridge/dispatch` (bearer-gated) sends an `invoke` to the live bridge, waits for its `invoke.result`, then collects the dispatch's `event` frames until the first terminal `job.stage`. What the caller gets:
+
+| Outcome | HTTP | Body |
+|---|---|---|
+| Completed with a reply, or still running at `BRIDGE_EVENT_TIMEOUT_S` | `200` | `ok: true`; `terminal_status` is `COMPLETED`, or `null` while running |
+| Job failed or was cancelled, or completed with an empty or cut reply | `200` | `ok: false`, `terminal_status`, and `error`: `job failed`, `job cancelled`, `empty reply` or `reply truncated` |
+| Handed to a KanbanOS session (`tool_surface: "kanbanos"`) | `202` | `ok: true`, `fulfilment_async: true` |
+| Refused by the bridge (`outcome: "refused"`, or a status that is not a success) | the bridge's status if it is 400-599, else `502` | `ok: false`, `error`, `detail` |
+| Unusable `invoke.result` (missing or malformed `dispatch_id`, oversize body) | `502` | `error: "invalid invoke result"` |
+| No live bridge, or it was lost before accepting | `503` | `error` |
+| No `invoke.result` within `BRIDGE_DISPATCH_TIMEOUT_S` | `504` | `error: "invoke timeout"` |
+
+- An empty reply is one where no event outside `job.stage` carries any text, and no `job.stage` has a non-blank `text`.
+- Limits: 64 KiB for one text, about 200 KiB for one event, and 1000 events or 1 MiB for one dispatch. Events over a limit are left out and `events_truncated` is `true`; that makes `ok` false only when a `message` event was left out or no reply remains. A terminal stage always counts.
+- Control characters other than tab, newline and carriage return are removed. A `dispatch_id` must be printable, not blank, and at most 200 characters.
+- Only the connection that accepted a dispatch can add events to it. If that connection is lost, the live connection takes over, so a bridge that reconnects can flush its events. If it reconnects before the loss is noticed, its events are held until the old connection closes or times out (120 s by default).
+
 ## Parity and swap drill
 
 ```sh
