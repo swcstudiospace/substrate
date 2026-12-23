@@ -72,9 +72,10 @@ When a setting changed, the previous env file is kept next to it as
 tokens, the operator tokens among them, so delete it once it is no longer
 needed.
 
-To revoke one, delete its `SUBSTRATE_TOKEN_<SURFACE>` line from whichever
-EnvironmentFile defines it — follow the unit's `EnvironmentFile=` entries and
-any drop-ins under `substrate-mcp.service.d/`; usually that is
-`/etc/substrate/substrate.env`, but a token may live in another file the unit
-lists — then restart `substrate-mcp`, delete the token file, and delete the
-`.bak-agents` copy if you are revoking a token it still holds.
+To revoke one, delete every assignment of its `SUBSTRATE_TOKEN_<SURFACE>`,
+in every file the unit reads: follow the `EnvironmentFile=` entries of the unit
+and its drop-ins under `substrate-mcp.service.d/`. Deleting only the last
+assignment revives an earlier one. Then restart `substrate-mcp`, delete the
+token file, and delete the `.bak-agents` copy if it still holds that token.
+
+A surface the script skips has any token file from an earlier run removed.

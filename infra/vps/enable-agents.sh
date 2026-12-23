@@ -84,27 +84,19 @@ as_owner() {
 
 # Every file systemd reads for the unit, in the order systemd applies them:
 # the unit file's EnvironmentFile= lines in order, then each drop-in in
-# lexicographic order. The last assignment across that order wins on the
-# server, so env_get must use the same order. $ENV_FILE is listed where the
-# unit lists it; if the unit never lists it, it is appended as the file this
-# script writes.
+# lexicographic order. A file listed twice is applied twice, so it is read
+# twice here too. $ENV_FILE is listed where the unit lists it; if the unit
+# never lists it, it is appended as the file this script writes.
 env_files() {
 	local conf line path listed_env=0
-	declare -A seen=()
 	for conf in "$UNIT_FILE" "$UNIT_FILE".d/*.conf; do
 		[[ -f $conf ]] || continue
 		while IFS= read -r line || [[ -n $line ]]; do
 			[[ $line =~ ^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*-?(/.*)$ ]] || continue
 			path="${BASH_REMATCH[1]}"
 			path="${path%"${path##*[![:space:]]}"}"
-			[[ -n ${seen[$path]+x} ]] && continue
-			seen[$path]=1
-			if [[ $path == "$ENV_FILE" ]]; then
-				listed_env=1
-				printf '%s\n' "$path"
-			elif [[ -f $path ]]; then
-				printf '%s\n' "$path"
-			fi
+			if [[ $path == "$ENV_FILE" ]]; then listed_env=1; elif [[ ! -f $path ]]; then continue; fi
+			printf '%s\n' "$path"
 		done <"$conf"
 	done
 	[[ $listed_env == 1 ]] || printf '%s\n' "$ENV_FILE"
@@ -126,64 +118,25 @@ env_get_raw() {
 	printf '%s' "$value"
 }
 
-# Whether the raw value for $1 is one systemd may expand ($VAR, ${VAR}) rather
-# than a literal. Single-quoted values are literal; an escaped \$ is literal.
-# Such a value must never be copied trusting a literal comparison, because the
-# server's expanded value can differ (for example to an operator token).
+# Whether the raw value for $1 is not a plain literal. Outside single quotes a
+# backslash or a $ can make the server's value differ from the text here (and
+# so, say, be an operator token after all), so such a value is never trusted.
 env_unresolved() {
 	local raw
 	raw=$(env_get_raw "$1")
 	case "$raw" in \'*) return 1 ;; esac
-	raw="${raw//\\$/}"
-	[[ $raw == *'$'* ]]
+	[[ $raw == *'$'* || $raw == *\\* ]]
 }
 
-# Decode the inside of a double-quoted EnvironmentFile value: \n, \r, \t,
-# \xHH and any other escaped character stands for itself.
-decode_double_quoted() {
-	local v="$1" out="" c n hex ch i=0
-	while ((i < ${#v})); do
-		c="${v:i:1}"
-		if [[ $c == '\' && $((i + 1)) -lt ${#v} ]]; then
-			n="${v:i+1:1}"
-			case "$n" in
-			n) out+=$'\n'; i=$((i + 2)) ;;
-			r) out+=$'\r'; i=$((i + 2)) ;;
-			t) out+=$'\t'; i=$((i + 2)) ;;
-			x)
-				hex="${v:i+2:2}"
-				if [[ $hex =~ ^[0-9A-Fa-f][0-9A-Fa-f]$ ]]; then
-					printf -v ch "\\x$hex"
-					out+="$ch"
-					i=$((i + 4))
-				else
-					out+="x"; i=$((i + 2))
-				fi
-				;;
-			*) out+="$n"; i=$((i + 2)) ;;
-			esac
-		else
-			out+="$c"; i=$((i + 1))
-		fi
-	done
-	printf '%s' "$out"
-}
-
-# Read the way systemd reads an EnvironmentFile: the last assignment in
-# env_files order wins and surrounding quotes are dropped (double-quoted
-# escapes decoded). Spaces inside quotes are preserved.
+# Read the way systemd reads a literal EnvironmentFile value: the last
+# assignment in env_files order wins and surrounding quotes are dropped.
 env_get() {
 	local raw
 	raw=$(env_get_raw "$1")
 	if [[ ${#raw} -ge 2 && (${raw:0:1} == "'" || ${raw:0:1} == '"') && ${raw:0:1} == "${raw: -1}" ]]; then
-		if [[ ${raw:0:1} == "'" ]]; then
-			printf '%s' "${raw:1:${#raw}-2}"
-		else
-			decode_double_quoted "${raw:1:${#raw}-2}"
-		fi
-	else
-		printf '%s' "$raw"
+		raw="${raw:1:${#raw}-2}"
 	fi
+	printf '%s' "$raw"
 }
 
 # Whether $1 is also assigned in an EnvironmentFile systemd applies after
@@ -191,18 +144,21 @@ env_get() {
 # $ENV_FILE, so env_set refuses those names instead of writing a value the
 # server never sees.
 env_defined_after_env_file() {
-	local file line after=0
+	local file line after=0 found=0
 	local -a files=()
 	mapfile -t files < <(env_files)
 	for file in "${files[@]}"; do
-		if [[ $after == 1 ]]; then
+		# Only what comes after the last reading of $ENV_FILE can shadow it.
+		if [[ $file == "$ENV_FILE" ]]; then
+			after=1
+			found=0
+		elif [[ $after == 1 ]]; then
 			while IFS= read -r line || [[ -n $line ]]; do
-				if [[ $line =~ ^[[:space:]]*$1[[:space:]]*= ]]; then return 0; fi
+				if [[ $line =~ ^[[:space:]]*$1[[:space:]]*= ]]; then found=1; fi
 			done <"$file"
 		fi
-		[[ $file == "$ENV_FILE" ]] && after=1
 	done
-	return 1
+	[[ $found == 1 ]]
 }
 
 # Replace a file (default $ENV_FILE) with the contents of $1 by rename,
@@ -344,14 +300,16 @@ fi
 # An operator list systemd may expand cannot be compared reliably, so fail
 # closed rather than risk copying an operator token.
 env_unresolved SUBSTRATE_OPERATOR_TOKENS &&
-	die "SUBSTRATE_OPERATOR_TOKENS uses variable expansion; set its tokens literally or edit $ENV_FILE by hand"
+	die "SUBSTRATE_OPERATOR_TOKENS uses escapes or variable expansion; set its tokens literally in $ENV_FILE"
 declare -A tokens=()
 declare -A minted=()
+skipped=()
 for surface in "${surfaces[@]}"; do
 	upper=$(printf '%s' "$surface" | tr 'a-z-' 'A-Z_')
 	current=$(env_get "SUBSTRATE_TOKEN_$upper")
 	if env_unresolved "SUBSTRATE_TOKEN_$upper"; then
-		say "warning: skipping $surface: its token uses variable expansion, so it is not copied to $owner" >&2
+		say "warning: skipping $surface: its token uses escapes or variable expansion, so it is not copied to $owner" >&2
+		skipped+=("$surface")
 		continue
 	fi
 	if [[ -z $current ]]; then
@@ -359,9 +317,18 @@ for surface in "${surfaces[@]}"; do
 		minted["SUBSTRATE_TOKEN_$upper"]="$current"
 	elif is_operator "$current"; then
 		say "warning: skipping $surface: its token holds operator powers, so it is not copied to $owner" >&2
+		skipped+=("$surface")
 		continue
 	fi
 	tokens[$surface]="$current"
+done
+# A skipped surface must not keep a token file from an earlier run: the token it
+# holds may be one that has since gained operator powers.
+for surface in ${skipped[@]+"${skipped[@]}"}; do
+	token_file="$owner_home/.config/substrate/$surface.token"
+	as_owner test -f "$token_file" || continue
+	as_owner rm -f -- "$token_file" || die "cannot remove $token_file; delete it by hand"
+	say "$surface: removed the earlier $token_file" >&2
 done
 [[ ${#tokens[@]} -gt 0 ]] || die "no surface could be set up"
 

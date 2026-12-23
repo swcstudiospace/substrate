@@ -17,6 +17,8 @@ const CODEX = ["SUBSTRATE_TOKEN", "CODEX"].join("_");
 const BASE_ENV = ["SUBSTRATE_PLANNING_STEERING=on", "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE=on", "SUBSTRATE_BRIEF_SESSIONS=on", `${CLAUDE}=existing-claude-token`, ""].join("\n");
 
 interface Options {
+	/** The unit lists the main env file again after the extra one. */
+	relist?: boolean;
 	env?: string;
 	/** A second EnvironmentFile the unit lists. */
 	extraEnv?: string;
@@ -43,7 +45,7 @@ function harness(options: Options = {}) {
 	const extraFile = join(dir, "extra.env");
 	writeFileSync(extraFile, options.extraEnv ?? "", { mode: 0o600 });
 	const unit = join(dir, "substrate-mcp.service");
-	writeFileSync(unit, `[Service]\nEnvironmentFile=${envFile}\nEnvironmentFile=-${extraFile}\n`);
+	writeFileSync(unit, `[Service]\nEnvironmentFile=${envFile}\nEnvironmentFile=-${extraFile}\n${options.relist ? `EnvironmentFile=${envFile}\n` : ""}`);
 	const runuserLog = join(dir, "runuser.log");
 	writeExec(join(bin, "id"), options.runAsRoot ? "#!/bin/sh\nif [ $# -ge 2 ]; then echo 1000; else echo 0; fi\n" : "#!/bin/sh\necho 1000\n");
 	writeExec(join(bin, "runuser"), `#!/bin/sh\necho "runuser $*" >>'${runuserLog}'\ncase "$1" in -u) shift 2;; esac\n[ "$1" = "--" ] && shift\nexec "$@"\n`);
@@ -163,6 +165,23 @@ describe("enable-agents.sh", () => {
 		expect(badScopes.run("omp").status).toBe(1);
 		expect(readFileSync(badScopes.envFile, "utf8")).toBe(before);
 		expect(badScopes.restarts()).toBe(0);
+	});
+
+	test("a surface that becomes an operator loses the token file an earlier run wrote", () => {
+		const h = harness();
+		expect(h.run("claude-code").status).toBe(0);
+		expect(existsSync(h.tokenFile("claude-code"))).toBe(true);
+		writeFileSync(h.envFile, `${readFileSync(h.envFile, "utf8")}SUBSTRATE_OPERATOR_TOKENS=existing-claude-token\n`);
+		const done = h.run("claude-code");
+		expect(done.status).not.toBe(0);
+		expect(done.stderr).toContain("removed the earlier");
+		expect(existsSync(h.tokenFile("claude-code"))).toBe(false);
+	});
+
+	test("an EnvironmentFile listed twice is applied twice, so its last reading wins", () => {
+		const h = harness({ env: `${BASE_ENV}${OMP}=from-main\n`, extraEnv: `${OMP}=from-extra\n`, relist: true });
+		expect(h.run("omp").status).toBe(0);
+		expect(h.token("omp")).toBe("from-main");
 	});
 
 	test("a token-write failure after restart restores the env and removes earlier token files", () => {
