@@ -231,8 +231,17 @@ export function encodeAvro(schema: AvroSchema, records: readonly AvroRecord[], m
 	return w.done();
 }
 
-/** Every record of an Avro object container, read with the schema the file carries. */
+/** Every record of an Avro object container, read with the schema the file carries. Corrupt input is a format error, never a raw parse, decode or zlib error. */
 export function decodeAvro(file: Uint8Array): AvroRecord[] {
+	try {
+		return readAvro(file);
+	} catch (cause) {
+		if (cause instanceof IcebergFormatError) throw cause;
+		throw new IcebergFormatError("the Avro file is truncated or damaged");
+	}
+}
+
+function readAvro(file: Uint8Array): AvroRecord[] {
 	const r = new Reader(file);
 	if (Buffer.compare(r.bytes(4), MAGIC) !== 0) throw new IcebergFormatError("the file is not an Avro object container");
 	const meta = new Map<string, Uint8Array>();
@@ -491,8 +500,17 @@ function decodeColumn(column: Column, page: Uint8Array, count: number): Cell[] {
 	});
 }
 
-/** The rows of a file {@link encodeParquet} wrote, by column id: an optional column the file predates reads as null. */
+/** The rows of a file {@link encodeParquet} wrote, by column id: an optional column the file predates reads as null. Corrupt input is a format error, never a raw decode or zlib error. */
 export function decodeParquet(columns: readonly Column[], file: Uint8Array): Row[] {
+	try {
+		return readParquet(columns, file);
+	} catch (cause) {
+		if (cause instanceof IcebergFormatError) throw cause;
+		throw new IcebergFormatError("the Parquet file is truncated or damaged");
+	}
+}
+
+function readParquet(columns: readonly Column[], file: Uint8Array): Row[] {
 	const tail = Buffer.from(file.subarray(Math.max(0, file.byteLength - 8)));
 	if (file.byteLength < 12 || Buffer.compare(tail.subarray(4), PARQUET_MAGIC) !== 0) throw new IcebergFormatError("the file is not Parquet");
 	const footer = structOf(readThrift(new Reader(file, Math.max(0, file.byteLength - 8 - tail.readUInt32LE(0))), 12));

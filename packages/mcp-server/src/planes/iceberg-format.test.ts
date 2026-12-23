@@ -33,6 +33,15 @@ describe("Parquet round trip", () => {
 		other.write("x", other.indexOf("agent-substrate"));
 		expect(() => decodeParquet(COLUMNS, other)).toThrow("another engine");
 	});
+	test("corrupt UTF-8 and a corrupt gzip page are format errors, not raw decode or zlib errors", () => {
+		const good = encodeParquet(COLUMNS, [{ name: "a", n: 1, at: null, note: null }]);
+		const badText = Buffer.from(good);
+		badText[badText.indexOf("agent-substrate")] = 0xff;
+		expect(() => decodeParquet(COLUMNS, badText)).toThrow(IcebergFormatError);
+		const badGzip = Buffer.from(good);
+		badGzip[badGzip.indexOf(Buffer.from([0x1f, 0x8b])) + 1] = 0x00;
+		expect(() => decodeParquet(COLUMNS, badGzip)).toThrow(IcebergFormatError);
+	});
 });
 
 describe("Avro object containers", () => {
@@ -73,5 +82,21 @@ describe("Avro object containers", () => {
 		const file = encodeAvro(schema, records);
 		expect(() => decodeAvro(file.slice(0, file.length - 3))).toThrow(IcebergFormatError);
 		expect(() => decodeAvro(new TextEncoder().encode("nope, not avro"))).toThrow("not an Avro");
+	});
+	test("a corrupt schema, corrupt UTF-8 and a corrupt deflate block are format errors, not raw parse, decode or zlib errors", () => {
+		const badSchema = Buffer.from(encodeAvro(schema, records));
+		badSchema[badSchema.indexOf('{"type"')] = 0x21;
+		expect(() => decodeAvro(badSchema)).toThrow(IcebergFormatError);
+		const badText = Buffer.from(encodeAvro(schema, [{ "1": 5n, "2": "hello-unique", "3": null, plain: true }]));
+		badText[badText.indexOf("hello-unique")] = 0xff;
+		expect(() => decodeAvro(badText)).toThrow(IcebergFormatError);
+		const plain = Buffer.from(encodeAvro(schema, [{ "1": 5n, "2": "y", "3": null, plain: true }]));
+		const sync = plain.subarray(plain.length - 16);
+		const start = plain.indexOf(sync) + 16;
+		const header = plain.subarray(0, start);
+		const at = header.indexOf("avro.codec") + "avro.codec".length;
+		const corrupt = Buffer.from([0xff, 0xff, 0xff]);
+		const badDeflate = Buffer.concat([header.subarray(0, at), Buffer.from([14]), Buffer.from("deflate"), header.subarray(at + 5), Buffer.from([2, corrupt.length * 2]), corrupt, sync]);
+		expect(() => decodeAvro(badDeflate)).toThrow(IcebergFormatError);
 	});
 });

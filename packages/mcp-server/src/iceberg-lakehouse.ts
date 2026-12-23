@@ -218,12 +218,13 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 				seen.set(day, got);
 			}
 		}
-		// A verified zero-event day writes no ledger_events batch, so it has nothing to compare.
-		for (const day of zeroDays) digests.delete(day);
+		// A verified zero-event day writes no batch, so an empty comparison passes; any row for it is unexpected.
 		for (const [day, expected] of digests) {
 			const manifest = index.get(manifestKey(day));
 			const got = seen.get(day) ?? [];
-			if (got.length === 0) {
+			if (got.length === 0 && zeroDays.has(day)) {
+				continue;
+			} else if (got.length === 0) {
 				failures.push(`${day}: iceberg_events_missing`);
 			} else if (manifest !== undefined && got.length !== manifest.count) {
 				failures.push(`${day}: iceberg_events_unexpected`);
