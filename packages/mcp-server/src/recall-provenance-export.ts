@@ -65,7 +65,7 @@ function boundedField(value: string): string | null {
 	const clean = value.trim();
 	if (value !== clean) return null; // surrounding whitespace would silently mutate identity; refuse, never trim-accept
 	// Identity fields are refused, never rewritten: a value redaction would alter does not round-trip to the plane's real id.
-	if (clean === "" || /[\s\p{Cc}]/u.test(clean) || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(clean) !== clean) return null;
+	if (clean === "" || clean.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(clean) !== clean) return null;
 	return clean;
 }
 
@@ -119,7 +119,7 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong or redaction-altering ref refuses.
 		const rawRef = source.ref ?? "";
 		const refText = rawRef.trim();
-		if ((refText !== "" && rawRef !== refText) || /[\s\p{Cc}]/u.test(refText) || refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
+		if ((refText !== "" && rawRef !== refText) || refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
 			return { ok: false, reason: "invalid", detail: "invalid ref: source ref exceeds the field cap, is whitespace-padded or redaction-altering" };
 		}
 		const cleanRef: string | undefined = refText === "" ? undefined : refText;
