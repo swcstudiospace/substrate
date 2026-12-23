@@ -49,3 +49,37 @@ The token file is readable by every process under that account, so any of them
 can use whatever grant Duet holds. Session
 bindings separate sessions, not processes; see
 [live-steering.md](live-steering.md).
+
+## Show the host's agents in Duet
+
+Duet can steer only live sessions, and each agent needs its own surface token to
+open one. As root, from the same root-owned clone:
+
+```bash
+sudo /root/substrate-duet/infra/vps/enable-agents.sh                  # omp, claude-code and codex
+sudo /root/substrate-duet/infra/vps/enable-agents.sh claude-code omp  # only these
+```
+
+For each surface it reuses the server's token when there is one, mints one
+otherwise, and writes it to the agent account's
+`~/.config/substrate/<surface>.token` (mode 0600). A token that carries operator
+powers is skipped. `substrate-mcp` restarts only when a setting changed. The hooks
+that open and renew the sessions ship in gsd-pstack
+(`omp-plugin/scripts/agent_live_install.py`).
+
+When a setting changed, the previous env file is kept next to it as
+`/etc/substrate/substrate.env.bak-agents` (mode 0600). It holds the previous
+tokens, the operator tokens among them, so delete it once it is no longer
+needed.
+
+To revoke one, delete every assignment of its `SUBSTRATE_TOKEN_<SURFACE>`,
+in every file the unit reads: follow the `EnvironmentFile=` entries of the unit
+and its drop-ins under `substrate-mcp.service.d/`. Deleting only the last
+assignment revives an earlier one. Then restart `substrate-mcp`, delete the
+token file, and delete the `.bak-agents` copy if it still holds that token.
+
+The separate tokens name separate surfaces; they do not isolate agents from each
+other. Every token file belongs to the one account the agents run as, so any of
+them can read the others. Run an agent you do not trust under its own account.
+
+A surface the script skips has any token file from an earlier run removed.
