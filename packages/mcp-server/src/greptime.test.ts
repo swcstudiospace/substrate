@@ -3275,4 +3275,18 @@ describe("anchorCoverage over a whole gap (XFD-67)", () => {
 		expect(coverage.uncoveredHours).toHaveLength(gap.length);
 		expect(sql.find((s) => s.includes("date_bin"))).toContain("'2026-11-28T00:00:00.000Z'");
 	});
+	test("with nothing ever anchored, wholeGap widens to the cap instead of the 7-day lookback", async () => {
+		const HOUR = 3_600_000;
+		const H = Date.UTC(2026, 11, 21, 9);
+		const old = H - 30 * 24 * HOUR;
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes('ORDER BY "period_start" DESC')) return records(["period_start"], []);
+			if (statement.includes("date_bin")) return records(["hour", "n"], [[old / 1000, 2]]);
+			return records(["period_start"], []);
+		});
+		const coverage = await new GreptimeClient(config).anchorCoverage({ now: H + 60_000 * 30, wholeGap: true });
+		expect(coverage).toMatchObject({ newestAnchoredHour: null, lagHours: null, more: false });
+		expect(coverage.uncoveredHours).toEqual([new Date(old).toISOString()]);
+		expect(sql.find((s) => s.includes("date_bin"))).toContain(`'${new Date(H + 60_000 * 30 - 24 * 366 * HOUR).toISOString().slice(0, 13)}`);
+	});
 });

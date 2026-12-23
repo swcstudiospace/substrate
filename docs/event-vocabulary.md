@@ -2,8 +2,9 @@
 
 Every event source v1.3 adds maps onto the existing 12 `EVENT_KINDS` and onto
 `SURFACES` — which gains the reviewed `zcode` agent surface (after
-`rivet-agentos`) and exactly one reviewed system surface, `substrate`, for
-host jobs — instead of inventing kinds. This document is the reviewed mapping;
+`rivet-agentos`), the `duet` agent surface (Claude Duet, see
+[duet-surface.md](duet-surface.md)) and exactly one reviewed system surface,
+`substrate`, for host jobs — instead of inventing kinds. This document is the reviewed mapping;
 `packages/mcp-server/src/event-sources.ts` encodes the same mapping as the
 typed `EVENT_SOURCES` table, and `event-sources.test.ts` asserts the two name
 the same sources, kinds and actions, so they cannot drift. Later phases
@@ -15,6 +16,7 @@ These apply to every source:
 
 - **Closed vocabulary, both enums.** No kind is added; the only surfaces added since v1.2
   are `zcode` (reviewed agent surface after `rivet-agentos`, v1.10 phase 87),
+  `duet` (reviewed agent surface after the swarm block),
   `substrate` (host jobs, operator decision 2026-10-08) and the 15 reviewed swarm
   surfaces `swarm-a16-cloud` … `swarm-a30-custody` (`REVIEWED_SURFACE_ADDITIONS` in
   `scripts/phase-close-check.ts`). `normalizeEvent`
@@ -42,6 +44,9 @@ These apply to every source:
   doors refuse them with a `reserved-action` error (nothing written) unless the caller is an operator emitting as its own surface; the server's own emits do not
   pass those doors (`RESERVED_NOTE_ACTIONS` in `packages/mcp-server/src/reserved-actions.ts` is the one list). `docs.canary` is the one host-job action in it: the docs canary's
   report feeds the recall gauge and the `corpus` fabric row, so only the `substrate` token acting as itself may write it, and an operator's token is refused too.
+- **`consistency.finding`** (v1.19 phase 132) is a `warning` from the operator-run consistency checks and the daily cross-layer reconcile, stored
+  only with `SUBSTRATE_CONSISTENCY_EVENTS=on`. Its payload names `check`, `plane`, `code`, `count` and at most 20 `ids` or `hashes`, never text. No reader
+  treats it as authoritative, so it is not reserved. See [cross-resource-consistency.md](runbooks/cross-resource-consistency.md#events).
 - **`payload.runtime` names a non-agent producer** acting for an agent or for
   the host (`herdr`, `agentos`, `anchor`, `dispatcher`, `skills-sync`,
   `doctor` — the runtime doctor, uplift-3 N1, one `warning` per drift class

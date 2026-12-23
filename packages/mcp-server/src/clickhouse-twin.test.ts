@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { CLICKHOUSE_MIGRATIONS, type ClickHouseMigration, migrationProblem } from "./clickhouse-migrations.ts";
 import { BatchInserter, ClickHousePlane, createClickHousePort } from "./planes/clickhouse.ts";
 import { RedpandaPlane, createFakeRedpandaPort, createRedpandaPort } from "./planes/redpanda.ts";
-import { RECALL_EVENTS_DDL, RECALL_EVENTS_TABLE, RECALL_TELEMETRY_TOPIC, buildRecallEvent, createTelemetrySink, publishRecallEvent, recallAttribution, toRow } from "./recall-telemetry.ts";
+import { RECALL_EVENTS_TABLE, RECALL_TELEMETRY_TOPIC, buildRecallEvent, createTelemetrySink, publishRecallEvent, recallAttribution, toRow } from "./recall-telemetry.ts";
 import { defined } from "./test-support.ts";
 
 const LIVE_URL = process.env.SUBSTRATE_TEST_CLICKHOUSE_URL?.trim();
@@ -28,8 +28,23 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		const bad = (over: Partial<ClickHouseMigration>) => migrationProblem([{ ...EXPAND, ...over }]);
 		for (const sql of [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`, `ALTER TABLE ${RECALL_EVENTS_TABLE} MODIFY COLUMN entries UInt32`, `ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN x String, DROP COLUMN hybrid`]) expect(bad({ up: [sql] })).toContain("may only add");
 		for (const sql of ["DROP TABLE users", "TRUNCATE TABLE substrate_recall_events", `${EXPAND.down[0]}; DROP TABLE users`]) expect(bad({ down: [sql] })).toContain("one CREATE, ALTER or DROP TABLE");
+		expect(bad({ down: ["DROP TABLE substrate_other"] })).toContain("a down statement must name a table its up statement changed");
 		expect(bad({ down: [] })).toContain("both an up and a down");
 		expect(migrationProblem([EXPAND, EXPAND])).toContain("ascend");
+		expect(migrationProblem([{ id: "0002-dup", phase: "expand", up: ["CREATE TABLE substrate_dup (n UInt8)", "CREATE TABLE substrate_dup (n UInt8)"], down: ["DROP TABLE substrate_dup"] }])).toContain("may only add a new table");
+	});
+	test("a down that is not the inverse of its up for a table or index is refused, and the true inverses pass", () => {
+		const mig = (over: Partial<ClickHouseMigration>): string | null => migrationProblem([{ id: "0002-inv", phase: "expand", up: [`CREATE TABLE substrate_inv (n UInt8)`], down: [`DROP TABLE substrate_inv`], ...over }]);
+		expect(mig({})).toBeNull();
+		expect(mig({ down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] })).toContain("created table must be dropped by the down");
+		expect(mig({ down: [`DROP TABLE substrate_other`] })).not.toBeNull();
+		const idxUp = `ALTER TABLE ${RECALL_EVENTS_TABLE} ADD INDEX idx_intent intent TYPE bloom_filter GRANULARITY 1`;
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`] }])).toBeNull();
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] }])).toContain("added index must be dropped by the down");
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX other_idx`] }])).toContain("added index must be dropped by the down");
+		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] }])).toContain("dropped index must be re-added by the down");
+		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [idxUp] }])).toBeNull();
+		expect(migrationProblem([{ id: "0002-droptab", phase: "contract", up: [`DROP TABLE substrate_inv`], down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] }])).toContain("dropped table must be re-created by the down");
 	});
 	test("the runbook an operator applies holds each shipped statement", () => {
 		const runbook = readFileSync(new URL("../../../docs/runbooks/clickhouse-telemetry.md", import.meta.url), "utf8");
@@ -38,7 +53,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 });
 
 (LIVE_URL ? describe : describe.skip)("ClickHouse live twin", () => {
-	const database = `ut_xfd_${Date.now().toString(36)}`;
+	const database = `ut_xfd_${Date.now().toString(36)}_${process.pid.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 	const url = LIVE_URL ?? "";
 	/** The operator's hand: raw statements the plane client refuses to send. */
 	const operator = async (sql: string, db = database): Promise<string> => {
@@ -74,6 +89,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 	test("XFD-64: each pair applied then rolled back returns the schema byte for byte, rows kept, with the read-only guard holding", async () => {
 		const tables = () => operator("SHOW TABLES");
+		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
 		const empty = await tables();
 		for (const { up, down } of CLICKHOUSE_MIGRATIONS) {
 			await applyAll(up);
@@ -99,7 +115,8 @@ describe("ClickHouse migrations (XFD-64)", () => {
 	}, 60_000);
 
 	test("XFD-61: a published recall event lands as one row of the v1.18 table and is read back by the attribution query", async () => {
-		await operator(RECALL_EVENTS_DDL);
+		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
+		for (const { up } of CLICKHOUSE_MIGRATIONS) await applyAll(up);
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: PROXY_URL ? createRedpandaPort(PROXY_URL) : createFakeRedpandaPort(), deadlineMs: 15_000 });
 		const surface = `ut-${database}`;
 		const atMs = Date.now();

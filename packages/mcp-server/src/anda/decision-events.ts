@@ -41,7 +41,7 @@ async function readBackFailure(outcome: DecisionOutcome, readBack: DecisionReadB
 		return "read-back-unreadable";
 	}
 	if (found === null) return "read-back-unreadable";
-	const matches = found.memo === outcome.memo && found.err === null && found.payerSigned && found.payer === readBack.signer;
+	const matches = found.memo === outcome.memo && found.err === null && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer;
 	return matches ? null : "read-back-mismatch";
 }
 
@@ -62,7 +62,12 @@ export async function decisionEnvelope(outcome: DecisionOutcome, readBack: Decis
 			reason = "outcome-unknown";
 			break;
 		case "error":
-			reason = outcome.reason?.startsWith("seen_failed") === true ? "lookup-failed" : "refused";
+			if (outcome.reason?.startsWith("seen_failed") === true) reason = "lookup-failed";
+			// A link failure after a transaction landed (txRef set) still tried the chain: judge it by read-back like a ledgered decision, never drop it silently.
+			else if (outcome.reason?.includes("link_persist_failed") === true && outcome.txRef !== null) reason = await readBackFailure(outcome, readBack);
+			// A store/internal failure is not a refusal; publish nothing for it.
+			else if (outcome.reason === undefined || outcome.reason.includes("link_persist_failed") || outcome.reason === "decision-failed" || outcome.reason === "missing-observe-receipt") return null;
+			else reason = "refused";
 			break;
 	}
 	const id = outcome.idempotencyKey;

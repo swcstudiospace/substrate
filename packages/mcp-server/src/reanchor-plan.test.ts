@@ -289,6 +289,17 @@ describe("planAnchorGap (XFD-67)", () => {
 			],
 		});
 	});
+	test("the hour exactly at the lookback threshold is the job's, matching its >= window start", () => {
+		const plan = planAnchorGap({ newestAnchoredHour: "2026-12-14T08:00:00.000Z", uncoveredHours: ["2026-12-14T10:00:00.000Z", "2026-12-14T09:00:00.000Z"], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 30) });
+		expect(plan.hours).toEqual([
+			{ period_start: "2026-12-14T09:00:00.000Z", via: "hourly-job" },
+			{ period_start: "2026-12-14T10:00:00.000Z", via: "hourly-job" },
+		]);
+	});
+	test("gap_hours counts whole hours between hour starts, matching anchorCoverage lagHours", () => {
+		expect(planAnchorGap({ newestAnchoredHour: "2026-12-21T00:00:00.000Z", uncoveredHours: [], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 30) }).gap_hours).toBe(9);
+		expect(planAnchorGap({ newestAnchoredHour: "2026-12-21T00:00:00.000Z", uncoveredHours: [], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 59) }).gap_hours).toBe(9);
+	});
 	test("no uncovered hour is an empty plan; a ledger never anchored has no gap length; a broken hour throws", () => {
 		expect(planAnchorGap({ newestAnchoredHour: null, uncoveredHours: [], lookbackMs, nowMs: NOW })).toEqual({ dry_run: true, newest_anchored_hour: null, gap_hours: null, hours: [] });
 		expect(() => planAnchorGap({ newestAnchoredHour: null, uncoveredHours: ["2026-12-21T07:30:00.000Z"], lookbackMs, nowMs: NOW })).toThrow(TypeError);

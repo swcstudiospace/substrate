@@ -776,14 +776,15 @@ describe("router skips (XFD-65)", () => {
 		const out = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, skipped: [{ store: "anda", reason: "unavailable" }] }, deps);
 		expect(calls).toMatchObject({ nexus: 0, index: 1, lightrag: 1 });
 		expect(out.state).toBe("degraded");
-		expect(out.degradedReasons).toEqual(["source_skipped:anda:unavailable"]);
+		expect(out.degradedReasons).toEqual(["source_skipped:anda:unavailable", "nexus_unavailable"]);
+		expect(out.planeResults).toEqual(expect.arrayContaining([expect.objectContaining({ name: "anda", status: "failed" })]));
 		expect(out.hits.map((h) => [h.source, h.provenance])).toEqual([["index", "mem-1"], ["lightrag", null]]);
 	});
 	test("both derived stores skipped: the index still answers, and nothing it says is lost", async () => {
 		const { deps, calls } = makeHarness({ withCache: false, index: async () => [{ ...hit("index", "c", "a fact", 0.5), provenance: "mem-1" }] });
 		const out = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, skipped: [{ store: "lightrag", reason: "unavailable" }, { store: "anda", reason: "unknown" }] }, deps);
 		expect(calls).toMatchObject({ nexus: 0, lightrag: 0 });
-		expect(out.degradedReasons).toEqual(["source_skipped:anda:unknown", "source_skipped:lightrag:unavailable"]);
+		expect(out.degradedReasons).toEqual(["source_skipped:anda:unknown", "nexus_unavailable", "source_skipped:lightrag:unavailable"]);
 		expect(out.hits).toEqual([{ ...hit("index", "c", "a fact", 0.5), provenance: "mem-1" }]);
 	});
 });

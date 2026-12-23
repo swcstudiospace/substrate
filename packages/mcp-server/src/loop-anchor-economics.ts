@@ -110,6 +110,8 @@ export const ANCHOR_GAP_SUBJECT = "fabric.alert.anchor.gap";
 export interface AnchorGapInput {
 	/** Whole hours from the newest anchored hour to the current one; null when no hour was ever anchored. */
 	lagHours: number | null;
+	/** The gathered newest anchored hour; when present it, not lag-plus-now, names the gap. */
+	newestAnchoredHour?: string | null;
 	/** Eligible hours with events and no anchor, inside the coverage lookback. */
 	uncovered: number;
 	/** Whether the uncovered count was capped. */
@@ -131,7 +133,8 @@ export function hasAnchorGap(lagHours: number | null): lagHours is number {
 /** The alert for one coverage reading at `nowMs`, or null when anchoring is current. Counts only: no root, signature or endpoint. */
 export function anchorGapAlert(input: AnchorGapInput, nowMs: number): AnchorGapAlert | null {
 	if (!hasAnchorGap(input.lagHours) || !Number.isFinite(nowMs)) return null;
-	const newestHourMs = (Math.floor(nowMs / 3_600_000) - input.lagHours) * 3_600_000;
+	const gatheredMs = input.newestAnchoredHour ? Date.parse(input.newestAnchoredHour) : Number.NaN;
+	const newestHourMs = Number.isFinite(gatheredMs) ? Math.floor(gatheredMs / 3_600_000) * 3_600_000 : (Math.floor(nowMs / 3_600_000) - input.lagHours) * 3_600_000;
 	return {
 		subject: ANCHOR_GAP_SUBJECT,
 		dedupeKey: `anchor-gap:${new Date(newestHourMs).toISOString()}`,

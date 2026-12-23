@@ -307,6 +307,8 @@ authoritative. See ADR 0022.
 | `SUBSTRATE_CDC_RELAY` | `off` | `on`, `off` | The outbox relay does not publish to Redpanda. Needs the outbox (NATS not `off`) and Redpanda not `off`. |
 | `SUBSTRATE_DATAPLANE_ROUTER` | `off` | `on`, `off` | Every data class keeps today's fixed route. |
 
+**Lag rows (v1.19, XFD-32).** `fabric_status` carries `lag`, one row per configured derived plane, Databend included: the seconds it is behind its source, its budget and a state (`ok`, `stale`, `degraded-skew`, `unknown`). The budgets are `SUBSTRATE_DATABEND_FRESHNESS_S` for Databend, the outbox row's bound for Redpanda, and 900 s for Qdrant and ClickHouse. A plane that has not completed a sync since boot is `unknown`, never `ok`. The checks that compare what the planes hold are in [cross-resource-consistency.md](runbooks/cross-resource-consistency.md).
+
 What each plane is not: Qdrant holds nothing Postgres does not (rebuild from entries plus TEI); Redpanda is not the queue (NATS
 is) and never writes the ledger; ClickHouse is insert-only from the substrate and never replaces Databend.
 
@@ -362,6 +364,46 @@ server never opens the catalog: `scripts/iceberg-lakehouse.ts` does.
 - **Readers.** Databend runs the `wh_v_ledger_chain` check over `ledger_events`; ClickHouse runs recall attribution over `recall_events`. Both are `SELECT` only.
 - **R2.** With `SUBSTRATE_R2_ENDPOINT` set the archive bucket is on R2 and the TTL gate also needs a bucket lock. `SUBSTRATE_R2_BUDGET_ALERT=on` adds an `r2` row of
   call counts to `fabric_status`; it throttles nothing.
+## Hosted read copies (v1.19 phase 131)
+
+All off by default; off opens no connection and leaves every answer and status byte as it was. No hosted store is a system of
+record. See ADR 0027. There is no account yet, so none of this has run against a real cloud.
+
+| Flag | Default | Allowed | Off or unset behavior |
+|---|---|---|---|
+| `SUBSTRATE_DB_CLOUD_SUFFIXES` | unset | comma-separated domain suffixes, two labels or more | No endpoint is `cloud-tls`; the endpoint policy is what it was. |
+| `SUBSTRATE_INDEX_CLOUD_URL` | unset | a Postgres URL that forces TLS under a listed suffix, or loopback | Every index read is local. |
+| `SUBSTRATE_DATABEND` | `off` | `off`, `shadow`, `enforce` | The hosted warehouse twin is never contacted. `shadow`: the sync may write it. `enforce`: reads try it first. |
+| `DATABEND_CLOUD_URL`, `DATABEND_CLOUD_USER`, `DATABEND_CLOUD_PASSWORD` | unset | an `https://` URL under a listed suffix, or loopback | Required while `SUBSTRATE_DATABEND` is not `off`. |
+| `SUBSTRATE_DRAGONFLY_GATE` | `off` | `off`, `enforce` | No boot check. `enforce` refuses boot unless the cache proves it keeps counters. |
+| `SUBSTRATE_SPACETIME` | `off` | `off` | The spike runs on a fixture only. |
+
+**Endpoint classes.** `loopback`, `proxy`, `cloud-tls`, `direct`. Under a listed suffix, a plaintext URL refuses boot, and so does
+`GREPTIME_URL` or `SUBSTRATE_PG_URL`: those stores are authoritative and stay local. `DRAGONFLY_URL` and `DATABEND_URL` may be
+`cloud-tls`. A hosted endpoint only ever sits in front of a local one (ADR 0027): a `cloud-tls` `DRAGONFLY_URL` serves the read-through
+cache alone, so presence, event-bus hints and the event stream stay unwired, and a `cloud-tls` `DATABEND_URL` fails the
+`databend-endpoint-private` compliance check.
+
+**Placement.** `placeRoute` in `dataplane-router.ts` decides which store a read tries first.
+
+| Residency | Classes | Cloud store that may go first |
+|---|---|---|
+| `local-only` | `ledger`, `index`, `coordination`, `vector-recall`, `cdc-stream`, `event-queue`, `presence` | none |
+| `derived-cloud-ok` (reads only) | `index-read`, `telemetry-olap`, `cache` | `timescaledb-cloud`, `databend-cloud`, `dragonfly-cloud` |
+| `cloud-ok` (reads and writes) | none today | none |
+
+**When a hosted store is down.** The first read waits out its deadline and is answered locally; later reads go straight to the local
+store while one background probe every 30 s looks for its return. `fabric_status` then carries a `cloud` list, one row per
+configured hosted store: `{resource, endpointClass, state, mode, reason}` with `state` in `unknown`, `ok`, `degraded` and `reason`
+in `not-probed`, `timeout`, `error`, `breaker-open`. A row holds no host, user or credential.
+
+**Boot exit codes for the counter gate.** 78 when the cache reports a policy that evicts counters (the unit stays down); 75 when it did
+not answer or reported none (the unit retries).
+
+**Records.** `bun scripts/cloud-latency-baseline.ts` writes `docs/cloud-latency-baseline.json` from loopback stores only;
+`bun scripts/spacetime-spike.ts` writes `docs/spacetimedb-spike.json`. Hosted figures in both are unmeasured.
+
+Rollback: unset the URL or set the mode to `off`, and restart. Nothing needs copying back.
 
 ## v1.18 recall, cognition and analytics (phases 120-122)
 

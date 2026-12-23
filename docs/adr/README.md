@@ -24,6 +24,7 @@ code.
 | [0024](0024-consolidated-data-plane.md) | Consolidated data plane: one bus (NATS), one warehouse (Databend), one telemetry store (GreptimeDB), one archive (Iceberg on R2); retires Redpanda/ClickHouse/Qdrant planes; GreptimeDB stays as telemetry | Accepted (decision recorded; phased, flag-gated) | Substrate 50 Phase 0 (P-SPE-39) |
 | [0025](0025-core-fsm-stays-f22-xstate-ui-only.md) | Core FSM stays F22 contracts (loops/claims/phase gates unchanged); XState is UI-only under `packages/ui/**` and removable per XFD-60; server-import and dependency ban enforced by fitness rule R4 | Accepted (decision recorded; no UI package or XState dependency added) | Phase 134 (SWC-676), XFD-51/XFD-58 |
 | [0026](0026-iceberg-catalog-and-writer.md) | Iceberg lakehouse: R2 Data Catalog as the catalog, a small writer of our own, the ledger archive as the source; derived, never the record | Accepted (decision recorded; flags off, nothing provisioned) | Phase 130 (XFD-11–XFD-20) |
+| [0027](0027-hosted-read-copies.md) | Hosted databases hold read copies, never the system of record: `cloud-tls` endpoint class, placement by residency, counter-eviction gate, SpacetimeDB no-go | Accepted (decision recorded; flags off, no account, no cloud call) | Phase 131 (XFD-21–XFD-30) |
 Superseding an ADR means a new file that says so, not an edit to the old one. A
 decision that was taken and then reversed is two records; the reasoning in the
 first is the reason the second was needed.

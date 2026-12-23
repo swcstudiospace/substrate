@@ -9,6 +9,7 @@ import { type AnalyticsSettings, loadAnalyticsSettings } from "./analytics-setti
 import { type CognitionSettings, loadCognitionSettings } from "./cognition-settings.ts";
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
+import { loadCloudPlaneSettings, type CloudPlaneSettings } from "./planes/cloud-settings.ts";
 import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
@@ -19,7 +20,7 @@ import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
-import { classifyEndpoint, parseProxyAllow, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
+import { classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
@@ -1223,6 +1224,8 @@ subgraphLibrary: boolean;
 	// phase-F15:end
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
 	extraPlanes: ExtraPlaneSettings;
+	/** The hosted read copies (v1.19 phase 131): the index copy and the warehouse twin. Both off by default. */
+	cloudPlanes: CloudPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
 	recallEnhance: RecallEnhanceSettings;
 	/** v1.18 phase 121: the cognition switches. All off by default. */
@@ -1798,7 +1801,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		.map((root) => root.trim())
 		.filter((root) => root.length > 0);
 	const docsBackendPick = resolveDocsBackend(env);
-	const cache = cacheSettings(env, dbEndpoints.allow);
+	const cache = cacheSettings(env, dbEndpoints);
 	const cachePreloadRequested = loadCachePreloadSettings(env);
 	const sloWebhookUrl = env.SUBSTRATE_SLO_WEBHOOK_URL?.trim() ?? "";
 	if (cachePreloadRequested.enabled && !cache.cacheEnabled && (cache.cacheOff || cache.dragonflyRefused === null)) {
@@ -2081,6 +2084,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
+		cloudPlanes: loadCloudPlaneSettingsForBoot(env, dbEndpoints.cloudSuffixes),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
 		analytics: loadAnalyticsSettings(env),
@@ -2980,6 +2984,8 @@ export type DbEndpointPolicy = "warn" | "enforce";
 export interface DbEndpointSettings {
 	policy: DbEndpointPolicy;
 	allow: ProxyAllow;
+	/** `SUBSTRATE_DB_CLOUD_SUFFIXES` (XFD-21): empty by default, and then no endpoint is ever `cloud-tls`. */
+	cloudSuffixes: CloudSuffixes;
 	classes: Partial<Record<DbPlane, EndpointClass>>;
 	/** The class of `TEI_URL` (phase 64), present only when it is set. Held apart: TEI is not a database plane. */
 	tei?: EndpointClass;
@@ -2987,6 +2993,10 @@ export interface DbEndpointSettings {
 	databend?: EndpointClass;
 	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
+	/** The class of `HINDSIGHT_URL`, present only when it is set. Report-only: never refuses boot. */
+	hindsight?: EndpointClass;
+	/** The class of the effective LightRAG URL (`SUBSTRATE_LIGHTRAG_URL`, else `LIGHTRAG_URL`), present only when one is set. Report-only: never refuses boot. */
+	lightrag?: EndpointClass;
 }
 
 /** The configured data-plane URLs, in the order the boot names them. */
@@ -2998,6 +3008,51 @@ const DB_PLANE_URL_VARIABLES = [
 
 /** The allow list when none is supplied: no proxy entries. */
 const NO_PROXY_ALLOW: ProxyAllow = new Set<string>();
+
+function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
+	try {
+		return parseCloudSuffixes(raw);
+	} catch (error) {
+		throw new ConfigError(error instanceof Error ? error.message : "SUBSTRATE_DB_CLOUD_SUFFIXES is malformed");
+	}
+}
+
+/**
+ * The cloud half of the endpoint policy (XFD-21), under either policy: a URL under a listed suffix must force TLS, and a store
+ * that is a system of record may not be there at all (ADR 0027). Names the variable, never the URL.
+ */
+function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean, env: Record<string, string | undefined> = {}): void {
+	// Any Postgres host/hostaddr/port/service redirect (in the URL or via PGSERVICE/PGSERVICEFILE) resolves its peer outside the URL host, so loopback cannot be shown; an authoritative store may not hide behind one in warn mode either, whatever suffix the peer uses.
+	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
+	if (authoritative && suffixes.length > 0) {
+		if (pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+		let isPostgres = false;
+		try {
+			const parsed = new URL(url);
+			isPostgres = parsed.protocol === "postgres:" || parsed.protocol === "postgresql:";
+		} catch {
+			isPostgres = false;
+		}
+		if (isPostgres && (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim())) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
+	}
+	const cloud = cloudEndpoint(url, suffixes);
+	if (cloud === "plaintext") {
+		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=require, verify-ca or verify-full`);
+	}
+	if (cloud === "tls" && authoritative) {
+		throw new ConfigError(`${variable} is a cloud endpoint, but it holds authoritative data, which stays local; point it at the local store`);
+	}
+}
+
+/** The hosted read copies; a bad value refuses boot, naming the variable only. */
+function loadCloudPlaneSettingsForBoot(env: Record<string, string | undefined>, suffixes: CloudSuffixes): CloudPlaneSettings {
+	try {
+		return loadCloudPlaneSettings(env, suffixes);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
 
 function dbEndpointPolicyFrom(raw: string | undefined): DbEndpointPolicy {
 	const value = raw?.trim().toLowerCase() ?? "";
@@ -3021,11 +3076,13 @@ function proxyAllowFrom(raw: string | undefined): ProxyAllow {
 function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndpointSettings {
 	const policy = dbEndpointPolicyFrom(env.SUBSTRATE_DB_ENDPOINT_POLICY);
 	const allow = proxyAllowFrom(env.SUBSTRATE_DB_PROXY_ALLOW);
+	const cloudSuffixes = cloudSuffixesFrom(env.SUBSTRATE_DB_CLOUD_SUFFIXES);
 	const classes: Partial<Record<DbPlane, EndpointClass>> = {};
 	for (const [plane, variable] of DB_PLANE_URL_VARIABLES) {
 		const url = env[variable]?.trim();
 		if (!url) continue;
-		const endpointClass = classifyEndpoint(plane, url, allow);
+		refuseCloudUrl(variable, url, cloudSuffixes, plane !== "dragonfly", env);
+		const endpointClass = classifyEndpoint(plane, url, allow, cloudSuffixes);
 		classes[plane] = endpointClass;
 		if (policy === "enforce" && endpointClass === "direct") {
 			throw new ConfigError(
@@ -3034,10 +3091,11 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
-	const result: DbEndpointSettings = { policy, allow, classes };
+	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		const teiClass = classifyEndpoint("tei", teiUrl, allow);
+		// TEI is an embedding service, not a data plane: the plaintext-cloud refusal is scoped to DB/cache/warehouse URLs (F-15).
+		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
 			throw new ConfigError(
@@ -3048,7 +3106,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow);
+		// Anda likewise: not a data plane, so no plaintext-cloud boot refusal here (F-15); its class still reports direct under enforce/compliance.
+		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
 			throw new ConfigError(
@@ -3059,7 +3118,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const databendUrl = env.DATABEND_URL?.trim();
 	if (databendUrl) {
-		const databendClass = classifyEndpoint("databend", databendUrl, allow);
+		refuseCloudUrl("DATABEND_URL", databendUrl, cloudSuffixes, false);
+		const databendClass = classifyEndpoint("databend", databendUrl, allow, cloudSuffixes);
 		result.databend = databendClass;
 		if (policy === "enforce" && databendClass === "direct") {
 			throw new ConfigError(
@@ -3068,6 +3128,17 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
+	// Report-only classes: an unparseable URL has no class to report (`classifyEndpoint` itself
+	// refuses a targetless URL for these planes rather than inventing `direct`), so leave it unset;
+	// residency then reads `unknown` for a positively configured service.
+	// Hindsight/LightRAG are HTTP fetch clients configured with http/https URLs only; both schemes
+	// have default ports in endpointTarget (http 80, https 443), so bare-host URLs for them still
+	// classify via hasEndpointTarget instead of silently reading unknown (pinned in db-endpoints.test.ts).
+	const classifiable = (url: string): boolean => hasEndpointTarget(url);
+	const hindsightUrl = env.HINDSIGHT_URL?.trim();
+	if (hindsightUrl && classifiable(hindsightUrl)) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
+	const lightragUrl = env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim();
+	if (lightragUrl && classifiable(lightragUrl)) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
 	return result;
 }
 
@@ -3077,24 +3148,20 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
  * A `redis://` or `rediss://` URL whose endpoint classifies as `direct` is refused. Loopback (the
  * local end of a forwarder) and a host and port listed in `allow` pass. A refusal is fail-open: the
  * cache stays off. An unparseable URL passes through to the existing fail-open runtime, which
- * reports it at connect time.
+ * reports it at connect time. The reason names the variable and never the host: health serves it (XFD-27).
  */
-export function parseRedisUrl(raw: string | undefined, allow: ProxyAllow = NO_PROXY_ALLOW): { kind: "unset" } | { kind: "ok"; url: string } | { kind: "refused"; reason: string } {
+export function parseRedisUrl(raw: string | undefined, allow: ProxyAllow = NO_PROXY_ALLOW, suffixes: CloudSuffixes = []): { kind: "unset" } | { kind: "ok"; url: string } | { kind: "refused"; reason: string } {
 	const trimmed = raw?.trim();
 	if (!trimmed) return { kind: "unset" };
 	let scheme = "";
-	let host = "";
 	try {
-		const parsed = new URL(trimmed);
-		scheme = parsed.protocol.toLowerCase();
-		// The URL parser keeps IPv6 brackets on the hostname; strip them so the reason names the address.
-		host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+		scheme = new URL(trimmed).protocol.toLowerCase();
 	} catch {
 		return { kind: "ok", url: trimmed };
 	}
 	const redis = scheme === "redis:" || scheme === "rediss:";
-	if (redis && classifyEndpoint("dragonfly", trimmed, allow) === "direct") {
-		return { kind: "refused", reason: `refusing ${scheme}// to host ${host || "(empty)"}, which is neither loopback nor in SUBSTRATE_DB_PROXY_ALLOW` };
+	if (redis && classifyEndpoint("dragonfly", trimmed, allow, suffixes) === "direct") {
+		return { kind: "refused", reason: `refusing the ${scheme}// endpoint in DRAGONFLY_URL, which is neither loopback nor in SUBSTRATE_DB_PROXY_ALLOW` };
 	}
 	return { kind: "ok", url: trimmed };
 }
@@ -3104,14 +3171,14 @@ export function parseRedisUrl(raw: string | undefined, allow: ProxyAllow = NO_PR
  * including unset, leaves it on when `DRAGONFLY_URL` is set. A typo must not
  * silently disable a cache the operator configured.
  */
-function cacheSettings(env: Record<string, string | undefined>, allow: ProxyAllow): {
+function cacheSettings(env: Record<string, string | undefined>, endpoints: DbEndpointSettings): {
 	dragonflyUrl: string | undefined;
 	cacheEnabled: boolean;
 	dragonflyRefused: string | null;
 	/** `SUBSTRATE_CACHE=0`, which holds even when the Dragonfly URL is refused. */
 	cacheOff: boolean;
 } {
-	const parsed = parseRedisUrl(env.DRAGONFLY_URL, allow);
+	const parsed = parseRedisUrl(env.DRAGONFLY_URL, endpoints.allow, endpoints.cloudSuffixes);
 	const off = /^(0|false|no)$/i.test(env.SUBSTRATE_CACHE?.trim() ?? "");
 	if (parsed.kind === "refused") return { dragonflyUrl: undefined, cacheEnabled: false, dragonflyRefused: parsed.reason, cacheOff: off };
 	const dragonflyUrl = parsed.kind === "ok" ? parsed.url : undefined;

@@ -198,6 +198,8 @@ interface ConsumerInstance {
 	topics: string;
 	/** Records fetched and not committed. The proxy hands a record to an instance once, so a poll serves these before it fetches more. */
 	held: RedpandaRecord[];
+	/** Keys of held records actually handed to a caller; commit removes only those, never by watermark alone. */
+	delivered: Set<string>;
 }
 
 /**
@@ -210,14 +212,22 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
 	const control = (target: string, method: "POST" | "DELETE", body?: unknown): Promise<Response> => http(target, { method, headers: { "content-type": KAFKA_CONTROL }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 	const instances = new Map<string, ConsumerInstance>();
+	const recordKey = (r: RedpandaRecord): string => `${r.topic}/${r.partition}/${r.offset}`;
 	const json = async (response: Response): Promise<unknown> => {
-		if (!response.ok) throw new Error(`redpanda http ${response.status}`);
+		if (!response.ok) { const e = new Error(`redpanda http ${response.status}`) as Error & { status: number }; e.status = response.status; throw e; }
 		const text = await response.text();
 		return text === "" ? null : (JSON.parse(text) as unknown);
 	};
-	const drop = async (group: string): Promise<void> => {
+	// A forgotten instance can surface as 404, a 5xx, a timeout/AbortError, or a non-JSON error from json() parsing — all lack a useful 404 status on the latter two. Replace (carrying held) on any of those; only a 4xx other than 404 is a caller/config error worth keeping the instance for.
+	const shouldReplaceInstance = (cause: unknown): boolean => { const s = (cause as { status?: unknown }).status; return s === undefined || s === 404 || (typeof s === "number" && s >= 500); };
+	// On commit only a proven-forgotten instance (404) is replaced: dropping on a transient 5xx/timeout would strand the caller with no instance to retry the same offsets on ("no consumer instance for group"), forcing a replay from the oldest record instead. Any other failure keeps the instance so the same commit can be retried on it.
+	const shouldReplaceOnCommit = (cause: unknown): boolean => (cause as { status?: unknown }).status === 404;
+	const savedHeld = new Map<string, RedpandaRecord[]>();
+	const drop = async (group: string, keepHeld = false): Promise<void> => {
 		const have = instances.get(group);
 		instances.delete(group);
+		if (keepHeld && have !== undefined && have.held.length > 0) savedHeld.set(group, have.held);
+		else savedHeld.delete(group);
 		if (have !== undefined) await control(have.base, "DELETE").catch(() => undefined);
 	};
 	const instanceFor = async (group: string, topics: readonly string[]): Promise<ConsumerInstance> => {
@@ -226,9 +236,15 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		if (have !== undefined && have.topics === wanted) return have;
 		await drop(group);
 		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
-		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: [] };
+		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: savedHeld.get(group) ?? [], delivered: new Set<string>() };
+		savedHeld.delete(group);
+		try {
+			await json(await control(`${instance.base}/subscription`, "POST", { topics }));
+		} catch (cause) {
+			await control(instance.base, "DELETE").catch(() => undefined);
+			throw cause;
+		}
 		instances.set(group, instance);
-		await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		return instance;
 	};
 	return {
@@ -239,16 +255,19 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			if (refused !== undefined) throw new Error(`redpanda refused a record: kafka error ${refused.error_code}`);
 		},
 		async poll(group, topics, max, timeoutMs) {
+			// The port enforces the plane's own bound: with max 0 the fetch below must not run and grow held without serving anything.
+			if (!Number.isInteger(max) || max < 1 || max > REDPANDA_MAX_POLL) throw new RedpandaArgumentError(`Redpanda poll size must be an integer from 1 to ${REDPANDA_MAX_POLL}`);
 			try {
 				const instance = await instanceFor(group, topics);
-				if (instance.held.length > 0) return instance.held.slice(0, max);
+				const take = (): RedpandaRecord[] => { const out = instance.held.slice(0, max); for (const r of out) instance.delivered.add(recordKey(r)); return out; };
+				if (instance.held.length >= max) return take();
 				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
 				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
-				instance.held.push(...rows.map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` })));
-				return instance.held.slice(0, max);
+				{ const seen = new Set(instance.held.map(recordKey)); for (const r of rows) { const rec = { topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` }; if (!seen.has(recordKey(rec))) { instance.held.push(rec); seen.add(recordKey(rec)); } } }
+				return take();
 			} catch (cause) {
-				// The proxy forgets instances when it restarts, and a reply lost half way took its records with it: start over.
-				await drop(group);
+				// A forgotten instance is replaced (carrying held); a 4xx other than 404 keeps the instance for a retry on it.
+				if (shouldReplaceInstance(cause)) await drop(group, true);
 				throw cause;
 			}
 		},
@@ -258,11 +277,12 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			try {
 				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
 			} catch (cause) {
-				// Kept, a forgotten instance would serve the same held batch and fail the same commit for good.
-				await drop(group);
+				// A forgotten instance (404) is replaced carrying held records; any other failure (a transient 5xx, a timeout, a 4xx) keeps the instance and its server-side position so the same commit can be retried on it immediately.
+				if (shouldReplaceOnCommit(cause)) await drop(group, true);
 				throw cause;
 			}
-			have.held = have.held.filter((r) => !offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset));
+			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));
+			have.delivered = new Set(have.held.filter((r) => have.delivered.has(recordKey(r))).map(recordKey));
 		},
 		async probe() {
 			await json(await http(`${proxyUrl}/brokers`));

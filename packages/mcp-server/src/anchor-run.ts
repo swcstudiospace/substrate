@@ -54,22 +54,29 @@ const greptime = new GreptimeClient(config.greptime);
 const substrate = new Substrate(config, { greptime });
 const rpc = createRpc({ url: rpcUrl, timeoutMs: RPC_TIMEOUT_MS, attempts: RPC_ATTEMPTS, backoffMs: RPC_BACKOFF_MS });
 
-const { nats, natsUrl, natsStreamMaxBytes, natsStream } = config.fabricDataplane;
-const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl, streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
+const { nats, natsUrl } = config.fabricDataplane;
+const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl }).catch(() => null);
 if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
 
-const result = await runAnchorJob({
-	greptime,
-	substrate,
-	runner: execFileRunner,
-	rpc,
-	env: { rpcUrl, keypairPath, pubkey, cli },
-	options: flags,
-	// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
-	onAnchored: async () => {
-		await substrate.exportMemoryCapsule();
-	},
-	...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
-});
-await plane?.close();
+let result: Awaited<ReturnType<typeof runAnchorJob>>;
+try {
+	result = await runAnchorJob({
+		greptime,
+		substrate,
+		runner: execFileRunner,
+		rpc,
+		env: { rpcUrl, keypairPath, pubkey, cli },
+		options: flags,
+		// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
+		onAnchored: async () => {
+			await substrate.exportMemoryCapsule();
+		},
+		...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
+	});
+} catch {
+	await plane?.close().catch(() => undefined);
+	process.stderr.write("[anchor] job failed before completing\n");
+	process.exit(1);
+}
+await plane?.close().catch(() => undefined);
 process.exit(result.code);

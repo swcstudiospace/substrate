@@ -22,8 +22,8 @@ describe("anchor gap plan runner (XFD-67)", () => {
 		const json = await runAnchorGapPlan(["--json"], { now: () => NOW, ledger: ledger(async () => coverage(gap)) });
 		const plan = JSON.parse(json.stdout) as { dry_run: boolean; hours: { via: string }[] };
 		expect(plan.dry_run).toBe(true);
-		expect(plan.hours.filter((h) => h.via === "hourly-job")).toHaveLength(167);
-		expect(plan.hours.filter((h) => h.via === "period-run")).toHaveLength(393);
+		expect(plan.hours.filter((h) => h.via === "hourly-job")).toHaveLength(168);
+		expect(plan.hours.filter((h) => h.via === "period-run")).toHaveLength(392);
 	});
 	test("nothing uncovered exits 0; an unreadable ledger claims no plan; a bad flag or no store is usage", async () => {
 		expect((await runAnchorGapPlan([], { now: () => NOW, ledger: ledger(async () => coverage([])) })).code).toBe(0);
@@ -33,7 +33,9 @@ describe("anchor gap plan runner (XFD-67)", () => {
 		expect((await runAnchorGapPlan([], { now: () => NOW, ledger: null })).code).toBe(2);
 	});
 	test("the module has no path that could send: no signer, runner, chain or transport import", () => {
-		const imports = [...readFileSync(new URL("./anchor-gap-plan-run.ts", import.meta.url), "utf8").matchAll(/^import .* from "([^"]+)";/gm)].map((m) => m[1]).sort();
+		const importSources = (source: string): string[] => [...source.matchAll(/^import\s+(?:type\s+)?(?:\{[\s\S]*?\}|[\w*\s]+?)\s+from\s+"([^"]+)";/gm)].map((m) => m[1] as string);
+		const imports = importSources(readFileSync(new URL("./anchor-gap-plan-run.ts", import.meta.url), "utf8")).sort();
 		expect(imports).toEqual(["./config.ts", "./greptime.ts", "./reanchor-plan.ts", "./redact.ts"]);
+		expect(importSources('import {\n\trunAnchorJob,\n} from "./anchor.ts";')).toEqual(["./anchor.ts"]);
 	});
 });

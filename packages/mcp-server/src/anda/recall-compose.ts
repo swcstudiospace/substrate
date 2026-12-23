@@ -394,6 +394,9 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		// on the latter keep firing) and agrees with planeResults' `timed-out`.
 		nexusStatus = "unavailable";
 		degradedReasons.push("nexus_unavailable", "nexus_timed_out");
+	} else if (nexusSkipped !== null) {
+		nexusStatus = nexusSkipped === "unconfigured" ? "not-configured" : "unavailable";
+		degradedReasons.push(`source_skipped:anda:${nexusSkipped}`, "nexus_unavailable");
 	} else if (nexusUnconfigured) {
 		nexusStatus = "not-configured";
 		degradedReasons.push("nexus_unavailable");
@@ -402,11 +405,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			nexusUnconfigured || (nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured")
 				? "not-configured"
 				: "unavailable";
-		degradedReasons.push(nexusSkipped !== null ? `source_skipped:anda:${nexusSkipped}` : "nexus_unavailable");
+		degradedReasons.push("nexus_unavailable");
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
-		anda: nexusUsed ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false, timedOut: nexusSettled.timedOut },
+		// ok only on an actual ok result: a skipped nexus settles {result:null,timedOut:false} above, so it is never ok here.
+		anda: nexusResult?.ok === true ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false, timedOut: nexusSettled.timedOut },
 		index: indexResult,
 		hindsight: hindsightResult,
 		lightrag: lightragResult,
@@ -534,7 +538,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		state = "empty";
 		hits = [];
 		cacheStatus = composedCache;
-	} else if (degradedReasons.length > 0) {
+	// An unconfigured anda store is configuration state, not an outage: keep its markers for monitors, but it alone does not degrade an otherwise answered composition.
+	} else if (degradedReasons.some((r) => !(nexusStatus === "not-configured" && (r === "nexus_unavailable" || r === "source_skipped:anda:unconfigured")))) {
 		state = "degraded";
 		hits = composedHits;
 		cacheStatus = composedCache;

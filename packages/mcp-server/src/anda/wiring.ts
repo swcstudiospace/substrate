@@ -104,6 +104,8 @@ export interface AndaWiringStats {
 	decisions: Record<DecisionState, number>;
 	lastDecision: { state: DecisionState; reason?: string } | null;
 	persistFailures: number;
+	/** Decision-envelope publish failures, counted separately from ledger/store persist failures. */
+	eventPublishFailures: number;
 	/** F13 probe-gate tallies: compositions whose nexus leg was probe-checked, and how many the gate closed. */
 	probeGate: { checks: number; skips: number };
 }
@@ -206,6 +208,7 @@ export class AndaWiring {
 	readonly #decisions: Record<DecisionState, number> = { "below-threshold": 0, ledgered: 0, replayed: 0, "ledger-failed": 0, "ledger-unknown": 0, error: 0 };
 	#lastDecision: AndaWiringStats["lastDecision"] = null;
 	#persistFailures = 0;
+	#eventPublishFailures = 0;
 	readonly #probeCache: ProbeCache;
 	#probeGateChecks = 0;
 	#probeGateSkips = 0;
@@ -538,10 +541,10 @@ export class AndaWiring {
 		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
 		this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
 		const events = this.#deps.decisionEvents;
-		if (events !== undefined && this.#deps.ledgerMode === "enforce" && salience >= this.#deps.ledgerThreshold) {
+		if (events !== undefined && this.#deps.ledgerMode === "enforce") {
 			const envelope = await decisionEnvelope(outcome, events.readBack);
 			// The decision stands whatever the bus does: a lost envelope is counted, never retried into a second send.
-			if (envelope !== null) await events.publish(envelope).catch(() => { this.#persistFailures += 1; });
+			if (envelope !== null) await events.publish(envelope).catch(() => { this.#eventPublishFailures += 1; });
 		}
 		return outcome;
 	}
@@ -559,6 +562,7 @@ export class AndaWiring {
 			decisions: { ...this.#decisions },
 			lastDecision: this.#lastDecision,
 			persistFailures: this.#persistFailures,
+			eventPublishFailures: this.#eventPublishFailures,
 			probeGate: { checks: this.#probeGateChecks, skips: this.#probeGateSkips },
 		};
 	}

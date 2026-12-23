@@ -47,8 +47,10 @@ A change is a new pair in `clickhouse-migrations.ts`, added to this page and app
 The HTTP Proxy creates no topic, and a produce to a missing one fails (it is counted, the search is not affected). Print the
 create lines and the consumer lag against its limit; this only reads:
 
+The script accepts an `https://` metrics URL anywhere, or `http://` only on a loopback host, so tunnel a remote admin API first (for example `ssh -L 9644:<broker>:9644 <host>`), then:
+
 ```sh
-bun scripts/redpanda-topics.ts --dry-run --metrics-url <REDPANDA_ADMIN_URL>
+bun scripts/redpanda-topics.ts --dry-run --metrics-url http://127.0.0.1:9644
 ```
 
 **OPERATOR ONLY:** run the printed `rpk topic create` lines.
