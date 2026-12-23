@@ -31,6 +31,9 @@ export const FABRIC_STREAM = "FABRIC";
 export const FABRIC_SUBJECT_PREFIX = "fabric.";
 /** The deadline applied to a call when the caller names none. */
 export const NATS_DEFAULT_DEADLINE_MS = 1_000;
+/** Grace a pull's local bound carries past the fetch expiry: a broker fetch that does not fill its batch returns at its
+ * expiry, so a local bound equal to that expiry reports every partial pull as a timeout. */
+const NATS_PULL_GRACE_MS = 250;
 /** The largest batch one pull may ask for. */
 export const NATS_MAX_PULL_BATCH = 1_000;
 
@@ -258,7 +261,7 @@ export class NatsPlane {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
 		}
-		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs);
+		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
@@ -331,12 +334,56 @@ export class NatsConnectError extends Error {
 /** The FABRIC stream: created on first connect when it is absent, with subjects fabric.>, bounded by operator-set limits (ADR 0021): a byte cap so an unbounded stream cannot fill the 98%-full root disk. */
 const FABRIC_STREAM_MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
 const FABRIC_STREAM_MAX_BYTES = 1_073_741_824;
-async function ensureFabricStream(jsm: JetStreamManager): Promise<void> {
+async function ensureFabricStream(jsm: JetStreamManager, maxBytes: number, stream: string): Promise<void> {
+	if (stream !== FABRIC_STREAM) {
+		// An operator-named stream is operator-managed: never created or altered here. It must exist
+		// and already capture the fabric subjects, or this connect fails and the caller records it.
+		const info = await jsm.streams.info(stream);
+		const subjects = info.config.subjects ?? [];
+		if (!subjects.includes(">") && !subjects.includes(`${FABRIC_SUBJECT_PREFIX}>`)) {
+			throw new Error(`NATS stream ${stream} does not capture ${FABRIC_SUBJECT_PREFIX}>`);
+		}
+		return;
+	}
 	try {
 		await jsm.streams.info(FABRIC_STREAM);
 	} catch {
-		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`], max_age: FABRIC_STREAM_MAX_AGE_NS, max_bytes: FABRIC_STREAM_MAX_BYTES });
+		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`], max_age: FABRIC_STREAM_MAX_AGE_NS, max_bytes: maxBytes });
 	}
+}
+
+/** The connect options for the given server URL or URLs. A URL may carry the broker credential as
+ * userinfo — `nats://<token>@host` for token auth, `nats://<user>:<pass>@host` for password auth —
+ * because SUBSTRATE_NATS_URL is the one string an operator sets. The client does not read a token
+ * out of userinfo itself (it presents it as a user name and a token broker refuses), so the dial
+ * maps the userinfo onto the credential options the client does read and hands over server strings
+ * with the credential stripped. A server string that does not parse as a URL passes through
+ * untouched; the client's own error names it. With several URLs the last credential wins; a
+ * deployment's URLs carry the same one. */
+export function natsConnectOptions(servers: string | string[]): { servers: string[]; token?: string; user?: string; pass?: string } {
+	const list = Array.isArray(servers) ? servers : [servers];
+	const cleaned: string[] = [];
+	let credential: { token?: string; user?: string; pass?: string } = {};
+	for (const server of list) {
+		let url: URL;
+		try {
+			url = new URL(server);
+		} catch {
+			cleaned.push(server);
+			continue;
+		}
+		if (url.username === "") {
+			cleaned.push(server);
+			continue;
+		}
+		const user = decodeURIComponent(url.username);
+		const pass = decodeURIComponent(url.password);
+		credential = pass === "" ? { token: user } : { user, pass };
+		url.username = "";
+		url.password = "";
+		cleaned.push(url.toString());
+	}
+	return { servers: cleaned, ...credential };
 }
 
 /**
@@ -348,9 +395,17 @@ export async function connectNatsPort(options: {
 	deadlineMs?: number | undefined;
 	/** Opens the socket. The live client by default; a test passes a fake to hold a connect past its deadline. */
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	/** The FABRIC stream's byte cap when this connect creates it. The built-in cap by default; a tenant on a shared broker passes what the broker's store can reserve for it. */
+	streamMaxBytes?: number | undefined;
+	/** The stream the port reads and pulls from. The FABRIC stream by default; an operator names an existing stream when the broker already captures the fabric subjects elsewhere. */
+	stream?: string | undefined;
 }): Promise<NatsPort> {
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
-	const dial = options.dial ?? ((servers: string | string[]) => connect({ servers }));
+	const streamMaxBytes = options.streamMaxBytes ?? FABRIC_STREAM_MAX_BYTES;
+	if (!Number.isSafeInteger(streamMaxBytes) || streamMaxBytes <= 0) throw new NatsArgumentError("NATS stream max bytes must be a positive integer");
+	const stream = options.stream?.trim() ?? FABRIC_STREAM;
+	if (stream === "") throw new NatsArgumentError("NATS stream name must be non-empty");
+	const dial = options.dial ?? ((servers: string | string[]) => connect(natsConnectOptions(servers)));
 	const dialing = Promise.resolve().then(() => dial(options.servers));
 	const dialed = await bounded(() => dialing, deadlineMs);
 	if (!dialed.ok) {
@@ -365,7 +420,7 @@ export async function connectNatsPort(options: {
 	const startedAt = Date.now();
 	const setup = await bounded(async () => {
 		const manager = await jetstreamManager(nc);
-		await ensureFabricStream(manager);
+		await ensureFabricStream(manager, streamMaxBytes, stream);
 		return manager;
 	}, Math.max(1, deadlineMs - (Date.now() - startedAt)));
 	if (!setup.ok) {
@@ -379,7 +434,7 @@ export async function connectNatsPort(options: {
 			await js.publish(subject, payload, { msgID: msgId });
 		},
 		pull: async (consumer, batch, expiresMs) => {
-			const pullConsumer = await js.consumers.get(FABRIC_STREAM, consumer);
+			const pullConsumer = await js.consumers.get(stream, consumer);
 			const messages = await pullConsumer.fetch({ max_messages: batch, expires: expiresMs });
 			const deliveries: NatsDelivery[] = [];
 			for await (const message of messages) {
@@ -388,7 +443,7 @@ export async function connectNatsPort(options: {
 			return deliveries;
 		},
 		probe: async () => {
-			await jsm.streams.info(FABRIC_STREAM);
+			await jsm.streams.info(stream);
 		},
 		close: async () => {
 			await nc.close();
@@ -424,12 +479,14 @@ export async function startNatsPlane(options: {
 	servers: string | string[] | null;
 	deadlineMs?: number | undefined;
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	streamMaxBytes?: number | undefined;
+	stream?: string | undefined;
 }): Promise<NatsPlane | null> {
 	if (options.mode === "off") return null;
 	if (options.servers === null) throw new NatsConfigError(`SUBSTRATE_NATS is ${options.mode} but no NATS server is wired`);
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
 	try {
-		const port = await connectNatsPort({ servers: options.servers, deadlineMs, dial: options.dial });
+		const port = await connectNatsPort({ servers: options.servers, deadlineMs, dial: options.dial, streamMaxBytes: options.streamMaxBytes, stream: options.stream });
 		return new NatsPlane({ mode: options.mode, port, deadlineMs });
 	} catch (cause) {
 		if (cause instanceof NatsConnectError) return null;

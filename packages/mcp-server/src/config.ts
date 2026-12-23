@@ -2447,6 +2447,10 @@ export interface FabricDataplaneSettings {
 	nats: NatsMode;
 	/** `SUBSTRATE_NATS_URL`: the `nats://` or `tls://` server, or null when unset or not one. Required while `nats` is not off. */
 	natsUrl: string | null;
+	/** `SUBSTRATE_NATS_STREAM_MAX_BYTES`: the FABRIC stream's byte cap when the plane creates it, or null for the built-in cap. A tenant on a shared broker sets what the broker's store can reserve for it. */
+	natsStreamMaxBytes: number | null;
+	/** `SUBSTRATE_NATS_STREAM`: the stream the plane reads and pulls from, or null for the FABRIC stream it creates itself. Set when an existing stream already captures `fabric.>` and the broker forbids a second capture of the same subjects. */
+	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
@@ -2524,16 +2528,29 @@ function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>):
 	}
 }
 
+/** `SUBSTRATE_NATS_STREAM_MAX_BYTES` as a positive safe integer of bytes; null when unset or blank. Any other value throws, naming the variable only. */
+function natsStreamMaxBytesFrom(raw: string | undefined): number | null {
+	const trimmed = raw?.trim() ?? "";
+	if (trimmed === "") return null;
+	if (!/^\d+$/.test(trimmed)) throw new ConfigError("SUBSTRATE_NATS_STREAM_MAX_BYTES must be a positive integer of bytes");
+	const value = Number(trimmed);
+	if (!Number.isSafeInteger(value) || value <= 0) throw new ConfigError("SUBSTRATE_NATS_STREAM_MAX_BYTES must be a positive integer of bytes");
+	return value;
+}
+
 /** The fabric dataplane settings. A NATS mode that is not off with no valid `SUBSTRATE_NATS_URL` refuses boot: the message names the variable only. */
 export function loadFabricDataplaneSettings(env: Record<string, string | undefined>): FabricDataplaneSettings {
 	const nats = parseNatsMode(env.SUBSTRATE_NATS);
 	const natsUrl = natsUrlFrom(env.SUBSTRATE_NATS_URL);
+	const natsStreamMaxBytes = natsStreamMaxBytesFrom(env.SUBSTRATE_NATS_STREAM_MAX_BYTES);
 	if (nats !== "off" && natsUrl === null) {
 		throw new ConfigError("SUBSTRATE_NATS_URL is required when SUBSTRATE_NATS is not off, and must be a nats:// or tls:// URL; set it or set SUBSTRATE_NATS=off");
 	}
 	return {
 		nats,
 		natsUrl,
+		natsStreamMaxBytes,
+		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() ? env.SUBSTRATE_NATS_STREAM.trim() : null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,

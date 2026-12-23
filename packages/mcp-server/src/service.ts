@@ -2211,6 +2211,8 @@ export class Substrate {
 	private readonly retainOutbox: RetainOutbox;
 	// v1.17 phase 112 (fabric dataplane): null unless SUBSTRATE_FABRIC_OUTBOX is on and SUBSTRATE_NATS is not off; off builds and opens nothing.
 	private readonly natsMode: NatsMode;
+	private readonly natsStreamMaxBytes: number | null;
+	private readonly natsStream: string | null;
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
@@ -2885,6 +2887,8 @@ export class Substrate {
 		};
 		// v1.17 phase 112: the outbox store is built only when both flags allow it. Nothing queries it here; only the relay drains it.
 		this.natsMode = config.fabricDataplane.nats;
+		this.natsStreamMaxBytes = config.fabricDataplane.natsStreamMaxBytes;
+		this.natsStream = config.fabricDataplane.natsStream;
 		// phase-G8:begin
 		this.eventStream = stores?.eventStream !== undefined ? stores.eventStream : config.eventStream.enabled && config.dragonflyUrl && config.dragonflyRefused === null ? dragonflyStreamBackend(config.dragonflyUrl, config.cacheConnectTimeoutMs) : null;
 		// phase-G8:end
@@ -8176,7 +8180,7 @@ export class Substrate {
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
 		if (this.natsMode === "off") return;
-		const plane = await startNatsPlane({ mode: this.natsMode, servers });
+		const plane = await startNatsPlane({ mode: this.natsMode, servers, streamMaxBytes: this.natsStreamMaxBytes ?? undefined, stream: this.natsStream ?? undefined });
 		this.natsPlane = plane;
 		await plane?.probe();
 		if (this.fabricOutbox === null) return;

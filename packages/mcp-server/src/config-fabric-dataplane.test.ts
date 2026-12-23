@@ -77,3 +77,39 @@ describe("SUBSTRATE_NATS_URL at boot (AC-MF1 / AC-MF5)", () => {
 		}
 	});
 });
+
+describe("SUBSTRATE_NATS_STREAM_MAX_BYTES at boot", () => {
+	test("unset or blank: the built-in cap applies (null)", () => {
+		expect(loadFabricDataplaneSettings({}).natsStreamMaxBytes).toBeNull();
+		expect(loadFabricDataplaneSettings({ SUBSTRATE_NATS_STREAM_MAX_BYTES: "  " }).natsStreamMaxBytes).toBeNull();
+	});
+
+	test("a positive integer of bytes is kept, trimmed", () => {
+		expect(loadFabricDataplaneSettings({ SUBSTRATE_NATS_STREAM_MAX_BYTES: " 268435456 " }).natsStreamMaxBytes).toBe(268435456);
+	});
+
+	test("anything else refuses with a typed error that names only the variable", () => {
+		for (const value of ["0", "-1", "1.5", "256MB", "99999999999999999999"]) {
+			let caught: unknown = null;
+			try {
+				loadFabricDataplaneSettings({ SUBSTRATE_NATS_STREAM_MAX_BYTES: value });
+			} catch (error) {
+				caught = error;
+			}
+			expect({ value, caught }).toMatchObject({ caught: expect.any(ConfigError) });
+			expect((caught as ConfigError).message).toContain("SUBSTRATE_NATS_STREAM_MAX_BYTES");
+			expect((caught as ConfigError).message).not.toContain(value);
+		}
+	});
+});
+
+describe("SUBSTRATE_NATS_STREAM at boot", () => {
+	test("unset or blank: the plane's own FABRIC stream (null)", () => {
+		expect(loadFabricDataplaneSettings({}).natsStream).toBeNull();
+		expect(loadFabricDataplaneSettings({ SUBSTRATE_NATS_STREAM: "  " }).natsStream).toBeNull();
+	});
+
+	test("a stream name is kept, trimmed", () => {
+		expect(loadFabricDataplaneSettings({ SUBSTRATE_NATS_STREAM: " CONTINUUM_MACHINES " }).natsStream).toBe("CONTINUUM_MACHINES");
+	});
+});
