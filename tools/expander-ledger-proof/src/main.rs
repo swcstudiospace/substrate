@@ -146,6 +146,9 @@ fn prove(hour_file: &str, out: &str, pcs: &str, circuits: &str) -> Result<(), St
         .map_err(|e| format!("{hour_file}: {e}"))?;
     let leaves = hour.leaves.iter().map(|leaf| hash32(leaf)).collect::<Result<Vec<_>, _>>()?;
     let root = hash32(&hour.root)?;
+    if leaves.is_empty() {
+        return Err("an empty hour is never anchored".into());
+    }
     if leaves.len() != hour.count || native_tree_hash(&leaves) != root {
         return Err("the leaves do not reproduce the root and count".into());
     }
