@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +30,7 @@ function writeExec(path: string, body: string): void {
 	chmodSync(path, 0o755);
 }
 
-function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string; tagSha?: string; originHasDuet?: boolean } = {}): Harness {
+function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string; tagSha?: string; originHasDuet?: boolean; healthDeadline?: string } = {}): Harness {
 	const dir = mkdtempSync(join(tmpdir(), "enable-duet-"));
 	const bin = join(dir, "bin");
 	const home = join(dir, "home");
@@ -49,7 +49,11 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	writeExec(join(bin, "systemctl"), `#!/bin/sh\necho "systemctl $*" >>"${log}"\n`);
 	// `healthy` is a shell test: the health endpoint answers only while it holds.
 	writeExec(join(bin, "curl"), `#!/bin/sh\n${options.healthy ?? "true"}\n`);
-	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) echo '${(options as { tagSha?: string }).tagSha ?? "1111111111111111111111111111111111111111"}' ;; *show*) echo '${options.originHasDuet ? "\\t\\"duet\\"," : "\\t\\"zcode\\","}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
+	// Order matters: show-toplevel before show, refs/tags before tag. Absent
+	// tagSha means the tag does not exist (rev-parse refs/tags exits 1);
+	// matching the fallback sha 111... exercises the existing-tag paths.
+	const refsTags = options.tagSha === undefined ? "exit 1" : `echo '${options.tagSha}'`;
+	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) ${refsTags} ;; *" tag "*) echo tagged ;; *show*) echo '${options.originHasDuet ? "\\t\\"duet\\"," : "\\t\\"zcode\\","}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
 	writeExec(join(bin, "deploy-stub"), `#!/bin/sh\necho "deploy $*" >>"${log}"\n`);
 
 	const env = {
@@ -59,7 +63,7 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 		SUBSTRATE_ENV_FILE: envFile,
 		SUBSTRATE_RELEASE_ROOT: join(dir, "opt"),
 		SUBSTRATE_UNIT_FILE: join(dir, "missing.service"),
-		SUBSTRATE_HEALTH_DEADLINE: "1",
+		SUBSTRATE_HEALTH_DEADLINE: options.healthDeadline ?? "1",
 	};
 	return {
 		dir,
@@ -130,9 +134,82 @@ describe("enable-duet.sh", () => {
 		const h = harness({ healthy: `! grep -q '^SUBSTRATE_TOKEN_DUET=' "$SUBSTRATE_ENV_FILE"` });
 		const done = h.run();
 		expect(done.status).toBe(1);
-		expect(done.stderr).toContain("previous env file is restored");
+		expect(done.stderr).toContain("previous env file and token file are restored");
 		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
 		expect(existsSync(h.tokenFile)).toBe(false);
+	});
+
+	test("an unhealthy --remove restores the token file it already removed", () => {
+		const env = `${BASE_ENV}SUBSTRATE_TOKEN_DUET=existing-token\n`;
+		const h = harness({ env, healthy: "false" });
+		mkdirSync(join(h.dir, "home", ".config", "substrate"), { recursive: true });
+		writeFileSync(h.tokenFile, "existing-token\n", { mode: 0o600 });
+		expect(h.run("--remove").status).toBe(1);
+		expect(readFileSync(h.envFile, "utf8")).toBe(env);
+		expect(readFileSync(h.tokenFile, "utf8")).toBe("existing-token\n");
+	});
+
+	test("refuses a token systemd would expand, leaving the env file unchanged", () => {
+		const env = `${BASE_ENV}SUBSTRATE_TOKEN_DUET='bad$token'\n`;
+		const h = harness({ env });
+		const done = h.run("--operator");
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("expand or misparse");
+		expect(readFileSync(h.envFile, "utf8")).toBe(env);
+	});
+
+	test("refuses an operator entry with whitespace instead of splitting it", () => {
+		const env = BASE_ENV.replace("SUBSTRATE_OPERATOR_TOKENS=operator-token-0000000000", "SUBSTRATE_OPERATOR_TOKENS='op token'");
+		const h = harness({ env });
+		const done = h.run();
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("entry with whitespace");
+		expect(readFileSync(h.envFile, "utf8")).toBe(env);
+	});
+
+	test("--remove refuses a symlinked token dir before any change", () => {
+		const env = `${BASE_ENV}SUBSTRATE_TOKEN_DUET=existing-token\n`;
+		const h = harness({ env });
+		const target = join(h.dir, "elsewhere");
+		mkdirSync(join(h.dir, "home", ".config"), { recursive: true });
+		mkdirSync(target);
+		writeFileSync(join(target, "duet.token"), "existing-token\n");
+		symlinkSync(target, join(h.dir, "home", ".config", "substrate"));
+		const done = h.run("--remove");
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("is a symlink");
+		expect(readFileSync(h.envFile, "utf8")).toBe(env);
+		expect(existsSync(join(target, "duet.token"))).toBe(true);
+	});
+
+	test("refuses a non-positive-integer health deadline before any change", () => {
+		for (const healthDeadline of ["soon", "0"]) {
+			const h = harness({ healthDeadline });
+			const done = h.run();
+			expect(done.status).toBe(1);
+			expect(done.stderr).toContain("SUBSTRATE_HEALTH_DEADLINE must be a positive integer");
+			expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+			expect(existsSync(h.log)).toBe(false);
+		}
+	});
+
+	test("refuses to deploy when the release tag already exists at another commit", () => {
+		const h = harness({ releaseHasDuet: false, originHasDuet: true, tagSha: "2222222222222222222222222222222222222222" });
+		const done = h.run();
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("already exists at 2222222222222222222222222222222222222222");
+		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+		expect(existsSync(h.log) && readFileSync(h.log, "utf8")).not.toContain("deploy ");
+	});
+
+	test("deploys when the release tag already exists at origin/main", () => {
+		const h = harness({ releaseHasDuet: false, originHasDuet: true, tagSha: "1111111111111111111111111111111111111111" });
+		const done = h.run();
+		// The deploy stub does not refresh the release, so the recheck refuses after deploying.
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("still lacks the duet surface");
+		expect(readFileSync(h.log, "utf8")).toContain("deploy ");
+		expect(readFileSync(h.log, "utf8")).not.toContain(" tag release-");
 	});
 
 	test("refuses before any change when the steering audit table is off", () => {

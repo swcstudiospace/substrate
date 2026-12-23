@@ -37,6 +37,10 @@ die() {
 	exit 1
 }
 
+[[ $HEALTH_DEADLINE =~ ^[0-9]+$ ]] || die "SUBSTRATE_HEALTH_DEADLINE must be a positive integer"
+HEALTH_DEADLINE=$((10#$HEALTH_DEADLINE))
+((HEALTH_DEADLINE > 0)) || die "SUBSTRATE_HEALTH_DEADLINE must be a positive integer"
+
 say() {
 	printf '%s\n' "enable-duet: $*"
 }
@@ -79,8 +83,24 @@ if [[ $mode != remove && $owner_valid != 1 ]]; then
 fi
 [[ -f $ENV_FILE && -r $ENV_FILE && -w $ENV_FILE ]] || die "cannot read and write $ENV_FILE (run with sudo)"
 
+token_dir=""
+token_file=""
+if [[ -n $owner_home ]]; then
+	token_dir="$owner_home/.config/substrate"
+	token_file="$token_dir/duet.token"
+fi
+# Refuse symlinked token paths in every mode, before anything changes: writing
+# or removing through a symlinked dir would act outside the owner's real home.
+if [[ $owner_valid == 1 ]]; then
+	[[ ! -L $token_dir ]] || die "$token_dir is a symlink; refusing to use the token file through it"
+	[[ ! -L $(dirname -- "$token_dir") ]] || die "$(dirname -- "$token_dir") is a symlink; refusing to use the token file through it"
+fi
+
 backup=""
 committed=0
+token_file_snapshot=0
+token_file_existed=0
+token_file_prior=""
 
 # Drop git-redirection and loader variables from the caller's environment;
 # a login shell via runuser resets the rest (PATH, GIT_CONFIG_*, HOME).
@@ -137,17 +157,41 @@ restore_backup() {
 	install_env_file "$backup"
 }
 
+# The token file is part of the commit: snapshot it before env edits so a
+# failed restart can put it back (or remove a newly written one) alongside
+# the env file, instead of leaving it inconsistent with the restored env.
+snapshot_token_file() {
+	[[ $owner_valid == 1 && -n $token_file ]] || return 0
+	token_file_snapshot=1
+	if [[ -f $token_file ]]; then
+		token_file_existed=1
+		token_file_prior=$(cat -- "$token_file") || return 1
+	fi
+}
+
+restore_token_file() {
+	[[ $token_file_snapshot == 1 && $owner_valid == 1 && -n $token_file ]] || return 0
+	if [[ $token_file_existed == 1 ]]; then
+		as_owner mkdir -p -m 700 "$token_dir" || return 1
+		as_owner chmod 700 "$token_dir" || return 1
+		printf '%s\n' "$token_file_prior" | as_owner sh -c 'umask 077; tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1; cat >"$tmp" || { rm -f "$tmp"; exit 1; }; chmod 600 "$tmp" || { rm -f "$tmp"; exit 1; }; mv -f "$tmp" "$1"' sh "$token_file"
+	else
+		as_owner rm -f "$token_file"
+	fi
+}
+
 # Roll back any half-applied env edits: restore the backup atomically and
 # restart, preserving the original exit status. No-op once committed.
 rollback_on_exit() {
 	local status=$?
 	trap - EXIT
 	if [[ $status -ne 0 && -n $backup && $committed != 1 ]]; then
-		if restore_backup; then
+		local restored=1
+		restore_backup || { restored=0; printf '%s\n' "enable-duet: could not restore $backup to $ENV_FILE" >&2; }
+		restore_token_file || { restored=0; printf '%s\n' "enable-duet: could not restore the previous token file $token_file" >&2; }
+		if [[ $restored == 1 ]]; then
 			restart_and_check >/dev/null 2>&1 || \
 				printf '%s\n' "enable-duet: rollback restart failed; check journalctl -u $UNIT" >&2
-		else
-			printf '%s\n' "enable-duet: could not restore $backup to $ENV_FILE" >&2
 		fi
 	fi
 	exit "$status"
@@ -172,8 +216,11 @@ env_set() {
 	case "$value" in
 	*$'\n'* | *$'\r'*) die "$name holds a newline; edit $ENV_FILE by hand" ;;
 esac
-	if [[ -n $value && $value == *"'"* ]]; then
-		die "$name holds a single quote; edit $ENV_FILE by hand"
+	# systemd would expand $ and process backslash escapes (and a single
+	# quote cannot be represented in the single-quoted form below); refuse
+	# rather than silently change the value on the next parse.
+	if [[ $value == *'$'* || $value == *\\* || $value == *"'"* ]]; then
+		die "$name holds a character systemd would expand or misparse (\$, backslash or single quote); edit $ENV_FILE by hand"
 	fi
 	tmp=$(mktemp "$ENV_FILE.XXXXXX") || die "cannot write a temporary file next to $ENV_FILE"
 	grep -v -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$ENV_FILE" >"$tmp" || true
@@ -191,15 +238,38 @@ esac
 	rm -f "$tmp"
 }
 
-# list_edit NAME add|drop MEMBER, for comma or space separated lists.
-# `read -a` splits without pathname expansion, so a token such as `*`
-# is preserved verbatim instead of expanding to filenames in the cwd.
+# list_edit NAME add|drop MEMBER, for comma-separated lists (the server's
+# form; whitespace after a comma is trimmed). Split only on commas and
+# refuse entries holding whitespace or empty entries: splitting a quoted
+# token such as "a b" into two would silently invent credentials. `read -a`
+# splits without pathname expansion, so a token such as `*` is preserved
+# verbatim instead of expanding to filenames in the cwd.
 list_edit() {
-	local name="$1" op="$2" member="$3" item out=()
-	local current
-	local -a items=()
+	local name="$1" op="$2" member="$3" item trimmed out=()
+	local current trimmed_current
+	local -a raw_items=() items=()
+	[[ -n $member ]] || die "$name member must not be empty"
+	case "$member" in
+	*','* | *' '* | *$'\t'*) die "$name member holds a comma or whitespace; edit $ENV_FILE by hand" ;;
+	esac
 	current=$(env_get "$name")
-	IFS=', ' read -r -a items <<<"$current" || true
+	if [[ -n $current ]]; then
+		trimmed_current="${current#"${current%%[![:space:]]*}"}"
+		trimmed_current="${trimmed_current%"${trimmed_current##*[![:space:]]}"}"
+		case "$trimmed_current" in
+		','* | *',' | *',,'*) die "$name holds an empty entry; edit $ENV_FILE by hand" ;;
+		esac
+		IFS=',' read -r -a raw_items <<<"$current" || true
+		for item in ${raw_items[@]+"${raw_items[@]}"}; do
+			trimmed="${item#"${item%%[![:space:]]*}"}"
+			trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+			[[ -n $trimmed ]] || die "$name holds an empty entry; edit $ENV_FILE by hand"
+			case "$trimmed" in
+			*' '* | *$'\t'*) die "$name holds an entry with whitespace; edit $ENV_FILE by hand" ;;
+			esac
+			items+=("$trimmed")
+		done
+	fi
 	for item in ${items[@]+"${items[@]}"}; do
 		[[ $item == "$member" ]] || out+=("$item")
 	done
@@ -308,6 +378,7 @@ fi
 backup="$ENV_FILE.bak-duet-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 (umask 077 && cp "$ENV_FILE" "$backup") || die "cannot back up $ENV_FILE to $backup"
 chmod 600 "$backup" || die "cannot restrict $backup"
+snapshot_token_file || die "cannot read the existing token file $token_file"
 
 token=$(env_get "$TOKEN_NAME")
 if [[ $mode == remove ]]; then
@@ -339,26 +410,32 @@ else
 	fi
 fi
 
-# On failure the EXIT trap restores $backup atomically and restarts.
-if ! restart_and_check; then
-	die "substrate-mcp did not come up with the Duet settings; the previous env file is restored"
+# Token file first, health check second: the EXIT trap restores both the
+# env backup and the snapshot token file (or removes a newly written one)
+# before restarting, so a failed check never leaves them inconsistent.
+if [[ $mode == remove ]]; then
+	# rm on the path removes a symlink itself, never its target; a symlinked
+	# token_dir was already refused above, in this mode too.
+	if [[ $owner_valid == 1 ]]; then
+		as_owner rm -f "$token_file"
+	fi
+else
+	as_owner mkdir -p -m 700 "$token_dir"
+	as_owner chmod 700 "$token_dir"
+	printf '%s\n' "$token" | as_owner sh -c 'umask 077; tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1; cat >"$tmp" || { rm -f "$tmp"; exit 1; }; chmod 600 "$tmp" || { rm -f "$tmp"; exit 1; }; mv -f "$tmp" "$1"' sh "$token_file"
 fi
 
-token_dir="$owner_home/.config/substrate"
-token_file="$token_dir/duet.token"
+if ! restart_and_check; then
+	die "substrate-mcp did not come up with the Duet settings; the previous env file and token file are restored"
+fi
+
 if [[ $mode == remove ]]; then
 	if [[ $owner_valid == 1 ]]; then
-		[[ ! -L $token_file ]] || as_owner rm -f "$token_file"
-		as_owner rm -f "$token_file"
 		say "done: Duet's token and grants are removed"
 	else
 		say "done: Duet's token and grants are removed from $ENV_FILE (user ${owner:-unknown} is absent, so no token file was removed)"
 	fi
 else
-	[[ ! -L $token_dir ]] || die "$token_dir is a symlink; refusing to write the token through it"
-	as_owner mkdir -p -m 700 "$token_dir"
-	as_owner chmod 700 "$token_dir"
-	printf '%s\n' "$token" | as_owner sh -c 'umask 077; tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1; cat >"$tmp" || { rm -f "$tmp"; exit 1; }; chmod 600 "$tmp" || { rm -f "$tmp"; exit 1; }; mv -f "$tmp" "$1"' sh "$token_file"
 	say "done: Duet connected ($mode grant); token in $token_file"
 fi
 committed=1
