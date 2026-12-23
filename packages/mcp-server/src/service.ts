@@ -4181,8 +4181,7 @@ export class Substrate {
 					const payload = event.payload;
 					if (payload?.["action"] !== "loop.transition") continue;
 					const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
-					if (text(payload["node_id"]) === null) continue;
-					const node_id = text(payload["node_id"]) as string;
+					const node_id = text(payload["node_id"]) ?? "";
 					const base = { key: text(payload["idempotency_key"]) ?? event.id, node_id, from_state: text(payload["from_state"]) ?? "", to_state: text(payload["to_state"]) ?? "" };
 					const candidate = transitionFromPayload(payload);
 					// Report what the fold cannot read or must not fold under the column graph, instead of dropping/misfolding it (shadow is enforce's pre-flight).
@@ -4894,7 +4893,7 @@ export class Substrate {
 		let after: { ts: string; id: string } | undefined;
 		let rawAfter: { ts: string; id: string } | undefined;
 		for (let page = 0; ; page++) {
-			if (countTowardCap === undefined && page >= pages) break;
+			if (page >= pages) break;
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
 			for (const row of rows) { const event = rowToEvent(row); events.push(event); if (countTowardCap?.(event)) counted += 1; }
 			if (countTowardCap !== undefined && counted > cap) return { events, truncated: true };
@@ -9221,7 +9220,7 @@ export class Substrate {
 			return continuum.turn(graphId, async () => {
 				const refused = await continuum.refusal(graphId, [candidate]);
 				// Ledger/history outages are transient (retry); machine refusals are deterministic — dead-letter now.
-				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" ? "held" : refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
+				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" ? "held" : refused.code === "history-truncated" || refused.code === "unresolved-evidence" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
 				const delivery = await this.writeBufferedEvent(greptime, event);
 				if (delivery === "delivered") {
 					this.noteDocsCanary(event);

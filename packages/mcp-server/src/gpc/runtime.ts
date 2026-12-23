@@ -117,6 +117,7 @@ export class GpcRuntime {
 	private readonly published = new Map<string, number>();
 	private readonly publishedIds = new Map<string, Set<string>>();
 	private readonly exportedAttempts = new Set<string>();
+	private readonly exportSeeded = new Set<string>();
 	private readonly alerted = new Set<string>();
 	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -230,7 +231,7 @@ export class GpcRuntime {
 		}
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
 		for (const [index, candidate] of candidates.entries()) {
-			const storedRefusal = (history.refusals ?? []).find((r) => r.node_id === candidate.node_id);
+			const storedRefusal = (history.refusals ?? []).find((r) => r.node_id === candidate.node_id || r.node_id === "");
 			if (storedRefusal !== undefined) return this.refuse(index, storedRefusal.code, `stored transition ${storedRefusal.key} for this node cannot be folded (${storedRefusal.detail}); a later transition cannot be judged against the readable history alone`);
 		}
 		const known = new Map<string, GpcTransition>();
@@ -346,9 +347,15 @@ export class GpcRuntime {
 		// Keyed by the closing record (spanId) alone: a refold can change an attempt's number/start, and re-exporting
 		// the same spanId with a new interval would duplicate it. Marked only after the exporter resolves, so a
 		// rejected export is retried on the next sync instead of being lost behind an in-process set.
-		const spans = [...folds.values()]
-			.flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))))
-			.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
+		const allSpans = [...folds.values()].flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))));
+		// First sync of this process for the graph: attempts whose closing record was already in the ledger
+		// before this append were exported by an earlier process; seed them so a restart does not re-export.
+		if (!this.exportSeeded.has(graphId)) {
+			const freshSpans = new Set([...folds.values()].flatMap((fold) => attemptSpans(fold, new Set(appended.value))).map((span) => span.spanId));
+			for (const span of allSpans) if (!freshSpans.has(span.spanId)) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
+			this.exportSeeded.add(graphId);
+		}
+		const spans = allSpans.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
 		if (spans.length > 0 && this.deps.exportSpans !== undefined) {
 			try {
 				await this.deps.exportSpans(spans);

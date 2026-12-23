@@ -41,8 +41,17 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
 	};
 	let seqAvailable = true;
+	const seqUnsupported = (reason: string): boolean => {
+		const r = reason.toLowerCase();
+		return r === "bad-response" || r.includes("seq") || r.includes("column") || r.includes("arg_max") || r.includes("unsupported");
+	};
 	const ensure = async (): Promise<GpcStoreAnswer<void>> => {
-		if (ready) return { ok: true, value: undefined };
+		if (ready) {
+			if (seqAvailable) return { ok: true, value: undefined };
+			const altered = await run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`);
+			if (altered.ok) seqAvailable = true;
+			return { ok: true, value: undefined };
+		}
 		for (const sql of [
 			`CREATE DATABASE IF NOT EXISTS ${db}`,
 			`CREATE TABLE IF NOT EXISTS ${table} (id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, seq BIGINT NOT NULL, UNIQUE KEY (id)) ENGINE = Fuse`,
@@ -106,7 +115,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
 			let rows = seqAvailable ? await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`) : await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
-			if (!rows.ok && seqAvailable) {
+			if (!rows.ok && seqAvailable && seqUnsupported(rows.reason)) {
 				seqAvailable = false;
 				rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			}

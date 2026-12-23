@@ -86,6 +86,15 @@ describe("foldNode", () => {
 		expect(fold([a, { ...a }]).refusals).toEqual([]);
 	});
 
+	test("a conflicting same-key transition legal after the first is refused, not recorded under colliding ids", () => {
+		const a = t(1, "PHASE_QUEUED", "PHASE_EXECUTING");
+		const conflict = { ...a, seq: 2, from_state: "PHASE_EXECUTING", to_state: "PHASE_BLOCKED" };
+		const result = fold([a, conflict]);
+		expect(new Set(result.records.map((record) => record.id)).size).toBe(result.records.length);
+		expect(result.refusals).toMatchObject([{ code: "unrecordable" }]);
+		expect(result.state).toBe("active");
+	});
+
 	test("a history that starts mid-lifecycle is rebuilt from where it starts", () => {
 		const result = fold([t(1, "PHASE_IN_REVIEW", "PHASE_MERGED")]);
 		expect(result.state).toBe("active");

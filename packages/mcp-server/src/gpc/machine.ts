@@ -215,6 +215,7 @@ export class GpcNodeFolder {
 	private readonly node: PhaseNode;
 	private readonly records: GpcRecord[] = [];
 	private readonly refusals: GpcRefusal[] = [];
+	private readonly seenKeys = new Map<string, string>();
 
 	constructor(
 		private readonly graphId: string,
@@ -249,6 +250,14 @@ export class GpcNodeFolder {
 			}
 		};
 		const refuse = (code: GpcRefusalCode, detail: string) => this.refusals.push({ code, key: transition.key, from_state: transition.from_state, to_state: transition.to_state, detail });
+		const signature = JSON.stringify([transition.graph_id, transition.node_id, transition.from_state, transition.to_state, transition.actor, transition.wall_ts, transition.seq, transition.evidence_refs]);
+		const prior = this.seenKeys.get(transition.key);
+		if (prior !== undefined) {
+			if (prior === signature) return this.refusals.slice(before);
+			refuse("unrecordable", `idempotency key ${transition.key} is already used for a different transition`);
+			return this.refusals.slice(before);
+		}
+		this.seenKeys.set(transition.key, signature);
 		const from = GPC_STATE_MAP[transition.from_state];
 		const target = GPC_STATE_MAP[transition.to_state];
 		if (from === undefined || target === undefined) {

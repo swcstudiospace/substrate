@@ -200,6 +200,27 @@ describe("recording", () => {
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
 	});
 
+	test("a restarted runtime does not re-export attempts already in the ledger", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		expect(w.spans).toHaveLength(1);
+		const restartedSpans: SpanRecord[] = [];
+		const restarted = new GpcRuntime({
+			mode: "shadow",
+			history: async () => ({ transitions: [...w.history], truncated: false }),
+			receiptEvents: async (ids) => ids.filter((id) => w.receipts.has(id)).map((id) => ({ id, graph_id: "g1", action: null })),
+			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: w.databend.fetch }), DATABEND.database),
+			flow: w.flow.flow,
+			exportSpans: async (batch) => { restartedSpans.push(...batch); },
+			log: () => {},
+			alert: () => {},
+		});
+		restarted.noteStored("g1");
+		await restarted.idle();
+		expect(restartedSpans).toEqual([]);
+	});
+
 	test("idleGraph waits only for its own graph's turns", async () => {
 		const w = world("shadow");
 		let release!: () => void;
