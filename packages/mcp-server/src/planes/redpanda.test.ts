@@ -160,6 +160,36 @@ describe("live adapter and start", () => {
 		expect(await drain(plane, 10)).toEqual({ status: "committed", offsets: [0] });
 		expect(state.instances()).toBe(3);
 	});
+	test("held records are carried across a commit-404 replacement, not only replayed", async () => {
+		let creates = 0;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init: RequestInit = {}) => {
+			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
+			if (url.endsWith("/offsets")) return new Response("", { status: 404 });
+			if (url.includes("/records")) return Response.json(creates === 1 ? [0, 1, 2].map((offset) => ({ topic: "fabric-x", partition: 0, offset, key: "k", value: { dedupe_key: `d${offset}`, body: `b${offset}` } })) : []);
+			return new Response(null, { status: 204 });
+		}) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 2, 100)).map((r) => r.offset)).toEqual([0, 1]);
+		await expect(port.commit("g", [{ topic: "fabric-x", partition: 0, offset: 1 }])).rejects.toThrow("redpanda http 404");
+		// The replacement instance replays nothing here, so serving 0,1,2 proves the held batch was carried over.
+		expect((await port.poll("g", ["fabric-x"], 10, 100)).map((r) => r.offset)).toEqual([0, 1, 2]);
+		expect(creates).toBe(2);
+	});
+	test("held records survive a failed subscription on the replacement instance", async () => {
+		let creates = 0;
+		let subs = 0;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init: RequestInit = {}) => {
+			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
+			if (url.includes("/subscription")) { subs += 1; return subs === 2 ? new Response("", { status: 500 }) : new Response(null, { status: 204 }); }
+			if (url.endsWith("/offsets")) return new Response("", { status: 404 });
+			if (url.includes("/records")) return Response.json(creates === 1 ? [0, 1, 2].map((offset) => ({ topic: "fabric-x", partition: 0, offset, key: "k", value: { dedupe_key: `d${offset}`, body: `b${offset}` } })) : []);
+			return new Response(null, { status: 204 });
+		}) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 2, 100)).map((r) => r.offset)).toEqual([0, 1]);
+		await expect(port.commit("g", [{ topic: "fabric-x", partition: 0, offset: 1 }])).rejects.toThrow("redpanda http 404");
+		await expect(port.poll("g", ["fabric-x"], 10, 100)).rejects.toThrow("redpanda http 500");
+		expect((await port.poll("g", ["fabric-x"], 10, 100)).map((r) => r.offset)).toEqual([0, 1, 2]);
+		expect(creates).toBe(3);
+	});
 	test("a transient commit failure keeps the instance instead of replaying from the oldest record", async () => {
 		let creates = 0, failCommit = true;
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init: RequestInit = {}) => {

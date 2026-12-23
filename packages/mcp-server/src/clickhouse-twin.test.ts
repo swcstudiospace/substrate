@@ -52,6 +52,10 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP COLUMN a, DROP COLUMN b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`, `ALTER TABLE ${t} ADD COLUMN b String`] }])).toContain("one clause");
 		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN hybrid`] }])).toContain("one clause");
 		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`, `ALTER TABLE ${t} ADD COLUMN extra String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN extra`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DELETE WHERE hybrid = 'x', DROP COLUMN hybrid`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} UPDATE hybrid = 'x' WHERE hybrid = 'y', DROP COLUMN hybrid`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DELETE WHERE intent = 'x', DROP COLUMN intent`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} UPDATE intent = 'x' WHERE intent = 'y', DROP COLUMN intent`] }])).toContain("one clause");
 	});
 	test("the runbook an operator applies holds each shipped statement", () => {
 		const runbook = readFileSync(new URL("../../../docs/runbooks/clickhouse-telemetry.md", import.meta.url), "utf8");

@@ -227,7 +227,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		const have = instances.get(group);
 		instances.delete(group);
 		if (keepHeld && have !== undefined && have.held.length > 0) savedHeld.set(group, have.held);
-		else savedHeld.delete(group);
+		// No live instance: keep any held saved by an earlier drop(true) so instanceFor (or a failed replacement's poll catch) cannot discard it before the next instance reads it.
+		else if (have !== undefined) savedHeld.delete(group);
 		if (have !== undefined) await control(have.base, "DELETE").catch(() => undefined);
 	};
 	const instanceFor = async (group: string, topics: readonly string[]): Promise<ConsumerInstance> => {
@@ -237,13 +238,14 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		await drop(group);
 		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
 		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: savedHeld.get(group) ?? [], delivered: new Set<string>() };
-		savedHeld.delete(group);
 		try {
 			await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		} catch (cause) {
 			await control(instance.base, "DELETE").catch(() => undefined);
 			throw cause;
 		}
+		// Only a subscribed instance owns the carried held; a failed subscription leaves savedHeld for the next attempt.
+		savedHeld.delete(group);
 		instances.set(group, instance);
 		return instance;
 	};
