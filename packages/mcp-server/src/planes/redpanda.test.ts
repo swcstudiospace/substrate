@@ -175,7 +175,7 @@ describe("live adapter and start", () => {
 	});
 	test("a transient commit failure keeps the instance instead of replaying from the oldest record", async () => {
 		let creates = 0, failCommit = true;
-		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init: RequestInit = {}) => {
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
 			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
 			if (url.endsWith("/offsets")) return failCommit ? new Response("", { status: 500 }) : new Response(null, { status: 204 });
 			if (url.includes("/records")) return Response.json([{ topic: "fabric-x", partition: 0, offset: 3, key: "k", value: { dedupe_key: "d3", body: "b" } }]);

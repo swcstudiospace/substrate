@@ -72,7 +72,13 @@ function refusedKeys(folds: ReadonlyMap<string, GpcNodeFold>): Set<string> {
 	return new Set([...folds.values()].flatMap((fold) => fold.refusals.map((refusal) => refusal.key)));
 }
 
-/** One span per attempt (a stretch in `active`) whose closing record is in `fresh`, so each attempt is exported once. */
+/**
+ * One span per attempt (a stretch in `active`) whose closing record is in `fresh`, so each attempt is exported once.
+ * `gpc.attempt` is the stretch's ordinal in this fold at export time, not a stable identity: span identity is the
+ * closing record (`spanId`), and an already-exported span is never re-exported under a renumbered attempt (see
+ * `sync`). A retroactively inserted transition (e.g. a rework HOLD) can therefore reuse an attempt number an
+ * earlier span already carried, with a different `spanId` and interval.
+ */
 export function attemptSpans(fold: GpcNodeFold, fresh: ReadonlySet<string>): SpanRecord[] {
 	const spans: SpanRecord[] = [];
 	let start: GpcRecord | null = null;
@@ -227,13 +233,19 @@ export class GpcRuntime {
 		const folders = new Map<string, GpcNodeFolder>();
 		for (const transition of ordered) {
 			let folder = folders.get(transition.node_id);
-			if (folder === undefined) folders.set(transition.node_id, (folder = new GpcNodeFolder(graphId, transition.node_id, resolved)));
+			if (folder === undefined) {
+				folder = new GpcNodeFolder(graphId, transition.node_id, resolved);
+				folders.set(transition.node_id, folder);
+			}
 			folder.apply(transition);
 		}
 		for (const [index, candidate] of candidates.entries()) {
 			if (stored.has(candidate.key)) continue;
 			let folder = folders.get(candidate.node_id);
-			if (folder === undefined) folders.set(candidate.node_id, (folder = new GpcNodeFolder(graphId, candidate.node_id, resolved)));
+			if (folder === undefined) {
+				folder = new GpcNodeFolder(graphId, candidate.node_id, resolved);
+				folders.set(candidate.node_id, folder);
+			}
 			const added = folder.apply(candidate);
 			if (added.length > 0) {
 				const found = added[0] as GpcRefusal;

@@ -209,7 +209,7 @@ export async function followDatabendPages(first: unknown, get: (path: string) =>
 		if (byId !== null && byQueryId !== null && byId !== byQueryId) throw new Error("databend: paged result incomplete");
 		return byId ?? byQueryId;
 	};
-	let queryId: string | null = declaredId(page);
+	const queryId: string | null = declaredId(page);
 	while (typeof page.next_uri === "string" && page.next_uri !== "") {
 		// Only the query API's own pages are followed, so the credentials go nowhere else.
 		const path = resolveDatabendNextUri(page.next_uri);

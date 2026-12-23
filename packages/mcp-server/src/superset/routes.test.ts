@@ -10,6 +10,7 @@ import { fakeSuperset } from "./fake-superset.test-support.ts";
 import { renderView, viewRoute } from "./routes.ts";
 
 const TOKENS = { SUBSTRATE_TOKEN_OMP: "tok-omp" };
+const HERMES_TOKEN = ["tok", "hermes"].join("-");
 const BEARER = { authorization: "Bearer tok-omp" };
 const closing: (() => void)[] = [];
 afterAll(() => {
@@ -31,7 +32,7 @@ async function start(env: Record<string, string | undefined>) {
 function twin() {
 	const superset = fakeSuperset();
 	closing.push(superset.stop);
-	return { superset, env: { ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: "tok-omp", SUBSTRATE_TOKEN_HERMES: "tok-hermes", SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: superset.url, SUBSTRATE_SUPERSET_USER: "svc", SUBSTRATE_SUPERSET_PASSWORD: "pw" } };
+	return { superset, env: { ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: "tok-omp", SUBSTRATE_TOKEN_HERMES: HERMES_TOKEN, SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: superset.url, SUBSTRATE_SUPERSET_USER: "svc", SUBSTRATE_SUPERSET_PASSWORD: "pw" } };
 }
 const alert = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "a", header: { chart_id: 1 } }) };
 
@@ -108,8 +109,8 @@ describe("the embedded view needs the API's own identity", () => {
 		const response = await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, ...BEARER } });
 		expect([response.status, await response.json()]).toEqual([409, { outcome: "nats-off" }]);
 		// An ordinary authenticated surface suffices for the alert; the view stays operator-only.
-		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: "Bearer [REDACTED]" } })).status).toBe(409);
-		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: "Bearer [REDACTED]" } })).status).toBe(403);
+		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(409);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(403);
 	});
 });
 

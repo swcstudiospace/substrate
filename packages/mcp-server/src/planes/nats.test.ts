@@ -108,6 +108,7 @@ describe("the pull bound", () => {
 				await new Promise((resolve) => setTimeout(resolve, 120));
 				return [{ subject: "fabric.memory.write", payload: "{}", ack: async () => {} }];
 			},
+			lastOnSubject: async () => null,
 			probe: async () => {},
 			close: async () => {},
 		};
@@ -116,6 +117,15 @@ describe("the pull bound", () => {
 		expect(pulled.ok).toBe(true);
 		if (!pulled.ok || pulled.outcome !== "pulled") throw new Error("pull did not return messages");
 		expect(pulled.messages.map((message) => message.payload)).toEqual(["{}"]);
+	});
+});
+
+describe("lastOnSubject", () => {
+	test("is observed under its own op label, not pull", async () => {
+		const ops: string[] = [];
+		const plane = new NatsPlane({ mode: "enforce", port: new FakePort(), observe: (sample) => ops.push(sample.op) });
+		expect(await plane.lastOnSubject("fabric.a.b")).toEqual({ ok: true, value: null });
+		expect(ops).toEqual(["last"]);
 	});
 });
 
