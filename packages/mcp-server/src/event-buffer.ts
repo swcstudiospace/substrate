@@ -58,7 +58,7 @@ export interface BufferedEvent {
 	enqueued_at: number;
 }
 
-export type DeadLetterCause = "exhausted" | "overflow" | "chain-blocked" | "abandoned";
+export type DeadLetterCause = "exhausted" | "overflow" | "chain-blocked" | "abandoned" | "refused";
 
 /** One event that never reached the ledger. `hash` is the event's own hash, so the record can be checked against the event it names. */
 export interface DeadLetter {
@@ -93,7 +93,7 @@ function isEventLike(value: unknown): value is SubstrateEvent {
 }
 
 /** Every cause a record can carry, so reads validate against the same set the buffer writes. */
-export const DEAD_LETTER_CAUSES: readonly DeadLetterCause[] = ["exhausted", "overflow", "chain-blocked", "abandoned"];
+export const DEAD_LETTER_CAUSES: readonly DeadLetterCause[] = ["exhausted", "overflow", "chain-blocked", "abandoned", "refused"];
 
 function isBufferedEvent(value: unknown): value is BufferedEvent {
 	if (value === null || typeof value !== "object") return false;
@@ -528,7 +528,7 @@ export class EventBuffer {
 				changed = true;
 				entry.last_reason = outcome.refused.slice(0, REASON_MAX);
 				this.remove(entry);
-				this.deadLetters.add(deadLetterOf(entry, "exhausted", this.now()));
+				this.deadLetters.add(deadLetterOf(entry, "refused", this.now()));
 				if (session !== null) this.deadLetterSession(session);
 				continue;
 			}

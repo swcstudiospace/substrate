@@ -1,19 +1,19 @@
 {
-  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+  "briefHash": "6e96072dede9293bf7253b059580f864883b3fce1a4321ab0de38df22c5e1055",
   "verdict": {
-    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+    "briefHash": "6e96072dede9293bf7253b059580f864883b3fce1a4321ab0de38df22c5e1055",
     "repo": "swcstudiospace/substrate",
-    "pr": 467,
-    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+    "pr": 471,
+    "headSha": "92fdb4c54de523ee38c28a8b258c227e7da49e33",
     "round": 2,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 1,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -24,19 +24,61 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 467,
-        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+        "pr": 471,
+        "headSha": "92fdb4c54de523ee38c28a8b258c227e7da49e33",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
-          "lineStart": 87,
+          "path": "packages/mcp-server/src/gpc/live.test.ts",
+          "lineStart": 45,
           "side": "RIGHT"
         },
         "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
-        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
+        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect((await client.query(`DROP DATABASE IF EXISTS \"${database}\"`, 30_000)).ok).toBe(true);`",
         "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 471,
+        "headSha": "92fdb4c54de523ee38c28a8b258c227e7da49e33",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/gpc/ledger.ts"
+        },
+        "title": "Continuum record ids are not graph-scoped: a record id is `<idempotency_key>#<step>`, Databend enforces UNIQUE KEY(id) globally across graphs, and the JetStream flow dedupes on the same graph-less id,",
+        "body": "Continuum record ids are not graph-scoped: a record id is `<idempotency_key>#<step>`, Databend enforces UNIQUE KEY(id) globally across graphs, and the JetStream flow dedupes on the same graph-less id, while the enforce gate's duplicate-key check is scoped to one graph's history. A key planted in one graph therefore wedges ledger recording for any other graph that later uses the same key.\n\nChain: 1. Attacker uses their own graph and emits a legal loop.transition whose idempotency_key matches a victim graph's upcoming transition key (deterministic, replay-safe keys are predictable or observable via events_query). 2. The attacker graph syncs first, storing `<key>#0` in the global Databend unique key under the attacker's graph_id. 3. The victim's transition passes refusal() because its known-key map contains only victim-graph history, and is stored in the event ledger. 4. The victim sync calls ledger.append(), the SELECT finds `<key>#0` owned by the attacker graph, and append returns failure without inserting any records. 5. syncFailed retries the identical pending set every 30s forever, so one planted key permanently stops the victim graph's required Databend record (and its flow head, via the graph-less dedupe key) while event storage continues.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: gpc/flow.ts publish() dedupes on `gpc:${record.id}` with no graph_id, and ledger.ts states UNIQUE KEY(id) is global across graphs while runtime.ts refusal() builds its known-key map from a single graph's history only.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 471,
+        "headSha": "92fdb4c54de523ee38c28a8b258c227e7da49e33",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/gpc/runtime.ts"
+        },
+        "title": "Enforce mode fail-closes on truncated history, but the capped history read counts every event in the graph toward its limit, not only loop transitions, so ordinary note traffic can permanently lock a ",
+        "body": "Enforce mode fail-closes on truncated history, but the capped history read counts every event in the graph toward its limit, not only loop transitions, so ordinary note traffic can permanently lock a graph out of phase work.\n\nChain: 1. A surface able to emit events into a victim graph emits more than the 40-page cap (about 20,000) of cheap non-transition note events with that graph_id, e.g. via emitBatch. 2. buildContinuum's history() reads via ledgerRowsPaged({graph_id}, CONTINUUM_PAGES=40, probeExactCap:true) and returns truncated=true, because filtering to loop.transition happens only after the capped read. 3. runtime.ts refusal() answers history-truncated for every candidate and sync() fails, so under SUBSTRATE_GPC=enforce every loop.transition for the graph is refused before storage. 4. The event ledger is append-only, so the padding never drains: the lockout persists until the graph is abandoned and recreated.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: service.ts ledgerRowsPaged counts all graph events toward CONTINUUM_PAGES with transition filtering applied afterwards, while runtime.ts refusal() and sync() treat truncated=true as fail-closed refusal/sync-failure.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -49,7 +91,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 36 files"
+        "detail": "7 parts across 45 files"
       },
       {
         "stage": "ember",
@@ -69,17 +111,17 @@
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "no dependency manifest or lockfile changes"
+        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
+        "detail": "1 finding(s) from 1 match(es) on added lines (49 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -183,17 +225,17 @@
         }
       ]
     },
-    "synthesisAt": 1798034202910,
-    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
+    "synthesisAt": 1798040079309,
+    "signature": "309ae5952b3c50c7fe5e2023f9f075f2673d61b30f4d65672b1bf8add739aa35"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -204,9 +246,9 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 6,
-    "openNits": 1,
+    "openMajors": 10,
+    "openMinors": 11,
+    "openNits": 5,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -220,36 +262,53 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "no dependency manifest or lockfile changes"
+      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
+      "detail": "1 finding(s) from 1 match(es) on added lines (49 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [
-      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
+      "packages/mcp-server/src/gpc/live.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
     ],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/gpc/ledger.ts|security|Continuum record ids are not graph-scoped: a record id is `<idempotency_key>#<step>`, Databend enforces UNIQUE KEY(id) g",
+      "packages/mcp-server/src/gpc/runtime.ts|security|Enforce mode fail-closes on truncated history, but the capped history read counts every event in the graph toward its li"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
-      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
-      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
-      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
-      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
-      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
-      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
-      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
+      "packages/mcp-server/src/event-buffer.ts|correctness|event-buffer refused handling: deadLetterOf(entry,'exhausted',...) for deterministic continuum refusals loses distinctio",
+      "packages/mcp-server/src/gpc/databend.testkit.ts|test-quality|databend.testkit fake INSERT regex requires at least 11 fields pattern with specific quoted shapes; ledger append with o",
+      "packages/mcp-server/src/gpc/evidence.ts|security|resolveEvidence uses EVENT_REF /^event:([^\\s'\"]{1,512})$/ allowing ids containing SQL wildcards, comma, parentheses etc.",
+      "packages/mcp-server/src/gpc/flow.ts|runtime|flow.publish() is not atomic per node: iterates records, returns on first failure mid-batch leaving earlier records publ",
+      "packages/mcp-server/src/gpc/gate.ts|runtime|gate couldBeLoopTransition: structuredClone(input) throws on uncloneable payloads (functions, circular refs in-process c",
+      "packages/mcp-server/src/gpc/ledger.ts|correctness|Ledger heads() with ensure:false still uses seqAvailable mutation race and falls back silently: a concurrent heads(ensur",
+      "packages/mcp-server/src/gpc/ledger.ts|runtime|ledger append(): literal(number) truncates seq/node_seq via Math.trunc but node_seq from records.length+1 could exceed B",
+      "packages/mcp-server/src/gpc/live.test.ts|security|SQL injection via Databend ledger identifiers chained with test drop: production ledger builds CREATE DATABASE/TABLE wit",
+      "packages/mcp-server/src/gpc/machine.ts|correctness|orderTransitions dedupes by node_id+key only, ignoring graph_id and content: same key replayed with different from/to (c",
+      "packages/mcp-server/src/gpc/machine.ts|correctness|plan() for proposed->held via activate+hold uses BLOCK/HOLD based on to_state, but preamble() for fresh held node with R",
+      "packages/mcp-server/src/gpc/machine.ts|correctness|transitionFromPayload trims via text() requiring non-empty trimmed string but returns untrimmed original values: from_st",
+      "packages/mcp-server/src/gpc/runtime.ts|correctness|attemptSpans() traceId is hex(sha256('gpc:'+graph_id)) constant per graph and spanId = hex(record.id): timestamps from D",
+      "packages/mcp-server/src/gpc/runtime.ts|correctness|runtime.refusal(): folds history with resolved receipts computed from [...history, ...candidates] — a stored landing tha",
+      "packages/mcp-server/src/gpc/runtime.ts|runtime|GpcRuntime.sync() exports spans before ledger/flow divergence checks and marks exportedAttempts even when exporter is un",
+      "packages/mcp-server/src/gpc/service.test.ts|test-quality|service.test ContinuumLedger.eventsByIds maps payload JSON.stringify(event.payload) but rowToEvent in receiptEvents expe",
+      "packages/mcp-server/src/gpc/settings.ts|correctness|settings langfuse(): url.origin used to build tracesEndpoint `${url.origin}/api/public/otel` discards any path prefix in",
+      "packages/mcp-server/src/planes/nats.ts|correctness|NatsPlane.lastOnSubject error classification: status 404 with /no messages/ and !/stream/ returns null (no message) — a ",
+      "packages/mcp-server/src/service.ts|correctness|Batch receipt derivation breaks idempotency: receipts registered from raw inputs using sessions[index] and String(input?",
+      "packages/mcp-server/src/service.ts|correctness|Enforce-mode refusal leaks past buffered delivery via ledger-unavailable misclassification as deterministic: in deliverB",
+      "packages/mcp-server/src/service.ts|correctness|history() in buildContinuum: refusals for candidate===null use base.from_state/to_state '' when missing, and node_id fal",
+      "packages/mcp-server/src/service.ts|correctness|ledgerRowsPaged probeExactCap: rawAfter uses String(tail['ts']) raw Greptime ts (could be epoch micros as string/number)",
+      "packages/mcp-server/src/service.ts|correctness|service emit enforce path: judgeTransition(input) called before any validation; if input is null/undefined/non-object, i",
+      "packages/mcp-server/src/service.ts|runtime|continuum alert callback in buildContinuum calls this.emit({surface:'substrate',...}) while inside sync() which runs ins",
+      "packages/mcp-server/src/service.ts|runtime|continuumGatedBatch: when byGraph.size===0 returns write(inputs) using original inputs, but when byGraph non-empty write",
+      "scripts/architecture-fitness.test.ts|pattern-consistency|architecture-fitness R4: isXstateHome regex /^packages\\/(ui|continuum-kernel)(\\/|$)/ also matches packages/ui itself and"
     ]
   },
   "perLens": [
@@ -276,10 +335,10 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 3,
       "matched": 1,
-      "precision": 1,
-      "recall": 0.08333333333333333
+      "precision": 0.3333333333333333,
+      "recall": 0.038461538461538464
     },
     {
       "lens": "adversary",
@@ -290,7 +349,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
+    "runId": "ci-swcstudiospace/substrate-471-92fdb4c54de5",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

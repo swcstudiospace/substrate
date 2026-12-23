@@ -4,12 +4,14 @@
  * citing the act of landing.
  */
 /** Any stored event id may be cited: ids are not bound to the idempotency-key alphabet or its 8-128 length (short and hyphenated ids are legitimate receipts). Only whitespace/quotes make a ref malformed. */
-export const EVENT_REF = /^event:([^\s'"]{1,512})$/;
+export const EVENT_REF = /^event:([^\s'"\\%,();]{1,512})$/;
 
 export interface ReceiptEvent {
 	id: string;
 	graph_id: string | null;
 	action: string | null;
+	seq?: number | undefined;
+	ts?: string | undefined;
 }
 
 /** The refs of `refs` that resolve for `graphId`. An unreadable store resolves nothing: a receipt is never assumed. */

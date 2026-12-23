@@ -10,6 +10,13 @@ export type GpcJudged = { event: SubstrateEvent; graphId: string; candidate: Gpc
 
 /** Whether an input could be (or become, under normalization) a loop transition, even when its raw action does not say so exactly. Fail-closed classification for the enforce path: judgeTransition returning null must never be the only evidence that an event is not a transition. */
 export function couldBeLoopTransition(input: EventInput): boolean {
+	try {
+		return couldBeLoopTransitionInner(input);
+	} catch {
+		return true;
+	}
+}
+function couldBeLoopTransitionInner(input: EventInput): boolean {
 	const payload = (input as EventInput | null | undefined)?.payload;
 	if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) return isLoopTransition(input);
 	try {
@@ -41,6 +48,7 @@ export function couldBeLoopTransition(input: EventInput): boolean {
 
 /** Null for an input that is not a loop transition. A transition that cannot be normalized is unrecordable, never unjudged. */
 export function judgeTransition(input: EventInput): GpcJudged | null {
+	if (input === null || typeof input !== "object" || Array.isArray(input)) return null;
 	if (!isLoopTransition(input)) return null;
 	let event: SubstrateEvent;
 	try {

@@ -27,9 +27,11 @@ function langfuse(env: Record<string, string | undefined>): Pick<GpcSettings, "l
 		return off("LANGFUSE_HOST is not a URL");
 	}
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) return off("LANGFUSE_HOST must be https, or http on a loopback host");
+	if (url.username !== "" || url.password !== "") return off("LANGFUSE_HOST must not carry credentials; use LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY");
 	const authorization = `Basic ${Buffer.from(`${publicKey}:${secretKey}`).toString("base64")}`;
+	const prefix = url.pathname.replace(/\/+$/, "");
 	// The OTLP exporter appends /v1/traces to this base.
-	return { langfuse: { tracesEndpoint: `${url.origin}/api/public/otel`, headers: { authorization } }, langfuseProblem: null };
+	return { langfuse: { tracesEndpoint: `${url.origin}${prefix}/api/public/otel`, headers: { authorization } }, langfuseProblem: null };
 }
 
 /** Unset is off; anything else refuses boot by name. Enforce needs both stores the gate reads before a transition is accepted. */

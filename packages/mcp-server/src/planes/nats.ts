@@ -450,7 +450,7 @@ export async function connectNatsPort(options: {
 				// transient broker error must surface as a failure, never as an empty subject: code/status alone, and
 				// bare "not found" text, are not that answer.
 				if (code === 10037 || String(code) === "10037") return null;
-				if (fields["status"] === 404 && /no (?:further )?messages?/i.test(detail) && !/stream/i.test(detail)) return null;
+				if (Number(fields["status"]) === 404 && /no (?:further )?messages?/i.test(detail) && !/stream/i.test(detail)) return null;
 				throw cause;
 			}
 			return stored === null ? null : stored.string();

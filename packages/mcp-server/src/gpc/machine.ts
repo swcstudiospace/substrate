@@ -91,7 +91,7 @@ export interface GpcNodeFold {
 }
 
 function text(value: unknown): string | null {
-	return typeof value === "string" && value.trim() !== "" ? value : null;
+	return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
 /** The transition a stored `loop.transition` payload describes, or null when it lacks what the fold needs. */
@@ -122,7 +122,7 @@ export function orderTransitions(transitions: readonly GpcTransition[]): GpcTran
 	return [...transitions]
 		.sort((a, b) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key))
 		.filter((transition) => {
-			const scoped = `${transition.node_id}\0${transition.key}`;
+			const scoped = transition.key;
 			if (seen.has(scoped)) return false;
 			seen.add(scoped);
 			return true;
@@ -251,7 +251,7 @@ export class GpcNodeFolder {
 			return this.refusals.slice(before);
 		}
 		const fresh = this.records.length === 0 && node.state() === "proposed";
-		const current = fresh ? (from === "landed" ? "proposed" : from) : node.state();
+		const current = fresh ? from : node.state();
 		if (from !== current) {
 			refuse("state-mismatch", `the transition starts from ${from} but the node is ${current}`);
 			return this.refusals.slice(before);

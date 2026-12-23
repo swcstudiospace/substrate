@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { SPAN_KIND, SPAN_STATUS, type SpanRecord } from "@substrate/observability";
-import { type ReceiptEvent, resolveEvidence } from "./evidence.ts";
+import { EVENT_REF, type ReceiptEvent } from "./evidence.ts";
 import type { GpcFlow } from "./flow.ts";
 import type { GpcHead, GpcLedger } from "./ledger.ts";
 import { evidenceCandidates, foldGraph, GpcNodeFolder, orderTransitions, type GpcNodeFold, type GpcRecord, type GpcRefusal, type GpcTransition } from "./machine.ts";
@@ -88,7 +88,7 @@ export function attemptSpans(fold: GpcNodeFold, fresh: ReadonlySet<string>): Spa
 			start = record;
 			attempt += 1;
 		} else if (start !== null && record.from_state === "active") {
-			if (fresh.has(record.id)) {
+			if (fresh.has(record.id) && Number.isFinite(Date.parse(start.at)) && Number.isFinite(Date.parse(record.at))) {
 				spans.push({
 					traceId: hex(`gpc:${fold.graph_id}`, 32),
 					spanId: hex(`gpc:${record.id}`, 16),
@@ -175,13 +175,38 @@ export class GpcRuntime {
 		return { index, code, detail };
 	}
 
-	/** A receipt is never assumed: an unreadable lookup resolves nothing. */
+	/** A receipt is never assumed, and only an earlier receipt resolves: an unreadable lookup resolves nothing, and a receipt stored after the landing citing it does not retrospectively legitimize it. */
 	private async resolve(graphId: string, transitions: readonly GpcTransition[]): Promise<Set<string>> {
+		const byId = new Map<string, string>();
+		for (const ref of evidenceCandidates(transitions)) {
+			const id = EVENT_REF.exec(ref)?.[1];
+			if (id !== undefined) byId.set(id, ref);
+		}
+		if (byId.size === 0) return new Set();
+		let events: ReceiptEvent[];
 		try {
-			return await resolveEvidence(graphId, evidenceCandidates(transitions), (ids) => this.deps.receiptEvents(ids));
+			events = await this.deps.receiptEvents([...byId.keys()]);
 		} catch {
 			return new Set();
 		}
+		const resolved = new Set<string>();
+		for (const event of events) {
+			if (event.graph_id !== graphId || event.action === "loop.transition") continue;
+			const ref = byId.get(event.id);
+			if (ref === undefined) continue;
+			const citing = transitions.filter((t) => t.evidence_refs.includes(ref));
+			const earlier = citing.some((t) => {
+				if (typeof event.seq === "number" && typeof t.seq === "number") return event.seq < t.seq;
+				if (event.ts !== undefined) {
+					const receiptMs = Date.parse(event.ts);
+					const landingMs = Date.parse(t.wall_ts);
+					if (Number.isFinite(receiptMs) && Number.isFinite(landingMs)) return receiptMs <= landingMs;
+				}
+				return true;
+			});
+			if (earlier) resolved.add(ref);
+		}
+		return resolved;
 	}
 
 	/**
@@ -320,10 +345,8 @@ export class GpcRuntime {
 				await this.deps.exportSpans(spans);
 				for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
 			} catch {
-				this.deps.log(`continuum: graph ${graphId} attempt spans not exported; retried on next sync`);
+				return this.syncFailed(graphId, "span-export");
 			}
-		} else {
-			for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
 		}
 		for (const fold of folds.values()) {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };

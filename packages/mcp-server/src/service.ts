@@ -4131,6 +4131,8 @@ export class Substrate {
 	 */
 	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
 		const continuum = this.continuum;
+		const invalidEvent = (payload?: unknown): SubstrateEvent => ({ id: "", ts: new Date().toISOString(), surface: "", kind: "note", summary: "", session_id: null, graph_id: null, node_id: null, repo: null, prev: null, hash: "", payload: (payload ?? {}) as Record<string, unknown> }) as unknown as SubstrateEvent;
+		if (continuum?.mode === "enforce" && (input === null || typeof input !== "object" || Array.isArray(input))) return { event: invalidEvent(), stored: false, error: "continuum: invalid-event: event input must be an object" };
 		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
 		if (continuum?.mode === "enforce" && judged === null) {
 			if (couldBeLoopTransition(input)) {
@@ -4144,7 +4146,7 @@ export class Substrate {
 			}
 		}
 		if (continuum === null || judged === null) return this.emitUngated(input, options);
-		if ("problem" in judged) return { event: judged.event, stored: false, error: judged.problem };
+		if ("problem" in judged) return { event: typeof judged.event?.id === "string" && typeof judged.event?.hash === "string" && judged.event.id !== "" ? judged.event : invalidEvent((judged.event as { payload?: unknown } | null)?.payload), stored: false, error: judged.problem };
 		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
 		return continuum.turn(judged.graphId, async () => {
 			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
@@ -4169,8 +4171,9 @@ export class Substrate {
 				for (const event of events) {
 					const payload = event.payload;
 					if (payload?.["action"] !== "loop.transition") continue;
-					const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value : null);
-					const node_id = text(payload["node_id"]) ?? event.id;
+					const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
+					if (text(payload["node_id"]) === null) continue;
+					const node_id = text(payload["node_id"]) as string;
 					const base = { key: text(payload["idempotency_key"]) ?? event.id, node_id, from_state: text(payload["from_state"]) ?? "", to_state: text(payload["to_state"]) ?? "" };
 					const candidate = transitionFromPayload(payload);
 					// Report what the fold cannot read or must not fold under the column graph, instead of dropping/misfolding it (shadow is enforce's pre-flight).
@@ -4183,7 +4186,7 @@ export class Substrate {
 			receiptEvents: async (ids) => {
 				if (this.greptime === null) throw new Error("the ledger is not configured");
 				const rows = await this.greptime.eventsByIds(ids, true);
-				return rows.map((row) => rowToEvent(row)).map((event) => ({ id: event.id, graph_id: event.graph_id, action: typeof event.payload?.["action"] === "string" ? event.payload["action"] : null }));
+				return rows.map((row) => rowToEvent(row)).map((event) => ({ id: event.id, graph_id: event.graph_id, action: typeof event.payload?.["action"] === "string" ? event.payload["action"] : null, seq: typeof (event as { seq?: unknown }).seq === "number" ? (event as { seq: number }).seq : undefined, ts: event.ts }));
 			},
 			// The required record writes to the local warehouse only, never a hosted read copy.
 			ledger: createGpcLedger(createDatabendClient(this.config.databend, { fetch: this.databendFetch }), this.config.databend?.database),
@@ -4192,7 +4195,7 @@ export class Substrate {
 			log: (line) => process.stderr.write(`[substrate] ${line}\n`),
 			alert: (graphId, nodeId, store) => {
 				process.stderr.write(`[substrate] continuum: node ${nodeId} of graph ${graphId} has diverged in the ${store}\n`);
-				void this.emit({ surface: "substrate", kind: "warning", summary: `continuum: node ${nodeId} diverged in the ${store}`, session_id: `continuum:${graphId}`, graph_id: graphId, payload: { action: "continuum.diverged", node_id: nodeId, store } }).catch(() => {});
+				void this.emit({ surface: "substrate", kind: "warning", summary: `continuum: node ${nodeId} diverged in the ${store}`, session_id: `continuum:${graphId}`, graph_id: graphId, payload: { action: "continuum.diverged", node_id: nodeId, store } }).catch(() => process.stderr.write(`[substrate] continuum: diverged warning event for node ${nodeId} of graph ${graphId} could not be stored\n`));
 			},
 		});
 		runtime.start();
@@ -4884,8 +4887,8 @@ export class Substrate {
 		// Default callers keep the at-cap signal (truncated at exactly `pages` full pages, as before this probe existed).
 		// Only a caller that opts in probes one row past the cap: exactly `pages` full pages may be the whole history.
 		if (!probeExactCap) return { events, truncated: true };
-		if (rawAfter === undefined) return { events, truncated: true };
-		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after: rawAfter });
+		if (after === undefined) return { events, truncated: true };
+		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after });
 		return { events, truncated: extra.length > 0 };
 	}
 
@@ -6097,7 +6100,7 @@ export class Substrate {
 		if (continuum?.mode !== "enforce") return write(inputs);
 		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
 		// The judged snapshots replace the caller's inputs below, so the payload checked is the payload written.
-		const gated: EventInput[] = [...inputs];
+		const gated: EventInput[] = inputs.map((input) => { try { return structuredClone(input); } catch { return input; } });
 		for (const [index, input] of inputs.entries()) {
 			const judged = judgeTransition(input);
 			if (judged === null) {
@@ -6112,16 +6115,11 @@ export class Substrate {
 			if (items === undefined) byGraph.set(judged.graphId, [{ index, candidate: judged.candidate }]);
 			else items.push({ index, candidate: judged.candidate });
 		}
-		if (byGraph.size === 0) return write(inputs);
+		if (byGraph.size === 0) return write(gated);
 		const checked = async (): Promise<EmitBatchResult> => {
 			for (const [graphId, items] of byGraph) {
 				const entries = batchReceipts?.get(graphId) ?? [];
-				const perCandidate = items.map((item) => {
-					const input = inputs[item.index];
-					const session = normalizeIdentifier((input as EventInput | null | undefined)?.session_id) ?? null;
-					const surface = String((input as EventInput | null | undefined)?.surface);
-					return new Set(entries.filter((entry) => entry.index < item.index && entry.session === session && entry.surface === surface).map((entry) => entry.ref));
-				});
+				const perCandidate = items.map((item) => new Set(entries.filter((entry) => entry.index < item.index).map((entry) => entry.ref)));
 				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate), perCandidate);
 				if (refused === null) continue;
 				const index = items[refused.index]?.index ?? 0;
@@ -9203,7 +9201,7 @@ export class Substrate {
 			return continuum.turn(graphId, async () => {
 				const refused = await continuum.refusal(graphId, [candidate]);
 				// Ledger/history outages are transient (retry); machine refusals are deterministic — dead-letter now.
-				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" || refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
+				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" ? "held" : refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
 				const delivery = await this.writeBufferedEvent(greptime, event);
 				if (delivery === "delivered") {
 					this.noteDocsCanary(event);

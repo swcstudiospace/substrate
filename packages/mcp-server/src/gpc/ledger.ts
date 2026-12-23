@@ -52,7 +52,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		}
 		// Existing tables predate seq: add it (best effort — a store that refuses the alter keeps working, heads then fall back to at/key there).
 		const altered = await run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seq BIGINT DEFAULT 0`);
-		seqAvailable = altered.ok;
+		if (altered.ok) seqAvailable = true;
 		ready = true;
 		return { ok: true, value: undefined };
 	};
@@ -62,34 +62,39 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (records.length === 0) return { ok: true, value: [] };
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
-			// UNIQUE KEY is on id alone, across graphs: known-ness is by id (with its graph), never filtered by this
-			// call's graphs — an id stored under another graph is a collision for this graph, not a settled replay.
-			const selectKnown = () => run(`SELECT id, graph_id FROM ${table} WHERE id IN (${records.map((record) => literal(record.id)).join(", ")})`);
-			const stored = await selectKnown();
-			if (!stored.ok) return stored;
-			const knownGraph = new Map(stored.value.map((row) => [String(row["id"]), String(row["graph_id"])]));
-			const seen = new Set<string>();
-			const fresh: GpcRecord[] = [];
-			for (const record of records) {
-				if (seen.has(record.id)) {
-					if (fresh.some((r) => r.id === record.id && r.graph_id !== record.graph_id)) return { ok: false, reason: `ledger id ${record.id} appears under two graphs in one append` };
-					continue;
+			const CHUNK = 200;
+			const seenGraph = new Map<string, string>();
+			const added: string[] = [];
+			for (let offset = 0; offset < records.length; offset += CHUNK) {
+				const chunk = records.slice(offset, offset + CHUNK);
+				const selectKnown = () => run(`SELECT id, graph_id FROM ${table} WHERE id IN (${chunk.map((record) => literal(record.id)).join(", ")})`);
+				const stored = await selectKnown();
+				if (!stored.ok) return stored;
+				const knownGraph = new Map(stored.value.map((row) => [String(row["id"]), String(row["graph_id"])]));
+				const fresh: GpcRecord[] = [];
+				for (const record of chunk) {
+					const prior = seenGraph.get(record.id);
+					if (prior !== undefined) {
+						if (prior !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} appears under two graphs in one append` };
+						continue;
+					}
+					seenGraph.set(record.id, record.graph_id);
+					const owner = knownGraph.get(record.id);
+					if (owner === undefined) fresh.push(record);
+					else if (owner !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} is already stored under graph ${owner}` };
 				}
-				seen.add(record.id);
-				const owner = knownGraph.get(record.id);
-				if (owner === undefined) fresh.push(record);
-				else if (owner !== record.graph_id) return { ok: false, reason: `ledger id ${record.id} is already stored under graph ${owner}` };
+				if (fresh.length === 0) continue;
+				const at = now().toISOString();
+				const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, r.seq ?? 0].map(literal).join(", ")})`);
+				const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
+				if (!written.ok) {
+					const raced = await selectKnown();
+					if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) continue;
+					return written;
+				}
+				added.push(...fresh.map((record) => record.id));
 			}
-			if (fresh.length === 0) return { ok: true, value: [] };
-			const at = now().toISOString();
-			const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, r.seq ?? 0].map(literal).join(", ")})`);
-			const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
-			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
-			// A peer publisher won the race and the unique key refused ours: settled only if every fresh id is now
-			// stored under this record's own graph.
-			const raced = await selectKnown();
-			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) return { ok: true, value: [] };
-			return written;
+			return { ok: true, value: added };
 		},
 		async heads(graphId, options) {
 			if (options?.ensure !== false) {
@@ -102,7 +107,6 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
 			let rows = seqAvailable ? await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`) : await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok && seqAvailable) {
-				seqAvailable = false;
 				rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			}
 			if (!rows.ok) return rows;
