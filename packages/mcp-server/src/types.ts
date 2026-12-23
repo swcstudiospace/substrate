@@ -58,6 +58,9 @@ export const SURFACES = [
 	"rivet-agentos",
 	"zcode",
 	...SWARM_SURFACES,
+	// Claude Duet, after the swarm block so earlier positions never move. See
+	// docs/duet-surface.md.
+	"duet",
 	// Phase 17 (2026-10-08 operator decision): host jobs (anchor, skills sync,
 	// dispatcher) emit under this reviewed system surface with payload.runtime
 	// naming the job. EVENT_KINDS is unchanged. See docs/event-vocabulary.md.

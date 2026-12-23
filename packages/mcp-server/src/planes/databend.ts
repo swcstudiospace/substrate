@@ -67,6 +67,8 @@ export type WarehouseHitKind = (typeof WAREHOUSE_HIT_KINDS)[number];
 export interface WarehouseSearchOptions {
 	surface?: string;
 	kind?: WarehouseHitKind;
+	/** Caller deadline (F-6): aborts the in-flight statement when the plane deadline fires, instead of leaking it in the background. */
+	signal?: AbortSignal;
 }
 
 /** A runtime `kind` value clamped to the closed set: anything else (an untyped caller passing junk) is no filter, the way `clampSearchLimit` treats a bad limit. */
@@ -107,13 +109,13 @@ export interface DatabendClient {
 	/** Whether `DATABEND_URL` is set. When false every call answers `not-configured` and sends nothing. */
 	readonly configured: boolean;
 	/** One SQL read against the warehouse, parsed to rows by the wire schema names. */
-	query(sql: string, timeoutMs?: number): ReturnType<typeof queryWorker>;
+	query(sql: string, timeoutMs?: number, signal?: AbortSignal): ReturnType<typeof queryWorker>;
 	/** `SELECT version()`; on success the version and latency are cached for `snapshot()`. */
 	probe(timeoutMs?: number): ReturnType<typeof probeWorker>;
 	/** A text search over the memory, resource, doc and event tables; the limit is clamped to 1..50. */
 	search(text: string, limit?: number, opts?: WarehouseSearchOptions): SearchWorkerResult;
 	/** Per-table row counts and newest `ingested_at` over every warehouse table. */
-	coverage(): ReturnType<typeof coverageWorker>;
+	coverage(signal?: AbortSignal): ReturnType<typeof coverageWorker>;
 	snapshot(): DatabendSnapshot;
 }
 
@@ -427,50 +429,66 @@ interface DatabendState {
 
 type Sent = { ok: true; rows: DatabendRow[]; latencyMs: number } | { ok: false; reason: DatabendReason };
 
-async function sendQuery(state: DatabendState, sql: string, timeoutMs: number): Promise<Sent> {
+async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, signal?: AbortSignal): Promise<Sent> {
 	const config = state.config;
 	if (config === null) return { ok: false, reason: "not-configured" };
+	// An already-aborted caller (or plane deadline) never sends a request: the abort listener below would never fire for it.
+	if (signal?.aborted) return { ok: false, reason: "timeout" };
 	const started = state.now();
-	// One deadline for the whole result, every page included.
-	const signal = AbortSignal.timeout(timeoutMs);
 	const headers = { accept: "application/json", authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}` };
 	let response: Response;
+	// The caller's deadline aborts the in-flight request itself, not only the caller's race (F-6). The timer and
+	// listener stay armed until the body is read, so a response that stalls after its headers is still cut at timeoutMs.
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const onAbort = (): void => controller.abort();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		response = await state.fetchImpl(`${config.url}/v1/query/`, {
-			method: "POST",
-			headers: { ...headers, "content-type": "application/json" },
-			body: JSON.stringify({ sql }),
-			signal,
-		});
-	} catch (cause) {
-		return { ok: false, reason: classifyThrown(cause) };
+		try {
+			response = await state.fetchImpl(`${config.url}/v1/query/`, {
+				method: "POST",
+				headers: {
+					accept: "application/json",
+					"content-type": "application/json",
+					authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
+				},
+				body: JSON.stringify({ sql }),
+				signal: controller.signal,
+			});
+		} catch (cause) {
+			return { ok: false, reason: classifyThrown(cause) };
+		}
+		const latencyMs = Math.max(0, state.now() - started);
+		if (!response.ok) {
+			if (response.status === 401) return { ok: false, reason: "auth" };
+			if (response.status === 403) return { ok: false, reason: "auth" };
+			if (response.status > 499) return { ok: false, reason: "unavailable" };
+			return { ok: false, reason: "bad-response" };
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch {
+			if (controller.signal.aborted || signal?.aborted) return { ok: false, reason: "timeout" };
+			return { ok: false, reason: "bad-response" };
+		}
+		try {
+			body = await followDatabendPages(body, async (path) => {
+				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal });
+				if (!page.ok) throw new Error(`databend page http ${page.status}`);
+				return page.json();
+			});
+		} catch (cause) {
+			return { ok: false, reason: classifyThrown(cause) };
+		}
+		const rows = parseQueryRows(body);
+		if (rows === null) return { ok: false, reason: "bad-response" };
+		state.lastLatencyMs = latencyMs;
+		return { ok: true, rows, latencyMs };
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
 	}
-	if (!response.ok) {
-		if (response.status === 401) return { ok: false, reason: "auth" };
-		if (response.status === 403) return { ok: false, reason: "auth" };
-		if (response.status > 499) return { ok: false, reason: "unavailable" };
-		return { ok: false, reason: "bad-response" };
-	}
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch {
-		return { ok: false, reason: "bad-response" };
-	}
-	try {
-		body = await followDatabendPages(body, async (path) => {
-			const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal });
-			if (!page.ok) throw new Error(`databend page http ${page.status}`);
-			return page.json();
-		});
-	} catch (cause) {
-		return { ok: false, reason: classifyThrown(cause) };
-	}
-	const rows = parseQueryRows(body);
-	if (rows === null) return { ok: false, reason: "bad-response" };
-	const latencyMs = Math.max(0, state.now() - started);
-	state.lastLatencyMs = latencyMs;
-	return { ok: true, rows, latencyMs };
 }
 
 function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number {
@@ -479,8 +497,8 @@ function timeoutFor(state: DatabendState, timeoutMs: number | undefined): number
 	return 4000;
 }
 
-async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number) {
-	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs));
+async function queryWorker(state: DatabendState, sql: string, timeoutMs?: number, signal?: AbortSignal) {
+	const sent: Sent = await sendQuery(state, sql, timeoutFor(state, timeoutMs), signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	return { ok: true as const, rows: sent.rows };
 }
@@ -503,7 +521,7 @@ async function probeWorker(state: DatabendState, timeoutMs?: number) {
 async function searchWorker(state: DatabendState, text: string, limit?: number, opts?: WarehouseSearchOptions) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
 	if (text.trim() === "") return { ok: true as const, hits: [] as WarehouseHit[] };
-	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database, opts), state.config.timeoutMs);
+	const sent: Sent = await sendQuery(state, buildSearchSql(text, limit, state.database, opts), state.config.timeoutMs, opts?.signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const hits: WarehouseHit[] = sent.rows.map((row) => ({
 		kind: textOf(row.kind),
@@ -517,9 +535,9 @@ async function searchWorker(state: DatabendState, text: string, limit?: number, 
 	return { ok: true as const, hits };
 }
 
-async function coverageWorker(state: DatabendState) {
+async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
-	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), state.config.timeoutMs);
+	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), state.config.timeoutMs, signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const tables: WarehouseTableCoverage[] = sent.rows.map((row) => ({
 		table: textOf(row.table_name),
@@ -530,15 +548,17 @@ async function coverageWorker(state: DatabendState) {
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
 	for (const view of WH_VIEWS) {
-		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs);
+		if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
+		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs, signal);
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
 	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
-	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs);
+	if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
+	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs, signal);
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
-	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs);
+	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs, signal);
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
@@ -559,10 +579,10 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 	};
 	return {
 		configured: config !== null,
-		query: (sql, timeoutMs) => queryWorker(state, sql, timeoutMs),
+		query: (sql, timeoutMs, signal) => queryWorker(state, sql, timeoutMs, signal),
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
 		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
-		coverage: () => coverageWorker(state),
+		coverage: (signal) => coverageWorker(state, signal),
 		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
 	};
 }

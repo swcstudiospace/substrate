@@ -290,3 +290,38 @@ export function makeDragonflyProbe(
 		return probeDragonflyReadiness(deps, config);
 	};
 }
+
+/**
+ * XFD-24: whether the cache can be trusted with the counters it holds (cache generations and admission buckets). Only
+ * `noeviction` proves it (admission buckets carry a TTL, so `volatile-*` can evict them). Dragonfly has no such setting; its INFO reports `noeviction` for a plain store
+ * and `eviction` under `--cache_mode`, where any key may go. See ADR 0012 and ADR 0027.
+ */
+export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
+
+/** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. */
+export function counterInvariant(infoMemory: string | null): CounterInvariant {
+	const fields = infoFields(infoMemory, ["maxmemory_policy", "cache_mode"]);
+	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says. Any non-store mode is evicting.
+	const cacheMode = fields.get("cache_mode")?.toLowerCase();
+	if (cacheMode !== undefined && cacheMode !== "" && cacheMode !== "store") return "evicts-counters";
+	const policy = fields.get("maxmemory_policy")?.toLowerCase();
+	if (policy === undefined || policy === "") return "unproven";
+	// Admission buckets carry a TTL (PEXPIRE in admission.ts), so volatile-* can evict them under memory pressure; only noeviction proves every counter survives (F-11).
+	return policy === "noeviction" ? "proven" : "evicts-counters";
+}
+
+/** Null lets the server boot. Only `enforce` with counters on the cache can refuse, and only `proven` satisfies it. */
+export function counterGateRefusal(input: { gate: "off" | "enforce"; countersOnCache: boolean; invariant: CounterInvariant }): Exclude<CounterInvariant, "proven"> | null {
+	if (input.gate !== "enforce" || !input.countersOnCache || input.invariant === "proven") return null;
+	return input.invariant;
+}
+
+/** One `INFO memory` read under the command deadline, or null when it cannot be had. */
+export async function readInfoMemory(redis: CacheRedis | null, commandTimeoutMs: number = COMMAND_TIMEOUT_MS): Promise<string | null> {
+	if (typeof redis?.info !== "function") return null;
+	try {
+		return await bounded(redis.info("memory"), commandTimeoutMs);
+	} catch {
+		return null;
+	}
+}

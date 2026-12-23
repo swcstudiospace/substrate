@@ -62,7 +62,8 @@ interface Scenario extends Script {
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 const LEASE_ID = /^lse_[0-9a-f]{32}$/;
 const normalizeParam = (value: unknown): unknown => (typeof value === "string" && LEASE_ID.test(value) ? "lse_<id>" : value);
-const shape = (value: unknown): unknown => JSON.parse(JSON.stringify(value).replace(/lse_[0-9a-f]{32}/g, "lse_<id>"));
+/** Makes two runs comparable: lease ids are random, and `expires_in_seconds` counts down from the wall clock, so two calls can straddle a second. */
+const shape = (value: unknown): unknown => JSON.parse(JSON.stringify(value).replace(/lse_[0-9a-f]{32}/g, "lse_<id>").replace(/"expires_in_seconds":\d+/g, '"expires_in_seconds":0'));
 
 function kindOf(text: string): Kind {
 	if (text.startsWith("select")) return "select";

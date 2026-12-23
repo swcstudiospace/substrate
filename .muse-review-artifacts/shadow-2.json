@@ -1,22 +1,20 @@
 {
-  "briefHash": "0ce22a2dcb4dd26374a67486c13fc2e749f5c9b9b2504c099318182f4ddb59ad",
+  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
   "verdict": {
-    "briefHash": "0ce22a2dcb4dd26374a67486c13fc2e749f5c9b9b2504c099318182f4ddb59ad",
+    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
     "repo": "swcstudiospace/substrate",
-    "pr": 473,
-    "headSha": "f0caeb0672714497633af491e0e22ed6a0127f2e",
+    "pr": 467,
+    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 1,
+      "openMajors": 1,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -26,17 +24,19 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 473,
-        "headSha": "f0caeb0672714497633af491e0e22ed6a0127f2e",
+        "pr": 467,
+        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
         "kind": "security",
-        "severity": "minor",
+        "severity": "major",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/planes/databend.ts"
+          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
+          "lineStart": 87,
+          "side": "RIGHT"
         },
-        "title": "Databend server-controlled next_uri can point to /v1/query/<other-id>/... (only the /final terminator is bound to the first page's query id, and queryId is itself learned from the first attacker-contr",
-        "body": "Databend server-controlled next_uri can point to /v1/query/<other-id>/... (only the /final terminator is bound to the first page's query id, and queryId is itself learned from the first attacker-controlled next_uri), yet every follow-up GET carries the query's Basic Authorization header to that path on the configured host. A malicious or compromised Databend endpoint (or MITM if config.url is http) answering the initial POST with Running and such a next_uri causes the MCP server / scripts to issue authenticated GETs for another query id's pages, leaking the stored credentials to any proxy/logging on that path and returning another query's rows as if they were this query's result; the loosened databendOp regex (matching /v1/query/ anywhere, e.g. /health/v1/query/) further classifies such non-query-API paths as 'query', defeating any op-based gate/audit that keys on it.\n\nChain: 1) Attacker controls/compromises the Databend HTTP endpoint (or its response) for POST /v1/query/. 2) Response: state=Running, next_uri=/v1/query/<victim-query-id>/page/1 (or .../final-shape paths inserted mid-chain). 3) resolveDatabendNextUri only checks the /v1/query/ prefix, not that the id equals this query's id (this id is never read from the first response — queryId is harvested from the first next_uri itself), so the check passes. 4) followDatabendPages fetches `${config.url}${path}` with the Basic Authorization header (same headers object as the POST, now shared across all pages and a single AbortSignal). 5) Cross-query data is spliced into `data` and returned as this query's rows; credentials are disclosed to whatever serves/logs that path, and databendOp(/health/v1/query/, /foo/v1/query/bar) now labels non-query paths 'query', masking the diversion in coverage/audit.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal in same diff: resolveDatabendNextUri enforces only the /v1/query/ prefix while followDatabendPages derives queryId from the first next_uri and reuses the POST Authorization header for every page GET\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
+        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
+        "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
         "disposition": {
           "status": "open",
           "round": 2
@@ -49,7 +49,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 4 files"
+        "detail": "7 parts across 36 files"
       },
       {
         "stage": "ember",
@@ -64,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -74,12 +74,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -183,32 +183,30 @@
         }
       ]
     },
-    "synthesisAt": 1798035166707,
-    "signature": "cc6e183ad9d0d2a9b159bbbf8d84f3c9dd2393a317b49680b626e82f2a434e65"
+    "synthesisAt": 1798034202910,
+    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 4,
-    "openNits": 0,
+    "openMajors": 5,
+    "openMinors": 6,
+    "openNits": 1,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -227,26 +225,31 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
-    "agreed": [],
-    "panelOnly": [
-      "packages/mcp-server/src/planes/databend.ts|security|Databend server-controlled next_uri can point to /v1/query/<other-id>/... (only the /final terminator is bound to the fi"
+    "agreed": [
+      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
     ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planes/databend.ts|correctness|Non-final next_uri query-id switch is not checked: queryId is only updated when null and never compared for fetched page",
-      "packages/mcp-server/src/planes/databend.ts|correctness|resolveDatabendNextUri only accepts paths starting exactly with /v1/query/, rejecting next_uri values that include the c",
-      "packages/mcp-server/src/planes/databend.ts|runtime|data.push(...next.data) spreads the whole page as call arguments; V8 throws RangeError (Maximum call stack size exceeded",
-      "packages/mcp-server/src/planes/databend.ts|security|Page fetches use fetch's default redirect handling at all three call sites (databend.ts sendQuery, databend-sync.ts quer",
-      "packages/mcp-server/src/planes/databend.ts|security|followDatabendPages binds only the terminal /final to a query id: queryId is adopted from the first fetched page pathnam",
-      "scripts/databend-sync.ts|correctness|DatabendSync now requires body.state === 'Succeeded' and array schema/data and throws on any non-object, whereas the pri"
+      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
+      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
+      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
+      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
+      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
+      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
+      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
+      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
+      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
+      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
     ]
   },
   "perLens": [
@@ -274,9 +277,9 @@
     {
       "lens": "security",
       "raised": 1,
-      "matched": 0,
-      "precision": 0,
-      "recall": 0
+      "matched": 1,
+      "precision": 1,
+      "recall": 0.08333333333333333
     },
     {
       "lens": "adversary",
@@ -287,7 +290,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-473-f0caeb067271",
+    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

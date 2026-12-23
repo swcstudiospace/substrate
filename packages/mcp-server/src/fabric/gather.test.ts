@@ -93,6 +93,47 @@ function rowOf(facts: FabricFacts, resource: string) {
 }
 
 describe("gatherFabricFacts", () => {
+	test("a gathered plane with a null snapshot still gets a showback row with unmeasured counts, served by status too", async () => {
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({ qdrant: null, redpanda: { mode: "shadow", probe: "ok", lastCall: "ok", breaker: "closed", succeeded: 2, failed: 1, skipped: 9 } }) }));
+		expect(facts.showback).toEqual([
+			{ plane: "qdrant", requests: null, bytesIn: null, bytesOut: null, priced: false },
+			{ plane: "redpanda", requests: 3, bytesIn: null, bytesOut: null, priced: false },
+		]);
+		expect(buildFabricStatus(facts).showback).toEqual(facts.showback);
+	});
+
+	test("a prototype-built snapshot map and an undefined-valued entry still get plane and showback rows", async () => {
+		const proto = { qdrant: { mode: "shadow" as const, probe: "ok" as const, lastCall: "ok" as const, breaker: "closed" as const, succeeded: 2, failed: 1, skipped: 9 } };
+		const map = Object.create(proto) as Record<string, unknown>;
+		map.redpanda = undefined;
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => map as never }));
+		expect(facts.planes?.map((row) => row.resource)).toEqual(["qdrant", "redpanda"]);
+		expect(facts.showback).toEqual([
+			{ plane: "qdrant", requests: 3, bytesIn: null, bytesOut: null, priced: false },
+			{ plane: "redpanda", requests: null, bytesIn: null, bytesOut: null, priced: false },
+		]);
+	});
+
+	test("a null plane snapshot map reads as not gathered, like an absent source, instead of throwing", async () => {
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => null as never }));
+		expect(facts.planes).toBeUndefined();
+		expect(facts.showback).toBeUndefined();
+		expect("showback" in facts).toBe(false);
+		expect(buildFabricStatus(facts).showback).toBeUndefined();
+	});
+
+	test("a gathered empty plane snapshot map still carries showback: [] (absence means not gathered)", async () => {
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
+		expect(facts.planes).toEqual([]);
+		expect(facts.showback).toEqual([]);
+		// Status keeps its pre-existing contract: `planes` is omitted unless non-empty, so
+		// presence of `planes` cannot be misread by existing consumers as a gathered signal.
+		// `showback` (new in phase 137) carries the gathered-empty [].
+		expect(buildFabricStatus(facts).planes).toBeUndefined();
+		expect("planes" in buildFabricStatus(facts)).toBe(false);
+		expect(buildFabricStatus(facts).showback).toEqual([]);
+	});
+
 	test("every plane that answers reports its real state", async () => {
 		const facts = await gatherFabricFacts(sources());
 		expect(facts.checkedAt).toBe(NOW);
@@ -194,6 +235,23 @@ describe("gatherFabricFacts", () => {
 	test("an open TEI breaker makes the row unavailable even though the last probe answered", async () => {
 		const facts = await gatherFabricFacts(sources({ snapshot: () => ({ ...snapshot(), breakers: { ...snapshot().breakers, tei: { state: "open" } } }) }));
 		expect(rowOf(facts, "tei").state).toBe("unavailable");
+	});
+
+	test("hindsight and lightrag endpoint classes from config reach the facts (loopback is not unknown egress)", async () => {
+		const base = sources();
+		const facts = await gatherFabricFacts({ ...base, config: { ...base.config, hindsightEndpoint: "loopback", lightragEndpoint: "loopback" } });
+		expect(facts.hindsightEndpoint).toBe("loopback");
+		expect(facts.lightragEndpoint).toBe("loopback");
+		const { residencyInventory } = await import("./governance.ts");
+		expect(residencyInventory(facts).find((row) => row.resource === "hindsight")?.egress).toBe("none-loopback");
+		expect(residencyInventory(facts).find((row) => row.resource === "lightrag")?.egress).toBe("none-loopback");
+		const absent = await gatherFabricFacts(sources());
+		expect(absent.hindsightEndpoint).toBeUndefined();
+		expect(absent.lightragEndpoint).toBeUndefined();
+		// Configured but unclassified (null class from an unparseable/absent URL): unknown, never unconfigured/direct.
+		const unclassified = await gatherFabricFacts({ ...base, config: { ...base.config, hindsightEndpoint: null, lightragEndpoint: null } });
+		expect(residencyInventory(unclassified).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(residencyInventory(unclassified).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 	});
 
 	test("an unconfigured TEI is unconfigured and has no detail", async () => {

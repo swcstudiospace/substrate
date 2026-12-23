@@ -9,12 +9,18 @@
  * there was nothing to do), 1 otherwise. Missing config exits 2 with usage
  * and sends nothing — the keypair is only ever a path on a CLI argv. A
  * `SOLANA_RPC_URL` the devnet guard refuses exits 2 the same way.
+ *
+ * With `SUBSTRATE_NATS` not off the job also publishes one `fabric.ledger.anchor.*`
+ * envelope per hour (XFD-66), straight to the plane: it holds no outbox, so an
+ * envelope the broker did not take is logged and lost, and the anchors row stays
+ * the record. An unreachable broker never stops an anchor.
  */
 import { createRpc, execFileRunner, isClosed } from "@substrate/ledger";
 import { ANCHOR_USAGE, UsageError, parseAnchorArgs, runAnchorJob } from "./anchor.ts";
 import type { AnchorCliOptions } from "./anchor.ts";
 import { loadConfig } from "./config.ts";
 import { GreptimeClient, INGEST_LAG_MS } from "./greptime.ts";
+import { startNatsPlane } from "./planes/nats.ts";
 import { Substrate } from "./service.ts";
 
 /** Devnet reads: one slow call each, three tries, room to breathe between. */
@@ -48,16 +54,29 @@ const greptime = new GreptimeClient(config.greptime);
 const substrate = new Substrate(config, { greptime });
 const rpc = createRpc({ url: rpcUrl, timeoutMs: RPC_TIMEOUT_MS, attempts: RPC_ATTEMPTS, backoffMs: RPC_BACKOFF_MS });
 
-const result = await runAnchorJob({
-	greptime,
-	substrate,
-	runner: execFileRunner,
-	rpc,
-	env: { rpcUrl, keypairPath, pubkey, cli },
-	options: flags,
-	// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
-	onAnchored: async () => {
-		await substrate.exportMemoryCapsule();
-	},
-});
+const { nats, natsUrl } = config.fabricDataplane;
+const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl }).catch(() => null);
+if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
+
+let result: Awaited<ReturnType<typeof runAnchorJob>>;
+try {
+	result = await runAnchorJob({
+		greptime,
+		substrate,
+		runner: execFileRunner,
+		rpc,
+		env: { rpcUrl, keypairPath, pubkey, cli },
+		options: flags,
+		// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
+		onAnchored: async () => {
+			await substrate.exportMemoryCapsule();
+		},
+		...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
+	});
+} catch {
+	await plane?.close().catch(() => undefined);
+	process.stderr.write("[anchor] job failed before completing\n");
+	process.exit(1);
+}
+await plane?.close().catch(() => undefined);
 process.exit(result.code);
