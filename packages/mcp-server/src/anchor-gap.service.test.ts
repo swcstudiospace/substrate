@@ -77,6 +77,23 @@ describe("anchor gap on the fabric status", () => {
 		expect(await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))])).toEqual(["not-published", "announced"]);
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([20]);
 	});
+	test("a newer gap arriving after other work is still published, and a clear lets the same gap announce again", async () => {
+		const substrate = await substrateWith(561, "shadow");
+		const base = await statusOf(substrate);
+		const row = base.anchor;
+		if (row === undefined) throw new Error("the fixture has no anchor row");
+		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		const first = substrate.announceAnchorGap(mk(10));
+		await Promise.resolve();
+		const second = substrate.announceAnchorGap(mk(20));
+		const outcomes = await Promise.all([first, second]);
+		// The older call may publish before the newer arrives or be superseded by it; the newest gap must never be dropped.
+		expect(outcomes[1]).toBe("announced");
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toContain(20);
+		expect(await substrate.announceAnchorGap({ ...base, anchor: undefined })).toBe("none");
+		expect(await substrate.announceAnchorGap(mk(20))).toBe("announced");
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours).at(-1)).toBe(20);
+	});
 	test("a broker that is down is tried again on the next read", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const status = await statusOf(substrate);

@@ -6,6 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
 import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
@@ -89,6 +90,9 @@ describe("classifyEndpoint for the report-only planes", () => {
 				expect(() => classifyEndpoint(plane, url, LISTED)).toThrow("no classifiable host:port target");
 			}
 		}
+		// A null cast by a caller is targetless too: the report-only planes still refuse, never `direct`.
+		expect(() => classifyEndpoint("hindsight", null as never, LISTED)).toThrow("no classifiable host:port target");
+		expect(() => classifyEndpoint("lightrag", null as never, LISTED)).toThrow("no classifiable host:port target");
 		// Enforce-checked planes keep their fail-closed `direct` for the same URLs.
 		expect(classifyEndpoint("postgres", "not a url", LISTED)).toBe("direct");
 	});
@@ -249,6 +253,17 @@ describe("the cloud-tls class (XFD-21)", () => {
 				message = error instanceof Error ? error.message : "";
 			}
 			expect({ bad, message }).toEqual({ bad, message: "SUBSTRATE_DB_CLOUD_SUFFIXES: entry 2 is not a domain suffix of at least two labels" });
+		}
+	});
+});
+
+describe("the PGSERVICE refusal (config.ts)", () => {
+	test("a Postgres service env refuses an authoritative store only once a cloud suffix is listed", () => {
+		const pg = "postgres://127.0.0.1:5432/substrate";
+		for (const service of [{ PGSERVICE: "svc" }, { PGSERVICEFILE: "svc.ini" }]) {
+			expect(() => loadConfig({ SUBSTRATE_PG_URL: pg, SUBSTRATE_DB_CLOUD_SUFFIXES: "db.example.test", ...service })).toThrow("Postgres service file");
+			// With no suffix listed nothing changes, so a stray libpq service env var cannot refuse an existing boot.
+			expect(loadConfig({ SUBSTRATE_PG_URL: pg, ...service })).toBeDefined();
 		}
 	});
 });

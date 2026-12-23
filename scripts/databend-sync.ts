@@ -97,8 +97,7 @@ import recordedDdl from "./databend-ddl.recorded.json";
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
 export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 
-// The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
-
+// The local import above is load-bearing: the re-export below creates no local bindings, and the body uses EPOCH_ISO, IDENTIFIER, assertIdentifier, qualifiedTable and the row builders directly.
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
 export const DEDUPE_LIMIT = 200_000;
 export const DEFAULT_LIMIT = 500;

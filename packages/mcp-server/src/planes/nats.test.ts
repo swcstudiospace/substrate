@@ -120,6 +120,15 @@ describe("the pull bound", () => {
 	});
 });
 
+describe("lastOnSubject", () => {
+	test("is observed under its own op label, not pull", async () => {
+		const ops: string[] = [];
+		const plane = new NatsPlane({ mode: "enforce", port: new FakePort(), observe: (sample) => ops.push(sample.op) });
+		expect(await plane.lastOnSubject("fabric.a.b")).toEqual({ ok: true, value: null });
+		expect(ops).toEqual(["last"]);
+	});
+});
+
 describe("dedupe and subject validation", () => {
 	test("(c) the Nats-Msg-Id header equals the dedupeKey passed in", async () => {
 		const port = new FakePort();

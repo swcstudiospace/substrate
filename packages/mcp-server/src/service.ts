@@ -8555,12 +8555,13 @@ export class Substrate {
 		const seq = ++this.anchorGapSeq;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
 		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
-		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
+		// A clear takes effect at entry, not after waiting out an in-flight publish: bump the generation now so that publish cannot mark its gap announced afterwards, and clear the recorded gap even if a newer call supersedes this one.
+		if (alert === null && this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; }
+		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate from current state, so two gaps never publish concurrently and a failed in-flight publish is retried by the waiting caller instead of being reported from its snapshot.
 		while (this.anchorGapInFlight !== null) {
 			const inFlight = this.anchorGapInFlight;
-			const outcome = await inFlight.promise;
+			await inFlight.promise;
 			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
-			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "not-published" ? "not-published" : "already";
 		}
 		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
 		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "not-published";
@@ -8576,7 +8577,8 @@ export class Substrate {
 			let published: { ok: boolean };
 			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
 			if (!published.ok) return "not-published";
-			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
+			const current = this.anchorGapLatest;
+			if (this.anchorGapGeneration === generation && (current === null || current.seq <= seq || current.key === alert.dedupeKey)) this.announcedAnchorGap = alert.dedupeKey;
 			return "announced";
 		})();
 		this.anchorGapInFlight = { key: alert.dedupeKey, promise };

@@ -296,7 +296,7 @@ export class NatsPlane {
 			this.skipped += 1;
 			return { ok: false, reason: "off" };
 		}
-		return this.call("pull", () => this.port.lastOnSubject(subject), this.deadlineMs);
+		return this.call("last", () => this.port.lastOnSubject(subject), this.deadlineMs);
 	}
 
 	/** Probes the broker. Off never touches the port. */
@@ -342,7 +342,7 @@ export class NatsPlane {
 	}
 
 	/** Runs one port call under the breaker and the deadline, and records its outcome. */
-	private async call<T>(op: "publish" | "pull", work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
+	private async call<T>(op: "publish" | "pull" | "last", work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
 		if (!this.breaker.allow()) {
 			this.failed += 1;
 			this.observe?.({ plane: "nats", op, outcome: "open", durationMs: 0 });
