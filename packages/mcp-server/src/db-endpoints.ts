@@ -179,7 +179,7 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 	if ((plane === "hindsight" || plane === "lightrag") && (target === undefined || target.host === "" || target.port === "")) {
 		throw new Error(`${plane} endpoint has no classifiable host:port target`);
 	}
-	if (target === undefined) return "direct";
+	if (url === undefined || target === undefined) return "direct";
 	// A Postgres host redirect runs before the loopback shortcut: the URL hostname is not the peer, so loopback must not accept it.
 	let parsed: URL | undefined;
 	try {

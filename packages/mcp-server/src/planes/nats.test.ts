@@ -108,6 +108,7 @@ describe("the pull bound", () => {
 				await new Promise((resolve) => setTimeout(resolve, 120));
 				return [{ subject: "fabric.memory.write", payload: "{}", ack: async () => {} }];
 			},
+			lastOnSubject: async () => null,
 			probe: async () => {},
 			close: async () => {},
 		};

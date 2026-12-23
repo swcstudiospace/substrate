@@ -296,7 +296,7 @@ export class NatsPlane {
 			this.skipped += 1;
 			return { ok: false, reason: "off" };
 		}
-		return this.call(() => this.port.lastOnSubject(subject), this.deadlineMs);
+		return this.call("pull", () => this.port.lastOnSubject(subject), this.deadlineMs);
 	}
 
 	/** Probes the broker. Off never touches the port. */

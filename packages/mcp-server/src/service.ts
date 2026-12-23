@@ -79,7 +79,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -8536,6 +8536,14 @@ export class Substrate {
 
 	/** The dedupe key of the last anchor gap announced by this process. */
 	private announcedAnchorGap: string | null = null;
+	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
+	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published" | "already"> } | null = null;
+	/** The newest announceAnchorGap caller's gap key (null for a clear), recorded synchronously at entry so a publisher that has not yet reached the broker can be superseded by it. */
+	private anchorGapLatest: { seq: number; key: string | null } | null = null;
+	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
+	private anchorGapGeneration = 0;
+	/** Monotonic call sequence for announceAnchorGap: only the latest caller may publish after waiting out an in-flight publish. */
+	private anchorGapSeq = 0;
 
 	/**
 	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
@@ -8544,16 +8552,39 @@ export class Substrate {
 	 */
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
-		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more }, Date.parse(status.checkedAt));
-		if (alert === null) return "none";
+		const seq = ++this.anchorGapSeq;
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
+		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
+		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
+		while (this.anchorGapInFlight !== null) {
+			const inFlight = this.anchorGapInFlight;
+			const outcome = await inFlight.promise;
+			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
+			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "not-published" ? "not-published" : "already";
+		}
+		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
+		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "already";
+		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
-		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
-		this.announcedAnchorGap = alert.dedupeKey;
-		const published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey });
-		if (published.ok) return "announced";
-		this.announcedAnchorGap = null;
-		return "not-published";
+		const generation = this.anchorGapGeneration;
+		const promise = (async (): Promise<"announced" | "not-published" | "already"> => {
+			// Yield one tick before touching the broker so a concurrent newer caller (invoked synchronously right after this one) can supersede this gap and this stale publish never reaches the broker; a newer same-key caller does not supersede, it waits for this publish below.
+			await Promise.resolve();
+			const latest = this.anchorGapLatest;
+			if (latest !== null && latest.seq > seq && latest.key !== alert.dedupeKey) return "already";
+			let published: { ok: boolean };
+			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
+			if (!published.ok) return "not-published";
+			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
+			return "announced";
+		})();
+		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
+		try {
+			return await promise;
+		} finally {
+			if (this.anchorGapInFlight?.promise === promise) this.anchorGapInFlight = null;
+		}
 	}
 
 	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */

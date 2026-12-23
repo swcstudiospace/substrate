@@ -227,13 +227,19 @@ export class GpcRuntime {
 		const folders = new Map<string, GpcNodeFolder>();
 		for (const transition of ordered) {
 			let folder = folders.get(transition.node_id);
-			if (folder === undefined) folders.set(transition.node_id, (folder = new GpcNodeFolder(graphId, transition.node_id, resolved)));
+			if (folder === undefined) {
+				folder = new GpcNodeFolder(graphId, transition.node_id, resolved);
+				folders.set(transition.node_id, folder);
+			}
 			folder.apply(transition);
 		}
 		for (const [index, candidate] of candidates.entries()) {
 			if (stored.has(candidate.key)) continue;
 			let folder = folders.get(candidate.node_id);
-			if (folder === undefined) folders.set(candidate.node_id, (folder = new GpcNodeFolder(graphId, candidate.node_id, resolved)));
+			if (folder === undefined) {
+				folder = new GpcNodeFolder(graphId, candidate.node_id, resolved);
+				folders.set(candidate.node_id, folder);
+			}
 			const added = folder.apply(candidate);
 			if (added.length > 0) {
 				const found = added[0] as GpcRefusal;

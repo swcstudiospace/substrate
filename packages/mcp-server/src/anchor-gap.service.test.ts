@@ -18,6 +18,7 @@ const port: nats.NatsPort = {
 		sent.push(message);
 	},
 	pull: async () => [],
+	lastOnSubject: async () => null,
 	probe: async () => {},
 	close: async () => {},
 };
@@ -70,7 +71,9 @@ describe("anchor gap on the fabric status", () => {
 	test("a newer concurrent read supersedes an older gap waiting on the in-flight publish", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const base = await statusOf(substrate);
-		const mk = (gap: number) => ({ ...base, anchor: { ...base.anchor!, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		const row = base.anchor;
+		if (row === undefined) throw new Error("the fixture has no anchor row");
+		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
 		await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))]);
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([20]);
 	});

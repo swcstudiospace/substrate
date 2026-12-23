@@ -14,6 +14,7 @@ function harness(options: { mode?: "shadow" | "off"; fail?: number } = {}) {
 			sent.push(message);
 		},
 		pull: async () => [],
+		lastOnSubject: async () => null,
 		probe: async () => {},
 		close: async () => {},
 	};
