@@ -130,6 +130,14 @@ _BRIDGE_EVENT_BUFFERS: dict = {}
 # are not lost to a table eviction. Only an accepted dispatch creates
 # one, never a raw event frame.
 _BRIDGE_PINNED_BUFFERS: dict = {}
+# Staging for events arriving before their invoke.result: keyed by the
+# not-yet-known dispatch_id, never adopted by a waiter directly. The
+# reader migrates a staging buffer into the real buffer only when an
+# invoke.result carries that dispatch_id, and drops staging when no
+# invoke is pending, so a greeted peer cannot pre-create shared/pinned
+# buffers for arbitrary or future ids.
+_BRIDGE_EARLY_BUFFERS: dict = {}
+BRIDGE_EARLY_BUFFERS_MAX = 32
 _BRIDGE_TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
 BRIDGE_EVENTS_MAX_PER_DISPATCH = 1000
 BRIDGE_EVENT_BUFFERS_MAX = 256
@@ -165,7 +173,7 @@ def _bridge_event_buffer_locked(dispatch_id: str):
             for old_id in done_ids[: len(_BRIDGE_EVENT_BUFFERS) - BRIDGE_EVENT_BUFFERS_MAX + 1]:
                 del _BRIDGE_EVENT_BUFFERS[old_id]
                 _DRIVER_HANDOFFS.pop(old_id, None)
-        buf = {"events": [], "done": threading.Event(), "terminal_status": ""}
+        buf = {"events": [], "done": threading.Event(), "terminal_status": "", "terminal_at": None}
         _BRIDGE_EVENT_BUFFERS[dispatch_id] = buf
     return buf
 
@@ -179,9 +187,73 @@ def _pinned_event_buffer_locked(dispatch_id: str) -> dict:
         return buf
     buf = _bridge_event_buffer_locked(dispatch_id)
     if buf is None:
-        buf = {"events": [], "done": threading.Event(), "terminal_status": ""}
+        buf = {"events": [], "done": threading.Event(), "terminal_status": "", "terminal_at": None}
         _BRIDGE_PINNED_BUFFERS[dispatch_id] = buf
     return buf
+
+
+def _promote_pinned_locked(dispatch_id: str, buf) -> bool:
+    """Caller holds lock. Move a pinned-only buffer into the shared table
+    (evicting done buffers) so no pinned entry leaks; False if the shared
+    table is full of active buffers. Already-shared/non-pinned = True."""
+    if _BRIDGE_EVENT_BUFFERS.get(dispatch_id) is buf:
+        return True
+    if _BRIDGE_PINNED_BUFFERS.get(dispatch_id) is not buf:
+        return True
+    while len(_BRIDGE_EVENT_BUFFERS) >= BRIDGE_EVENT_BUFFERS_MAX:
+        done_ids = [i for i, o in _BRIDGE_EVENT_BUFFERS.items() if o["done"].is_set()]
+        if not done_ids:
+            return False
+        for old_id in done_ids[: len(_BRIDGE_EVENT_BUFFERS) - BRIDGE_EVENT_BUFFERS_MAX + 1]:
+            del _BRIDGE_EVENT_BUFFERS[old_id]
+            _DRIVER_HANDOFFS.pop(old_id, None)
+    _BRIDGE_EVENT_BUFFERS[dispatch_id] = buf
+    del _BRIDGE_PINNED_BUFFERS[dispatch_id]
+    return True
+
+
+def _append_bridge_event_locked(buf, msg) -> bool:
+    """Caller holds lock. Append one event frame to buf; True if consumed.
+    Terminal sets terminal_status/terminal_at and signals done, but does
+    NOT drop the driver handoff: the driver polls events afterwards and
+    must still reach the terminal event/status (prune expires it)."""
+    payload = _bound_value(msg.get("payload")) if isinstance(msg.get("payload"), dict) else {}
+    ev_class = _bounded_str(msg.get("class"))
+    is_terminal = (ev_class == "job.stage"
+                   and str(payload.get("status", "")) in _BRIDGE_TERMINAL_STATES)
+    if is_terminal and buf.get("terminal_status"):
+        return True
+    if len(buf["events"]) >= BRIDGE_EVENTS_MAX_PER_DISPATCH and not is_terminal:
+        return False
+    if len(buf["events"]) >= BRIDGE_EVENTS_MAX_PER_DISPATCH:
+        buf["events"].pop(0)
+    buf["events"].append({
+        "seq": msg.get("seq") if isinstance(msg.get("seq"), int) and not isinstance(msg.get("seq"), bool) else None,
+        "class": ev_class,
+        "author": _bounded_str(msg.get("author")),
+        "payload": payload,
+        "ts": _bounded_str(msg.get("ts")),
+    })
+    if is_terminal:
+        buf["terminal_status"] = str(payload["status"])
+        buf["terminal_at"] = time.time()
+        buf["done"].set()
+    return True
+
+
+def _early_buffer_locked(dispatch_id: str):
+    buf = _BRIDGE_EARLY_BUFFERS.get(dispatch_id)
+    if buf is None:
+        if len(_BRIDGE_EARLY_BUFFERS) >= BRIDGE_EARLY_BUFFERS_MAX:
+            return None
+        buf = {"events": [], "done": threading.Event(), "terminal_status": "", "terminal_at": None}
+        _BRIDGE_EARLY_BUFFERS[dispatch_id] = buf
+    return buf
+
+
+def _drop_early_buffers_locked() -> None:
+    if not _BRIDGE_INVOKE_PENDING:
+        _BRIDGE_EARLY_BUFFERS.clear()
 
 
 def _bounded_str(value, limit: int = 200):
@@ -253,6 +325,13 @@ def _prune_driver_handoffs_locked(now: float | None = None) -> None:
     now = time.time() if now is None else now
     ttl = _driver_handoff_ttl_s()
     for dispatch_id, handoff in list(_DRIVER_HANDOFFS.items()):
+        buf = _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id)
+        terminal_at = buf.get("terminal_at") if buf else None
+        if isinstance(terminal_at, (int, float)) and now - terminal_at > ttl:
+            del _DRIVER_HANDOFFS[dispatch_id]
+            if _BRIDGE_PINNED_BUFFERS.get(dispatch_id) is buf:
+                del _BRIDGE_PINNED_BUFFERS[dispatch_id]
+            continue
         if handoff.get("claimed"):
             claimed_at = handoff.get("claimed_at")
             if isinstance(claimed_at, (int, float)) and now - claimed_at > ttl:
@@ -263,12 +342,23 @@ def _prune_driver_handoffs_locked(now: float | None = None) -> None:
             handed_off_at = handoff.get("handed_off_at")
             if isinstance(handed_off_at, (int, float)) and now - handed_off_at > ttl:
                 del _DRIVER_HANDOFFS[dispatch_id]
+                _BRIDGE_PINNED_BUFFERS.pop(dispatch_id, None)
+    for dispatch_id, buf in list(_BRIDGE_PINNED_BUFFERS.items()):
+        if dispatch_id in _DRIVER_HANDOFFS:
+            continue
+        terminal_at = buf.get("terminal_at")
+        if isinstance(terminal_at, (int, float)) and now - terminal_at > ttl:
+            del _BRIDGE_PINNED_BUFFERS[dispatch_id]
 
 
-def _driver_invoke_path_allowed(path: str) -> bool:
-    """Driver invokes may only target a claimed dispatch: the middle
-    segment must be a claimed handoff's dispatch_id (never '..', '.',
-    or another dispatch the caller did not claim)."""
+def _driver_id_from(value) -> str | None:
+    return value.strip()[:200] if isinstance(value, str) and value.strip() else None
+
+
+def _driver_invoke_path_allowed(path: str, driver_id=None) -> bool:
+    """Driver invokes may only target a claimed dispatch claimed by the
+    caller: middle segment must be a claimed handoff's dispatch_id and,
+    when claimed_by is set, driver_id must equal it."""
     parts = [seg for seg in str(path).split("/") if seg]
     if not (
         len(parts) == 3
@@ -281,7 +371,10 @@ def _driver_invoke_path_allowed(path: str) -> bool:
     with _BRIDGE_STATE_LOCK:
         _prune_driver_handoffs_locked()
         handoff = _DRIVER_HANDOFFS.get(parts[1])
-        return bool(handoff and handoff.get("claimed"))
+        if not (handoff and handoff.get("claimed")):
+            return False
+        claimed_by = handoff.get("claimed_by")
+        return claimed_by is None or _driver_id_from(driver_id) == claimed_by
 
 
 # A dispatch.result reply is echoed back to the dispatch caller, so it is
@@ -638,6 +731,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
     slot["event"].wait(_bridge_dispatch_timeout_s())
     with _BRIDGE_STATE_LOCK:
         _BRIDGE_INVOKE_PENDING.pop(invoke_id, None)
+        _drop_early_buffers_locked()
         result = slot["result"]
         failed = slot["failed"]
         # Poison may have landed after this slot was popped (so the
@@ -676,6 +770,9 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         with _BRIDGE_STATE_LOCK:
             buf = pinned_buf or _BRIDGE_EVENT_BUFFERS.get(dispatch_id) or _BRIDGE_PINNED_BUFFERS.get(dispatch_id)
             events = _bound_events_for_response(list(buf["events"])) if buf else []
+            if buf is not None and not _promote_pinned_locked(dispatch_id, buf):
+                if dispatch_id not in _DRIVER_HANDOFFS:
+                    _BRIDGE_PINNED_BUFFERS.pop(dispatch_id, None)
         return 202, {
             "ok": True,
             "id": dispatch_id,
@@ -697,6 +794,7 @@ def _bridge_dispatch(prompt: str, tier: str = "ember", reason: str = "",
         # driver's session produces its events — the caller's deadline
         # semantics (CONTRACT §12) are unchanged, nothing is cancelled.
         with _BRIDGE_STATE_LOCK:
+            _prune_driver_handoffs_locked()
             _DRIVER_HANDOFFS[dispatch_id] = {
                 "dispatch_id": dispatch_id,
                 "prompt": prompt,
