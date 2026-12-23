@@ -96,7 +96,11 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		if (plane === null || id === null) {
 			return { ok: false, reason: "invalid", detail: "every source needs a non-empty plane and id within the field cap" };
 		}
-		if (typeof source.text !== "string" || redact(source.text).trim() === "" || redact(source.text) !== source.text) {
+		if (typeof source.text !== "string") {
+			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash that redaction would not alter" };
+		}
+		const redactedText = redact(source.text);
+		if (redactedText.trim() === "" || redactedText !== source.text) {
 			// Secret-bearing text is refused whole: hashing it would emit a deterministic hash enabling offline confirmation.
 			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash that redaction would not alter" };
 		}

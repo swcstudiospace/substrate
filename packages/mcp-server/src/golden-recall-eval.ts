@@ -172,6 +172,19 @@ export async function evaluateGoldenRecall(
 			}
 		}
 	}
+	// A baselined plane no fixture queried was never probed above: probe it once so a down leg is
+	// listed as skipped instead of silently omitting its regression check. A healthy probe counts
+	// no query/hits — absence of fixtures is not evidence either way.
+	for (const plane of GOLDEN_PLANES) {
+		const tally = tallies.get(plane);
+		if (tally === undefined || skipped.has(plane) || tally.queries !== 0 || baseline[plane] === undefined) continue;
+		try {
+			const ids = await topIdsWithin(port, plane, fixtures[0]?.query ?? "", effectiveTopK, timeoutMs);
+			if (!Array.isArray(ids)) throw new Error(`golden recall: plane ${plane} returned non-array ids`);
+		} catch {
+			skipped.add(plane);
+		}
+	}
 	const perPlane = GOLDEN_PLANES.map((plane) => tallies.get(plane) ?? { plane, hits: 0, expected: 0, queries: 0 });
 	const findings: GoldenFinding[] = [];
 	for (const tally of perPlane) {

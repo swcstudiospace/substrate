@@ -117,6 +117,17 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings).toEqual([]);
 	});
 
+	test("a baselined plane never queried is probed: a down leg is listed skipped, a healthy leg is not", async () => {
+		const down: GoldenPlanePort = { topIds: async (plane) => { if (plane === "lightrag") throw new Error("twin leg down"); return []; } };
+		const downReport = await evaluateGoldenRecall(down, { lightrag: 2 }, []);
+		expect(downReport.skippedPlanes).toEqual(["lightrag"]);
+		expect(downReport.findings).toEqual([]);
+		const healthyReport = await evaluateGoldenRecall(portServing(() => []), { lightrag: 2 }, []);
+		expect(healthyReport.skippedPlanes).toEqual([]);
+		expect(healthyReport.findings).toEqual([]);
+		expect(healthyReport.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
+	});
+
 	test("a baselined plane that was never queried manufactures no regression finding", async () => {
 		// FIXTURES never expect `greptime` in most queries but do in two; use a
 		// fixture set naming only `index` so every other baselined plane has

@@ -33,9 +33,8 @@ for (let i = 0; i < args.length; i++) {
 const csv = (flag: string): string[] => {
 	const value = values.get(flag);
 	if (value === undefined) return [];
-	const parts = value.split(",").map((entry) => entry.trim());
-	if (parts.some((part) => part === "")) usage(); // present-but-empty flag is a usage error, never silently omitted
-	return parts;
+	// An empty value (e.g. `--banks=` from an empty shell variable) means no banks, like omitting the flag; empty parts are dropped.
+	return value.split(",").map((entry) => entry.trim()).filter((part) => part !== "");
 };
 const banks = csv("--banks");
 const spaces = csv("--spaces");
