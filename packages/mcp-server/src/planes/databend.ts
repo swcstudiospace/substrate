@@ -466,6 +466,8 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 				},
 				body: JSON.stringify({ sql }),
 				signal: controller.signal,
+				// The endpoint was validated at boot; a redirect would send the query and credentials somewhere it was not.
+				redirect: "error",
 			});
 		} catch (cause) {
 			return { ok: false, reason: classifyThrown(cause) };

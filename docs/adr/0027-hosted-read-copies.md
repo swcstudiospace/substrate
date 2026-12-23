@@ -16,7 +16,8 @@ cloud URL from becoming the system of record.
 
 1. **Endpoint class `cloud-tls` (XFD-21).** Only a TLS URL whose host is under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` gets
    it. Under a listed suffix a plaintext URL refuses boot whatever the policy. TLS for Postgres means exactly one
-   `sslmode` of `require`, `verify-ca` or `verify-full`; `verify-full` is the one that also proves the server's identity.
+   `sslmode` of `require`, `verify-ca` or `verify-full`; `verify-full` is the one that also proves the server's identity, and
+   the hosted index copy, which carries the database credentials, requires it.
 2. **Placement (XFD-22).** Each data class has a residency. `ledger`, `index` and `coordination` are local-only, and a policy
    that says otherwise is ignored for them; `GREPTIME_URL` and `SUBSTRATE_PG_URL` refuse a cloud endpoint. A cloud store is only
    ever put in front of a local one, so the local route is always the fallback.

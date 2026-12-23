@@ -106,6 +106,8 @@ describe("boot settings", () => {
 		const refused: Record<string, string>[] = [
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=prefer") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-ca") },
 			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: `https://${AUTH}@${SENTINEL.host}.${SUFFIX}` },
