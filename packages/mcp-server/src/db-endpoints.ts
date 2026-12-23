@@ -63,10 +63,17 @@ function allowKey(entry: string): string | undefined {
 	return host === undefined ? undefined : `${host}:${port}`;
 }
 
-/** Whether `url` yields a classifiable endpoint target (parseable, with a non-empty canonical host). Report-only callers must leave a URL without one unset instead of letting `classifyEndpoint` invent `direct`. */
+/**
+ * Whether `url` yields a classifiable endpoint target: parseable, with a non-empty canonical host
+ * and a port (explicit or the scheme default). This covers exactly `classifyEndpoint`'s
+ * direct-fallback cases (undefined/empty/unparseable/hostless/portless URLs yield no target), so
+ * report-only callers must leave a URL without one unset instead of letting `classifyEndpoint`
+ * invent `direct` egress for it.
+ */
 export function hasEndpointTarget(url: string): boolean {
+	if (url === undefined || url === "") return false;
 	const target = endpointTarget(url);
-	return target !== undefined && target.host !== "";
+	return target !== undefined && target.host !== "" && target.port !== "";
 }
 
 function endpointTarget(url: string): { host: string; port: string } | undefined {

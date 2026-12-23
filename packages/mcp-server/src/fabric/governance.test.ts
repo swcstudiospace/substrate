@@ -84,6 +84,12 @@ describe("residency inventory (XFD-86 minimal)", () => {
 		expect(rows.find((row) => row.resource === "greptime")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+		// Null tei/anda/databend classes with a configured service are configured-but-unclassifiable: unknown.
+		const base = healthyFacts();
+		const configuredNull = residencyInventory({ ...base, tei: { ...base.tei, endpointClass: null }, anda: { ...base.anda, endpointClass: null }, databend: { ...base.databend, endpointClass: null }, services: { ...base.services, anda: { ...base.services.anda, configured: true } } });
+		expect(configuredNull.find((row) => row.resource === "tei")?.egress).toBe("unknown");
+		expect(configuredNull.find((row) => row.resource === "anda")?.egress).toBe("unknown");
+		expect(configuredNull.find((row) => row.resource === "databend")?.egress).toBe("unknown");
 	});
 
 	test("proxy egress reads the proxy's own class: a direct sibling stays tailscale, all-loopback reads unknown (proxy may serve non-DB planes)", () => {
@@ -191,6 +197,17 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 	}
 });
 
+describe("audit records for mis-typed runtime results (XFD-88)", () => {
+	test("null, non-object, ok-less and reason-less failures are failed-error, never a throw", () => {
+		expect(auditRecordForResult("qdrant", null as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
+		expect(auditRecordForResult("qdrant", "boom" as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
+		expect(auditRecordForResult("qdrant", {} as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
+		expect(auditRecordForResult("qdrant", { ok: false } as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
+		expect(auditRecordForResult("qdrant", { ok: false, outcome: "failed" } as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
+		expect(auditRecordForResult("qdrant", { ok: false, outcome: "failed", reason: "timeout" })).toEqual({ plane: "qdrant", outcome: "failed-timeout" });
+	});
+});
+
 describe("audit records for bare probe successes (XFD-88)", () => {
 	test("a carried value or a non-probe outcome is a succeeded call; only a valueless probe is probed-ok", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "succeeded" });
@@ -249,7 +266,12 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 			],
 			openPlan(),
 		);
-		expect(rows.map((row) => row.gateState)).toEqual(["candidate", "not-expired", "blocked-archive-gate", "no-ttl"]);
+		// The index row (ttl null, per-plane-flag) reads blocked-per-plane-flag until its flag is on.
+		expect(rows.map((row) => row.gateState)).toEqual(["candidate", "not-expired", "blocked-archive-gate", "blocked-per-plane-flag"]);
+		expect(dryRunExpiry([{ plane: "timescaledb-index", id: "sweep-class-a", ageDays: 200 }], openPlan(), { perPlaneFlags: { index: true } })[0]?.gateState).toBe("no-ttl");
+		expect(dryRunExpiry([{ plane: "index", id: "sweep-class-a", ageDays: 200 }], openPlan(), { perPlaneFlags: { "timescaledb-index": true } })[0]?.gateState).toBe("no-ttl");
+		expect(dryRunExpiry([{ plane: "index", id: "sweep-class-a", ageDays: 200 }], openPlan(), { table: [{ plane: "timescaledb-index", ttl: "30d", gate: "per-plane-flag" }], perPlaneFlags: { index: true } })[0]?.gateState).toBe("candidate");
+		expect(dryRunExpiry([{ plane: "index", id: "sweep-class-a", ageDays: 200 }], openPlan(), { table: [{ plane: "timescaledb-index", ttl: "30d", gate: "per-plane-flag" }], perPlaneFlags: { ledger: true } })[0]?.gateState).toBe("blocked-per-plane-flag");
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 200 }], blockedPlan())[0]?.gateState).toBe("blocked-archive-gate");
 	});
 

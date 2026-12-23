@@ -131,6 +131,16 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	setIfNamed("tei", facts.tei.endpointClass);
 	setIfNamed("anda", facts.anda.endpointClass);
 	setIfNamed("databend", facts.databend.endpointClass);
+	// Configured-but-unclassifiable DB/other planes: an absent endpoint class with a configured
+	// service (or, for tei/anda/databend, a null class whose service reading is absent rather than
+	// positively unconfigured) is `unknown`, never `unconfigured` via the fallback below.
+	for (const plane of DB_PLANES) {
+		const resource = RESOURCE_OF_PLANE[plane];
+		if (facts.endpoints[plane] === undefined && facts.services?.[resource]?.configured) egressByResource.set(resource, "unknown");
+	}
+	if (facts.tei.endpointClass === null && facts.services?.tei?.configured !== false) egressByResource.set("tei", "unknown");
+	if (facts.anda.endpointClass === null && facts.services?.anda?.configured !== false) egressByResource.set("anda", "unknown");
+	if (facts.databend.endpointClass === null && facts.services?.databend?.configured !== false) egressByResource.set("databend", "unknown");
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
 	// An explicitly-present null endpoint (boot named the store but could not classify its URL) is a configured
@@ -189,6 +199,9 @@ export interface PlaneAuditRecord {
  * (a NATS publish settles as `outcome: "published"` with no value), is a succeeded call.
  */
 export function auditRecordForResult(plane: string, result: PlaneCallResult<unknown> | PlaneProbeResult | { ok: true }): PlaneAuditRecord {
+	// Guard every field read: a mis-typed runtime result (null, non-object, no `ok`) is a failed
+	// call, never a throw and never a guessed probe outcome.
+	if (result === null || typeof result !== "object" || !("ok" in result)) return { plane, outcome: "failed-error" };
 	if (result.ok) {
 		// A `value` key (even explicitly `undefined`, a void call) is a call result: PlaneCallResult always
 		// carries it and PlaneProbeResult never does, so its presence wins over any outcome field.
@@ -199,9 +212,12 @@ export function auditRecordForResult(plane: string, result: PlaneCallResult<unkn
 		if (outcome === "probed") return { plane, outcome: "probed-ok" };
 		return { plane, outcome: "succeeded" };
 	}
-	if (result.outcome === "skipped") return { plane, outcome: "skipped-off" };
-	if (result.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
-	return { plane, outcome: result.reason === "timeout" ? "failed-timeout" : "failed-error" };
+	const failure = result as { outcome?: unknown; reason?: unknown };
+	if (failure.outcome === "skipped") return { plane, outcome: "skipped-off" };
+	if (failure.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
+	// Failed probes and failed calls share this shape (`outcome: "failed"` + `reason`), so both
+	// read here by reason alone; a missing/unrecognised reason is `failed-error`, never a crash.
+	return { plane, outcome: failure.reason === "timeout" ? "failed-timeout" : "failed-error" };
 }
 
 // ── Retention table and dry-run expiry (XFD-89) ─────────────────────────────
@@ -297,11 +313,27 @@ export interface ExpiryRow {
  * deleted and no delete callback exists to call. Pure.
  */
 export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan: RetentionPlan, options: DryRunExpiryOptions = {}): ExpiryRow[] {
-	const rowByPlane = new Map((options.table ?? RETENTION_TABLE).map((row) => [row.plane, row]));
+	const rowByPlane = new Map((options.table ?? RETENTION_TABLE).map((row) => [retentionPlaneOf(row.plane), row]));
+	// A flag counts when its key, the candidate plane, or the row plane — in either alias or
+	// canonical vocabulary — names this plane explicitly on.
+	const flagOn = (plane: string): boolean => {
+		const flags = options.perPlaneFlags;
+		if (flags === undefined) return false;
+		const target = retentionPlaneOf(plane);
+		return Object.entries(flags).some(([key, value]) => value === true && (key === plane || retentionPlaneOf(key) === target));
+	};
 	return candidates.map((candidate) => {
 		const row = rowByPlane.get(retentionPlaneOf(candidate.plane));
+		const flagged = row !== undefined && (flagOn(row.plane) || flagOn(candidate.plane));
 		let gateState: ExpiryGateState;
-		if (row === undefined || row.ttl === null) {
+		// The per-plane-flag gate is read before `no-ttl`: the index row (ttl null, per-plane-flag)
+		// reads blocked-per-plane-flag until its flag is on, then no-ttl explicitly while no TTL
+		// is enforced — the gate is never dead behind the null TTL.
+		if (row === undefined) {
+			gateState = "no-ttl";
+		} else if (row.gate === "per-plane-flag" && !flagged) {
+			gateState = "blocked-per-plane-flag";
+		} else if (row.ttl === null) {
 			gateState = "no-ttl";
 		} else {
 			const ttlDays = ttlDaysOf(row.ttl);
@@ -317,8 +349,6 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
 				gateState = "not-expired";
 			} else if (row.gate === "per-plane-flag") {
-				// Fail closed: a per-plane-flag gate needs that plane's flag explicitly on.
-				const flagged = options.perPlaneFlags?.[retentionPlaneOf(row.plane)] === true;
 				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
 			} else if (row.gate === "ledger-archive") {
 				gateState = "candidate";

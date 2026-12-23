@@ -16900,7 +16900,7 @@ export class Substrate {
 				teiEndpoint: dbEndpoints.tei ?? null,
 				andaEndpoint: dbEndpoints.anda ?? null,
 				databendEndpoint: dbEndpoints.databend ?? null,
-				...(dbEndpoints.hindsight !== undefined ? { hindsightEndpoint: dbEndpoints.hindsight } : (process.env.HINDSIGHT_URL?.trim() ?? "") !== "" ? { hindsightEndpoint: null as null } : {}),
+				...(dbEndpoints.hindsight !== undefined ? { hindsightEndpoint: dbEndpoints.hindsight } : this.config.hindsightEnv.urlSet ? { hindsightEndpoint: null as null } : {}),
 				...(dbEndpoints.lightrag !== undefined ? { lightragEndpoint: dbEndpoints.lightrag } : this.config.lightrag !== null ? { lightragEndpoint: null as null } : {}),
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,

@@ -6,7 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
-import { type DbPlane, classifyEndpoint, parseProxyAllow } from "./db-endpoints.ts";
+import { type DbPlane, classifyEndpoint, hasEndpointTarget, parseProxyAllow } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 const NONE = parseProxyAllow(undefined);
@@ -78,6 +78,17 @@ describe("classifyEndpoint", () => {
 	test("an empty allow set classifies every remote endpoint as direct", () => {
 		for (const plane of PLANES) {
 			expect(classifyEndpoint(plane, "postgres://example.test:5432/substrate", NONE)).toBe("direct");
+		}
+	});
+});
+
+describe("hasEndpointTarget", () => {
+	test("covers exactly the classify fallback cases: empty/unparseable/hostless/portless have no target", () => {
+		expect(hasEndpointTarget("http://host")).toBe(true);
+		expect(hasEndpointTarget("https://example.test:8443")).toBe(true);
+		expect(hasEndpointTarget("postgres://example.test/db")).toBe(true);
+		for (const url of ["", "not a url", "://no-scheme", "custom://host", "file:///etc/hosts"]) {
+			expect(hasEndpointTarget(url)).toBe(false);
 		}
 	});
 });
