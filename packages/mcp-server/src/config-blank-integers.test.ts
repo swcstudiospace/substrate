@@ -8,6 +8,10 @@ describe("blank integer settings", () => {
 		expect(loadConfig({ SUBSTRATE_PORT: " 8123 " }).port).toBe(8123);
 	});
 
+	test("a non-numeric SUBSTRATE_PORT keeps the default port instead of passing NaN through", () => {
+		for (const invalid of ["abc", "7410x", "-1"]) expect(loadConfig({ SUBSTRATE_PORT: invalid }).port).toBe(7410);
+	});
+
 	test("a blank SUBSTRATE_LEASE_TTL_SECONDS keeps the default TTL", () => {
 		const unset = loadConfig({}).leaseTtlSeconds;
 		expect(loadConfig({ SUBSTRATE_LEASE_TTL_SECONDS: " " }).leaseTtlSeconds).toBe(unset);

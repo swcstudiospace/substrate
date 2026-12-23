@@ -1809,11 +1809,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	}
 	const cachePreload = cache.cacheEnabled ? cachePreloadRequested : { ...cachePreloadRequested, enabled: false };
 	const planning = loadPlanningSettings(env);
+	// Blank reads as unset above; a non-numeric or negative value must not
+	// pass through as port NaN either — it keeps the default port.
+	const parsedPort = Number(env.SUBSTRATE_PORT?.trim() || 7410);
+	const port = Number.isInteger(parsedPort) && parsedPort >= 0 ? parsedPort : 7410;
 	return {
 		...readHandoffKeys(env),
 		leaseTtlSeconds: normalizeTtlSeconds(Number.isFinite(leaseTtl) ? leaseTtl : undefined),
 		host: env.SUBSTRATE_HOST?.trim() || "127.0.0.1",
-		port: Number(env.SUBSTRATE_PORT?.trim() || 7410),
+		port,
 		publicOrigin: (env.SUBSTRATE_PUBLIC_ORIGIN?.trim() || "https://substrate.swcstudio.space").replace(/\/+$/, ""),
 		greptime: greptimeUrl
 			? {

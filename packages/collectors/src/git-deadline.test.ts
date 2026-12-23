@@ -18,6 +18,25 @@ describe("git deadlines", () => {
 			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
 		});
 		expect(child.stdout.toString().trim()).toBe("undefined undefined");
-		expect(performance.now() - started).toBeLessThan(15_000);
+		// Two bounded attempts per lookup (2 s, then 4 s) still answer well inside this.
+		expect(performance.now() - started).toBeLessThan(20_000);
+	}, 30_000);
+
+	test("a git that only misses the first deadline is retried, not read as no-repo/no-branch", () => {
+		const slowBin = mkdtempSync(join(tmpdir(), "ut-slow-first-git-"));
+		try {
+			writeFileSync(
+				join(slowBin, "git"),
+				`#!/bin/sh\nc="${slowBin}/count"\nn=$(cat "$c" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" > "$c"\nif [ "$n" -le 2 ]; then sleep 3; fi\ncase "$*" in\n*remote*) echo "https://github.com/acme/widgets.git" ;;\n*rev-parse*) echo "feature/x" ;;\nesac\n`,
+			);
+			chmodSync(join(slowBin, "git"), 0o755);
+			const module = join(import.meta.dir, "git-context.ts");
+			const child = Bun.spawnSync([process.execPath, "-e", `import { branchFor, repoSlug } from ${JSON.stringify(module)}; console.log(String(repoSlug(".")), String(branchFor(".")));`], {
+				env: { ...process.env, PATH: `${slowBin}:${process.env.PATH ?? ""}` },
+			});
+			expect(child.stdout.toString().trim()).toBe("acme/widgets feature/x");
+		} finally {
+			rmSync(slowBin, { recursive: true, force: true });
+		}
 	}, 30_000);
 });
