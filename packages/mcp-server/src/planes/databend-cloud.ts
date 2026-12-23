@@ -37,7 +37,14 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 					throw failure;
 				}, ms).finally(() => clearTimeout(timer));
 			},
-			local: () => read(local, caller ?? new AbortController().signal),
+			local: () => {
+				// Bound the local fallback by the same overall deadline (F-1): search/coverage otherwise run
+				// statements×timeoutMs with only per-statement limits, far past the caller's budget.
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), ms);
+				const signal = caller === undefined ? controller.signal : AbortSignal.any([controller.signal, caller]);
+				return read(local, signal).finally(() => clearTimeout(timer));
+			},
 		});
 	return {
 		configured: local.configured,

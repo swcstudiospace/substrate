@@ -24,8 +24,9 @@ cloud URL from becoming the system of record.
    `loop_observatory` and `phase_entry`; each graph is then loaded locally. It was chosen because it tolerates a lagging copy.
    Leases, memory and governance reads never leave the local index.
 4. **Counters and eviction (XFD-24).** The cache holds counters that must not be evicted: generations (no TTL) and admission
-   buckets. `SUBSTRATE_DRAGONFLY_GATE=enforce` therefore refuses boot unless `INFO memory` reports `volatile-*` or
-   `noeviction`, or the cache is off. Observed on a scratch Dragonfly 2.2.1 on 2026-12-22: it reports
+   buckets. `SUBSTRATE_DRAGONFLY_GATE=enforce` therefore refuses boot unless `INFO memory` reports
+   `noeviction` (only `noeviction` proves every counter survives; `volatile-*` can evict TTL-bearing admission buckets),
+   or the cache is off. Observed on a scratch Dragonfly 2.2.1 on 2026-12-22: it reports
    `maxmemory_policy:noeviction` normally and `maxmemory_policy:eviction` under `--cache_mode=true`.
 5. **Warehouse twin (XFD-25).** `databend:sync --target=cloud` writes a second, derived copy with its own URL and credentials.
 6. **SpacetimeDB: no-go for now (XFD-26).** `docs/spacetimedb-spike.json` holds the criteria. Latency and cost are unmeasured,

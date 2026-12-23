@@ -22,7 +22,9 @@ export class CloudWriteRefused extends PlaneArgumentError {
 }
 
 /** Words that write, lock or leave the transaction, or run another statement. `into` covers `SELECT ... INTO`; `share` and `update` cover the row locks. */
-const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|truncate|grant|revoke|copy|call|do|lock|share|vacuum|analyze|reindex|cluster|refresh|comment|set|reset|notify|listen|unlisten|prepare|execute|begin|commit|rollback|savepoint|nextval|setval|set_config|pg_advisory\w*|pg_notify|dblink\w*|lo_\w+)\b/i;
+const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|truncate|grant|revoke|copy|call|do|lock|share|vacuum|analyze|reindex|cluster|refresh|comment|set|reset|notify|listen|unlisten|prepare|execute|begin|commit|rollback|savepoint|nextval|setval|set_config|pg_advisory\w*|pg_notify|pg_sleep|pg_read_file|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+)\b/i;
+/** Known secret-bearing client properties denied by {@link readOnlySql} (F-3); all other data properties pass through. */
+const SECRET_PROPS = new Set(["url", "options", "connection", "password", "connectionString", "dsn"]);
 
 /** Accepts one `SELECT` or `WITH` statement made of plain reads. Fails closed: text it cannot tokenise simply (escape strings, dollar quotes) is refused. */
 export function assertIndexRead(text: string): void {
@@ -44,6 +46,7 @@ export function assertIndexRead(text: string): void {
 				}
 				i += 1;
 			}
+			if (i >= text.length) throw new CloudWriteRefused("unterminated string literal");
 			bare += " ";
 		} else if (ch === '"') {
 			i += 1;
@@ -55,6 +58,7 @@ export function assertIndexRead(text: string): void {
 				}
 				i += 1;
 			}
+			if (i >= text.length) throw new CloudWriteRefused("unterminated quoted identifier");
 			// Quoted identifiers were already checked above; strip them so their words are not re-matched as bare SQL.
 			bare += " ";
 		} else if (ch === "-" && (text[i + 1] ?? "") === "-") {
@@ -118,8 +122,19 @@ export function readOnlySql(sql: SQL): SQL {
 					throw new CloudWriteRefused(`the client's ${name} is not available`);
 				};
 			}
-			// Non-function string properties (url, options, connection, ...) may carry the connection string with its password; the read path never needs them, so they do not pass through (F-2).
-			return undefined;
+			// Only known secret-bearing properties are denied (F-3); length/name/constructor and other metadata pass through.
+			if (typeof property === "string" && SECRET_PROPS.has(property)) return undefined;
+			return value;
+		},
+		ownKeys(target) {
+			return Reflect.ownKeys(target).filter((k) => !(typeof k === "string" && SECRET_PROPS.has(k)));
+		},
+		getOwnPropertyDescriptor(target, property) {
+			if (typeof property === "string" && SECRET_PROPS.has(property)) return undefined;
+			return Reflect.getOwnPropertyDescriptor(target, property);
+		},
+		getPrototypeOf(target) {
+			return Reflect.getPrototypeOf(target);
 		},
 		set() {
 			throw new CloudWriteRefused("the client is not mutable");
@@ -171,13 +186,17 @@ export class TimescaleCloudPlane extends CloudPlane {
 		this.port = options.port;
 	}
 
-	/** Runs `work` against an index store that can only read. Throws {@link CloudWriteRefused} for a refused statement; every other fault settles. */
-	async readIndex<T>(work: (index: IndexStore) => Promise<T>): Promise<PlaneCallResult<T>> {
+	/** Runs `work` against only `recentGraphs` (F-4): the sole read ADR 0027 allows from the copy. Any other member throws {@link CloudWriteRefused} at call time. */
+	async readIndex<T>(work: (index: Pick<IndexStore, "recentGraphs">) => Promise<T>): Promise<PlaneCallResult<T>> {
 		let refused: CloudWriteRefused | null = null;
 		const result = await this.read(() =>
 			this.port.transaction(async (sql): Promise<T | null> => {
 				try {
-					return await work(new IndexStore("", { sql: readOnlySql(sql) }));
+					const store = new IndexStore("", { sql: readOnlySql(sql) });
+					const reader = new Proxy(store, {
+						get: (t, p) => (p === "recentGraphs" ? t.recentGraphs.bind(t) : () => { throw new CloudWriteRefused(`the hosted copy allows only recentGraphs, not ${String(p)}`); }),
+					}) as Pick<IndexStore, "recentGraphs">;
+					return await work(reader);
 				} catch (cause) {
 					if (!(cause instanceof CloudWriteRefused)) throw cause;
 					refused = cause;

@@ -88,8 +88,10 @@ if (counterRefusal !== null) {
 		counterRefusal === "evicts-counters"
 			? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)"
 			: "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
-	process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`);
-	process.exit(counterRefusal === "evicts-counters" ? 78 : 75);
+	process.exitCode = counterRefusal === "evicts-counters" ? 78 : 75;
+	await new Promise<void>((resolve) => { process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`, () => resolve()); });
+	// Top-level module cannot return; exiting after the flush above (F-7) avoids truncating stderr/leaking sockets mid-write.
+	process.exit(process.exitCode);
 }
 substrate.startPlanningPoll();
 

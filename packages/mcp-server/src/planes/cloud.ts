@@ -68,7 +68,13 @@ export class CloudPlane extends PlaneCore {
 	}
 
 	cloudSnapshot(): CloudSnapshot {
-		return { ...this.snapshot(), endpointClass: this.endpointClass, lastFailure: this.lastFailure };
+		const snap = this.snapshot() as CloudSnapshot & { breaker?: unknown; lastError?: unknown };
+		// Strip any breaker/lastError text on a cloud-tls plane (F-8): it can carry the twin URL/credentials.
+		if (this.endpointClass === "cloud-tls") {
+			if (snap.breaker !== null && typeof snap.breaker === "object") snap.breaker = { ...(snap.breaker as Record<string, unknown>), lastError: "withheld: hosted endpoint" };
+			if ("lastError" in snap) snap.lastError = "withheld: hosted endpoint";
+		}
+		return { ...snap, endpointClass: this.endpointClass, lastFailure: this.lastFailure };
 	}
 
 	/** Starts a background probe unless one is running or ran inside the window. Never rejects and is never awaited by a read.

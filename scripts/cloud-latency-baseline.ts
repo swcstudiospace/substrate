@@ -113,15 +113,20 @@ function openReader(plane: LocalPlane, url: string): { read: () => Promise<unkno
 	};
 }
 
-export async function sampleReads(read: () => Promise<unknown>, count: number, now: () => number = () => performance.now(), timeoutMs: number = READ_TIMEOUT_MS): Promise<number[]> {
+export async function sampleReads(read: (signal?: AbortSignal) => Promise<unknown>, count: number, now: () => number = () => performance.now(), timeoutMs: number = READ_TIMEOUT_MS, onTimeout?: () => Promise<void>): Promise<number[]> {
 	const boundedRead = async (): Promise<unknown> => {
-		const work = Promise.resolve().then(read);
+		const controller = new AbortController();
+		const work = Promise.resolve().then(() => read(controller.signal));
 		work.catch(() => {});
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			return await Promise.race([work, new Promise<never>((_resolve, reject) => {
-				timer = setTimeout(() => reject(new Error("read timed out")), timeoutMs);
+				timer = setTimeout(() => { controller.abort(); reject(new Error("read timed out")); }, timeoutMs);
 			})]);
+		} catch (cause) {
+			// Close/recreate the client on timeout (F-10) so a hung socket does not leak across samples.
+			await onTimeout?.().catch(() => {});
+			throw cause;
 		} finally {
 			clearTimeout(timer);
 		}
@@ -162,7 +167,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 		let reader: ReturnType<typeof openReader> | undefined;
 		try {
 			reader = openReader(plane, url);
-			samples[plane] = await sampleReads(reader.read, count);
+			samples[plane] = await sampleReads((signal) => reader!.read(signal), count, () => performance.now(), READ_TIMEOUT_MS, async () => { await reader?.close().catch(() => {}); reader = openReader(plane, url); });
 		} catch {
 			process.stderr.write(`${plane} did not answer; nothing was recorded\n`);
 			return 1;

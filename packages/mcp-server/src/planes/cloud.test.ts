@@ -169,9 +169,9 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 	test("a write through the copy is thrown before any statement is sent, and is not a plane fault", async () => {
 		const port = fakePort([]);
 		const plane = new TimescaleCloudPlane({ port, endpointClass: "loopback" });
-		await expect(plane.readIndex((index) => index.setGraphStatus("g", "done"))).rejects.toBeInstanceOf(CloudWriteRefused);
-		await expect(plane.readIndex((index) => index.expireLease("g", "n"))).rejects.toBeInstanceOf(CloudWriteRefused);
-		await expect(plane.readIndex((index) => index.sweep({ apply: true }))).rejects.toBeInstanceOf(CloudWriteRefused);
+		await expect(plane.readIndex((index) => (index as unknown as IndexStore).setGraphStatus("g", "done"))).rejects.toBeInstanceOf(CloudWriteRefused);
+		await expect(plane.readIndex((index) => (index as unknown as IndexStore).expireLease("g", "n"))).rejects.toBeInstanceOf(CloudWriteRefused);
+		await expect(plane.readIndex((index) => (index as unknown as IndexStore).sweep({ apply: true }))).rejects.toBeInstanceOf(CloudWriteRefused);
 		expect(port.sent).toEqual([]);
 		expect(plane.snapshot()).toMatchObject({ failed: 0, breaker: "closed" });
 	});
@@ -203,7 +203,7 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 		const port = fakePort([CLOUD_GRAPH]);
 		const plane = new TimescaleCloudPlane({ port, endpointClass: "loopback" });
 		await plane.probe();
-		const read = () => readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex((copy) => copy.setGraphStatus("g", "done")), local: async () => [LOCAL_GRAPH] });
+		const read = () => readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex((copy) => (copy as unknown as IndexStore).setGraphStatus("g", "done")), local: async () => [LOCAL_GRAPH] });
 		expect(await read()).toEqual([LOCAL_GRAPH]);
 		const { readOnlySql } = await import("./timescale-cloud.ts");
 		const secret = recordingSql([], []) as unknown as Record<string, unknown>;

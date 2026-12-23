@@ -221,8 +221,11 @@ function endpointTarget(url: string): { host: string; port: string } | undefined
  * scheme.
  */
 function canonicalHost(text: string): string | undefined {
+	const trimmed = text.trim();
+	// Bare IPv6 without brackets (e.g. hostaddr=::1, F-5) needs brackets to parse; normalize to [::1] form.
+	const candidate = !trimmed.startsWith("[") && trimmed.split(":").length > 2 ? `[${trimmed}]` : trimmed;
 	try {
-		return new URL(`http://${text}/`).hostname.replace(/\.+$/, "");
+		return new URL(`http://${candidate}/`).hostname.replace(/\.+$/, "");
 	} catch {
 		return undefined;
 	}

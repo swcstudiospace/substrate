@@ -4,7 +4,8 @@
  *
  * Contract: with `SUBSTRATE_DATAPLANE_ROUTER` off, or every new plane off or not `ok`, the route equals {@link TODAY}, the fixed
  * route table recorded in `docs/data-planes.md`. A new plane is only ever PREPENDED, and only while its status row is `ok`, so
- * a down plane falls through to today's store. Authoritative classes (`ledger`, `cache`) are never routed.
+ * a down plane falls through to today's store. Authoritative classes (`ledger`, `index`, `coordination`) are never routed here;
+ * `cache` is derived-cloud-ok via {@link placeRoute} (F-6), so it is not authoritative in this router either.
  *
  * XFD-22 adds placement: every data class has a {@link PlacementPolicy} (its residency and the stores it may ever name), and
  * {@link placeRoute} puts a cloud store in front of a local route only when the policy, the access and the store's state allow
@@ -56,7 +57,7 @@ export type PlaneStates = Partial<Record<PlaneResourceName, NatsRowState>>;
 export function routeDataClass(dataClass: DataClass, states: PlaneStates, options: { enabled: boolean }): Route {
 	const today = TODAY[dataClass];
 	if (!options.enabled) return { dataClass, stores: today, reason: "router-off" };
-	if (dataClass === "cache" || isAuthoritative(dataClass)) return { dataClass, stores: today, reason: "authoritative" };
+	if (isAuthoritative(dataClass)) return { dataClass, stores: today, reason: "authoritative" };
 	const candidate = CANDIDATE[dataClass];
 	if (candidate === undefined) return { dataClass, stores: today, reason: "no-candidate" };
 	if (states[candidate] !== "ok") return { dataClass, stores: today, reason: "plane-not-ok" };

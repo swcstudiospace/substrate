@@ -1079,7 +1079,7 @@ export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): 
 		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
 		// An unnameable shape becomes an opaque row instead of escaping printSummary/main as a stack trace (F-10);
 		// it still diffs by digest against the recorded DDL.
-		if (match === null) return { statement: `unparsed ${sha256.slice(0, 8)}`, sha256 };
+		if (match === null) throw new Error(`unparsed DDL statement cannot be planned: ${sha256.slice(0, 8)}`);
 		const [, verb = "", kind = "", object = "", column] = match;
 		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256 };
 	});
