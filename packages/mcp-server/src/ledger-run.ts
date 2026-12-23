@@ -3,6 +3,7 @@
  * The `substrate ledger` runner (`index-sweep-run.ts` precedent, uplift-3 N6).
  *
  *   bun packages/mcp-server/src/ledger-run.ts coverage [--json]
+ *   bun packages/mcp-server/src/ledger-run.ts hour-leaves <YYYY-MM-DDTHH:00:00Z>
  *   bun packages/mcp-server/src/ledger-run.ts archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]
  *   bun packages/mcp-server/src/ledger-run.ts verify-archive <dir> [--day YYYY-MM-DD] [--json]
  *
@@ -12,6 +13,8 @@
  *
  * `coverage` prints the anchor's coverage and exits 2 when more eligible
  * hours are uncovered than `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` allows.
+ * `hour-leaves` prints the hour's member event hashes, exactly as the anchor
+ * job reads them, and their RFC 6962 root, for checking an anchor independently.
  * `archive` first resends any `note-pending-<day>.json` left by an earlier run,
  * then writes every closed day up to `--until` (yesterday by default) that has
  * no manifest yet into `--out` (or `SUBSTRATE_LEDGER_ARCHIVE_DIR`) and records
@@ -27,6 +30,7 @@
  * unless `SUBSTRATE_LEDGER_ARCHIVE_ALLOW_ROOTFS=1` — the disk floor, an
  * uncovered-hours breach, a verify mismatch).
  */
+import { merkleRootHex } from "@substrate/ledger";
 import { loadConfig } from "./config.ts";
 import { GreptimeClient } from "./greptime.ts";
 import {
@@ -100,6 +104,17 @@ if (command.command === "coverage") {
 		process.exit(breached ? 2 : 0);
 	} catch (cause) {
 		process.stderr.write(`[ledger] coverage failed: ${reasonOf(cause)}\n`);
+		process.exit(1);
+	}
+}
+
+if (command.command === "hour-leaves") {
+	try {
+		const leaves = (await greptime.hourLeaves(Date.parse(command.hour))).map((leaf) => leaf.hash);
+		process.stdout.write(`${JSON.stringify({ hour: command.hour, count: leaves.length, root: merkleRootHex(leaves), leaves })}\n`);
+		process.exit(0);
+	} catch (cause) {
+		process.stderr.write(`[ledger] hour-leaves failed: ${reasonOf(cause)}\n`);
 		process.exit(1);
 	}
 }

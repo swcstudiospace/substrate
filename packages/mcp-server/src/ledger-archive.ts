@@ -982,6 +982,7 @@ export class LedgerUsageError extends Error {}
 
 export type LedgerCommand =
 	| { command: "coverage"; json: boolean }
+	| { command: "hour-leaves"; hour: string }
 	| { command: "archive"; until?: string | undefined; out?: string | undefined; pageSize?: number | undefined; json: boolean }
 	| { command: "verify-archive"; dir: string; day?: string | undefined; json: boolean }
 	| { command: "export-period"; day: string; json: boolean }
@@ -989,6 +990,7 @@ export type LedgerCommand =
 
 export const LEDGER_USAGE =
 	"usage: ledger-run.ts coverage [--json]\n" +
+	"       ledger-run.ts hour-leaves <YYYY-MM-DDTHH:00:00Z>\n" +
 	"       ledger-run.ts archive [--until YYYY-MM-DD] [--out DIR] [--page-size N] [--json]\n" +
 	"       ledger-run.ts verify-archive <dir> [--day YYYY-MM-DD] [--json]\n" +
 	"       ledger-run.ts export-period <YYYY-MM-DD> [--json]\n" +
@@ -996,6 +998,7 @@ export const LEDGER_USAGE =
 	"  --until defaults to yesterday (UTC); --out to SUBSTRATE_LEDGER_ARCHIVE_DIR.\n" +
 	"  export-period and verify-period take one UTC day (a period); both need SUBSTRATE_LEDGER_ARCHIVE_BUCKET.\n" +
 	"  verify-period re-verifies the archive alone; the live comparison runs in the TTL gate, not here.\n" +
+	"  hour-leaves prints one hour's member event hashes and their RFC 6962 root as JSON: what its anchor commits to.\n" +
 	"  coverage exits 2 above SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS; verify-archive exits 2 on any mismatch.\n";
 
 /**
@@ -1045,6 +1048,15 @@ export function parseLedgerArgs(argv: readonly string[]): LedgerCommand {
 			known(["json"]);
 			if (positional.length > 0) throw new LedgerUsageError(`unexpected argument ${positional[0]}`);
 			return { command, json };
+		case "hour-leaves": {
+			known([]);
+			const hour = positional[0] ?? "";
+			const at = Date.parse(hour);
+			if (positional.length !== 1 || !/^\d{4}-\d{2}-\d{2}T\d{2}:00(:00(\.000)?)?Z$/.test(hour) || Number.isNaN(at)) {
+				throw new LedgerUsageError("hour-leaves needs one UTC hour start (YYYY-MM-DDTHH:00:00Z)");
+			}
+			return { command, hour: new Date(at).toISOString() };
+		}
 		case "archive": {
 			known(["json", "until", "out", "page-size"]);
 			if (positional.length > 0) throw new LedgerUsageError(`unexpected argument ${positional[0]}`);

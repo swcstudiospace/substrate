@@ -751,6 +751,9 @@ record is a retry of an event first ingested the hour before (a one-second
 window at a boundary) is listed although the job rightly skips it; `substrate
 verify` on the event settles it.
 
+`substrate ledger hour-leaves <YYYY-MM-DDTHH:00:00Z>` prints one hour's member event hashes, exactly as the anchor job
+reads them, and their RFC 6962 root as JSON, so a verifier can check that hour's memo independently. It only reads.
+
 `substrate ledger coverage [--json]` prints it and exits 2 when the uncovered
 count exceeds `SUBSTRATE_LEDGER_MAX_UNCOVERED_HOURS` (default 2) or the list was
 cut, 1 when the ledger could not be read. `/healthz.jobs.ledger` carries

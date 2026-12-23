@@ -518,6 +518,7 @@ describe("days, windows and the floor reading", () => {
 describe("the runner's grammar", () => {
 	test("parses each subcommand and refuses what the runner cannot act on", () => {
 		expect(parseLedgerArgs(["coverage", "--json"])).toEqual({ command: "coverage", json: true });
+		expect(parseLedgerArgs(["hour-leaves", "2026-12-20T00:00:00Z"])).toEqual({ command: "hour-leaves", hour: "2026-12-20T00:00:00.000Z" });
 		expect(parseLedgerArgs(["archive", "--until", DAY, "--out", "/mnt/a", "--page-size", "100"])).toEqual({
 			command: "archive",
 			until: DAY,
@@ -531,6 +532,10 @@ describe("the runner's grammar", () => {
 			[],
 			["prune"],
 			["coverage", "extra"],
+			["hour-leaves"],
+			["hour-leaves", "2026-12-20T00:30:00Z"],
+			["hour-leaves", "2026-12-20"],
+			["hour-leaves", "2026-12-20T00:00:00Z", "--json"],
 			["archive", "--out", ""],
 			["archive", "--out"],
 			["archive", "--until", "yesterday"],

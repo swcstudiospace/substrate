@@ -9,7 +9,7 @@ Substrate builds or calls it. AGPL-3.0, like Substrate and Expander.
 
 ```sh
 # 1. The hour's input, read-only from the ledger (root must match the hour's devnet memo).
-GREPTIME_URL=… bun tools/expander-ledger-proof/export-hour.ts 2026-12-20T00:00:00.000Z > hour.json
+bun packages/mcp-server/src/ledger-run.ts hour-leaves 2026-12-20T00:00:00Z > hour.json   # or: substrate ledger hour-leaves …
 
 # 2. Build, then compile the circuit for that leaf count: once for the prover, once for the verifier.
 docker build -t ledger-root-proof tools/expander-ledger-proof
