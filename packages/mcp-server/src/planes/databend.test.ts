@@ -416,4 +416,35 @@ describe("paged results", () => {
 		expect(answer.ok).toBe(false);
 		expect(seen).toEqual(["POST /v1/query/ auth"]);
 	});
+
+	test("a dot-segment next_uri escaping the query API is never fetched, and databendOp anchors at the path start", async () => {
+		const seen: string[] = [];
+		const answer = await client(() => page("Running", [1], "/v1/query/../../other-endpoint"), seen).query("SELECT n");
+		expect(answer.ok).toBe(false);
+		expect(seen).toEqual(["POST /v1/query/ auth"]);
+		expect(databendOp("GET", "http://databend.test:8000/foo/v1/query/bar")).toBe("other");
+		expect(databendOp("GET", "http://databend.test:8000/health/v1/query/")).toBe("other");
+	});
+
+	test("a Running page with no next_uri, or pointing at /final, is bad-response not partial rows", async () => {
+		expect(await client(() => page("Running", [1], null)).query("SELECT n")).toEqual({ ok: false, reason: "bad-response" });
+		const answer = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Running", [2], "/v1/query/q1/final"))).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("an endless or cyclic page chain fails fast instead of growing without bound", async () => {
+		let n = 0;
+		const seen: string[] = [];
+		const endless = await client((path) => {
+			if (path === "/v1/query/") return page("Running", [1], "/v1/query/q1/page/0");
+			n += 1;
+			return page("Running", [1], `/v1/query/q1/page/${n}`);
+		}, seen).query("SELECT n");
+		expect(endless.ok).toBe(false);
+		expect(seen.length).toBeLessThanOrEqual(1002);
+		const cyclicSeen: string[] = [];
+		const cyclic = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Running", [2], "/v1/query/q1/page/1")), cyclicSeen).query("SELECT n");
+		expect(cyclic.ok).toBe(false);
+		expect(cyclicSeen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
+	});
 });

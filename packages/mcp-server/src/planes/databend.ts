@@ -135,7 +135,7 @@ export function databendOp(method: string, url: string): string;
 export function databendOp(inputOrMethod: string | URL | Request, url?: string): string {
 	const raw = url ?? (typeof inputOrMethod === "string" ? inputOrMethod : inputOrMethod instanceof URL ? inputOrMethod.toString() : inputOrMethod.url);
 	const path = raw.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	return /\/v1\/query(\/|$)/.test(path) ? "query" : "other";
+	return /^\/?v1\/query(\/|$)/.test(path) ? "query" : "other";
 }
 
 /**
@@ -144,18 +144,53 @@ export function databendOp(inputOrMethod: string | URL | Request, url?: string):
  * page's schema and state; a page that fails is returned as it is. `get` fetches one page path with the query's own
  * credentials and deadline.
  */
+/** Bounds on one paged result, so an endless or cyclic page chain fails fast instead of growing without bound. */
+export const MAX_DATABEND_PAGES = 1_000;
+export const MAX_DATABEND_ROWS = 1_000_000;
+
+/**
+ * The `next_uri` resolved against a dummy origin: only an origin-relative path whose resolved pathname
+ * still sits under `/v1/query/` is followed, so dot-segment traversal (which URL parsing resolves away)
+ * cannot smuggle the query's credentials outside the query API.
+ */
+function resolveDatabendNextUri(nextUri: string): string {
+	if (/^[a-z][a-z0-9+.-]*:/i.test(nextUri) || nextUri.startsWith("//") || nextUri.includes("\\")) throw new Error("databend: next_uri outside the query API");
+	let resolved: URL;
+	try {
+		resolved = new URL(nextUri, "http://databend.invalid");
+	} catch {
+		throw new Error("databend: next_uri outside the query API");
+	}
+	if (!resolved.pathname.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
+	return `${resolved.pathname}${resolved.search}`;
+}
+
 export async function followDatabendPages(first: unknown, get: (path: string) => Promise<unknown>): Promise<unknown> {
 	let page = asRecord(first);
 	if (page === null || !Array.isArray(page.data)) return first;
+	if ((page.error !== null && page.error !== undefined) || (page.state !== undefined && page.state !== "Succeeded" && page.state !== "Running")) return first;
 	const data: unknown[] = [...page.data];
-	while (typeof page.next_uri === "string" && !page.next_uri.endsWith("/final")) {
+	if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
+	const seen = new Set<string>();
+	let pages = 0;
+	while (typeof page.next_uri === "string" && page.next_uri !== "") {
 		// Only the query API's own pages are followed, so the credentials go nowhere else.
-		if (!page.next_uri.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
-		const next = asRecord(await get(page.next_uri));
-		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined)) return next;
+		const path = resolveDatabendNextUri(page.next_uri);
+		if (path.split("?")[0]?.endsWith("/final")) break;
+		if (seen.has(path)) throw new Error("databend: cyclic next_uri in paged result");
+		seen.add(path);
+		pages += 1;
+		if (pages > MAX_DATABEND_PAGES) throw new Error("databend: too many pages in paged result");
+		const next = asRecord(await get(path));
+		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== undefined && next.state !== "Succeeded" && next.state !== "Running")) return next;
 		data.push(...next.data);
+		if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 		page = next;
 	}
+	// Only a terminal page is accepted as complete: a still-Running page (with no next_uri, or one
+	// pointing at /final), an errored page, or any non-Succeeded state is handed back as-is so the
+	// caller rejects it instead of returning partial rows.
+	if ((page.error !== null && page.error !== undefined) || (page.state !== undefined && page.state !== "Succeeded")) return page;
 	return { ...page, data };
 }
 

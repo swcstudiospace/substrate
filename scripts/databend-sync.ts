@@ -1020,11 +1020,15 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	parsed = await followDatabendPages(parsed, async (path) => {
-		const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
-		if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
-		return page.json();
-	});
+	try {
+		parsed = await followDatabendPages(parsed, async (path) => {
+			const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
+			if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
+			return page.json();
+		});
+	} catch (cause) {
+		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
+	}
 	const body = asPlainRecord(parsed) ?? {};
 	const errorRecord = asPlainRecord(body.error);
 	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
