@@ -42,7 +42,7 @@ export type ServiceName = Exclude<FabricResourceName, "tailscale-proxy" | "corpu
 export const DB_PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 
 /** Which resource a data plane is. The index plane is the TimescaleDB index. */
-export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, FabricResourceName>> = {
+export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, ServiceName>> = {
 	greptime: "greptime",
 	postgres: "timescaledb-index",
 	dragonfly: "dragonfly",
