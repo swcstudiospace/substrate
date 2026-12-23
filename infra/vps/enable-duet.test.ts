@@ -154,6 +154,24 @@ describe("enable-duet.sh", () => {
 		expect(value(h, "SUBSTRATE_OPERATOR_TOKENS")).toBe("operator-token-0000000000");
 	});
 
+	test("a revocation the server accepted stands even if the client file cannot be deleted", () => {
+		const h = harness();
+		expect(h.run("--operator").status).toBe(0);
+		writeExec(join(h.dir, "bin", "id"), `#!/bin/sh\ncase "$*" in "-u connector") echo 1000 ;; *) echo 0 ;; esac\n`);
+		writeExec(join(h.dir, "bin", "runuser"), '#!/bin/sh\nshift 3\ncase "$*" in *" rm -f"*) exit 1 ;; esac\nexec "$@"\n');
+		const done = h.run("--remove");
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("delete it by hand");
+		expect(value(h, "SUBSTRATE_TOKEN_DUET")).toBeUndefined();
+		expect(value(h, "SUBSTRATE_OPERATOR_TOKENS")).toBe("operator-token-0000000000");
+	});
+
+	test("invalid repository scopes stop the run before a deploy", () => {
+		const h = harness({ releaseHasDuet: false, env: `${BASE_ENV}SUBSTRATE_REPO_SCOPES=not-json\n` });
+		expect(h.run().status).toBe(1);
+		expect(existsSync(h.log)).toBe(false);
+	});
+
 	test("a configured repository scope gives Duet what claude-code has", () => {
 		const h = harness({ env: `${BASE_ENV}SUBSTRATE_REPO_SCOPES='{"claude-code":["o/r"]}'\n` });
 		expect(h.run().status).toBe(0);

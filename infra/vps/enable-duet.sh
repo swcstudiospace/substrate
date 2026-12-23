@@ -65,19 +65,20 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 
+[[ $owner != root ]] || die "pass --user with the account Duet's connector runs as, not root"
 [[ $HEALTH_DEADLINE =~ ^[1-9][0-9]*$ ]] || die "SUBSTRATE_HEALTH_DEADLINE must be a positive integer"
 
 # --remove still revokes on the server when the account is already gone.
 owner_uid=""
 owner_home=""
-if [[ -n $owner && $owner != root ]]; then
+if [[ -n $owner ]]; then
 	owner_uid=$(id -u "$owner" 2>/dev/null) || owner_uid=""
 	owner_home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6) || owner_home=""
 fi
 owner_valid=0
 [[ -n $owner_uid && -n $owner_home && -d $owner_home ]] && owner_valid=1
 if [[ $mode != remove && $owner_valid != 1 ]]; then
-	[[ -n $owner && $owner != root ]] || die "pass --user with the account Duet's connector runs as"
+	[[ -n $owner ]] || die "pass --user with the account Duet's connector runs as"
 	die "user $owner does not exist or has no home directory"
 fi
 token_file="$owner_home/.config/substrate/duet.token"
@@ -222,16 +223,6 @@ rollback_on_exit() {
 	exit "$status"
 }
 
-# Every refusal that can be known up front happens before anything changes.
-if [[ $mode != remove ]]; then
-	is_on SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE ||
-		die "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE is not on in $ENV_FILE; steering writes would fail. See docs/live-steering.md"
-	# The server refuses to boot (exit 78) on a token naming no surface, so the
-	# release must know `duet` before the token is written.
-	if ! release_has_duet; then deploy_clone; fi
-	release_has_duet || die "the current release still lacks the duet surface"
-fi
-
 # A configured repository scope grants a missing surface nothing.
 scopes_json=""
 scopes=$(env_get SUBSTRATE_REPO_SCOPES)
@@ -246,13 +237,26 @@ print(json.dumps(scopes, separators=(",", ":")))
 ') || die "SUBSTRATE_REPO_SCOPES must be a JSON object of lists"
 fi
 
+# Every refusal that can be known up front happens before anything changes.
+if [[ $mode != remove ]]; then
+	is_on SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE ||
+		die "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE is not on in $ENV_FILE; steering writes would fail. See docs/live-steering.md"
+	# The server refuses to boot (exit 78) on a token naming no surface, so the
+	# release must know `duet` before the token is written.
+	if ! release_has_duet; then deploy_clone; fi
+	release_has_duet || die "the current release still lacks the duet surface"
+fi
+
 # The tokens Duet holds now, on either side, so every earlier grant is revoked.
 old_tokens=()
 current=$(env_get "$TOKEN_NAME")
 if [[ -n $current ]]; then old_tokens+=("$current"); fi
-if [[ $owner_valid == 1 ]] && current=$(as_owner cat -- "$token_file" 2>/dev/null) &&
-	[[ $current =~ ^[0-9a-f]{64}$ ]]; then
-	old_tokens+=("$current")
+if [[ $owner_valid == 1 ]] && current=$(as_owner cat -- "$token_file" 2>/dev/null); then
+	if [[ $current =~ ^[0-9a-f]{64}$ ]]; then
+		old_tokens+=("$current")
+	else
+		say "warning: $token_file does not hold a token this script wrote; check SUBSTRATE_OPERATOR_TOKENS for a leftover" >&2
+	fi
 fi
 
 trap rollback_on_exit EXIT
@@ -293,7 +297,11 @@ restart_and_check || die "substrate-mcp did not come up with the Duet settings"
 # The client file changes only once the server accepts the new settings, and a
 # failure here still rolls the server back.
 if [[ $mode == remove ]]; then
-	if [[ $owner_valid == 1 ]]; then as_owner rm -f -- "$token_file" || die "cannot remove $token_file"; fi
+	# The server accepted the revocation, so nothing from here may undo it.
+	trap - EXIT
+	if [[ $owner_valid == 1 ]]; then
+		as_owner rm -f -- "$token_file" || die "revoked on the server, but $token_file could not be deleted; delete it by hand"
+	fi
 else
 	printf '%s\n' "$token" | as_owner sh -c '
 		umask 077
