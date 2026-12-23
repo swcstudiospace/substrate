@@ -216,10 +216,17 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 	const json = async (response: Response): Promise<unknown> => {
 		if (!response.ok) { const e = new Error(`redpanda http ${response.status}`) as Error & { status: number }; e.status = response.status; throw e; }
 		const text = await response.text();
-		return text === "" ? null : (JSON.parse(text) as unknown);
+		if (text === "") return null;
+		try {
+			return JSON.parse(text) as unknown;
+		} catch (cause) {
+			// Tag only a SyntaxError raised by parsing this 200 body; a SyntaxError/TypeError from elsewhere (shape handling, a malformed base_uri) is not proof the broker forgot the instance.
+			if (cause instanceof SyntaxError) (cause as SyntaxError & { redpandaBodyParse?: boolean }).redpandaBodyParse = true;
+			throw cause;
+		}
 	};
-	// A forgotten instance can surface as 404, a 5xx, a timeout/AbortError, or a non-JSON error from json() parsing — all lack a useful 404 status on the latter two. Replace (carrying held) on any of those; only a 4xx other than 404 is a caller/config error worth keeping the instance for.
-	const shouldReplaceInstance = (cause: unknown): boolean => { const s = (cause as { status?: unknown } | null)?.status; if (typeof s === "number") return s === 404 || s >= 500; const name = (cause as { name?: unknown } | null)?.name; return name === "AbortError" || name === "TimeoutError" || name === "SyntaxError" || name === "TypeError" || cause instanceof SyntaxError || cause instanceof TypeError; };
+	// A forgotten instance can surface as 404, a 5xx, a timeout/AbortError, a fetch network failure, or a non-JSON 200 body — replace (carrying held) on those. A bare TypeError is not enough: fetch itself raises TypeError for a network failure ("fetch failed"/"Failed to fetch"), but shape handling and an invalid URL raise it too, and replacing there would mask the real error and recreate instances on every poll. Only a 4xx other than 404 is a caller/config error worth keeping the instance for.
+	const shouldReplaceInstance = (cause: unknown): boolean => { const s = (cause as { status?: unknown } | null)?.status; if (typeof s === "number") return s === 404 || s >= 500; const name = (cause as { name?: unknown } | null)?.name; if (name === "AbortError" || name === "TimeoutError") return true; if (cause instanceof SyntaxError && (cause as SyntaxError & { redpandaBodyParse?: unknown }).redpandaBodyParse === true) return true; return cause instanceof TypeError && /fetch failed|failed to fetch|network(?:ed)? error|load failed/i.test(cause.message); };
 	// On commit only a proven-forgotten instance (404) is replaced: dropping on a transient 5xx/timeout would strand the caller with no instance to retry the same offsets on ("no consumer instance for group"), forcing a replay from the oldest record instead. Any other failure keeps the instance so the same commit can be retried on it.
 	const shouldReplaceOnCommit = (cause: unknown): boolean => (cause as { status?: unknown }).status === 404;
 	const savedHeld = new Map<string, RedpandaRecord[]>();
@@ -283,12 +290,12 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 				if (shouldReplaceOnCommit(cause)) await drop(group, true);
 				throw cause;
 			}
-			// Remove only the contiguous delivered prefix per partition up to each committed offset: a partial/out-of-order handler must not lose the tail beyond a gap.
+			// Remove only the delivered run contiguous backwards from each committed offset: committing only offset 7 of a delivered {5,7} removes 7 alone, never 5 (which may be unhandled behind a gap). Anchoring at an arbitrary first delivered offset would discard it.
 			const remove = new Set<string>();
 			for (const o of offsets) {
-				const delivered = have.held.filter((r) => r.topic === o.topic && r.partition === o.partition && have.delivered.has(recordKey(r)) && r.offset <= o.offset).sort((a, b) => a.offset - b.offset);
-				let prev: number | null = null;
-				for (const r of delivered) { if (prev !== null && r.offset !== prev + 1) break; remove.add(recordKey(r)); prev = r.offset; }
+				const delivered = have.held.filter((r) => r.topic === o.topic && r.partition === o.partition && have.delivered.has(recordKey(r)) && r.offset <= o.offset).sort((a, b) => b.offset - a.offset);
+				let prev = o.offset;
+				for (const r of delivered) { if (r.offset !== prev) break; remove.add(recordKey(r)); prev -= 1; }
 			}
 			have.held = have.held.filter((r) => !remove.has(recordKey(r)));
 			have.delivered = new Set(have.held.filter((r) => have.delivered.has(recordKey(r)) && !remove.has(recordKey(r))).map(recordKey));

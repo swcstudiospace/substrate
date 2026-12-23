@@ -61,6 +61,16 @@ describe("anchor gap on the fabric status", () => {
 		expect(sent.map((m) => m.subject)).toEqual(["fabric.alert.anchor.gap"]);
 		await client.close();
 	});
+	test("a failed publish on a fabric_status read is surfaced, and the read still succeeds", async () => {
+		const client = new Client({ name: "substrate-test", version: "0.0.0" });
+		const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+		await Promise.all([createMcpServer(await substrateWith(561, "shadow"), { surface: "omp", isOperator: false }).connect(serverSide), client.connect(clientSide)]);
+		broker = "down";
+		const reply = (await client.callTool({ name: "fabric_status", arguments: {} })) as { content: { text?: string }[] };
+		expect(JSON.parse(reply.content[0]?.text ?? "{}")).toMatchObject({ anchor: { gapHours: 561 }, anchor_alert: "not-published" });
+		expect(sent).toEqual([]);
+		await client.close();
+	});
 	test("a concurrent caller is not told a failed publish was already announced", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const status = await statusOf(substrate);

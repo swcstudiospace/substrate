@@ -228,9 +228,9 @@ export function planAnchorGap(input: { newestAnchoredHour: string | null; uncove
 		if (hour === null) throw new TypeError("planAnchorGap: an uncovered hour is not a whole UTC hour");
 		starts.add(hour);
 	}
+	// Any whole-hour spelling parseHour accepts (canonical `.000Z` or e.g. `…T01:00:00Z`) is normalised below via hourIso; only the parsed whole hour matters.
 	const newest = newestAnchoredHour === null ? null : parseHour(newestAnchoredHour);
-	if (newestAnchoredHour !== null && (newest === null || hourIso(newest) !== newestAnchoredHour)) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
-	for (const period of uncoveredHours) { const hour = parseHour(period); if (hour === null || hourIso(hour) !== period) throw new TypeError("planAnchorGap: an uncovered hour is not a whole UTC hour"); }
+	if (newestAnchoredHour !== null && newest === null) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
 	return {
 		dry_run: true,
 		newest_anchored_hour: newest === null ? null : hourIso(newest),

@@ -300,6 +300,11 @@ describe("planAnchorGap (XFD-67)", () => {
 		expect(planAnchorGap({ newestAnchoredHour: "2026-12-21T00:00:00.000Z", uncoveredHours: [], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 30) }).gap_hours).toBe(9);
 		expect(planAnchorGap({ newestAnchoredHour: "2026-12-21T00:00:00.000Z", uncoveredHours: [], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 59) }).gap_hours).toBe(9);
 	});
+	test("a non-canonical whole-hour spelling is accepted and normalised, for newest and uncovered alike", () => {
+		const plan = planAnchorGap({ newestAnchoredHour: "2026-11-28T00:00:00Z", uncoveredHours: ["2026-11-28T01:00:00Z"], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 30) });
+		expect(plan.newest_anchored_hour).toBe("2026-11-28T00:00:00.000Z");
+		expect(plan.hours).toEqual([{ period_start: "2026-11-28T01:00:00.000Z", via: "period-run" }]);
+	});
 	test("no uncovered hour is an empty plan; a ledger never anchored has no gap length; a broken hour throws", () => {
 		expect(planAnchorGap({ newestAnchoredHour: null, uncoveredHours: [], lookbackMs, nowMs: NOW })).toEqual({ dry_run: true, newest_anchored_hour: null, gap_hours: null, hours: [] });
 		expect(() => planAnchorGap({ newestAnchoredHour: null, uncoveredHours: ["2026-12-21T07:30:00.000Z"], lookbackMs, nowMs: NOW })).toThrow(TypeError);

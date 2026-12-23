@@ -5114,10 +5114,12 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		// phase-G17:begin
 		async () => {
 			const status = (await fabricRead()).status;
-			void substrate.announceAnchorGap(status).catch(() => undefined);
+			// Awaited, not fire-and-forget: announceAnchorGap's in-flight/supersede dedupe serialises concurrent readers, and a failed publish is surfaced beside the status instead of vanishing. The read itself still succeeds when the broker is down.
+			const announced = await substrate.announceAnchorGap(status).catch(() => "not-published" as const);
+			const base = announced === "not-published" ? { ...status, anchor_alert: "not-published" as const } : status;
 			// Additive: the ten resource rows are unchanged; consumer lag rides beside them when the registry is on.
 			const lags = substrate.config.consumers ? await substrate.consumerLags() : undefined;
-			return json(lags === undefined ? status : { ...status, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });
+			return json(lags === undefined ? base : { ...base, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });
 		},
 		// phase-G17:end
 	);

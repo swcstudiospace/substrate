@@ -3275,6 +3275,21 @@ describe("anchorCoverage over a whole gap (XFD-67)", () => {
 		expect(coverage.uncoveredHours).toHaveLength(gap.length);
 		expect(sql.find((s) => s.includes("date_bin"))).toContain("'2026-11-28T00:00:00.000Z'");
 	});
+	test("an exactly-full whole-gap window is complete, not truncated", async () => {
+		const HOUR = 3_600_000;
+		const H = Date.UTC(2026, 11, 21, 9);
+		// Window is the 7-day lookback (168h) plus the inclusive bound: 169 hourly rows fill it exactly.
+		const start = H - 168 * HOUR;
+		const hours = Array.from({ length: 169 }, (_, i) => (start + i * HOUR) / 1000);
+		const { sql } = stubFetch((statement) => {
+			if (statement.includes('ORDER BY "period_start" DESC')) return records(["period_start"], [[H - 2 * HOUR]]);
+			if (statement.includes("date_bin")) return records(["hour", "n"], hours.map((hour) => [hour, 2]));
+			return records(["period_start"], []);
+		});
+		const coverage = await new GreptimeClient(config).anchorCoverage({ now: H + 60_000 * 30, wholeGap: true });
+		expect(coverage.more).toBe(false);
+		expect(sql.find((s) => s.includes("date_bin"))).toContain("LIMIT 170");
+	});
 	test("with nothing ever anchored, wholeGap widens to the cap instead of the 7-day lookback", async () => {
 		const HOUR = 3_600_000;
 		const H = Date.UTC(2026, 11, 21, 9);
