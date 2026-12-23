@@ -29,6 +29,28 @@ let generation = 0;
 const graphVersions = new Map<string, number>();
 const cache = new Map<string, Entry>();
 
+/** Most packs held at once; the least recently used is evicted past this, so distinct string keys or fresh sources closures cannot grow the cache without bound in a long-lived server. */
+export const MAX_RECALL_CACHE_ENTRIES = 256;
+
+/** A copy sharing no arrays, elements, or counts object with `pack`, so a caller mutating a returned pack cannot alter the cached one (or vice versa). */
+function cloneRecallPack(pack: RecallPack): RecallPack {
+	return {
+		...pack,
+		prior: pack.prior.map((entry) => ({ ...entry })),
+		lessons: pack.lessons.map((entry) => ({ ...entry })),
+		patterns: pack.patterns.map((entry) => ({ ...entry })),
+		counts: { ...pack.counts },
+	};
+}
+
+function evictPastBound(): void {
+	while (cache.size > MAX_RECALL_CACHE_ENTRIES) {
+		const oldest = cache.keys().next().value;
+		if (oldest === undefined) break;
+		cache.delete(oldest);
+	}
+}
+
 function keyOf(key: RecallCacheKey): string {
 	return typeof key === "string" ? `s:${key}` : `o:${JSON.stringify(key.kind === undefined ? [key.graphId, key.nodeId, key.phase] : [key.graphId, key.nodeId, key.phase, key.kind])}`;
 }
@@ -80,12 +102,17 @@ export function getRecallPackCached(
 		hit.callerVersion === callerVersion &&
 		(graphId === undefined || hit.graphVersion === startGraphVersion)
 	) {
-		return hit.pack;
+		// Refresh eviction order, then hand out a copy: returning the cached object itself would let a caller mutate what later hits receive.
+		cache.delete(key);
+		cache.set(key, hit);
+		return cloneRecallPack(hit.pack);
 	}
 	const pack = build ? build() : buildRecallPack(keyOrInput as { graphId: string; nodeId: string; phase: RecallPhase; kind: string; sources: RecallSources });
 	if (generation === startGeneration) {
+		// Store a copy (and return a separate copy below), so neither the builder's retained object nor the caller's can mutate the cached pack.
+		cache.delete(key);
 		cache.set(key, {
-			pack,
+			pack: cloneRecallPack(pack),
 			key,
 			graphId,
 			nodeId: isObject ? keyOrInput.nodeId : undefined,
@@ -95,8 +122,9 @@ export function getRecallPackCached(
 			graphVersion: startGraphVersion,
 			callerVersion,
 		});
+		evictPastBound();
 	}
-	return pack;
+	return cloneRecallPack(pack);
 }
 
 /**

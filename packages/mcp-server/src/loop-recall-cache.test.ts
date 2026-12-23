@@ -1,6 +1,6 @@
 /** Cached packs are reused per key until invalidation or a version change forces a rebuild. */
 import { describe, expect, test } from "bun:test";
-import { getRecallPackCached, invalidateRecallCaches, type RecallCacheKey } from "./loop-recall-cache.ts";
+import { getRecallPackCached, invalidateRecallCaches, MAX_RECALL_CACHE_ENTRIES, type RecallCacheKey } from "./loop-recall-cache.ts";
 import type { RecallPack, RecallQuery, RecallSources } from "./loop-recall.ts";
 
 const KEY: RecallCacheKey = { graphId: "g", nodeId: "n", phase: "discuss", kind: "k" };
@@ -15,7 +15,7 @@ describe("loop recall cache", () => {
 			builds += 1;
 			return pack("n");
 		};
-		expect(getRecallPackCached(KEY, build)).toBe(getRecallPackCached(KEY, build));
+		expect(getRecallPackCached(KEY, build)).not.toBe(getRecallPackCached(KEY, build));
 		expect(builds).toBe(1);
 		invalidateRecallCaches(KEY);
 		getRecallPackCached(KEY, build);
@@ -66,7 +66,7 @@ describe("loop recall cache", () => {
 			return pack("n");
 		};
 		expect(() => getRecallPackCached(KEY, flaky)).toThrow("boom");
-		expect(getRecallPackCached(KEY, flaky)).toBe(getRecallPackCached(KEY, flaky));
+		expect(getRecallPackCached(KEY, flaky)).not.toBe(getRecallPackCached(KEY, flaky));
 		expect(builds).toBe(2);
 	});
 
@@ -204,18 +204,21 @@ describe("loop recall cache", () => {
 		const first = getRecallPackCached(input, 1);
 		expect(first).toEqual({ graphId: "g", nodeId: "n", phase: "discuss", prior: [{ nodeId: "prev", outcome: "shipped", similarity: 0.9 }], lessons: [{ id: "l1", phase: "discuss", text: "keep it small" }], patterns: [{ kind: "k", pattern: "skipped review" }], counts: { prior: 1, lessons: 1, patterns: 1 } });
 		expect(queries).toEqual([{ graphId: "g", nodeId: "n", phase: "discuss", kind: "k" }]);
-		expect(getRecallPackCached(input, 1)).toBe(first);
+		expect(getRecallPackCached(input, 1)).toEqual(first);
+		expect(getRecallPackCached(input, 1)).not.toBe(first);
 		expect(builds).toBe(1);
 		const rebuilt = getRecallPackCached(input, 2);
 		expect(rebuilt).not.toBe(first);
 		expect(rebuilt).toEqual(first);
 		expect(builds).toBe(2);
-		expect(getRecallPackCached(input, 2)).toBe(rebuilt);
+		expect(getRecallPackCached(input, 2)).toEqual(rebuilt);
+		expect(getRecallPackCached(input, 2)).not.toBe(rebuilt);
 		expect(builds).toBe(2);
 		const versionless = getRecallPackCached(input);
 		expect(versionless).not.toBe(rebuilt);
 		expect(builds).toBe(3);
-		expect(getRecallPackCached(input)).toBe(versionless);
+		expect(getRecallPackCached(input)).toEqual(versionless);
+		expect(getRecallPackCached(input)).not.toBe(versionless);
 		expect(builds).toBe(3);
 	});
 
@@ -245,10 +248,50 @@ describe("loop recall cache", () => {
 		const second = getRecallPackCached({ ...base, sources: sourcesB }, 1);
 		expect(second.prior[0]?.nodeId).toBe("prev-b");
 		expect(bBuilds).toBe(1);
-		expect(getRecallPackCached({ ...base, sources: sourcesA }, 1)).toBe(first);
+		expect(getRecallPackCached({ ...base, sources: sourcesA }, 1)).toEqual(first);
+		expect(getRecallPackCached({ ...base, sources: sourcesA }, 1)).not.toBe(first);
 		expect(aBuilds).toBe(1);
 		invalidateRecallCaches(KEY);
 		getRecallPackCached({ ...base, sources: sourcesA }, 1);
 		expect(aBuilds).toBe(2);
+	});
+
+	test("mutating a returned pack (including nested arrays, elements and counts) does not alter later hits, and mutating the builder's retained pack does not either", () => {
+		invalidateRecallCaches();
+		const retained: RecallPack = { graphId: "g", nodeId: "n", phase: "discuss", prior: [{ nodeId: "p", outcome: "shipped", similarity: 0.9 }], lessons: [{ id: "l", phase: "discuss", text: "t" }], patterns: [{ kind: "k", pattern: "x" }], counts: { prior: 1, lessons: 1, patterns: 1 } };
+		const build = () => retained;
+		const firstReturned = getRecallPackCached(KEY, build);
+		firstReturned.graphId = "mutated";
+		firstReturned.prior.push({ nodeId: "extra", outcome: "x", similarity: 0 });
+		firstReturned.prior[0]!.nodeId = "mutated";
+		firstReturned.lessons.pop();
+		firstReturned.patterns[0]!.pattern = "mutated";
+		firstReturned.counts.prior = 99;
+		retained.prior[0]!.outcome = "mutated";
+		const hit = getRecallPackCached(KEY, build);
+		expect(hit).not.toBe(firstReturned);
+		expect(hit).toEqual({ graphId: "g", nodeId: "n", phase: "discuss", prior: [{ nodeId: "p", outcome: "shipped", similarity: 0.9 }], lessons: [{ id: "l", phase: "discuss", text: "t" }], patterns: [{ kind: "k", pattern: "x" }], counts: { prior: 1, lessons: 1, patterns: 1 } });
+		hit.prior.length = 0;
+		hit.counts.prior = 0;
+		expect(getRecallPackCached(KEY, build).prior).toHaveLength(1);
+		expect(getRecallPackCached(KEY, build).counts.prior).toBe(1);
+	});
+
+	test("the cache is bounded: past MAX_RECALL_CACHE_ENTRIES the least recently used entry is evicted", () => {
+		invalidateRecallCaches();
+		const builds = new Map<string, number>();
+		const builder = (label: string) => () => {
+			builds.set(label, (builds.get(label) ?? 0) + 1);
+			return pack("n");
+		};
+		for (let i = 0; i < MAX_RECALL_CACHE_ENTRIES; i += 1) getRecallPackCached(`k${i}`, builder(`k${i}`));
+		getRecallPackCached("k0", builder("k0"));
+		getRecallPackCached("overflow", builder("overflow"));
+		getRecallPackCached("k0", builder("k0"));
+		getRecallPackCached("overflow", builder("overflow"));
+		expect(builds.get("k0")).toBe(1);
+		expect(builds.get("overflow")).toBe(1);
+		getRecallPackCached("k1", builder("k1"));
+		expect(builds.get("k1")).toBe(2);
 	});
 });
