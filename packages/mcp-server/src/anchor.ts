@@ -532,7 +532,8 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		const payload: AnchorFabricPayload = { hour, root, count, tx_sig };
 		const subject = outcome === "sent" ? ANCHOR_SENT_SUBJECT : ANCHOR_FAILED_SUBJECT;
 		const published = await deps.publish(subject, payload, anchorDedupeKey(outcome, payload)).catch(() => ({ ok: false }));
-		if (!published.ok) process.stderr.write(`[anchor] ${hour} ${subject} was not published (the anchor result stands)\n`);
+		// Only a taken envelope stays announced: a refused publish leaves the hour announceable again on a later attempt in this run.
+		if (!published.ok) { announced.delete(hour); process.stderr.write(`[anchor] ${hour} ${subject} was not published (the anchor result stands)\n`); }
 	};
 
 	const failHour = async (periodStartIso: string, reason: AnchorFailReason): Promise<boolean> => {
@@ -542,12 +543,15 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		// before the next send.
 		result.failed += 1;
 		result.code = 1;
-		await announce("failed", periodStartIso);
+		// The note is offered to the store before the envelope, per the header rule; the envelope still publishes when the note is lost.
+		let warned = false;
 		try {
-			return await emitFailed(substrate, periodStartIso, reason);
+			warned = await emitFailed(substrate, periodStartIso, reason);
 		} catch {
-			return false;
+			warned = false;
 		}
+		await announce("failed", periodStartIso);
+		return warned;
 	};
 
 	let coverageMs: number | null;

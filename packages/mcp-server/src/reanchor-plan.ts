@@ -234,7 +234,7 @@ export function planAnchorGap(input: { newestAnchoredHour: string | null; uncove
 		dry_run: true,
 		newest_anchored_hour: newestAnchoredHour,
 		gap_hours: newest === null ? null : Math.round((hourStart(nowMs) - newest) / HOUR_MS),
-		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour > hourStart(nowMs) - lookbackMs ? "hourly-job" : "period-run" })),
+		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= hourStart(nowMs) - lookbackMs ? "hourly-job" : "period-run" })),
 	};
 }
 

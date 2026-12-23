@@ -75,7 +75,9 @@ export function ledgerPeriodRows(input: { rpcUrl: string; periods: readonly Ledg
 		}
 		// The transaction committed another root or count, so it does not anchor this one.
 		if (anchor.root !== period.root || anchor.event_count !== period.eventCount) return { ...base, tx_sig: null, cluster: null, verdict: "unanchored" };
-		return { ...base, tx_sig: anchor.tx_sig, cluster: "devnet", verdict: verdictOf(input.chain?.get(period.periodStart)) };
+		const verdict = verdictOf(input.chain?.get(period.periodStart));
+		// Unreachable chain evidence is unverified: keep the signature for reconciliation but claim no cluster, so tx_sig+cluster never reads as anchored.
+		return { ...base, tx_sig: anchor.tx_sig, cluster: verdict === "pending" && input.chain?.get(period.periodStart) === "chain-unreachable" ? null : "devnet", verdict };
 	});
 }
 

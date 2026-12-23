@@ -251,6 +251,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			if (refused !== undefined) throw new Error(`redpanda refused a record: kafka error ${refused.error_code}`);
 		},
 		async poll(group, topics, max, timeoutMs) {
+			// The port enforces the plane's own bound: with max 0 the fetch below must not run and grow held without serving anything.
+			if (!Number.isInteger(max) || max < 1 || max > REDPANDA_MAX_POLL) throw new RedpandaArgumentError(`Redpanda poll size must be an integer from 1 to ${REDPANDA_MAX_POLL}`);
 			try {
 				const instance = await instanceFor(group, topics);
 				const take = (): RedpandaRecord[] => { const out = instance.held.slice(0, max); for (const r of out) instance.delivered.add(recordKey(r)); return out; };
@@ -271,8 +273,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			try {
 				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
 			} catch (cause) {
-				// Kept, a forgotten instance would serve the same held batch and fail the same commit for good; held records carry to the replacement.
-				await drop(group, true);
+				// Only a forgotten instance (404) is replaced, carrying held records; a transient failure keeps the instance and its server-side position, and a retry commits the same held batch.
+				if ((cause as { status?: unknown }).status === 404) await drop(group, true);
 				throw cause;
 			}
 			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));

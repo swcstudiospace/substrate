@@ -8281,12 +8281,15 @@ export class Substrate {
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
-		if (alert === null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; return "none"; }
-		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
-		if (this.anchorGapInFlight?.key === alert.dedupeKey) {
-			const outcome = await this.anchorGapInFlight.promise;
-			return outcome === "announced" ? "already" : "not-published";
+		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
+		while (this.anchorGapInFlight !== null) {
+			const inFlight = this.anchorGapInFlight;
+			const outcome = await inFlight.promise;
+			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
+			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "announced" ? "already" : "not-published";
 		}
+		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
+		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
 		const generation = this.anchorGapGeneration;
 		const promise = (async (): Promise<"announced" | "not-published"> => {

@@ -63,6 +63,8 @@ export async function decisionEnvelope(outcome: DecisionOutcome, readBack: Decis
 			break;
 		case "error":
 			if (outcome.reason?.startsWith("seen_failed") === true) reason = "lookup-failed";
+			// A link failure after a transaction landed (txRef set) still tried the chain: judge it by read-back like a ledgered decision, never drop it silently.
+			else if (outcome.reason?.includes("link_persist_failed") === true && outcome.txRef !== null) reason = await readBackFailure(outcome, readBack);
 			// A store/internal failure is not a refusal; publish nothing for it.
 			else if (outcome.reason === undefined || outcome.reason.includes("link_persist_failed") || outcome.reason === "decision-failed" || outcome.reason === "missing-observe-receipt") return null;
 			else reason = "refused";

@@ -289,10 +289,10 @@ describe("planAnchorGap (XFD-67)", () => {
 			],
 		});
 	});
-	test("the hour exactly at the lookback threshold is a period-run, the next hour is the job's", () => {
+	test("the hour exactly at the lookback threshold is the job's, matching its >= window start", () => {
 		const plan = planAnchorGap({ newestAnchoredHour: "2026-12-14T08:00:00.000Z", uncoveredHours: ["2026-12-14T10:00:00.000Z", "2026-12-14T09:00:00.000Z"], lookbackMs, nowMs: Date.UTC(2026, 11, 21, 9, 30) });
 		expect(plan.hours).toEqual([
-			{ period_start: "2026-12-14T09:00:00.000Z", via: "period-run" },
+			{ period_start: "2026-12-14T09:00:00.000Z", via: "hourly-job" },
 			{ period_start: "2026-12-14T10:00:00.000Z", via: "hourly-job" },
 		]);
 	});

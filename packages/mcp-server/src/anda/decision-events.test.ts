@@ -74,6 +74,11 @@ describe("decision envelopes (XFD-69)", () => {
 			expect([submits, reads]).toEqual([sends, 0]);
 		}
 	});
+	test("an error outcome that landed a transaction and lost its link is judged by read-back, not dropped", async () => {
+		const c = chain();
+		const outcome: DecisionOutcome = { state: "error", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "degraded"], reason: "link_persist_failed" };
+		expect(await decisionEnvelope(outcome, c.readBack)).toMatchObject({ subject: "fabric.anda.decision.failed", payload: { tx_sig: SIG, reason: "read-back-mismatch" } });
+	});
 	test("a decision below its threshold and a replay publish nothing", async () => {
 		expect((await settle({}, { score: 0.1 })).envelope).toBeNull();
 		const prior: LedgerLink = { idempotencyKey: "k", payloadDigest: "d", memo: "m", txRef: SIG, at: "2026-12-22T00:00:00.000Z" };

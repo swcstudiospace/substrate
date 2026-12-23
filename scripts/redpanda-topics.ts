@@ -56,13 +56,17 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	const render = (plan: TopicPlan): string => (json ? `${JSON.stringify(plan, null, 2)}\n` : formatPlan(plan));
 	if (proxy === null) return { code: 0, stdout: render(planTopics(REDPANDA_TOPICS, { topics: [], offsets: null })), stderr: "SUBSTRATE_REDPANDA is off: no broker was read, so every declared topic is listed\n" };
 
+	// /public_metrics routinely exceeds 1MiB on a busy broker; the topic list does not. Cap each read at its own bound.
 	const MAX_RESPONSE_BYTES = 1_048_576;
-	const get = async (url: string): Promise<string> => {
+	const MAX_METRICS_BYTES = 16_777_216;
+	const get = async (url: string, maxBytes = MAX_RESPONSE_BYTES): Promise<string> => {
 		const response = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
 		if (!response.ok) throw new Error(`http ${response.status}`);
 		if (response.body === null) {
+			const declared = Number(response.headers.get("content-length"));
+			if (Number.isFinite(declared) && declared > maxBytes) throw new Error("broker response too large");
 			const text = await response.text();
-			if (text.length > MAX_RESPONSE_BYTES) throw new Error("broker response too large");
+			if (new TextEncoder().encode(text).byteLength > maxBytes) throw new Error("broker response too large");
 			return text;
 		}
 		const reader = response.body.getReader();
@@ -72,7 +76,7 @@ export async function main(argv: readonly string[], env: Record<string, string |
 			const { done, value } = await reader.read();
 			if (done) break;
 			total += value.byteLength;
-			if (total > MAX_RESPONSE_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("broker response too large"); }
+			if (total > maxBytes) { await reader.cancel().catch(() => undefined); throw new Error("broker response too large"); }
 			chunks.push(value);
 		}
 		return new TextDecoder().decode(Buffer.concat(chunks.map((c) => Buffer.from(c))));
@@ -80,7 +84,7 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	try {
 		const topics: unknown = JSON.parse(await get(`${proxy}/topics`));
 		if (!Array.isArray(topics) || topics.some((t) => typeof t !== "string")) throw new Error("the topic list is not a list of names");
-		const plan = planTopics(REDPANDA_TOPICS, { topics, offsets: metrics === null ? null : parseOffsetMetrics(await get(`${metrics}/public_metrics`)) });
+		const plan = planTopics(REDPANDA_TOPICS, { topics, offsets: metrics === null ? null : parseOffsetMetrics(await get(`${metrics}/public_metrics`, MAX_METRICS_BYTES)) });
 		return { code: plan.create.length > 0 || plan.lag.some((row) => row.state === "lagging") ? 1 : 0, stdout: render(plan), stderr: "" };
 	} catch (cause) {
 		// The error text may name the URL, so only its class is printed.

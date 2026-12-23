@@ -58,18 +58,25 @@ const { nats, natsUrl } = config.fabricDataplane;
 const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl });
 if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
 
-const result = await runAnchorJob({
-	greptime,
-	substrate,
-	runner: execFileRunner,
-	rpc,
-	env: { rpcUrl, keypairPath, pubkey, cli },
-	options: flags,
-	// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
-	onAnchored: async () => {
-		await substrate.exportMemoryCapsule();
-	},
-	...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
-});
+let result: Awaited<ReturnType<typeof runAnchorJob>>;
+try {
+	result = await runAnchorJob({
+		greptime,
+		substrate,
+		runner: execFileRunner,
+		rpc,
+		env: { rpcUrl, keypairPath, pubkey, cli },
+		options: flags,
+		// C12: after a fresh anchor lands, export the governed-memory capsule and ledger its note.
+		onAnchored: async () => {
+			await substrate.exportMemoryCapsule();
+		},
+		...(plane !== null ? { publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) } : {}),
+	});
+} catch {
+	await plane?.close().catch(() => undefined);
+	process.stderr.write("[anchor] job failed before completing\n");
+	process.exit(1);
+}
 await plane?.close();
 process.exit(result.code);
