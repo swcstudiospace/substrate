@@ -219,6 +219,8 @@ async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined
 	const MAX_TIMEOUT_MS = 2_147_483_647;
 	let handle!: ReturnType<typeof setTimeout>;
 	let remainingMs = ms;
+	// `handle` always names the only pending timer: a chunk schedules the next from its own callback, after it
+	// has fired, so the single clearTimeout in `finally` leaves none behind.
 	const schedule = (): void => {
 		const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
 		remainingMs -= chunkMs;

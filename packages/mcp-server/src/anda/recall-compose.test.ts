@@ -617,6 +617,43 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.planeResults).toContainEqual({ name: "hindsight", status: "ok" });
 	});
 
+	test("F-1: a plane answering during a later deadline chunk leaves no timer pending", async () => {
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const totalMs = 30 * 86_400_000;
+		// Only the chunked deadline's own delays are captured; every other timer stays real.
+		const chunkDelays = [2_147_483_647, totalMs - 2_147_483_647];
+		const pending = new Map<object, () => void>();
+		globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+			if (!chunkDelays.includes(delay ?? 0)) return realSetTimeout(callback, delay);
+			const handle = {};
+			pending.set(handle, callback);
+			return handle;
+		}) as unknown as typeof setTimeout;
+		globalThis.clearTimeout = ((handle: unknown) => {
+			if (!pending.delete(handle as object)) realClearTimeout(handle as ReturnType<typeof setTimeout>);
+		}) as unknown as typeof clearTimeout;
+		try {
+			const plane = Promise.withResolvers<ReturnType<typeof hit>[]>();
+			const { deps } = makeHarness({ withCache: false, hindsight: () => plane.promise });
+			const composing = composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: totalMs } }, deps);
+			while (pending.size === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+			const [first] = pending;
+			if (first === undefined) throw new Error("no deadline chunk was scheduled");
+			const [firstHandle, fireFirstChunk] = first;
+			pending.delete(firstHandle);
+			fireFirstChunk();
+			expect(pending.size).toBe(1);
+			plane.resolve([hit("hindsight", "late-chunk", "answered in chunk two", 0.9)]);
+			const result = await composing;
+			expect(result.planeResults).toContainEqual({ name: "hindsight", status: "ok" });
+			expect(pending.size).toBe(0);
+		} finally {
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+		}
+	});
+
 	test("a zero plane deadline is already expired (timed-out), never unbounded", async () => {
 		const { deps } = makeHarness({
 			withCache: false,
