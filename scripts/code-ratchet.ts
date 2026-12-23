@@ -261,9 +261,9 @@ export function isEntrypoint(relativePath: string, text: string): boolean {
  */
 export function countFile(relativePath: string, text: string): CounterSet {
 	const counters = COUNTER_HINTS.some((hint) => text.includes(hint)) ? analyze(relativePath, text).counters : emptyCounterSet();
-	let newlines = 0;
-	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) newlines += 1;
-	counters.oversized_files = newlines > OVERSIZED_LINES ? 1 : 0;
+	let lines = text === "" || text.endsWith("\n") ? 0 : 1; // a last line without a newline still counts
+	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) lines += 1;
+	counters.oversized_files = lines > OVERSIZED_LINES ? 1 : 0;
 	return counters;
 }
 
