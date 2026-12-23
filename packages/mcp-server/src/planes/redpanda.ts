@@ -244,7 +244,7 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		if (have !== undefined && have.topics === wanted) return have;
 		await drop(group);
 		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
-		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: savedHeld.get(group) ?? [], delivered: new Set<string>() };
+		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: (savedHeld.get(group) ?? []).filter((r) => topics.includes(r.topic)), delivered: new Set<string>() };
 		try {
 			await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		} catch (cause) {
