@@ -55,8 +55,8 @@ export class CloudPlane extends PlaneCore {
 			}, ms);
 			if (result.ok) this.lastFailure = null;
 			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline - 1 ? "timeout" : result.reason;
-			// A non-failed, non-ok outcome (skipped while off) carries no fault of its own; clear any stale reason instead of leaving the previous failure standing.
-			else this.lastFailure = null;
+			// A skipped outcome (off, or breaker open) carries no fault of its own and must not erase the last real
+			// failure: the timeout-vs-error distinction stands until a call actually succeeds (F-4).
 			return result;
 		} finally {
 			clearTimeout(timer);

@@ -82,6 +82,8 @@ const substrate = new Substrate(
 // A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
 const counterRefusal = await substrate.counterGateRefusal();
 if (counterRefusal !== null) {
+	// Stop constructor-started planes before exiting, so nothing writes or dials after the refusal line (F-17).
+	await substrate.stopFabricDataplane().catch(() => undefined);
 	const detail =
 		counterRefusal === "evicts-counters"
 			? "the cache evicts keys that carry counters; run it with a volatile-* or noeviction policy (Dragonfly: without --cache_mode)"

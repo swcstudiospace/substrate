@@ -2986,7 +2986,8 @@ function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
  */
 function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean, env: Record<string, string | undefined> = {}): void {
 	// Any Postgres host/hostaddr/port/service redirect (in the URL or via PGSERVICE/PGSERVICEFILE) resolves its peer outside the URL host, so loopback cannot be shown; an authoritative store may not hide behind one in warn mode either, whatever suffix the peer uses.
-	if (authoritative) {
+	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
+	if (authoritative && suffixes.length > 0) {
 		if (pgUrlHasHostRedirect(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
 		let isPostgres = false;
 		try {
@@ -3056,7 +3057,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
+		// TEI is an embedding service, not a data plane: the plaintext-cloud refusal is scoped to DB/cache/warehouse URLs (F-15).
 		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
@@ -3068,7 +3069,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
+		// Anda likewise: not a data plane, so no plaintext-cloud boot refusal here (F-15); its class still reports direct under enforce/compliance.
 		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {

@@ -1075,10 +1075,13 @@ export interface DdlDiffRow {
 /** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
 export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): DdlStatement[] {
 	return buildSchemaSql(database).map((sql) => {
+		const sha256 = createHash("sha256").update(sql).digest("hex");
 		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
-		if (match === null) throw new Error("a schema statement has a shape the plan cannot name");
+		// An unnameable shape becomes an opaque row instead of escaping printSummary/main as a stack trace (F-10);
+		// it still diffs by digest against the recorded DDL.
+		if (match === null) return { statement: `unparsed ${sha256.slice(0, 8)}`, sha256 };
 		const [, verb = "", kind = "", object = "", column] = match;
-		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256: createHash("sha256").update(sql).digest("hex") };
+		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256 };
 	});
 }
 

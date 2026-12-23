@@ -28,9 +28,8 @@ const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|trun
 export function assertIndexRead(text: string): void {
 	// An escape string is an `e'` not preceded by an identifier character, so a column or alias ending in `e` before a plain string is not mistaken for one.
 	if (/(^|[^A-Za-z0-9_$])(e|u&|b|x)'|(^|[^A-Za-z0-9_$])u&"|\$([a-z_][a-z0-9_]*)?\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
-	// Quoted identifiers still resolve as names in Postgres, so a refused word inside them is checked before they are stripped.
-	const quoted = [...text.replace(/'(?:[^']|'')*'/g, " ").matchAll(/"((?:[^"]|"")*)"/g)].map((match) => (match[1] ?? "").replace(/""/g, '"')).join(" ");
-	if (REFUSED_WORDS.test(quoted)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
+	// Quoted identifiers are names, not keywords (a column aliased "update" writes nothing), and they are stripped
+	// below before the bare-word check, matching how Postgres lexes them (F-8).
 	// Strip strings, quoted identifiers and comments the way Postgres lexes them: block comments nest, so a non-greedy `/*...*/` strip would end at the first `*/` and misread the rest.
 	let bare = "";
 	for (let i = 0; i < text.length; ) {
@@ -114,7 +113,12 @@ export function readOnlySql(sql: SQL): SQL {
 			if (typeof property === "symbol" || property === "then" || property === "catch" || property === "finally") return value;
 			if (typeof value === "function") {
 				if (typeof property === "string" && SQL_VALUE_HELPERS.has(property)) return (...args: unknown[]) => Reflect.apply(value, target, args);
-				throw new CloudWriteRefused(`the client's ${String(property)} is not available`);
+				// Refuse at call time, not access time: Bun/Node probe client methods (begin, close, inspect helpers) on a
+				// legitimate read, and an access-time throw turns that probing into a refusal (F-3). fail-closed unchanged.
+				const name = String(property);
+				return () => {
+					throw new CloudWriteRefused(`the client's ${name} is not available`);
+				};
 			}
 			return value;
 		},

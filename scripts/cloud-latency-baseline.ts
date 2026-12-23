@@ -87,7 +87,7 @@ export function requireLoopback(plane: LocalPlane, url: string): string {
 /** One reader per plane: a `read` that does the least the store can do, and a `close`. */
 function openReader(plane: LocalPlane, url: string): { read: () => Promise<unknown>; close: () => Promise<void> } {
 	if (plane === "postgres") {
-		const sql = new SQL(url, { max: 1, connectionTimeout: 5 });
+		const sql = new SQL(url, { max: 1, connectionTimeout: READ_TIMEOUT_MS });
 		return { read: async () => await sql`select 1`, close: () => sql.close() };
 	}
 	if (plane === "dragonfly") {

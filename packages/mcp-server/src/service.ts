@@ -2658,7 +2658,12 @@ export class Substrate {
 				endpointClass: hosted.endpointClass,
 				deadlineMs: timeoutMs,
 				probePort: async () => {
-					if (!(await twin.probe(timeoutMs)).ok) throw new Error("the hosted warehouse did not answer");
+					const answer = await twin.probe(timeoutMs);
+					if (answer.ok) return;
+					// Carry the timeout into the thrown name so the cloud row keeps timeout-vs-error (F-16), instead of a generic error.
+					const failure = new Error("the hosted warehouse did not answer");
+					if (answer.reason === "timeout") failure.name = "TimeoutError";
+					throw failure;
 				},
 				closePort: async () => {},
 			});
@@ -16878,7 +16883,8 @@ export class Substrate {
 					breakers: (() => {
 						// Every snapshot entry is withheld for its own cloud-tls endpoint, not only the three overwritten below: the cache, greptime and index rows carry the same raw lastError text `health()` withholds.
 						const planeClass = (plane: string): EndpointClass | undefined => (plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : undefined);
-						const clean = Object.fromEntries(Object.entries(this.planes.snapshots()).map(([plane, snapshot]) => [plane, withholdCloudError(snapshot ?? null, planeClass(plane))]));
+						// An unmapped plane withholds by default (F-9): a future snapshots() key beside a cloud endpoint must not leak its raw lastError.
+						const clean = Object.fromEntries(Object.entries(this.planes.snapshots()).map(([plane, snapshot]) => [plane, withholdCloudError(snapshot ?? null, planeClass(plane) ?? "cloud-tls")]));
 						return { ...clean, tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei), anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda), databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend) };
 					})(),
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.

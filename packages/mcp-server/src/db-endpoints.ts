@@ -100,7 +100,7 @@ export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "pl
 		return null;
 	}
 	// A multi-host authority (`postgres://cloudhost,otherhost/db`) puts the whole list in `hostname`; split it (each piece may carry its own port) so a listed cloud host matches wherever it sits in the list.
-	const hosts = parsed.hostname.split(",").flatMap((piece) => {
+	const hosts = parsed.hostname.replace(/%2c/gi, ",").split(",").flatMap((piece) => {
 		const host = canonicalHost(piece.trim());
 		return host === undefined || host === "" ? [] : [host];
 	});

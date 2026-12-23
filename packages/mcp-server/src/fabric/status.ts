@@ -229,13 +229,17 @@ export function cloudRow(resource: CloudStoreName, snapshot: CloudSnapshot, chec
 	return { resource, endpointClass: snapshot.endpointClass, state, mode: snapshot.mode, reason, source: `${resource}.probe`, checkedAt };
 }
 
-/** The row for a hosted Dragonfly, which is the cache itself (`DRAGONFLY_URL`) and so has no plane: read from the cache's own counters. Pure. */
-export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState | null, checkedAt: string, checkedAt2?: string): CloudStatusRow {
-	void checkedAt2;
+/**
+ * The row for a hosted Dragonfly, which is the cache itself (`DRAGONFLY_URL`) and so has no plane of its own.
+ * Its probe is the cache gate's: a null breaker means no command has run through the gate yet, so the row reads
+ * unknown/not-probed rather than ok on the cache's `connected` flag alone (F-2). Pure.
+ */
+export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState | null, checkedAt: string): CloudStatusRow {
 	const failed = cache.mode !== "off" && (cache.mode === "degraded" || (breaker !== null && breaker !== "closed"));
+	const probed = breaker !== null;
 	return cloudRow(
 		"dragonfly-cloud",
-		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : cache.connected ? "ok" : null, lastCall: null, breaker: breaker ?? "closed", succeeded: 0, failed: 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
+		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : probed && cache.connected ? "ok" : null, lastCall: failed ? "failed" : null, breaker: breaker ?? "closed", succeeded: probed && !failed ? 1 : 0, failed: failed ? 1 : 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
 		checkedAt,
 	);
 }

@@ -109,7 +109,7 @@ export function placementProblem(policy: PlacementPolicy): string | null {
 }
 
 export type CloudStates = Partial<Record<CloudStoreName, NatsRowState>>;
-export type PlacementReason = "local-only" | "no-cloud-store" | "policy-narrowed" | "local-writes" | "cloud-not-ok" | "cloud-ok";
+export type PlacementReason = "local-only" | "no-cloud-store" | "policy-narrowed" | "local-writes" | "cloud-not-ok" | "cloud-ok" | "policy-mismatch";
 
 export interface PlacedRoute {
 	dataClass: DataClass;
@@ -136,7 +136,7 @@ export function placeRoute(
 	// A caller-supplied policy is only trusted for its own class, and today's placement for the class is the ceiling:
 	// a policy may narrow residency or stores, never widen them past what PLACEMENT allows the class.
 	const ceiling = PLACEMENT[dataClass];
-	if (policy.dataClass !== dataClass) return { dataClass, stores, reason: "local-only" };
+	if (policy.dataClass !== dataClass) return { dataClass, stores, reason: "policy-mismatch" };
 	const rank = (residency: Residency): number => (residency === "local-only" ? 0 : residency === "derived-cloud-ok" ? 1 : 2);
 	const residency = rank(policy.residency) < rank(ceiling.residency) ? policy.residency : ceiling.residency;
 	if (residency === "local-only" || isAuthoritative(dataClass)) return { dataClass, stores, reason: "local-only" };
