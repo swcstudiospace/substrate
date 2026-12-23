@@ -28,13 +28,11 @@ export interface SupersetDoor {
 const json = (status: number, value: unknown): RouteAnswer => ({ status, contentType: "application/json", body: JSON.stringify(value) });
 const OFF = json(404, { error: "Superset is off", reason: "superset-off" });
 const NO_IDENTITY = json(401, { error: "the Superset routes need an authenticated surface", reason: "unauthenticated" });
-const NOT_OPERATOR = json(403, { error: "the Superset view needs an operator surface", reason: "operator-required" });
 
 /** The caller the routes decide on, judged here rather than trusting how the caller was built:
  * no surface, an empty one, or the `anonymous` of an open server is unauthenticated. Any
- * authenticated surface may deliver an alert: its only holder on the twin host is a webhook
- * proxy, which must not carry an operator bearer. The view is narrower — it hands out a guest
- * token for an embedded dashboard — so it additionally requires an operator surface. */
+ * authenticated surface may use both routes: the alert's only holder on the twin host is a webhook
+ * proxy, which must not carry an operator bearer, and the dashboards show aggregate views only. */
 function routeCaller(caller: { surface: string | null }): { surface: string } | RouteAnswer {
 	if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") return NO_IDENTITY;
 	return { surface: caller.surface };
@@ -51,11 +49,10 @@ export async function alertRoute(door: SupersetDoor, caller: { surface: string |
 	return json(ALERT_STATUS[outcome], { outcome });
 }
 
-export async function viewRoute(door: SupersetDoor, caller: { surface: string | null; isOperator: boolean }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
+export async function viewRoute(door: SupersetDoor, caller: { surface: string | null }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
 	const who = routeCaller(caller);
 	if ("status" in who) return who;
-	if (!caller.isOperator) return NOT_OPERATOR;
 	const title = dashboard !== null && Object.hasOwn(OPS_DASHBOARDS, dashboard) ? OPS_DASHBOARDS[dashboard] : undefined;
 	if (dashboard === null || title === undefined) return json(400, { error: `dashboard must be one of ${Object.keys(OPS_DASHBOARDS).join(", ")}` });
 	const view = await door.plane.guestView(dashboard, who.surface);
