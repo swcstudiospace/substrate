@@ -126,8 +126,10 @@ function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
-	// Only the exact `sslmode` name and values Bun's SQL driver applies count; variants fall back to its weaker default.
-	const modes = [...url.searchParams.entries()].filter(([name]) => name === "sslmode").map(([, value]) => value);
+	// libpq and many drivers accept `ssl-mode`/`ssl_mode` and case-insensitive names/values (`VERIFY-FULL`), and a proxy pooler may be the consumer, so normalize name and value instead of trusting only Bun's exact spelling. Conflicting duplicates still do not count.
+	const modes = [...url.searchParams.entries()]
+		.filter(([name]) => name.trim().toLowerCase().replace(/[-_]/g, "") === "sslmode")
+		.map(([, value]) => value.trim().toLowerCase());
 	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }
 

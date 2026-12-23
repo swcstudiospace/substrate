@@ -113,10 +113,22 @@ describe("probe", () => {
 		expect(await clientFor(CONFIG, forbidden.fetch).client.probe()).toEqual({ ok: false, reason: "auth" });
 
 		const redirected = fakeDatabend([new Response("", { status: 302 })]);
-		expect(await clientFor(CONFIG, redirected.fetch).client.probe()).toEqual({ ok: false, reason: "redirect" });
+		expect(await clientFor(CONFIG, redirected.fetch).client.probe()).toEqual({ ok: false, reason: "bad-response" });
 
 		const redirectThrow = fakeDatabend([new TypeError("fetch redirect mode is set to error")]);
-		expect(await clientFor(CONFIG, redirectThrow.fetch).client.probe()).toEqual({ ok: false, reason: "redirect" });
+		expect(await clientFor(CONFIG, redirectThrow.fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
+
+		// Deep nesting (Bun/undici `fetch failed` -> cause chains / AggregateError + code) still classifies.
+		const deepRedirect = Object.assign(new Error("redirect mode is error"), { code: "ERR_FETCH_REDIRECT" });
+		const nestedRedirect = new TypeError("fetch failed", { cause: new Error("wrapper", { cause: deepRedirect }) });
+		expect(await clientFor(CONFIG, fakeDatabend([nestedRedirect]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
+		const aggRedirect = new AggregateError([new Error("connect failed"), deepRedirect], "fetch failed");
+		expect(await clientFor(CONFIG, fakeDatabend([aggRedirect]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
+		const deepBreaker = new Error("fetch failed", { cause: new Error("inner", { cause: new Error("databend circuit open") }) });
+		expect(await clientFor(CONFIG, fakeDatabend([deepBreaker]).fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
+		const deepTimeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+		const nestedTimeout = new TypeError("fetch failed", { cause: new Error("wrapper", { cause: deepTimeout }) });
+		expect(await clientFor(CONFIG, fakeDatabend([nestedTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
 
 		const breaker = fakeDatabend([new BreakerOpenError("databend", 3000)]);
 		expect(await clientFor(CONFIG, breaker.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });

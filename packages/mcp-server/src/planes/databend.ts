@@ -16,8 +16,11 @@
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
  * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. The query POST
  * sends `redirect: "error"` (a redirect would carry the query and credentials off the validated endpoint), so
- * a 3xx answer, or the fetch refusal it causes, is its own `redirect` reason rather than a generic failure:
- * point `DATABEND_URL` at the final endpoint instead. No URL, SQL or credentials ever appear in a reason.
+ * a 3xx answer is `bad-response` and the fetch refusal it causes is the generic thrown `unavailable`, as
+ * before `redirect` existed: the closed reason union is not widened for this, so exhaustive consumers
+ * keep handling every reason. Point `DATABEND_URL` at the final endpoint instead. No URL, SQL or
+ * credentials ever appear in a reason. Thrown causes are walked deeply (`cause` chains and
+ * `AggregateError.errors`, with codes) because Bun/undici nest fetch failures several levels down.
  *
  * The production caller hands in a `gatedFetch` over this plane's circuit breaker (the `databend` aux
  * plane), so an open breaker answers `breaker-open` without a request. `probe()` caches its last
@@ -31,7 +34,7 @@ import type { PlaneFetch } from "@substrate/observability";
 import { DEFAULT_DATABEND_DATABASE, type DatabendConfig } from "../config.ts";
 
 /** Why a call answered nothing. Closed: the fabric, the health view and the warehouse tools switch on it. */
-export const DATABEND_REASONS = ["not-configured", "breaker-open", "timeout", "unavailable", "bad-response", "redirect", "auth"] as const;
+export const DATABEND_REASONS = ["not-configured", "breaker-open", "timeout", "unavailable", "bad-response", "auth"] as const;
 export type DatabendReason = (typeof DATABEND_REASONS)[number];
 
 /** One warehouse row: the wire `schema` names zipped over a `data` cell array. */
@@ -329,34 +332,50 @@ function errorName(cause: unknown): string {
 	return cause instanceof Error ? cause.name : "";
 }
 
-function errorMessage(cause: unknown): string {
-	return cause instanceof Error ? cause.message : "";
-}
-
 function isTimeout(cause: unknown): boolean {
 	const name = errorName(cause);
 	return name === "TimeoutError" || name === "AbortError";
 }
 
+/** Every error reachable from `cause` through `cause` chains and `AggregateError.errors`, outermost first, cycle-safe. Bun/undici nest fetch failures (e.g. `TypeError: fetch failed` -> redirect refusal) several levels deep, so a one-level check misses them. */
+function errorChain(cause: unknown): Error[] {
+	const seen = new Set<unknown>();
+	const chain: Error[] = [];
+	const visit = (node: unknown): void => {
+		if (!(node instanceof Error) || seen.has(node)) return;
+		seen.add(node);
+		chain.push(node);
+		if (Array.isArray((node as { errors?: unknown }).errors)) for (const inner of (node as { errors: unknown[] }).errors) visit(inner);
+		visit((node as { cause?: unknown }).cause);
+	};
+	visit(cause);
+	return chain;
+}
+
+function errorCode(cause: Error): string {
+	const code: unknown = (cause as { code?: unknown }).code;
+	return typeof code === "string" ? code : "";
+}
+
 /** The closed reason for a thrown cause: the breaker's refusal keeps its name, a timeout keeps its, the rest is unavailable. */
 function classifyThrown(cause: unknown): DatabendReason {
-	if (errorName(cause) === "BreakerOpenError") return "breaker-open";
-	if (errorMessage(cause).includes("circuit open")) return "breaker-open";
+	const chain = errorChain(cause);
+	if (chain.some((err) => err.name === "BreakerOpenError" || err.message.includes("circuit open"))) return "breaker-open";
 	// A later page's HTTP failure classifies like the initial POST's, not as a thrown fetch.
-	const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(errorMessage(cause));
-	if (pageHttp !== null) {
+	for (const err of chain) {
+		const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(err.message);
+		if (pageHttp === null) continue;
 		const status = Number(pageHttp[1]);
 		if (status === 401 || status === 403) return "auth";
-		if (status > 299 && status < 400) return "redirect";
 		if (status > 499) return "unavailable";
 		return "bad-response";
 	}
-	// `redirect: "error"` refuses a 3xx fetch by throwing; some fetch implementations nest that cause.
-	const nested = cause instanceof Error && cause.cause instanceof Error ? cause.cause.message : "";
-	if (/redirect/i.test(errorMessage(cause)) || /redirect/i.test(nested)) return "redirect";
 	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
-	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
-	if (isTimeout(cause)) return "timeout";
+	if (chain.some((err) => err.message.startsWith("databend:"))) return "bad-response";
+	// `redirect: "error"` refuses a 3xx fetch by throwing, often nested deep (or in an AggregateError/code);
+	// it maps to the pre-existing generic thrown reason rather than widening the closed union.
+	if (chain.some((err) => /redirect/i.test(err.message) || errorCode(err) === "ERR_FETCH_REDIRECT")) return "unavailable";
+	if (chain.some((err) => isTimeout(err) || errorCode(err) === "ETIMEDOUT")) return "timeout";
 	return "unavailable";
 }
 
@@ -482,7 +501,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		if (!response.ok) {
 			if (response.status === 401) return { ok: false, reason: "auth" };
 			if (response.status === 403) return { ok: false, reason: "auth" };
-			if (response.status > 299 && response.status < 400) return { ok: false, reason: "redirect" };
+			if (response.status > 299 && response.status < 400) return { ok: false, reason: "bad-response" };
 			if (response.status > 499) return { ok: false, reason: "unavailable" };
 			return { ok: false, reason: "bad-response" };
 		}

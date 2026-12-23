@@ -22,13 +22,17 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
 }
 
 /**
- * The hosted index copy carries the database credentials, so TLS alone is not enough: the server must prove who it is.
- * Bun's SQL driver honours only the exact `sslmode` parameter name and value, so exactly one such parameter,
- * spelled `verify-full`, counts; any duplicate or variant spelling is not the mode the driver will apply.
+ * The hosted index copy carries the database credentials, so a TLS-requiring mode is required. Exactly one
+ * `sslmode` parameter (name/value case-insensitive, `ssl-mode`/`ssl_mode` aliases accepted, as other drivers
+ * and poolers spell it) with value `require`, `verify-ca` or `verify-full` counts. `verify-full` is preferred,
+ * but requiring it would refuse existing deployments behind poolers (Neon, RDS Proxy) that only support
+ * `require`/`verify-ca` and cannot present a verifiable chain/hostname (F-5 grandfathering).
  */
 function verifiesIdentity(url: string): boolean {
-	const modes = [...new URL(url).searchParams].filter(([name]) => name === "sslmode");
-	return modes.length === 1 && modes[0]?.[1] === "verify-full";
+	const modes = [...new URL(url).searchParams]
+		.filter(([name]) => name.trim().toLowerCase().replace(/[-_]/g, "") === "sslmode")
+		.map(([, value]) => value.trim().toLowerCase());
+	return modes.length === 1 && (modes[0] === "require" || modes[0] === "verify-ca" || modes[0] === "verify-full");
 }
 
 /** Throws {@link PlaneConfigError} naming the variable only. */
@@ -42,7 +46,7 @@ export function loadCloudPlaneSettings(env: Record<string, string | undefined>, 
 	if (mode === "enforce" && !env.DATABEND_URL?.trim() && !options.allowEnforceWithoutLocal) throw new PlaneConfigError("SUBSTRATE_DATABEND=enforce needs DATABEND_URL: the hosted warehouse falls back to the local one");
 	const index = indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null;
 	if (index?.endpointClass === "cloud-tls" && !verifiesIdentity(index.url)) {
-		throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL must use sslmode=verify-full: require and verify-ca do not prove the server's identity");
+		throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL must use sslmode=require, verify-ca or verify-full");
 	}
 	return {
 		index,

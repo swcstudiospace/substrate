@@ -3138,8 +3138,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		// Embedding text is memory content, so it never crosses to a listed cloud host in plaintext (ADR 0027).
-		refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
+		// Like every non-authoritative endpoint, a plaintext cloud TEI URL refuses only under enforce; warn/audit deployments that accepted the risk keep booting (F-2).
+		if (policy === "enforce") refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
 		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
@@ -3151,7 +3151,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
+		if (policy === "enforce") refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
 		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
