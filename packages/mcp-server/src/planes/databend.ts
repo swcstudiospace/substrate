@@ -114,7 +114,7 @@ export interface DatabendClient {
 	/** A text search over the memory, resource, doc and event tables; the limit is clamped to 1..50. */
 	search(text: string, limit?: number, opts?: WarehouseSearchOptions): SearchWorkerResult;
 	/** Per-table row counts and newest `ingested_at` over every warehouse table. */
-	coverage(signal?: AbortSignal): ReturnType<typeof coverageWorker>;
+	coverage(signal?: AbortSignal, timeoutMs?: number): ReturnType<typeof coverageWorker>;
 	snapshot(): DatabendSnapshot;
 }
 
@@ -426,9 +426,13 @@ async function searchWorker(state: DatabendState, text: string, limit?: number, 
 	return { ok: true as const, hits };
 }
 
-async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
+async function coverageWorker(state: DatabendState, signal?: AbortSignal, overallTimeoutMs?: number) {
 	if (state.config === null) return { ok: false, reason: "not-configured" } as const;
-	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), state.config.timeoutMs, signal);
+	// Per-statement timeouts are capped by what is left of the overall deadline (F-61), so the caller/plane
+	// deadline, the wrapper abort and each statement's timeout are one arithmetic, not three drifting ones.
+	const deadline = overallTimeoutMs === undefined ? Number.POSITIVE_INFINITY : state.now() + overallTimeoutMs;
+	const stmtTimeout = (): number => Math.max(0, Math.min(state.config?.timeoutMs ?? 0, deadline - state.now()));
+	const sent: Sent = await sendQuery(state, buildCoverageSql(state.database), stmtTimeout(), signal);
 	if (!sent.ok) return { ok: false, reason: sent.reason } as const;
 	const tables: WarehouseTableCoverage[] = sent.rows.map((row) => ({
 		table: textOf(row.table_name),
@@ -439,17 +443,18 @@ async function coverageWorker(state: DatabendState, signal?: AbortSignal) {
 	// fails the tables' reading. Views carry no ingested_at, so newest stays null.
 	const views: WarehouseTableCoverage[] = [];
 	for (const view of WH_VIEWS) {
-		if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
-		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), state.config.timeoutMs, signal);
+		// Out of overall budget mid-batch: keep the tables already fetched and fail the rest soft (0), never discard them (F-61).
+		if (signal?.aborted || stmtTimeout() <= 0) break;
+		const viewSent: Sent = await sendQuery(state, buildViewCountSql(view, state.database), stmtTimeout(), signal);
 		const viewRow = viewSent.ok ? viewSent.rows[0] : undefined;
 		views.push({ table: view, rows: viewRow === undefined ? 0 : countOf(viewRow.rows), newestIngestedAt: null });
 	}
+	for (let i = views.length; i < WH_VIEWS.length; i += 1) views.push({ table: WH_VIEWS[i] as WhView, rows: 0, newestIngestedAt: null });
 	// The stale-docs and provenance-gap counts fail soft like the views: unreadable reads 0 and never fails coverage.
-	if (signal?.aborted) return { ok: false, reason: "timeout" } as const;
-	const staleSent: Sent = await sendQuery(state, buildDocsStaleSql(state.database), state.config.timeoutMs, signal);
+	const staleSent: Sent = signal?.aborted || stmtTimeout() <= 0 ? { ok: false, reason: "timeout" } : await sendQuery(state, buildDocsStaleSql(state.database), stmtTimeout(), signal);
 	const staleRow = staleSent.ok ? staleSent.rows[0] : undefined;
 	const docsStale = staleRow === undefined ? 0 : countOf(staleRow.rows);
-	const provenanceSent: Sent = await sendQuery(state, buildDocsProvenanceGapSql(state.database), state.config.timeoutMs, signal);
+	const provenanceSent: Sent = signal?.aborted || stmtTimeout() <= 0 ? { ok: false, reason: "timeout" } : await sendQuery(state, buildDocsProvenanceGapSql(state.database), stmtTimeout(), signal);
 	const provenanceRow = provenanceSent.ok ? provenanceSent.rows[0] : undefined;
 	const docsProvenanceMissing = provenanceRow === undefined ? 0 : countOf(provenanceRow.rows);
 	const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
@@ -473,7 +478,7 @@ export function createDatabendClient(config: DatabendConfig | null, deps: Databe
 		query: (sql, timeoutMs, signal) => queryWorker(state, sql, timeoutMs, signal),
 		probe: (timeoutMs) => probeWorker(state, timeoutMs),
 		search: (text, limit, opts) => searchWorker(state, text, limit, opts),
-		coverage: (signal) => coverageWorker(state, signal),
+		coverage: (signal, timeoutMs) => coverageWorker(state, signal, timeoutMs),
 		snapshot: () => ({ version: state.lastVersion, database: state.database, latencyMs: state.lastLatencyMs }),
 	};
 }

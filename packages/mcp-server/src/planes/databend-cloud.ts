@@ -60,11 +60,12 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 		});
 	return {
 		configured: local.configured,
-		query: (sql, ms, signal) => placed((client, sig) => client.query(sql, ms, sig), ms ?? timeoutMs, signal),
+		query: (sql, ms, signal) => placed((client, sig) => client.query(sql, ms ?? timeoutMs, sig), ms ?? timeoutMs, signal),
 		probe: (ms) => local.probe(ms),
 		// search() takes no timeout in the client interface; its statements use the client's own timeoutMs, which databendCloudConfig sets to this same timeoutMs, so the plane deadline is threaded explicitly here to match.
 		search: (text, limit, opts) => placed((client, sig) => client.search(text, limit, { ...opts, signal: sig }), timeoutMs, opts?.signal),
-		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal, true),
+		// One overall deadline for the batch (F-61): the plane/wrapper abort and coverageWorker's per-statement caps share it, for the twin and the local fallback alike.
+		coverage: (signal) => placed((client, sig) => client.coverage(sig, timeoutMs * COVERAGE_TIMEOUTS), timeoutMs * COVERAGE_TIMEOUTS, signal, true),
 		snapshot: () => local.snapshot(),
 	};
 }

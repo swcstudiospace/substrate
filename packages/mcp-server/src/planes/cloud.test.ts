@@ -424,6 +424,8 @@ describe("XFD-27: hosted endpoints stay secret references in every status surfac
 					DATABEND_CLOUD_URL: `https://${SENTINEL.host}.${SUFFIX}`,
 					DATABEND_CLOUD_USER: SENTINEL.user,
 					DATABEND_CLOUD_PASSWORD: SENTINEL.password,
+					DATABEND_CLOUD_READ_USER: "reader",
+					DATABEND_CLOUD_READ_PASSWORD: "reader-pass",
 					SUBSTRATE_DATABEND: "enforce",
 				},
 				{ indexCloudPort: fakePort(failing), databendFetch: failing, databendCloudFetch: failing, cache },

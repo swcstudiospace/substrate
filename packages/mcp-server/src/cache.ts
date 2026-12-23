@@ -617,9 +617,13 @@ export class ReadThroughCache {
 		return this.redis;
 	}
 
-	/** Close the underlying client so a throwaway probe cache leaks no connection. */
-	close(): void {
-		this.redis?.close?.();
+	/** Close the underlying client so a throwaway probe cache leaks no connection. Awaits teardown when the client offers it (F-64). */
+	async close(): Promise<void> {
+		try {
+			await this.redis?.close?.();
+		} catch {
+			// Teardown failure must not mask the probe/refusal outcome.
+		}
 	}
 
 	/**

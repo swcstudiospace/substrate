@@ -37,6 +37,9 @@ export function loadCloudPlaneSettings(env: Record<string, string | undefined>, 
 	const databendReadPassword = env.DATABEND_CLOUD_READ_PASSWORD ?? databendPassword;
 	const databendClass = mode === "off" ? null : hostedClass("DATABEND_CLOUD_URL", "databend", databendUrl, suffixes);
 	if (databendClass === "cloud-tls" && (databendUser.trim() === "" || databendPassword === "")) throw new PlaneConfigError("DATABEND_CLOUD_PASSWORD must be set (with DATABEND_CLOUD_USER) for a hosted Databend twin over TLS");
+	// enforce over TLS: the long-lived server must hold only a distinct read-only credential, never fall back to the sync writer/root pair (F-60/F-43).
+	if (mode === "enforce" && databendClass === "cloud-tls" && (!env.DATABEND_CLOUD_READ_USER?.trim() || !env.DATABEND_CLOUD_READ_PASSWORD)) throw new PlaneConfigError("DATABEND_CLOUD_READ_USER and DATABEND_CLOUD_READ_PASSWORD must be set for SUBSTRATE_DATABEND=enforce against a hosted twin over TLS");
+	if (mode === "enforce" && databendClass === "cloud-tls" && databendReadUser === databendUser && databendReadPassword === databendPassword) throw new PlaneConfigError("DATABEND_CLOUD_READ_USER and DATABEND_CLOUD_READ_PASSWORD must differ from the sync writer credential for SUBSTRATE_DATABEND=enforce");
 	return {
 		index: indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null,
 		databend:

@@ -8338,13 +8338,6 @@ export class Substrate {
 		return rows;
 	}
 
-	/** XFD-24: why `SUBSTRATE_DRAGONFLY_GATE=enforce` may not boot on this cache, or null. Reads the cache only under `enforce` with the cache on. */
-	async counterGateRefusal(): Promise<ReturnType<typeof counterGateRefusal>> {
-		const { dragonflyGate: gate, cacheEnabled: countersOnCache, cacheCommandTimeoutMs } = this.config;
-		if (gate !== "enforce" || !countersOnCache) return null;
-		return counterGateRefusal({ gate, countersOnCache, invariant: counterInvariant(await readInfoMemory(this.cache.redisClient(), cacheCommandTimeoutMs)) });
-	}
-
 	/**
 	 * The CDC sink behind the NATS publish (XFD-09): when the CDC relay toggle and the Redpanda plane are on, the
 	 * relay publishes through a `FanOutPublisher` (NATS primary, Redpanda secondary in its configured mode) so every

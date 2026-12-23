@@ -132,13 +132,12 @@ export function placeRoute(
 ): PlacedRoute {
 	const { dataClass } = route;
 	const policy = options.policy ?? PLACEMENT[dataClass];
-	// No duplicates, and the local fallback is never empty: an empty or all-cloud incoming route falls back to today's local stores, so the last entry is always a local store.
-	// Pass the caller's local route through (F-12): the ceiling gates cloud stores below, not a legitimate local fallback the caller named.
-	const localStores = [...new Set(route.stores.filter((store) => !isCloudStore(store)))];
-	const stores = localStores.length > 0 ? localStores : TODAY[dataClass].filter((store) => !isCloudStore(store));
-	// A caller-supplied policy is only trusted for its own class, and today's placement for the class is the ceiling:
-	// a policy may narrow residency or stores, never widen them past what PLACEMENT allows the class.
 	const ceiling = PLACEMENT[dataClass];
+	// No duplicates, and the local fallback is never empty: an empty, all-cloud or outside-ceiling incoming route
+	// falls back to today's local stores, so every entry is in PLACEMENT and the last entry is always a local store
+	// of this class (F-58). The ceiling gates local stores too, not only cloud stores.
+	const localStores = [...new Set(route.stores.filter((store) => !isCloudStore(store) && ceiling.stores.includes(store)))];
+	const stores = localStores.length > 0 ? localStores : TODAY[dataClass].filter((store) => !isCloudStore(store));
 	if (policy.dataClass !== dataClass) return { dataClass, stores, reason: "policy-mismatch" };
 	const rank = (residency: Residency): number => (residency === "local-only" ? 0 : residency === "derived-cloud-ok" ? 1 : 2);
 	const residency = rank(policy.residency) < rank(ceiling.residency) ? policy.residency : ceiling.residency;

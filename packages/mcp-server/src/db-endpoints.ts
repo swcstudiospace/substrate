@@ -73,8 +73,9 @@ export function pgUrlHasHostRedirect(url: string): boolean {
 	try {
 		return pgHostRedirect(new URL(url));
 	} catch {
-		// Unparseable/multi-host authorities still carry a raw query libpq reads (F-49).
-		return rawPgQueryParams(url).some(([name]) => PG_REDIRECT_PARAMS.has(name));
+		// Unparseable/multi-host authorities still carry a raw query libpq reads (F-49), but only for a Postgres URL:
+		// a non-Postgres URL with a stray ?host= must not be refused as a Postgres redirect (F-63).
+		return isPostgresUrl(url) && rawPgQueryParams(url).some(([name]) => PG_REDIRECT_PARAMS.has(name));
 	}
 }
 
@@ -215,7 +216,8 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 	} catch {
 		parsed = undefined;
 	}
-	const redirected = parsed !== undefined && pgHostRedirect(parsed);
+	// Raw-query detection too (F-62/F-63): an unparseable/multi-host Postgres URL still redirects via libpq query params, including `service`, which parsed searchParams alone would miss.
+	const redirected = pgUrlHasHostRedirect(url);
 	// A redirect provably to loopback is loopback, matching the `refuseCloudUrl` exemption; otherwise boot classification would refuse URLs the exemption accepts (F-8).
 	if (redirected && pgRedirectTargetsLoopback(url)) return "loopback";
 	if ((!redirected || suffixes.length === 0) && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {

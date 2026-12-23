@@ -201,6 +201,10 @@ describe("the counter gate (XFD-24)", () => {
 		expect(counterInvariant("cache-mode:cache\nmaxmemory-policy:noeviction")).toBe("evicts-counters");
 		expect(counterInvariant("Cache_Mode : cache \nMaxmemory_Policy : volatile-lru")).toBe("evicts-counters");
 		expect(counterInvariant("cache-mode:store\nmaxmemory-policy:noeviction")).toBe("proven");
+		// F-59: an evicting field buried after colon-less junk, a duplicate later line, or behind escaped newlines still refuses.
+		expect(counterInvariant("cache_mode:store\njunk without a colon\nmaxmemory_policy:allkeys-lru")).toBe("evicts-counters");
+		expect(counterInvariant("cache_mode:store\\r\\nmaxmemory_policy:allkeys-lru\\r\\n")).toBe("evicts-counters");
+		expect(counterInvariant("note maxmemory_policy:volatile-lru cache_mode:store maxmemory_policy:noeviction")).toBe("evicts-counters");
 	});
 
 	test("decision matrix: only enforce, with counters on the cache and the invariant not proven, refuses", () => {

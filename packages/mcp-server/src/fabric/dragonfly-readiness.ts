@@ -304,11 +304,13 @@ export function counterInvariant(infoMemory: string | null): CounterInvariant {
 	const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
 	const cacheModes: string[] = [];
 	const policies: string[] = [];
-	for (const line of infoMemory.split(/\r?\n/)) {
-		const at = line.indexOf(":");
-		if (at <= 0) continue;
-		const field = norm(line.slice(0, at));
-		const value = norm(line.slice(at + 1));
+	// Scan the whole reply for the named fields wherever they occur (F-59): escaped \\r\\n, a field buried after
+	// colon-less junk, or a duplicate later line must not hide an evicting value from the proven check. Every
+	// occurrence is collected, so any evicting duplicate fails closed below.
+	const text = infoMemory.replace(/\\r\\n|\\n|\\r/g, "\n");
+	for (const m of text.matchAll(/(?:^|[^a-z0-9_])(cache[\s_-]*mode|maxmemory[\s_-]*policy)\s*:\s*([^\s,;]*)/gi)) {
+		const field = norm(m[1] ?? "");
+		const value = norm(m[2] ?? "");
 		if (field === "cachemode") cacheModes.push(value);
 		else if (field === "maxmemorypolicy") policies.push(value);
 	}

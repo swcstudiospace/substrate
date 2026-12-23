@@ -73,22 +73,25 @@ try {
 	}
 	throw error;
 }
-// F-29: probe the counter invariant before constructing Substrate, so a refusal dials no plane/cache beyond this one bounded INFO read.
+const observability = createObservability(config);
+// F-29/F-64: probe the counter invariant before constructing Substrate, reusing that one cache client for the
+// service on success (no second connection, no dead re-probe), and await its teardown before any refusal exit.
+let probeCache: ReturnType<typeof createReadThroughCache> | null = null;
 if (config.dragonflyGate === "enforce" && config.cacheEnabled) {
-	const probeCache = createReadThroughCache(config);
+	probeCache = createReadThroughCache(config);
 	const refusal = counterGateRefusal({ gate: config.dragonflyGate, countersOnCache: config.cacheEnabled, invariant: counterInvariant(await readInfoMemory(probeCache.redisClient(), config.cacheCommandTimeoutMs)) });
-	probeCache.close();
 	if (refusal !== null) {
+		await probeCache.close();
+		probeCache = null;
 		const detail = refusal === "evicts-counters" ? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)" : "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
 		process.exitCode = refusal === "evicts-counters" ? 78 : 75;
 		await new Promise<void>((resolve) => { process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`, () => resolve()); });
 		process.exit(process.exitCode);
 	}
 }
-const observability = createObservability(config);
 const substrate = new Substrate(
 	config,
-	{ desktop: createDesktopDriver({ run: bufferRunner, dir: config.desktopDir }) },
+	{ desktop: createDesktopDriver({ run: bufferRunner, dir: config.desktopDir }), ...(probeCache === null ? {} : { cache: probeCache }) },
 	observability.observer,
 	{ auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport) },
 );

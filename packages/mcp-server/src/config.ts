@@ -2990,11 +2990,10 @@ function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
 function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean, env: Record<string, string | undefined> = {}): void {
 	// Any Postgres host/hostaddr/port/service redirect (in the URL or via PGSERVICE/PGSERVICEFILE) resolves its peer outside the URL host, so loopback cannot be shown; an authoritative store may not hide behind one in warn mode either, whatever suffix the peer uses.
 	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
-	if (authoritative && suffixes.length > 0) {
+	if (authoritative && suffixes.length > 0 && isPostgresUrl(url)) {
 		if (pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
 		// Raw-scheme Postgres detection: an unparseable/multi-host URL that WHATWG rejects still reaches libpq, whose service file can redirect it to a cloud host (F-49).
-		if (isPostgresUrl(url) && (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim())) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
-		if (isPostgresUrl(url) && pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+		if (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim()) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
 	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {
@@ -3042,7 +3041,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	for (const [plane, variable] of DB_PLANE_URL_VARIABLES) {
 		const url = env[variable]?.trim();
 		if (!url) continue;
-		refuseCloudUrl(variable, url, cloudSuffixes, plane !== "dragonfly", env);
+		refuseCloudUrl(variable, url, cloudSuffixes, plane === "postgres" || plane === "greptime", env);
 		const endpointClass = classifyEndpoint(plane, url, allow, cloudSuffixes);
 		classes[plane] = endpointClass;
 		if (policy === "enforce" && endpointClass === "direct") {

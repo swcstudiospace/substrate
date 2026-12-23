@@ -108,49 +108,65 @@ const SQL_VALUE_HELPERS = new Set(["values", "array"]);
  * non-function metadata pass through: Bun and Node touch `Symbol.toPrimitive` and inspect symbols on a legitimate read.
  */
 export function readOnlySql(sql: SQL): SQL {
-	return new Proxy(sql, {
-		apply(target, self, args: unknown[]) {
-			const first = args[0];
-			// A tagged template carries `raw`; a direct string call sends that string as the statement. A bare array is Bun's value helper (`sql(list)`), which sends nothing by itself. Anything else is refused.
-			if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
-			else if (typeof first === "string") assertIndexRead(first);
-			else if (!Array.isArray(first)) throw new CloudWriteRefused("the client's call form is not available");
-			return Reflect.apply(target, self, args);
-		},
+	// Fail-closed allowlist over a fresh wrapper function, never a proxy of the real client (F-56): the credential-
+	// bearing target stays only in this closure, so no property, alias, symbol, own-key or descriptor of the handed-out
+	// client can reach its URL/options/connection state. Only the tagged call, `unsafe` and Bun's value helpers exist.
+	const isFunctionProp = (property: string): boolean => {
+		for (let obj: object | null = sql as unknown as object; obj !== null; obj = Object.getPrototypeOf(obj)) {
+			const desc = Object.getOwnPropertyDescriptor(obj, property);
+			if (desc !== undefined) return typeof desc.value === "function" || typeof desc.get === "function";
+		}
+		return false;
+	};
+	const wrapper = ((...args: unknown[]) => {
+		const first = args[0];
+		if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
+		else if (typeof first === "string") assertIndexRead(first);
+		else if (!Array.isArray(first)) throw new CloudWriteRefused("the client's call form is not available");
+		return Reflect.apply(sql as (...a: unknown[]) => unknown, sql, args);
+	}) as unknown as SQL & Record<string, unknown>;
+	wrapper.unsafe = (text: string, params?: unknown[]) => {
+		assertIndexRead(text);
+		return sql.unsafe(text, params);
+	};
+	for (const helper of SQL_VALUE_HELPERS) {
+		const fn = (sql as unknown as Record<string, unknown>)[helper];
+		if (typeof fn === "function") wrapper[helper] = (...args: unknown[]) => Reflect.apply(fn as (...a: unknown[]) => unknown, sql, args);
+	}
+	const ALLOWED = new Set<string>(["unsafe", ...SQL_VALUE_HELPERS]);
+	return new Proxy(wrapper, {
 		get(target, property) {
-			if (property === "unsafe") {
-				return (text: string, params?: unknown[]) => {
-					assertIndexRead(text);
-					return target.unsafe(text, params);
-				};
-			}
-			const value: unknown = Reflect.get(target, property, target);
-			// Symbols and thenable probes must pass through untouched, or inspecting/coercing the client throws instead of reading.
-			if (typeof property === "symbol" || property === "then" || property === "catch" || property === "finally") return value;
-			if (typeof value === "function") {
-				if (typeof property === "string" && SQL_VALUE_HELPERS.has(property)) return (...args: unknown[]) => Reflect.apply(value, target, args);
-				// Refuse at call time, not access time: Bun/Node probe client methods (begin, close, inspect helpers) on a
-				// legitimate read, and an access-time throw turns that probing into a refusal (F-3). fail-closed unchanged.
-				const name = String(property);
-				return () => {
-					throw new CloudWriteRefused(`the client's ${name} is not available`);
-				};
-			}
-			// Only known secret-bearing properties are denied (F-3); length/name/constructor and other metadata pass through.
-			if (typeof property === "string" && SECRET_PROPS.has(property)) return undefined;
-			return value;
+			if (typeof property === "symbol") return property === Symbol.toStringTag ? "SQL" : undefined;
+			if (property === "then" || property === "catch" || property === "finally") return undefined;
+			if (ALLOWED.has(property)) return Reflect.get(target, property, target);
+			if (property === "length" || property === "name") return Reflect.get(target, property, target);
+			if (SECRET_PROPS.has(property) || !isFunctionProp(property)) return undefined;
+			// Refuse at call time, not access time: Bun/Node probe client methods on a legitimate read (F-3).
+			return () => {
+				throw new CloudWriteRefused(`the client's ${property} is not available`);
+			};
+		},
+		has(_target, property) {
+			return typeof property === "string" && (ALLOWED.has(property) || property === "length" || property === "name");
 		},
 		ownKeys(target) {
-			return Reflect.ownKeys(target).filter((k) => !(typeof k === "string" && SECRET_PROPS.has(k)));
+			const own = Reflect.ownKeys(target);
+			return own.filter((k) => k === "length" || k === "name" || k === "prototype" || (typeof k === "string" && ALLOWED.has(k)));
 		},
 		getOwnPropertyDescriptor(target, property) {
-			if (typeof property === "string" && SECRET_PROPS.has(property)) return undefined;
-			return Reflect.getOwnPropertyDescriptor(target, property);
+			if (typeof property === "string" && (ALLOWED.has(property) || property === "length" || property === "name" || property === "prototype")) return Reflect.getOwnPropertyDescriptor(target, property);
+			return undefined;
 		},
-		getPrototypeOf(target) {
-			return Reflect.getPrototypeOf(target);
+		getPrototypeOf() {
+			return Function.prototype;
 		},
 		set() {
+			throw new CloudWriteRefused("the client is not mutable");
+		},
+		deleteProperty() {
+			throw new CloudWriteRefused("the client is not mutable");
+		},
+		defineProperty() {
 			throw new CloudWriteRefused("the client is not mutable");
 		},
 	});
