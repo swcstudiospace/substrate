@@ -244,6 +244,7 @@ function main(): void {
 		if (status === "unknown") {
 			process.stdout.write(`✗ ${repo} — git state unknown (timed out or unavailable); not read as not-a-repo\n`);
 			failures++;
+			continue;
 		}
 		if (status === "foreign-hook") {
 			process.stdout.write(`⚠ ${repo} — a different post-commit hook is already installed; left alone\n`);
