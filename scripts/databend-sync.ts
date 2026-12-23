@@ -90,6 +90,7 @@ import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
 import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
 import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import { followDatabendPages } from "../packages/mcp-server/src/planes/databend.ts";
 import recordedDdl from "./databend-ddl.recorded.json";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
@@ -884,14 +885,15 @@ function asPlainRecord(value: unknown): Record<string, unknown> | null {
 }
 
 async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array<Record<string, unknown>>> {
-	const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
+	const authorization = `Basic ${Buffer.from(`${config.user}:${config.password}`).toString("base64")}`;
+	const signal = AbortSignal.timeout(config.timeoutMs);
 	let response: Response;
 	try {
 		response = await fetch(`${config.url}/v1/query/`, {
 			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
+			headers: { "content-type": "application/json", authorization },
 			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(config.timeoutMs),
+			signal,
 		});
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
@@ -904,13 +906,29 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	const body = asPlainRecord(parsed) ?? {};
+	try {
+		parsed = await followDatabendPages(parsed, async (path) => {
+			const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
+			if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
+			return page.json();
+		});
+	} catch (cause) {
+		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
+	}
+	// Prior contract for object bodies: a missing/undefined state is tolerated and missing schema/data
+	// default to empty, so a successful answer that omits state returns its rows. A non-object body
+	// (null, array, string, number) has no such contract: fail as malformed instead of dereferencing it.
+	const body = asPlainRecord(parsed);
+	if (body === null) throw new Error("databend returned a malformed response");
 	const errorRecord = asPlainRecord(body.error);
-	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
+	if (body.error !== null && body.error !== undefined) throw new Error(errorRecord?.message ? `databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}` : "databend query failed");
 	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
-	const schema = Array.isArray(body.schema) ? body.schema : [];
+	const schemaRaw: unknown = body.schema ?? [];
+	const dataRaw: unknown = body.data ?? [];
+	if (!Array.isArray(schemaRaw) || !Array.isArray(dataRaw)) throw new Error("databend returned a malformed response");
+	const schema = schemaRaw;
 	const columns = schema.map((column) => asPlainRecord(column)?.name).filter((name): name is string => typeof name === "string");
-	const data = Array.isArray(body.data) ? body.data : [];
+	const data = dataRaw;
 	return data.map((cells) => {
 		const row: Record<string, unknown> = {};
 		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];

@@ -20,7 +20,6 @@
  * `SUBSTRATE_CURSOR_ROOT` and `SUBSTRATE_TRANSCRIPTS_DIR` override the defaults,
  * and are read when the hook runs, not when the module loads.
  */
-import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { extractDurableFacts, flushSessionLesson } from "../../cli/src/lessons.ts";
@@ -28,6 +27,7 @@ import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
 import { HOOK_TIMEOUT_MS, postEvent } from "./emit.ts";
+import { boundedGit } from "./git-context.ts";
 
 export const TRANSCRIPTS_DIR = "/var/lib/substrate/transcripts/cursor";
 export const CURSOR_ROOT = "/root/.cursor";
@@ -312,8 +312,9 @@ async function readStdin(timeoutMs: number): Promise<string> {
 function originRepo(): string | undefined {
 	const named = process.env.SUBSTRATE_REPO?.trim();
 	if (named) return named;
-	const result = spawnSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" });
-	if (result.status !== 0) return undefined;
+	// One short attempt: the default 2s+4s retry would exceed HOOK_TIMEOUT_MS (1.5s) and lose the event to a hook kill.
+	const result = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 500, attempts: 1 });
+	if (result.status !== 0 || result.stdout === undefined) return undefined;
 	return result.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
 }
 

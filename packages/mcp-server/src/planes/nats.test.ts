@@ -48,6 +48,12 @@ class FakePort implements NatsPort {
 		return this.deliveries;
 	}
 
+	async lastOnSubject(subject: string): Promise<string | null> {
+		this.attempts += 1;
+		await this.gate();
+		return this.published.findLast((message) => message.subject === subject)?.payload ?? null;
+	}
+
 	async probe(): Promise<void> {
 		this.attempts += 1;
 		await this.gate();

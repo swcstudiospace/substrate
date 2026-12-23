@@ -17,7 +17,8 @@
     "packages/evidence",
     "packages/worktree-snapshot",
     "packages/fleet",
-    "packages/corpus"
+    "packages/corpus",
+    "packages/continuum-kernel"
   ],
   "scripts": {
     "test": "bun test",

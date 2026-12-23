@@ -95,7 +95,7 @@ export const LIGHTRAG_CIRCUIT_OPEN = "lightrag circuit open";
 /** The reason a transport failure becomes; an open breaker is named as such. */
 function unreachable(cause: unknown): string {
 	if (cause instanceof Error && cause.name === "BreakerOpenError") return LIGHTRAG_CIRCUIT_OPEN;
-	return `lightrag unreachable: ${String(cause instanceof Error ? cause.message : cause).slice(0, 200)}`;
+	return `lightrag unreachable: ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}`;
 }
 
 /**
@@ -828,13 +828,14 @@ function readPipeline(body: unknown): PipelineReading {
 	if (body === null || typeof body !== "object" || Array.isArray(body)) return { kind: "unknown" };
 	const record = body as Record<string, unknown>;
 	if (record.recovery_required === true) {
-		const message =
+		const raw =
 			typeof record.recovery_message === "string" && record.recovery_message.length > 0
 				? record.recovery_message
 				: typeof record.recovery_kind === "string" && record.recovery_kind.length > 0
 					? record.recovery_kind
 					: "unspecified";
-		return { kind: "recovery", message };
+		// Redact here, where the untrusted message enters, not only at interpolation: no caller of readPipeline can receive the raw recovery_message.
+		return { kind: "recovery", message: redact(raw).slice(0, 200) };
 	}
 	if (typeof record.busy === "boolean") {
 		const pending = typeof record.pending_enqueues === "number" && record.pending_enqueues > 0;
@@ -848,7 +849,7 @@ function readPipeline(body: unknown): PipelineReading {
 	if (lower === "idle" || lower === "done" || lower === "completed" || lower === "success") return { kind: "idle" };
 	if (lower === "failed" || lower === "failure" || lower === "error") {
 		const message = readString(data, "message", "progress_msg", "error") ?? "";
-		return { kind: "failed", detail: `${lower}${message ? ` ${message.slice(0, 200)}` : ""}` };
+		return { kind: "failed", detail: `${lower}${message ? ` ${redact(message).slice(0, 200)}` : ""}` };
 	}
 	return { kind: "busy" };
 }

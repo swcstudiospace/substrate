@@ -104,12 +104,12 @@ function tryRealpath(path: string): string | undefined {
 	}
 }
 
-/** Dedup key for a traversed directory: real path plus `packages/ui/**` membership of the logical path. */
+/** Dedup key for a traversed directory: real path plus XState-home membership of the logical path. */
 function realSeenKey(path: string, real: string): string {
 	const rel = relPath(path);
 	const normalized = path.split("\\").join("/");
-	const inUi = rel.startsWith("..") ? normalized.includes("/packages/ui/") || normalized.endsWith("/packages/ui") : isUiPackagePath(rel);
-	return `${real}\0${inUi}`;
+	const allowed = rel.startsWith("..") ? /\/packages\/(ui|continuum-kernel)(\/|$)/.test(normalized) : isXstateHome(rel);
+	return `${real}\0${allowed}`;
 }
 
 /** Every R4-scanned source file in the tree, from the repo root down. */
@@ -222,10 +222,10 @@ function isXStateSpecifier(spec: string): boolean {
 	return false;
 }
 
-/** The one path where XState may live (ADR 0025); the package does not exist yet. */
-function isUiPackagePath(rel: string): boolean {
+/** Where XState may live: `packages/ui/**` (ADR 0025; no such package yet) and the vendored continuum kernel (ADR 0028). */
+function isXstateHome(rel: string): boolean {
 	const normalized = rel.split("\\").join("/").replace(/^\.\//, "");
-	return normalized === "packages/ui" || normalized.startsWith("packages/ui/");
+	return /^packages\/(ui|continuum-kernel)(\/|$)/.test(normalized);
 }
 
 /**
@@ -686,7 +686,7 @@ function allSpecifiers(sf: ts.SourceFile): string[] {
 function xstateImportViolations(entries: readonly { rel: string; specs: readonly string[] }[]): string[] {
 	const found: string[] = [];
 	for (const entry of entries) {
-		if (isUiPackagePath(entry.rel)) continue;
+		if (isXstateHome(entry.rel)) continue;
 		for (const spec of entry.specs) {
 			if (isXStateSpecifier(spec)) found.push(`${entry.rel} -> ${spec}`);
 		}
@@ -729,11 +729,11 @@ function collectCatalogDeps(found: string[], rel: string, field: string, catalog
 	for (const [catalog, deps] of Object.entries(catalogs)) collectMapDeps(found, rel, `${field}.${catalog}`, deps);
 }
 
-/** Every manifest field that can declare a dependency, outside `packages/ui/**`. */
+/** Every manifest field that can declare a dependency, outside XState's homes. */
 function xstateDependencyViolations(entries: readonly { rel: string; manifest: unknown }[]): string[] {
 	const found: string[] = [];
 	for (const entry of entries) {
-		if (isUiPackagePath(entry.rel) || !isRecord(entry.manifest)) continue;
+		if (isXstateHome(entry.rel) || !isRecord(entry.manifest)) continue;
 		const manifest = entry.manifest;
 		for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) collectMapDeps(found, entry.rel, field, manifest[field]);
 		for (const field of ["bundledDependencies", "bundleDependencies"]) collectArrayDeps(found, entry.rel, field, manifest[field]);
@@ -841,7 +841,7 @@ const YAML_KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^:\s#][^:#]*?)\s*:(.*
 function xstatePnpmWorkspaceViolations(entries: readonly { rel: string; text: string }[]): string[] {
 	const found: string[] = [];
 	for (const entry of entries) {
-		if (isUiPackagePath(entry.rel)) continue;
+		if (isXstateHome(entry.rel)) continue;
 		let section: "catalog" | "catalogs" | "overrides" | undefined;
 		let catalogIndent: number | undefined;
 		let flowDepth = 0;
@@ -1096,7 +1096,23 @@ describe("architecture fitness", () => {
 		expect(sortedUnique(found)).toEqual(sortedUnique(debt));
 	});
 
-	test("R4: no xstate import outside a future packages/ui/** in any JS/TS source in the tree (empty allowlist)", () => {
+	test("R4 planted: the continuum kernel may use xstate; its consumers and look-alike packages may not", () => {
+		const specs = ["xstate"];
+		expect(xstateImportViolations([
+			{ rel: "packages/continuum-kernel/src/x.ts", specs },
+			{ rel: "packages/continuum-kernel-extra/src/x.ts", specs },
+			{ rel: "packages/mcp-server/src/gpc/x.ts", specs },
+		])).toEqual(["packages/continuum-kernel-extra/src/x.ts -> xstate", "packages/mcp-server/src/gpc/x.ts -> xstate"]);
+		const manifest = { dependencies: { xstate: "5.33.5" } };
+		const found = xstateDependencyViolations([
+			{ rel: "packages/continuum-kernel/package.json", manifest },
+			{ rel: "packages/mcp-server/package.json", manifest },
+		]);
+		expect(found).toHaveLength(1);
+		expect(found[0]).toContain("packages/mcp-server/package.json");
+	});
+
+	test("R4: no xstate import outside XState's homes in any JS/TS source in the tree (empty allowlist)", () => {
 		const r4Files = r4SourceFiles(ROOT, []);
 		expect(r4Files.length).toBeGreaterThan(500);
 		const entries = r4Files.map((file) => ({ rel: relPath(file), specs: allSpecifiers(parse(file)) }));
@@ -1172,7 +1188,7 @@ describe("architecture fitness", () => {
 		expect(xstateImportViolations([{ rel: "packages/cli/src/planted.ts", specs: allSpecifiers(scoped) }])).toEqual(["packages/cli/src/planted.ts -> xstate"]);
 	});
 
-	test("R4: no xstate dependency in any package.json in the tree outside packages/ui/**", () => {
+	test("R4: no xstate dependency in any package.json in the tree outside XState's homes", () => {
 		const paths = manifestPaths(ROOT, []);
 		const entries = paths.map((path) => ({ rel: relPath(path), manifest: JSON.parse(readFileSync(path, "utf8")) as unknown }));
 		expect(entries.length).toBeGreaterThan(10);
