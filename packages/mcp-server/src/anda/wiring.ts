@@ -538,7 +538,7 @@ export class AndaWiring {
 		if ((DECISION_STATES as readonly string[]).includes(outcome.state)) this.#decisions[outcome.state] += 1;
 		this.#lastDecision = { state: outcome.state, ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}) };
 		const events = this.#deps.decisionEvents;
-		if (events !== undefined && this.#deps.ledgerMode === "enforce" && salience >= this.#deps.ledgerThreshold) {
+		if (events !== undefined && this.#deps.ledgerMode === "enforce") {
 			const envelope = await decisionEnvelope(outcome, events.readBack);
 			// The decision stands whatever the bus does: a lost envelope is counted, never retried into a second send.
 			if (envelope !== null) await events.publish(envelope).catch(() => { this.#persistFailures += 1; });

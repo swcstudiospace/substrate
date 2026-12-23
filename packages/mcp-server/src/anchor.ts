@@ -521,8 +521,8 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 	const { greptime, substrate, runner, rpc, env } = deps;
 	const result: AnchorResult = { code: 0, anchored: 0, adopted: 0, failed: 0 };
 
-	// XFD-66: what is known of each hour so far, and the hours already announced. An hour is announced once: its row landing is
-	// `sent`, and a later lost note does not also announce it as failed, because the anchor stands.
+	// XFD-66: what is known of each hour so far, and the hours already announced. An hour is announced once, and only after its
+	// note is stored: a lost note is a `failed` envelope, never a `sent` one for an hour the job reports as failed.
 	const facts = new Map<string, Omit<AnchorFabricPayload, "hour">>();
 	const announced = new Set<string>();
 	const announce = async (outcome: "sent" | "failed", hour: string): Promise<void> => {
@@ -736,14 +736,15 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		if (verdict.kind === "adopt") {
 			// A `--period` re-run over an anchored hour: the memo confirms,
 			// so the row stays untouched and only the adopted event is emitted.
+			let storedNew = false;
 			if (anchored[periodIso] !== true) {
 				try {
 					await storeAnchor(greptime, await readHourHeads(greptime, hour, digest.event_ids), anchorRow(digest, verdict.signature, env.pubkey, verdict.slot, verdict.memo, verdict.root, verdict.count, now));
+					storedNew = true;
 				} catch {
 					await failHour(periodIso, "store-failed");
 					return result;
 				}
-				await announce("sent", periodIso);
 			}
 		const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
 		if (note?.stored !== true) {
@@ -753,6 +754,7 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
 			return result;
 		}
+		if (storedNew) await announce("sent", periodIso);
 		result.adopted += 1;
 		process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
 		continue;
@@ -879,16 +881,17 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			await failHour(periodIso, "store-failed");
 			return result;
 		}
-		await announce("sent", periodIso);
 		// The row is written, so the transaction is never resent: a lost note
 		// is reported as store-failed instead, and the next sweep still skips
-		// this hour by its row.
+		// this hour by its row. The `sent` envelope waits for the note, so a
+		// lost note publishes `failed`, not a sent for a failed hour.
 		const note = await emitWritten(substrate, digest, signature, false).catch(() => null);
 		if (note?.stored !== true) {
 			await failHour(periodIso, "store-failed");
 			process.stderr.write(`[anchor] ${periodIso} anchored but the anchor note was not stored\n`);
 			return result;
 		}
+		await announce("sent", periodIso);
 		result.anchored += 1;
 		if (deps.onAnchored !== undefined) {
 			try {

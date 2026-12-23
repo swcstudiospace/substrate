@@ -8276,13 +8276,14 @@ export class Substrate {
 	 */
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
-		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more }, Date.parse(status.checkedAt));
-		if (alert === null) return "none";
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
+		if (alert === null) { this.announcedAnchorGap = null; return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
 		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
 		this.announcedAnchorGap = alert.dedupeKey;
-		const published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey });
+		let published: { ok: boolean };
+		try { published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }); } catch { published = { ok: false }; }
 		if (published.ok) return "announced";
 		this.announcedAnchorGap = null;
 		return "not-published";
@@ -8298,10 +8299,11 @@ export class Substrate {
 	 */
 	private recallRoute(): RecallRoute {
 		if (!this.recallRouterOn) return routeRecall({}, { enabled: false });
-		const gated = (plane: "lightrag" | "anda", configured: boolean): FabricState => {
-			if (!configured) return "unconfigured";
-			const breaker = this.planes.gate(plane).breaker?.state() ?? "closed";
-			return breaker === "open" ? "unavailable" : breaker === "half-open" ? "degraded" : "ok";
+		const gated = (plane: "lightrag" | "anda", configured: boolean) => {
+			if (!configured) return "unconfigured" as const;
+			const breaker = this.planes.gate(plane).breaker?.state();
+			if (breaker === undefined) return "unknown" as const;
+			return breaker === "open" ? "unavailable" as const : breaker === "half-open" ? "degraded" as const : "ok" as const;
 		};
 		const qdrant = this.extraPlanes?.qdrant ?? null;
 		return routeRecall(
@@ -8312,9 +8314,10 @@ export class Substrate {
 
 	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
 	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
-		const andaAsked = this.andaWiring?.recallActive === true && mix?.anda !== 0;
-		const lightragAsked = andaAsked && mix?.lightrag !== 0;
-		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
+		const andaAsked = this.andaWiring?.recallActive === true && mix != null && mix.anda !== 0;
+		const lightragAsked = andaAsked && mix.lightrag !== 0 && this.config.lightrag !== null;
+		const qdrantAsked = this.config.recallEnhance.hybrid !== "off" && this.extraPlanes?.qdrant != null && this.extraPlanes != null;
+		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? qdrantAsked : store === "lightrag" ? lightragAsked : andaAsked));
 		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
 		return skipped;
 	}
@@ -16884,7 +16887,7 @@ export class Substrate {
 			anchorCoverage: async () => {
 				if (this.greptime === null) return null;
 				const coverage = await this.greptime.anchorCoverage();
-				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more };
+				return { lagHours: coverage.lagHours, uncovered: coverage.uncoveredHours.length, more: coverage.more, newestAnchoredHour: coverage.newestAnchoredHour };
 			},
 			leaseHealth: async () => (this.index === null ? null : this.index.expiredLeaseCount()),
 			// H51: pending skill proposals deployment-wide; no index, no reading.

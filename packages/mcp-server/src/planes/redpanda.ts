@@ -198,6 +198,8 @@ interface ConsumerInstance {
 	topics: string;
 	/** Records fetched and not committed. The proxy hands a record to an instance once, so a poll serves these before it fetches more. */
 	held: RedpandaRecord[];
+	/** Keys of held records actually handed to a caller; commit removes only those, never by watermark alone. */
+	delivered: Set<string>;
 }
 
 /**
@@ -210,8 +212,9 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 	const http = (target: string, init: RequestInit = {}): Promise<Response> => fetchImpl(target, { ...init, signal: AbortSignal.timeout(HTTP_ABORT_MS) });
 	const control = (target: string, method: "POST" | "DELETE", body?: unknown): Promise<Response> => http(target, { method, headers: { "content-type": KAFKA_CONTROL }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 	const instances = new Map<string, ConsumerInstance>();
+	const recordKey = (r: RedpandaRecord): string => `${r.topic}/${r.partition}/${r.offset}`;
 	const json = async (response: Response): Promise<unknown> => {
-		if (!response.ok) throw new Error(`redpanda http ${response.status}`);
+		if (!response.ok) { const e = new Error(`redpanda http ${response.status}`) as Error & { status: number }; e.status = response.status; throw e; }
 		const text = await response.text();
 		return text === "" ? null : (JSON.parse(text) as unknown);
 	};
@@ -226,7 +229,7 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		if (have !== undefined && have.topics === wanted) return have;
 		await drop(group);
 		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
-		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: [] };
+		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: [], delivered: new Set<string>() };
 		instances.set(group, instance);
 		await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		return instance;
@@ -241,14 +244,15 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		async poll(group, topics, max, timeoutMs) {
 			try {
 				const instance = await instanceFor(group, topics);
-				if (instance.held.length >= max) return instance.held.slice(0, max);
+				const take = (): RedpandaRecord[] => { const out = instance.held.slice(0, max); for (const r of out) instance.delivered.add(recordKey(r)); return out; };
+				if (instance.held.length >= max) return take();
 				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
 				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
 				instance.held.push(...rows.map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` })));
-				return instance.held.slice(0, max);
+				return take();
 			} catch (cause) {
-				// The proxy forgets instances when it restarts, and a reply lost half way took its records with it: start over.
-				await drop(group);
+				// Only a forgotten instance (404) is replaced; a transient failure keeps the instance and its held records for a retry on the same instance.
+				if ((cause as { status?: unknown }).status === 404) await drop(group);
 				throw cause;
 			}
 		},
@@ -262,7 +266,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 				await drop(group);
 				throw cause;
 			}
-			have.held = have.held.filter((r) => !offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset));
+			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));
+			have.delivered = new Set(have.held.filter((r) => have.delivered.has(recordKey(r))).map(recordKey));
 		},
 		async probe() {
 			await json(await http(`${proxyUrl}/brokers`));

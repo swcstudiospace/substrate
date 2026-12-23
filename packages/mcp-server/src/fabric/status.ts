@@ -290,6 +290,8 @@ export interface AnchorStatusRow {
 	state: NatsRowState;
 	/** Whole hours from the newest anchored hour to the current one; 1 is the steady state; null when nothing was ever anchored. */
 	gapHours: number | null;
+	/** The gathered newest anchored hour, when the coverage read supplied it; the gap dedupe key is derived from it. */
+	newestAnchoredHour?: string | null;
 	/** Eligible hours with events and no anchor, inside the coverage lookback. */
 	uncoveredHours: number;
 	more: boolean;
@@ -297,9 +299,9 @@ export interface AnchorStatusRow {
 	checkedAt: string;
 }
 /** The anchor row: unknown when no hour was ever anchored, degraded when the newest anchor is more than two hours old, else ok. Pure. */
-export function anchorRow(reading: { lagHours: number | null; uncovered: number; more: boolean }, checkedAt: string): AnchorStatusRow {
+export function anchorRow(reading: { lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null }, checkedAt: string): AnchorStatusRow {
 	const state = reading.lagHours === null ? "unknown" : hasAnchorGap(reading.lagHours) ? "degraded" : "ok";
-	return { resource: "anchor", state, gapHours: reading.lagHours, uncoveredHours: reading.uncovered, more: reading.more, source: "anchors", checkedAt };
+	return { resource: "anchor", state, gapHours: reading.lagHours, ...(reading.newestAnchoredHour !== undefined ? { newestAnchoredHour: reading.newestAnchoredHour } : {}), uncoveredHours: reading.uncovered, more: reading.more, source: "anchors", checkedAt };
 }
 export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
 	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;

@@ -25,7 +25,7 @@ describe("ledger_periods with the devnet anchor verdict (XFD-68)", () => {
 		expect(writes).toHaveLength(1);
 		expect(writes[0]?.table).toBe("ledger_periods");
 		expect(writes[0]?.rows[0]).toEqual({ period_start: iso(H0), period_end: iso(H0 + HOUR), root: root(0), event_count: 1, tx_sig: "sig0", cluster: "devnet", verdict: "anchored" });
-		expect(writes[0]?.rows.map((r) => [r.tx_sig, r.cluster, r.verdict])).toEqual([["sig0", "devnet", "anchored"], ["sig1", "devnet", "reset-suspected"], ["sig2", "devnet", "unanchored"], ["sig3", "devnet", "anchored"]]);
+		expect(writes[0]?.rows.map((r) => [r.tx_sig, r.cluster, r.verdict])).toEqual([["sig0", "devnet", "anchored"], ["sig1", "devnet", "reset-suspected"], ["sig2", "devnet", "unanchored"], ["sig3", "devnet", "pending"]]);
 	});
 	test("an hour with no anchor is pending for two hours after it ends, then unanchored, and claims no transaction", async () => {
 		const { writes, port } = table();

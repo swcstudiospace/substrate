@@ -62,7 +62,10 @@ export async function decisionEnvelope(outcome: DecisionOutcome, readBack: Decis
 			reason = "outcome-unknown";
 			break;
 		case "error":
-			reason = outcome.reason?.startsWith("seen_failed") === true ? "lookup-failed" : "refused";
+			if (outcome.reason?.startsWith("seen_failed") === true) reason = "lookup-failed";
+			// A store/internal failure is not a refusal; publish nothing for it.
+			else if (outcome.reason === undefined || outcome.reason.includes("link_persist_failed") || outcome.reason === "decision-failed" || outcome.reason === "missing-observe-receipt") return null;
+			else reason = "refused";
 			break;
 	}
 	const id = outcome.idempotencyKey;

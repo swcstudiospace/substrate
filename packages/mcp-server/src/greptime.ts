@@ -687,6 +687,9 @@ export const COVERAGE_LOOKBACK_MS = 7 * 24 * HOUR_MS;
 /** Uncovered hours one coverage report lists; beyond this `more` is set and the oldest are dropped. */
 export const COVERAGE_MAX_UNCOVERED = 48;
 
+/** The widest whole-gap window `anchorCoverage({wholeGap:true})` will scan (about a year of hours); beyond it the read refuses rather than unbounded. */
+export const COVERAGE_WHOLE_GAP_MAX_HOURS = 24 * 366;
+
 /**
  * How long after an hour *starts* before it counts as eligible for coverage:
  * one hour, so the hour is closed (`INGEST_LAG_MS` after its end) and the
@@ -2605,6 +2608,7 @@ export class GreptimeClient {
 		const newestAnchoredHour = Number.isFinite(newestMs) ? hourIso(newestMs) : null;
 		const lagHours = Number.isFinite(newestMs) ? Math.round((currentHour - hourStart(newestMs)) / HOUR_MS) : null;
 
+		if (options.wholeGap === true && lagHours !== null && lagHours > COVERAGE_WHOLE_GAP_MAX_HOURS) throw new GreptimeError(`anchor gap of ${lagHours} hours exceeds the whole-gap cap of ${COVERAGE_WHOLE_GAP_MAX_HOURS} hours`);
 		// `wholeGap` reaches back to the newest anchored hour and lists every uncovered hour, for the gap plan (XFD-67).
 		const windowStart = options.wholeGap === true && Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : lookbackStart;
 		const anchored = new Set((await this.anchorsBetween(windowStart, currentHour)).map((row) => hourStart(Date.parse(row.period_start))));

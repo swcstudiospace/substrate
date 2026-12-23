@@ -1268,12 +1268,12 @@ describe("fabric envelopes (XFD-66)", () => {
 		expect(published).toEqual([{ subject: "fabric.ledger.anchor.failed", payload: { hour, root: null, count: null, tx_sig: null }, key: `failed:${hour}` }]);
 	});
 
-	test("an anchored hour whose note is lost stays one sent envelope: the anchor stands", async () => {
+	test("an anchored hour whose note is lost publishes one failed envelope, not sent", async () => {
 		const { published, publish } = bus();
 		const { deps: d } = deps({ options: oneHour, publish });
 		d.substrate = { ...d.substrate, emit: (async () => ({ stored: false })) as unknown as AnchorDeps["substrate"]["emit"] };
 		expect((await runAnchorJob(d)).code).toBe(1);
-		expect(published.map((p) => p.subject)).toEqual(["fabric.ledger.anchor.sent"]);
+		expect(published.map((p) => p.subject)).toEqual(["fabric.ledger.anchor.failed"]);
 	});
 
 	test("a bus that refuses or throws changes nothing, and with no bus or a dry run nothing is published", async () => {

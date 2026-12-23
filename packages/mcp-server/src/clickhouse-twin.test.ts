@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { CLICKHOUSE_MIGRATIONS, type ClickHouseMigration, migrationProblem } from "./clickhouse-migrations.ts";
 import { BatchInserter, ClickHousePlane, createClickHousePort } from "./planes/clickhouse.ts";
 import { RedpandaPlane, createFakeRedpandaPort, createRedpandaPort } from "./planes/redpanda.ts";
-import { RECALL_EVENTS_DDL, RECALL_EVENTS_TABLE, RECALL_TELEMETRY_TOPIC, buildRecallEvent, createTelemetrySink, publishRecallEvent, recallAttribution, toRow } from "./recall-telemetry.ts";
+import { RECALL_EVENTS_TABLE, RECALL_TELEMETRY_TOPIC, buildRecallEvent, createTelemetrySink, publishRecallEvent, recallAttribution, toRow } from "./recall-telemetry.ts";
 import { defined } from "./test-support.ts";
 
 const LIVE_URL = process.env.SUBSTRATE_TEST_CLICKHOUSE_URL?.trim();
@@ -74,6 +74,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 	test("XFD-64: each pair applied then rolled back returns the schema byte for byte, rows kept, with the read-only guard holding", async () => {
 		const tables = () => operator("SHOW TABLES");
+		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
 		const empty = await tables();
 		for (const { up, down } of CLICKHOUSE_MIGRATIONS) {
 			await applyAll(up);
@@ -99,7 +100,8 @@ describe("ClickHouse migrations (XFD-64)", () => {
 	}, 60_000);
 
 	test("XFD-61: a published recall event lands as one row of the v1.18 table and is read back by the attribution query", async () => {
-		await operator(RECALL_EVENTS_DDL);
+		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
+		for (const { up } of CLICKHOUSE_MIGRATIONS) await applyAll(up);
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: PROXY_URL ? createRedpandaPort(PROXY_URL) : createFakeRedpandaPort(), deadlineMs: 15_000 });
 		const surface = `ut-${database}`;
 		const atMs = Date.now();

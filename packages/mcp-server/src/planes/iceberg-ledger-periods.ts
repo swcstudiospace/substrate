@@ -49,7 +49,10 @@ export class NonDevnetAnchorError extends Error {
  */
 function verdictOf(chain: ChainVerdict | undefined): AnchorVerdict {
 	if (chain === "reset-suspected") return "reset-suspected";
-	return chain === "signature-missing" ? "unanchored" : "anchored";
+	if (chain === "signature-missing") return "unanchored";
+	// Unreachable evidence proves nothing about the anchor; the signature is retained, unverified.
+	if (chain === "chain-unreachable") return "pending";
+	return "anchored";
 }
 
 /** The rows for `periods`, in their order. `chain` holds the evidence verdict per `periodStart`, where one was read. Throws `RpcUrlError` for a refused RPC URL and {@link NonDevnetAnchorError} for a foreign row. */
@@ -61,6 +64,9 @@ export function ledgerPeriodRows(input: { rpcUrl: string; periods: readonly Ledg
 		anchors.set(row.period_start, row);
 	}
 	return input.periods.map((period) => {
+		const startMs = Date.parse(period.periodStart);
+		const endMs = Date.parse(period.periodEnd);
+		if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs % 3_600_000 !== 0 || endMs - startMs !== 3_600_000 || period.root === "" || !Number.isSafeInteger(period.eventCount) || period.eventCount < 0) throw new TypeError(`ledgerPeriodRows: malformed period ${period.periodStart}`);
 		const base = { period_start: period.periodStart, period_end: period.periodEnd, root: period.root, event_count: period.eventCount };
 		const anchor = anchors.get(period.periodStart);
 		if (anchor === undefined) {

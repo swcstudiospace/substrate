@@ -26,6 +26,7 @@ const EXPANDS = /^CREATE TABLE |^ALTER TABLE \S+ ADD (?:COLUMN|INDEX) /;
 /** The rule a migration list breaks, or null. Every statement names one `substrate_*` table, an `expand` only adds, and ids ascend. */
 export function migrationProblem(migrations: readonly ClickHouseMigration[]): string | null {
 	let previous = "";
+	const createdEarlier = new Set<string>();
 	for (const { id, phase, up, down } of migrations) {
 		if (!/^\d{4}-[a-z0-9-]+$/.test(id) || id.slice(0, 4) <= previous) return `${id}: ids are NNNN-name and ascend`;
 		previous = id.slice(0, 4);
@@ -35,6 +36,9 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		}
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (s.startsWith("ALTER") && /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s)))) return `${id}: an expand may only add`;
+		// An expand CREATE must name a new table, not recreate one an earlier migration made (whose down would destroy data).
+		if (phase === "expand") for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined && createdEarlier.has(target)) return `${id}: an expand may only add a new table`; }
+		for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined) createdEarlier.add(target); }
 	}
 	return null;
 }

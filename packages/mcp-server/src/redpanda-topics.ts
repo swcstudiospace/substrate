@@ -96,10 +96,12 @@ export function parseOffsetMetrics(text: string): BrokerOffsets {
 		if (match === null) continue;
 		const labels = new Map([...(match[2] ?? "").matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]] as const));
 		const value = Number(match[3]);
-		const key = `${labels.get("redpanda_topic")}/${labels.get("redpanda_partition")}`;
-		if (!Number.isFinite(value) || !labels.has("redpanda_topic")) continue;
+		const topic = labels.get("redpanda_topic");
+		const partition = labels.get("redpanda_partition");
+		if (!Number.isFinite(value) || topic === undefined || partition === undefined) continue;
+		const key = `${topic}/${partition}`;
 		if (match[1] === "max_offset") end.set(key, value);
-		else committed.set(`${labels.get("redpanda_group")}|${key}`, value);
+		else if (labels.has("redpanda_group")) committed.set(`${labels.get("redpanda_group")}|${key}`, value);
 	}
 	return { end, committed };
 }
