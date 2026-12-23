@@ -229,10 +229,11 @@ export function planAnchorGap(input: { newestAnchoredHour: string | null; uncove
 		starts.add(hour);
 	}
 	const newest = newestAnchoredHour === null ? null : parseHour(newestAnchoredHour);
-	if (newestAnchoredHour !== null && newest === null) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
+	if (newestAnchoredHour !== null && (newest === null || hourIso(newest) !== newestAnchoredHour)) throw new TypeError("planAnchorGap: the newest anchored hour is not a whole UTC hour");
+	for (const period of uncoveredHours) { const hour = parseHour(period); if (hour === null || hourIso(hour) !== period) throw new TypeError("planAnchorGap: an uncovered hour is not a whole UTC hour"); }
 	return {
 		dry_run: true,
-		newest_anchored_hour: newestAnchoredHour,
+		newest_anchored_hour: newest === null ? null : hourIso(newest),
 		gap_hours: newest === null ? null : Math.round((hourStart(nowMs) - newest) / HOUR_MS),
 		// Match the coverage window the uncovered hours were read from: greptime floors its lookback start with `hourStart(now - COVERAGE_LOOKBACK_MS)`, so the boundary hour at that floored start is inside the window and counts as the hourly job's.
 		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= hourStart(nowMs - lookbackMs) ? "hourly-job" : "period-run" })),

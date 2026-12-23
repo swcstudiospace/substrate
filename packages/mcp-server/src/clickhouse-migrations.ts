@@ -18,7 +18,7 @@ export interface ClickHouseMigration {
 	down: readonly string[];
 }
 
-export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL], down: [`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`] }];
+export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL.replace(/CREATE TABLE IF NOT EXISTS/i, "CREATE TABLE")], down: [`DROP TABLE ${RECALL_EVENTS_TABLE}`] }];
 
 const TARGET = new RegExp(`^(?:CREATE TABLE(?: IF NOT EXISTS)?|DROP TABLE(?: IF EXISTS)?|ALTER TABLE) (${CLICKHOUSE_TABLE_PREFIX}[a-z0-9_]+)\\b`, "i");
 const EXPANDS = /^CREATE TABLE |^ALTER TABLE \S+ ADD (?:COLUMN|INDEX) /i;
@@ -38,6 +38,9 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX)\b/gi)].length !== 1 || /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s))))) return `${id}: an expand may only add`;
+		// A CREATE TABLE IF NOT EXISTS silently shadows a pre-existing table and its DROP down would destroy it and its data; an expand CREATE must fail loudly on a pre-existing table, and its down must be a plain DROP.
+		if (phase === "expand" && up.some((s) => /^CREATE TABLE IF NOT EXISTS\b/i.test(s))) return `${id}: an expand CREATE TABLE must not use IF NOT EXISTS (a pre-existing table would be shadowed and its down would destroy it)`;
+		if (up.some((s) => /^CREATE TABLE\b/i.test(s)) && down.some((s) => /^DROP TABLE IF EXISTS\b/i.test(s))) return `${id}: a created table's down must be a plain DROP TABLE, not DROP TABLE IF EXISTS`;
 		// A contract's down must be the column-level inverse of its up, and it may not drop a table an earlier migration created: no down can restore such a table byte for byte.
 		const columnOf = (s: string, verb: string): string | undefined => { const name = new RegExp(`^ALTER TABLE \\S+ ${verb} (?:COLUMN )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1]; return name !== undefined && name.toUpperCase() !== "INDEX" ? name : undefined; };
 		const indexOf = (s: string, verb: string): string | undefined => new RegExp(`^ALTER TABLE \\S+ ${verb} (?:IF NOT EXISTS |IF EXISTS )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1];

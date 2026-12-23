@@ -7141,7 +7141,8 @@ export class Substrate {
 				query: context.query,
 				surface: context.surface,
 				...(context.limit !== undefined ? { limit: context.limit } : {}),
-				skipped: context.skipped.flatMap(({ store, reason }) => (store === "qdrant" ? [] : [{ store, reason }])),
+				// F-10: pass only the skips the top-level answer reports: qdrant is dropped here, and a store the mix gives no share is already excluded from `skipped_stores` by skippedRecallStores, so it must not reappear as a composeRecall source_skipped degraded reason the cache guard never sees.
+				skipped: context.skipped.flatMap(({ store, reason }) => (store === "qdrant" || (store === "anda" && context.mix?.anda === 0) || (store === "lightrag" && context.mix?.lightrag === 0) ? [] : [{ store, reason }])),
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
 					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.

@@ -41,7 +41,12 @@ async function readBackFailure(outcome: DecisionOutcome, readBack: DecisionReadB
 		return "read-back-unreadable";
 	}
 	if (found === null) return "read-back-unreadable";
-	const matches = found.memo === outcome.memo && found.err === null && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer;
+	const raw = found as unknown as Record<string, unknown>;
+	const slotOk = typeof raw.slot === "number" && Number.isFinite(raw.slot) && raw.slot > 0;
+	const blockTimeOk = typeof raw.blockTime === "number" && Number.isFinite(raw.blockTime) && raw.blockTime > 0;
+	const feeOk = raw.fee === undefined || (typeof raw.fee === "number" && Number.isFinite(raw.fee) && raw.fee >= 0);
+	const programOk = raw.program === undefined || raw.program === null || (typeof raw.program === "string" && raw.program.length > 0 && /memo/i.test(raw.program));
+	const matches = found.memo === outcome.memo && outcome.memo !== null && found.err === null && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer && slotOk && blockTimeOk && feeOk && programOk;
 	return matches ? null : "read-back-mismatch";
 }
 
