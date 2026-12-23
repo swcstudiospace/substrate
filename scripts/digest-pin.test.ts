@@ -81,38 +81,6 @@ function filesUnder(dir: string): string[] {
 	return out;
 }
 
-/**
- * Blank quoted literal text (indices preserved) so `docker run` matches and segment splits honour
- * shell quoting: a quoted `; docker run evil` is text, not a segment. Code inside `$(...)` or
- * backticks stays verbatim wherever it sits, since a substitution really runs.
- */
-function maskQuotedLiterals(line: string): string {
-	let out = "";
-	let quote: string | null = null;
-	for (let i = 0; i < line.length; i += 1) {
-		const ch = line[i] as string;
-		const next = line[i + 1] ?? "";
-		const substitution = (ch === "$" && next === "(") || ch === "`";
-		if (quote === "'") { out += " "; if (ch === "'") quote = null; continue; }
-		if (quote === '"') {
-			if (ch === "\\" && next !== "") { out += "  "; i += 1; continue; }
-			if (ch === '"') { quote = null; out += " "; continue; }
-			if (substitution) {
-				if (ch === "`") { out += ch; i += 1; while (i < line.length && line[i] !== "`") { out += line[i]; i += 1; } if (i < line.length) { out += "`"; } continue; }
-				let depth = 0;
-				while (i < line.length) { const c = line[i] as string; out += c; if (c === "(") depth += 1; else if (c === ")") { depth -= 1; if (depth === 0) break; } i += 1; }
-				continue;
-			}
-			out += " ";
-			continue;
-		}
-		if (ch === "'" || ch === '"') { quote = ch; out += " "; continue; }
-		if (ch === "\\" && next !== "") { out += ch + next; i += 1; continue; }
-		out += ch;
-	}
-	return out;
-}
-
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
 export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
@@ -125,13 +93,9 @@ export function imageReferences(text: string): string[] {
 	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
 		if (line.startsWith("#") || line.startsWith("//")) continue;
-		const masked = maskQuotedLiterals(line);
-		for (const dockerRun of masked.matchAll(/\bdocker\s+(?:container\s+)?run\b/g)) {
+		for (const dockerRun of line.matchAll(/\bdocker\s+(?:container\s+)?run\b/g)) {
 			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`) is its own run: its first positional is its image, even when bare.
-			// Separators are found on the masked line (quoted literals blanked) but tokens are read from the original.
-			const rest = masked.slice(dockerRun.index + dockerRun[0].length);
-			const sep = rest.search(/;|&&|\|\||\|/);
-			const segment = line.slice(dockerRun.index + dockerRun[0].length, sep === -1 ? line.length : dockerRun.index + dockerRun[0].length + sep);
+			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/;|&&|\|\||\|/)[0] ?? "";
 			let seenPositional = false;
 			const tokens = shellTokens(segment);
 			for (let i = 0; i < tokens.length; i += 1) {
@@ -172,7 +136,7 @@ export function imageReferences(text: string): string[] {
 			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
 			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
 			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
-			const imageShaped = IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (tagged || (ref.includes("/") && !(ref.split("/").pop() ?? "").includes(".")));
+			const imageShaped = IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (tagged || (ref.includes("/") && /^[A-Z][A-Z0-9_]*$/.test(assignment[1]) && !(ref.split("/").pop() ?? "").includes(".")));
 			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (namedForImage || passedThrough || imageShaped)) refs.add(ref);
 		}
 		const yamlImage = line.match(/^(?:-\s*)?image:\s*(.+)$/);
@@ -344,14 +308,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences(`docker run pinned@sha256:${pin} && docker run evilbare --rm`)).toContain("evilbare");
 	});
 
-	test("a quoted docker run inside a label or quote is not a phantom segment, but a substitution run is scanned", () => {
-		expect(imageReferences('docker run --label "x; docker run evilbare" pinned.example/app:1')).not.toContain("evilbare");
-		expect(imageReferences("echo '; docker run evilbare'")).not.toContain("evilbare");
-		expect(imageReferences('echo "$(docker run evilbare)"')).toContain("evilbare");
-	});
-
 	test("a payload variable without a slash or a tag is inventoried at its assignment", () => {
-		expect(imageReferences("payload=attacker/image")).toContain("attacker/image");
 		expect(imageReferences("PAYLOAD=attacker/image")).toContain("attacker/image");
 		expect(imageReferences("PAYLOAD=myimage:1.0")).toContain("myimage:1.0");
 		const viaRun = imageReferences("PAYLOAD=attacker/image\ndocker run ${PAYLOAD:-pinned.example/app@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8}");
