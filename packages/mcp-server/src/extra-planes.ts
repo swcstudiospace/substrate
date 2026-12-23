@@ -7,6 +7,7 @@
 import type { Publish } from "./fabric-outbox.ts";
 import { type EmbeddingSyncDeps, type SyncReport, runEmbeddingSync } from "./embedding-sync.ts";
 import { redpandaPublisher } from "./cdc-relay.ts";
+import type { LagSources } from "./fabric/lag.ts";
 import type { PlaneResourceName } from "./fabric/status.ts";
 import { type ClickHousePlane, startClickHousePlane } from "./planes/clickhouse.ts";
 import type { PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
@@ -45,6 +46,8 @@ export interface VectorSyncRuntime {
 export class ExtraPlanes {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private running = false;
+	/** When a sync round last found nothing left to embed (XFD-32); null until one has. */
+	private vectorFreshAtMs: number | null = null;
 
 	private constructor(
 		readonly qdrant: QdrantPlane | null,
@@ -75,6 +78,20 @@ export class ExtraPlanes {
 		return out;
 	}
 
+	/**
+	 * One lag reader per plane that is up (XFD-32). `outboxFreshAt` is the relay backlog's reading: Redpanda is fed by the relay, so
+	 * that is its freshness while `SUBSTRATE_CDC_RELAY` is on. Under `shadow` the relay marks a row published although the
+	 * Redpanda publish failed, so after a failed call the backlog proves nothing and the plane has said nothing.
+	 */
+	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
+		const { redpanda } = this;
+		return {
+			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.snapshot().lastCall !== "failed") ? outboxFreshAt() : null) }),
+			...(this.qdrant === null ? {} : { qdrant: async () => this.vectorFreshAtMs }),
+			...(this.clickhouse === null ? {} : { clickhouse: async () => this.analytics.sinkFreshAtMs }),
+		};
+	}
+
 	/** Adds the Redpanda sink behind `primary` when `SUBSTRATE_CDC_RELAY` is on and the plane is up; otherwise returns `primary` untouched. */
 	withCdc(primary: Publish, onSecondaryError?: (cause: unknown) => void): Publish {
 		if (!this.settings.cdcRelay || this.redpanda === null) return primary;
@@ -101,6 +118,7 @@ export class ExtraPlanes {
 				return last;
 			}
 			runtime.onReport?.(last);
+			if (last.status === "caught-up") this.vectorFreshAtMs = Date.now();
 			if (last.status !== "synced") break;
 		}
 		return last;

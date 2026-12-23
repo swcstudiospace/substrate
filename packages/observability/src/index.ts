@@ -223,6 +223,16 @@ export {
 } from "./slo.ts";
 
 export {
+	type BurnState,
+	CONSISTENCY_MIN_SAMPLES,
+	CONSISTENCY_OBJECTIVES,
+	type ConsistencyCounts,
+	type ConsistencyObjective,
+	type ConsistencySloResult,
+	evaluateConsistencySlos,
+} from "./consistency-slo.ts";
+
+export {
 	type BurnEvalOptions,
 	type BurnReading,
 	type BurnResult,

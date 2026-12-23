@@ -16,6 +16,7 @@ import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
+import type { LagSources, PlaneLagRow } from "./lag.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 import type { ShowbackRow } from "./governance.ts";
 
@@ -141,6 +142,8 @@ export interface FabricStatus {
 	archive?: ArchiveStatusRow;
 	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
 	showback?: ShowbackRow[];
+	/** Per-plane sync lag against its freshness budget (XFD-32), one row per configured derived plane. Absent when none is. */
+	lag?: PlaneLagRow[];
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -228,6 +231,8 @@ export interface FabricFacts {
 	hindsightEndpoint?: EndpointClass | null;
 	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
 	lightragEndpoint?: EndpointClass | null;
+	/** The per-plane lag rows (XFD-32). Absent when no derived plane is configured. */
+	lag?: PlaneLagRow[];
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -447,6 +452,8 @@ export interface FabricSources {
 	fabricOutbox?(): Promise<OutboxLagReading>;
 	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
 	archiveRead?(): Promise<ArchiveRead | null>;
+	/** One lag reader per configured derived plane (XFD-32). Absent, or empty: no `lag` rows are served. */
+	planeLag?(): LagSources;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
 	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */

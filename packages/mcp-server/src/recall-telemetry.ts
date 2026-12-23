@@ -104,6 +104,9 @@ export function parseEvent(value: string): RecallTelemetryEvent | null {
 	}
 }
 
+/** Records one sink round takes: `consumeBatch`'s own default, named so a short poll can be told from a full one. */
+const SINK_BATCH = 100;
+
 export interface SinkTally {
 	rounds: number;
 	inserted: number;
@@ -121,7 +124,7 @@ export interface TelemetrySink {
  * Drains the topic into ClickHouse. The handler throws when rows remain buffered after the flush (ClickHouse down), so the
  * consumer commits nothing and the batch is redelivered; the dedupe wrapper keeps a redelivery from inserting twice.
  */
-export function createTelemetrySink(deps: { redpanda: Pick<RedpandaPlane, "consumeBatch">; inserter: Pick<BatchInserter, "add" | "flush" | "buffered">; applied?: number }): TelemetrySink {
+export function createTelemetrySink(deps: { redpanda: Pick<RedpandaPlane, "consumeBatch">; inserter: Pick<BatchInserter, "add" | "flush" | "buffered">; applied?: number; onCaughtUp?: () => void }): TelemetrySink {
 	const tally: SinkTally = { rounds: 0, inserted: 0, malformed: 0, failedRounds: 0 };
 	const apply = dedupingConsumer(async (record: RedpandaRecord) => {
 		const event = parseEvent(record.value);
@@ -140,7 +143,9 @@ export function createTelemetrySink(deps: { redpanda: Pick<RedpandaPlane, "consu
 				await apply(records);
 				await deps.inserter.flush();
 				if (deps.inserter.buffered > 0) throw new Error("clickhouse did not take the rows");
-			});
+			}, { max: SINK_BATCH });
+			// XFD-32: a poll that came back short of its batch reached the end of the topic, so ClickHouse holds everything up to now.
+			if (out.status === "empty" || (out.status === "committed" && out.handled < SINK_BATCH)) deps.onCaughtUp?.();
 			if (out.status === "handler-failed" || out.status === "commit-failed" || out.status === "poll-failed") tally.failedRounds += 1;
 			return out.status;
 		},

@@ -19,6 +19,8 @@ export class Analytics {
 	private failed = 0;
 	private skipped = 0;
 	private driftAlerts = 0;
+	/** When the sink last reached the end of the topic (XFD-32); null until it has. */
+	sinkFreshAtMs: number | null = null;
 	private readonly drift: EmbeddingDriftDetector | null;
 	private readonly inserter: BatchInserter | null;
 	private readonly sink: ReturnType<typeof createTelemetrySink> | null;
@@ -33,7 +35,7 @@ export class Analytics {
 	) {
 		this.drift = settings.embeddingDrift ? new EmbeddingDriftDetector() : null;
 		this.inserter = settings.telemetrySink && redpanda !== null && clickhouse !== null ? new BatchInserter({ plane: clickhouse }) : null;
-		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter }) : null;
+		this.sink = this.inserter !== null && redpanda !== null ? createTelemetrySink({ redpanda, inserter: this.inserter, onCaughtUp: () => { this.sinkFreshAtMs = Date.now(); } }) : null;
 	}
 
 	/** Fire-and-forget: publishes one event when telemetry is on and Redpanda is up. Never throws, never waits on the caller's path. */

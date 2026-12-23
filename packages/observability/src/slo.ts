@@ -1136,6 +1136,13 @@ export interface PublishingBudget {
 	remaining: number;
 }
 
+/** The error budget of `bad` out of `total` under a `target` share of good ones. */
+export function errorBudget(total: number, bad: number, target: number): PublishingBudget {
+	// Rounded so 1000 events at 99.5 % allow exactly 5, not 5.000000000000004.
+	const allowedBad = Math.round(total * (1 - target) * 1e6) / 1e6;
+	return { total, good: total - bad, bad, allowed_bad: allowedBad, consumed: allowedBad > 0 ? bad / allowedBad : bad === 0 ? 0 : null, remaining: Math.round((allowedBad - bad) * 1e6) / 1e6 };
+}
+
 export interface PublishingResult extends SloResult {
 	budget: PublishingBudget | null;
 	window: "process-lifetime";
@@ -1171,10 +1178,9 @@ export function evaluatePublishingSlos(snapshot: MetricSnapshot[], overrides: Sl
 	const withinShare = stored === null ? 0 : (exactFractionAtOrBelow(stored, objective.thresholdMs) ?? 0);
 	const good = Math.round((stored?.count ?? 0) * withinShare);
 	const bad = total - good;
-	// Rounded so 1000 events at 99.5 % allow exactly 5, not 5.000000000000004.
-	const allowedBad = Math.round(total * (1 - objective.target) * 1e6) / 1e6;
+	const budget = errorBudget(total, bad, objective.target);
+	const { allowed_bad: allowedBad } = budget;
 	const observed = good / total;
-	const budget: PublishingBudget = { total, good, bad, allowed_bad: allowedBad, consumed: allowedBad > 0 ? bad / allowedBad : bad === 0 ? 0 : null, remaining: Math.round((allowedBad - bad) * 1e6) / 1e6 };
 	const ok = observed >= objective.target;
 	return [
 		{
