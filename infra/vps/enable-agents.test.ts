@@ -17,6 +17,10 @@ const CODEX = ["SUBSTRATE_TOKEN", "CODEX"].join("_");
 const BASE_ENV = ["SUBSTRATE_PLANNING_STEERING=on", "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE=on", "SUBSTRATE_BRIEF_SESSIONS=on", `${CLAUDE}=existing-claude-token`, ""].join("\n");
 
 interface Options {
+	/** The whole unit file, in place of the usual one. */
+	unit?: string;
+	/** An EnvironmentFile listed by a drop-in, applied after the unit's own. */
+	dropIn?: string;
 	/** The unit lists the main env file again after the extra one. */
 	relist?: boolean;
 	env?: string;
@@ -45,7 +49,13 @@ function harness(options: Options = {}) {
 	const extraFile = join(dir, "extra.env");
 	writeFileSync(extraFile, options.extraEnv ?? "", { mode: 0o600 });
 	const unit = join(dir, "substrate-mcp.service");
-	writeFileSync(unit, `[Service]\nEnvironmentFile=${envFile}\nEnvironmentFile=-${extraFile}\n${options.relist ? `EnvironmentFile=${envFile}\n` : ""}`);
+	writeFileSync(unit, options.unit ?? `[Service]\nEnvironmentFile=${envFile}\nEnvironmentFile=-${extraFile}\n${options.relist ? `EnvironmentFile=${envFile}\n` : ""}`);
+	if (options.dropIn !== undefined) {
+		const dropFile = join(dir, "drop.env");
+		writeFileSync(dropFile, options.dropIn, { mode: 0o600 });
+		mkdirSync(`${unit}.d`);
+		writeFileSync(join(`${unit}.d`, "10-drop.conf"), `[Service]\nEnvironmentFile=${dropFile}\n`);
+	}
 	const runuserLog = join(dir, "runuser.log");
 	writeExec(join(bin, "id"), options.runAsRoot ? "#!/bin/sh\nif [ $# -ge 2 ]; then echo 1000; else echo 0; fi\n" : "#!/bin/sh\necho 1000\n");
 	writeExec(join(bin, "runuser"), `#!/bin/sh\necho "runuser $*" >>'${runuserLog}'\ncase "$1" in -u) shift 2;; esac\n[ "$1" = "--" ] && shift\nexec "$@"\n`);
@@ -182,6 +192,29 @@ describe("enable-agents.sh", () => {
 		const h = harness({ env: `${BASE_ENV}${OMP}=from-main\n`, extraEnv: `${OMP}=from-extra\n`, relist: true });
 		expect(h.run("omp").status).toBe(0);
 		expect(h.token("omp")).toBe("from-main");
+	});
+
+	test("an operator list that is not literal, or a unit that never reads the env file, refuses before any change", () => {
+		for (const list of ["$OPERATORS", "a\\x62c"]) {
+			const h = harness({ env: `${BASE_ENV}SUBSTRATE_OPERATOR_TOKENS=${list}\n` });
+			const before = readFileSync(h.envFile, "utf8");
+			expect(h.run().status).toBe(1);
+			expect(readFileSync(h.envFile, "utf8")).toBe(before);
+			expect(h.restarts()).toBe(0);
+		}
+		const unlisted = harness({ unit: "[Service]\n" });
+		expect(unlisted.run().stderr).toContain("does not list");
+		expect(readFileSync(unlisted.envFile, "utf8")).toBe(BASE_ENV);
+		expect(unlisted.restarts()).toBe(0);
+	});
+
+	test("a drop-in's file is read, and a later assignment there refuses the write instead of being shadowed", () => {
+		const h = harness({ dropIn: "SUBSTRATE_PLANNING_STEERING=off\n" });
+		const done = h.run("claude-code");
+		expect(done.status).not.toBe(0);
+		expect(done.stderr).toContain("applied after");
+		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+		expect(h.restarts()).toBe(0);
 	});
 
 	test("a token-write failure after restart restores the env and removes earlier token files", () => {

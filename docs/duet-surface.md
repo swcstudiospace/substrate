@@ -78,4 +78,8 @@ and its drop-ins under `substrate-mcp.service.d/`. Deleting only the last
 assignment revives an earlier one. Then restart `substrate-mcp`, delete the
 token file, and delete the `.bak-agents` copy if it still holds that token.
 
+The separate tokens name separate surfaces; they do not isolate agents from each
+other. Every token file belongs to the one account the agents run as, so any of
+them can read the others. Run an agent you do not trust under its own account.
+
 A surface the script skips has any token file from an earlier run removed.

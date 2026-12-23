@@ -14,10 +14,9 @@
 # PATH at stubs.
 set -euo pipefail
 
-# A root script handling secrets must not trust a caller supplied PATH. Tests
-# point PATH at stubs (and SUBSTRATE_ENV_FILE at a temp file), so only lock it
-# down on a real run.
-if [[ -z ${SUBSTRATE_ENV_FILE:-} ]]; then
+# A root run handling secrets must not trust a caller supplied PATH, whatever
+# else its environment holds. The tests run unprivileged with stubs on PATH.
+if ((EUID == 0)); then
 	export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 fi
 
@@ -86,7 +85,7 @@ as_owner() {
 # the unit file's EnvironmentFile= lines in order, then each drop-in in
 # lexicographic order. A file listed twice is applied twice, so it is read
 # twice here too. $ENV_FILE is listed where the unit lists it; if the unit
-# never lists it, it is appended as the file this script writes.
+# never lists it, it is appended so reads still work (the run refuses below).
 env_files() {
 	local conf line path listed_env=0
 	for conf in "$UNIT_FILE" "$UNIT_FILE".d/*.conf; do
@@ -124,7 +123,9 @@ env_get_raw() {
 env_unresolved() {
 	local raw
 	raw=$(env_get_raw "$1")
-	case "$raw" in \'*) return 1 ;; esac
+	# Only a value wholly inside one pair of single quotes is literal.
+	if [[ ${#raw} -ge 2 && ${raw:0:1} == "'" && ${raw: -1} == "'" && ${raw:1:${#raw}-2} != *"'"* ]]; then return 1; fi
+	[[ $raw != \'* && $raw != \"*[!\"] ]] || return 0
 	[[ $raw == *'$'* || $raw == *\\* ]]
 }
 
@@ -166,7 +167,7 @@ env_defined_after_env_file() {
 install_env_file() {
 	local src="$1" dest="${2:-$ENV_FILE}" tmp
 	tmp=$(mktemp "$dest.tmp.XXXXXX") || return 1
-	if cat "$src" >"$tmp" && chmod --reference="$dest" "$tmp" && chown --reference="$dest" "$tmp" &&
+	if cat "$src" >"$tmp" && chmod --reference="$dest" "$tmp" && chmod o-rwx "$tmp" && chown --reference="$dest" "$tmp" &&
 		mv -f "$tmp" "$dest"; then
 		return 0
 	fi
@@ -263,13 +264,30 @@ rollback_on_exit() {
 # operator tokens among them), so it is recreated fresh at mode 0600 rather
 # than truncated in place, which would keep a looser pre-existing mode.
 apply() {
-	if [[ $changed == 0 ]]; then
+	if [[ -z $backup ]]; then
 		(umask 077 && rm -f -- "$ENV_FILE.bak-agents" && cp -- "$ENV_FILE" "$ENV_FILE.bak-agents" && chmod 600 -- "$ENV_FILE.bak-agents") || die "cannot back up $ENV_FILE"
 		backup="$ENV_FILE.bak-agents"
-		changed=1
 	fi
 	env_set "$1" "$2"
+	# Only a completed write is something to roll back.
+	changed=1
 }
+
+# Writing a file the unit never reads would look like success and change nothing.
+unit_lists_env() {
+	local conf line path
+	for conf in "$UNIT_FILE" "$UNIT_FILE".d/*.conf; do
+		[[ -f $conf ]] || continue
+		while IFS= read -r line || [[ -n $line ]]; do
+			[[ $line =~ ^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*-?(/.*)$ ]] || continue
+			path="${BASH_REMATCH[1]}"
+			path="${path%"${path##*[![:space:]]}"}"
+			[[ $path != "$ENV_FILE" ]] || return 0
+		done <"$conf"
+	done
+	return 1
+}
+unit_lists_env || die "$UNIT_FILE does not list $ENV_FILE as an EnvironmentFile; nothing was changed"
 
 is_on SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE ||
 	die "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE is not on in $ENV_FILE; see docs/live-steering.md"
@@ -303,6 +321,7 @@ env_unresolved SUBSTRATE_OPERATOR_TOKENS &&
 	die "SUBSTRATE_OPERATOR_TOKENS uses escapes or variable expansion; set its tokens literally in $ENV_FILE"
 declare -A tokens=()
 declare -A minted=()
+declare -A minted_surface=()
 skipped=()
 for surface in "${surfaces[@]}"; do
 	upper=$(printf '%s' "$surface" | tr 'a-z-' 'A-Z_')
@@ -315,6 +334,7 @@ for surface in "${surfaces[@]}"; do
 	if [[ -z $current ]]; then
 		current=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 		minted["SUBSTRATE_TOKEN_$upper"]="$current"
+		minted_surface[$surface]=1
 	elif is_operator "$current"; then
 		say "warning: skipping $surface: its token holds operator powers, so it is not copied to $owner" >&2
 		skipped+=("$surface")
@@ -356,7 +376,8 @@ for surface in "${surfaces[@]}"; do
 		tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1
 		cat >"$tmp" && chmod 600 -- "$tmp" && mv -f -- "$tmp" "$1" || { rm -f -- "$tmp"; exit 1; }
 	' sh "$token_file" || die "cannot write $token_file"
-	written_files+=("$token_file")
+	# Rollback takes back only tokens the restored server will not accept.
+	if [[ -n ${minted_surface[$surface]+set} ]]; then written_files+=("$token_file"); fi
 	say "$surface: token in $token_file"
 done
 
