@@ -913,9 +913,11 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
 	}
-	// Prior contract: a missing/undefined state is tolerated and missing schema/data default to empty
-	// (a non-object body has all three missing), so a successful answer that omits state returns its rows.
-	const body = asPlainRecord(parsed) ?? {};
+	// Prior contract for object bodies: a missing/undefined state is tolerated and missing schema/data
+	// default to empty, so a successful answer that omits state returns its rows. A non-object body
+	// (null, array, string, number) has no such contract: fail as malformed instead of dereferencing it.
+	const body = asPlainRecord(parsed);
+	if (body === null) throw new Error("databend returned a malformed response");
 	const errorRecord = asPlainRecord(body.error);
 	if (body.error !== null && body.error !== undefined) throw new Error(errorRecord?.message ? `databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}` : "databend query failed");
 	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
