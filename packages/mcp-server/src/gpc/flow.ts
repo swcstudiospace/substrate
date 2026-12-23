@@ -33,18 +33,16 @@ function headOf(payload: string): GpcHead | null {
 
 export function createGpcFlow(plane: () => NatsPlane | null): GpcFlow {
 	const unwired = { ok: false as const, reason: "nats-not-wired" };
-	const sentFingerprints = new Set<string>();
 	return {
 		async publish(records) {
 			const nats = plane();
 			if (nats === null) return unwired;
 			for (const record of records) {
-				const fingerprint = `${record.id}\0${record.node_seq}\0${record.to_state}`;
-				if (sentFingerprints.has(fingerprint)) continue;
 				const payload = { v: 1, graph_id: record.graph_id, node_id: record.node_id, node_seq: record.node_seq, event: record.event, from: record.from_state, to: record.to_state, origin: record.origin, evidence_ref: record.evidence_ref, at: record.at, source_key: record.source_key };
-				const sent = await nats.publish(gpcSubject(record.graph_id, record.node_id), payload, { dedupeKey: `gpc:${record.id}` });
+				// No in-process sent cache: a message lost or superseded after publish must be republishable on the next sync/resync.
+				// The dedupe key carries graph, id and node_seq, so a shifted republication (same id, new seq) is not deduped away.
+				const sent = await nats.publish(gpcSubject(record.graph_id, record.node_id), payload, { dedupeKey: `gpc:${record.graph_id}:${record.id}:${record.node_seq}:${record.to_state}` });
 				if (!sent.ok) return { ok: false, reason: sent.reason };
-				sentFingerprints.add(fingerprint);
 			}
 			return { ok: true, value: undefined };
 		},

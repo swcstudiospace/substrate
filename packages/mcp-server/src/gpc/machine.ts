@@ -116,15 +116,20 @@ export function transitionFromPayload(payload: unknown): GpcTransition | null {
 	return { key, graph_id: graph, node_id: node, from_state: from, to_state: to, actor, evidence_refs: refs.filter((ref): ref is string => typeof ref === "string"), wall_ts: at, seq };
 }
 
-/** Writer order (`seq`, then `wall_ts`), one transition per key: a replayed transition is the same transition. */
+function sameStoredTransition(a: GpcTransition, b: GpcTransition): boolean {
+	return a.key === b.key && a.graph_id === b.graph_id && a.node_id === b.node_id && a.from_state === b.from_state && a.to_state === b.to_state && a.actor === b.actor && a.wall_ts === b.wall_ts && a.seq === b.seq && a.evidence_refs.length === b.evidence_refs.length && a.evidence_refs.every((ref, i) => ref === b.evidence_refs[i]);
+}
+
+/** Writer order (`seq`, then `wall_ts`): an exact replay is one transition; same key with different content is kept, so the fold refuses it instead of silently dropping it. */
 export function orderTransitions(transitions: readonly GpcTransition[]): GpcTransition[] {
-	const seen = new Set<string>();
+	const seen = new Map<string, GpcTransition[]>();
 	return [...transitions]
-		.sort((a, b) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key))
+		.sort((a, b) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key) || a.graph_id.localeCompare(b.graph_id) || a.node_id.localeCompare(b.node_id) || a.from_state.localeCompare(b.from_state) || a.to_state.localeCompare(b.to_state))
 		.filter((transition) => {
-			const scoped = transition.key;
-			if (seen.has(scoped)) return false;
-			seen.add(scoped);
+			const prior = seen.get(transition.key) ?? [];
+			if (prior.some((p) => sameStoredTransition(p, transition))) return false;
+			prior.push(transition);
+			seen.set(transition.key, prior);
 			return true;
 		});
 }
@@ -228,7 +233,7 @@ export class GpcNodeFolder {
 				const taken = node.send(event);
 				if (taken === null) throw new Error(`gpc: kernel refused a planned ${event.type} from ${node.state()} (${transition.key})`);
 				this.records.push({
-					id: `${transition.key}#${step}`,
+					id: `${this.graphId}/${transition.key}#${step}`,
 					graph_id: this.graphId,
 					node_id: this.nodeId,
 					node_seq: this.records.length + 1,

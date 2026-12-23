@@ -74,6 +74,18 @@ describe("foldNode", () => {
 		expect(events(result)).toEqual(["ACTIVATE"]);
 	});
 
+	test("record ids are graph-scoped and conflicting duplicate keys surface a refusal", () => {
+		const a = t(1, "PHASE_QUEUED", "PHASE_EXECUTING");
+		const sameKeyOtherGraph = { ...a, graph_id: "g2" };
+		const idG = foldNode("g", "n", [a], new Set()).records[0]?.id;
+		const idG2 = foldNode("g2", "n", [sameKeyOtherGraph], new Set()).records[0]?.id;
+		expect(idG).not.toBe(idG2);
+		const conflict = { ...a, to_state: "PHASE_BLOCKED" };
+		const dup = fold([a, conflict]);
+		expect(dup.refusals.length).toBeGreaterThan(0);
+		expect(fold([a, { ...a }]).refusals).toEqual([]);
+	});
+
 	test("a history that starts mid-lifecycle is rebuilt from where it starts", () => {
 		const result = fold([t(1, "PHASE_IN_REVIEW", "PHASE_MERGED")]);
 		expect(result.state).toBe("active");

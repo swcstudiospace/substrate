@@ -4163,8 +4163,17 @@ export class Substrate {
 		const exporter = settings.langfuse === null ? null : createTraceExporter(settings.langfuse, { serviceName: "substrate-gpc", serviceVersion: KERNEL_VERSION, serviceInstanceId: hostname() });
 		const runtime = new GpcRuntime({
 			mode: settings.mode,
+			graphs: async () => {
+				if (this.greptime === null) return [];
+				try {
+					const rows = await this.greptime.queryEvents({ payloadPair: { key: "action", value: "loop.transition" }, order: "desc", limit: MAX_QUERY_LIMIT, includePayload: true });
+					const ids = new Set<string>();
+					for (const row of rows) { const event = rowToEvent(row); const g = typeof event.payload?.["graph_id"] === "string" ? event.payload["graph_id"] : event.graph_id; if (typeof g === "string" && g !== "") ids.add(normalizeIdentifier(g) ?? g); }
+					return [...ids];
+				} catch { return []; }
+			},
 			history: async (graphId) => {
-				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true);
+				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true, (event) => event.payload?.["action"] === "loop.transition");
 				const column = normalizeIdentifier(graphId) ?? graphId;
 				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
 				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
@@ -4214,6 +4223,13 @@ export class Substrate {
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };
 		}
+	}
+
+	/** Operator-triggered heal for one graph (startup enumeration and the next stored transition also heal). */
+	resyncContinuum(graphId: string): boolean {
+		if (this.continuum === null) return false;
+		this.continuum.resync(normalizeIdentifier(graphId) ?? graphId);
+		return true;
 	}
 
 	/** Stops the retry timer and waits for queued records. */
@@ -4869,15 +4885,19 @@ export class Substrate {
 	}
 
 	/** Every event matching a column filter, oldest first, in keyset pages (at most `pages` of {@link MAX_QUERY_LIMIT}); `truncated` when there are more. */
-	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>, pages: number = Substrate.LOOP_HEALTH_PAGE, probeExactCap: boolean = false): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
+	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>, pages: number = Substrate.LOOP_HEALTH_PAGE, probeExactCap: boolean = false, countTowardCap?: (event: SubstrateEvent) => boolean): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
 		const greptime = this.greptime;
 		if (greptime === null) throw new Error("the ledger is not configured");
 		const events: SubstrateEvent[] = [];
+		const cap = pages * MAX_QUERY_LIMIT;
+		let counted = 0;
 		let after: { ts: string; id: string } | undefined;
 		let rawAfter: { ts: string; id: string } | undefined;
-		for (let page = 0; page < pages; page++) {
+		for (let page = 0; ; page++) {
+			if (countTowardCap === undefined && page >= pages) break;
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
-			for (const row of rows) events.push(rowToEvent(row));
+			for (const row of rows) { const event = rowToEvent(row); events.push(event); if (countTowardCap?.(event)) counted += 1; }
+			if (countTowardCap !== undefined && counted > cap) return { events, truncated: true };
 			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
 			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };
@@ -4887,8 +4907,8 @@ export class Substrate {
 		// Default callers keep the at-cap signal (truncated at exactly `pages` full pages, as before this probe existed).
 		// Only a caller that opts in probes one row past the cap: exactly `pages` full pages may be the whole history.
 		if (!probeExactCap) return { events, truncated: true };
-		if (after === undefined) return { events, truncated: true };
-		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after });
+		if (rawAfter === undefined) return { events, truncated: true };
+		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after: rawAfter });
 		return { events, truncated: extra.length > 0 };
 	}
 

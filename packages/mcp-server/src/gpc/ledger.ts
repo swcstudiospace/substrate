@@ -107,6 +107,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
 			let rows = seqAvailable ? await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`) : await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok && seqAvailable) {
+				seqAvailable = false;
 				rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			}
 			if (!rows.ok) return rows;

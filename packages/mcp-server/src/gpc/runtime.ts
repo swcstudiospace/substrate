@@ -24,6 +24,8 @@ export interface GpcRuntimeDeps {
 	mode: Exclude<GpcMode, "off">;
 	/** Every stored transition of a graph; `truncated` when the read hit its cap. Rejects when the event ledger cannot be read. */
 	history(graphId: string): Promise<GpcHistory>;
+	/** Graphs with stored transitions, enumerated at startup so a restart between storage and sync heals lagging graphs. */
+	graphs?: (() => Promise<readonly string[]>) | undefined;
 	receiptEvents(ids: string[]): Promise<ReceiptEvent[]>;
 	ledger: GpcLedger;
 	/** Null while NATS is off; the flow then reads `unavailable`. */
@@ -131,6 +133,9 @@ export class GpcRuntime {
 			for (const graphId of this.failed) this.noteStored(graphId);
 		}, this.deps.retryMs ?? RETRY_MS);
 		this.timer.unref?.();
+		if (this.deps.graphs !== undefined) {
+			void this.deps.graphs().then((graphIds) => { for (const graphId of graphIds) this.resync(graphId); }).catch(() => this.deps.log("continuum: startup graph enumeration failed; lagging graphs heal on their next stored transition or resync"));
+		}
 	}
 
 	stop(): void {
@@ -224,6 +229,10 @@ export class GpcRuntime {
 			return this.refuse(0, "history-unreadable", "the stored transitions could not be read");
 		}
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
+		for (const [index, candidate] of candidates.entries()) {
+			const storedRefusal = (history.refusals ?? []).find((r) => r.node_id === candidate.node_id);
+			if (storedRefusal !== undefined) return this.refuse(index, storedRefusal.code, `stored transition ${storedRefusal.key} for this node cannot be folded (${storedRefusal.detail}); a later transition cannot be judged against the readable history alone`);
+		}
 		const known = new Map<string, GpcTransition>();
 		for (const transition of history.transitions) if (!known.has(transition.key)) known.set(transition.key, transition);
 		const replayStatus = (candidate: GpcTransition): "replay" | "conflict" | "new" => {

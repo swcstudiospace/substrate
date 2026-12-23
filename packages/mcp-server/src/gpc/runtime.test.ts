@@ -184,8 +184,8 @@ describe("recording", () => {
 		await w.store(t(3, "PHASE_BLOCKED", "PHASE_EXECUTING"));
 		const rework = t(1, "PHASE_IN_REVIEW", "PHASE_EXECUTING");
 		await w.store(rework);
-		expect([...w.databend.rows.keys()]).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#1`, `${rework.key}#2`]));
-		expect(w.flow.published.map((record) => record.id)).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#2`]));
+		expect([...w.databend.rows.keys()]).toEqual(expect.arrayContaining([`g1/${rework.key}#0`, `g1/${rework.key}#1`, `g1/${rework.key}#2`]));
+		expect(w.flow.published.map((record) => record.id)).toEqual(expect.arrayContaining([`g1/${rework.key}#0`, `g1/${rework.key}#2`]));
 		expect(w.spans.map((span) => [span.attributes["gpc.attempt"], span.attributes["gpc.ended_by"]])).toEqual(expect.arrayContaining([
 			[1, "HOLD"],
 			[2, "BLOCK"],
