@@ -467,6 +467,10 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	court_cases: "read",
 	// phase-F5:end
 	// phase-F2:begin
+	// Delta rooms: opening and posting write threads off this host; reading lists one thread.
+	room_open: "write",
+	room_post: "write",
+	room_read: "read",
 	blackboard_post: "write",
 	blackboard_read: "read",
 	blackboard_close: "write",
