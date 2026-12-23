@@ -935,7 +935,7 @@ export interface SubstrateConfig {
 	/** XFD-76: `off | on | enforce`. `enforce` requires a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row; without one `loadConfig` refuses boot naming `SUBSTRATE_RECALL_GREPTIME`. `recallGreptime` is true for `on` and a recorded `enforce`. */
 	recallGreptimeMode: GreptimeRecallMode;
 	/** XFD-76: the evidence row snapshot taken by `loadConfig` from the same env, so the boot re-check in index.ts judges the validated snapshot, never a later process.env mutation. Absent on hand-built configs (the re-check then reads the given env). */
-	recallGreptimeEvidence?: string;
+	recallGreptimeEvidence?: string | undefined;
 	// phase-113g:end
 	// phase-121e:begin
 	/** `SUBSTRATE_RECALL_REPLAY=on` (default off): each recall the substrate computes publishes one replay record to `fabric-cdc.recall` (NF21). */

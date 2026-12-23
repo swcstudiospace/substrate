@@ -729,7 +729,7 @@ describe("composeRecall persistence and identity", () => {
 			deps,
 		);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "timed-out" });
-		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
+		expect(result.degradedReasons).toEqual(["nexus_unavailable", "nexus_timed_out"]);
 		expect(result.hits).toEqual([hit("index", "kept", "kept text", 0.3)]);
 	});
 
