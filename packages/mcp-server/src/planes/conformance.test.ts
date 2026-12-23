@@ -31,6 +31,10 @@ function natsPort(gate: FakeGate): NatsPort {
 			await gate.gate();
 			return [];
 		},
+		lastOnSubject: async () => {
+			await gate.gate();
+			return null;
+		},
 		probe: () => gate.gate(),
 		close: async () => {},
 	};

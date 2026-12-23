@@ -93,6 +93,8 @@ export interface NatsPort {
 	publish(message: { subject: string; payload: string; msgId: string }): Promise<void>;
 	/** Fetches up to `batch` messages from the durable pull consumer, waiting at most `expiresMs` on the server. */
 	pull(consumer: string, batch: number, expiresMs: number): Promise<NatsDelivery[]>;
+	/** The newest stored message on a literal subject, or null when the stream holds none. */
+	lastOnSubject(subject: string): Promise<string | null>;
 	/** Confirms the broker and the FABRIC stream answer. */
 	probe(): Promise<void>;
 	close(): Promise<void>;
@@ -281,6 +283,16 @@ export class NatsPlane {
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
 
+	/** The newest message on `subject`: the flow's head for one aggregate. Off never touches the port; broker trouble answers `failed`, never an empty head. */
+	async lastOnSubject(subject: string): Promise<{ ok: true; value: string | null } | { ok: false; reason: NatsFailure | "off" }> {
+		assertFabricSubject(subject);
+		if (this.mode === "off") {
+			this.skipped += 1;
+			return { ok: false, reason: "off" };
+		}
+		return this.call(() => this.port.lastOnSubject(subject), this.deadlineMs);
+	}
+
 	/** Probes the broker. Off never touches the port. */
 	async probe(): Promise<ProbeResult> {
 		if (this.mode === "off") return { ok: false, outcome: "skipped", reason: "off" };
@@ -423,6 +435,25 @@ export async function connectNatsPort(options: {
 				});
 			}
 			return deliveries;
+		},
+		lastOnSubject: async (subject) => {
+			let stored: Awaited<ReturnType<typeof jsm.streams.getMessage>>;
+			try {
+				stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+			} catch (cause) {
+				// JetStream answers a missing last-by-subject message with an API error, not null: that is "no message".
+				// Error shapes vary by client/server version (numeric or string code, apiCode/errCode/status fields, casing), so collect every field that can carry the miss signal before deciding.
+				const fields = cause !== null && typeof cause === "object" ? cause as Record<string, unknown> : {};
+				const detail = [fields["code"], fields["apiCode"], fields["errCode"], fields["api_code"], fields["status"], fields["description"], fields["message"], fields["name"], cause instanceof Error ? cause.message : String(cause)].map((value) => String(value ?? "")).join(" ");
+				const code = fields["code"] ?? fields["apiCode"] ?? fields["errCode"];
+				// Only the JetStream "no messages" answer (err 10037) is "no message". A stream-not-found, permission or
+				// transient broker error must surface as a failure, never as an empty subject: code/status alone, and
+				// bare "not found" text, are not that answer.
+				if (code === 10037 || String(code) === "10037") return null;
+				if (fields["status"] === 404 && /no (?:further )?messages?/i.test(detail) && !/stream/i.test(detail)) return null;
+				throw cause;
+			}
+			return stored === null ? null : stored.string();
 		},
 		probe: async () => {
 			await jsm.streams.info(FABRIC_STREAM);

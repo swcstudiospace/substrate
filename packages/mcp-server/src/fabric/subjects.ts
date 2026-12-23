@@ -60,10 +60,11 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.alert.recall", class: "derived", legacy: true, summary: "a golden-recall canary alert, counts only" },
 	{ subject: "fabric.alert.sequence.gap", class: "derived", legacy: false, summary: "a per-aggregate sequence gap, counts only" },
 	{ subject: "fabric.dlq.", class: "derived", legacy: false, summary: "a dead-lettered delivery, reason enum only" },
+	{ subject: "fabric.gpc.transition.", class: "derived", legacy: false, summary: "a continuum phase edge, one subject per graph node; rebuilt from the event history" },
 ];
 
 /** The current static registry's version. Bump it with any change to {@link FABRIC_SUBJECTS}. */
-export const FABRIC_SUBJECTS_VERSION = 1;
+export const FABRIC_SUBJECTS_VERSION = 2;
 
 /** A token of a literal subject: no whitespace, no wildcard, not empty. */
 function literalTokens(subject: string): boolean {

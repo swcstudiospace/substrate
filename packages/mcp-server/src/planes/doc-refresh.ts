@@ -24,6 +24,7 @@ import { dirname } from "node:path";
 import { canonicalJson } from "../event.ts";
 import type { DeadLetterStore } from "../event-dead-letter.ts";
 import { outboxBackoffMs } from "../outbox-file.ts";
+import { redact } from "../redact.ts";
 import type { SubstrateEvent } from "../types.ts";
 
 /** Greptime `agent_events` kinds that name a file/doc change. Everything else is ignored. */
@@ -256,7 +257,8 @@ export class DebounceCoalescer {
 }
 
 function reasonOf(cause: unknown): string {
-	const text = cause instanceof Error ? cause.message : String(cause);
+	// Redacted before it is capped: a cut through a secret would leave a prefix no rule matches.
+	const text = redact(cause instanceof Error ? cause.message : String(cause));
 	return text.length > REASON_MAX ? text.slice(0, REASON_MAX) : text;
 }
 

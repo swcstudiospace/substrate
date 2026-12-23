@@ -1,0 +1,83 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { foldNode, GPC_STATE_MAP, type GpcTransition, orderTransitions } from "./machine.ts";
+
+let serial = 0;
+function t(seq: number, from: string, to: string, evidence: string[] = []): GpcTransition {
+	serial += 1;
+	return { key: `idem-${serial}`, graph_id: "g", node_id: "n", from_state: from, to_state: to, actor: "a01", evidence_refs: evidence, wall_ts: new Date(Date.UTC(2026, 11, 23, 0, 0, seq)).toISOString(), seq };
+}
+
+const fold = (transitions: GpcTransition[], resolved: string[] = []) => foldNode("g", "n", orderTransitions(transitions), new Set(resolved));
+const events = (result: ReturnType<typeof fold>) => result.records.map((record) => record.event);
+
+const LIFECYCLE = () => [t(1, "PHASE_QUEUED", "PHASE_DISCUSSED"), t(2, "PHASE_DISCUSSED", "PHASE_PLANNED"), t(3, "PHASE_PLANNED", "PHASE_EXECUTING"), t(4, "PHASE_EXECUTING", "PHASE_IN_REVIEW"), t(5, "PHASE_IN_REVIEW", "PHASE_MERGED"), t(6, "PHASE_MERGED", "PHASE_AUDITED", ["event:receipt-1"])];
+
+describe("the estate contract", () => {
+	test("the state map is the estate contract's, and only the five kernel states exist", async () => {
+		const contract = (await Bun.file(join(import.meta.dir, "estate-contract.json")).json()) as { state_map: Record<string, string> };
+		expect(GPC_STATE_MAP).toEqual(contract.state_map as typeof GPC_STATE_MAP);
+		expect(new Set(Object.values(GPC_STATE_MAP))).toEqual(new Set(["proposed", "active", "gated", "held", "landed"]));
+	});
+});
+
+describe("foldNode", () => {
+	test("a loop lands on a resolved receipt; working moves inside active take no edge", () => {
+		const result = fold(LIFECYCLE(), ["event:receipt-1"]);
+		expect(result.state).toBe("landed");
+		expect(events(result)).toEqual(["ACTIVATE", "LAND"]);
+		expect(result.records.at(-1)?.evidence_ref).toBe("event:receipt-1");
+		expect(result.refusals).toEqual([]);
+	});
+
+	test("a landing whose receipt does not resolve is refused and the node stays active", () => {
+		const result = fold(LIFECYCLE());
+		expect(result.state).toBe("active");
+		expect(result.refusals.map((refusal) => refusal.code)).toEqual(["unresolved-evidence"]);
+	});
+
+	test("a hold from a gate returns to the gate, never straight into work", () => {
+		const result = fold([t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), t(2, "executing", "human_needed"), t(3, "human_needed", "blocked_hold"), t(4, "blocked_hold", "executing"), t(5, "blocked_hold", "human_needed"), t(6, "human_needed", "verification")]);
+		expect(events(result)).toEqual(["ACTIVATE", "GATE", "BLOCK", "RESUME", "GATE_APPROVE"]);
+		expect(result.refusals).toMatchObject([{ code: "illegal-transition", from_state: "blocked_hold", to_state: "executing" }]);
+		expect(result.state).toBe("active");
+	});
+
+	test("a held node remembers where it came from", () => {
+		const result = fold([t(1, "PHASE_QUEUED", "PHASE_DISCUSSED"), t(2, "PHASE_DISCUSSED", "PHASE_BLOCKED")]);
+		expect(result).toMatchObject({ state: "held", hold_origin: "active" });
+	});
+
+	test("rework is a recorded scope reset, never a backward edge", () => {
+		const reviewed = fold([t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), t(2, "PHASE_EXECUTING", "PHASE_IN_REVIEW"), t(3, "PHASE_IN_REVIEW", "PHASE_EXECUTING")]);
+		expect(events(reviewed)).toEqual(["ACTIVATE", "HOLD", "REPROPOSE", "ACTIVATE"]);
+		const gaps = fold([t(1, "PHASE_QUEUED", "PHASE_EXECUTING"), t(2, "verification", "gaps_found"), t(3, "gaps_found", "verification")]);
+		expect(events(gaps)).toEqual(["ACTIVATE", "HOLD", "REPROPOSE", "ACTIVATE"]);
+		for (const result of [reviewed, gaps]) expect(result.records.filter((record) => record.to_state === "proposed").map((record) => record.event)).toEqual(["REPROPOSE"]);
+	});
+
+	test("landed is terminal", () => {
+		const result = fold([...LIFECYCLE(), t(7, "PHASE_AUDITED", "PHASE_EXECUTING")], ["event:receipt-1"]);
+		expect(result.state).toBe("landed");
+		expect(result.refusals).toMatchObject([{ code: "illegal-transition", to_state: "PHASE_EXECUTING" }]);
+	});
+
+	test("replayed and reordered delivery fold to the same records", () => {
+		const script = LIFECYCLE();
+		const shuffled = [...script].reverse().concat(script[2] as GpcTransition, script[0] as GpcTransition);
+		expect(fold(shuffled, ["event:receipt-1"])).toEqual(fold(script, ["event:receipt-1"]));
+	});
+
+	test("a transition from a state the node is not in, or an unmapped one, is refused and changes nothing", () => {
+		const result = fold([t(1, "PHASE_QUEUED", "PHASE_DISCUSSED"), t(2, "PHASE_BLOCKED", "PHASE_EXECUTING"), t(3, "PHASE_DISCUSSED", "done")]);
+		expect(result.refusals.map((refusal) => refusal.code)).toEqual(["state-mismatch", "unknown-state"]);
+		expect(events(result)).toEqual(["ACTIVATE"]);
+	});
+
+	test("a history that starts mid-lifecycle is rebuilt from where it starts", () => {
+		const result = fold([t(1, "PHASE_IN_REVIEW", "PHASE_MERGED")]);
+		expect(result.state).toBe("active");
+		expect(events(result)).toEqual(["ACTIVATE"]);
+		expect(result.refusals).toEqual([]);
+	});
+});

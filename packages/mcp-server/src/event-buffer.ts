@@ -77,7 +77,7 @@ export interface DeadLetter {
  * `held`: the ledger's breaker is open, so the attempt was not made and spends nothing. `transient`: a
  * failure that spends one attempt, with the redacted reason.
  */
-export type EventDelivery = "delivered" | "held" | { transient: string };
+export type EventDelivery = "delivered" | "held" | { transient: string } | { refused: string };
 
 export type EnqueueOutcome = "buffered" | "dead-lettered";
 
@@ -521,6 +521,16 @@ export class EventBuffer {
 			if (outcome === "held") {
 				// The ledger's breaker is open: the rest would be refused the same way, and no attempt is spent.
 				break;
+			}
+			if ("refused" in outcome) {
+				// Deterministic refusal (e.g. the continuum gate): retrying the same event can never succeed, so it
+				// dead-letters now instead of spending its whole budget in a retry loop.
+				changed = true;
+				entry.last_reason = outcome.refused.slice(0, REASON_MAX);
+				this.remove(entry);
+				this.deadLetters.add(deadLetterOf(entry, "exhausted", this.now()));
+				if (session !== null) this.deadLetterSession(session);
+				continue;
 			}
 			changed = true;
 			entry.attempts += 1;

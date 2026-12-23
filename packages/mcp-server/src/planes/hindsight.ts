@@ -22,6 +22,8 @@
  * breaker surfaces here as a `network` error whose message says `circuit open`,
  * so every fail-open caller degrades exactly as it does for an unreachable plane.
  */
+import { redact } from "../redact.ts";
+
 export interface HindsightConfig {
 	url: string;
 	apiKey: string;
@@ -160,7 +162,7 @@ function statusKind(status: number): HindsightErrorKind {
  */
 function errorMessage(action: string, status: number, body: unknown): string {
 	if (body !== null && typeof body === "object" && "detail" in body && typeof body.detail === "string" && body.detail.length > 0) {
-		return `hindsight ${action}: ${body.detail.slice(0, 200)}`;
+		return `hindsight ${action}: ${redact(body.detail).slice(0, 200)}`;
 	}
 	return `hindsight ${action}: http ${status}`;
 }
@@ -183,7 +185,7 @@ function transportError(action: string, cause: unknown): HindsightError {
 		return { kind: "network", message: `hindsight ${action}: circuit open` };
 	}
 	const message = cause instanceof Error ? cause.message : String(cause);
-	return { kind: "network", message: `hindsight ${action}: unreachable (${message.slice(0, 120)})` };
+	return { kind: "network", message: `hindsight ${action}: unreachable (${redact(message).slice(0, 120)})` };
 }
 
 async function get(

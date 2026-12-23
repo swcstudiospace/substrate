@@ -1,58 +1,123 @@
 /**
- * GSPL latency unit 2: recall-at-plan cache.
- *
- * Recall packs are cached per `(graphId, nodeId, phase)` at a caller-supplied
- * `version` (the graph's transition sequence). A version bump — a new
- * transition for the graph — makes the cached entry stale, so the next lookup
- * rebuilds. `invalidateRecallCaches(graphId)` drops every entry for one graph
- * and no other.
- *
- * The cache is hint-only: `builder` remains the truth. A hit returns the
- * cached pack without calling `builder`; a miss or stale entry calls it once
- * and caches the result. If `builder` throws, nothing is cached and the throw
- * propagates.
+ * Cached recall packs: `buildRecallPack` is pure over injected sources, so a
+ * pack for one `{graphId, nodeId, phase, kind?}` can be reused until it is
+ * invalidated. The pre-`kind` contract is preserved: `{graphId, nodeId,
+ * phase}` keys (no `kind`), an optional caller-supplied `version` as the
+ * third argument (any change, up or down, rebuilds), and
+ * `invalidateRecallCaches(graphId)` dropping every entry for that graph.
+ * A stale-version entry is never served.
  */
-import type { RecallPack, RecallPhase } from "./loop-recall.ts";
+import { buildRecallPack, type RecallPack, type RecallPhase, type RecallSources } from "./loop-recall.ts";
 
-/** The cache key: which node/phase pack was built, in which graph. */
-export interface RecallCacheKey {
-	graphId: string;
-	nodeId: string;
-	phase: RecallPhase;
-}
+/** Identity of one cached pack, or an opaque string key chosen by the caller. `kind` is optional for pre-`kind` callers. */
+export type RecallCacheKey = string | { graphId: string; nodeId: string; phase: RecallPhase; kind?: string };
 
-interface CacheEntry {
-	graphId: string;
-	version: number;
+interface Entry {
 	pack: RecallPack;
+	key: string;
+	graphId: string | undefined;
+	nodeId: string | undefined;
+	phase: RecallPhase | undefined;
+	globalVersion: number;
+	graphVersion: number | undefined;
+	callerVersion: number | undefined;
 }
 
-const cache = new Map<string, CacheEntry>();
+let globalVersion = 0;
+let generation = 0;
+const graphVersions = new Map<string, number>();
+const cache = new Map<string, Entry>();
 
-function cacheKey(key: RecallCacheKey): string {
-	return `${key.graphId}${key.nodeId}${key.phase}`;
+function keyOf(key: RecallCacheKey): string {
+	return typeof key === "string" ? `s:${key}` : `o:${JSON.stringify(key.kind === undefined ? [key.graphId, key.nodeId, key.phase] : [key.graphId, key.nodeId, key.phase, key.kind])}`;
+}
+
+function graphVersionOf(graphId: string): number {
+	return graphVersions.get(graphId) ?? 0;
 }
 
 /**
- * Return the cached recall pack for `(graphId, nodeId, phase)` at `version`,
- * building and caching it via `builder` on a cold cache or a version bump.
- * Same key and version returns the cached pack without calling `builder`.
+ * The pack for `key`, building and caching it on a miss. Accepts either a
+ * builder callback (with an optional caller `version`: a changed version,
+ * bumped or downgraded, rebuilds) or a `buildRecallPack` input carrying
+ * `sources`. A builder that throws caches nothing. If invalidation happens
+ * while the builder runs, its pack is returned but not cached, so a stale
+ * entry cannot be resurrected.
  */
-export function getRecallPackCached(key: RecallCacheKey, builder: () => RecallPack, version: number): RecallPack {
-	const entry = cache.get(cacheKey(key));
-	if (entry !== undefined && entry.version === version) {
-		return entry.pack;
+export function getRecallPackCached(key: RecallCacheKey, build: () => RecallPack, version?: number): RecallPack;
+export function getRecallPackCached(input: { graphId: string; nodeId: string; phase: RecallPhase; kind: string; sources: RecallSources }, version?: number): RecallPack;
+export function getRecallPackCached(
+	keyOrInput: RecallCacheKey | { graphId: string; nodeId: string; phase: RecallPhase; kind: string; sources: RecallSources },
+	buildOrVersion?: (() => RecallPack) | number,
+	version?: number,
+): RecallPack {
+	const build = typeof buildOrVersion === "function" ? buildOrVersion : undefined;
+	const callerVersion = typeof buildOrVersion === "number" ? buildOrVersion : version;
+	const isObject = typeof keyOrInput !== "string";
+	const graphId = isObject ? keyOrInput.graphId : undefined;
+	const key = keyOf(keyOrInput);
+	const startGeneration = generation;
+	const startGlobal = globalVersion;
+	const startGraphVersion = graphId === undefined ? undefined : graphVersionOf(graphId);
+	const hit = cache.get(key);
+	if (
+		hit &&
+		hit.globalVersion === startGlobal &&
+		hit.callerVersion === callerVersion &&
+		(graphId === undefined || hit.graphVersion === startGraphVersion)
+	) {
+		return hit.pack;
 	}
-	const pack = builder();
-	cache.set(cacheKey(key), { graphId: key.graphId, version, pack });
+	const pack = build ? build() : buildRecallPack(keyOrInput as { graphId: string; nodeId: string; phase: RecallPhase; kind: string; sources: RecallSources });
+	if (generation === startGeneration) {
+		cache.set(key, {
+			pack,
+			key,
+			graphId,
+			nodeId: isObject ? keyOrInput.nodeId : undefined,
+			phase: isObject ? keyOrInput.phase : undefined,
+			globalVersion: startGlobal,
+			graphVersion: startGraphVersion,
+			callerVersion,
+		});
+	}
 	return pack;
 }
 
-/** Drop every cached recall pack for `graphId`; other graphs are untouched. */
-export function invalidateRecallCaches(graphId: string): void {
-	for (const [entryKey, entry] of cache) {
-		if (entry.graphId === graphId) {
-			cache.delete(entryKey);
+/**
+ * Drop cached packs. No argument: drop everything and bump the global
+ * version. A string is a graphId: bump that graph's version and drop every
+ * entry for it (plus an opaque-string entry keyed by the same string), so
+ * other graphs keep their entries. An object drops that key's entry; a
+ * pre-`kind` object (no `kind`) drops every kind for its
+ * `{graphId, nodeId, phase}`. Invalidating an unknown graph/key is a no-op
+ * for other entries.
+ */
+export function invalidateRecallCaches(key?: RecallCacheKey): void {
+	generation += 1;
+	if (key === undefined) {
+		globalVersion += 1;
+		graphVersions.clear();
+		cache.clear();
+		return;
+	}
+	if (typeof key === "string") {
+		// A string names both namespaces, so drop both: bump the graph version
+		// and delete its object entries, plus the opaque entry keyed by the
+		// same string. On a collision both are dropped (over-eviction is safe
+		// for a cache; leaving the opaque entry would make it undroppable by
+		// that string, since its hit check ignores graphVersion).
+		cache.delete(keyOf(key));
+		graphVersions.set(key, graphVersionOf(key) + 1);
+		for (const entry of [...cache.values()]) {
+			if (entry.graphId === key) cache.delete(entry.key);
+		}
+		return;
+	}
+	cache.delete(keyOf(key));
+	if (key.kind === undefined) {
+		for (const entry of [...cache.values()]) {
+			if (entry.graphId === key.graphId && entry.nodeId === key.nodeId && entry.phase === key.phase) cache.delete(entry.key);
 		}
 	}
 }

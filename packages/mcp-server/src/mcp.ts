@@ -4559,6 +4559,22 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 	);
 	// phase-F21:end
 
+	server.registerTool(
+		"graph_continuum",
+		{
+			title: "A graph's Graph Phase Continuum state",
+			description:
+				"ADR 0028: each node's kernel state (proposed, active, gated, held, landed) folded from its stored loop transitions, the state a held node resumes to, the transitions the machine refused, " +
+				"and whether the Databend ledger and the JetStream flow agree with that history (agreed, lagging, diverged, unavailable). Answers `continuum.disabled` while SUBSTRATE_GPC is off. A read: it records, publishes, exports and alerts nothing; a lagging store is reported as lagging, not healed.",
+			inputSchema: { graph_id: z.string() },
+			annotations: { readOnlyHint: true, idempotentHint: true },
+		},
+		async (args) => {
+			const reply = await substrate.graphContinuum(callerSurface, args);
+			return reply.status === 200 ? json(reply.body) : { ...json(reply.body), isError: true };
+		},
+	);
+
 	// phase-F22:begin
 	server.registerTool(
 		"fsm_contract_publish",
