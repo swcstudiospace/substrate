@@ -3316,8 +3316,8 @@ export class IndexStore implements MemoryStore {
 			const rows = (await this.sql`
 				select * from memory_entries
 				where superseded_by is null
-				  and (created, id) > (${afterCreated}::timestamptz, ${afterId})
-				order by created asc, id asc
+				  and (date_trunc('milliseconds', created), id) > (${afterCreated}::timestamptz, ${afterId})
+				order by date_trunc('milliseconds', created) asc, id asc
 				limit ${limit}`) as Array<Record<string, unknown>>;
 			const entries = rows.map((row) => toMemoryEntry(row));
 			const last = entries.at(-1);

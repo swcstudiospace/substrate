@@ -28,6 +28,7 @@ import {
 	configWarnings,
 	embedCacheFromEnv,
 	isOperator,
+	assertGreptimeEnforceBoot,
 	loadConfig,
 	loadLedgerSettings,
 	parseRedisUrl,
@@ -43,6 +44,30 @@ const CURSOR_TOKEN = `cursor-${randomUUID()}`;
 const OPERATOR_TOKEN = `operator-${randomUUID()}`;
 const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
+
+describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
+	test("loadConfig refuses enforce without a recorded soak row, naming SUBSTRATE_RECALL_GREPTIME", () => {
+		const env = { SUBSTRATE_RECALL_GREPTIME: "enforce" };
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => loadConfig(env)).toThrow(ConfigError);
+		// The explicit hand-built gate refuses a bare enforce mode the same way.
+		expect(() => assertGreptimeEnforceBoot({ recallGreptimeMode: "enforce" }, env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+	});
+
+	test("enforce with a well-formed but unrecorded evidence row refuses boot (no soak row is recorded yet)", () => {
+		const env = {
+			SUBSTRATE_RECALL_GREPTIME: "enforce",
+			SUBSTRATE_RECALL_GREPTIME_EVIDENCE: `MF7-SOAK-2026-12-22-${"b".repeat(64)}`,
+		};
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
+	});
+
+	test("on boots without evidence (shadow unchanged); unset is off", () => {
+		expect(loadConfig({ SUBSTRATE_RECALL_GREPTIME: "on" }).recallGreptimeMode).toBe("on");
+		expect(loadConfig({}).recallGreptimeMode).toBe("off");
+		expect(loadConfig({}).recallGreptime).toBe(false);
+	});
+});
 
 describe("SUBSTRATE_ALLOW_ANONYMOUS", () => {
 	test("unset with a token keeps today's rule: untokened callers are refused", () => {
