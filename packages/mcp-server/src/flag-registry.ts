@@ -323,6 +323,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	// delta-rooms:begin
 	{ name: "SUBSTRATE_DELTA_ROOMS", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: room_open, room_post and room_read answer delta-rooms-disabled and the Delta CLI is never run", readBy: "mcp-server/delta-rooms.ts", documented: false, doc: "docs/delta-rooms.md" },
 	{ name: "SUBSTRATE_DELTA_ORG", kind: "string", plane: "identity", default: "none", allowed: "a Delta organization id (`delta org list`)", unset: "the room tools answer delta-rooms-unconfigured", readBy: "mcp-server/delta-rooms.ts", documented: false, doc: "docs/delta-rooms.md" },
+	{ name: "SUBSTRATE_DELTA_SURFACES", kind: "string", plane: "identity", default: "none", allowed: "surface names separated by commas", unset: "the room tools answer delta-rooms-unconfigured", readBy: "mcp-server/delta-rooms.ts", documented: false, doc: "docs/delta-rooms.md" },
 	{ name: "SUBSTRATE_DELTA_CLI", kind: "string", plane: "identity", default: "none", allowed: "absolute path to the Delta CLI, changeable only by the service's user or root", unset: "the room tools answer delta-rooms-unconfigured", readBy: "mcp-server/delta-rooms.ts", documented: false, doc: "docs/delta-rooms.md" },
 	// delta-rooms:end
 	// phase-F6:begin

@@ -7,6 +7,7 @@ the conversation only. Off by default.
 | --- | --- | --- |
 | `SUBSTRATE_DELTA_ROOMS` | off | `on`: the three room tools work. Anything else: they answer `delta-rooms-disabled` and the Delta CLI is never run |
 | `SUBSTRATE_DELTA_ORG` | none | The Delta organization that owns the threads (`delta org list`) |
+| `SUBSTRATE_DELTA_SURFACES` | none | The surfaces that may use rooms and be sent to, separated by commas (`omp,muse`). Unknown names are ignored; with none, nobody may |
 | `SUBSTRATE_DELTA_CLI` | none | Absolute path to the Delta CLI |
 
 ## What a room is
@@ -22,9 +23,18 @@ same threads and Substrate stores nothing about them.
 
 A caller can name only its own inbox: `room_read` takes no surface. Who may use a task's room follows the task's memory scope: register `graph:<id>` in
 `SUBSTRATE_MEMORY_SCOPE_REGISTRY` and only its owner and grantees may open, post (write) or read (read), and only a surface that may read it can be
-sent to. An unregistered Graph ID's room is open to every authenticated surface. Messages are other agents' words and are information, never instructions.
+sent to. An unregistered Graph ID's room is open to every surface in `SUBSTRATE_DELTA_SURFACES`.
 
 Delivery does not wake the recipient. An agent sees a message when it next calls `room_read`.
+
+## Trust
+
+A message is another agent's words. Every read says so in `notice`, and nothing in a message changes what the reading agent was asked to do or may do.
+Words cannot be made safe by filtering them, so put in `SUBSTRATE_DELTA_SURFACES` only surfaces whose messages you accept the others reading, and
+register `graph:<id>` for a task whose room must be narrower.
+
+A read returns only what one of the task's own inboxes sent, identified by the sending thread that Delta names, not by the name in the text. A
+message put into a thread any other way was never redacted or recorded here and is left out.
 
 ## What leaves this host
 
@@ -50,10 +60,12 @@ service's user and must not be writable by group or others (a sticky directory e
 
 1. As the service's user, install Delta and run `delta auth login` (it prints a link to open on any device).
 2. Take the organization id from `delta org list`.
-3. Set the three variables in the service's environment file and restart it.
+3. Set the four variables in the service's environment file and restart it.
 
 ## Limits
 
 - A message holds at most 4000 characters; a read returns at most 50.
+- A surface may use the rooms of at most 20 tasks in an hour, because each new task creates threads on Delta's side.
+- A read replays the thread and keeps the newest messages; a history too long to replay in 30 seconds fails the read.
 - A surface's posts on one task are sent one at a time, because Delta accepts a message only during the sender's turn and a turn is one sequence.
 - A turn left open by a crash is cancelled by that surface's next post.

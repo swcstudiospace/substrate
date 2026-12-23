@@ -643,7 +643,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable, DELTA_ROOM_NOTICE, DELTA_ROOM_TASKS_PER_HOUR } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -11352,21 +11352,23 @@ export class Substrate {
 	/** The refusal for a room call, or the rooms client and who is calling. */
 	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
 		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
-		const { mode, organization, cli } = this.config.deltaRooms;
+		const { mode, organization, cli, surfaces } = this.config.deltaRooms;
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
 		if (typeof rawGraphId !== "string" || !GRAPH_ID_PATTERN.test(rawGraphId)) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		if (surfaces.length > 0 && !surfaces.includes(callerSurface)) return refuse(403, "delta-rooms-surface", "this surface is not in SUBSTRATE_DELTA_SURFACES");
 		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
 		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
 		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
 		if (this.rooms === null) {
-			if (organization === "" || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG and SUBSTRATE_DELTA_CLI");
+			if (organization === "" || surfaces.length === 0 || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG, SUBSTRATE_DELTA_SURFACES and SUBSTRATE_DELTA_CLI");
 			if (this.deltaRun === null) {
 				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
 				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
 			}
-			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization);
+			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization, surfaces);
 		}
+		if (!this.rooms.admit(rawGraphId, callerSurface)) return refuse(429, "delta-rooms-rate", `a surface may use the rooms of at most ${DELTA_ROOM_TASKS_PER_HOUR} tasks an hour`);
 		return { rooms: this.rooms, surface: callerSurface, graphId: rawGraphId };
 	}
 
@@ -11398,6 +11400,7 @@ export class Substrate {
 		if (typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "text is required" } };
 		const trimmed = input.text.trim();
 		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		if (to !== null && !this.config.deltaRooms.surfaces.includes(to)) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface is not in SUBSTRATE_DELTA_SURFACES" } };
 		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
 		const text = redact(trimmed);
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
@@ -11416,7 +11419,7 @@ export class Substrate {
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
 			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
-			return { graph_id: gate.graphId, source, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
+			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };
 		});
 	}
 	// delta-rooms:end

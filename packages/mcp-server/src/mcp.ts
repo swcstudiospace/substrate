@@ -4094,7 +4094,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "Open a Delta room for a task",
 			description:
 				"A Delta room is where the agents on one Graph ID talk: a private delta.dev thread for the room and one inbox thread per surface. Opens both for the caller, or returns the ones that already " +
-				"exist. Answers `delta-rooms-disabled` while SUBSTRATE_DELTA_ROOMS is off.",
+				"exist. Only surfaces in SUBSTRATE_DELTA_SURFACES may use rooms. Answers `delta-rooms-disabled` while SUBSTRATE_DELTA_ROOMS is off.",
 			inputSchema: { graph_id: z.string().describe("ut-<ts36>-<8hex>") },
 			annotations: { destructiveHint: false, idempotentHint: true },
 		},
