@@ -39,23 +39,57 @@ def _masked_frame(opcode: int, payload: bytes) -> bytes:
     return header + mask + masked
 
 
+def _recv_exact(sock: socket.socket, length: int) -> bytes:
+    data = b""
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def _read_frame(sock: socket.socket):
-    header = sock.recv(2)
+    header = _recv_exact(sock, 2)
     if len(header) < 2:
         return None
     opcode = header[0] & 0x0F
     length = header[1] & 0x7F
     if length == 126:
-        length = struct.unpack("!H", sock.recv(2))[0]
+        length = struct.unpack("!H", _recv_exact(sock, 2))[0]
     elif length == 127:
-        length = struct.unpack("!Q", sock.recv(8))[0]
-    payload = b""
-    while len(payload) < length:
-        chunk = sock.recv(length - len(payload))
-        if not chunk:
-            break
-        payload += chunk
-    return opcode, payload
+        length = struct.unpack("!Q", _recv_exact(sock, 8))[0]
+    return opcode, _recv_exact(sock, length)
+
+
+def _send_json_frame(sock: socket.socket, message: dict) -> None:
+    sock.sendall(_masked_frame(0x1, json.dumps(message).encode()))
+
+
+def _read_json_frame(sock: socket.socket) -> dict:
+    return json.loads(_read_frame(sock)[1].decode())
+
+
+def _send_invoke_result(sock, invoke, body, status=202) -> None:
+    _send_json_frame(sock, {
+        "type": "invoke.result", "invoke_id": invoke["invoke_id"], "status": status, "body": body})
+
+
+def _send_event(sock, dispatch_id, seq, event_class, payload) -> None:
+    _send_json_frame(sock, {
+        "type": "event", "dispatch_id": dispatch_id, "seq": seq,
+        "class": event_class, "author": "bridge", "payload": payload, "ts": "2026-12-23T00:00:00Z"})
+
+
+def _fulfil(sock, invoke, text="ok", dispatch_id="dispatch-1", terminal="COMPLETED") -> None:
+    """Play the bridge side of one contract v1 dispatch, start to finish."""
+    _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": dispatch_id})
+    _send_event(sock, dispatch_id, 1, "message", {"text": text})
+    _send_event(sock, dispatch_id, 2, "job.stage", {"status": terminal})
+
+
+def _message_texts(payload: dict) -> list:
+    return [e["payload"]["text"] for e in payload["events"] if e["class"] == "message"]
 
 
 class BridgeEndpointTest(unittest.TestCase):
@@ -86,15 +120,25 @@ class BridgeEndpointTest(unittest.TestCase):
             standby._BRIDGE_LIVE["wfile"] = None
             standby._BRIDGE_LIVE["send_lock"] = None
             standby._BRIDGE_LIVE["sock"] = None
-            standby._BRIDGE_PENDING.clear()
+            standby._BRIDGE_UNCLAIMED_EVENTS.clear()
+            standby._BRIDGE_INVOKE_PENDING.clear()
+            standby._BRIDGE_EVENT_BUFFERS.clear()
+            standby._DRIVER_HANDOFFS.clear()
             standby._BRIDGE_POISONED_LOCKS.clear()
 
     def setUp(self):
+        self._socks = []
         self._wait_no_live_bridge()
         self._prev_dispatch_timeout = os.environ.get("BRIDGE_DISPATCH_TIMEOUT_S")
         self._prev_send_timeout = os.environ.get("BRIDGE_SEND_TIMEOUT_S")
+        self._prev_event_timeout = os.environ.get("BRIDGE_EVENT_TIMEOUT_S")
+        # The production default (240 s) would outlive the HTTP client if a
+        # terminal event went missing; fail such a test in seconds instead.
+        os.environ["BRIDGE_EVENT_TIMEOUT_S"] = "5"
 
     def tearDown(self):
+        for sock in self._socks:
+            sock.close()
         # Drain any background dispatch/reader threads from this test
         # BEFORE restoring the timeout env vars they re-read per call,
         # so a lingering thread cannot observe the next test's values.
@@ -102,6 +146,7 @@ class BridgeEndpointTest(unittest.TestCase):
         for name, prev in (
             ("BRIDGE_DISPATCH_TIMEOUT_S", self._prev_dispatch_timeout),
             ("BRIDGE_SEND_TIMEOUT_S", self._prev_send_timeout),
+            ("BRIDGE_EVENT_TIMEOUT_S", self._prev_event_timeout),
         ):
             if prev is None:
                 os.environ.pop(name, None)
@@ -221,16 +266,44 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertTrue(response.startswith("HTTP/1.1 426"), response)
 
 
-    def _post_dispatch(self, prompt="Hello World", auth=True):
+    def _post_dispatch_raw(self, prompt="Hello World", auth=True):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         headers = {"Content-Type": "application/json"}
         if auth:
             headers["Authorization"] = f"Bearer {TOKEN}"
-        conn.request("POST", "/bridge/dispatch", body=json.dumps({"prompt": prompt}), headers=headers)
-        resp = conn.getresponse()
-        payload = json.loads(resp.read().decode() or "{}")
-        conn.close()
-        return resp.status, payload
+        try:
+            conn.request("POST", "/bridge/dispatch", body=json.dumps({"prompt": prompt}), headers=headers)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    def _post_dispatch(self, prompt="Hello World", auth=True):
+        status, raw = self._post_dispatch_raw(prompt=prompt, auth=auth)
+        return status, json.loads(raw.decode() or "{}")
+
+    def _start_dispatch(self, prompt="Hello World"):
+        """POST in the background; _finish_dispatch returns its (status, payload)."""
+        result = {}
+        thread = threading.Thread(
+            target=lambda: result.__setitem__("value", self._post_dispatch(prompt=prompt)), daemon=True)
+        thread.start()
+        return thread, result
+
+    def _finish_dispatch(self, pending):
+        thread, result = pending
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "dispatch did not return")
+        self.assertIn("value", result, "dispatch raised instead of returning")
+        return result["value"]
+
+    def _read_invoke(self, sock):
+        opcode, payload = _read_frame(sock)
+        self.assertEqual(opcode, 0x1)
+        invoke = json.loads(payload.decode())
+        self.assertEqual(invoke["type"], "invoke")
+        self.assertTrue(invoke["invoke_id"])
+        return invoke
 
     def test_a_dispatch_without_live_bridge_returns_503(self):
         status, payload = self._post_dispatch()
@@ -245,30 +318,64 @@ class BridgeEndpointTest(unittest.TestCase):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            result = {}
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            self.assertEqual((invoke["method"], invoke["path"]), ("POST", "/dispatch"))
+            self.assertEqual(invoke["body"]["contract_version"], "1.0.0")
+            self.assertEqual(invoke["body"]["tool"], "session.dispatch")
+            self.assertTrue(invoke["body"]["correlation_id"])
+            self.assertTrue(invoke["body"]["idempotency_key"])
+            self.assertEqual(invoke["body"]["arguments"]["prompt"], "Hello World")
+            self.assertEqual(invoke["body"]["arguments"]["tier"], "ember")
+            # A result for some other invoke is not consumed.
+            _send_invoke_result(sock, {"invoke_id": "not-this-one"}, {"dispatch_id": "spoofed"})
+            self.assertEqual(_read_json_frame(sock)["type"], "link.received")
+            # Events for some other dispatch, even terminal, are not ours.
+            _send_event(sock, "someone-else", 1, "message", {"text": "spoofed"})
+            _send_event(sock, "someone-else", 2, "job.stage", {"status": "FAILED"})
+            _fulfil(sock, invoke, text="Hello World received", dispatch_id="minted-1")
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["invoke_id"], invoke["invoke_id"])
+            self.assertEqual(payload["dispatch_id"], "minted-1")
+            self.assertEqual(payload["terminal_status"], "COMPLETED")
+            self.assertEqual(_message_texts(payload), ["Hello World received"])
+            self.assertEqual([e["seq"] for e in payload["events"]], [1, 2])
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertEqual(standby._BRIDGE_INVOKE_PENDING, {})
+        finally:
+            sock.close()
 
-            def post():
-                result["status"], result["payload"] = self._post_dispatch()
+    def test_events_arriving_before_invoke_result_are_kept(self):
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            _send_event(sock, "early-1", 1, "message", {"text": "early"})
+            _send_event(sock, "early-1", 2, "job.stage", {"status": "COMPLETED"})
+            _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": "early-1"})
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
+            self.assertEqual(_message_texts(payload), ["early"])
+        finally:
+            sock.close()
 
-            thread = threading.Thread(target=post)
-            thread.start()
-            opcode, payload = _read_frame(sock)
-            self.assertEqual(opcode, 0x1)
-            dispatch = json.loads(payload.decode())
-            self.assertEqual(dispatch["type"], "link.dispatch")
-            self.assertEqual(dispatch["prompt"], "Hello World")
-            sock.sendall(
-                _masked_frame(
-                    0x1,
-                    json.dumps(
-                        {"type": "link.dispatch.result", "id": dispatch["id"], "text": "Hello World received", "ok": True}
-                    ).encode(),
-                )
-            )
-            thread.join(timeout=10)
-            self.assertEqual(result["status"], 200)
-            self.assertTrue(result["payload"]["ok"])
-            self.assertEqual(result["payload"]["reply"]["text"], "Hello World received")
+    def test_event_deadline_reports_stage_reached_not_completion(self):
+        os.environ["BRIDGE_EVENT_TIMEOUT_S"] = "0.5"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            # Event first, so it is buffered before the deadline can start.
+            _send_event(sock, "slow-1", 1, "job.stage", {"status": "RUNNING"})
+            _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": "slow-1"})
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual(status, 200)  # accepted and still running, never cancelled
+            self.assertIsNone(payload["terminal_status"])
+            self.assertEqual([e["payload"]["status"] for e in payload["events"]], ["RUNNING"])
         finally:
             sock.close()
 
@@ -278,9 +385,16 @@ class BridgeEndpointTest(unittest.TestCase):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            status, payload = self._post_dispatch()
-            self.assertEqual(status, 504)
-            self.assertEqual(payload, {"error": "dispatch timeout"})
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            self.assertEqual(
+                self._finish_dispatch(pending),
+                (504, {"error": "invoke timeout", "invoke_id": invoke["invoke_id"]}))
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertEqual(standby._BRIDGE_INVOKE_PENDING, {})
+            # A result landing after the deadline is not consumed.
+            _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": "late"})
+            self.assertEqual(_read_json_frame(sock)["type"], "link.received")
         finally:
             sock.close()
 
@@ -289,24 +403,27 @@ class BridgeEndpointTest(unittest.TestCase):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            result = {}
-
-            def post():
-                result["status"], result["payload"] = self._post_dispatch()
-
-            thread = threading.Thread(target=post)
-            thread.start()
-            _opcode, payload = _read_frame(sock)
-            dispatch = json.loads(payload.decode())
-            sock.sendall(_masked_frame(0x1, json.dumps(
-                {"type": "link.received", "id": dispatch["id"], "text": "spoofed"}).encode()))
-            opcode, payload = _read_frame(sock)  # not consumed: ordinary ack
-            self.assertEqual(json.loads(payload.decode())["type"], "link.received")
-            sock.sendall(_masked_frame(0x1, json.dumps(
-                {"type": "link.dispatch.result", "id": dispatch["id"], "text": "real", "ok": True}).encode()))
-            thread.join(timeout=10)
-            self.assertEqual(result["status"], 200)
-            self.assertEqual(result["payload"]["reply"]["text"], "real")
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            invoke_id = invoke["invoke_id"]
+            body = {"outcome": "accepted", "dispatch_id": "spoofed"}
+            for wrong in (
+                {"type": "link.received", "invoke_id": invoke_id, "body": body},
+                {"type": "invoke", "invoke_id": invoke_id, "body": body},
+                {"type": "invoke.result", "id": invoke_id, "body": body},
+                {"type": "invoke.result", "invoke_id": [invoke_id], "body": body},
+                # The pre-v1 reply shape must not satisfy a v1 invoke.
+                {"type": "link.dispatch.result", "id": invoke_id, "text": "spoofed", "ok": True},
+            ):
+                _send_json_frame(sock, wrong)
+                # Not consumed: ordinary ack.
+                self.assertEqual(_read_json_frame(sock)["type"], "link.received", wrong)
+                self.assertTrue(pending[0].is_alive(), wrong)
+            _fulfil(sock, invoke, text="real")
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["dispatch_id"], "dispatch-1")
+            self.assertEqual(_message_texts(payload), ["real"])
         finally:
             sock.close()
 
@@ -322,7 +439,7 @@ class BridgeEndpointTest(unittest.TestCase):
 
             thread = threading.Thread(target=post)
             thread.start()
-            _read_frame(sock)  # link.dispatch
+            self._read_invoke(sock)
             sock.close()
             thread.join(timeout=10)
             self.assertEqual(result["status"], 503)
@@ -334,25 +451,25 @@ class BridgeEndpointTest(unittest.TestCase):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            results = {}
-
-            def post(prompt):
-                results[prompt] = self._post_dispatch(prompt=prompt)
-
-            threads = [threading.Thread(target=post, args=(p,)) for p in ("one", "two")]
-            for t in threads:
-                t.start()
-            frames = [json.loads(_read_frame(sock)[1].decode()) for _ in range(2)]
-            for dispatch in reversed(frames):  # reply out of order
-                sock.sendall(_masked_frame(0x1, json.dumps({
-                    "type": "link.dispatch.result", "id": dispatch["id"],
-                    "text": f"reply-{dispatch['prompt']}", "ok": True}).encode()))
-            for t in threads:
-                t.join(timeout=10)
-            for prompt in ("one", "two"):
-                status, payload = results[prompt]
+            pending = {prompt: self._start_dispatch(prompt) for prompt in ("one", "two")}
+            invokes = [self._read_invoke(sock) for _ in range(2)]
+            self.assertNotEqual(invokes[0]["invoke_id"], invokes[1]["invoke_id"])
+            by_prompt = {i["body"]["arguments"]["prompt"]: i for i in reversed(invokes)}
+            self.assertEqual(set(by_prompt), {"one", "two"})
+            # Accept out of order, then interleave the two event streams.
+            for prompt, invoke in by_prompt.items():
+                _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": f"d-{prompt}"})
+            for prompt in by_prompt:
+                _send_event(sock, f"d-{prompt}", 1, "message", {"text": f"reply-{prompt}"})
+            for prompt in by_prompt:
+                _send_event(sock, f"d-{prompt}", 2, "job.stage", {"status": "COMPLETED"})
+            for prompt, invoke in by_prompt.items():
+                status, payload = self._finish_dispatch(pending[prompt])
                 self.assertEqual(status, 200)
-                self.assertEqual(payload["reply"]["text"], f"reply-{prompt}")
+                self.assertEqual(payload["invoke_id"], invoke["invoke_id"])
+                self.assertEqual(payload["dispatch_id"], f"d-{prompt}")
+                self.assertEqual(_message_texts(payload), [f"reply-{prompt}"])
+                self.assertEqual(payload["terminal_status"], "COMPLETED")
         finally:
             sock.close()
 
@@ -361,27 +478,19 @@ class BridgeEndpointTest(unittest.TestCase):
         sock_b = None
         try:
             self._hello(sock_a, TOKEN)
-            result = {}
-
-            def post():
-                result["status"], result["payload"] = self._post_dispatch()
-
-            thread = threading.Thread(target=post)
-            thread.start()
-            dispatch = json.loads(_read_frame(sock_a)[1].decode())
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock_a)
             sock_b, _ = self._connect()
             self._hello(sock_b, TOKEN)
-            # Valid id on the WRONG connection must not satisfy the dispatch.
-            sock_b.sendall(_masked_frame(0x1, json.dumps({
-                "type": "link.dispatch.result", "id": dispatch["id"], "text": "spoofed"}).encode()))
-            opcode, payload = _read_frame(sock_b)
-            self.assertEqual(json.loads(payload.decode())["type"], "link.received")
-            self.assertTrue(thread.is_alive())
-            sock_a.sendall(_masked_frame(0x1, json.dumps({
-                "type": "link.dispatch.result", "id": dispatch["id"], "text": "real", "ok": True}).encode()))
-            thread.join(timeout=10)
-            self.assertEqual(result["status"], 200)
-            self.assertEqual(result["payload"]["reply"]["text"], "real")
+            # Valid invoke_id on the WRONG connection must not satisfy the dispatch.
+            _send_invoke_result(sock_b, invoke, {"outcome": "accepted", "dispatch_id": "spoofed"})
+            self.assertEqual(_read_json_frame(sock_b)["type"], "link.received")
+            self.assertTrue(pending[0].is_alive())
+            _fulfil(sock_a, invoke, text="real", dispatch_id="genuine")
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["dispatch_id"], "genuine")
+            self.assertEqual(_message_texts(payload), ["real"])
         finally:
             sock_a.close()
             if sock_b is not None:
@@ -405,7 +514,7 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual((status, payload), (503, {"error": "bridge write failed"}))
             with standby._BRIDGE_STATE_LOCK:
                 self.assertIsNone(standby._BRIDGE_LIVE["wfile"])
-                self.assertEqual(standby._BRIDGE_PENDING, {})
+                self.assertEqual(standby._BRIDGE_INVOKE_PENDING, {})
         finally:
             self._reset_bridge_state()
 
@@ -440,70 +549,122 @@ class BridgeEndpointTest(unittest.TestCase):
             with standby._BRIDGE_STATE_LOCK:
                 self.assertIs(standby._BRIDGE_LIVE["send_lock"], lock_before)
             # Dispatch still round-trips on the reused lock.
-            result = {}
-
-            def post():
-                result["status"], result["payload"] = self._post_dispatch()
-
-            thread = threading.Thread(target=post)
-            thread.start()
-            dispatch = json.loads(_read_frame(sock)[1].decode())
-            sock.sendall(_masked_frame(0x1, json.dumps({
-                "type": "link.dispatch.result", "id": dispatch["id"], "text": "ok", "ok": True}).encode()))
-            thread.join(timeout=10)
-            self.assertEqual(result["status"], 200)
+            pending = self._start_dispatch()
+            _fulfil(sock, self._read_invoke(sock))
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertIs(standby._BRIDGE_LIVE["send_lock"], lock_before)
         finally:
             sock.close()
 
     def test_invalid_dispatch_reply_rejected_502(self):
+        # An acceptance must carry a usable dispatch_id in an object body;
+        # nothing else may be reported to the caller as a success.
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            bad_replies = [
-                {"type": "link.dispatch.result", "error": "boom"},  # extra/error field, no text
-                {"type": "link.dispatch.result", "text": "x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)},
-                {"type": "link.dispatch.result", "text": ""},  # empty content
-                {"type": "link.dispatch.result", "text": "", "ok": True},  # ok:true, no content
-                {"type": "link.dispatch.result", "text": "   \n\t "},  # whitespace-only
-                {"type": "link.dispatch.result", "text": "  ", "ok": True},  # ok:true, whitespace-only
-                {"type": "link.dispatch.result", "text": "looks fine"},  # missing ok, valid text
-                {"type": "link.dispatch.result", "text": "looks fine", "ok": True, "error": "boom"},  # extra field + valid text/ok
-                {"type": "link.dispatch.result", "text": "looks fine", "ok": "yes"},  # ok present but non-boolean
-                {"type": "link.dispatch.result", "text": "bad\x00text", "ok": True},  # NUL control char
-                {"type": "link.dispatch.result", "text": "bad\x1b[31mred\x7f", "ok": True},  # ESC + DEL controls
+            bad_bodies = [
+                None,
+                "looks fine",
+                ["looks fine"],
+                {},
+                {"error": "boom"},
+                {"text": "looks fine", "ok": True},  # pre-v1 reply fields, no dispatch_id
+                {"outcome": "accepted"},
+                {"outcome": "accepted", "dispatch_id": None},
+                {"outcome": "accepted", "dispatch_id": ""},
+                {"outcome": "accepted", "dispatch_id": 42},
+                {"outcome": "accepted", "dispatch_id": True},
+                {"outcome": "accepted", "dispatch_id": ["d-1"]},
+                {"outcome": "accepted", "dispatch_id": {"id": "d-1"}},
             ]
-            for bad in bad_replies:
-                result = {}
+            for bad in bad_bodies:
+                with self.subTest(body=bad):
+                    pending = self._start_dispatch()
+                    invoke = self._read_invoke(sock)
+                    _send_invoke_result(sock, invoke, bad)
+                    status, payload = self._finish_dispatch(pending)
+                    self.assertEqual(status, 502)
+                    self.assertEqual(payload["error"], "invalid invoke result")
+                    self.assertEqual(payload["invoke_id"], invoke["invoke_id"])
+                    self.assertNotIn("ok", payload)
+                    self.assertNotIn("dispatch_id", payload)
+            with standby._BRIDGE_STATE_LOCK:
+                self.assertEqual(standby._BRIDGE_INVOKE_PENDING, {})
+                self.assertEqual(standby._BRIDGE_EVENT_BUFFERS, {})
+        finally:
+            sock.close()
 
-                def post():
-                    result["status"], result["payload"] = self._post_dispatch()
+    def test_oversize_reply_frame_fails_dispatch_503(self):
+        # A frame over WS_MAX_FRAME_BYTES is refused from its header alone:
+        # the connection drops and the pending dispatch fails promptly.
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            sock.sendall(bytes([0x81, 0x80 | 127]) + struct.pack("!Q", standby.WS_MAX_FRAME_BYTES + 1))
+            self.assertEqual(
+                self._finish_dispatch(pending),
+                (503, {"error": "no live bridge", "invoke_id": invoke["invoke_id"]}))
+        finally:
+            sock.close()
 
-                thread = threading.Thread(target=post)
-                thread.start()
-                dispatch = json.loads(_read_frame(sock)[1].decode())
-                bad = dict(bad, id=dispatch["id"])
-                sock.sendall(_masked_frame(0x1, json.dumps(bad).encode()))
-                thread.join(timeout=10)
-                self.assertEqual((result["status"], result["payload"]),
-                                 (502, {"error": "invalid bridge reply"}))
+    def test_control_characters_in_reply_never_reach_caller(self):
+        # Stripped from the text, and no raw control byte on the wire either.
+        text = "bad\x00text \x1b[31mred\x7f\r\nX-Injected: 1"
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            result = {}
+            thread = threading.Thread(
+                target=lambda: result.__setitem__("value", self._post_dispatch_raw()), daemon=True)
+            thread.start()
+            _fulfil(sock, self._read_invoke(sock), text=text)
+            status, raw = self._finish_dispatch((thread, result))
+            self.assertEqual(status, 200)
+            self.assertEqual([b for b in raw if b < 0x20 or b == 0x7F], [])
+            self.assertEqual(_message_texts(json.loads(raw.decode())), ["badtext [31mred\r\nX-Injected: 1"])
         finally:
             sock.close()
 
 
     def test_dispatch_ok_false_is_failure_not_success(self):
+        # v1 spells "ok: false" as outcome "refused": the bridge's own HTTP
+        # error status is passed on, and an unusable one becomes 502.
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            result = {}
-            def post():
-                result["status"], result["payload"] = self._post_dispatch()
-            thread = threading.Thread(target=post); thread.start()
-            dispatch = json.loads(_read_frame(sock)[1].decode())
-            sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": "nope", "ok": False}).encode()))
-            thread.join(timeout=10)
-            self.assertEqual(result["status"], 502)
-            self.assertFalse(result["payload"]["ok"])
-            self.assertFalse(result["payload"]["reply"]["ok"])
+            for sent, expected in ((409, 409), (503, 503), (None, 502), ("409", 502), (99, 502), (600, 502)):
+                with self.subTest(status=sent):
+                    pending = self._start_dispatch()
+                    invoke = self._read_invoke(sock)
+                    # A dispatch_id beside a refusal must not turn it into success.
+                    _send_invoke_result(sock, invoke, {
+                        "outcome": "refused", "error_code": "NOPE", "detail": "nope",
+                        "dispatch_id": "ignored"}, status=sent)
+                    status, payload = self._finish_dispatch(pending)
+                    self.assertEqual(status, expected)
+                    self.assertIs(payload["ok"], False)
+                    self.assertEqual((payload["error"], payload["detail"]), ("NOPE", "nope"))
+                    self.assertEqual(payload["invoke_id"], invoke["invoke_id"])
+                    self.assertNotIn("terminal_status", payload)
+        finally:
+            sock.close()
+
+    def test_unsuccessful_terminal_stage_is_reported_to_caller(self):
+        # Accepted but not completed: terminal_status is the caller's signal
+        # and must carry the real outcome, never COMPLETED.
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            for terminal in ("FAILED", "CANCELLED"):
+                with self.subTest(terminal=terminal):
+                    pending = self._start_dispatch()
+                    _fulfil(sock, self._read_invoke(sock), dispatch_id=f"d-{terminal}", terminal=terminal)
+                    _status, payload = self._finish_dispatch(pending)
+                    self.assertEqual(payload["terminal_status"], terminal)
         finally:
             sock.close()
 
@@ -586,28 +747,24 @@ class BridgeEndpointTest(unittest.TestCase):
 
         standby._ws_send_frame = blocking_send
         sock, _ = self._connect()
-        result = {}
-        thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
+        pending = None
         try:
             sock.sendall(_masked_frame(0x1, json.dumps({"type": "link.hello", "auth": TOKEN}).encode()))
             self.assertTrue(ack_entered.wait(timeout=5))
-            thread.start()
+            pending = self._start_dispatch()
             threading.Event().wait(0.3)  # let dispatch contend for send_lock mid-ack
             ack_release.set()
             first = json.loads(_read_frame(sock)[1].decode())
             self.assertEqual(first["type"], "link.hello.ack")
-            second = json.loads(_read_frame(sock)[1].decode())
-            self.assertEqual(second["type"], "link.dispatch")
-            sock.sendall(_masked_frame(0x1, json.dumps(
-                {"type": "link.dispatch.result", "id": second["id"], "text": "ok", "ok": True}).encode()))
-            thread.join(timeout=10)
-            self.assertEqual(result["value"][0], 200)
+            _fulfil(sock, self._read_invoke(sock))
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
         finally:
             ack_release.set()
             standby._ws_send_frame = real_send
-            if thread.is_alive():
-                thread.join(timeout=10)
             sock.close()
+            if pending is not None:
+                pending[0].join(timeout=10)
 
     def test_repeat_hello_wrong_auth_is_ordinary_frame_not_close(self):
         sock, _ = self._connect()
@@ -633,17 +790,12 @@ class BridgeEndpointTest(unittest.TestCase):
         sock, _ = self._connect()
         try:
             self._hello(sock, TOKEN)
-            result = {}
-            thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
-            thread.start()
-            dispatch = json.loads(_read_frame(sock)[1].decode())
+            pending = self._start_dispatch()
             text = "x" * standby.BRIDGE_REPLY_MAX_BYTES
-            raw = json.dumps({"type": "link.dispatch.result", "id": dispatch["id"], "text": text, "ok": True}).encode()
-            self.assertGreater(len(raw), standby.BRIDGE_REPLY_MAX_BYTES)
-            sock.sendall(_masked_frame(0x1, raw))
-            thread.join(timeout=10)
-            self.assertEqual(result["value"][0], 200)
-            self.assertEqual(result["value"][1]["reply"]["text"], text)
+            _fulfil(sock, self._read_invoke(sock), text=text)
+            status, payload = self._finish_dispatch(pending)
+            self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
+            self.assertEqual(_message_texts(payload), [text])
         finally:
             sock.close()
 
@@ -727,7 +879,7 @@ class BridgeEndpointTest(unittest.TestCase):
             self.assertEqual((status, payload), (503, {"error": "bridge write failed"}))
             with standby._BRIDGE_STATE_LOCK:
                 self.assertIsNone(standby._BRIDGE_LIVE["wfile"])
-                self.assertEqual(standby._BRIDGE_PENDING, {})
+                self.assertEqual(standby._BRIDGE_INVOKE_PENDING, {})
             status, payload = standby._bridge_dispatch("hi")
             self.assertEqual((status, payload), (503, {"error": "no live bridge"}))
             self.assertEqual(len(writes), 1)
@@ -784,7 +936,7 @@ class BridgeEndpointTest(unittest.TestCase):
             result = {}
             thread = threading.Thread(target=lambda: result.__setitem__("value", self._post_dispatch()))
             thread.start()
-            _read_frame(sock)  # link.dispatch sent, now waiting on reply
+            self._read_invoke(sock)  # invoke sent, now waiting on its result
             standby._poison_bridge_connection(wfile, send_lock)
             thread.join(timeout=10)
             self.assertEqual(result["value"][0], 503)
@@ -798,6 +950,25 @@ class BridgeEndpointTest(unittest.TestCase):
             time.sleep(0.05)
         with standby._BRIDGE_STATE_LOCK:
             self.assertNotIn(send_lock, standby._BRIDGE_POISONED_LOCKS)
+
+    def test_poison_with_socket_fails_pending_dispatch_promptly(self):
+        # Every production caller passes the socket: shutting it down wakes
+        # the reader, whose cleanup must fail the waiting dispatch at once.
+        sock, _ = self._connect()
+        try:
+            self._hello(sock, TOKEN)
+            with standby._BRIDGE_STATE_LOCK:
+                live = dict(standby._BRIDGE_LIVE)
+            pending = self._start_dispatch()
+            invoke = self._read_invoke(sock)
+            start = time.monotonic()
+            standby._poison_bridge_connection(live["wfile"], live["send_lock"], live["sock"])
+            self.assertEqual(
+                self._finish_dispatch(pending),
+                (503, {"error": "no live bridge", "invoke_id": invoke["invoke_id"]}))
+            self.assertLess(time.monotonic() - start, 3)  # default dispatch timeout is 30 s
+        finally:
+            sock.close()
 
     def test_poison_laid_mid_write_survives_successful_send(self):
         # External poison landing during a healthy write must not be
@@ -1020,6 +1191,397 @@ class BridgeEndpointTest(unittest.TestCase):
                     os.unlink(path)
                 except FileNotFoundError:
                     pass
+
+    # --- Hardening of the invoke/event path -------------------------------
+
+    def _greeted(self):
+        sock, _ = self._connect()
+        self._socks.append(sock)
+        self._hello(sock, TOKEN)
+        return sock
+
+    def _sync(self, sock):
+        """Return once the endpoint has processed every frame sent so far."""
+        sock.sendall(_masked_frame(0x9, b"sync"))
+        self.assertEqual(_read_frame(sock), (0xA, b"sync"))
+
+    def _accept(self, sock, dispatch_id, **extra):
+        """Start a dispatch and accept it on sock."""
+        pending = self._start_dispatch()
+        invoke = self._read_invoke(sock)
+        _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": dispatch_id, **extra})
+        self._sync(sock)
+        return pending
+
+    def _wait_owner_gone(self, dispatch_id):
+        for _ in range(100):
+            with standby._BRIDGE_STATE_LOCK:
+                if standby._BRIDGE_EVENT_BUFFERS[dispatch_id]["owner"] is None:
+                    return
+            time.sleep(0.02)
+        self.fail("disconnect was not noticed")
+
+    def _request(self, method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=None if body is None else json.dumps(body),
+                         headers={"Authorization": f"Bearer {TOKEN}"})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode())
+        finally:
+            conn.close()
+
+    def test_oversize_reply_text_is_dropped_and_not_ok(self):
+        sock = self._greeted()
+        for name, text in (("ascii", "x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)),
+                           ("multibyte", "\u20ac" * (standby.BRIDGE_REPLY_MAX_BYTES // 3 + 1))):
+            with self.subTest(name):
+                pending = self._start_dispatch()
+                _fulfil(sock, self._read_invoke(sock), text=text, dispatch_id=f"big-{name}")
+                status, payload = self._finish_dispatch(pending)
+                self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
+                self.assertIs(payload["ok"], False)
+                self.assertEqual(payload["error"], "reply truncated")
+                self.assertIs(payload["events_truncated"], True)
+                self.assertEqual(_message_texts(payload), [])
+
+    def test_full_size_reply_that_escapes_to_more_json_is_accepted(self):
+        sock = self._greeted()
+        text = "\u00e9" * (standby.BRIDGE_REPLY_MAX_BYTES // 2)
+        pending = self._start_dispatch()
+        _fulfil(sock, self._read_invoke(sock), text=text)
+        _status, payload = self._finish_dispatch(pending)
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(_message_texts(payload), [text])
+
+    def test_oversize_or_deeply_nested_event_is_dropped_and_connection_survives(self):
+        deep = "leaf"
+        for _ in range(400):
+            deep = [deep]
+        sock = self._greeted()
+        pending = self._accept(sock, "odd-1")
+        _send_event(sock, "odd-1", 1, "tool", {"items": ["x" * 1000] * 500})
+        _send_event(sock, "odd-1", 2, "tool", {"deep": deep})
+        sock.sendall(_masked_frame(0x1, b"[" * 200_000))  # not even parseable
+        self.assertEqual(_read_json_frame(sock)["type"], "link.received")
+        _send_event(sock, "odd-1", 3, "message", {"text": "whole reply"})
+        _send_event(sock, "odd-1", 4, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual([e["seq"] for e in payload["events"]], [3, 4])
+        # The reply itself is whole, so the dispatch succeeded.
+        self.assertEqual((payload["ok"], payload["events_truncated"]), (True, True))
+
+    def test_total_event_bytes_per_dispatch_are_bounded(self):
+        sock = self._greeted()
+        pending = self._accept(sock, "bulk-1")
+        text = "x" * standby.BRIDGE_REPLY_MAX_BYTES
+        for seq in range(1, 31):
+            _send_event(sock, "bulk-1", seq, "message", {"text": text})
+        _send_event(sock, "bulk-1", 31, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual(payload["terminal_status"], "COMPLETED")
+        self.assertEqual((payload["ok"], payload["error"]), (False, "reply truncated"))
+        self.assertGreater(len(payload["events"]), 10)
+        self.assertLessEqual(sum(len(json.dumps(e)) for e in payload["events"]), standby.BRIDGE_EVENTS_MAX_BYTES)
+
+    def test_control_characters_stripped_from_refusal_and_event_fields(self):
+        sock = self._greeted()
+        pending = self._start_dispatch()
+        _send_invoke_result(sock, self._read_invoke(sock), {
+            "outcome": "refused", "error_code": "NO\x1bPE", "detail": "a\x00b\tc", "k\x07": ["\x7fd"]}, status=409)
+        status, payload = self._finish_dispatch(pending)
+        self.assertEqual((status, payload["error"], payload["detail"]), (409, "NOPE", "ab\tc"))
+        self.assertEqual(payload["invoke_result"]["body"]["k"], ["d"])
+        pending = self._accept(sock, "ctl-1")
+        _send_event(sock, "ctl-1", 1, "message", {"text": "ok", "n\x00": {"deep\x1b": ["\x08v"]}})
+        _send_event(sock, "ctl-1", 2, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual(payload["events"][0]["payload"], {"text": "ok", "n": {"deep": ["v"]}})
+
+    def test_oversize_invoke_result_body_is_rejected_502(self):
+        sock = self._greeted()
+        pending = self._start_dispatch()
+        _send_invoke_result(sock, self._read_invoke(sock), {
+            "outcome": "accepted", "dispatch_id": "d-1", "junk": "x" * (standby.BRIDGE_REPLY_MAX_BYTES + 1)})
+        status, payload = self._finish_dispatch(pending)
+        self.assertEqual((status, payload["error"]), (502, "invalid invoke result"))
+        self.assertEqual(payload["invoke_result"]["body"], {})
+
+    def test_malformed_dispatch_id_rejected_502(self):
+        os.environ["BRIDGE_EVENT_TIMEOUT_S"] = "0.2"
+        sock = self._greeted()
+        longest = "d" * standby.BRIDGE_DISPATCH_ID_MAX_CHARS
+        for bad in ("   ", "a\x00b", "a\nb", "a\x7fb", "a\u202eb", longest + "d"):
+            with self.subTest(dispatch_id=bad):
+                status, payload = self._finish_dispatch(self._accept(sock, bad))
+                self.assertEqual((status, payload["error"]), (502, "invalid invoke result"))
+                _send_event(sock, bad, 1, "message", {"text": "x"})
+                self._sync(sock)
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertEqual((standby._BRIDGE_EVENT_BUFFERS, standby._BRIDGE_UNCLAIMED_EVENTS), ({}, {}))
+        status, payload = self._finish_dispatch(self._accept(sock, longest))
+        self.assertEqual((status, payload["dispatch_id"]), (200, longest))
+
+    def test_completed_without_content_is_not_ok(self):
+        sock = self._greeted()
+        cases = (
+            ("none", [], False),
+            ("blank", [("message", {"text": " \n"})], False),
+            ("blank-with-metadata", [("message", {"text": "", "role": "assistant"})], False),
+            ("only-controls", [("message", {"text": "\x00\x1b"})], False),
+            ("only-stages", [("job.stage", {"status": "RUNNING"})], False),
+            ("other-text-field", [("message", {"content": [{"body": "hi"}]})], True),
+            ("other-class", [("tool", {"output": "done"})], True),
+            ("stage-text", [("job.stage", {"status": "RUNNING", "text": "hi"})], True),
+        )
+        for name, events, ok in cases:
+            with self.subTest(name):
+                pending = self._accept(sock, f"c-{name}")
+                for seq, (event_class, body) in enumerate(events):
+                    _send_event(sock, f"c-{name}", seq, event_class, body)
+                _send_event(sock, f"c-{name}", 9, "job.stage", {"status": "COMPLETED"})
+                status, payload = self._finish_dispatch(pending)
+                self.assertEqual((status, payload["terminal_status"]), (200, "COMPLETED"))
+                self.assertIs(payload["ok"], ok)
+                self.assertEqual(payload.get("error"), None if ok else "empty reply")
+
+    def test_failed_or_cancelled_job_is_not_ok(self):
+        sock = self._greeted()
+        for terminal in ("FAILED", "CANCELLED"):
+            with self.subTest(terminal=terminal):
+                pending = self._start_dispatch()
+                _fulfil(sock, self._read_invoke(sock), dispatch_id=f"f-{terminal}", terminal=terminal)
+                status, payload = self._finish_dispatch(pending)
+                self.assertEqual((status, payload["terminal_status"]), (200, terminal))
+                self.assertIs(payload["ok"], False)
+                self.assertEqual(payload["error"], f"job {terminal.lower()}")
+
+    def test_error_status_with_dispatch_id_is_not_accepted(self):
+        sock = self._greeted()
+        for sent, expected in ((400, 400), (500, 500), (599, 599), (600, 502), (199, 502), ("202", 502), (True, 502)):
+            with self.subTest(status=sent):
+                pending = self._start_dispatch()
+                _send_invoke_result(sock, self._read_invoke(sock),
+                                    {"outcome": "accepted", "dispatch_id": f"e-{sent}"}, status=sent)
+                status, payload = self._finish_dispatch(pending)
+                self.assertEqual((status, payload["ok"]), (expected, False))
+                self.assertNotIn("dispatch_id", payload)
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertEqual(standby._BRIDGE_EVENT_BUFFERS, {})
+        # A bridge that sends no status at all is still understood.
+        pending = self._start_dispatch()
+        invoke = self._read_invoke(sock)
+        _send_json_frame(sock, {"type": "invoke.result", "invoke_id": invoke["invoke_id"],
+                                "body": {"outcome": "accepted", "dispatch_id": "no-status"}})
+        _send_event(sock, "no-status", 1, "message", {"text": "hi"})
+        _send_event(sock, "no-status", 2, "job.stage", {"status": "COMPLETED"})
+        self.assertIs(self._finish_dispatch(pending)[1]["ok"], True)
+
+    def test_refusal_never_becomes_a_success_status(self):
+        sock = self._greeted()
+        for sent in (100, 200, 202, 302, 399):
+            with self.subTest(status=sent):
+                pending = self._start_dispatch()
+                _send_invoke_result(sock, self._read_invoke(sock), {"outcome": "refused"}, status=sent)
+                self.assertEqual(self._finish_dispatch(pending)[0], 502)
+
+    def test_other_connection_cannot_inject_events(self):
+        owner = self._greeted()
+        pending = self._start_dispatch()
+        invoke = self._read_invoke(owner)
+        other = self._greeted()  # now the live connection
+        # Before acceptance, and after it.
+        _send_event(other, "mine", 1, "message", {"text": "spoofed"})
+        _send_event(other, "mine", 2, "job.stage", {"status": "COMPLETED"})
+        self._sync(other)
+        _send_event(owner, "mine", 1, "message", {"text": "early"})
+        _send_invoke_result(owner, invoke, {"outcome": "accepted", "dispatch_id": "mine"})
+        self._sync(owner)
+        _send_event(other, "mine", 3, "message", {"text": "spoofed"})
+        _send_event(other, "mine", 4, "job.stage", {"status": "COMPLETED"})
+        self._sync(other)
+        self.assertTrue(pending[0].is_alive())
+        other.close()  # what it sent dies with it
+        _send_event(owner, "mine", 2, "message", {"text": "real"})
+        _send_event(owner, "mine", 3, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual(_message_texts(payload), ["early", "real"])
+
+    def test_reconnected_bridge_flushes_its_events(self):
+        first = self._greeted()
+        pending = self._accept(first, "flush-1")
+        _send_event(first, "flush-1", 1, "message", {"text": "before"})
+        self._sync(first)
+        first.close()
+        self._wait_owner_gone("flush-1")
+        second = self._greeted()
+        _send_event(second, "flush-1", 2, "message", {"text": "after"})
+        _send_event(second, "flush-1", 3, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(_message_texts(payload), ["before", "after"])
+
+    def test_events_flushed_before_old_connection_is_reaped_are_kept(self):
+        # A half-open socket: the bridge is back before its loss is noticed.
+        first = self._greeted()
+        pending = self._accept(first, "flush-2")
+        second = self._greeted()
+        _send_event(second, "flush-2", 1, "message", {"text": "flushed"})
+        _send_event(second, "flush-2", 2, "job.stage", {"status": "COMPLETED"})
+        self._sync(second)
+        self.assertTrue(pending[0].is_alive())
+        first.close()
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual((payload["ok"], payload["terminal_status"]), (True, "COMPLETED"))
+        self.assertEqual(_message_texts(payload), ["flushed"])
+
+    def test_only_the_live_connection_takes_over_a_lost_dispatch(self):
+        stale = self._greeted()
+        first = self._greeted()
+        pending = self._accept(first, "lost-1")
+        first.close()
+        self._wait_owner_gone("lost-1")
+        _send_event(stale, "lost-1", 1, "message", {"text": "spoofed"})
+        _send_event(stale, "lost-1", 2, "job.stage", {"status": "COMPLETED"})
+        self._sync(stale)
+        second = self._greeted()
+        _send_event(second, "lost-1", 1, "message", {"text": "real"})
+        _send_event(second, "lost-1", 2, "job.stage", {"status": "COMPLETED"})
+        self.assertEqual(_message_texts(self._finish_dispatch(pending)[1]), ["real"])
+
+    def test_events_for_unknown_ids_are_bounded_and_spare_accepted_dispatches(self):
+        sock = self._greeted()
+        pending = self._accept(sock, "kept")
+        for i in range(standby.BRIDGE_EVENT_BUFFERS_MAX + 50):
+            _send_event(sock, f"unknown-{i}", 1, "message", {"text": "x"})
+        self._sync(sock)
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertLessEqual(len(standby._BRIDGE_UNCLAIMED_EVENTS), standby.BRIDGE_UNCLAIMED_EVENTS_MAX)
+            self.assertEqual(list(standby._BRIDGE_EVENT_BUFFERS), ["kept"])
+        newest = f"unknown-{standby.BRIDGE_EVENT_BUFFERS_MAX + 49}"
+        _status, payload = self._request("GET", f"/bridge/driver/events/{newest}")
+        self.assertEqual(_message_texts(payload), ["x"])
+        _send_event(sock, "kept", 1, "message", {"text": "hi"})
+        _send_event(sock, "kept", 2, "job.stage", {"status": "COMPLETED"})
+        self.assertEqual(_message_texts(self._finish_dispatch(pending)[1]), ["hi"])
+
+    def test_buffer_eviction_never_takes_an_awaited_dispatch(self):
+        slots = {}
+
+        def accept(name):
+            slots[name] = {"wfile": self}
+            standby._accept_dispatch_locked(slots[name], name)
+            return slots[name]["buffer"]
+
+        with standby._BRIDGE_STATE_LOCK:
+            # Finished, but its waiter has not read it yet.
+            standby._finish_event_buffer_locked(accept("unread"), "COMPLETED")
+            for i in range(standby.BRIDGE_EVENT_BUFFERS_MAX - 1):
+                accept(f"b-{i}")
+            accept("over")  # every buffer awaited: none may go
+            self.assertEqual(len(standby._BRIDGE_EVENT_BUFFERS), standby.BRIDGE_EVENT_BUFFERS_MAX + 1)
+            standby._release_buffer_locked(slots["b-0"])
+            standby._release_buffer_locked(slots["b-1"])
+            standby._finish_event_buffer_locked(standby._BRIDGE_EVENT_BUFFERS["b-1"], "FAILED")
+            accept("next")  # finished and read goes before unfinished
+            self.assertNotIn("b-1", standby._BRIDGE_EVENT_BUFFERS)
+            accept("next-2")
+            self.assertNotIn("b-0", standby._BRIDGE_EVENT_BUFFERS)
+            self.assertIn("unread", standby._BRIDGE_EVENT_BUFFERS)
+
+    def test_dispatches_leave_no_waiters_behind(self):
+        os.environ["BRIDGE_EVENT_TIMEOUT_S"] = "0.2"
+        sock = self._greeted()
+        self._finish_dispatch(self._accept(sock, "w-timeout"))
+        pending = self._start_dispatch()
+        _fulfil(sock, self._read_invoke(sock), dispatch_id="w-done")
+        self._finish_dispatch(pending)
+        self._kanbanos_dispatch(sock, "w-kanbanos")
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertEqual({i: b["waiters"] for i, b in standby._BRIDGE_EVENT_BUFFERS.items()},
+                             {"w-timeout": 0, "w-done": 0, "w-kanbanos": 0})
+
+    def _kanbanos_dispatch(self, sock, dispatch_id, before_result=None):
+        result = {}
+        thread = threading.Thread(daemon=True, target=lambda: result.__setitem__("value", self._request(
+            "POST", "/bridge/dispatch", {"prompt": "hi", "tool_surface": "kanbanos"})))
+        thread.start()
+        invoke = self._read_invoke(sock)
+        if before_result:
+            before_result()
+        _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": dispatch_id})
+        return self._finish_dispatch((thread, result))
+
+    def test_driver_handoff_dropped_when_dispatch_ends(self):
+        sock = self._greeted()
+        status, payload = self._kanbanos_dispatch(sock, "k-1")
+        self.assertEqual((status, payload["ok"], payload["fulfilment_async"]), (202, True, True))
+        self.assertEqual([h["dispatch_id"] for h in self._request("GET", "/bridge/driver/pending")[1]["handoffs"]],
+                         ["k-1"])
+        self.assertEqual(self._request("POST", "/bridge/driver/claim", {"dispatch_id": "k-1"})[0], 200)
+        self.assertEqual(self._request("POST", "/bridge/driver/claim", {"dispatch_id": "k-1"})[0], 409)
+        _send_event(sock, "k-1", 1, "job.stage", {"status": "COMPLETED"})
+        self._sync(sock)
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertEqual(standby._DRIVER_HANDOFFS, {})
+        # The driver can still read how it ended.
+        self.assertEqual(self._request("GET", "/bridge/driver/events/k-1")[1]["terminal_status"], "COMPLETED")
+        # One that is over before it is accepted is never handed off.
+        status, payload = self._kanbanos_dispatch(
+            sock, "k-2", lambda: _send_event(sock, "k-2", 1, "job.stage", {"status": "CANCELLED"}))
+        self.assertEqual((status, payload["ok"], payload["terminal_status"]), (200, False, "CANCELLED"))
+        with standby._BRIDGE_STATE_LOCK:
+            self.assertEqual(standby._DRIVER_HANDOFFS, {})
+
+    def test_driver_handoffs_are_bounded_claimed_ones_go_first(self):
+        with standby._BRIDGE_STATE_LOCK:
+            for i in range(standby.BRIDGE_DRIVER_HANDOFFS_MAX):
+                standby._add_driver_handoff_locked({"dispatch_id": f"h-{i}", "claimed": i == 5})
+            standby._add_driver_handoff_locked({"dispatch_id": "new-1", "claimed": False})
+            self.assertNotIn("h-5", standby._DRIVER_HANDOFFS)
+            self.assertIn("h-0", standby._DRIVER_HANDOFFS)
+            standby._add_driver_handoff_locked({"dispatch_id": "new-2", "claimed": False})
+            self.assertNotIn("h-0", standby._DRIVER_HANDOFFS)
+            self.assertEqual(len(standby._DRIVER_HANDOFFS), standby.BRIDGE_DRIVER_HANDOFFS_MAX)
+
+    def test_terminal_stage_counts_after_the_event_cap(self):
+        sock = self._greeted()
+        pending = self._accept(sock, "long-1")
+        _send_event(sock, "long-1", 0, "message", {"text": "the reply"})
+        for seq in range(1, standby.BRIDGE_EVENTS_MAX_PER_DISPATCH + 5):
+            _send_event(sock, "long-1", seq, "tool", {"n": seq})
+        start = time.monotonic()
+        _send_event(sock, "long-1", 9999, "job.stage", {"status": "COMPLETED"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual((payload["terminal_status"], payload["ok"]), ("COMPLETED", True))
+        self.assertEqual(len(payload["events"]), standby.BRIDGE_EVENTS_MAX_PER_DISPATCH)
+        self.assertIs(payload["events_truncated"], True)
+
+    def test_first_terminal_stage_wins(self):
+        sock = self._greeted()
+        pending = self._start_dispatch()
+        invoke = self._read_invoke(sock)
+        for seq, terminal in enumerate(("FAILED", "COMPLETED")):
+            _send_event(sock, "twice", seq, "job.stage", {"status": terminal})
+        _send_invoke_result(sock, invoke, {"outcome": "accepted", "dispatch_id": "twice"})
+        _status, payload = self._finish_dispatch(pending)
+        self.assertEqual((payload["ok"], payload["terminal_status"]), (False, "FAILED"))
+        _send_event(sock, "twice", 3, "job.stage", {"status": "CANCELLED"})
+        self._sync(sock)
+        self.assertEqual(self._request("GET", "/bridge/driver/events/twice")[1]["terminal_status"], "FAILED")
+
+    def test_poison_alone_fails_waiting_invokes_promptly(self):
+        # No socket to shut down, so no disconnect cleanup helps here.
+        sock = self._greeted()
+        with standby._BRIDGE_STATE_LOCK:
+            live = dict(standby._BRIDGE_LIVE)
+        pending = self._start_dispatch()
+        self._read_invoke(sock)
+        start = time.monotonic()
+        standby._poison_bridge_connection(live["wfile"], live["send_lock"])
+        self.assertEqual(self._finish_dispatch(pending)[0], 503)
+        self.assertLess(time.monotonic() - start, 3)  # default dispatch timeout is 30 s
 
 
 if __name__ == "__main__":

@@ -37,8 +37,8 @@ export const GATE_STEPS: readonly GateStep[] = [
 	{ id: "tests", label: "Test suite", argv: ["bun", "test"] },
 	{
 		id: "python",
-		label: "Python suites (miner, dispatcher)",
-		argv: ["uv", "run", "--no-project", "--with", "httpx==0.28.1", "--with", "pytest==9.1.1", "python", "-m", "pytest", "packages/miner/tests", "packages/dispatcher/tests"],
+		label: "Python suites (miner, dispatcher, embed standby bridge)",
+		argv: ["uv", "run", "--no-project", "--with", "httpx==0.28.1", "--with", "pytest==9.1.1", "python", "-m", "pytest", "packages/miner/tests", "packages/dispatcher/tests", "infra/vps/embed-standby"],
 	},
 	{ id: "locks", label: "Repo locks", argv: ["bun", "run", "check:phase-close"] },
 	{ id: "audit", label: "Dependency audit", argv: ["bun", "scripts/audit-gate.ts"], optIn: true },

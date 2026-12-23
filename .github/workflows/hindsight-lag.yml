@@ -33,7 +33,7 @@ jobs:
   lag:
     name: Compare the pin with upstream
     if: vars.CI_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -59,7 +59,7 @@ jobs:
     name: Report a failed watcher run
     needs: lag
     if: always() && needs.lag.result == 'failure' && vars.CI_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
