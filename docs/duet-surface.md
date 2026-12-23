@@ -67,5 +67,14 @@ powers is skipped. `substrate-mcp` restarts only when a setting changed. The hoo
 that open and renew the sessions ship in gsd-pstack
 (`omp-plugin/scripts/agent_live_install.py`).
 
-To revoke one, delete its `SUBSTRATE_TOKEN_<SURFACE>` line from
-`/etc/substrate/substrate.env`, restart `substrate-mcp` and delete the token file.
+When a setting changed, the previous env file is kept next to it as
+`/etc/substrate/substrate.env.bak-agents` (mode 0600). It holds the previous
+tokens, the operator tokens among them, so delete it once it is no longer
+needed.
+
+To revoke one, delete its `SUBSTRATE_TOKEN_<SURFACE>` line from whichever
+EnvironmentFile defines it — follow the unit's `EnvironmentFile=` entries and
+any drop-ins under `substrate-mcp.service.d/`; usually that is
+`/etc/substrate/substrate.env`, but a token may live in another file the unit
+lists — then restart `substrate-mcp`, delete the token file, and delete the
+`.bak-agents` copy if you are revoking a token it still holds.

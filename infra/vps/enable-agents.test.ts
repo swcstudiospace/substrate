@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,8 @@ interface Options {
 	extraEnv?: string;
 	/** A shell test the health endpoint answers under. */
 	healthy?: string;
+	/** Report the script as root and the agent as uid 1000, so as_owner takes the runuser branch. */
+	runAsRoot?: boolean;
 }
 
 function writeExec(path: string, body: string): void {
@@ -37,7 +39,9 @@ function harness(options: Options = {}) {
 	writeFileSync(extraFile, options.extraEnv ?? "", { mode: 0o600 });
 	const unit = join(dir, "substrate-mcp.service");
 	writeFileSync(unit, `[Service]\nEnvironmentFile=${envFile}\nEnvironmentFile=-${extraFile}\n`);
-	writeExec(join(bin, "id"), "#!/bin/sh\necho 1000\n");
+	const runuserLog = join(dir, "runuser.log");
+	writeExec(join(bin, "id"), options.runAsRoot ? "#!/bin/sh\nif [ $# -ge 2 ]; then echo 1000; else echo 0; fi\n" : "#!/bin/sh\necho 1000\n");
+	writeExec(join(bin, "runuser"), `#!/bin/sh\necho "runuser $*" >>'${runuserLog}'\ncase "$1" in -u) shift 2;; esac\n[ "$1" = "--" ] && shift\nexec "$@"\n`);
 	writeExec(join(bin, "getent"), `#!/bin/sh\nprintf '%s:x:1000:1000::%s:/bin/bash\\n' "$2" '${home}'\n`);
 	writeExec(join(bin, "systemctl"), `#!/bin/sh\necho "systemctl $*" >>'${log}'\nexit 0\n`);
 	writeExec(join(bin, "curl"), `#!/bin/sh\n${options.healthy ?? "true"}\n`);
@@ -52,6 +56,8 @@ function harness(options: Options = {}) {
 	const tokenFile = (surface: string) => join(home, ".config", "substrate", `${surface}.token`);
 	return {
 		envFile,
+		home,
+		runuserLog,
 		tokenFile,
 		restarts: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("systemctl restart")).length : 0),
 		token: (surface: string) => readFileSync(tokenFile(surface), "utf8").trim(),
@@ -125,6 +131,57 @@ describe("enable-agents.sh", () => {
 		expect(done.stderr).toContain("previous env file is restored");
 		expect(readFileSync(h.envFile, "utf8")).toBe(before);
 		expect(existsSync(h.tokenFile("omp"))).toBe(false);
+	});
+
+	test("spaced '=', a later EnvironmentFile, duplicate surfaces and a 0600 backup", () => {
+		const spaced = harness({ env: BASE_ENV.replace("SUBSTRATE_TOKEN_CLAUDE_CODE=existing-claude-token", "SUBSTRATE_TOKEN_CLAUDE_CODE = spaced-token") });
+		expect(spaced.run("claude-code", "claude-code").status).toBe(0);
+		expect(spaced.token("claude-code")).toBe("spaced-token");
+		const later = harness({ env: `${BASE_ENV}SUBSTRATE_TOKEN_OMP=old-token\n`, extraEnv: "SUBSTRATE_TOKEN_OMP=new-token\n" });
+		expect(later.run("omp").status).toBe(0);
+		expect(later.token("omp")).toBe("new-token");
+		const minted = harness();
+		expect(minted.run("omp").status).toBe(0);
+		expect(statSync(`${minted.envFile}.bak-agents`).mode & 0o777).toBe(0o600);
+	});
+
+	test("escaped operator tokens and expanded tokens are not copied; invalid scopes refuse early", () => {
+		const escaped = harness({ env: BASE_ENV.replace("SUBSTRATE_TOKEN_CLAUDE_CODE=existing-claude-token", 'SUBSTRATE_TOKEN_CLAUDE_CODE="\\x65xisting-claude-token"') + "SUBSTRATE_OPERATOR_TOKENS=existing-claude-token\n" });
+		const done = escaped.run("claude-code", "omp");
+		expect(done.status).toBe(0);
+		expect(existsSync(escaped.tokenFile("claude-code"))).toBe(false);
+		const expanded = harness({ env: `${BASE_ENV}SUBSTRATE_TOKEN_OMP=$SOME_VAR\n` });
+		expect(expanded.run("omp").status).not.toBe(0);
+		expect(existsSync(expanded.tokenFile("omp"))).toBe(false);
+		const badScopes = harness({ env: `${BASE_ENV}SUBSTRATE_REPO_SCOPES='{"claude-code":["a"],"omp":"acme/other"}'\n` });
+		const before = readFileSync(badScopes.envFile, "utf8");
+		expect(badScopes.run("omp").status).toBe(1);
+		expect(readFileSync(badScopes.envFile, "utf8")).toBe(before);
+		expect(badScopes.restarts()).toBe(0);
+	});
+
+	test("a token-write failure after restart restores the env and removes earlier token files", () => {
+		const h = harness();
+		mkdirSync(h.tokenFile("codex"), { recursive: true });
+		const done = h.run("omp", "codex");
+		expect(done.status).not.toBe(0);
+		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+		expect(existsSync(h.tokenFile("omp"))).toBe(false);
+		expect(h.restarts()).toBeGreaterThanOrEqual(2);
+	});
+
+	test("the runuser branch, a symlinked token directory and a dash user are handled", () => {
+		const rooted = harness({ runAsRoot: true });
+		expect(rooted.run("omp").status).toBe(0);
+		expect(rooted.token("omp")).toBe(rooted.value("SUBSTRATE_TOKEN_OMP"));
+		expect(readFileSync(rooted.runuserLog, "utf8")).toContain("PATH=/usr/local/bin:/usr/bin:/bin");
+		const linked = harness();
+		const target = join(linked.home, "elsewhere");
+		mkdirSync(target);
+		symlinkSync(target, join(linked.home, ".config"));
+		expect(linked.run("claude-code").status).not.toBe(0);
+		expect(existsSync(join(target, "substrate", "claude-code.token"))).toBe(false);
+		expect(linked.run("--user", "-evil").status).toBe(1);
 	});
 
 	test("refuses before changing anything without the audit table, a known surface or an agent account", () => {
