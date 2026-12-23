@@ -142,8 +142,6 @@ export async function evaluateGoldenRecall(
 			// observed before a mid-run failure are preserved, and fixtures
 			// never reached after the failure are not counted.
 			if (skipped.has(plane)) continue;
-			tally.queries += 1;
-			tally.expected += expected.length;
 			let top: Set<string>;
 			try {
 				const ids = await topIdsWithin(port, plane, fixture.query, effectiveTopK, timeoutMs);
@@ -153,6 +151,10 @@ export async function evaluateGoldenRecall(
 				skipped.add(plane);
 				continue;
 			}
+			// Count only fixtures actually answered, so a failed fixture does not inflate the
+			// denominator asymmetrically across planes in the same report.
+			tally.queries += 1;
+			tally.expected += expected.length;
 			for (const id of expected) {
 				if (top.has(id)) tally.hits += 1;
 			}

@@ -203,9 +203,7 @@ async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined
 		(value) => ({ kind: "value" as const, value }),
 		(error: unknown) => ({ kind: "error" as const, error }),
 	);
-	// Finite deadlines above the setTimeout ceiling (2^31-1 ms, ~24.8 days) overflow to an immediate fire in
-	// Node/Bun; treat them as unbounded instead of spuriously timing out a fast plane.
-	if (ms === undefined || ms === Number.POSITIVE_INFINITY || ms > 2_147_483_647) {
+	if (ms === undefined || ms === Number.POSITIVE_INFINITY) {
 		const outcome = await settled;
 		if (outcome.kind === "error") throw outcome.error;
 		return { done: true, value: outcome.value };
@@ -215,8 +213,21 @@ async function withinDeadline<T>(start: () => Promise<T>, ms: number | undefined
 	const expired = new Promise<typeof EXPIRED>((resolve) => {
 		resolveExpired = resolve;
 	});
+	// Finite deadlines above the setTimeout ceiling (2^31-1 ms, ~24.8 days) overflow to an immediate fire in
+	// Node/Bun; schedule in chunks so a caller-supplied multi-week deadline is honoured, not unbounded.
 	// Ref'd on purpose while awaited: if the hung plane is the only pending handle, an unref'd timer could let the process exit before the deadline fires.
-	const handle = setTimeout(() => resolveExpired(EXPIRED), ms);
+	const MAX_TIMEOUT_MS = 2_147_483_647;
+	let handle!: ReturnType<typeof setTimeout>;
+	let remainingMs = ms;
+	const schedule = (): void => {
+		const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+		remainingMs -= chunkMs;
+		handle = setTimeout(() => {
+			if (remainingMs > 0) schedule();
+			else resolveExpired(EXPIRED);
+		}, chunkMs);
+	};
+	schedule();
 	try {
 		const raced = await Promise.race([settled, expired]);
 		if (raced === EXPIRED) return { done: false };
@@ -453,8 +464,11 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			const planes = new Set(entries.map((entry) => entry.plane));
 			const anyStale = entries.some((entry) => entry.stale === true);
 			const withSources = planes.size > 1 || entries.length > 1 || anyStale;
+			// Strip any producer-stamped `sources`/`stale` on the raw hit: the merge alone decides both,
+			// so a fresh sole survivor never leaks a stray shape the documented contract forbids.
+			const { sources: _straySources, stale: _strayStale, ...cleanHit } = hit;
 			return {
-				...(planes.size > 1 ? { ...hit, provenance: [...planes].sort().join(",") } : hit),
+				...(planes.size > 1 ? { ...cleanHit, provenance: [...planes].sort().join(",") } : cleanHit),
 				...(anyStale ? { stale: true } : {}),
 				...(withSources ? { sources: entries } : {}),
 			};
@@ -474,7 +488,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	let cacheStatus: ComposedRecall["cache"];
 	if (totalFailure && staleValue !== null) {
 		state = "degraded";
-		hits = staleValue.hits.map((hit) => ({ ...hit })).slice(0, limit);
+		hits = cloneRecall(staleValue).hits.slice(0, limit);
 		cacheStatus = "stale";
 		for (const reason of staleValue.degradedReasons) {
 			if (!degradedReasons.includes(reason)) degradedReasons.push(reason);
@@ -528,7 +542,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 
 	if (deps.cache !== null && state !== "error" && cacheStatus !== "stale") {
 		try {
-			await deps.cache.set(cacheKey, result, ttlS);
+			await deps.cache.set(cacheKey, cloneRecall(result), ttlS);
 		} catch {
 			// A failed write-back never changes the composed answer.
 		}

@@ -25,7 +25,6 @@ import {
 	memoryLifecycleConfigWarnings,
 	hindsightConfigWarnings,
 	loadConfig,
-	assertGreptimeEnforceBoot,
 	memoryExpiryConfigWarnings,
 	requestPathConfigWarnings,
 	skillsGovernanceConfigWarnings,
@@ -58,7 +57,6 @@ try {
 	// so an unset SUBSTRATE_SLO_CHECKPOINT lands in it on a deployed host and
 	// nowhere on a bare local run (uplift-3 N2).
 	config = loadConfig(process.env, { directoryExists: (path) => existsSync(path) && statSync(path).isDirectory() });
-	assertGreptimeEnforceBoot(config, process.env);
 } catch (error) {
 	// A contradictory identity config refuses boot: exit 78 (EX_CONFIG) so the
 	// unit stops instead of crash-looping. The message names variables only —

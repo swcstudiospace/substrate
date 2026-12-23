@@ -59,7 +59,7 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		const report = await evaluateGoldenRecall(port, { lightrag: 99 }, FIXTURES);
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
 		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 1, queries: 1 });
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
 	});
 
 	test("a plane failing mid-run preserves hits already observed and counts only queried fixtures", async () => {
@@ -71,7 +71,7 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		};
 		const report = await evaluateGoldenRecall(port, {}, FIXTURES);
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 1, expected: 2, queries: 2 });
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 1, expected: 1, queries: 1 });
 	});
 
 	test("a hung plane call times out and skips clean instead of blocking the eval", async () => {
@@ -167,7 +167,7 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		const report = await evaluateGoldenRecall(port, { lightrag: 99 }, FIXTURES);
 		expect(report.skippedPlanes).toEqual(["lightrag"]);
 		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
-		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 1, queries: 1 });
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
 		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(3);
 	});
 

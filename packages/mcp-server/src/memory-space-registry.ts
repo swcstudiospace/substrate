@@ -63,6 +63,8 @@ function derivedBankFor(surface: string, config: Pick<HindsightConfig, "bankPref
 export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	const empty: SpaceRegistry = { version: 1, mappings: [] };
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !("mappings" in raw)) return empty;
+	// A present version other than 1 is unsupported semantics: fail closed to empty rather than parse as v1.
+	if ("version" in raw && raw.version !== 1) return empty;
 	const rows: unknown = raw.mappings;
 	if (!Array.isArray(rows)) return empty;
 	const mappings: SpaceMapping[] = [];
@@ -115,7 +117,9 @@ export function driftReport(
 	const mismatched: SpaceDrift["mismatched"] = [];
 	const unmappedSurfaces: string[] = [];
 	for (const expected of derived.mappings) {
-		const found = bySurface.get(expected.surface);
+		// Report the first offending row, not the last-wins row, so a duplicate whose correct row
+		// follows a wrong one still localizes to the wrong bank/space instead of found == expected.
+		const found = registry.mappings.filter((row) => row.surface === expected.surface).find((row) => row.bank !== expected.bank || row.space !== expected.space) ?? bySurface.get(expected.surface);
 		if (found === undefined) {
 			unmappedSurfaces.push(expected.surface);
 		} else if (found.bank !== expected.bank || found.space !== expected.space) {
@@ -131,7 +135,7 @@ export function driftReport(
 	for (const surface of duplicateSurfaces) {
 		if (!mismatched.some((row) => row.surface === surface)) {
 			const expected = derived.mappings.find((row) => row.surface === surface);
-			const found = bySurface.get(surface);
+			const found = registry.mappings.filter((row) => row.surface === surface).find((row) => row.bank !== (expected?.bank ?? null) || row.space !== (expected?.space ?? null)) ?? bySurface.get(surface);
 			mismatched.push({ surface, expectedBank: expected?.bank ?? null, expectedSpace: expected?.space ?? null, foundBank: found?.bank ?? null, foundSpace: found?.space ?? "" });
 		}
 	}
