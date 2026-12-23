@@ -7057,8 +7057,8 @@ export class Substrate {
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
 					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.
-					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
-					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank })),
+					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id, id: entry.id })),
+					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank, id: hit.entry_id ?? hit.id })),
 					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
 				},
 			});

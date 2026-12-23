@@ -128,7 +128,7 @@ export interface ComposeRecallInput {
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale; a hit's own `lagMs` takes precedence over this plane value for that hit. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-78: the lag in ms above which a plane is stale; default {@link RECALL_STALE_LAG_MS}. */
+	/** XFD-78: the lag in ms above which a plane is stale; default {@link RECALL_STALE_LAG_MS}. `Infinity` disables stale detection. */
 	staleLagMs?: number;
 }
 
@@ -422,10 +422,22 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	}
 
 	// XFD-78: a stale plane (lag above threshold) is down-weighted before the merge and flagged in provenance.
-	const staleLagMs = input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0 ? input.staleLagMs : RECALL_STALE_LAG_MS;
+	// An infinite threshold disables stale detection; any other non-finite or negative value falls back to the default.
+	const staleLagMs =
+		input.staleLagMs === Number.POSITIVE_INFINITY
+			? Number.POSITIVE_INFINITY
+			: input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0
+				? input.staleLagMs
+				: RECALL_STALE_LAG_MS;
 	const isStalePlane = (hit: SourceHit): boolean => {
-		const lag = hit.lagMs ?? input.planeLagMs?.[hit.source];
-		return lag !== undefined && Number.isFinite(lag) && lag > staleLagMs;
+		if (staleLagMs === Number.POSITIVE_INFINITY) return false;
+		// A hit's finite (+Infinity included) lag wins; an unknown (NaN/-Infinity) per-hit lag falls through to the plane lag
+		// instead of shadowing it. A present-but-unknown lag with no usable fallback is stale, never silently fresh.
+		for (const lag of [hit.lagMs, input.planeLagMs?.[hit.source]]) {
+			if (lag === undefined || Number.isNaN(lag) || lag === Number.NEGATIVE_INFINITY) continue;
+			return lag > staleLagMs;
+		}
+		return hit.lagMs !== undefined || input.planeLagMs?.[hit.source] !== undefined;
 	};
 
 	// Dedup on the content-hash join key (XFD-77): sha256 of the normalized text — the same memory in

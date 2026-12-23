@@ -452,6 +452,72 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.sources?.map((entry) => entry.id)).toEqual([null, "idx-9"]);
 	});
 
+	test("F-1: same-plane duplicates with distinct ids keep both contributing ids", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [
+				{ ...hit("index", "c", "same text", 0.5), id: "idx-1" },
+				{ ...hit("index", "c", "same text", 0.6), id: "idx-2" },
+			],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.sources?.map((entry) => [entry.plane, entry.id])).toEqual([
+			["index", "idx-1"],
+			["index", "idx-2"],
+		]);
+	});
+
+	test("F-2: an infinite stale threshold disables stale detection", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			hindsight: async () => [{ ...hit("hindsight", "old", "old text", 0.8), lagMs: Number.POSITIVE_INFINITY }],
+		});
+		const result = await composeRecall(
+			{ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 10 * 86_400_000 }, staleLagMs: Number.POSITIVE_INFINITY },
+			deps,
+		);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.score).toBe(0.8);
+		expect(result.hits[0]?.stale).toBeUndefined();
+		expect(result.hits[0]?.sources).toBeUndefined();
+	});
+
+	test("F-2: infinite or unknown lag is stale, and a NaN per-hit lag falls through to the plane lag", async () => {
+		const composeWith = async (hindsightHit: SourceHit, planeLagMs?: number) => {
+			const { deps } = makeHarness({ withCache: false, hindsight: async () => [hindsightHit] });
+			return composeRecall(
+				{
+					query: QUERY,
+					space: SPACE,
+					surface: SURFACE,
+					...(planeLagMs !== undefined ? { planeLagMs: { hindsight: planeLagMs } } : {}),
+				},
+				deps,
+			);
+		};
+		// +Infinity per-hit lag is stale under the default threshold.
+		const infinite = await composeWith({ ...hit("hindsight", "c", "infinite lag", 0.8), lagMs: Number.POSITIVE_INFINITY });
+		expect(infinite.hits[0]?.score).toBeCloseTo(0.4);
+		expect(infinite.hits[0]?.stale).toBe(true);
+		// +Infinity plane lag is stale.
+		const planeInfinite = await composeWith(hit("hindsight", "c", "plane infinite lag", 0.8), Number.POSITIVE_INFINITY);
+		expect(planeInfinite.hits[0]?.stale).toBe(true);
+		// NaN per-hit lag does not shadow a fresh plane lag.
+		const nanFreshPlane = await composeWith({ ...hit("hindsight", "c", "nan hit fresh plane", 0.8), lagMs: Number.NaN }, 0);
+		expect(nanFreshPlane.hits[0]?.score).toBe(0.8);
+		expect(nanFreshPlane.hits[0]?.stale).toBeUndefined();
+		// NaN per-hit lag falls through to a stale plane lag.
+		const nanStalePlane = await composeWith({ ...hit("hindsight", "c", "nan hit stale plane", 0.8), lagMs: Number.NaN }, 2 * 86_400_000);
+		expect(nanStalePlane.hits[0]?.stale).toBe(true);
+		// Unknown lag with no usable fallback is stale, never silently fresh.
+		const nanAlone = await composeWith({ ...hit("hindsight", "c", "nan alone", 0.8), lagMs: Number.NaN });
+		expect(nanAlone.hits[0]?.score).toBeCloseTo(0.4);
+		expect(nanAlone.hits[0]?.stale).toBe(true);
+		const nanPlane = await composeWith(hit("hindsight", "c", "nan plane", 0.8), Number.NaN);
+		expect(nanPlane.hits[0]?.stale).toBe(true);
+	});
+
 	test("a sole fresh hit carrying an id has no sources[] (the pre-XFD shape for single-plane hits)", async () => {
 		const { deps } = makeHarness({
 			withCache: false,
