@@ -28,6 +28,7 @@ import { resolveBearer } from "../../cli/src/token.ts";
 import { redact } from "../../mcp-server/src/redact.ts";
 import type { EventInput } from "../../mcp-server/src/types.ts";
 import { HOOK_TIMEOUT_MS, postEvent } from "./emit.ts";
+import { GIT_DEADLINE_MS } from "./git-context.ts";
 
 export const TRANSCRIPTS_DIR = "/var/lib/substrate/transcripts/cursor";
 export const CURSOR_ROOT = "/root/.cursor";
@@ -312,7 +313,7 @@ async function readStdin(timeoutMs: number): Promise<string> {
 function originRepo(): string | undefined {
 	const named = process.env.SUBSTRATE_REPO?.trim();
 	if (named) return named;
-	const result = spawnSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" });
+	const result = spawnSync("git", ["remote", "get-url", "origin"], { encoding: "utf8", timeout: GIT_DEADLINE_MS });
 	if (result.status !== 0) return undefined;
 	return result.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
 }

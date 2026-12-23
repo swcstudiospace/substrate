@@ -95,7 +95,7 @@ export const LIGHTRAG_CIRCUIT_OPEN = "lightrag circuit open";
 /** The reason a transport failure becomes; an open breaker is named as such. */
 function unreachable(cause: unknown): string {
 	if (cause instanceof Error && cause.name === "BreakerOpenError") return LIGHTRAG_CIRCUIT_OPEN;
-	return `lightrag unreachable: ${String(cause instanceof Error ? cause.message : cause).slice(0, 200)}`;
+	return `lightrag unreachable: ${redact(String(cause instanceof Error ? cause.message : cause)).slice(0, 200)}`;
 }
 
 /**
@@ -848,7 +848,7 @@ function readPipeline(body: unknown): PipelineReading {
 	if (lower === "idle" || lower === "done" || lower === "completed" || lower === "success") return { kind: "idle" };
 	if (lower === "failed" || lower === "failure" || lower === "error") {
 		const message = readString(data, "message", "progress_msg", "error") ?? "";
-		return { kind: "failed", detail: `${lower}${message ? ` ${message.slice(0, 200)}` : ""}` };
+		return { kind: "failed", detail: `${lower}${message ? ` ${redact(message).slice(0, 200)}` : ""}` };
 	}
 	return { kind: "busy" };
 }

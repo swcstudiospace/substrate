@@ -1780,7 +1780,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
-	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);
+	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS?.trim() || Number.NaN);
 	const tokens = tokenConfig(env);
 	const docsWeight = loadDocsRetrievalWeight(env);
 	const desktopNames = (env.SUBSTRATE_DESKTOP_SURFACES ?? "")
@@ -1813,7 +1813,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		...readHandoffKeys(env),
 		leaseTtlSeconds: normalizeTtlSeconds(Number.isFinite(leaseTtl) ? leaseTtl : undefined),
 		host: env.SUBSTRATE_HOST?.trim() || "127.0.0.1",
-		port: Number(env.SUBSTRATE_PORT ?? 7410),
+		port: Number(env.SUBSTRATE_PORT?.trim() || 7410),
 		publicOrigin: (env.SUBSTRATE_PUBLIC_ORIGIN?.trim() || "https://substrate.swcstudio.space").replace(/\/+$/, ""),
 		greptime: greptimeUrl
 			? {

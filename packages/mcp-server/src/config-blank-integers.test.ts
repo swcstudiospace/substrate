@@ -1,0 +1,15 @@
+/** A variable set to blank reads as unset: a blank port must not bind a random one, and a blank TTL must not clamp to the floor. */
+import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
+
+describe("blank integer settings", () => {
+	test("a blank SUBSTRATE_PORT keeps the default port and a padded one parses", () => {
+		for (const blank of ["", "   "]) expect(loadConfig({ SUBSTRATE_PORT: blank }).port).toBe(7410);
+		expect(loadConfig({ SUBSTRATE_PORT: " 8123 " }).port).toBe(8123);
+	});
+
+	test("a blank SUBSTRATE_LEASE_TTL_SECONDS keeps the default TTL", () => {
+		const unset = loadConfig({}).leaseTtlSeconds;
+		expect(loadConfig({ SUBSTRATE_LEASE_TTL_SECONDS: " " }).leaseTtlSeconds).toBe(unset);
+	});
+});

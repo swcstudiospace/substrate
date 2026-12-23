@@ -710,7 +710,7 @@ async function auditRest(
 			// brief is the thing the mode exists to prevent. A fail-closed route is refused,
 			// because there the unrecorded write is the worse outcome; a fail-open route is
 			// served, with the fault on stderr where an operator sees it.
-			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${String(cause)}\n`);
+			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${redact(String(cause))}\n`);
 			const refused = auditMode(tool) === "fail-closed";
 			// The decision recorded is the decision taken. Counting a refused write as
 			// `allowed` made the audit-failure metric disagree with what the caller was
@@ -805,7 +805,7 @@ function sendLiveFault(res: ServerResponse, body: unknown, cause: unknown): void
 		return;
 	}
 	const correlationId = randomUUID();
-	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${String(cause)}\n`);
+	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${redact(String(cause))}\n`);
 	sendLiveRefusal(res, liveBatchRefusal(body, { error: "internal error", correlation_id: correlationId }));
 }
 
@@ -2712,7 +2712,7 @@ export function createHttpServer(
 			}
 			const correlationId = randomUUID();
 			process.stderr.write(
-				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${String(cause)}\n`,
+				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${redact(String(cause))}\n`,
 			);
 			if (!res.headersSent) sendJson(res, 500, { error: "internal error", correlation_id: correlationId });
 		}
