@@ -8555,8 +8555,7 @@ export class Substrate {
 		const seq = ++this.anchorGapSeq;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
 		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
-		// A clear takes effect at entry, not after waiting out an in-flight publish: bump the generation now so that publish cannot mark its gap announced afterwards, and clear the recorded gap even if a newer call supersedes this one.
-		if (alert === null && this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; }
+		// A clear takes effect only after waiting out any in-flight publish and only if this caller is still the latest (the seq check below): clearing at entry would wipe a gap a newer caller has since superseded this one to publish, causing a duplicate publish — or dropping the gap entirely if that newer caller is itself superseded before publishing.
 		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate from current state, so two gaps never publish concurrently and a failed in-flight publish is retried by the waiting caller instead of being reported from its snapshot.
 		while (this.anchorGapInFlight !== null) {
 			const inFlight = this.anchorGapInFlight;

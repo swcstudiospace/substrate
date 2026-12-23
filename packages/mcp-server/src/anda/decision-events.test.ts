@@ -54,6 +54,7 @@ describe("decision envelopes (XFD-69)", () => {
 		}
 	});
 	test("a null signer never confirms a read-back, even with a matching memo", async () => {
+		// A clean `ledgered` DecisionOutcome walks the operation machine to `success` (ledger-decision.ts statePathFor("succeed")): DecisionState and OperationState are different vocabularies, so the terminal path element is "success", not "ledgered".
 		const outcome: DecisionOutcome = { state: "ledgered", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "success"] };
 		expect(await decisionEnvelope(outcome, { signer: null, transactionMemo: async () => ({ memo: "anda:v1:d", payer: "anyone", payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1 }) })).toMatchObject({ subject: "fabric.anda.decision.failed", payload: { reason: "read-back-mismatch" } });
 	});
