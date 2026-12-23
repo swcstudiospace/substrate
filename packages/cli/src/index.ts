@@ -76,6 +76,7 @@ import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 import { runWarehouse } from "./warehouse.ts";
 import { runEvents } from "./events.ts";
+import { boundedGit } from "../../collectors/src/git-context.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
@@ -126,8 +127,8 @@ function timeout(): number {
 }
 
 function git(args: string[], cwd = process.cwd()): string {
-	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
-	return result.status === 0 ? result.stdout.trim() : "";
+	// Single bounded attempt in interactive paths: the 2s+4s retry would block up to 6s per call.
+	return boundedGit(args, { cwd, attempts: 1 }).stdout?.trim() ?? "";
 }
 
 /** owner/name from the origin remote, matching what ultrathink records. */
