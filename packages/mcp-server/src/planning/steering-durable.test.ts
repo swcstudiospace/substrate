@@ -886,7 +886,7 @@ describe("acknowledgement deadline", () => {
 		expect(await inbox.expireStale(T0 + 4 * TTL)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
 	});
 
-	test("a backwards clock step is within the read-back interval, so the log is not read on every pass", async () => {
+	test("a backwards clock step counts as the read-back interval elapsed, so closing is not delayed by the step", async () => {
 		let reads = 0;
 		const history: SteeringHistorySink = {
 			append: async () => {},
@@ -898,12 +898,96 @@ describe("acknowledgement deadline", () => {
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
 		await inbox.expireStale(T0 + TTL);
 		expect(reads).toBe(1);
+		// nowMs < lastReadBackMs: the interval is treated as elapsed and the log is read again this pass.
 		await inbox.expireStale(T0);
-		expect(reads).toBe(1);
-		await inbox.expireStale(T0 + TTL + 1);
-		expect(reads).toBe(1);
-		await inbox.expireStale(T0 + 2 * TTL);
 		expect(reads).toBe(2);
+		await inbox.expireStale(T0 + 1);
+		expect(reads).toBe(2);
+		await inbox.expireStale(T0 + TTL);
+		expect(reads).toBe(3);
+	});
+
+	test("the next page starts after the last cursor-valid row in returned order (not the page maximum), and a negative queuedAtMs row is never offered", async () => {
+		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
+		const appended: SteeringAuditEntry[] = [];
+		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
+			{
+				entries: [
+					{ directive: directive({ id: "d-3", createdAtMs: 3_000 }), queuedAtMs: T0 },
+					{ directive: directive({ id: "d-2", createdAtMs: 2_000 }), queuedAtMs: T0 },
+					{ directive: directive({ id: "d-4", createdAtMs: 4_000 }), queuedAtMs: -1 },
+				],
+				truncated: true,
+			},
+			{ entries: [], truncated: false },
+		];
+		const history: SteeringHistorySink = {
+			append: async (entry) => {
+				appended.push(entry);
+			},
+			readOpenDirectives: async (options): Promise<SteeringOpenReadResult> => {
+				reads.push(options);
+				return { ok: true, value: answers[reads.length - 1] ?? { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+
+		const first = await inbox.expireStale(T0 + TTL);
+		expect(first).toMatchObject({ expired: ["d-2", "d-3"], readBackTruncated: true });
+		expect(inbox.get("d-4")).toBeNull();
+		expect(appended.map((entry) => entry.directiveId)).not.toContain("d-4");
+
+		await inbox.expireStale(T0 + 2 * TTL);
+		// Last cursor-valid row is d-2 (d-3 at 3_000 is the maximum, d-4's queue time is invalid).
+		expect(reads[1]).toEqual({ limit: STEERING_READ_BACK_LIMIT, after: { createdAtMs: 2_000, directiveId: "d-2" } });
+	});
+
+	test("a read-back error resets the walk cursor, so the next walk restarts from the oldest instead of resuming mid-walk", async () => {
+		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
+		const held = directive({ id: "d-1" });
+		let call = 0;
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async (options): Promise<SteeringOpenReadResult> => {
+				reads.push(options);
+				call += 1;
+				if (call === 1) return { ok: true, value: { entries: [{ directive: held, queuedAtMs: T0 + TTL }], truncated: true } };
+				if (call === 2) return { ok: false, error: { code: "ECONNRESET" } };
+				return { ok: true, value: { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
+
+		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: null });
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackErrorCode: "ECONNRESET" });
+		await inbox.expireStale(T0 + 3 * TTL);
+		expect(reads[2]).toEqual({ limit: STEERING_READ_BACK_LIMIT });
+	});
+
+	test("the read-back fetch does not hold the inbox lock, so enqueue completes while a read is in flight", async () => {
+		let releaseRead: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			releaseRead = resolve;
+		});
+		let reads = 0;
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async (): Promise<SteeringOpenReadResult> => {
+				reads += 1;
+				await gate;
+				return { ok: true, value: { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+
+		const pass = inbox.expireStale(T0 + TTL);
+		// The fetch is in flight (outside the lock): an enqueue must not wait for it.
+		expect((await inbox.enqueue(directive({ id: "d-9" }))).ok).toBe(true);
+		releaseRead();
+		await pass;
+		expect(reads).toBe(1);
+		expect(inbox.get("d-9")?.state).toBe("queued");
 	});
 
 	test("a malformed read-back result is reported and the pass still closes what the inbox holds", async () => {

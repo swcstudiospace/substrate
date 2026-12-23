@@ -1,10 +1,10 @@
 {
-  "briefHash": "1bca9df97ce59f8d977ec1443bfc6cdc32e331c6de9448bb4a02f9dcd09f5f42",
+  "briefHash": "a94581e502b439e55cfab8097ae2d70888102f041b38551261b41b78d2b05407",
   "verdict": {
-    "briefHash": "1bca9df97ce59f8d977ec1443bfc6cdc32e331c6de9448bb4a02f9dcd09f5f42",
+    "briefHash": "a94581e502b439e55cfab8097ae2d70888102f041b38551261b41b78d2b05407",
     "repo": "swcstudiospace/substrate",
     "pr": 381,
-    "headSha": "a576e9d0ffa4312f783a316fdd8d2309f6ef0df1",
+    "headSha": "aa0200de675aed38bd4b5227bd6c581b8e81a840",
     "round": 2,
     "score": {
       "score": 4,
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798017068971,
-    "signature": "c9ffe8e7a767131e0e6c65d4e8f32d97ca6feb0af99fba7e90cfa0bfe40d0514"
+    "synthesisAt": 1798017339613,
+    "signature": "aa1a6f203671f5b5ebc14203758a94cc248a2f93ba9fc9756adc05ecda332228"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
-    "openNits": 0,
-    "minorDeduction": 1,
+    "openMajors": 4,
+    "openMinors": 3,
+    "openNits": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -210,16 +210,21 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering.ts|correctness|When a truncated page has no cursor advance (every row malformed, or the sink ignores `after`), `readBackCursor` stays o",
-      "packages/mcp-server/src/planning/steering.ts|runtime|The read-back throttle is `nowMs >= last && nowMs - last < interval`. If the clock moves backwards (`nowMs < last`), the",
-      "packages/mcp-server/src/planning/steering.ts|security|No exploitable chain requiring driver-verifiable corroboration was identified in this diff beyond the already-reported t"
+      "packages/mcp-server/src/planning/steering.ts|correctness|Any truncated-but-advancing page sets lastReadBackMs=nowMs and the next page is only read after min(10min, ttlMs). With ",
+      "packages/mcp-server/src/planning/steering.ts|correctness|Filter drops entries already in this.records and not-yet-due entries, then cursorAfter scans ALL entries including alrea",
+      "packages/mcp-server/src/planning/steering.ts|correctness|Negative queuedAtMs is accepted by the filter (Number.isSafeInteger only). nowMs - queuedAtMs >= ttlMs is then trivially",
+      "packages/mcp-server/src/planning/steering.ts|correctness|On truncated page with next===null, report.truncated=true and errorCode=READ_BACK_NO_CURSOR, cursor reset to null, but l",
+      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter picks the maximum (createdAtMs, directiveId) over the whole page, not the last entry in the sink's order. If",
+      "packages/mcp-server/src/planning/steering.ts|runtime|Throttle check `last !== null && nowMs - last < Math.min(...)`: if nowMs < last (clock backwards), nowMs-last is negativ",
+      "packages/mcp-server/src/planning/steering.ts|runtime|readBackOpenDirectives is called before collecting due records, and doRestore inside it mutates this.records. doRestore ",
+      "packages/mcp-server/src/planning/steering.ts|security|Security: read-back entries are offered to doRestore which re-validates, but filter uses wellFormedDirectiveId/entryQueu"
     ]
   },
   "perLens": [
@@ -260,7 +265,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-381-a576e9d0ffa4",
+    "runId": "ci-swcstudiospace/substrate-381-aa0200de675a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
