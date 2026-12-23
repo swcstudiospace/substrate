@@ -14,20 +14,21 @@
 #               (see docs/duet-surface.md), not only steering.
 #   --remove    revoke Duet's token and grants. Flags stay as they are.
 #
+# Run it from a clone root owns (see docs/duet-surface.md): a script in a
+# checkout the connector's account can write could be changed before sudo runs
+# it. For the same reason a deploy clones main afresh instead of using a
+# checkout.
+#
 # Tests point SUBSTRATE_ENV_FILE, SUBSTRATE_RELEASE_ROOT, SUBSTRATE_UNIT_FILE,
 # SUBSTRATE_HEALTH_URL, SUBSTRATE_DEPLOY_SCRIPT and PATH at stubs.
 set -euo pipefail
 
-SCRIPT_PATH=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
-SCRIPT_PATH="$SCRIPT_DIR/$(basename -- "$SCRIPT_PATH")"
-REPO=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
 ENV_FILE="${SUBSTRATE_ENV_FILE:-/etc/substrate/substrate.env}"
 RELEASE_ROOT="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}"
 UNIT_FILE="${SUBSTRATE_UNIT_FILE:-/etc/systemd/system/substrate-mcp.service}"
 HEALTH_URL="${SUBSTRATE_HEALTH_URL:-http://127.0.0.1:7410/healthz}"
 HEALTH_DEADLINE="${SUBSTRATE_HEALTH_DEADLINE:-30}"
-DEPLOY_SCRIPT="${SUBSTRATE_DEPLOY_SCRIPT:-$SCRIPT_DIR/deploy-release.sh}"
+SOURCE_URL="${SUBSTRATE_SOURCE_URL:-https://github.com/swcstudiospace/substrate.git}"
 UNIT=substrate-mcp.service
 TOKEN_NAME=SUBSTRATE_TOKEN_DUET
 TYPES_PATH=packages/mcp-server/src/types.ts
@@ -94,10 +95,13 @@ fi
 if [[ $owner_valid == 1 ]]; then
 	[[ ! -L $token_dir ]] || die "$token_dir is a symlink; refusing to use the token file through it"
 	[[ ! -L $(dirname -- "$token_dir") ]] || die "$(dirname -- "$token_dir") is a symlink; refusing to use the token file through it"
+	[[ ! -L $token_file ]] || die "$token_file is a symlink; refusing to use it"
+	[[ ! -e $token_file || -f $token_file ]] || die "$token_file is not a regular file; refusing to use it"
 fi
 
 backup=""
 committed=0
+deploy_work=""
 token_file_snapshot=0
 token_file_existed=0
 token_file_prior=""
@@ -116,8 +120,6 @@ as_owner() {
 
 # systemd EnvironmentFile accepts leading whitespace and an `export`
 # prefix; env_get and env_set must both recognise (and remove) those forms.
-env_assignment_re='^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*='
-
 # Last assignment wins, as in systemd. Surrounding quotes are dropped.
 env_get() {
 	local line value=""
@@ -161,7 +163,8 @@ snapshot_token_file() {
 	token_file_snapshot=1
 	if [[ -f $token_file ]]; then
 		token_file_existed=1
-		token_file_prior=$(cat -- "$token_file") || return 1
+		# Read as the owner, so root never copies out a file the owner cannot read.
+		token_file_prior=$(as_owner cat -- "$token_file") || return 1
 	fi
 }
 
@@ -181,6 +184,7 @@ restore_token_file() {
 rollback_on_exit() {
 	local status=$?
 	trap - EXIT
+	[[ -z $deploy_work ]] || rm -rf -- "$deploy_work"
 	if [[ $status -ne 0 && -n $backup && $committed != 1 ]]; then
 		local restored=1
 		restore_backup || { restored=0; printf '%s\n' "enable-duet: could not restore $backup to $ENV_FILE" >&2; }
@@ -285,46 +289,30 @@ release_has_duet() {
 	grep -q '^[[:space:]]*"duet",' "$RELEASE_ROOT/current/$TYPES_PATH" 2>/dev/null
 }
 
-validate_repo() {
-	local top origin_url
-	[[ -f $REPO/$TYPES_PATH && -f $REPO/infra/vps/deploy-release.sh ]] ||
-		die "$REPO is not a substrate checkout (missing expected files)"
-	[[ $SCRIPT_PATH == "$REPO/infra/vps/enable-duet.sh" ]] ||
-		die "this script is not $REPO/infra/vps/enable-duet.sh; run it from a substrate checkout, not a copy or symlink"
-	top=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse --show-toplevel 2>/dev/null) ||
-		die "$REPO is not a git checkout"
-	top=$(CDPATH='' cd -- "$top" && pwd) || die "$REPO is not a git checkout"
-	[[ $top == "$REPO" ]] ||
-		die "$REPO is not the top of its git checkout (top is $top); refusing to deploy it"
-	origin_url=$(as_owner git -c safe.directory="$REPO" -C "$REPO" remote get-url origin 2>/dev/null) ||
-		die "no origin remote in $REPO"
-	[[ $origin_url == *substrate* ]] ||
-		die "origin in $REPO ($origin_url) is not a substrate remote; refusing to deploy it"
-	[[ -f $DEPLOY_SCRIPT ]] || die "deploy script $DEPLOY_SCRIPT does not exist"
-}
-
+# Deploy from a clone this process owns, so root runs no git config, hook or
+# script that another account can write.
 deploy_main() {
-	local sha tag bun_bin existing
-	validate_repo
-	# The deploy script runs git as root against the owner's checkout.
-	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$REPO"
-	as_owner git -c safe.directory="$REPO" -C "$REPO" fetch -q origin main || die "could not fetch origin/main in $REPO"
-	sha=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse --verify 'origin/main^{commit}')
-	as_owner git -c safe.directory="$REPO" -C "$REPO" show "$sha:$TYPES_PATH" | grep -q '^[[:space:]]*"duet",' ||
+	local src sha tag bun_bin existing script
+	deploy_work=$(mktemp -d "${TMPDIR:-/tmp}/enable-duet.XXXXXX") || die "cannot make a temporary directory"
+	src="$deploy_work/src"
+	git clone -q "$SOURCE_URL" "$src" || die "could not clone $SOURCE_URL"
+	sha=$(git -C "$src" rev-parse --verify 'origin/main^{commit}') || die "no main branch at $SOURCE_URL"
+	git -C "$src" show "$sha:$TYPES_PATH" | grep -q '^[[:space:]]*"duet",' ||
 		die "origin/main does not have the duet surface yet; merge it first"
 	tag="release-$(date -u +%Y%m%d)-${sha:0:8}"
-	existing=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null || true)
+	existing=$(git -C "$src" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null) || existing=""
 	if [[ -n $existing ]]; then
 		[[ $existing == "$sha" ]] ||
 			die "tag $tag already exists at $existing, not at origin/main $sha; refusing to deploy the wrong release"
 	else
-		as_owner git -c safe.directory="$REPO" -C "$REPO" tag "$tag" "$sha"
+		git -C "$src" tag "$tag" "$sha" || die "could not tag $sha as $tag"
 	fi
 	bun_bin=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$UNIT_FILE" 2>/dev/null | head -n 1) || bun_bin=""
 	[[ -n $bun_bin && -x $bun_bin ]] && PATH="$(dirname -- "$bun_bin"):$PATH"
+	script="${SUBSTRATE_DEPLOY_SCRIPT:-$src/infra/vps/deploy-release.sh}"
 	say "deploying $tag (the release is older than the duet surface)"
-	SUBSTRATE_REPO="$REPO" SUBSTRATE_MAIN_REF=origin/main SUBSTRATE_RELEASE_ROOT="$RELEASE_ROOT" \
-		SUBSTRATE_DEPLOY_PREFLIGHT=enforce bash "$DEPLOY_SCRIPT" "$tag" || die "deploy failed; nothing else was changed"
+	SUBSTRATE_REPO="$src" SUBSTRATE_MAIN_REF=origin/main SUBSTRATE_RELEASE_ROOT="$RELEASE_ROOT" \
+		SUBSTRATE_DEPLOY_PREFLIGHT=enforce bash "$script" "$tag" || die "deploy failed; nothing else was changed"
 }
 
 restart_and_check() {
@@ -346,7 +334,7 @@ if [[ $mode != remove ]]; then
 		die "SUBSTRATE_PLANNING_STEERING_AUDIT_TABLE is not on in $ENV_FILE; steering writes would fail. See docs/live-steering.md"
 	# The server refuses to boot (exit 78) on a token naming no surface, so the
 	# release must know `duet` before the token is written.
-	release_has_duet || deploy_main
+	if ! release_has_duet; then deploy_main; fi
 	release_has_duet || die "the current release still lacks the duet surface"
 fi
 

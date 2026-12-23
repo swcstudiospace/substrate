@@ -6,18 +6,23 @@ with its own bearer. It runs no collector and projects no MCP config.
 
 ## Connect
 
-On the host, from a checkout of `main`:
+On the host, from a clone that root owns, so no other account can change the
+script before `sudo` runs it:
 
 ```
-sudo infra/vps/enable-duet.sh            # send notes (annotate, redirect)
-sudo infra/vps/enable-duet.sh --operator # also pause
-sudo infra/vps/enable-duet.sh --remove   # revoke
+sudo git clone https://github.com/swcstudiospace/substrate.git /root/substrate-duet
+sudo /root/substrate-duet/infra/vps/enable-duet.sh             # send notes (annotate, redirect)
+sudo /root/substrate-duet/infra/vps/enable-duet.sh --operator  # also pause
+sudo /root/substrate-duet/infra/vps/enable-duet.sh --remove    # revoke
 ```
 
-The script deploys `origin/main` first when the pinned release predates this
-surface (`deploy-release.sh` with its preflight enforced), mints
-`SUBSTRATE_TOKEN_DUET` in the server env file, writes the client copy to
-`~/.config/substrate/duet.token` (0600) for the account the connector runs as,
+`--user NAME` names the account the connector runs as; it defaults to the one
+that ran `sudo`.
+
+When the pinned release predates this surface the script first clones `main`
+into a temporary directory and deploys it with `deploy-release.sh`, preflight
+enforced. It then mints `SUBSTRATE_TOKEN_DUET` in the server env file, writes
+the client copy to `~/.config/substrate/duet.token` (0600) for that account,
 restarts `substrate-mcp` and checks health. A failed check restores the previous
 env file.
 

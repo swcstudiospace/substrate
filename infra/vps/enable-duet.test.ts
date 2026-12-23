@@ -30,7 +30,7 @@ function writeExec(path: string, body: string): void {
 	chmodSync(path, 0o755);
 }
 
-function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string; tagSha?: string; originHasDuet?: boolean; healthDeadline?: string } = {}): Harness {
+function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string; tagSha?: string; originHasDuet?: boolean; healthDeadline?: string; tagFails?: boolean } = {}): Harness {
 	const dir = mkdtempSync(join(tmpdir(), "enable-duet-"));
 	const bin = join(dir, "bin");
 	const home = join(dir, "home");
@@ -49,11 +49,12 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	writeExec(join(bin, "systemctl"), `#!/bin/sh\necho "systemctl $*" >>"${log}"\n`);
 	// `healthy` is a shell test: the health endpoint answers only while it holds.
 	writeExec(join(bin, "curl"), `#!/bin/sh\n${options.healthy ?? "true"}\n`);
-	// Order matters: show-toplevel before show, refs/tags before tag. Absent
-	// tagSha means the tag does not exist (rev-parse refs/tags exits 1);
-	// matching the fallback sha 111... exercises the existing-tag paths.
+	// Order matters: refs/tags before tag. Absent tagSha means the tag does not
+	// exist (rev-parse refs/tags exits 1); matching the fallback sha 111...
+	// exercises the existing-tag paths.
 	const refsTags = options.tagSha === undefined ? "exit 1" : `echo '${options.tagSha}'`;
-	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) ${refsTags} ;; *" tag "*) echo tagged ;; *show*) echo '${options.originHasDuet ? '\\t"duet",' : '\\t"zcode",'}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
+	const tagExit = options.tagFails ? "exit 1" : "exit 0";
+	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $*" >>"${log}"\ncase "$*" in "clone "*) exit 0 ;; *refs/tags*) ${refsTags} ;; *" tag "*) ${tagExit} ;; *show*) echo '${options.originHasDuet ? '\\t"duet",' : '\\t"zcode",'}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
 	writeExec(join(bin, "deploy-stub"), `#!/bin/sh\necho "deploy $*" >>"${log}"\n`);
 
 	const env = {
@@ -227,6 +228,32 @@ describe("enable-duet.sh", () => {
 		expect(done.status).toBe(0);
 		expect(readFileSync(h.log, "utf8")).toContain("runuser connector");
 		expect(statSync(h.tokenFile).mode & 0o777).toBe(0o600);
+	});
+
+	test("refuses a symlinked token file, so no root-readable file is copied out", () => {
+		const h = harness();
+		mkdirSync(join(h.dir, "home", ".config", "substrate"), { recursive: true });
+		symlinkSync(h.envFile, h.tokenFile);
+		const done = h.run();
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("is a symlink");
+		expect(readFileSync(h.envFile, "utf8")).toBe(BASE_ENV);
+	});
+
+	test("deploys from a fresh clone of main, never from a checkout", () => {
+		const h = harness({ releaseHasDuet: false, originHasDuet: true });
+		h.run();
+		const log = readFileSync(h.log, "utf8");
+		expect(log).toContain("git clone -q https://github.com/swcstudiospace/substrate.git");
+		expect(log).toContain("deploy release-");
+	});
+
+	test("a tag that cannot be created stops before the deploy", () => {
+		const h = harness({ releaseHasDuet: false, originHasDuet: true, tagFails: true });
+		const done = h.run();
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("could not tag");
+		expect(readFileSync(h.log, "utf8")).not.toContain("deploy release-");
 	});
 
 	test("refuses before any change when the steering audit table is off", () => {
