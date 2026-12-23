@@ -1052,7 +1052,8 @@ export function parseLedgerArgs(argv: readonly string[]): LedgerCommand {
 			known([]);
 			const hour = positional[0] ?? "";
 			const at = Date.parse(hour);
-			if (positional.length !== 1 || !/^\d{4}-\d{2}-\d{2}T\d{2}:00(:00(\.000)?)?Z$/.test(hour) || Number.isNaN(at)) {
+			// Date.parse rolls 31 February into March, so the parsed hour must read back as given.
+			if (positional.length !== 1 || !/^\d{4}-\d{2}-\d{2}T\d{2}:00(:00(\.000)?)?Z$/.test(hour) || Number.isNaN(at) || !new Date(at).toISOString().startsWith(hour.slice(0, 13))) {
 				throw new LedgerUsageError("hour-leaves needs one UTC hour start (YYYY-MM-DDTHH:00:00Z)");
 			}
 			return { command, hour: new Date(at).toISOString() };

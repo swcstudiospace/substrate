@@ -535,6 +535,8 @@ describe("the runner's grammar", () => {
 			["hour-leaves"],
 			["hour-leaves", "2026-12-20T00:30:00Z"],
 			["hour-leaves", "2026-12-20"],
+			["hour-leaves", "2026-02-31T00:00:00Z"],
+			["hour-leaves", "2026-12-20T24:00:00Z"],
 			["hour-leaves", "2026-12-20T00:00:00Z", "--json"],
 			["archive", "--out", ""],
 			["archive", "--out"],

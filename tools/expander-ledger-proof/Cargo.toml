@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 expander_compiler = { git = "https://github.com/PolyhedraZK/ExpanderCompilerCollection", rev = "14c605bbd1897006b8a9c3c6d4b40b1da8d47bb3" }
 circuit-std-rs = { git = "https://github.com/PolyhedraZK/ExpanderCompilerCollection", rev = "14c605bbd1897006b8a9c3c6d4b40b1da8d47bb3" }
+# Expander is named by branch because the compiler collection depends on it that way; naming a rev here would make
+# Cargo build a second copy of each crate. Cargo.lock pins the commit (01a35d89) and the Dockerfile builds --locked.
 arith = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
 expander_binary = { git = "https://github.com/PolyhedraZK/Expander", branch = "main", package = "bin" }
 gkr = { git = "https://github.com/PolyhedraZK/Expander", branch = "main" }
