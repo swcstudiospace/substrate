@@ -4052,6 +4052,18 @@ export class Substrate {
 	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
 		const continuum = this.continuum;
 		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
+		if (continuum?.mode === "enforce" && judged === null) {
+			const action = (input?.payload as Record<string, unknown> | null | undefined)?.["action"];
+			if (action === "loop.transition") {
+				let event: SubstrateEvent;
+				try {
+					event = normalizeEvent(input, null);
+				} catch {
+					event = input as unknown as SubstrateEvent;
+				}
+				return { event, stored: false, error: "continuum: unrecordable: a loop transition could not be judged" };
+			}
+		}
 		if (continuum === null || judged === null) return this.emitUngated(input, options);
 		if ("problem" in judged) return { event: judged.event, stored: false, error: judged.problem };
 		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
@@ -4071,7 +4083,7 @@ export class Substrate {
 		const runtime = new GpcRuntime({
 			mode: settings.mode,
 			history: async (graphId) => {
-				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES);
+				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true);
 				const column = normalizeIdentifier(graphId) ?? graphId;
 				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
 				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
@@ -4108,7 +4120,7 @@ export class Substrate {
 		return runtime;
 	}
 
-	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. The read first resyncs the graph, so a store lagging since a restart or a lost flow message heals on this read (ADR 0028). */
+	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. A pure read: it never resyncs, records, publishes, exports or alerts — a lagging or diverged store is reported, and the next stored transition (or an operator-triggered sync) heals it. */
 	async graphContinuum(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (this.continuum === null) return { status: 503, body: { ok: false, error: "continuum.disabled", problem: "the Graph Phase Continuum is off: set SUBSTRATE_GPC=shadow or enforce" } };
 		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "graph_id is required" } };
@@ -4116,8 +4128,6 @@ export class Substrate {
 		if (gate !== null) return { status: 403, body: gate.body };
 		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
 		try {
-			this.continuum.resync(graphId);
-			await this.continuum.idleGraph(graphId);
 			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId)), runtime: this.continuum.stats() } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };
@@ -4776,7 +4786,7 @@ export class Substrate {
 	}
 
 	/** Every event matching a column filter, oldest first, in keyset pages (at most `pages` of {@link MAX_QUERY_LIMIT}); `truncated` when there are more. */
-	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>, pages: number = Substrate.LOOP_HEALTH_PAGE): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
+	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>, pages: number = Substrate.LOOP_HEALTH_PAGE, probeExactCap: boolean = false): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
 		const greptime = this.greptime;
 		if (greptime === null) throw new Error("the ledger is not configured");
 		const events: SubstrateEvent[] = [];
@@ -4788,7 +4798,9 @@ export class Substrate {
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
 			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };
 		}
-		// Exactly `pages` full pages may be the whole history: probe one row past the cap before declaring truncation.
+		// Default callers keep the at-cap signal (truncated at exactly `pages` full pages, as before this probe existed).
+		// Only a caller that opts in probes one row past the cap: exactly `pages` full pages may be the whole history.
+		if (!probeExactCap) return { events, truncated: true };
 		if (after === undefined) return { events, truncated: false };
 		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after });
 		return { events, truncated: extra.length > 0 };
@@ -5972,11 +5984,21 @@ export class Substrate {
 			const run = () => this.appendBatch(greptime, gated, sessions, batchKey);
 			return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
 		};
-		return this.continuumGatedBatch(inputs, writeBatch);
+		const batchReceipts = new Map<string, Set<string>>();
+		inputs.forEach((input, index) => {
+			if ((input?.payload as Record<string, unknown> | null | undefined)?.["action"] === "loop.transition") return;
+			const gid = normalizeIdentifier(input?.graph_id);
+			if (gid === null) return;
+			const ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
+			const refs = batchReceipts.get(gid) ?? new Set<string>();
+			refs.add(ref);
+			batchReceipts.set(gid, refs);
+		});
+		return this.continuumGatedBatch(inputs, writeBatch, batchReceipts);
 	}
 
 	/** ADR 0028 enforce: every transition of the batch is checked, per graph and in order, before any of it is written. */
-	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>): Promise<EmitBatchResult> {
+	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>, batchReceipts?: ReadonlyMap<string, ReadonlySet<string>>): Promise<EmitBatchResult> {
 		const continuum = this.continuum;
 		if (continuum?.mode !== "enforce") return write(inputs);
 		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
@@ -6000,7 +6022,7 @@ export class Substrate {
 		if (byGraph.size === 0) return write(inputs);
 		const checked = async (): Promise<EmitBatchResult> => {
 			for (const [graphId, items] of byGraph) {
-				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate));
+				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate), batchReceipts?.get(graphId));
 				if (refused === null) continue;
 				const index = items[refused.index]?.index ?? 0;
 				return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: ${refused.code}: ${refused.detail}; nothing was written`, failed_index: index };

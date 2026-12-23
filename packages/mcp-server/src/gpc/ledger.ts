@@ -76,7 +76,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		async heads(graphId) {
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, node_seq) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+			// Head by writer time, not the stored node_seq alone: an inserted transition renumbers the fold, so a shifted
+			// tail row keeps its old node_seq and can share the maximum with an inserted record. (at, node_seq, id) breaks
+			// that tie toward the tail, whose transition is later in writer order; count(*) is the true sequence length.
+			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, node_seq, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

@@ -183,7 +183,7 @@ export class GpcRuntime {
 	 * may be recorded. A candidate is refused when adding it produces a refusal the history did not have, its own or a
 	 * recorded transition it would invalidate. A candidate already stored is a replay.
 	 */
-	async refusal(graphId: string, candidates: readonly GpcTransition[]): Promise<GpcRefused | null> {
+	async refusal(graphId: string, candidates: readonly GpcTransition[], batchReceipts?: ReadonlySet<string>): Promise<GpcRefused | null> {
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.refuse(0, "ledger-unavailable", `the continuum ledger did not answer (${heads.reason}); phase work waits until it does`);
 		let history: GpcHistory;
@@ -195,6 +195,8 @@ export class GpcRuntime {
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
 		const stored = new Set(history.transitions.map((transition) => transition.key));
 		const resolved = await this.resolve(graphId, [...history.transitions, ...candidates]);
+		// Receipts an atomic batch writes before its landing resolve for that landing, though not yet stored.
+		if (batchReceipts !== undefined) for (const ref of batchReceipts) resolved.add(ref);
 		const ordered = orderTransitions(history.transitions);
 		// Incremental folding (one actor per node) is valid only while each candidate follows its node's tail in
 		// writer order; an out-of-order candidate falls back to refolding, which re-sorts.

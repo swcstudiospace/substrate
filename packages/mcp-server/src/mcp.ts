@@ -4565,9 +4565,9 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 			title: "A graph's Graph Phase Continuum state",
 			description:
 				"ADR 0028: each node's kernel state (proposed, active, gated, held, landed) folded from its stored loop transitions, the state a held node resumes to, the transitions the machine refused, " +
-				"and whether the Databend ledger and the JetStream flow agree with that history (agreed, lagging, diverged, unavailable). Answers `continuum.disabled` while SUBSTRATE_GPC is off. Not side-effect free: the read resyncs the graph first, so a lagging store is healed (records appended, flow published, spans exported, divergence alerts emitted).",
+				"and whether the Databend ledger and the JetStream flow agree with that history (agreed, lagging, diverged, unavailable). Answers `continuum.disabled` while SUBSTRATE_GPC is off. A read: it records, publishes, exports and alerts nothing; a lagging store is reported as lagging, not healed.",
 			inputSchema: { graph_id: z.string() },
-			annotations: { readOnlyHint: false, idempotentHint: true },
+			annotations: { readOnlyHint: true, idempotentHint: true },
 		},
 		async (args) => {
 			const reply = await substrate.graphContinuum(callerSurface, args);

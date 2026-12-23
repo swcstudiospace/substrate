@@ -437,7 +437,15 @@ export async function connectNatsPort(options: {
 			return deliveries;
 		},
 		lastOnSubject: async (subject) => {
-			const stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+			let stored: Awaited<ReturnType<typeof jsm.streams.getMessage>>;
+			try {
+				stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+			} catch (cause) {
+				// JetStream answers a missing last-by-subject message with an API error, not null: that is "no message".
+				const detail = cause !== null && typeof cause === "object" ? `${String((cause as { code?: unknown }).code ?? "")} ${String((cause as { description?: unknown }).description ?? "")} ${cause instanceof Error ? cause.message : String(cause)}` : String(cause);
+				if (/10037|no messages?|not found|no such/i.test(detail)) return null;
+				throw cause;
+			}
 			return stored === null ? null : stored.string();
 		},
 		probe: async () => {

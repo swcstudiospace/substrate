@@ -1,6 +1,7 @@
 /** SUBSTRATE_GPC through the real emit paths: FakeLedger as Greptime, a fake Databend endpoint as the continuum ledger. */
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../config.ts";
+import { deriveBatchEventId } from "../event.ts";
 import type { GreptimeClient } from "../greptime.ts";
 import { Substrate } from "../service.ts";
 import { FakeLedger } from "../session-rollback.testkit.ts";
@@ -55,6 +56,25 @@ describe("enforce", () => {
 		const bad = { ...move("n4", "PHASE_QUEUED", "PHASE_DISCUSSED"), surface: "no-such-surface" as never };
 		expect(await substrate.emitBatch([move("n4", "PHASE_QUEUED", "PHASE_DISCUSSED"), bad], "gpc-batch-0002")).toMatchObject({ ok: false, failed_index: 1, problem: expect.stringContaining("continuum: unrecordable") });
 		expect(ledger.events).toHaveLength(0);
+	});
+
+	test("a single emit of a loop transition the gate cannot judge is refused and stores nothing", async () => {
+		const { substrate, ledger } = world("enforce");
+		const bad = { ...move("n5", "PHASE_QUEUED", "PHASE_DISCUSSED"), surface: "no-such-surface" as never };
+		expect(await substrate.emit(bad)).toMatchObject({ stored: false, error: expect.stringContaining("continuum: unrecordable") });
+		expect(ledger.events).toHaveLength(0);
+		await substrate.stopContinuum();
+	});
+
+	test("a batch whose receipt precedes its landing lands atomically", async () => {
+		const { substrate, ledger } = world("enforce");
+		const activate = move("n6", "PHASE_QUEUED", "PHASE_EXECUTING");
+		const receipt: EventInput = { surface: "omp", kind: "note", summary: "tests passed", session_id: "s-gpc", graph_id: GRAPH, payload: {} };
+		const receiptId = deriveBatchEventId("omp", "s-gpc", "gpc-batch-0003", 1);
+		const landing = move("n6", "PHASE_EXECUTING", "PHASE_AUDITED", [`event:${receiptId}`]);
+		expect(await substrate.emitBatch([activate, receipt, landing], "gpc-batch-0003")).toMatchObject({ ok: true });
+		expect(ledger.events).toHaveLength(3);
+		await substrate.stopContinuum();
 	});
 
 	test("a transition that would be stored without its fields is refused", async () => {
