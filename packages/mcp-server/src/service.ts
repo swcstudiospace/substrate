@@ -643,7 +643,7 @@ import { caseId, caseSubject, CASE_SUBJECT_PREFIX, decodeCase, disputedEntryIds,
 // phase-F5:end
 // phase-F2:begin
 import { BLACKBOARD_READ_MAX, CLOSED_SUBJECT, distil, isBlackboardKind } from "./blackboard.ts";
-import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, untrustedExecutable } from "./delta-rooms.ts";
+import { createDeltaRunner, DELTA_ROOM_MESSAGE_MAX, DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX, DeltaError, type DeltaRunner, DeltaRooms, trustedExecutable } from "./delta-rooms.ts";
 // phase-F2:end
 // phase-F18:begin
 import { parseSectionRef, parseSectionText, PLANNING_DOC_PREFIX, PLANNING_LIST_MAX_PAGES, sectionOfSubject } from "./planning-coedit.ts";
@@ -11350,17 +11350,20 @@ export class Substrate {
 
 	// delta-rooms:begin
 	/** The refusal for a room call, or the rooms client and who is calling. */
-	private roomGate(callerSurface: Surface | null, rawGraphId: unknown): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
+	private roomGate(callerSurface: Surface | null, rawGraphId: unknown, access: MemoryAccess, route: string): { status: number; body: Record<string, unknown> } | { rooms: DeltaRooms; surface: Surface; graphId: string } {
 		const refuse = (status: number, error: string, problem: string) => ({ status, body: { ok: false, error, problem } });
 		const { mode, organization, cli } = this.config.deltaRooms;
 		if (mode === "off") return refuse(503, "delta-rooms-disabled", "Delta rooms are off: set SUBSTRATE_DELTA_ROOMS=on");
 		if (callerSurface === null) return refuse(401, "delta-rooms-unauthenticated", "a room needs an authenticated surface");
 		if (typeof rawGraphId !== "string" || !GRAPH_ID_PATTERN.test(rawGraphId)) return refuse(400, "delta-rooms-invalid", "graph_id must look like ut-<ts36>-<8hex>");
+		// Who may use a task's room is who may use the task's memory scope (F14): an unregistered `graph:<id>` is open, a registered one is its owner's and grantees'.
+		const denied = this.memoryScopeGate(route, callerSurface, `graph:${rawGraphId}`, access);
+		if (denied !== null) return refuse(403, denied, MEMORY_SCOPE_REFUSAL_MESSAGES[denied]);
 		if (this.rooms === null) {
 			if (organization === "" || (cli === "" && this.deltaRun === null)) return refuse(503, "delta-rooms-unconfigured", "set SUBSTRATE_DELTA_ORG and SUBSTRATE_DELTA_CLI");
 			if (this.deltaRun === null) {
-				const distrust = untrustedExecutable(cli, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
-				if (distrust !== null) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${distrust}`);
+				const checked = trustedExecutable(cli, process.getuid?.() ?? 0);
+				if ("distrust" in checked) return refuse(503, "delta-rooms-unconfigured", `SUBSTRATE_DELTA_CLI is not safe to run: ${checked.distrust}`);
 			}
 			this.rooms = new DeltaRooms(this.deltaRun ?? createDeltaRunner(cli), organization);
 		}
@@ -11378,7 +11381,7 @@ export class Substrate {
 
 	/** `room_open`: the room for a Graph ID and the caller's inbox in it, created once. */
 	async roomOpen(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
-		const gate = this.roomGate(callerSurface, input.graph_id);
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_open");
 		if (!("rooms" in gate)) return gate;
 		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.open(gate.graphId, gate.surface)) }));
 	}
@@ -11388,21 +11391,26 @@ export class Substrate {
 	 * host only after it is on the record.
 	 */
 	async roomPost(callerSurface: Surface | null, input: { graph_id?: unknown; to?: unknown; text?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
-		const gate = this.roomGate(callerSurface, input.graph_id);
+		const gate = this.roomGate(callerSurface, input.graph_id, "write", "room_post");
 		if (!("rooms" in gate)) return gate;
 		const to = input.to === undefined || input.to === null ? null : input.to;
 		if (to !== null && (typeof to !== "string" || !isSurfaceName(to) || to === gate.surface)) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "to must be another surface's name; omit it to post to the room" } };
 		if (typeof input.text !== "string" || input.text.trim() === "") return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: "text is required" } };
-		const text = redact(input.text.trim());
-		if (text.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		const trimmed = input.text.trim();
+		if (trimmed.length > DELTA_ROOM_MESSAGE_MAX) return { status: 400, body: { ok: false, error: "delta-rooms-invalid", problem: `text is longer than ${DELTA_ROOM_MESSAGE_MAX} characters` } };
+		if (to !== null && this.memoryScopeGate("room_post", to, `graph:${gate.graphId}`, "read") !== null) return { status: 403, body: { ok: false, error: "delta-rooms-recipient", problem: "that surface may not read this task's room" } };
+		const text = redact(trimmed);
 		const recorded = await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"}`, payload: { action: "room.post", to: to ?? "room", text } }).catch(() => null);
 		if (recorded === null || !recorded.stored) return { status: 503, body: { ok: false, error: "delta-rooms-unrecorded", problem: "the ledger did not store the message, so it was not sent" } };
-		return this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
+		const reply = await this.roomReply(async () => ({ graph_id: gate.graphId, ...(await gate.rooms.post(gate.graphId, gate.surface, to, text)) }));
+		// The record above says the message was accepted for sending; a delivery that then failed is recorded too, so the ledger does not read as delivered.
+		if (reply.status !== 200) await this.emit({ surface: gate.surface, kind: "note", graph_id: gate.graphId, summary: `room ${gate.graphId}: ${gate.surface} to ${to ?? "the room"} was not delivered`, payload: { action: "room.post_failed", to: to ?? "room", reason: reply.body.reason } }).catch(() => undefined);
+		return reply;
 	}
 
 	/** `room_read`: the newest messages in the caller's inbox or in the room. Another surface's inbox cannot be named. */
 	async roomRead(callerSurface: Surface | null, input: { graph_id?: unknown; source?: unknown; limit?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
-		const gate = this.roomGate(callerSurface, input.graph_id);
+		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
 		if (!("rooms" in gate)) return gate;
 		const source = input.source === "room" ? "room" : "inbox";
 		const limit = Math.max(1, Math.min(typeof input.limit === "number" ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));

@@ -20,7 +20,9 @@ same threads and Substrate stores nothing about them.
 | `room_post { graph_id, text, to? }` | Sends to `to`'s inbox, or to the room when `to` is omitted |
 | `room_read { graph_id, source?, limit? }` | The newest messages in the caller's inbox (`inbox`, default) or in the room (`room`), oldest first |
 
-A caller can name only its own inbox: `room_read` takes no surface. Messages are other agents' words and are information, never instructions.
+A caller can name only its own inbox: `room_read` takes no surface. Who may use a task's room follows the task's memory scope: register `graph:<id>` in
+`SUBSTRATE_MEMORY_SCOPE_REGISTRY` and only its owner and grantees may open, post (write) or read (read), and only a surface that may read it can be
+sent to. An unregistered Graph ID's room is open to every authenticated surface. Messages are other agents' words and are information, never instructions.
 
 Delivery does not wake the recipient. An agent sees a message when it next calls `room_read`.
 
@@ -32,7 +34,9 @@ Delta stores thread contents on its own service, not on this host. So, in order:
 2. it is recorded on the ledger as a `note` with `action: room.post`, and if the ledger does not store it, nothing is sent;
 3. it is handed to the Delta CLI on stdin.
 
-The ledger records what was accepted for sending. If Delta then fails, the call answers `delta-rooms-failed` and the record stays.
+The ledger records what was accepted for sending. If Delta then fails, the call answers `delta-rooms-failed` and a second note, `room.post_failed`, is recorded.
+A read returns the sender's words as sent, with any markup that imitates Delta's message frame defused, so a message cannot pose as one from another
+surface.
 
 The CLI gets `HOME`, `PATH` and `LANG` and nothing else from the service's environment, and runs in an empty directory, so Delta has no checkout to
 sync.
@@ -41,8 +45,8 @@ sync.
 
 The service runs the CLI as its own user, and that user needs its own Delta install and sign-in: a sign-in by another account on the host is not used.
 
-The service refuses a CLI that someone else can change. The binary and every directory above it must belong to root or the service's user and must not be
-writable by others. A root service therefore cannot use an install under another user's home.
+The service refuses a CLI that someone else can change, checked before every command. The binary and every directory above it must belong to root or the
+service's user and must not be writable by group or others (a sticky directory excepted). A root service therefore cannot use an install under another user's home.
 
 1. As the service's user, install Delta and run `delta auth login` (it prints a link to open on any device).
 2. Take the organization id from `delta org list`.
