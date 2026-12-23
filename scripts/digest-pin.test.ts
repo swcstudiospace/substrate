@@ -84,7 +84,7 @@ function filesUnder(dir: string): string[] {
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
 export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
-	const assignments: Array<{ name: string; ref: string; fallback?: string }> = [];
+	const assignments: Array<{ name: string; ref: string; fallback: string | undefined }> = [];
 	const dockerImageVars = new Set<string>();
 	const noteImageVar = (value: string) => {
 		for (const m of refFromValue(value).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) if (m[1]) dockerImageVars.add(m[1]);
