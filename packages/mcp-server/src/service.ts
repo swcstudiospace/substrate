@@ -36,7 +36,7 @@ import {
 } from "@substrate/observability";
 import { createTraceExporter } from "./observe.ts";
 import { createGpcFlow } from "./gpc/flow.ts";
-import { judgeTransition } from "./gpc/gate.ts";
+import { couldBeLoopTransition, judgeTransition } from "./gpc/gate.ts";
 import { createGpcLedger } from "./gpc/ledger.ts";
 import { type GpcTransition, transitionFromPayload } from "./gpc/machine.ts";
 import { GpcRuntime } from "./gpc/runtime.ts";
@@ -210,7 +210,7 @@ import { planRetention, type RetentionPlan, windowDaysFor } from "./retention-pl
 import { defectPayload, gateFinding, gateRefuses, gateRefusalText, gateScan } from "./event-gate.ts";
 // phase-G13:end
 // phase-G16:begin
-import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN, TYPED_FIELDS_MARKER, typedFieldsOf } from "./event.ts";
+import { deriveBatchEventId, IDEMPOTENCY_KEY_PATTERN, isLoopTransition, TYPED_FIELDS_MARKER, typedFieldsOf } from "./event.ts";
 import { loopHealthCard, steeringReceiptCard } from "./ui-cards.ts";
 // phase-G16:end
 import { checkIdempotencyKey, checkReplayTs, compareToAnchoredHead, eventHash, headRecordsFromLeaves, IDEMPOTENCY_PAYLOAD_KEY, IdempotencyRefusal, InvalidEventError, inChainOrder, isUnchainedHtilEmission, normalizeEvent, normalizeIdentifier, planningIngestTrigger as planningEventTrigger, scopeRepoId, stampCorrelation, verifyChain, type SteeringSession, type StoredLeaf } from "./event.ts";
@@ -4053,8 +4053,7 @@ export class Substrate {
 		const continuum = this.continuum;
 		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
 		if (continuum?.mode === "enforce" && judged === null) {
-			const action = (input?.payload as Record<string, unknown> | null | undefined)?.["action"];
-			if (action === "loop.transition") {
+			if (couldBeLoopTransition(input)) {
 				let event: SubstrateEvent;
 				try {
 					event = normalizeEvent(input, null);
@@ -4083,7 +4082,7 @@ export class Substrate {
 		const runtime = new GpcRuntime({
 			mode: settings.mode,
 			history: async (graphId) => {
-				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true);
+				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, false);
 				const column = normalizeIdentifier(graphId) ?? graphId;
 				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
 				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
@@ -4791,18 +4790,21 @@ export class Substrate {
 		if (greptime === null) throw new Error("the ledger is not configured");
 		const events: SubstrateEvent[] = [];
 		let after: { ts: string; id: string } | undefined;
+		let rawAfter: { ts: string; id: string } | undefined;
 		for (let page = 0; page < pages; page++) {
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
 			for (const row of rows) events.push(rowToEvent(row));
 			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
 			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };
+			// The probe below must not round the cursor through milliseconds: rows sharing the truncated ts could be skipped, reading as a complete history. Probe from the row's raw ts/id instead.
+			rawAfter = { ts: String(tail["ts"]), id: String(tail["id"]) };
 		}
 		// Default callers keep the at-cap signal (truncated at exactly `pages` full pages, as before this probe existed).
 		// Only a caller that opts in probes one row past the cap: exactly `pages` full pages may be the whole history.
 		if (!probeExactCap) return { events, truncated: true };
-		if (after === undefined) return { events, truncated: false };
-		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after });
+		if (rawAfter === undefined) return { events, truncated: true };
+		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after: rawAfter });
 		return { events, truncated: extra.length > 0 };
 	}
 
@@ -5986,10 +5988,21 @@ export class Substrate {
 		};
 		const batchReceipts = new Map<string, Set<string>>();
 		inputs.forEach((input, index) => {
-			if ((input?.payload as Record<string, unknown> | null | undefined)?.["action"] === "loop.transition") return;
-			const gid = normalizeIdentifier(input?.graph_id);
-			if (gid === null) return;
-			const ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
+			if (isLoopTransition(input) || couldBeLoopTransition(input)) return;
+			// Key and ref must match what appendBatch will store, not the caller's raw fields: normalize a snapshot
+			// exactly as the write path does and read the stored graph_id, surface and session from it.
+			let gid: string | null;
+			let ref: string;
+			try {
+				const stored = normalizeEvent(structuredClone(input), null);
+				gid = stored.graph_id;
+				if (gid === null) return;
+				ref = `event:${deriveBatchEventId(String(stored.surface), stored.session_id, batchKey, index)}`;
+			} catch {
+				gid = normalizeIdentifier(input?.graph_id);
+				if (gid === null) return;
+				ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
+			}
 			const refs = batchReceipts.get(gid) ?? new Set<string>();
 			refs.add(ref);
 			batchReceipts.set(gid, refs);
@@ -6007,10 +6020,9 @@ export class Substrate {
 		for (const [index, input] of inputs.entries()) {
 			const judged = judgeTransition(input);
 			if (judged === null) {
-				// Fail closed: a loop transition the gate could not judge (normalization threw, or the raw shape
-				// was not recognized) must never ride a batch whose other transitions were checked.
-				const action = (input?.payload as Record<string, unknown> | null | undefined)?.["action"];
-				if (action === "loop.transition") return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: unrecordable: a loop transition could not be judged; nothing was written`, failed_index: index };
+				// Fail closed: a loop transition the gate could not judge (normalization threw, or normalization
+				// would classify it differently from the raw payload) must never ride a batch whose other transitions were checked.
+				if (couldBeLoopTransition(input)) return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: unrecordable: a loop transition could not be judged; nothing was written`, failed_index: index };
 				continue;
 			}
 			if ("problem" in judged) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${judged.problem}; nothing was written`, failed_index: index };

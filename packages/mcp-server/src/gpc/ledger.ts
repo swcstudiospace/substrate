@@ -21,7 +21,8 @@ export interface GpcLedger {
 	ensure(): Promise<GpcStoreAnswer<void>>;
 	/** Appends the records not yet stored and answers the ids of the new ones. */
 	append(records: readonly GpcRecord[]): Promise<GpcStoreAnswer<string[]>>;
-	heads(graphId: string): Promise<GpcStoreAnswer<Map<string, GpcHead>>>;
+	/** `ensure: false` is the read-only form: it never creates the database or table, so a report cannot write. */
+	heads(graphId: string, options?: { readonly ensure?: boolean }): Promise<GpcStoreAnswer<Map<string, GpcHead>>>;
 }
 
 const COLUMNS = ["id", "graph_id", "node_id", "node_seq", "event", "from_state", "to_state", "origin", "evidence_ref", "at", "source_key", "recorded_at"] as const;
@@ -73,13 +74,16 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id))) return { ok: true, value: [] };
 			return written;
 		},
-		async heads(graphId) {
-			const prepared = await ensure();
-			if (!prepared.ok) return prepared;
-			// Head by writer time, not the stored node_seq alone: an inserted transition renumbers the fold, so a shifted
-			// tail row keeps its old node_seq and can share the maximum with an inserted record. (at, node_seq, id) breaks
-			// that tie toward the tail, whose transition is later in writer order; count(*) is the true sequence length.
-			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, node_seq, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+		async heads(graphId, options) {
+			if (options?.ensure !== false) {
+				const prepared = await ensure();
+				if (!prepared.ok) return prepared;
+			}
+			// Head by writer time, not the stored node_seq: an inserted transition renumbers the fold, so a shifted
+			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
+			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
+			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
+			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

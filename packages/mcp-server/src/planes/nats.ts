@@ -442,8 +442,11 @@ export async function connectNatsPort(options: {
 				stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
 			} catch (cause) {
 				// JetStream answers a missing last-by-subject message with an API error, not null: that is "no message".
-				const detail = cause !== null && typeof cause === "object" ? `${String((cause as { code?: unknown }).code ?? "")} ${String((cause as { description?: unknown }).description ?? "")} ${cause instanceof Error ? cause.message : String(cause)}` : String(cause);
-				if (/10037|no messages?|not found|no such/i.test(detail)) return null;
+				// Error shapes vary by client/server version (numeric or string code, apiCode/errCode/status fields, casing), so collect every field that can carry the miss signal before deciding.
+				const fields = cause !== null && typeof cause === "object" ? cause as Record<string, unknown> : {};
+				const detail = [fields["code"], fields["apiCode"], fields["errCode"], fields["api_code"], fields["status"], fields["description"], fields["message"], fields["name"], cause instanceof Error ? cause.message : String(cause)].map((value) => String(value ?? "")).join(" ");
+				const code = fields["code"] ?? fields["apiCode"] ?? fields["errCode"];
+				if (code === 10037 || String(code) === "10037" || fields["status"] === 404 || /10037|no (?:further )?messages?|no message|not found|no such|does not exist|message[^\n]{0,40}not found|404|empty stream/i.test(detail)) return null;
 				throw cause;
 			}
 			return stored === null ? null : stored.string();

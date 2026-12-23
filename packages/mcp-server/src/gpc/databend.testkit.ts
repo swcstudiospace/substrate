@@ -1,7 +1,7 @@
 /** A fake Databend HTTP endpoint that keeps the continuum ledger's rows, so the real client and ledger run over it. */
 
 export function fakeDatabend() {
-	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string }>();
+	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string }>();
 	const statements: string[] = [];
 	const state = { down: false };
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
@@ -12,16 +12,16 @@ export function fakeDatabend() {
 		statements.push(sql);
 		if (sql.startsWith("SELECT id FROM")) return reply(["id"], [...rows.keys()].filter((id) => sql.includes(`'${id}'`)).map((id) => [id]));
 		if (sql.startsWith("INSERT INTO")) {
-			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)',/g)) {
-				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = ""] = match;
-				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at });
+			for (const match of sql.matchAll(/\('((?:[^'\\]|\\.)*)', '([^']*)', '([^']*)', (\d+), '[^']*', '[^']*', '([^']*)', (?:NULL|'[^']*'), (?:NULL|'[^']*'), '([^']*)', '([^']*)',/g)) {
+				const [, id = "", graph_id = "", node_id = "", seq = "0", to_state = "", at = "", source_key = ""] = match;
+				rows.set(id, { graph_id, node_id, node_seq: Number(seq), to_state, at, source_key });
 			}
 			return reply([], []);
 		}
-		if (sql.includes("arg_max(to_state, at, node_seq, id)")) {
+		if (sql.includes("arg_max(to_state, at, source_key, id)")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
 			const heads = new Map<string, { count: number; key: string; to_state: string }>();
-			const keyOf = (id: string, row: { at: string; node_seq: number }) => `${row.at}\0${String(row.node_seq).padStart(12, "0")}\0${id}`;
+			const keyOf = (id: string, row: { at: string; source_key: string }) => `${row.at}\0${row.source_key}\0${id}`;
 			for (const [id, row] of rows) {
 				if (row.graph_id !== graph) continue;
 				const head = heads.get(row.node_id);

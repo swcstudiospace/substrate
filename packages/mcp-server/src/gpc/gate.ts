@@ -8,14 +8,39 @@ import { type GpcTransition, transitionFromPayload } from "./machine.ts";
 
 export type GpcJudged = { event: SubstrateEvent; graphId: string; candidate: GpcTransition } | { event: SubstrateEvent; problem: string };
 
-/** Null for an input that is not a loop transition, or that the door refuses anyway (its own refusal answers the caller). */
+/** Whether an input could be (or become, under normalization) a loop transition, even when its raw action does not say so exactly. Fail-closed classification for the enforce path: judgeTransition returning null must never be the only evidence that an event is not a transition. */
+export function couldBeLoopTransition(input: EventInput): boolean {
+	const payload = (input as EventInput | null | undefined)?.payload;
+	if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) return isLoopTransition(input);
+	try {
+		if (isLoopTransition(input)) return true;
+	} catch {
+		return true;
+	}
+	const action = (payload as Record<string, unknown>)["action"];
+	if (typeof action === "string" && action.trim().toLowerCase() === "loop.transition") return true;
+	try {
+		const snapshot = structuredClone(input);
+		if (isLoopTransition(snapshot)) return true;
+		const stored = normalizeEvent(snapshot, null);
+		if (isLoopTransition(stored as unknown as EventInput)) return true;
+	} catch {
+		// An unreadable snapshot falls through to the shape check below.
+	}
+	const record = payload as Record<string, unknown>;
+	const has = (field: string) => record[field] !== undefined && record[field] !== null && record[field] !== "";
+	const transitionShaped = has("node_id") && has("from_state") && has("to_state") && has("idempotency_key") && (has("seq") || has("wall_ts"));
+	return transitionShaped && (typeof action !== "string" || action.trim() === "" || action.trim().toLowerCase().includes("transition"));
+}
+
+/** Null for an input that is not a loop transition. A transition that cannot be normalized is unrecordable, never unjudged. */
 export function judgeTransition(input: EventInput): GpcJudged | null {
 	if (!isLoopTransition(input)) return null;
 	let event: SubstrateEvent;
 	try {
 		event = normalizeEvent(input, null);
 	} catch {
-		return null;
+		return { event: input as unknown as SubstrateEvent, problem: "continuum: unrecordable: a loop transition could not be judged" };
 	}
 	const candidate = transitionFromPayload(event.payload);
 	if (candidate === null) return { event, problem: "continuum: unrecordable: the stored event would not carry a readable transition (oversized payload or unreadable wall_ts)" };

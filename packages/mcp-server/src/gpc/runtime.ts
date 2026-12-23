@@ -354,7 +354,8 @@ export class GpcRuntime {
 			if (fold !== undefined) fold.refusals.push(refusal);
 			else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
 		}
-		const heads = await this.deps.ledger.heads(graphId);
+		// Read-only: never create the ledger's database/table from a report, and never sync, record, publish or alert here.
+		const heads = await this.deps.ledger.heads(graphId, { ensure: false });
 		const nodes: GpcNodeReport[] = [];
 		for (const fold of [...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id))) {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };

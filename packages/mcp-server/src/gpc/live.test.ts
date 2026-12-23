@@ -41,7 +41,8 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			const heads = await ledger.heads(`${RUN}.g/1`);
 			expect(heads.ok && [...heads.value].sort()).toEqual([["n'1", { node_seq: 2, state: "held" }], ["n2", { node_seq: 2, state: "landed" }]]);
 		} finally {
-			expect((await client.query(`DROP DATABASE IF EXISTS ${database}`, 30_000)).ok).toBe(true);
+			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
+			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
 		}
 	}, 120_000);
 });
