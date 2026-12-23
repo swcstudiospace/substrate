@@ -70,7 +70,7 @@ export async function productionUses(root: string = ROOT): Promise<string[]> {
 	const found: string[] = [];
 	for await (const path of new Bun.Glob("packages/**/*.ts").scan({ cwd: root })) {
 		if (path.includes("node_modules/") || path.endsWith(".test.ts") || path.endsWith("/flag-registry.ts")) continue;
-		if (/SUBSTRATE_SPACETIME|(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'][^"']*spacetime/i.test(readFileSync(join(root, path), "utf8"))) found.push(path);
+		if (/SUBSTRATE_SPACETIME|(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`][^"'`]*spacetime/i.test(readFileSync(join(root, path), "utf8"))) found.push(path);
 	}
 	return found.sort();
 }
@@ -103,8 +103,8 @@ export function judgeSpike(inputs: SpikeInputs): { criteria: CriterionResult[]; 
 	return { criteria, verdict: criteria.every((row) => row.result === "pass") ? "go" : "no-go" };
 }
 
-export async function renderReport(): Promise<string> {
-	const judged = judgeSpike({ converges: await mirrorConverges(new FixtureMirror()), productionUses: (await productionUses()).length, cloudP50Ms: null, monthlyUsd: null });
+export async function renderReport(root: string = ROOT): Promise<string> {
+	const judged = judgeSpike({ converges: await mirrorConverges(new FixtureMirror()), productionUses: (await productionUses(root)).length, cloudP50Ms: null, monthlyUsd: null });
 	const report = {
 		version: 1,
 		generatedBy: "bun scripts/spacetime-spike.ts",
@@ -126,7 +126,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2), env:
 		process.stderr.write("SUBSTRATE_SPACETIME: only off is supported; the spike has no live adapter and nothing was contacted\n");
 		return 2;
 	}
-	const text = await renderReport();
+	const text = await renderReport(root);
 	const path = join(root, REPORT_PATH);
 	if (!argv.includes("--check")) {
 		writeFileSync(path, text);

@@ -10,6 +10,7 @@ import { SQL } from "bun";
 import type { EndpointClass } from "../db-endpoints.ts";
 import { IndexStore, indexPoolSettingsFromEnv, indexSqlOptions } from "../index-store.ts";
 import { CloudPlane } from "./cloud.ts";
+// readOnlySql is exported for the plane's own transaction wrapper below.
 import { PlaneArgumentError, type PlaneBreakerSettings, type PlaneCallResult } from "./plane-kit.ts";
 
 /** A statement or client call the read copy refuses to send. Names the rule, never the statement. */
@@ -25,7 +26,10 @@ const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|trun
 
 /** Accepts one `SELECT` or `WITH` statement made of plain reads. Fails closed: text it cannot tokenise simply (escape strings, dollar quotes) is refused. */
 export function assertIndexRead(text: string): void {
-	if (/\be'|\$[a-z_]*\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
+	if (/\be'|\$([a-z_][a-z0-9_]*)?\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
+	// Quoted identifiers still resolve as names in Postgres, so a refused word inside them is checked before they are stripped.
+	const quoted = [...text.replace(/'(?:[^']|'')*'/g, " ").matchAll(/"((?:[^"]|"")*)"/g)].map((match) => (match[1] ?? "").replace(/""/g, '"')).join(" ");
+	if (REFUSED_WORDS.test(quoted)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
 	const bare = text.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ").trim().replace(/;\s*$/, "");
 	if (!/^(select|with)\b/i.test(bare)) throw new CloudWriteRefused("a statement must start with SELECT or WITH");
 	if (bare.includes(";")) throw new CloudWriteRefused("one statement at a time");
@@ -44,8 +48,9 @@ export function readOnlySql(sql: SQL): SQL {
 	return new Proxy(sql, {
 		apply(target, self, args: unknown[]) {
 			const first = args[0];
-			// A tagged template carries `raw`; anything else is Bun's value helper (`sql(list)`), which sends nothing by itself.
+			// A tagged template carries `raw`; a direct string call sends that string as the statement. Anything else is Bun's value helper (`sql(list)`), which sends nothing by itself.
 			if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
+			else if (typeof first === "string") assertIndexRead(first);
 			return Reflect.apply(target, self, args);
 		},
 		get(target, property) {

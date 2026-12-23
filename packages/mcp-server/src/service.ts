@@ -64,7 +64,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import type { DbPlane, EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -2646,11 +2646,11 @@ export class Substrate {
 		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
 		const localWarehouse = createDatabendClient(config.databend, { fetch: this.databendFetch });
 		const hosted = config.cloudPlanes.databend;
-		if (config.databend !== null && hosted !== null && hosted.mode !== "off") {
-			const { timeoutMs } = config.databend;
+		if (hosted !== null && hosted.mode !== "off") {
+			const timeoutMs = config.databend?.timeoutMs ?? DEFAULT_DATABEND_TIMEOUT_MS;
 			// The twin has its own breaker in the CloudPlane below. Behind the local databend gate, its failures would open the
 			// local breaker and shed the fallback reads during the very outage they cover.
-			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: stores?.databendCloudFetch ?? fetch });
+			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend ?? { database: DEFAULT_DATABEND_DATABASE, timeoutMs }), { fetch: stores?.databendCloudFetch ?? fetch });
 			// Shadow constructs the plane too, probe-only: it is probed and reported, but reads stay local until enforce.
 			this.databendCloud = new CloudPlane({
 				name: "databend-cloud",
@@ -16366,12 +16366,13 @@ export class Substrate {
 		};
 		const planes = {} as SubstrateHealth["planes"];
 		for (const plane of PLANES) {
-			planes[plane] = { ok: ok[plane], breaker: plane === "cache" ? withholdCloudError(breakers[plane], this.config.dbEndpoints.classes.dragonfly) : breakers[plane], lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
+			const planeClass = plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : undefined;
+			planes[plane] = { ok: ok[plane], breaker: withholdCloudError(breakers[plane], planeClass), lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
 		}
 		const eventsWritable = this.eventsWritableOf(greptimeReading);
 		const databendBreaker = withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend);
 		const databendSeen = this.databendClient.snapshot();
-		const andaBreaker = this.planes.gate("anda").breaker?.snapshot() ?? null;
+		const andaBreaker = withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda);
 		const andaSeen = this.andaClient.snapshot();
 		return {
 			index,
@@ -16873,7 +16874,7 @@ export class Substrate {
 					// G47: counts from the last corpus neardup comparison; null until one runs.
 					lastNeardup: this.lastNeardup,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
-					breakers: { ...this.planes.snapshots(), tei: this.planes.gate("tei").breaker?.snapshot() ?? null, anda: this.planes.gate("anda").breaker?.snapshot() ?? null, databend: this.planes.gate("databend").breaker?.snapshot() ?? null },
+					breakers: { ...this.planes.snapshots(), tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei), anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda), databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend) },
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
 					memoryExpiry: { mode: this.config.memoryExpiry, expiredServedInLastBrief: this.lastExpiredMemoryLines },
 				};

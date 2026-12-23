@@ -1054,7 +1054,7 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 
 /** The hosted twin's reach (XFD-25): needs the mode on and an accepted URL. Throws naming variables only. */
 export function databendCloudConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig {
-	const hosted = loadCloudPlaneSettings(env, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES)).databend;
+	const hosted = loadCloudPlaneSettings(env, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
 	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
 	const { database, timeoutMs } = databendReachFromEnv(env);
 	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };

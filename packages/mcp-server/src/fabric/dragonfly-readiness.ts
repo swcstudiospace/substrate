@@ -300,7 +300,10 @@ export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
 
 /** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. */
 export function counterInvariant(infoMemory: string | null): CounterInvariant {
-	const policy = infoFields(infoMemory, ["maxmemory_policy"]).get("maxmemory_policy");
+	const fields = infoFields(infoMemory, ["maxmemory_policy", "cache_mode"]);
+	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says.
+	if (fields.get("cache_mode") === "cache") return "evicts-counters";
+	const policy = fields.get("maxmemory_policy");
 	if (policy === undefined || policy === "") return "unproven";
 	return policy === "noeviction" || policy.startsWith("volatile-") ? "proven" : "evicts-counters";
 }

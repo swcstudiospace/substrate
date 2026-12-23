@@ -3044,7 +3044,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		const teiClass = classifyEndpoint("tei", teiUrl, allow);
+		refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
+		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
 			throw new ConfigError(
@@ -3055,7 +3056,8 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow);
+		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
+		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {
 			throw new ConfigError(

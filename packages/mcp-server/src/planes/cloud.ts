@@ -38,17 +38,25 @@ export class CloudPlane extends PlaneCore {
 	/** Every call and probe goes through here, so the reason always belongs to the last outcome. A thrown `TimeoutError` reads as a timeout. */
 	protected override async run<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
 		let timedOut = false;
-		const result = await super.run(async () => {
-			try {
-				return await work();
-			} catch (cause) {
-				timedOut = cause instanceof Error && cause.name === "TimeoutError";
-				throw cause;
-			}
-		}, ms);
-		if (result.ok) this.lastFailure = null;
-		else if (result.outcome === "failed") this.lastFailure = timedOut ? "timeout" : result.reason;
-		return result;
+		// PlaneCore may settle by racing its own deadline without the work ever throwing, so the deadline is watched here too.
+		const timer = setTimeout(() => {
+			timedOut = true;
+		}, ms ?? this.deadlineMs);
+		try {
+			const result = await super.run(async () => {
+				try {
+					return await work();
+				} catch (cause) {
+					timedOut = cause instanceof Error && cause.name === "TimeoutError";
+					throw cause;
+				}
+			}, ms);
+			if (result.ok) this.lastFailure = null;
+			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" ? "timeout" : result.reason;
+			return result;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	read<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
@@ -79,6 +87,7 @@ export async function readPlaced<T>(input: { dataClass: DataClass; plane: CloudP
 	if (route.stores[0] === plane.store) {
 		const answer = await input.cloud();
 		if (answer.ok) return answer.value;
+		plane.revive();
 	} else if (state !== "ok") plane.revive();
 	return input.local();
 }

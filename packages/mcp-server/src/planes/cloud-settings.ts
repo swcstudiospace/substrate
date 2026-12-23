@@ -22,14 +22,14 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
 }
 
 /** Throws {@link PlaneConfigError} naming the variable only. */
-export function loadCloudPlaneSettings(env: Record<string, string | undefined>, suffixes: CloudSuffixes): CloudPlaneSettings {
+export function loadCloudPlaneSettings(env: Record<string, string | undefined>, suffixes: CloudSuffixes, options: { allowEnforceWithoutLocal?: boolean | undefined } = {}): CloudPlaneSettings {
 	const indexUrl = env.SUBSTRATE_INDEX_CLOUD_URL?.trim();
 	if (indexUrl && !/^postgres(ql)?:\/\//i.test(indexUrl)) throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL must be a postgres:// URL");
 	if (indexUrl && !env.SUBSTRATE_PG_URL?.trim()) throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL needs SUBSTRATE_PG_URL: the hosted index is a read copy and falls back to the local one");
 	const mode = parsePlaneMode("SUBSTRATE_DATABEND", env.SUBSTRATE_DATABEND);
 	const databendUrl = env.DATABEND_CLOUD_URL?.trim().replace(/\/+$/, "") ?? "";
 	if (mode !== "off" && !/^https?:\/\//i.test(databendUrl)) throw new PlaneConfigError("DATABEND_CLOUD_URL must be an http(s) URL while SUBSTRATE_DATABEND is not off");
-	if (mode === "enforce" && !env.DATABEND_URL?.trim()) throw new PlaneConfigError("SUBSTRATE_DATABEND=enforce needs DATABEND_URL: the hosted warehouse falls back to the local one");
+	if (mode === "enforce" && !env.DATABEND_URL?.trim() && !options.allowEnforceWithoutLocal) throw new PlaneConfigError("SUBSTRATE_DATABEND=enforce needs DATABEND_URL: the hosted warehouse falls back to the local one");
 	return {
 		index: indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null,
 		databend:

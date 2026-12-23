@@ -79,9 +79,8 @@ function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
-	const names = [...url.searchParams.keys()].map((name) => name.toLowerCase());
-	const modes = url.searchParams.getAll("sslmode");
-	return names.filter((name) => /^ssl[-_]?mode$/.test(name)).length === 1 && modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
+	const modes = [...url.searchParams.entries()].filter(([name]) => /^ssl[-_]?mode$/i.test(name)).map(([, value]) => value.toLowerCase());
+	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }
 
 /** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). A Postgres `host`/`hostaddr` query value names the peer too, so it is matched as well. */

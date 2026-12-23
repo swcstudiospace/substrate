@@ -95,7 +95,14 @@ function openReader(plane: LocalPlane, url: string): { read: () => Promise<unkno
 		return { read: () => redis.get("xfd131:absent"), close: async () => redis.close() };
 	}
 	const target = new URL(url);
-	const authorization = `Basic ${Buffer.from(`${decodeURIComponent(target.username) || "root"}:${decodeURIComponent(target.password)}`).toString("base64")}`;
+	const decode = (value: string): string => {
+		try {
+			return decodeURIComponent(value);
+		} catch {
+			return value;
+		}
+	};
+	const authorization = `Basic ${Buffer.from(`${decode(target.username) || "root"}:${decode(target.password)}`).toString("base64")}`;
 	return {
 		read: async () => {
 			const response = await fetch(`${target.origin}/v1/query/`, { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify({ sql: "SELECT 1" }), signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
@@ -106,12 +113,24 @@ function openReader(plane: LocalPlane, url: string): { read: () => Promise<unkno
 	};
 }
 
-export async function sampleReads(read: () => Promise<unknown>, count: number, now: () => number = () => performance.now()): Promise<number[]> {
-	for (let i = 0; i < WARMUP; i++) await read();
+export async function sampleReads(read: () => Promise<unknown>, count: number, now: () => number = () => performance.now(), timeoutMs: number = READ_TIMEOUT_MS): Promise<number[]> {
+	const boundedRead = async (): Promise<unknown> => {
+		const work = Promise.resolve().then(read);
+		work.catch(() => {});
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([work, new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(() => reject(new Error("read timed out")), timeoutMs);
+			})]);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	for (let i = 0; i < WARMUP; i++) await boundedRead();
 	const taken: number[] = [];
 	for (let i = 0; i < count; i++) {
 		const started = now();
-		await read();
+		await boundedRead();
 		taken.push(now() - started);
 	}
 	return taken;
@@ -140,14 +159,15 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 	for (const plane of LOCAL_PLANES) {
 		const url = urls[plane];
 		if (url === undefined) continue;
-		const reader = openReader(plane, url);
+		let reader: ReturnType<typeof openReader> | undefined;
 		try {
+			reader = openReader(plane, url);
 			samples[plane] = await sampleReads(reader.read, count);
 		} catch {
 			process.stderr.write(`${plane} did not answer; nothing was recorded\n`);
 			return 1;
 		} finally {
-			await reader.close();
+			await reader?.close();
 		}
 	}
 	const text = `${JSON.stringify(buildBaseline(samples, new Date().toISOString().slice(0, 10)), null, "\t")}\n`;
