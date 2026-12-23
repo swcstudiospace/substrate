@@ -84,7 +84,7 @@ function filesUnder(dir: string): string[] {
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
 export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
-	const assignments: Array<{ name: string; ref: string }> = [];
+	const assignments: Array<{ name: string; ref: string; fallback?: string }> = [];
 	const dockerImageVars = new Set<string>();
 	const noteImageVar = (value: string) => {
 		for (const m of refFromValue(value).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) if (m[1]) dockerImageVars.add(m[1]);
@@ -93,7 +93,7 @@ export function imageReferences(text: string): string[] {
 	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
 		if (line.startsWith("#") || line.startsWith("//")) continue;
-		for (const dockerRun of line.matchAll(/\bdocker\s+run\b/g)) {
+		for (const dockerRun of line.matchAll(/\bdocker\s+(?:container\s+)?run\b/g)) {
 			// Each `docker run` on a chained line (`;`, `&&`, `||`, `|`) is its own run: its first positional is its image, even when bare.
 			const segment = line.slice(dockerRun.index + dockerRun[0].length).split(/;|&&|\|\||\|/)[0] ?? "";
 			let seenPositional = false;
@@ -110,8 +110,8 @@ export function imageReferences(text: string): string[] {
 					i += 1;
 					continue;
 				}
-				// Remaining flags are boolean (`--rm`, `-d`) or `--flag=value`: neither consumes the first-positional slot nor the next token. Value-taking flags are in NON_IMAGE_FLAGS above.
-				if (raw === "--" || raw.startsWith("--") || /^-[A-Za-z]+$/.test(raw)) continue;
+				// Remaining flags are boolean (`--rm`, `-d`), `--flag=value`, or attached shorthand (`-p8080:80`, `-eFOO=bar`): neither consumes the first-positional slot nor the next token. Value-taking flags are in NON_IMAGE_FLAGS above.
+				if (raw === "--" || raw.startsWith("--") || /^-[A-Za-z]/.test(raw)) continue;
 				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) { seenPositional = true; continue; }
 				const ref = raw;
 				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); noteImageVar(ref); seenPositional = true; continue; }
@@ -129,10 +129,10 @@ export function imageReferences(text: string): string[] {
 		const assignment = line.match(/^(?:(?:ARG|ENV)\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.+)$/);
 		if (assignment?.[1] && assignment[2]) {
 			const ref = refFromValue(assignment[2]);
-			assignments.push({ name: assignment[1], ref });
-			// `NAME="${NAME:-literal}"` ships `literal` unless the operator overrides it, so the literal is inventoried too: the gate checks what the repo installs by default.
 			const fallback = cleanToken(assignment[2]).match(/^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}\s"']+)\}$/)?.[1];
-			if (fallback && IMAGE_TOKEN.test(fallback) && /[:@]/.test(fallback.split("/").pop() ?? "") && (/image/i.test(assignment[1]) || fallback.includes("/"))) refs.add(fallback);
+			assignments.push({ name: assignment[1], ref, fallback });
+			// `NAME="${NAME:-literal}"` ships `literal` unless the operator overrides it, so the literal is inventoried too: the gate checks what the repo installs by default. An image-named variable inventories its untagged literal too (`IMAGE="${IMAGE:-myreg/app}"`); a non-image name needs a tagged slash path, so file/model defaults stay out.
+			if (fallback && IMAGE_TOKEN.test(fallback) && !/:\d+:\d+/.test(fallback) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(fallback) && (/image/i.test(assignment[1]) || (/[:@]/.test(fallback.split("/").pop() ?? "") && fallback.includes("/")))) refs.add(fallback);
 			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
 			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
 			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
@@ -158,8 +158,20 @@ export function imageReferences(text: string): string[] {
 	}
 	// A variable used as the `docker run` image is inventoried at its literal assignment, in any image shape
 	// (bare, untagged slash, or tagged without a slash), even when the name does not say "image".
-	for (const { name, ref } of assignments) {
-		if (!dockerImageVars.has(name) || !ref || ref.startsWith("/") || ref.startsWith(".") || ref.startsWith("$") || ref.startsWith("-")) continue;
+	// Passthroughs resolve transitively (`payload=attacker/image` -> `image_var=${payload}` -> `docker run $image_var`).
+	for (let changed = true; changed; ) {
+		changed = false;
+		for (const { name, ref } of assignments) {
+			if (!dockerImageVars.has(name)) continue;
+			for (const m of ref.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+				if (m[1] && !dockerImageVars.has(m[1])) { dockerImageVars.add(m[1]); changed = true; }
+			}
+		}
+	}
+	for (const { name, ref, fallback } of assignments) {
+		if (!dockerImageVars.has(name)) continue;
+		if (fallback && IMAGE_TOKEN.test(fallback) && !/:\d+:\d+/.test(fallback) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(fallback)) refs.add(fallback);
+		if (!ref || ref.startsWith("/") || ref.startsWith(".") || ref.startsWith("$") || ref.startsWith("-")) continue;
 		if (!IMAGE_TOKEN.test(ref) || /:\d+:\d+/.test(ref) || /^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) continue;
 		refs.add(ref);
 	}
@@ -319,6 +331,20 @@ describe("digest-pin inventory (XFD-87)", () => {
 	test("a systemd template unit name is not an image reference", () => {
 		expect(imageReferences("OnFailure=substrate-alert@%n.service")).toEqual([]);
 		expect(imageReferences("PAYLOAD=attacker/image@sha256:abc")).toContain("attacker/image@sha256:abc");
+	});
+
+	test("an untagged self-default and a transitive lowercase passthrough are inventoried", () => {
+		expect(imageReferences('IMAGE="${IMAGE:-myreg/app}"')).toContain("myreg/app");
+		expect(imageReferences("payload=attacker/image\nimage_var=${payload}\ndocker run ${image_var}")).toContain("attacker/image");
+		expect(imageReferences('payload="${payload:-attacker/image}"\nimage_var=${payload}\ndocker run $image_var')).toContain("attacker/image");
+	});
+
+	test("docker container run and attached shorthand flags do not hide the image", () => {
+		expect(imageReferences("docker container run myreg/app")).toContain("myreg/app");
+		expect(imageReferences("docker container run evilbare")).toContain("evilbare");
+		expect(imageReferences("docker run -p8080:80 myimage")).toContain("myimage");
+		expect(imageReferences("docker run -eFOO=bar myimage")).toContain("myimage");
+		expect(imageReferences("docker container run -p8080:80 evilbare")).toContain("evilbare");
 	});
 
 	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {
