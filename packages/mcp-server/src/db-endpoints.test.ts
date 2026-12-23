@@ -6,7 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
-import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow } from "./db-endpoints.ts";
+import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 const NONE = parseProxyAllow(undefined);
@@ -152,6 +152,21 @@ describe("the cloud-tls class (XFD-21)", () => {
 		for (const [plane, url, cloud, endpointClass] of matrix) {
 			expect({ url, cloud: cloudEndpoint(url, CLOUD), endpointClass: classifyEndpoint(plane, url, NONE, CLOUD) }).toEqual({ url, cloud, endpointClass });
 		}
+	});
+
+	test("a multi-host or %2c authority still matches a listed cloud suffix as plaintext (F-1/F-6)", () => {
+		expect(cloudEndpoint("postgres://a.db.example.test,127.0.0.1/db", CLOUD)).toBe("plaintext");
+		expect(cloudEndpoint("postgres://127.0.0.1%2ca.db.example.test/db", CLOUD)).toBe("plaintext");
+		expect(cloudEndpoint("postgres://127.0.0.1,evil.other.test/db", CLOUD)).toBeNull();
+	});
+
+	test("a Postgres redirect is exempt from boot refusal only when its target is provably loopback (F-23)", () => {
+		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?hostaddr=127.0.0.1")).toBe(true);
+		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?host=localhost")).toBe(true);
+		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?port=9999")).toBe(true);
+		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?hostaddr=a.db.example.test")).toBe(false);
+		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?host=127.0.0.1&service=x")).toBe(false);
+		expect(pgRedirectTargetsLoopback("postgres://elsewhere.test/db?port=9999")).toBe(false);
 	});
 
 	test("a Postgres host redirect is not loopback, and a cloud hostaddr is plaintext cloud", () => {

@@ -199,6 +199,20 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 		expect(Object.keys(buildFabricStatus(await gatherFabricFacts(substrate.fabricSources())))).not.toContain("cloud");
 	});
 
+	test("a refused cloud statement falls back locally in a placed read, and proxy metadata does not leak (F-2/F-24)", async () => {
+		const port = fakePort([CLOUD_GRAPH]);
+		const plane = new TimescaleCloudPlane({ port, endpointClass: "loopback" });
+		await plane.probe();
+		const read = () => readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex((copy) => copy.setGraphStatus("g", "done")), local: async () => [LOCAL_GRAPH] });
+		expect(await read()).toEqual([LOCAL_GRAPH]);
+		const { readOnlySql } = await import("./timescale-cloud.ts");
+		const secret = recordingSql([], []) as unknown as Record<string, unknown>;
+		Object.assign(secret, { url: "postgres://u:zq-pass-sentinel@x/db", options: { password: "zq-pass-sentinel" } });
+		const proxied = readOnlySql(secret as never) as unknown as Record<string, unknown>;
+		expect(proxied.url).toBeUndefined();
+		expect(proxied.options).toBeUndefined();
+	});
+
 	test("an empty copy is not up, so it cannot hide the local rows", async () => {
 		const plane = new TimescaleCloudPlane({ port: fakePort([]), endpointClass: "loopback" });
 		expect((await plane.probe()).ok).toBe(false);

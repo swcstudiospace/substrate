@@ -86,7 +86,7 @@ if (counterRefusal !== null) {
 	await substrate.stopFabricDataplane().catch(() => undefined);
 	const detail =
 		counterRefusal === "evicts-counters"
-			? "the cache evicts keys that carry counters; run it with a volatile-* or noeviction policy (Dragonfly: without --cache_mode)"
+			? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)"
 			: "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
 	process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`);
 	process.exit(counterRefusal === "evicts-counters" ? 78 : 75);

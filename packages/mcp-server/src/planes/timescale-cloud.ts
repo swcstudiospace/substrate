@@ -118,7 +118,8 @@ export function readOnlySql(sql: SQL): SQL {
 					throw new CloudWriteRefused(`the client's ${name} is not available`);
 				};
 			}
-			return value;
+			// Non-function string properties (url, options, connection, ...) may carry the connection string with its password; the read path never needs them, so they do not pass through (F-2).
+			return undefined;
 		},
 		set() {
 			throw new CloudWriteRefused("the client is not mutable");

@@ -82,6 +82,45 @@ function pgHostRedirect(url: URL): boolean {
 	return [...url.searchParams.keys()].some((name) => PG_REDIRECT_PARAMS.has(name.toLowerCase()));
 }
 
+function isLoopbackHost(raw: string): boolean {
+	const host = canonicalHost(raw.trim());
+	return host !== undefined && (host === "localhost" || host === "[::1]" || LOOPBACK_IPV4.test(host));
+}
+
+/** Hosts named in the raw authority, split on commas (also `%2c`-encoded): WHATWG `URL` may reject or mangle a multi-host authority, so the cloud match must not depend on it alone. */
+function rawAuthorityHosts(url: string): string[] {
+	const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url)?.[1];
+	if (authority === undefined) return [];
+	const hostList = authority.slice(authority.lastIndexOf("@") + 1);
+	const hosts: string[] = [];
+	for (const piece of hostList.split(/%2c|,/i)) {
+		const trimmed = piece.trim();
+		if (trimmed === "") continue;
+		let decoded = trimmed;
+		try { decoded = decodeURIComponent(trimmed); } catch { /* keep raw text */ }
+		const bracketed = /^\[([^\]]+)\]/.exec(decoded);
+		const host = canonicalHost(bracketed ? `[${bracketed[1] ?? ""}]` : decoded.split(":")[0] ?? "");
+		if (host !== undefined && host !== "") hosts.push(host);
+	}
+	return hosts;
+}
+
+/** True only when every Postgres host redirect provably names loopback (or a port-only redirect whose authority host is loopback); a `service` redirect can never be shown local here. */
+export function pgRedirectTargetsLoopback(url: string): boolean {
+	let parsed: URL;
+	try { parsed = new URL(url); } catch { return false; }
+	if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") return false;
+	const targets: string[] = [];
+	for (const [name, value] of parsed.searchParams) {
+		const lowered = name.toLowerCase();
+		if (lowered === "service") return false;
+		if (lowered === "host" || lowered === "hostaddr") targets.push(...value.split(",").map((piece) => piece.trim()).filter((piece) => piece !== ""));
+	}
+	if (targets.length > 0) return targets.every(isLoopbackHost);
+	const authority = rawAuthorityHosts(url);
+	return authority.length > 0 && authority.every((host) => isLoopbackHost(host));
+}
+
 /** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
 function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
@@ -93,17 +132,30 @@ function requiresTls(url: URL): boolean {
 
 /** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). A Postgres `host`/`hostaddr` query value names the peer too, so it is matched as well. */
 export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "plaintext" | null {
-	let parsed: URL;
+	let parsed: URL | undefined;
 	try {
 		parsed = new URL(url);
 	} catch {
-		return null;
+		parsed = undefined;
 	}
-	// A multi-host authority (`postgres://cloudhost,otherhost/db`) puts the whole list in `hostname`; split it (each piece may carry its own port) so a listed cloud host matches wherever it sits in the list.
-	const hosts = parsed.hostname.replace(/%2c/gi, ",").split(",").flatMap((piece) => {
+	// Raw authority hosts first: a multi-host authority (`postgres://cloudhost,otherhost/db`, also `%2c`-joined) may not survive WHATWG parsing, and a listed cloud host must match wherever it sits (F-1/F-6).
+	const hosts = rawAuthorityHosts(url);
+	if (parsed === undefined) {
+		for (const match of url.matchAll(/[?&](?:host|hostaddr)=([^&#]*)/gi)) {
+			for (const piece of (match[1] ?? "").split(",")) {
+				let decoded = piece.trim();
+				try { decoded = decodeURIComponent(decoded); } catch { /* keep raw text */ }
+				const host = canonicalHost(decoded);
+				if (host !== undefined && host !== "") hosts.push(host);
+			}
+		}
+		if (!hosts.some((host) => suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) return null;
+		return "plaintext";
+	}
+	for (const piece of parsed.hostname.replace(/%2c/gi, ",").split(",")) {
 		const host = canonicalHost(piece.trim());
-		return host === undefined || host === "" ? [] : [host];
-	});
+		if (host !== undefined && host !== "" && !hosts.includes(host)) hosts.push(host);
+	}
 	if (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") {
 		for (const [name, value] of parsed.searchParams) {
 			const lowered = name.toLowerCase();

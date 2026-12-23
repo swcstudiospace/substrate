@@ -54,7 +54,7 @@ export class CloudPlane extends PlaneCore {
 				}
 			}, ms);
 			if (result.ok) this.lastFailure = null;
-			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline - 1 ? "timeout" : result.reason;
+			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline ? "timeout" : result.reason;
 			// A skipped outcome (off, or breaker open) carries no fault of its own and must not erase the last real
 			// failure: the timeout-vs-error distinction stands until a call actually succeeds (F-4).
 			return result;
@@ -90,8 +90,13 @@ export async function readPlaced<T>(input: { dataClass: DataClass; plane: CloudP
 	const state = cloudState(plane.cloudSnapshot());
 	const route = placeRoute({ dataClass: input.dataClass, stores: TODAY[input.dataClass] }, { [plane.store]: state });
 	if (route.stores[0] === plane.store) {
-		const answer = await input.cloud();
-		if (answer.ok) return answer.value;
+		try {
+			const answer = await input.cloud();
+			if (answer.ok) return answer.value;
+		} catch (cause) {
+			// A refused cloud statement (e.g. a guard false positive in the copy) is a cloud fault for placed reads: answer locally instead of surfacing a 500 (F-24). Direct readIndex callers still see the throw.
+			if (!(cause instanceof Error && cause.name === "CloudWriteRefused")) throw cause;
+		}
 	} else if (state !== "ok") plane.revive();
 	return input.local();
 }

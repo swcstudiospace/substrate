@@ -18,7 +18,7 @@ import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
-import { classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
+import { classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { type CloudPlaneSettings, loadCloudPlaneSettings } from "./planes/cloud-settings.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
@@ -2988,7 +2988,7 @@ function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, 
 	// Any Postgres host/hostaddr/port/service redirect (in the URL or via PGSERVICE/PGSERVICEFILE) resolves its peer outside the URL host, so loopback cannot be shown; an authoritative store may not hide behind one in warn mode either, whatever suffix the peer uses.
 	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
 	if (authoritative && suffixes.length > 0) {
-		if (pgUrlHasHostRedirect(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+		if (pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
 		let isPostgres = false;
 		try {
 			const parsed = new URL(url);

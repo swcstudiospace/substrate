@@ -306,8 +306,8 @@ export function counterInvariant(infoMemory: string | null): CounterInvariant {
 	if (cacheMode !== undefined && cacheMode !== "" && cacheMode !== "store") return "evicts-counters";
 	const policy = fields.get("maxmemory_policy")?.toLowerCase();
 	if (policy === undefined || policy === "") return "unproven";
-	// volatile-* evicts only keys with TTLs (Redis semantics), so a store whose counters carry none keeps them; only an allkeys-* policy evicts any key. This matches the documented gate contract (ADR 0027, boot message).
-	return policy === "noeviction" || policy.startsWith("volatile-") ? "proven" : "evicts-counters";
+	// Admission buckets carry a TTL (PEXPIRE in admission.ts), so volatile-* can evict them under memory pressure; only noeviction proves every counter survives (F-11).
+	return policy === "noeviction" ? "proven" : "evicts-counters";
 }
 
 /** Null lets the server boot. Only `enforce` with counters on the cache can refuse, and only `proven` satisfies it. */
