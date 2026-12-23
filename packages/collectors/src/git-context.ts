@@ -45,18 +45,18 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
 		const elapsed = performance.now() - started;
 		const code = (result.error as { code?: string } | undefined)?.code;
-		// Our timeout kill lands at the deadline. Node reports it as ETIMEDOUT; Bun can instead surface only a bare SIGKILL, or status/signal both null with no error. That last shape, at the deadline, is a timeout too, not the spawn failure below. Count a kill as ours only within timer/clock granularity of the deadline (1% of the window, capped): an external/OOM SIGKILL materially before it (e.g. at 1.9 s of a 2 s attempt) is the distinct killed failure below, never retried as a timeout. A null/null result well before the deadline stays a spawn failure.
+		// ETIMEDOUT is spawnSync's own timeout report, so it needs no elapsed gate (a timer firing slightly early on a loaded host must still count as a timeout); but it only counts when git produced no exit status, so a success that finished just before the deadline and is reported with ETIMEDOUT keeps its output. Bun can instead surface only a bare SIGKILL, or status/signal both null with no error; those ambiguous shapes count as ours only within timer/clock granularity of the deadline (1% of the window, capped), so an external/OOM SIGKILL materially before it stays the distinct killed failure below. A null/null result well before the deadline stays a spawn failure.
 		const slackMs = Math.min(25, Math.max(5, timeout * 0.01));
 		const atDeadline = elapsed >= timeout - slackMs;
 		const timedOut =
-			atDeadline &&
-			(code === "ETIMEDOUT" || (result.status === null && (result.signal === "SIGKILL" || (result.signal === null && code === undefined))));
+			result.status === null &&
+			(code === "ETIMEDOUT" || (atDeadline && (result.signal === "SIGKILL" || (result.signal === null && code === undefined))));
 		if (timedOut) continue;
 		if (result.signal !== null) {
 			return { status: null, stdout: undefined, timedOut: false, error: `killed:${result.signal}`, signal: result.signal };
 		}
-		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo.
-		if (code !== undefined || (result.status === null && result.signal === null)) {
+		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo. A non-null status is a completed exit even if an ETIMEDOUT code rode along (see above).
+		if (result.status === null) {
 			return { status: null, stdout: undefined, timedOut: false, error: code ?? "spawn-failed" };
 		}
 		return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };

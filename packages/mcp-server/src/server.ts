@@ -320,10 +320,10 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
-/** One stderr line for a caught cause: redacted, stripped of every control character (C0, DEL/C1 and the Unicode line separators, not just CR/LF, so an upstream message cannot rewrite the terminal line) and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
+/** One stderr line for a caught cause: redacted, stripped of every control character (C0, DEL/C1, the Unicode line separators and bidirectional/format controls, not just CR/LF, so an upstream message cannot rewrite or visually reverse the terminal line) and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
 export function stderrCause(cause: unknown): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL/C1 control characters and line separators from untrusted error text
-	return redact(String(cause)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").slice(0, 200);
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL/C1 control characters, line separators and Unicode format (Cf, incl. bidi) controls from untrusted error text
+	return redact(String(cause)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\p{Cf}]+/gu, " ").slice(0, 200);
 }
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */

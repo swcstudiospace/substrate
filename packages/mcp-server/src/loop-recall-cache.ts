@@ -18,6 +18,7 @@ interface Entry {
 	graphId: string | undefined;
 	nodeId: string | undefined;
 	phase: RecallPhase | undefined;
+	kind: string | undefined;
 	globalVersion: number;
 	graphVersion: number | undefined;
 	callerVersion: number | undefined;
@@ -30,6 +31,18 @@ const cache = new Map<string, Entry>();
 
 function keyOf(key: RecallCacheKey): string {
 	return typeof key === "string" ? `s:${key}` : `o:${JSON.stringify(key.kind === undefined ? [key.graphId, key.nodeId, key.phase] : [key.graphId, key.nodeId, key.phase, key.kind])}`;
+}
+
+// Sources-form packs are keyed by the sources object's identity as well as the recall key: a different sources closure carries different data, so it must never be served a pack built from another closure at the same key/version.
+let nextSourcesId = 1;
+const sourcesIds = new WeakMap<object, number>();
+function sourcesIdOf(sources: RecallSources): number {
+	let id = sourcesIds.get(sources);
+	if (id === undefined) {
+		id = nextSourcesId++;
+		sourcesIds.set(sources, id);
+	}
+	return id;
 }
 
 function graphVersionOf(graphId: string): number {
@@ -55,7 +68,8 @@ export function getRecallPackCached(
 	const callerVersion = typeof buildOrVersion === "number" ? buildOrVersion : version;
 	const isObject = typeof keyOrInput !== "string";
 	const graphId = isObject ? keyOrInput.graphId : undefined;
-	const key = keyOf(keyOrInput);
+	const sources = !build && isObject ? (keyOrInput as { sources?: RecallSources }).sources : undefined;
+	const key = sources === undefined ? keyOf(keyOrInput) : `${keyOf(keyOrInput)}#src:${sourcesIdOf(sources)}`;
 	const startGeneration = generation;
 	const startGlobal = globalVersion;
 	const startGraphVersion = graphId === undefined ? undefined : graphVersionOf(graphId);
@@ -76,6 +90,7 @@ export function getRecallPackCached(
 			graphId,
 			nodeId: isObject ? keyOrInput.nodeId : undefined,
 			phase: isObject ? keyOrInput.phase : undefined,
+			kind: isObject ? keyOrInput.kind : undefined,
 			globalVersion: startGlobal,
 			graphVersion: startGraphVersion,
 			callerVersion,
@@ -115,9 +130,8 @@ export function invalidateRecallCaches(key?: RecallCacheKey): void {
 		return;
 	}
 	cache.delete(keyOf(key));
-	if (key.kind === undefined) {
-		for (const entry of [...cache.values()]) {
-			if (entry.graphId === key.graphId && entry.nodeId === key.nodeId && entry.phase === key.phase) cache.delete(entry.key);
-		}
+	// Sources-form entries carry a `#src:` suffix on their map key, so drop by the stored identity fields (every sources closure for this key) rather than only the exact map key above.
+	for (const entry of [...cache.values()]) {
+		if (entry.graphId === key.graphId && entry.nodeId === key.nodeId && entry.phase === key.phase && (key.kind === undefined || entry.kind === key.kind)) cache.delete(entry.key);
 	}
 }

@@ -218,4 +218,37 @@ describe("loop recall cache", () => {
 		expect(getRecallPackCached(input)).toBe(versionless);
 		expect(builds).toBe(3);
 	});
+
+	test("sources-form with a different sources object rebuilds at the same version instead of serving the first closure's pack", () => {
+		invalidateRecallCaches();
+		let aBuilds = 0;
+		let bBuilds = 0;
+		const sourcesA: RecallSources = {
+			priorNodes: () => {
+				aBuilds += 1;
+				return [{ nodeId: "prev-a", outcome: "shipped", similarity: 0.9 }];
+			},
+			lessons: () => [],
+			failurePatterns: () => [],
+		};
+		const sourcesB: RecallSources = {
+			priorNodes: () => {
+				bBuilds += 1;
+				return [{ nodeId: "prev-b", outcome: "shipped", similarity: 0.8 }];
+			},
+			lessons: () => [],
+			failurePatterns: () => [],
+		};
+		const base = { graphId: "g", nodeId: "n", phase: "discuss" as const, kind: "k" };
+		const first = getRecallPackCached({ ...base, sources: sourcesA }, 1);
+		expect(first.prior[0]?.nodeId).toBe("prev-a");
+		const second = getRecallPackCached({ ...base, sources: sourcesB }, 1);
+		expect(second.prior[0]?.nodeId).toBe("prev-b");
+		expect(bBuilds).toBe(1);
+		expect(getRecallPackCached({ ...base, sources: sourcesA }, 1)).toBe(first);
+		expect(aBuilds).toBe(1);
+		invalidateRecallCaches(KEY);
+		getRecallPackCached({ ...base, sources: sourcesA }, 1);
+		expect(aBuilds).toBe(2);
+	});
 });

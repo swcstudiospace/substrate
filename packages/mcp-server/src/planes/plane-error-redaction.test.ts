@@ -75,9 +75,9 @@ describe("plane errors are redacted", () => {
 		expect(line).not.toContain(SECRET);
 		expect(line).not.toContain("\n");
 		expect(line.length).toBeLessThanOrEqual(200);
-		// Not just CR/LF: ESC (ANSI), BEL, DEL/C1 and U+2028/U+2029 must not survive into the stderr line either.
-		const controls = [0x1b, 0x07, 0x7f, 0x85, 0x2028, 0x2029];
-		const hostile = stderrCause(new Error(`boom${String.fromCharCode(0x1b)}[31mred${String.fromCharCode(0x07, 0x7f, 0x85, 0x2028)}forged${String.fromCharCode(0x2029)}line`));
+		// Not just CR/LF: ESC (ANSI), BEL, DEL/C1, U+2028/U+2029 and bidi/format controls (U+202A-U+202E, U+2066-U+2069, other Cf) must not survive into the stderr line either.
+		const controls = [0x1b, 0x07, 0x7f, 0x85, 0x2028, 0x2029, 0x202a, 0x202e, 0x2066, 0x2069, 0x200e, 0x2060, 0xfeff, 0x00ad];
+		const hostile = stderrCause(new Error(`boom${String.fromCharCode(0x1b)}[31mred${String.fromCharCode(0x07, 0x7f, 0x85, 0x2028, 0x202a, 0x202e, 0x2066, 0x2069, 0x200e, 0x2060, 0xfeff, 0x00ad)}forged${String.fromCharCode(0x2029)}line`));
 		for (const code of controls) expect(hostile).not.toContain(String.fromCharCode(code));
 		expect(hostile).toContain("red");
 	});
