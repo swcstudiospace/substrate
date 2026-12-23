@@ -82,8 +82,8 @@ jobs:
       - name: Install uv (pinned release, checksum-verified)
         uses: ./.github/actions/install-uv
 
-      - name: Python suites (miner, dispatcher)
-        run: uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests
+      - name: Python suites (miner, dispatcher, embed standby bridge)
+        run: uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby
 
       - name: Repo locks (event vocabulary, store lock, audit policy)
         run: bun run check:phase-close
