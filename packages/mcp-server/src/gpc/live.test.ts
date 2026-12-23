@@ -11,7 +11,7 @@ const DATABEND = process.env.SUBSTRATE_TEST_DATABEND_URL?.trim();
 const RUN = `ut-gpc-${Date.now().toString(36)}`;
 
 function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRecord {
-	return { id: `${RUN}-${node}-${nodeSeq}#0`, graph_id: `${RUN}.g/1`, node_id: node, node_seq: nodeSeq, event: "ACTIVATE", from_state: "proposed", to_state: to, origin: null, evidence_ref: null, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-${nodeSeq}` };
+	return { id: `${RUN}-${node}-${nodeSeq}#0`, graph_id: `${RUN}.g/1`, node_id: node, node_seq: nodeSeq, event: "ACTIVATE", from_state: "proposed", to_state: to, origin: null, evidence_ref: null, at: "2026-12-23T00:00:00.000Z", source_key: `${RUN}-${nodeSeq}`, seq: nodeSeq };
 }
 
 (NATS ? describe : describe.skip)("continuum flow on a live broker", () => {

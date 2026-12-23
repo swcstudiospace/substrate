@@ -282,16 +282,22 @@ export class GpcRuntime {
 		// already known, so gating on newly appended ids would lose the ended attempts — including the shifted
 		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
 		// already exported in this process instead, so each (closing record, attempt, start) exports once.
+		// Keyed by the closing record (spanId) alone: a refold can change an attempt's number/start, and re-exporting
+		// the same spanId with a new interval would duplicate it. Marked only after the exporter resolves, so a
+		// rejected export is retried on the next sync instead of being lost behind an in-process set.
 		const spans = [...folds.values()]
 			.flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))))
-			.filter((span) => {
-				const key = `${graphId}\0${span.spanId}\0${span.attributes["gpc.attempt"]}\0${span.startEpochMs}`;
-				if (this.exportedAttempts.has(key)) return false;
-				this.exportedAttempts.add(key);
-				return true;
-			});
-		// Telemetry is best effort: a lost span never fails or delays the record.
-		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
+			.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
+		if (spans.length > 0 && this.deps.exportSpans !== undefined) {
+			try {
+				await this.deps.exportSpans(spans);
+				for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
+			} catch {
+				this.deps.log(`continuum: graph ${graphId} attempt spans not exported; retried on next sync`);
+			}
+		} else {
+			for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
+		}
 		for (const fold of folds.values()) {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
 			if (compareHead(mine, heads.value.get(fold.node_id) ?? null) === "diverged") this.divergence(graphId, fold.node_id, "ledger");
@@ -356,18 +362,27 @@ export class GpcRuntime {
 		}
 		// Read-only: never create the ledger's database/table from a report, and never sync, record, publish or alert here.
 		const heads = await this.deps.ledger.heads(graphId, { ensure: false });
-		const nodes: GpcNodeReport[] = [];
-		for (const fold of [...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id))) {
+		// Flow heads are read concurrently, each bounded: a slow getMessage on one node must not serially stall a
+		// read-only report for every node behind it.
+		const nodes: GpcNodeReport[] = await Promise.all([...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id)).map(async (fold) => {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
 			const ledger = compareHead(mine, heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable");
 			let flowHead: GpcStoreReading = "unavailable";
 			if (this.deps.flow !== null) {
-				const read = await this.deps.flow.head(graphId, fold.node_id);
-				if (read.ok) flowHead = read.value;
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				try {
+					const timeout = new Promise<{ ok: false; reason: string }>((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), 2_000); timer.unref?.(); });
+					const read = await Promise.race([this.deps.flow.head(graphId, fold.node_id), timeout]);
+					if (read.ok) flowHead = read.value;
+				} catch {
+					flowHead = "unavailable";
+				} finally {
+					if (timer !== undefined) clearTimeout(timer);
+				}
 			}
 			const flow = compareHead(mine, flowHead);
-			nodes.push({ node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) });
-		}
+			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) };
+		}));
 		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
 	}
 }
