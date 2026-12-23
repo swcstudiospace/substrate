@@ -110,6 +110,17 @@ export function pgRedirectTargetsLoopback(url: string): boolean {
 	let parsed: URL;
 	try { parsed = new URL(url); } catch { return false; }
 	if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") return false;
+	// A percent-encoded authority (other than the %2c host separator) is not proof of loopback: decoding `%2e` to `.` in `rawAuthorityHosts` would read `127%2e0%2e0%2e1` as loopback while libpq need not (F-13).
+	const rawAuthority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url)?.[1] ?? "";
+	if (/%(?!2c)/i.test(rawAuthority.slice(rawAuthority.lastIndexOf("@") + 1))) return false;
+	// Same fail-closed rule for a percent-encoded dot in a redirect target value.
+	for (const pair of url.slice(url.indexOf("?") + 1).split("&")) {
+		const eq = pair.indexOf("=");
+		if (eq <= 0) continue;
+		let key = pair.slice(0, eq);
+		try { key = decodeURIComponent(key); } catch { /* keep raw */ }
+		if ((key.toLowerCase() === "host" || key.toLowerCase() === "hostaddr") && /%2e/i.test(pair.slice(eq + 1))) return false;
+	}
 	const targets: string[] = [];
 	for (const [name, value] of parsed.searchParams) {
 		const lowered = name.toLowerCase();
@@ -188,6 +199,8 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 		parsed = undefined;
 	}
 	const redirected = parsed !== undefined && pgHostRedirect(parsed);
+	// A redirect provably to loopback is loopback, matching the `refuseCloudUrl` exemption; otherwise boot classification would refuse URLs the exemption accepts (F-8).
+	if (redirected && pgRedirectTargetsLoopback(url)) return "loopback";
 	if (!redirected && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
 		return "loopback";
 	}

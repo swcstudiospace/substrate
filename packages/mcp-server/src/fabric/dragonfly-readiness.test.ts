@@ -189,6 +189,7 @@ describe("the counter gate (XFD-24)", () => {
 
 	test("the probe's reading of INFO memory", () => {
 		expect(counterInvariant(PLAIN)).toBe("proven");
+		expect(counterInvariant("cache_mode:store \r\nmaxmemory_policy:noeviction \r\n")).toBe("proven");
 		expect(counterInvariant(CACHE_MODE)).toBe("evicts-counters");
 		for (const policy of ["volatile-lru", "volatile-lfu", "volatile-ttl"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
 		expect(counterInvariant("cache_mode:other\nmaxmemory_policy:noeviction")).toBe("evicts-counters");

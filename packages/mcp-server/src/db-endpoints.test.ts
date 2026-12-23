@@ -220,6 +220,7 @@ describe("the cloud-tls class (XFD-21)", () => {
 		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?hostaddr=a.db.example.test")).toBe(false);
 		expect(pgRedirectTargetsLoopback("postgres://127.0.0.1/db?host=127.0.0.1&service=x")).toBe(false);
 		expect(pgRedirectTargetsLoopback("postgres://elsewhere.test/db?port=9999")).toBe(false);
+		expect(pgRedirectTargetsLoopback("postgres://127%2e0%2e0%2e1/db?port=9999")).toBe(false);
 	});
 
 	test("a Postgres host redirect is not loopback, and a cloud hostaddr is plaintext cloud", () => {
@@ -227,7 +228,8 @@ describe("the cloud-tls class (XFD-21)", () => {
 		expect(cloudEndpoint(redirected, CLOUD)).toBe("plaintext");
 		expect(classifyEndpoint("postgres", redirected, NONE, CLOUD)).toBe("direct");
 		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?host=elsewhere.test", NONE, CLOUD)).toBe("direct");
-		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?port=9999", NONE, CLOUD)).toBe("direct");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?port=9999", NONE, CLOUD)).toBe("loopback");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?host=localhost", NONE, CLOUD)).toBe("loopback");
 		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?service=x", NONE, CLOUD)).toBe("direct");
 	});
 

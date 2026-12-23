@@ -61,8 +61,8 @@ describe("placeRoute (XFD-22)", () => {
 		expect(placeRoute(today("index-read"), ALL_UP, { access: "write", policy: { dataClass: "index-read", residency: "cloud-ok", stores: ["timescaledb-cloud", "timescaledb"] } }).reason).toBe("local-writes");
 	});
 
-	test("a local store the class may never use is dropped from the incoming route (F-4)", () => {
-		expect(placeRoute({ dataClass: "ledger", stores: ["qdrant"] }, ALL_UP)).toEqual({ dataClass: "ledger", stores: ["greptime"], reason: "local-only" });
+	test("a caller-supplied local fallback passes through even outside today's ceiling (F-12)", () => {
+		expect(placeRoute({ dataClass: "ledger", stores: ["qdrant"] }, ALL_UP)).toEqual({ dataClass: "ledger", stores: ["qdrant"], reason: "local-only" });
 	});
 
 	test("a cloud store already in the incoming route is dropped for a local-only class", () => {

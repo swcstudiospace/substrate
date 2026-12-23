@@ -8462,11 +8462,12 @@ export class Substrate {
 		// window-summarised alert into the durable outbox (the relay is stopped first so no publish races it);
 		// the row publishes on a later drain once shedding allows. Fail-soft inside flushSequenceGaps.
 		await this.flushSequenceGaps();
-		await this.extraPlanes?.stop();
+		await this.extraPlanes?.stop().catch(() => undefined);
 		this.extraPlanes = null;
 		this.fabricFanOut = null;
-		await Promise.all([this.indexCloud?.close(), this.databendCloud?.close()]);
-		await this.natsPlane?.close();
+		// Per-plane catch + allSettled (F-15): one failing/hanging close must not delay or abort the others or the exit.
+		await Promise.allSettled([this.indexCloud?.close().catch(() => undefined), this.databendCloud?.close().catch(() => undefined)]);
+		await this.natsPlane?.close().catch(() => undefined);
 		this.natsPlane = null;
 	}
 

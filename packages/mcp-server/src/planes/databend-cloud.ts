@@ -20,7 +20,7 @@ const COVERAGE_TIMEOUTS = 1 + WH_VIEWS.length + 2;
 export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number): DatabendClient {
 	// A caller-supplied signal is forwarded on both paths: combined with the plane deadline for the twin (either
 	// abort wins), and as-is for the local read, so a caller can always cancel through this wrapper.
-	const placed = <T extends { ok: boolean; reason?: string }>(read: (client: DatabendClient, signal: AbortSignal) => Promise<T>, ms = timeoutMs, caller?: AbortSignal): Promise<T> =>
+	const placed = <T extends { ok: boolean; reason?: string }>(read: (client: DatabendClient, signal: AbortSignal) => Promise<T>, ms = timeoutMs, caller?: AbortSignal, boundLocal = true): Promise<T> =>
 		readPlaced({
 			dataClass: "telemetry-olap",
 			plane,
@@ -38,6 +38,8 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 				}, ms).finally(() => clearTimeout(timer));
 			},
 			local: () => {
+				// Coverage is exempt (F-14): its many sequential per-statement timeouts must not be cut by a multiplier that drifts from the statement count.
+				if (!boundLocal) return read(local, caller ?? new AbortController().signal);
 				// Bound the local fallback by the same overall deadline (F-1): search/coverage otherwise run
 				// statements×timeoutMs with only per-statement limits, far past the caller's budget.
 				const controller = new AbortController();
@@ -52,7 +54,7 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 		probe: (ms) => local.probe(ms),
 		// search() takes no timeout in the client interface; its statements use the client's own timeoutMs, which databendCloudConfig sets to this same timeoutMs, so the plane deadline is threaded explicitly here to match.
 		search: (text, limit, opts) => placed((client, sig) => client.search(text, limit, { ...opts, signal: sig }), timeoutMs, opts?.signal),
-		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal),
+		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal, false),
 		snapshot: () => local.snapshot(),
 	};
 }

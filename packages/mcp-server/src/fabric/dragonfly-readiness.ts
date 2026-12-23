@@ -302,9 +302,9 @@ export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
 export function counterInvariant(infoMemory: string | null): CounterInvariant {
 	const fields = infoFields(infoMemory, ["maxmemory_policy", "cache_mode"]);
 	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says. Any non-store mode is evicting.
-	const cacheMode = fields.get("cache_mode")?.toLowerCase();
+	const cacheMode = fields.get("cache_mode")?.trim().toLowerCase();
 	if (cacheMode !== undefined && cacheMode !== "" && cacheMode !== "store") return "evicts-counters";
-	const policy = fields.get("maxmemory_policy")?.toLowerCase();
+	const policy = fields.get("maxmemory_policy")?.trim().toLowerCase();
 	if (policy === undefined || policy === "") return "unproven";
 	// Admission buckets carry a TTL (PEXPIRE in admission.ts), so volatile-* can evict them under memory pressure; only noeviction proves every counter survives (F-11).
 	return policy === "noeviction" ? "proven" : "evicts-counters";
