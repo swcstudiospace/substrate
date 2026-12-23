@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CLOUD_STORES, type CloudStates, DATA_CLASSES, type DataClass, PLACEMENT, type Residency, TODAY, isCloudStore, placeRoute, placementProblem, routeDataClass, type PlaneStates } from "./dataplane-router.ts";
+import { CLOUD_STORES, type CloudStates, DATA_CLASSES, type DataClass, PLACEMENT, type Residency, TODAY, isCloudStore, placeRoute, placementProblem, routeDataClass, routeRecall, skippedForOutage, type PlaneStates } from "./dataplane-router.ts";
 
 const ALL_OK: PlaneStates = { qdrant: "ok", redpanda: "ok", clickhouse: "ok" };
 
@@ -32,6 +32,32 @@ describe("routeDataClass", () => {
 	});
 });
 
+describe("routeRecall (XFD-65)", () => {
+	test("router off: every store is asked whatever its state", () => {
+		expect(routeRecall({ qdrant: "unavailable" }, { enabled: false })).toEqual({ stores: ["qdrant", "lightrag", "anda"], skipped: [] });
+	});
+	test("an unavailable row is skipped with its reason and the others stay", () => {
+		expect(routeRecall({ qdrant: "unavailable", lightrag: "ok", anda: "ok" }, { enabled: true })).toEqual({ stores: ["lightrag", "anda"], skipped: [{ store: "qdrant", reason: "unavailable" }] });
+	});
+	test("a degraded store is still asked, so a half-open breaker can close", () => {
+		expect(routeRecall({ qdrant: "degraded", lightrag: "degraded", anda: "degraded" }, { enabled: true })).toEqual({ stores: ["qdrant", "lightrag", "anda"], skipped: [] });
+	});
+	test("every store down: all are skipped, each with its own reason; no reading is unknown", () => {
+		expect(routeRecall({ qdrant: "unavailable", lightrag: "unconfigured" }, { enabled: true })).toEqual({
+			stores: [],
+			skipped: [
+				{ store: "qdrant", reason: "unavailable" },
+				{ store: "lightrag", reason: "unconfigured" },
+				{ store: "anda", reason: "unknown" },
+			],
+		});
+	});
+	test("an outage keeps an answer out of the caches; a store that is only unconfigured does not", () => {
+		for (const reason of ["unavailable", "unknown"] as const) expect(skippedForOutage([{ store: "lightrag", reason: "unconfigured" }, { store: "qdrant", reason }])).toBe(true);
+		expect(skippedForOutage([{ store: "lightrag", reason: "unconfigured" }])).toBe(false);
+		expect(skippedForOutage(undefined)).toBe(false);
+	});
+});
 describe("placeRoute (XFD-22)", () => {
 	const ALL_UP: CloudStates = Object.fromEntries(CLOUD_STORES.map((store) => [store, "ok"]));
 	const RESIDENCIES: readonly Residency[] = ["local-only", "derived-cloud-ok", "cloud-ok"];

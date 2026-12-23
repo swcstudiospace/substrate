@@ -24,6 +24,7 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Implemented default-off; live promotion pending |
 | Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Implemented default-off; live promotion pending |
 | ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
+| Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
 
 ## The six services and where they live
 
@@ -327,6 +328,42 @@ Rollback: set the plane's mode to `off` and restart. Nothing else changes; deriv
 Live tests run only when `SUBSTRATE_TEST_QDRANT_URL`, `SUBSTRATE_TEST_REDPANDA_PROXY_URL` or `SUBSTRATE_TEST_CLICKHOUSE_URL` is
 set. They did not run in this phase.
 
+### Derived planes and devnet ledger events (v1.19 phase 135, XFD-61 to XFD-70)
+
+- **Topics as code.** `packages/mcp-server/src/redpanda-topics.ts` declares each `fabric-*` topic, its partitions, retention and lag limit.
+  `bun scripts/redpanda-topics.ts --dry-run` diffs it against a broker. Nothing in the repo creates a topic.
+- **ClickHouse schema.** Migration pairs are in `clickhouse-migrations.ts`; an operator applies them
+  ([runbook](runbooks/clickhouse-telemetry.md)).
+- **Recall router.** With `SUBSTRATE_DATAPLANE_ROUTER=on`, `memory_search` does not call a derived store (Qdrant, LightRAG, the Nexus)
+  whose state is `unavailable`, `unconfigured` or `unknown`. The answer names each one in `skipped_stores` with that reason. `degraded`
+  is still asked, so a half-open breaker can close. The index always answers. An answer that missed a store for an outage is not cached.
+- **Iceberg.** `SUBSTRATE_ICEBERG` exists and accepts only `off`: the `ledger_periods` rows are built and tested, and the catalog and
+  the writer are phase 130.
+
+Events added, all published straight to the NATS plane and only while `SUBSTRATE_NATS` is not `off`:
+
+| Subject | When | Payload | Dedupe key |
+|---|---|---|---|
+| `fabric.ledger.anchor.sent` | an hour's anchors row landed | `hour`, `root`, `count`, `tx_sig` | the hour root |
+| `fabric.ledger.anchor.failed` | an hour's attempt failed | the same; unknown fields are null | `failed:` and the root, or the hour when there is no root |
+| `fabric.alert.anchor.gap` | a `fabric_status` read finds the newest anchor more than two hours behind | `gap_hours`, `uncovered_hours`, `more` | `anchor-gap:` and the newest anchored hour |
+| `fabric.anda.decision.ledgered` | a decision's memo was read back from devnet | `decision_id`, `tx_sig` | `decision:` and the id |
+| `fabric.anda.decision.failed` | it was refused, not sent, or not confirmed | the same and `reason` | `decision-failed:` and the id |
+
+They do not pass through the outbox, so an envelope the broker did not take is logged or counted, not replayed. The `anchors` and
+`anda_decision_links` rows are the record.
+
+### Iceberg lakehouse over R2 (v1.19 phase 130, XFD-11 to XFD-20)
+
+ADR [0026](adr/0026-iceberg-catalog-and-writer.md), runbook [iceberg-lakehouse](runbooks/iceberg-lakehouse.md). Everything is off or unset by default, and the
+server never opens the catalog: `scripts/iceberg-lakehouse.ts` does.
+
+- **Role.** Derived and rebuildable. The period archive in the bucket stays the record; a period is re-verified before its rows are written.
+- **Tables.** `ledger_periods` (one row per archived day, and room for the anchored hours of XFD-68), `ledger_events` (the hash chain, no content), `recall_events` (a query
+  hash and counts). Columns only ever grow, by nullable ones: `fixtures/iceberg-schemas.json`.
+- **Readers.** Databend runs the `wh_v_ledger_chain` check over `ledger_events`; ClickHouse runs recall attribution over `recall_events`. Both are `SELECT` only.
+- **R2.** With `SUBSTRATE_R2_ENDPOINT` set the archive bucket is on R2 and the TTL gate also needs a bucket lock. `SUBSTRATE_R2_BUDGET_ALERT=on` adds an `r2` row of
+  call counts to `fabric_status`; it throttles nothing.
 ## Hosted read copies (v1.19 phase 131)
 
 All off by default; off opens no connection and leaves every answer and status byte as it was. No hosted store is a system of

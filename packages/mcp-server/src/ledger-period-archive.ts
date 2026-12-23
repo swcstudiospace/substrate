@@ -58,6 +58,11 @@ export interface PeriodArchivePorts {
 	liveHead?: ((period: string) => Promise<string | null>) | undefined;
 	/** Every UTC day that holds live events. Required by the TTL window; an absent port or a rejection refuses. */
 	livePeriods?: (() => Promise<readonly string[]>) | undefined;
+	/**
+	 * Whether a retention lock still holds the period's manifest and events blob in the bucket (XFD-18). Present for an R2 bucket: the TTL
+	 * then also needs a lock, and a rejection refuses. Absent for any other bucket, where the gate is what it was before.
+	 */
+	retentionLocked?: ((manifest: ArchiveManifest) => Promise<boolean>) | undefined;
 	/** Called after a period verifies successfully, with the period and the verification time (ISO-8601). Optional. */
 	onVerified?: ((period: string, verifiedAt: string) => void) | undefined;
 }
@@ -146,6 +151,8 @@ export const PERIOD_ARCHIVE_REFUSALS = [
 	"read_refused",
 	"live_unavailable",
 	"live_mismatch",
+	"retention_unlocked",
+	"retention_unreadable",
 ] as const;
 
 export type PeriodArchiveRefusalCode = (typeof PERIOD_ARCHIVE_REFUSALS)[number];
@@ -446,9 +453,20 @@ async function liveHeadRefusal(ports: PeriodArchivePorts, period: string, manife
 	return null;
 }
 
+/** Why the bucket's retention lock does not cover `manifest`'s period, or null when it does or no lock is required. */
+async function retentionRefusal(ports: PeriodArchivePorts, manifest: ArchiveManifest): Promise<PeriodArchiveRefusalCode | null> {
+	if (ports.retentionLocked === undefined) return null;
+	try {
+		return (await ports.retentionLocked(manifest)) ? null : "retention_unlocked";
+	} catch {
+		return "retention_unreadable";
+	}
+}
+
 /**
  * The TTL window gate. Every UTC day whose start is before `now - ttlMs` is a period the TTL would expire
- * (its oldest rows may be past the cutoff), so each must verify against its manifest and its live head.
+ * (its oldest rows may be past the cutoff), so each must verify against its manifest and its live head, and
+ * in an R2 bucket hold a retention lock.
  * One failing period refuses the whole step, and the refusal names the period ids and codes, never event
  * content. Returns the expiring periods on success; the caller runs the ALTER only after this passes.
  */
@@ -474,7 +492,8 @@ export async function verifyTtlWindow(ports: PeriodArchivePorts, ttlMs: number, 
 	const failures: Array<{ period: string; code: PeriodArchiveRefusalCode }> = [];
 	for (const period of expiring) {
 		const verified = await verifyPeriod(ports, period, { liveHead: true });
-		if (!verified.ok) failures.push({ period, code: verified.refusal.code });
+		const code = verified.ok ? await retentionRefusal(ports, verified.value.manifest) : verified.refusal.code;
+		if (code !== null) failures.push({ period, code });
 	}
 	const first = failures[0];
 	if (first !== undefined) {

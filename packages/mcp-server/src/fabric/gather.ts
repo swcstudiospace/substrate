@@ -8,8 +8,8 @@
  * the facts, and nothing throws to the caller.
  */
 import type { BreakerReading, CorpusSourceReading, DragonflyReadinessVerdict, FabricCostView, FabricFacts, FabricSources, ServiceName, ServiceReading } from "./types.ts";
+import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, r2Row, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 import { LAG_BUDGET_S, LAG_PLANES, lagRow, type LagSources, type PlaneLagRow } from "./lag.ts";
-import { PLANE_RESOURCES, archiveRow, natsRow, outboxRow, planeRow, type OutboxLagReading, type OutboxStatusRow } from "./status.ts";
 import { showbackRow, showbackRowFromSnapshot } from "./governance.ts";
 
 /** The per-plane deadline for each read the fabric makes, in ms. */
@@ -312,6 +312,7 @@ export async function gatherFabricFacts(
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,
 		archive: archiveRowResult,
+		...(sources.r2Usage !== undefined ? { r2: r2Row(sources.r2Usage(), checkedAt) } : {}),
 		...(lag.length > 0 ? { lag } : {}),
 		railway,
 		corpus: {

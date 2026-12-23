@@ -38,7 +38,8 @@ export const FABRIC_STREAM_TEMPLATE = {
 	num_replicas: 1,
 } as const;
 
-export type FabricStreamTemplate = typeof FABRIC_STREAM_TEMPLATE;
+/** The template as applied: the byte cap may be lowered for a tenant on a shared broker (`SUBSTRATE_NATS_STREAM_MAX_BYTES`). */
+export type FabricStreamTemplate = Omit<typeof FABRIC_STREAM_TEMPLATE, "max_bytes"> & { readonly max_bytes: number };
 type TemplateField = Exclude<keyof FabricStreamTemplate, "name">;
 
 /** Fields JetStream refuses (or cannot reliably) change on an existing stream: storage, retention, and replica count. */
@@ -90,17 +91,17 @@ function isStreamNotFound(cause: unknown): boolean {
 }
 
 /** The template fields on which `config` differs from the template. */
-export function streamDrift(config: StreamConfigView): TemplateField[] {
-	return TEMPLATE_FIELDS.filter((field) => !same(config[field], FABRIC_STREAM_TEMPLATE[field]));
+export function streamDrift(config: StreamConfigView, template: FabricStreamTemplate = FABRIC_STREAM_TEMPLATE): TemplateField[] {
+	return TEMPLATE_FIELDS.filter((field) => !same(config[field], template[field]));
 }
 
-async function applyToCurrent(admin: StreamAdmin, config: StreamConfigView): Promise<EnsureStreamResult> {
-	const drift = streamDrift(config);
+async function applyToCurrent(admin: StreamAdmin, config: StreamConfigView, template: FabricStreamTemplate): Promise<EnsureStreamResult> {
+	const drift = streamDrift(config, template);
 	if (drift.length === 0) return { outcome: "unchanged" };
 	const immutable = drift.filter((field) => IMMUTABLE_FIELDS.has(field));
 	if (immutable.length > 0) return { outcome: "drift", fields: immutable };
 	const patch: Partial<Record<TemplateField, unknown>> = {};
-	for (const field of drift) patch[field] = FABRIC_STREAM_TEMPLATE[field];
+	for (const field of drift) patch[field] = template[field];
 	await admin.update(FABRIC_STREAM_NAME, patch as Partial<FabricStreamTemplate>);
 	return { outcome: "updated", fields: drift };
 }
@@ -110,14 +111,15 @@ async function applyToCurrent(admin: StreamAdmin, config: StreamConfigView): Pro
  * created it first, the existing stream is re-read and compared/updated instead of failing this connect. If it is
  * still absent, the add's error rejects this call.
  */
-export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<EnsureStreamResult> {
+export async function ensureFabricStreamTemplate(admin: StreamAdmin, overrides: { maxBytes?: number | undefined } = {}): Promise<EnsureStreamResult> {
+	const template: FabricStreamTemplate = overrides.maxBytes === undefined ? FABRIC_STREAM_TEMPLATE : { ...FABRIC_STREAM_TEMPLATE, max_bytes: overrides.maxBytes };
 	let current: { config: StreamConfigView };
 	try {
 		current = await admin.info(FABRIC_STREAM_NAME);
 	} catch (infoError) {
 		if (!isStreamNotFound(infoError)) throw infoError;
 		try {
-			await admin.add(FABRIC_STREAM_TEMPLATE);
+			await admin.add(template);
 		} catch (addError) {
 			let raced: { config: StreamConfigView };
 			try {
@@ -125,11 +127,11 @@ export async function ensureFabricStreamTemplate(admin: StreamAdmin): Promise<En
 			} catch {
 				throw addError;
 			}
-			return applyToCurrent(admin, raced.config);
+			return applyToCurrent(admin, raced.config, template);
 		}
 		return { outcome: "created" };
 	}
-	return applyToCurrent(admin, current.config);
+	return applyToCurrent(admin, current.config, template);
 }
 
 /** The live adapter over a `JetStreamManager`. */

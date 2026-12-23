@@ -14,6 +14,8 @@ import { dedupingConsumer } from "./cdc-relay.ts";
 
 export const RECALL_TELEMETRY_TOPIC = "fabric-telemetry.recall";
 export const RECALL_EVENTS_TABLE = "substrate_recall_events";
+/** ClickHouse's read-only table over the lakehouse's `recall_events`, created by an operator: docs/runbooks/iceberg-lakehouse.md. */
+export const ICEBERG_RECALL_EVENTS_TABLE = "substrate_iceberg_recall_events";
 export const RECALL_TELEMETRY_GROUP = "substrate-recall-telemetry";
 
 /** Applied by the operator (the plane never runs DDL), as migration `0001` of `clickhouse-migrations.ts`: see docs/runbooks/clickhouse-telemetry.md. */
@@ -165,7 +167,10 @@ export interface AttributionRow {
 	degradedRate: number;
 }
 
-export const ATTRIBUTION_SQL = `SELECT surface, count() AS recalls, quantile(0.5)(latency_ms) AS p50_ms, quantile(0.95)(latency_ms) AS p95_ms, avg(entries) AS avg_entries, avg(derived) AS avg_derived, countIf(degraded = 1) / count() AS degraded_rate FROM ${RECALL_EVENTS_TABLE} FINAL WHERE at >= parseDateTimeBestEffort({since:String}) AND at < parseDateTimeBestEffort({until:String}) GROUP BY surface ORDER BY recalls DESC, surface ASC`;
+const attributionSql = (source: string): string => `SELECT surface, count() AS recalls, quantile(0.5)(latency_ms) AS p50_ms, quantile(0.95)(latency_ms) AS p95_ms, avg(entries) AS avg_entries, avg(derived) AS avg_derived, countIf(degraded = 1) / count() AS degraded_rate FROM ${source} WHERE at >= parseDateTimeBestEffort({since:String}) AND at < parseDateTimeBestEffort({until:String}) GROUP BY surface ORDER BY recalls DESC, surface ASC`;
+export const ATTRIBUTION_SQL = attributionSql(`${RECALL_EVENTS_TABLE} FINAL`);
+/** The same aggregates over the Iceberg copy (XFD-17). Its rows are already deduplicated, and `FINAL` does not apply to it. */
+export const ICEBERG_ATTRIBUTION_SQL = attributionSql(ICEBERG_RECALL_EVENTS_TABLE);
 
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 
@@ -173,8 +178,8 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
  * Latency and volume per surface over a window. An empty window is an honest empty list; a plane that is off or failing is
  * `unavailable`, never a list of zeros. (Per-source cost is not measured: the event carries counts and latency, not spend.)
  */
-export async function recallAttribution(plane: Pick<ClickHousePlane, "query">, window: { since: Date; until: Date }): Promise<{ ok: true; rows: AttributionRow[] } | { ok: false; reason: "unavailable" }> {
-	const result = await plane.query(ATTRIBUTION_SQL, { since: window.since.toISOString(), until: window.until.toISOString() });
+export async function recallAttribution(plane: Pick<ClickHousePlane, "query">, window: { since: Date; until: Date }, sql: typeof ATTRIBUTION_SQL | typeof ICEBERG_ATTRIBUTION_SQL = ATTRIBUTION_SQL): Promise<{ ok: true; rows: AttributionRow[] } | { ok: false; reason: "unavailable" }> {
+	const result = await plane.query(sql, { since: window.since.toISOString(), until: window.until.toISOString() });
 	if (!result.ok) return { ok: false, reason: "unavailable" };
 	return {
 		ok: true,

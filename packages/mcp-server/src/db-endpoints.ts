@@ -171,7 +171,7 @@ export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "pl
 }
 
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
-export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow): EndpointClass {
+export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow, suffixes: CloudSuffixes = []): EndpointClass {
 	const target = url === undefined || url === "" ? undefined : endpointTarget(url);
 	// Report-only planes have no enforce-policy backstop: a targetless URL (unparseable, hostless,
 	// or a bare host whose scheme has no default port) must fail loudly here instead of inventing

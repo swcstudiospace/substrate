@@ -1,7 +1,7 @@
 /**
  * The Iceberg `ledger_periods` rows with their devnet anchor verdict (XFD-68). Pure: it joins ledger periods with the `anchors` rows
- * and the chain evidence already read for them. The table, its catalog and the write itself are phase 130 (XFD-12, XFD-13); until a
- * port is wired nothing is written, and `SUBSTRATE_ICEBERG` refuses to be anything but off (`plane-settings.ts`).
+ * and the chain evidence already read for them. The live port is `ledgerPeriodsPort` (`iceberg-lakehouse.ts`), which adds them to the
+ * table as `hour` rows beside the archive's `day` rows. No job calls it yet.
  */
 import { assertDevnetRpcUrl, type ChainVerdict } from "@substrate/ledger";
 import type { AnchorRow } from "../greptime.ts";

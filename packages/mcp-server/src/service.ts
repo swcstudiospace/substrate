@@ -75,8 +75,8 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
-import { classifyEndpoint, hasEndpointTarget, type DbPlane } from "./db-endpoints.ts";
+import { DEFAULT_DATABEND_DATABASE, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
 	DatasetListCache,
@@ -367,6 +367,7 @@ import type { PlanHint } from "./plan-hint.ts";
 import { armBelief } from "./confidence-calibration.ts";
 import { anyRecallEnhance } from "./recall-enhance.ts";
 import { RecallEnhanceRuntime, type RecallEnhanceStats } from "./recall-enhance-runtime.ts";
+import { R2Counters } from "./r2.ts";
 import { anyExtraPlane, type ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { buildAndaRecallWorstSql, clampWarehouseHitKind, createDatabendClient, databendOp, type DatabendClient, type WarehouseHit } from "./planes/databend.ts";
 import { andaOp, createAndaClient, type AndaSnapshot } from "./planes/anda.ts";
@@ -459,7 +460,9 @@ import { type RecallRoute, routeRecall, skippedForOutage } from "./dataplane-rou
 import { planeState } from "./fabric/status.ts";
 import type { DragonflyReadinessVerdict, FabricSources, FabricState, FabricStatus } from "./fabric/types.ts";
 import { anchorGapAlert } from "./loop-anchor-economics.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { outboxFreshAt, warehouseFreshAt, type LagSources } from "./fabric/lag.ts";
+import { ConsistencyTally } from "./fabric/consistency-tally.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
 import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";
@@ -2255,6 +2258,8 @@ export class Substrate {
 	private readonly retainOutbox: RetainOutbox;
 	// v1.17 phase 112 (fabric dataplane): null unless SUBSTRATE_FABRIC_OUTBOX is on and SUBSTRATE_NATS is not off; off builds and opens nothing.
 	private readonly natsMode: NatsMode;
+	/** XFD-19: the archive bucket's R2 calls from this process. */
+	private readonly r2Counters = new R2Counters();
 	private lastArchiveVerified: { period: string; verifiedAt: string } | null = null;
 	private readonly fabricOutbox: FabricOutbox | null;
 	private natsPlane: NatsPlane | null = null;
@@ -2607,8 +2612,9 @@ export class Substrate {
 				gate: config.fabricDataplane.ledgerArchiveGate,
 				bucket: config.fabricDataplane.ledgerArchiveBucket,
 				prefix: config.fabricDataplane.ledgerArchivePrefix,
+				r2: config.fabricDataplane.r2,
 			},
-			{ source: () => this.greptime },
+			{ source: () => this.greptime, counters: this.r2Counters },
 		);
 		// v1.17: feed every successful period verification into the fabric's archive row (AC-MF5-4).
 		const gatedArchive = archiveGate.flag === "on" && "ports" in archiveGate ? { ...archiveGate, ports: { ...archiveGate.ports, onVerified: (period: string, verifiedAt: string) => this.recordArchiveVerified(period, verifiedAt) } } : archiveGate;
@@ -8453,7 +8459,8 @@ export class Substrate {
 	 */
 	async startFabricDataplane(servers: string | string[] | null): Promise<void> {
 		if (this.natsMode === "off") return;
-		const plane = await startNatsPlane({ mode: this.natsMode, servers });
+		const { natsStreamMaxBytes, natsStream } = this.config.fabricDataplane;
+		const plane = await startNatsPlane({ mode: this.natsMode, servers, streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 		this.natsPlane = plane;
 		await plane?.probe();
 		if (this.fabricOutbox === null) return;
@@ -8504,6 +8511,59 @@ export class Substrate {
 		});
 	}
 
+	/** The dedupe key of the last anchor gap announced by this process. */
+	private announcedAnchorGap: string | null = null;
+
+	/**
+	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
+	 * single across restarts within its window). Counts only. With NATS off, or no gap, nothing is sent; a publish that fails is
+	 * tried again on the next status read. Never rejects.
+	 */
+	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
+		const row = status.anchor;
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more }, Date.parse(status.checkedAt));
+		if (alert === null) return "none";
+		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
+		if (this.natsPlane === null) return "not-published";
+		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
+		this.announcedAnchorGap = alert.dedupeKey;
+		const published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey });
+		if (published.ok) return "announced";
+		this.announcedAnchorGap = null;
+		return "not-published";
+	}
+
+	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */
+	private recallRouterOn = false;
+
+	/**
+	 * XFD-65: the derived recall stores to ask now. Every reading is one already held: Qdrant's row state, and the breakers and
+	 * configuration of LightRAG and the Nexus. {@link skippedRecallStores} probes a skipped Qdrant off the path, because nothing else
+	 * would call it and its row would stay unavailable; an open breaker turns half-open by itself.
+	 */
+	private recallRoute(): RecallRoute {
+		if (!this.recallRouterOn) return routeRecall({}, { enabled: false });
+		const gated = (plane: "lightrag" | "anda", configured: boolean): FabricState => {
+			if (!configured) return "unconfigured";
+			const breaker = this.planes.gate(plane).breaker?.state() ?? "closed";
+			return breaker === "open" ? "unavailable" : breaker === "half-open" ? "degraded" : "ok";
+		};
+		const qdrant = this.extraPlanes?.qdrant ?? null;
+		return routeRecall(
+			{ qdrant: qdrant === null ? "unconfigured" : planeState(qdrant.snapshot()), lightrag: gated("lightrag", this.config.lightrag !== null), anda: gated("anda", this.andaClient.configured) },
+			{ enabled: true },
+		);
+	}
+
+	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
+	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
+		const composing = this.andaWiring?.recallActive === true;
+		// A source the intent mix gives no share would not have been asked, so it is not reported as skipped (XFD-65, reconciled with the phase-113 mix at the call site).
+		const inMix = (store: string): boolean => mix === undefined || mix === null || store === "qdrant" || ((store === "lightrag" || store === "anda") && mix[store] > 0);
+		const skipped = this.recallRoute().skipped.filter(({ store }) => inMix(store) && (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : composing));
+		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
+		return skipped;
+	}
 	/** v1.19 phase 131: starts the first probe of each hosted copy without waiting for it, then reprobes on a timer at the
 	 *  reprobe window. Nothing to do while none is configured. The timer matters in shadow mode for the warehouse twin, whose
 	 *  client is the unwrapped local one: no read ever calls `revive` for it, so without this its row froze at the boot probe. */
@@ -17048,6 +17108,7 @@ export class Substrate {
 			now: () => new Date().toISOString(),
 			fabricOutbox: () => this.fabricOutboxLag(),
 			archiveRead: async () => this.lastArchiveVerified,
+			...(this.config.fabricDataplane.r2BudgetAlert ? { r2Usage: () => (this.config.fabricDataplane.r2 === null ? null : this.r2Counters.read()) } : {}),
 			planeLag: () => this.planeLagSources(),
 			...(this.extraPlanes !== null ? { analyticsStats: () => this.extraPlanes?.analytics.stats() ?? null } : {}),
 			...(this.cognition !== null ? { cognitionStats: () => this.cognition?.stats() ?? null } : {}),

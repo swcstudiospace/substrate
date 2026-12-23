@@ -15,6 +15,7 @@ import type { BunS3ArchiveStoreOptions, BunS3ArchiveStores } from "./ledger-peri
 import { createBunS3ArchiveStore } from "./ledger-period-archive-s3.ts";
 import { type ExportWindowSource, type GreptimePeriodReadOptions, greptimePeriodReader } from "./ledger-period-archive-greptime.ts";
 import { epochMsAnyUnit } from "./greptime.ts";
+import { type R2Counters, type R2Settings, r2RetentionProbe } from "./r2.ts";
 import {
 	type ArchiveGateWiring,
 	chainHeadOf,
@@ -131,6 +132,8 @@ export interface ArchiveGateSettings {
 	readonly bucket: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`. */
 	readonly prefix: string;
+	/** The `SUBSTRATE_R2_*` settings, or null when the bucket is not on R2. */
+	readonly r2?: R2Settings | null;
 }
 
 export interface ArchiveGateDeps {
@@ -138,6 +141,10 @@ export interface ArchiveGateDeps {
 	readonly source: () => LiveLedgerSource | null;
 	/** Builds the archive stores from the bucket. Default: `createBunS3ArchiveStore`. Tests inject a fake. */
 	readonly stores?: (options: BunS3ArchiveStoreOptions) => BunS3ArchiveStores;
+	/** Counts the calls sent to R2. */
+	readonly counters?: R2Counters;
+	/** The Cloudflare API call behind the retention probe. Default: `fetch`. */
+	readonly fetchImpl?: typeof fetch;
 	/** Options for the bounded period reader. */
 	readonly reader?: GreptimePeriodReadOptions;
 	/** Clock for the live range's end. Default: wall clock. */
@@ -157,12 +164,12 @@ export function archiveGateWiring(settings: ArchiveGateSettings, deps: ArchiveGa
 			unavailable: "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset, so the archive cannot be checked and no TTL is applied",
 		};
 	}
-	return { flag: "on", ports: archivePorts(settings.bucket, settings.prefix, deps) };
+	return { flag: "on", ports: archivePorts(settings.bucket, settings.prefix, settings.r2 ?? null, deps) };
 }
 
 /** The archive ports over `bucket`: the stores it builds and the live ports over the ledger client in `deps.source`. */
-function archivePorts(bucket: string, prefix: string, deps: ArchiveGateDeps): PeriodArchivePorts {
-	const { objects, blobs } = (deps.stores ?? createBunS3ArchiveStore)({ bucket, prefix });
+function archivePorts(bucket: string, prefix: string, r2: R2Settings | null, deps: ArchiveGateDeps): PeriodArchivePorts {
+	const { objects, blobs } = (deps.stores ?? createBunS3ArchiveStore)({ bucket, prefix, ...(r2 === null ? {} : { r2, counters: deps.counters }) });
 	const requireSource = (): LiveLedgerSource => {
 		const source = deps.source();
 		if (source === null) throw new PeriodReadError("unavailable", "the ledger client is not configured");
@@ -175,6 +182,7 @@ function archivePorts(bucket: string, prefix: string, deps: ArchiveGateDeps): Pe
 		objects,
 		liveHead: (period) => liveHead(readPeriod, period),
 		livePeriods: () => livePeriods(requireSource(), { fromMs: 0, toMs: (deps.now ?? Date.now)() }),
+		...(r2 === null ? {} : { retentionLocked: r2RetentionProbe(r2, bucket, prefix, { fetchImpl: deps.fetchImpl, now: deps.now }) }),
 	};
 }
 
@@ -185,9 +193,9 @@ export type PeriodPortsOutcome = { readonly ok: true; readonly ports: PeriodArch
  * The bucket-backed ports for `export-period` and `verify-period`. The bucket is required whatever the TTL gate says, and
  * an unset bucket refuses with a message that names only SUBSTRATE_LEDGER_ARCHIVE_BUCKET.
  */
-export function periodPorts(settings: { readonly bucket: string | null; readonly prefix: string }, deps: ArchiveGateDeps): PeriodPortsOutcome {
+export function periodPorts(settings: Omit<ArchiveGateSettings, "gate">, deps: ArchiveGateDeps): PeriodPortsOutcome {
 	if (settings.bucket === null) {
 		return { ok: false, refusal: "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; export-period and verify-period need the archive bucket" };
 	}
-	return { ok: true, ports: archivePorts(settings.bucket, settings.prefix, deps) };
+	return { ok: true, ports: archivePorts(settings.bucket, settings.prefix, settings.r2 ?? null, deps) };
 }
