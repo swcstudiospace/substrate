@@ -5,7 +5,7 @@
  */
 import type { DatabendConfig } from "../config.ts";
 import { type CloudPlane, readPlaced } from "./cloud.ts";
-import type { DatabendClient } from "./databend.ts";
+import { WH_VIEWS, type DatabendClient } from "./databend.ts";
 import type { CloudPlaneSettings } from "./cloud-settings.ts";
 
 /** The twin's reach: its own URL and credentials, the local warehouse's database name and timeout. */
@@ -13,8 +13,8 @@ export function databendCloudConfig(settings: NonNullable<CloudPlaneSettings["da
 	return { url: settings.url, user: settings.user, password: settings.password, database: local.database, timeoutMs: local.timeoutMs };
 }
 
-/** A coverage read is many statements in a row, each under its own timeout, so the whole read gets this many of them. */
-const COVERAGE_TIMEOUTS = 10;
+/** A coverage read is many statements in a row (one table UNION, one count per view, plus stale/provenance), each under its own timeout, so the plane deadline must cover every statement or it fires mid-batch while statements progress. */
+const COVERAGE_TIMEOUTS = 1 + WH_VIEWS.length + 2;
 
 /** `local`, with its reads served by the twin while placement routes to it. A twin that answers a failure counts as a failed call. */
 export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number): DatabendClient {
@@ -36,7 +36,8 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 		configured: local.configured,
 		query: (sql, ms) => placed((client) => client.query(sql, ms), ms ?? timeoutMs),
 		probe: (ms) => local.probe(ms),
-		search: (text, limit, opts) => placed((client) => client.search(text, limit, opts)),
+		// search() takes no timeout in the client interface; its statements use the client's own timeoutMs, which databendCloudConfig sets to this same timeoutMs, so the plane deadline is threaded explicitly here to match.
+		search: (text, limit, opts) => placed((client) => client.search(text, limit, opts), timeoutMs),
 		coverage: () => placed((client) => client.coverage(), timeoutMs * COVERAGE_TIMEOUTS),
 		snapshot: () => local.snapshot(),
 	};

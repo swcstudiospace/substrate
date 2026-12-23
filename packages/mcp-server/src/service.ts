@@ -8315,7 +8315,8 @@ export class Substrate {
 	/** The hosted store rows, or none: classes, states and enums only. */
 	private cloudRows(checkedAt: string): CloudStatusRow[] {
 		const rows = [this.indexCloud, this.databendCloud].flatMap((plane) => (plane === null ? [] : [cloudRow(plane.store, plane.cloudSnapshot(), checkedAt)]));
-		if (this.config.cacheEnabled && this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? "closed", checkedAt));
+		// A null breaker snapshot means no cache command has run yet, so the row honestly reads unknown/not-probed (not a fabricated closed breaker) until the first command probes it.
+		if (this.config.cacheEnabled && this.config.dbEndpoints.classes.dragonfly === "cloud-tls") rows.push(cloudCacheRow(this.cache.health(), this.planes.gate("cache").breaker?.snapshot().state ?? null, checkedAt));
 		return rows;
 	}
 

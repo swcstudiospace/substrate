@@ -154,6 +154,8 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 			"select pg_advisory_lock(1)",
 			"set default_transaction_read_only = off",
 			"select E'\\'' , delete from t --'",
+			"select U&'\\0027' from t",
+			'select U&"x" from t',
 			"select $$x$$",
 			"/* select */ truncate t",
 			"",

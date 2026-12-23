@@ -38,10 +38,12 @@ export class CloudPlane extends PlaneCore {
 	/** Every call and probe goes through here, so the reason always belongs to the last outcome. A thrown `TimeoutError` reads as a timeout. */
 	protected override async run<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
 		let timedOut = false;
+		const deadline = ms ?? this.deadlineMs;
+		const startedAt = performance.now();
 		// PlaneCore may settle by racing its own deadline without the work ever throwing, so the deadline is watched here too.
 		const timer = setTimeout(() => {
 			timedOut = true;
-		}, ms ?? this.deadlineMs);
+		}, deadline);
 		try {
 			const result = await super.run(async () => {
 				try {
@@ -52,7 +54,7 @@ export class CloudPlane extends PlaneCore {
 				}
 			}, ms);
 			if (result.ok) this.lastFailure = null;
-			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" ? "timeout" : result.reason;
+			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" || performance.now() - startedAt >= deadline - 1 ? "timeout" : result.reason;
 			// A non-failed, non-ok outcome (skipped while off) carries no fault of its own; clear any stale reason instead of leaving the previous failure standing.
 			else this.lastFailure = null;
 			return result;

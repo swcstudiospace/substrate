@@ -1073,7 +1073,7 @@ export interface DdlDiffRow {
 }
 
 /** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
-export function schemaStatements(database: string = databendReachFromEnv(process.env).database): DdlStatement[] {
+export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): DdlStatement[] {
 	return buildSchemaSql(database).map((sql) => {
 		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
 		if (match === null) throw new Error("a schema statement has a shape the plan cannot name");
@@ -1765,10 +1765,9 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		options = parseSyncArgs(argv);
 		if (!options.help) {
 			if (options.target === "local") config = databendConfigFromEnv();
-			else {
-				// Validate the cloud settings even for a dry run, so an invalid mode or plaintext cloud URL refuses here exactly as it would a real run; only the sending is skipped.
-				const cloud = databendCloudConfigFromEnv();
-				if (!options.dryRun) config = cloud;
+			else if (!options.dryRun) {
+				// A dry run needs no account and sends nothing, so it must not require SUBSTRATE_DATABEND or a cloud URL; only a real run validates them.
+				config = databendCloudConfigFromEnv();
 			}
 		}
 	} catch (cause) {

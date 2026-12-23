@@ -230,11 +230,12 @@ export function cloudRow(resource: CloudStoreName, snapshot: CloudSnapshot, chec
 }
 
 /** The row for a hosted Dragonfly, which is the cache itself (`DRAGONFLY_URL`) and so has no plane: read from the cache's own counters. Pure. */
-export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState, checkedAt: string): CloudStatusRow {
-	const failed = cache.mode !== "off" && (cache.mode === "degraded" || breaker !== "closed");
+export function cloudCacheRow(cache: { mode: "off" | "on" | "degraded"; connected: boolean }, breaker: PlaneBreakerState | null, checkedAt: string, checkedAt2?: string): CloudStatusRow {
+	void checkedAt2;
+	const failed = cache.mode !== "off" && (cache.mode === "degraded" || (breaker !== null && breaker !== "closed"));
 	return cloudRow(
 		"dragonfly-cloud",
-		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : cache.connected ? "ok" : null, lastCall: null, breaker, succeeded: 0, failed: 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
+		{ mode: cache.mode === "off" ? "off" : "enforce", probe: failed ? "failed" : cache.connected ? "ok" : null, lastCall: null, breaker: breaker ?? "closed", succeeded: 0, failed: 0, skipped: 0, endpointClass: "cloud-tls", lastFailure: failed ? "error" : null },
 		checkedAt,
 	);
 }

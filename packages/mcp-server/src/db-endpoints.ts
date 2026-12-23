@@ -69,6 +69,14 @@ export function parseCloudSuffixes(raw: string | undefined): CloudSuffixes {
 const PG_REDIRECT_PARAMS: ReadonlySet<string> = new Set(["host", "hostaddr", "port", "service"]);
 
 /** Whether a Postgres URL redirects its host or port in the query string, so its URL hostname does not name the peer. */
+export function pgUrlHasHostRedirect(url: string): boolean {
+	try {
+		return pgHostRedirect(new URL(url));
+	} catch {
+		return false;
+	}
+}
+
 function pgHostRedirect(url: URL): boolean {
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	return [...url.searchParams.keys()].some((name) => PG_REDIRECT_PARAMS.has(name.toLowerCase()));

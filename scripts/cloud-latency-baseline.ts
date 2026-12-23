@@ -14,7 +14,7 @@
 import { join } from "node:path";
 import { RedisClient, SQL } from "bun";
 import { CLOUD_STORES, type CloudStoreName } from "../packages/mcp-server/src/dataplane-router.ts";
-import { type EndpointClass, classifyEndpoint, parseProxyAllow } from "../packages/mcp-server/src/db-endpoints.ts";
+import { type EndpointClass, classifyEndpoint, parseProxyAllow, pgUrlHasHostRedirect } from "../packages/mcp-server/src/db-endpoints.ts";
 
 export const BASELINE_PATH = "docs/cloud-latency-baseline.json";
 export const DEFAULT_SAMPLES = 200;
@@ -80,7 +80,7 @@ export function buildBaseline(samples: Partial<Record<LocalPlane, readonly numbe
 
 /** Throws unless the URL is loopback. Names the option, never the URL. */
 export function requireLoopback(plane: LocalPlane, url: string): string {
-	if (classifyEndpoint(plane, url, parseProxyAllow(undefined)) !== "loopback") throw new Error(`--${plane} must be a loopback URL; this script never calls a hosted store`);
+	if (pgUrlHasHostRedirect(url) || classifyEndpoint(plane, url, parseProxyAllow(undefined)) !== "loopback") throw new Error(`--${plane} must be a loopback URL; this script never calls a hosted store`);
 	return url;
 }
 

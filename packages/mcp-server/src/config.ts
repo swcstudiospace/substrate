@@ -18,7 +18,7 @@ import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
-import { classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
+import { classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { type CloudPlaneSettings, loadCloudPlaneSettings } from "./planes/cloud-settings.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
@@ -2984,17 +2984,18 @@ function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
  * The cloud half of the endpoint policy (XFD-21), under either policy: a URL under a listed suffix must force TLS, and a store
  * that is a system of record may not be there at all (ADR 0027). Names the variable, never the URL.
  */
-function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean): void {
-	// A Postgres `service` parameter resolves its host outside the URL (pg_service.conf), so the peer cannot be shown local here; an authoritative store may not hide behind one.
+function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean, env: Record<string, string | undefined> = {}): void {
+	// Any Postgres host/hostaddr/port/service redirect (in the URL or via PGSERVICE/PGSERVICEFILE) resolves its peer outside the URL host, so loopback cannot be shown; an authoritative store may not hide behind one in warn mode either, whatever suffix the peer uses.
 	if (authoritative) {
-		let serviceRedirect = false;
+		if (pgUrlHasHostRedirect(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+		let isPostgres = false;
 		try {
 			const parsed = new URL(url);
-			serviceRedirect = (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") && [...parsed.searchParams.keys()].some((name) => name.toLowerCase() === "service");
+			isPostgres = parsed.protocol === "postgres:" || parsed.protocol === "postgresql:";
 		} catch {
-			serviceRedirect = false;
+			isPostgres = false;
 		}
-		if (serviceRedirect) throw new ConfigError(`${variable} uses a Postgres service redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+		if (isPostgres && (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim())) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
 	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {
@@ -3042,7 +3043,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	for (const [plane, variable] of DB_PLANE_URL_VARIABLES) {
 		const url = env[variable]?.trim();
 		if (!url) continue;
-		refuseCloudUrl(variable, url, cloudSuffixes, plane !== "dragonfly");
+		refuseCloudUrl(variable, url, cloudSuffixes, plane !== "dragonfly", env);
 		const endpointClass = classifyEndpoint(plane, url, allow, cloudSuffixes);
 		classes[plane] = endpointClass;
 		if (policy === "enforce" && endpointClass === "direct") {

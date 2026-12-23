@@ -109,7 +109,7 @@ export function placementProblem(policy: PlacementPolicy): string | null {
 }
 
 export type CloudStates = Partial<Record<CloudStoreName, NatsRowState>>;
-export type PlacementReason = "local-only" | "no-cloud-store" | "local-writes" | "cloud-not-ok" | "cloud-ok";
+export type PlacementReason = "local-only" | "no-cloud-store" | "policy-narrowed" | "local-writes" | "cloud-not-ok" | "cloud-ok";
 
 export interface PlacedRoute {
 	dataClass: DataClass;
@@ -141,7 +141,11 @@ export function placeRoute(
 	const residency = rank(policy.residency) < rank(ceiling.residency) ? policy.residency : ceiling.residency;
 	if (residency === "local-only" || isAuthoritative(dataClass)) return { dataClass, stores, reason: "local-only" };
 	const candidates = policy.stores.filter(isCloudStore).filter((store) => ceiling.stores.includes(store));
-	if (candidates.length === 0) return { dataClass, stores, reason: "no-cloud-store" };
+	if (candidates.length === 0) {
+		// Distinguish a caller policy that narrowed/dropped every cloud store from a class whose ceiling names none.
+		const ceilingHasCloud = ceiling.stores.some(isCloudStore);
+		return { dataClass, stores, reason: ceilingHasCloud ? "policy-narrowed" : "no-cloud-store" };
+	}
 	if (options.access === "write" && residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
 	const up = [...new Set(candidates.filter((store) => cloud[store] === "ok"))].filter((store) => !stores.includes(store));
 	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };

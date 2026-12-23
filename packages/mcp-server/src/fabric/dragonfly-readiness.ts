@@ -301,11 +301,13 @@ export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
 /** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. */
 export function counterInvariant(infoMemory: string | null): CounterInvariant {
 	const fields = infoFields(infoMemory, ["maxmemory_policy", "cache_mode"]);
-	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says.
-	if (fields.get("cache_mode") === "cache") return "evicts-counters";
-	const policy = fields.get("maxmemory_policy");
+	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says. Any non-store mode is evicting.
+	const cacheMode = fields.get("cache_mode")?.toLowerCase();
+	if (cacheMode !== undefined && cacheMode !== "" && cacheMode !== "store") return "evicts-counters";
+	const policy = fields.get("maxmemory_policy")?.toLowerCase();
 	if (policy === undefined || policy === "") return "unproven";
-	return policy === "noeviction" || policy.startsWith("volatile-") ? "proven" : "evicts-counters";
+	// volatile-* evicts TTL keys, and admission buckets (unlike generation counters) may carry TTLs, so only noeviction proves the invariant.
+	return policy === "noeviction" ? "proven" : "evicts-counters";
 }
 
 /** Null lets the server boot. Only `enforce` with counters on the cache can refuse, and only `proven` satisfies it. */
@@ -316,7 +318,7 @@ export function counterGateRefusal(input: { gate: "off" | "enforce"; countersOnC
 
 /** One `INFO memory` read under the command deadline, or null when it cannot be had. */
 export async function readInfoMemory(redis: CacheRedis | null, commandTimeoutMs: number = COMMAND_TIMEOUT_MS): Promise<string | null> {
-	if (redis?.info === undefined) return null;
+	if (typeof redis?.info !== "function") return null;
 	try {
 		return await bounded(redis.info("memory"), commandTimeoutMs);
 	} catch {

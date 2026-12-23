@@ -79,7 +79,7 @@ describe("placeRoute (XFD-22)", () => {
 			expect(placeRoute(today("index-read"), { "timescaledb-cloud": state })).toMatchObject({ stores: ["timescaledb"], reason: "cloud-not-ok" });
 		}
 		expect(placeRoute(today("index-read"), {}).reason).toBe("cloud-not-ok");
-		expect(placeRoute(today("telemetry-olap"), ALL_UP, { policy: { dataClass: "telemetry-olap", residency: "cloud-ok", stores: ["databend"] } }).reason).toBe("no-cloud-store");
+		expect(placeRoute(today("telemetry-olap"), ALL_UP, { policy: { dataClass: "telemetry-olap", residency: "cloud-ok", stores: ["databend"] } }).reason).toBe("policy-narrowed");
 	});
 
 	test("the new authoritative classes are never re-routed by the v1.18 router either", () => {
