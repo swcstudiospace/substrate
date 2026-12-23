@@ -50,6 +50,17 @@ bun run rehearsal down --name local
 
 Nothing in the suite needs GreptimeDB; the real-store proofs are the rehearsal smokes (`bun run rehearsal smoke`, `bun run smoke:vocabulary`). `bun run parity:check` and the other production checks read the operator's host and are never run by CI.
 
+### Live twin tests
+
+These run only when their variable names a scratch service, and skip with a printed line otherwise. CI sets none of them. Never point one at production: each writes test data.
+
+| Variable | Service | Proves |
+|---|---|---|
+| `SUBSTRATE_TEST_NATS_URL` | NATS with JetStream | publish, dedupe and pull on the `FABRIC` stream |
+| `SUBSTRATE_TEST_QDRANT_URL` | Qdrant REST | the in-memory fake and the server agree (`planes/qdrant.twin.test.ts`) |
+| `SUBSTRATE_TEST_CLICKHOUSE_URL` | ClickHouse HTTP; its default user may create databases | migration round trip and the telemetry rows (`clickhouse-twin.test.ts`), in a database it drops |
+| `SUBSTRATE_TEST_REDPANDA_PROXY_URL` | Redpanda HTTP Proxy, with the topic `fabric-telemetry.recall` created | redelivery and commit (`planes/redpanda.twin.test.ts`), and the telemetry test through a real broker |
+
 ### Code ratchet
 
 `scripts/code-ratchet.ts` counts risky patterns in every non-test `.ts` file under `packages/` and `scripts/`: explicit `any`, `as unknown as`, TypeScript and lint suppression comments, non-null assertions, empty `catch` blocks, `console.*` calls in `packages/*/src`, `process.exit(` calls outside CLI entrypoints, and `JSON.parse(...) as Type` casts (every type except `unknown` and `const`). Counting is AST-based: each file is parsed once with the TypeScript compiler API and walked by syntax node (`ts.forEachChild`, no token objects), so strings, template text, regex literals and comment text are never mistaken for code. Suppression comments are read by one linear `ts.createScanner` pass over the whole text (so a comment before `else`, `finally` or a closing `)` counts too) that jumps over the string, template and regex literal spans the AST walk recorded, and an empty `catch` that holds an explanatory comment is accepted. A file whose text holds none of the substrings any counter needs is not parsed at all. Only source counters exist in the baseline and only they gate; `*.test.ts` files are skipped unless you pass `--with-tests`, which adds an informational test column to the table. A scanned root that does not exist is skipped; any other unreadable directory fails the scan, so an incomplete scan can never pass.

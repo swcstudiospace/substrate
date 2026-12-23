@@ -104,6 +104,116 @@ describe("live adapter and start", () => {
 		expect(commit?.url.endsWith("/offsets")).toBe(true);
 		expect(commit?.body).toEqual({ partitions: [{ topic: "fabric-cdc.lease", partition: 1, offset: 8 }] });
 	});
+	/** A proxy with one partition that behaves as Redpanda's does: control calls need the control media type, an instance never re-reads what it fetched, and a new one starts at 0. */
+	function proxy(size: number) {
+		let instances = 0;
+		let committed = 0;
+		const position = new Map<string, number>();
+		const state = { failRecords: false, failCommit: false, instances: () => instances, committed: () => committed };
+		const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+			const type = (init.headers as Record<string, string> | undefined)?.["content-type"];
+			if (url.includes("/consumers/") && init.method !== undefined && type !== "application/vnd.kafka.v2+json") return new Response("", { status: 415 });
+			if (url.endsWith("/consumers/g")) {
+				instances += 1;
+				return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${instances}` });
+			}
+			const instance = /instances\/(i\d+)/.exec(url)?.[1] ?? "";
+			if (url.endsWith("/offsets") && state.failCommit) return new Response("", { status: 404 });
+			if (url.endsWith("/offsets")) committed = (JSON.parse(String(init.body)) as { partitions: { offset: number }[] }).partitions[0]?.offset ?? committed;
+			if (!url.includes("/records")) return new Response(null, { status: 204 });
+			if (state.failRecords) return new Response("", { status: 404 });
+			const from = position.get(instance) ?? 0;
+			position.set(instance, size);
+			return Response.json(Array.from({ length: size - from }, (_, i) => ({ topic: "fabric-x", partition: 0, offset: from + i, key: "k", value: { dedupe_key: `d${from + i}`, body: "b" } })));
+		}) as unknown as typeof fetch;
+		return { state, plane: new RedpandaPlane({ mode: "shadow", port: createRedpandaPort("http://127.0.0.1:8082", fetchImpl) }) };
+	}
+	const drain = async (plane: RedpandaPlane, max: number, fail = false) => {
+		const offsets: number[] = [];
+		const { status } = await plane.consumeBatch("g", ["fabric-x"], async (records) => {
+			offsets.push(...records.map((r) => r.offset));
+			if (fail) throw new Error("sink down");
+		}, { max });
+		return { status, offsets };
+	};
+	test("a batch whose handler failed is redelivered, never skipped by a later commit", async () => {
+		const { state, plane } = proxy(2);
+		expect(await drain(plane, 10, true)).toEqual({ status: "handler-failed", offsets: [0, 1] });
+		expect(state.committed()).toBe(0);
+		expect(await drain(plane, 10)).toEqual({ status: "committed", offsets: [0, 1] });
+		expect([state.committed(), state.instances()]).toEqual([2, 1]);
+		expect((await drain(plane, 10)).status).toBe("empty");
+	});
+	test("records fetched past the batch size are kept for the next poll, not lost", async () => {
+		const { state, plane } = proxy(5);
+		expect([await drain(plane, 2), await drain(plane, 2), await drain(plane, 2)].map((b) => b.offsets)).toEqual([[0, 1], [2, 3], [4]]);
+		expect(state.committed()).toBe(5);
+	});
+	test("a poll tops up a partial held batch instead of serving only the remainder", async () => {
+		const batches = [[0, 1], [2, 3]];
+		let fetchCount = 0;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
+			if (url.endsWith("/consumers/g")) return Response.json({ base_uri: "http://127.0.0.1:8082/consumers/g/instances/i1" });
+			if (!url.includes("/records")) return new Response(null, { status: 204 });
+			const batch = batches[fetchCount++] ?? [];
+			return Response.json(batch.map((offset) => ({ topic: "fabric-x", partition: 0, offset, key: "k", value: { dedupe_key: `d${offset}`, body: "b" } })));
+		}) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 4, 100)).map((r) => r.offset)).toEqual([0, 1]);
+		expect((await port.poll("g", ["fabric-x"], 4, 100)).map((r) => r.offset)).toEqual([0, 1, 2, 3]);
+		expect(fetchCount).toBe(2);
+	});
+	test("an instance the proxy forgot is replaced on the next poll", async () => {
+		const { state, plane } = proxy(1);
+		state.failRecords = true;
+		expect((await drain(plane, 10)).status).toBe("poll-failed");
+		state.failRecords = false;
+		state.failCommit = true;
+		expect(await drain(plane, 10)).toEqual({ status: "commit-failed", offsets: [0] });
+		state.failCommit = false;
+		expect(await drain(plane, 10)).toEqual({ status: "committed", offsets: [0] });
+		expect(state.instances()).toBe(3);
+	});
+	test("a transient commit failure keeps the instance instead of replaying from the oldest record", async () => {
+		let creates = 0, failCommit = true;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init: RequestInit = {}) => {
+			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
+			if (url.endsWith("/offsets")) return failCommit ? new Response("", { status: 500 }) : new Response(null, { status: 204 });
+			if (url.includes("/records")) return Response.json([{ topic: "fabric-x", partition: 0, offset: 3, key: "k", value: { dedupe_key: "d3", body: "b" } }]);
+			return new Response(null, { status: 204 });
+		}) as unknown as typeof fetch);
+		const rows = await port.poll("g", ["fabric-x"], 10, 100);
+		await expect(port.commit("g", [{ topic: "fabric-x", partition: 0, offset: 3 }])).rejects.toThrow("redpanda http 500");
+		failCommit = false;
+		await port.commit("g", [{ topic: "fabric-x", partition: 0, offset: 3 }]);
+		expect(creates).toBe(1);
+		expect(rows.map((r) => r.offset)).toEqual([3]);
+		await expect(port.poll("g", ["fabric-x"], 0, 100)).rejects.toBeInstanceOf(RedpandaArgumentError);
+	});
+	test("a record without the envelope, or with no value, is handed on empty instead of failing every poll", async () => {
+		const rows = [{ a: 1 }, null].map((value, offset) => ({ topic: "fabric-x", partition: 0, offset, key: "k", value }));
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => (url.includes("/records") ? Response.json(rows) : Response.json({ base_uri: "http://127.0.0.1:8082/i" }))) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 10, 100)).map((r) => [r.value, r.dedupeKey])).toEqual([["", "fabric-x/0/0"], ["", "fabric-x/0/1"]]);
+	});
+	test("a record refused inside a 200 reply is a failed produce", async () => {
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async () => Response.json({ offsets: [{ partition: 0, error_code: 3, offset: -1 }] })) as unknown as typeof fetch);
+		await expect(port.produce("fabric-x", [{ key: "k", value: "b", dedupeKey: "d" }])).rejects.toThrow("kafka error 3");
+	});
+	test("a failed subscription does not strand the instance: it is deleted and the next poll recreates it", async () => {
+		let creates = 0;
+		let subs = 0;
+		const deletes: string[] = [];
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init?: RequestInit) => {
+			if (init?.method === "DELETE") deletes.push(url);
+			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
+			if (url.includes("/subscription")) { subs += 1; return subs === 1 ? new Response("", { status: 500 }) : new Response(null, { status: 204 }); }
+			if (url.includes("/records")) return Response.json([]);
+			return new Response(null, { status: 204 });
+		}) as unknown as typeof fetch);
+		await expect(port.poll("g", ["fabric-x"], 10, 100)).rejects.toThrow("redpanda http 500");
+		expect(deletes).toEqual(["http://127.0.0.1:8082/consumers/g/instances/i1"]);
+		expect(await port.poll("g", ["fabric-x"], 10, 100)).toEqual([]);
+		expect(creates).toBe(2);
+	});
 	test("a non-2xx response is a port failure", async () => {
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async () => new Response("", { status: 500 })) as unknown as typeof fetch);
 		await expect(port.probe()).rejects.toThrow();

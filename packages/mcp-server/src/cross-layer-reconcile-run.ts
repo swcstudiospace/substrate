@@ -190,13 +190,14 @@ export function renderPairs(outcome: PairsOutcome): string {
 	return outcome.reports.flatMap((pair) => [pair.indexLedger, pair.cacheIndex]).map(renderPairLine).join("");
 }
 
-/** The per-plane rows (XFD-34). A failed plane, or an event the ledger did not take, makes the run not clean. */
+/** The per-plane rows (XFD-34). A failed plane, a degraded-skew stamp, or an event the ledger did not take, makes the run not clean. */
 export async function runPlanesTick(readers: PlaneReaders, writer: NoteWriter | null, options: { nowMs: number; json: boolean; deadlineMs?: number }): Promise<TickResult> {
 	const report = await planeReport(readers, options.nowMs, options.deadlineMs);
 	const said = await publishConsistencyEvents(report.events, writer, options.json);
 	const failed = report.rows.filter((row) => row.state === "failed").map((row) => row.plane);
+	const skewed = report.rows.filter((row) => row.clock === "degraded-skew").map((row) => row.plane);
 	return {
-		code: failed.length > 0 || said.failed > 0 ? EXIT.failed : EXIT.clean,
+		code: failed.length > 0 || skewed.length > 0 || said.failed > 0 ? EXIT.failed : EXIT.clean,
 		stdout: options.json ? `${JSON.stringify({ planes: report })}\n` : `${renderPlaneReport(report)}${said.stdout}`,
 		stderr: `${failed.length > 0 ? `[cross-layer-reconcile] planes not read: ${failed.join(", ")}\n` : ""}${said.stderr}`,
 	};
@@ -291,17 +292,35 @@ async function main(argv: string[]): Promise<number> {
 		const json = argv.includes("--json");
 		const forget = await runTick(deps, options, json);
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });
-		process.stdout.write(forget.stdout);
 		process.stderr.write(forget.stderr);
 		if (pairs === null) process.stderr.write(`[cross-layer-reconcile] pairs not run: ${RECONCILE_GRAPHS_ENV} is unset\n`);
-		else if (json) process.stdout.write(`${JSON.stringify({ pairs: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete })}\n`);
-		else process.stdout.write(renderPairs(pairs));
 		extra = await ExtraPlanes.start(config.extraPlanes);
 		const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
 		const planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
-		process.stdout.write(planes.stdout);
 		process.stderr.write(planes.stderr);
-		return combineExit(forget, pairs, planes);
+		let jsonFailed = false;
+		if (json) {
+			// One JSON document on stdout. Parse defensively: a malformed payload must not throw after the work ran, and the forget report's own pairs/planes keys must not be silently overwritten.
+			const parseObject = (text: string): Record<string, unknown> | null => {
+				if (text.trim() === "") return null;
+				try {
+					const parsed: unknown = JSON.parse(text);
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { jsonFailed = true; return null; }
+					return parsed as Record<string, unknown>;
+				} catch { jsonFailed = true; return null; }
+			};
+			const report = parseObject(forget.stdout);
+			const planesObj = parseObject(planes.stdout);
+			const planesReport = planesObj?.planes ?? null;
+			const clash = report !== null && ("pairs" in report || "planes" in report);
+			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
+			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be merged\n");
+		} else {
+			process.stdout.write(forget.stdout);
+			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+			process.stdout.write(planes.stdout);
+		}
+		return jsonFailed ? EXIT.failed : combineExit(forget, pairs, planes);
 	} finally {
 		await extra?.stop().catch(() => undefined);
 		await sql.close({ timeout: 1 }).catch(() => undefined);

@@ -10,7 +10,7 @@ import { redpandaPublisher } from "./cdc-relay.ts";
 import type { LagSources } from "./fabric/lag.ts";
 import type { PlaneResourceName } from "./fabric/status.ts";
 import { type ClickHousePlane, startClickHousePlane } from "./planes/clickhouse.ts";
-import type { PlaneCallObserver, PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
+import type { PlaneMode, PlaneSnapshot } from "./planes/plane-kit.ts";
 import type { ExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { type QdrantPlane, startQdrantPlane } from "./planes/qdrant.ts";
 import { type RedpandaPlane, startRedpandaPlane } from "./planes/redpanda.ts";
@@ -59,10 +59,10 @@ export class ExtraPlanes {
 	) {}
 
 	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
-	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined; observe?: PlaneCallObserver | undefined } = {}): Promise<ExtraPlanes> {
-		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl, observe: options.observe });
-		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl, observe: options.observe });
-		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl, observe: options.observe });
+	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined } = {}): Promise<ExtraPlanes> {
+		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
+		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
+		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
 		await Promise.all([qdrant?.probe(), redpanda?.probe(), clickhouse?.probe()]);
 		const analytics = new Analytics(options.analytics ?? ANALYTICS_OFF, redpanda, clickhouse, options.onDriftAlert);
 		analytics.startSink();
@@ -86,7 +86,7 @@ export class ExtraPlanes {
 	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
 		const { redpanda } = this;
 		return {
-			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.lastPublish() !== "failed") ? outboxFreshAt() : null) }),
+			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.snapshot().lastCall !== "failed") ? outboxFreshAt() : null) }),
 			...(this.qdrant === null ? {} : { qdrant: async () => this.vectorFreshAtMs }),
 			...(this.clickhouse === null ? {} : { clickhouse: async () => this.analytics.sinkFreshAtMs }),
 		};

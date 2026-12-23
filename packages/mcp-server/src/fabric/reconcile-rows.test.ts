@@ -78,6 +78,11 @@ describe("cross-layer reconcile plane rows (XFD-34)", () => {
 		expect(await row()).toMatchObject({ state: "failed", count: null });
 	});
 
+	test("a degraded-skew stamp alone makes the planes tick not clean (XFD-37)", async () => {
+		const tick = await runPlanesTick(readers({ outbox: reads(1, 0, NOW + 3_600_000) }), null, { nowMs: NOW, json: true });
+		expect(tick.code).toBe(EXIT.failed);
+	});
+
 	test("an event the ledger does not take is an error of the run", async () => {
 		const refusing = { emit: () => Promise.reject(new Error("ledger down")) };
 		const tick = await runPlanesTick(readers({ outbox: reads(1, 0, NOW + 3_600_000) }), refusing, { nowMs: NOW, json: true });

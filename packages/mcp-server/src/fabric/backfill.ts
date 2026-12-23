@@ -11,7 +11,6 @@
 export const BACKFILL_PLANES = ["databend", "qdrant", "clickhouse", "iceberg"] as const;
 export type BackfillPlane = (typeof BACKFILL_PLANES)[number];
 
-export const BACKFILL_MAX_BATCH = 1000;
 export const BACKFILL_DEFAULT_BATCH = 200;
 export const BACKFILL_DEFAULT_MAX_ROWS = 10_000;
 export const BACKFILL_MAX_ROWS = 1_000_000;
@@ -76,7 +75,7 @@ function bounded(name: string, value: number | undefined, fallback: number, max:
 
 /** One bounded run. A port that throws stops the run with its reason; everything before it stands and the cursor marks it. */
 export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPorts<Row>, options: BackfillOptions): Promise<BackfillReport> {
-	const batch = bounded("batch", options.batch, BACKFILL_DEFAULT_BATCH, BACKFILL_MAX_BATCH);
+	const batch = bounded("batch", options.batch, BACKFILL_DEFAULT_BATCH, 1000);
 	const maxRows = bounded("max-rows", options.maxRows, BACKFILL_DEFAULT_MAX_ROWS, BACKFILL_MAX_ROWS);
 	const report: BackfillReport = { plane, mode: options.apply ? "apply" : "dry-run", resumed: false, ranges: [], rows: 0, fresh: 0, written: 0, duplicates: 0, stopped: "row-cap", complete: false };
 	const stop = (stopped: BackfillStop): BackfillReport => ({ ...report, stopped, complete: stopped === "exhausted" });
@@ -98,11 +97,10 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		}
 		const first = page.items[0];
 		const last = page.items.at(-1);
-		if (first === undefined || last === undefined || page.cursor === null) return stop("exhausted");
+		if (first === undefined || last === undefined) return stop("exhausted");
 		// A source that hands back the cursor it was given would loop for ever.
-		if (page.cursor === cursor) return stop("source-failed");
+		if (page.cursor !== null && page.cursor === cursor) return stop("source-failed");
 		let fresh: BackfillItem<Row>[];
-		let refused = false;
 		try {
 			const held = await ports.existing(page.items);
 			fresh = page.items.filter((item) => {
@@ -110,14 +108,7 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 				seen.add(item.contentHash);
 				return true;
 			});
-			if (options.apply && fresh.length > 0) {
-				const took = await ports.write(fresh);
-				// A plane that took fewer rows than it was handed refused the rest for good in this
-				// run: count what it took, but never advance the cursor past the refused rows.
-				if (!Number.isSafeInteger(took) || took < 0 || took > fresh.length) refused = true;
-				else report.written += took;
-				if (took !== fresh.length) refused = true;
-			}
+			if (options.apply && fresh.length > 0) report.written += await ports.write(fresh);
 		} catch {
 			return stop("plane-failed");
 		}
@@ -125,14 +116,14 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		report.fresh += fresh.length;
 		report.duplicates += page.items.length - fresh.length;
 		report.ranges.push({ from: first.at, to: last.at, rows: page.items.length, fresh: fresh.length });
-		if (refused) return stop("plane-failed");
-		if (options.apply) {
+		if (options.apply && page.cursor !== null) {
 			try {
 				await ports.saveCursor(page.cursor);
 			} catch {
 				return stop("cursor-failed");
 			}
 		}
+		if (page.cursor === null) return stop("exhausted");
 		cursor = page.cursor;
 	}
 	return stop("row-cap");

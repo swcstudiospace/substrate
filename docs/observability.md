@@ -281,26 +281,6 @@ cumulative and adding it whole each interval would multiply it. Spans drained fo
 then fails are lost — traces are best-effort by design; the metrics are the
 durable signal.
 
-### Plane calls
-
-With a traces endpoint set, each call to a data plane is one client span named `plane <name>`, a child of the request that made it (XFD-41). It has three attributes and no others: `substrate.plane`, `substrate.plane.op_class` and `substrate.plane.outcome` (`ok`, `error`, `timeout` or `open`). The error text never reaches the span, because it can quote a URL or a statement. Background work has no request, so each of its calls is a trace of its own. With no traces endpoint no such span is made.
-
-### Plane gauges
-
-With a metrics endpoint set, three gauges are read before each export and on `GET /metrics` (XFD-42). With none they do not exist.
-
-| Metric | Attributes | Reads |
-| --- | --- | --- |
-| `substrate.plane.breaker_state` | `plane` | 0 closed, 1 half-open, 2 open, for each plane that is configured |
-| `substrate.plane.sync_lag_seconds` | `plane` | The lag rows of `fabric_status` (XFD-32) |
-| `substrate.fabric.outbox.depth` | none | Outbox rows not yet published |
-
-A plane that is off, or that cannot say, has no point. It is never a zero. `plane` has one value per known plane.
-
-### `trace_id` on the ledger mirror
-
-`agent_events` on the Timescale mirror can carry the event's `trace_id` (XFD-43). The step is `TRACE_ID_MIGRATION` in `timescale-ledger.ts`. It adds one nullable column, and `TimescaleLedger.migrate()` applies it. On a mirror that something else created, an operator runs the same statement. A writer checks for the column, so it works before and after. To roll back, go back a release and leave the column. Dropping it is a separate contract step, once no writer of this release is left. GreptimeDB keeps the id in the payload, as before.
-
 ## SLOs
 
 | Objective | Target | Why |
@@ -369,7 +349,7 @@ What it does and does not measure: "published" is *accepted and stored in the le
 
 ### Consistency budgets per data class (XFD-40)
 
-`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Every `/slo` read takes one lag reading per configured plane.
+`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Lag readings are sampled at most once a minute, shared across `/slo` reads, one per configured plane.
 
 `budget_remaining` is the worse budget's unspent share, and `burn` is `healthy`, `burning` (half spent), `exhausted` or `unknown`. `availability` repeats the class's plane objective, or is null where none covers it. The rows are report-only and never folded into `breached`. Below 20 readings a budget is `insufficient-data`. The counters cover this process's lifetime, not a rolling window: the outbox sweep feeds `event-queue`, and the in-process reconcile feeds `ledger` and `cache`.
 
@@ -974,7 +954,6 @@ checks and the bearer order.
 | `GET /slo` | the verdicts computed from it, the breached ids, `burn`, the per-plane `planes`, the `admission` refusal rate, the `docs` row and the per-surface `surfaces` rows |
 | `GET /slo` | the verdicts computed from it, the breached ids (catalogue, plane and burn), `burn`, the per-plane `planes`, the `admission` refusal rate, the `docs` row, the `capacity` runway row and `history` |
 | `POST /evidence` | `{ "graph_id": "ut-…", "format": "json" \| "html" }` |
-| `POST /superset/alert`, `GET /superset/view` | `404` unless `SUBSTRATE_SUPERSET=on`; see the [Superset twin](runbooks/superset-twin.md) |
 | `GET /healthz` | now also `auditDurable`, `auditRecords`, `planes`, `capacity`, `cachedAt` and `stale`; with `SUBSTRATE_HINDSIGHT_INVENTORY=on` an additive `hindsight` block (uplift-4 S5), absent otherwise |
 | `GET /slo/history` | `?series=&window=&step=`: durable, aggregated metric history from `metric_samples` (uplift-4 S6); `404 {"enabled":false}` unless `SUBSTRATE_METRICS_HISTORY=on` and a ledger is configured |
 

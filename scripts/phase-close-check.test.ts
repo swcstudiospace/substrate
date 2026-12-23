@@ -123,7 +123,7 @@ describe("diffSurfaces", () => {
 
 	test("an unreviewed surface beside the reviewed additions is a surfaces diff", () => {
 		const lines = diffSurfaces(["claude-code"], ["claude-code", ...REVIEWED_SURFACE_ADDITIONS, "swarm-a31-extra", "substrate"]);
-		expect(lines.join("\n")).toContain("surfaces[17]");
+		expect(lines.join("\n")).toContain(`surfaces[${REVIEWED_SURFACE_ADDITIONS.length + 1}]`);
 	});
 
 	test("the reviewed zcode surface slots in right after rivet-agentos", () => {

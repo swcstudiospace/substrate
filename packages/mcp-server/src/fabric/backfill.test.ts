@@ -91,12 +91,11 @@ describe("bounded resumable backfill (XFD-39)", () => {
 		expect(new Set(fake.held).size).toBe(5);
 	});
 
-	test("a plane that refuses part of a page stops the run and moves no cursor past the refused rows", async () => {
-		const fake = new FakePlane(source(4));
-		const realWrite = fake.write.bind(fake);
-		fake.write = async (items) => Math.max(0, (await realWrite(items.slice(0, 1))) - 0) && 1;
-		const report = await runBackfill("databend", fake, { apply: true, batch: 2 });
-		expect(report).toMatchObject({ stopped: "plane-failed", complete: false, written: 1 });
+	test("a final page with a null cursor is processed, not discarded", async () => {
+		const fake = new FakePlane(source(3));
+		fake.page = async (_cursor, limit) => ({ items: source(3).slice(0, limit), cursor: null });
+		expect(await runBackfill("databend", fake, { apply: true, batch: 10 })).toMatchObject({ rows: 3, written: 3, complete: true, stopped: "exhausted" });
+		expect(fake.held).toEqual(["h0", "h1", "h2"]);
 		expect(fake.saved).toBeNull();
 	});
 

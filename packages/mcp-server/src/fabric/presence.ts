@@ -70,7 +70,7 @@ const failures = (check: "parity" | "forget", asked: readonly Asked<PresenceItem
 export interface ParityReport {
 	sampled: number;
 	planes: PlanePresence[];
-	/** `parity`: every plane that answered holds its whole sample. `incomplete`: none drifted, but one failed, one sampled plane cannot answer, or none answered. */
+	/** `parity`: every configured plane that carries sampled items answered and holds its whole sample. `incomplete`: none drifted, but one failed, cannot answer (unsupported), or no plane answered for a sampled class. */
 	verdict: "parity" | "drift" | "incomplete";
 	events: ConsistencyEvent[];
 }
@@ -79,13 +79,14 @@ export interface ParityReport {
 export async function sampleParity<T extends PresenceItem>(items: readonly T[], probes: readonly PresenceProbe<T>[], deadlineMs: number = PRESENCE_DEADLINE_MS): Promise<ParityReport> {
 	const asked = await askAll(items, probes, deadlineMs);
 	const drifted = asked.filter((entry) => entry.lacking.length > 0);
-	const judged = asked.some((entry) => entry.row.state === "read" && entry.row.sampled > 0);
-	const failed = asked.some((entry) => entry.row.state === "failed");
-	const unsupported = asked.some((entry) => entry.row.state === "unsupported" && entry.row.sampled > 0);
+	const covered = new Set(asked.flatMap((entry) => [...entry.held, ...entry.lacking].map((item) => item.cls)));
+	const judged = items.length > 0 && [...new Set(items.map((item) => item.cls))].every((cls) => covered.has(cls));
+	// A configured plane that carries sampled items but cannot answer does not get masked by another plane answering for the same class.
+	const unanswered = asked.some((entry) => entry.row.sampled > 0 && (entry.row.state === "failed" || entry.row.state === "unsupported"));
 	return {
 		sampled: items.length,
 		planes: asked.map((entry) => entry.row),
-		verdict: drifted.length > 0 ? "drift" : failed || unsupported || !judged ? "incomplete" : "parity",
+		verdict: drifted.length > 0 ? "drift" : unanswered || !judged ? "incomplete" : "parity",
 		events: [...drifted.map((entry) => consistencyEvent({ check: "parity", plane: entry.row.plane, code: "drift", count: entry.lacking.length, ids: idsOf(entry.lacking) })), ...failures("parity", asked)],
 	};
 }

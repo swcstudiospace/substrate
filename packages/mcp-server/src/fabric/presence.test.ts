@@ -44,9 +44,13 @@ describe("vector/graph parity sampler (XFD-35)", () => {
 		expect(JSON.stringify(report)).not.toContain("key@host");
 	});
 
-	test("a clean read from another plane does not make an unsupported sampled plane parity", async () => {
-		const report = await sampleParity(sample, [fake("qdrant", ["m1", "m2", "m3"]), answering("anda", { state: "unsupported", reason: "no exact read" })]);
-		expect(report.verdict).toBe("incomplete");
+	test("a class with no read answer is incomplete, even when another class is at parity", async () => {
+		const lightragOff: PresenceProbe = { plane: "lightrag", carries: ["document"], present: async () => ({ state: "off" }) };
+		expect((await sampleParity(sample, [fake("qdrant", ["m1", "m2", "m3"]), lightragOff])).verdict).toBe("incomplete");
+		const memoryOnly = [memory("m1"), memory("m2")];
+		expect((await sampleParity(memoryOnly, [answering("qdrant", { state: "off" }), answering("anda", { state: "unsupported", reason: "no exact read" })])).verdict).toBe("incomplete");
+		// A configured plane that cannot answer is not masked by another plane answering for the same class.
+		expect((await sampleParity(memoryOnly, [fake("qdrant", ["m1", "m2"]), answering("anda", { state: "unsupported", reason: "no exact read" })])).verdict).toBe("incomplete");
 	});
 
 	test("a hung plane is failed at the deadline, and an empty sample is not parity", async () => {

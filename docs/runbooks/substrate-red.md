@@ -172,6 +172,9 @@ old release (if it predates R2) are simply absent.
 
 ## When the plane really is down
 
+Per-plane outage rows and flag-off rollback for every plane that exists on
+main (phase 137): [`fabric-plane-outages.md`](fabric-plane-outages.md).
+
 - **Greptime** (ledger): `eventsWritable: false`; emits fail open, claims fail
   closed. Nothing to do on the host but wait or roll the store; `docs/greptime-ledger.md`
   for an unwritable-but-reachable table.

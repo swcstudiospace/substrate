@@ -540,6 +540,9 @@ describe("no Hindsight reads or credentials outside the MCP server", () => {
 	test("nothing outside the MCP server names HINDSIGHT_", async () => {
 		const offenders = (await filesMatching("**/*.ts"))
 			.filter((path) => !path.startsWith(LEDGER_PACKAGE))
+			// `scripts/docs-lint.test.ts` names the env vars only to assert the outage runbook
+			// documents their flag-off rollback; it reads no value and carries no credential.
+			.filter((path) => path !== join("scripts", "docs-lint.test.ts"))
 			.filter((path) => /HINDSIGHT_/.test(read(path)));
 
 		expect(offenders).toEqual([]);

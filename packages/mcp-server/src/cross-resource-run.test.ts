@@ -140,8 +140,16 @@ class FakeWarehouse implements Pick<DatabendClient, "configured" | "query" | "sn
 		}
 		if (sql.includes("DISTINCT content_hash")) return ok(this.hashes.filter((hash) => sql.includes(hash)).map((content_hash) => ({ content_hash })));
 		if (sql.includes("AS breaks")) return ok([{ breaks: "0" }]);
-		const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
-		return ok(this.events.slice(offset, offset + 5000));
+		// Keyset pages: `(to_int64(ts), event_id, coalesce(hash, '')) > (us, id, hash)`, rows held in that order.
+		const after = /> \((\d+), '([^']*)', '([^']*)'\)/.exec(sql);
+		const later = (row: DatabendRow) => {
+			if (after === null) return true;
+			const [, us = "", id = "", hash = ""] = after;
+			const at = Number(row.ts_us) - Number(us);
+			return at !== 0 ? at > 0 : String(row.event_id) !== id ? String(row.event_id) > id : String(row.hash ?? "") > hash;
+		};
+		const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? Number.NaN);
+		return ok(this.events.filter(later).slice(0, limit));
 	}
 }
 

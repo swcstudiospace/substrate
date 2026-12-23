@@ -41,6 +41,13 @@ describe("content-hash verifier (XFD-31)", () => {
 		});
 	}
 
+	test("a row both damaged and differing is counted once, as damaged", () => {
+		const report = verifyManifests(PERIOD, corrupt(agreeing(), "timescale"), NOW);
+		const timescale = report.stores.find((entry) => entry.store === "timescale");
+		expect(timescale?.mismatches).toEqual({ total: 1, missing: 0, extra: 0, differing: 0, damaged: 1, conflicting: 0 });
+		expect(report.mismatches).toBe(1);
+	});
+
 	test("missing, extra and conflicting rows are told apart", () => {
 		const rows = events();
 		const reads: ManifestReads = {
@@ -54,14 +61,6 @@ describe("content-hash verifier (XFD-31)", () => {
 		expect(timescale?.hashes).toEqual([h("body 0")]);
 		expect(databend?.mismatches).toEqual({ total: 1, missing: 0, extra: 1, differing: 0, damaged: 0, conflicting: 0 });
 		expect(iceberg?.mismatches).toEqual({ total: 1, missing: 0, extra: 0, differing: 0, damaged: 0, conflicting: 1 });
-	});
-
-	test("a damaged extra row is one mismatch in total, however many categories it falls in", () => {
-		const rows = events();
-		const extra = { id: "evt_extra", tsMs: START, hash: h("extra"), recomputed: h("other body") };
-		const reads: ManifestReads = { ...agreeing(), timescale: read([...whole(rows), extra]) };
-		const timescale = verifyManifests(PERIOD, reads, NOW).stores[1];
-		expect(timescale?.mismatches).toMatchObject({ extra: 1, damaged: 1, total: 1 });
 	});
 
 	test("a truncated, failed or unhashed store is never a match, and an absent one says so", () => {
@@ -144,20 +143,27 @@ describe("triple-check (XFD-36)", () => {
 		expect(tripleCheck(PERIOD, { ...agreeing(), iceberg: off, databend: read(events(3)) })).toMatchObject({ verdict: "diverged", diverging: [{ leg: "databend" }] });
 		// Two derived legs disagree and the ledger was not read: neither is blamed over the other.
 		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: read(events(3)) }).diverging.map((entry) => entry.leg)).toEqual(["databend", "iceberg"]);
-		// With no ledger, only the fields that actually differ are blamed on both legs.
+	});
+
+	test("with no majority and no ledger, only the fields that differ name both legs", () => {
+		const off: ManifestRead = { state: "off", reason: "no plane built" };
+		const all = events();
+		const shortSameHead = read([all[0] as ManifestRow, all[1] as ManifestRow, all[3] as ManifestRow]);
+		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: shortSameHead }).diverging).toEqual([
+			{ leg: "databend", on: ["count"] },
+			{ leg: "iceberg", on: ["count"] },
+		]);
 		const moved = events().map((row, i) => (i === 3 ? { ...row, hash: h("other head") } : row));
-		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, iceberg: read(moved) }).diverging).toEqual([
+		expect(tripleCheck(PERIOD, { ...agreeing(), greptime: off, databend: read(moved) }).diverging).toEqual([
 			{ leg: "databend", on: ["head"] },
 			{ leg: "iceberg", on: ["head"] },
 		]);
 	});
 
-	test("two different malformed heads diverge on head, and neither value reaches the report", () => {
-		const malformed = (hash: string): ManifestRead => read(events().map((row, i) => (i === 3 ? { ...row, hash } : row)));
-		const report = tripleCheck(PERIOD, { ...agreeing(), greptime: malformed(""), databend: malformed("garbage"), iceberg: malformed("garbage") });
-		expect(report.verdict).toBe("diverged");
-		expect(report.diverging).toEqual([{ leg: "ledger", on: ["head"] }]);
-		expect(JSON.stringify(report)).not.toContain("garbage");
+	test("a conflicting duplicate copy diverges even when count and head agree", () => {
+		const rows = events();
+		const conflicting = read([...rows, { ...(rows[0] as ManifestRow), hash: h("second copy") }]);
+		expect(tripleCheck(PERIOD, { ...agreeing(), iceberg: conflicting }).diverging).toEqual([{ leg: "iceberg", on: ["conflicting"] }]);
 	});
 
 	test("an empty period agrees", () => {

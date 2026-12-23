@@ -10,7 +10,7 @@ import type { TeiModelSource } from "../planes/tei.ts";
 import type { PlaneEconomicsRow } from "../embed-economics.ts";
 import type { EmbedPlaneSnapshot } from "../embed-router.ts";
 import type { NexusState } from "../anda/fsm.ts";
-import type { NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
+import type { CloudStatusRow, NatsStatusRow, PlaneResourceName, PlaneStatusRow } from "./status.ts";
 import type { NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
@@ -18,6 +18,7 @@ import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { LagSources, PlaneLagRow } from "./lag.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
+import type { ShowbackRow } from "./governance.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -42,7 +43,7 @@ export type ServiceName = Exclude<FabricResourceName, "tailscale-proxy" | "corpu
 export const DB_PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 
 /** Which resource a data plane is. The index plane is the TimescaleDB index. */
-export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, FabricResourceName>> = {
+export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, ServiceName>> = {
 	greptime: "greptime",
 	postgres: "timescaledb-index",
 	dragonfly: "dragonfly",
@@ -129,6 +130,8 @@ export interface FabricStatus {
 	nats?: NatsStatusRow;
 	/** The v1.18 plane rows (NF6: qdrant, redpanda, clickhouse): `unknown` until a probe has answered. Absent when no plane snapshots were gathered, so output is unchanged with every plane off. */
 	planes?: PlaneStatusRow[] | undefined;
+	/** The hosted store rows (v1.19 phase 131). Absent while no hosted store is configured, so output is unchanged. */
+	cloud?: CloudStatusRow[] | undefined;
 	/** The v1.18 recall intelligence counters (phase 120). Absent with every switch off, so output is unchanged. */
 	recallEnhance?: RecallEnhanceStats | undefined;
 	/** The v1.18 cognition counters (phase 121). Absent with every switch off, so output is unchanged. */
@@ -139,6 +142,8 @@ export interface FabricStatus {
 	archive?: ArchiveStatusRow;
 	/** Per-plane sync lag against its freshness budget (XFD-32), one row per configured derived plane. Absent when none is. */
 	lag?: PlaneLagRow[];
+	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
+	showback?: ShowbackRow[];
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -214,6 +219,7 @@ export interface FabricFacts {
 	/** The NATS row (v1.17 MF5), built from the plane's snapshot at gather time. Absent when no plane snapshot was gathered: no `nats` row is served. */
 	nats?: NatsStatusRow;
 	planes?: PlaneStatusRow[] | undefined;
+	cloud?: CloudStatusRow[] | undefined;
 	recallEnhance?: RecallEnhanceStats | undefined;
 	cognition?: CognitionStats | undefined;
 	analytics?: AnalyticsStats | undefined;
@@ -221,6 +227,12 @@ export interface FabricFacts {
 	archive?: ArchiveStatusRow;
 	/** The per-plane lag rows (XFD-32). Absent when no derived plane is configured. */
 	lag?: PlaneLagRow[];
+	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
+	showback?: ShowbackRow[];
+	/** The class of the Hindsight URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -236,7 +248,7 @@ export interface FabricFacts {
 	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
 	deadLetterDepth?: number;
 	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
-	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
+	anchor?: { lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null };
 	/** D15: claimed nodes past lease expiry (stale swarm-bridge holds). Absent: no lease rule fires. */
 	leaseHealth?: { expiredHeld: number };
 	/** D20: nexus formation mirrors dead-lettered (often a missing host-provisioned space). Absent: no rule fires. */
@@ -385,6 +397,10 @@ export interface FabricConfigView {
 	andaEndpoint: EndpointClass | null;
 	/** The class of `DATABEND_URL`; null when it is unset. */
 	databendEndpoint: EndpointClass | null;
+	/** The class of `HINDSIGHT_URL`; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the effective LightRAG URL; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
 	/** `SUBSTRATE_CORPUS=on`. */
@@ -440,8 +456,10 @@ export interface FabricSources {
 	planeLag?(): LagSources;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
-	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
+	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
+	/** The hosted store rows (v1.19 phase 131), read at the moment of the call. Absent while none is configured. */
+	cloudRows?(checkedAt: string): CloudStatusRow[];
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;
 	/** The v1.18 cognition counters (phase 121). Absent or null with every switch off: no field is served. */
@@ -451,7 +469,7 @@ export interface FabricSources {
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */
-	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
+	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null } | null>;
 	/** D15: expired-lease hold count. Absent keeps today's facts exactly; `null` likewise. */
 	leaseHealth?(): Promise<number | null>;
 	/** E22: p95 ingest lag over the newest event_ingest records. Absent keeps today's facts exactly; `null` likewise. */

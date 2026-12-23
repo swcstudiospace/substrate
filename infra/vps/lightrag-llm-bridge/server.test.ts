@@ -9,11 +9,14 @@
  * this process cannot drive them. Waits are paired with condition polls
  * (health / queue_depth) so a slow run fails on the condition, not the delay.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Every case spawns the Python bridge; on a loaded CI runner start-up plus one request can pass Bun's 5 s default.
+setDefaultTimeout(20_000);
 
 const SERVER = join(import.meta.dir, "server.py");
 let portCounter = 33000 + (process.pid % 1000);

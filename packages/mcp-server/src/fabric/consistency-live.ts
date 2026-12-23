@@ -19,7 +19,7 @@ import { forgetMarker } from "../memory-forget.ts";
 import { forgetDocumentId } from "../memory-forget-plane.ts";
 import type { ClickHousePlane } from "../planes/clickhouse.ts";
 import type { DatabendClient, DatabendRow } from "../planes/databend.ts";
-import { INSERT_BATCH_ROWS, type WarehouseRow, buildInsertSqlBatches, escapeSqlString, eventWarehouseRow } from "../planes/databend-rows.ts";
+import { INSERT_BATCH_ROWS, type WarehouseRow, assertIdentifier, buildInsertSqlBatches, escapeSqlString, eventWarehouseRow, qualifiedTable } from "../planes/databend-rows.ts";
 import { type FetchLike, type HindsightConfig, bankForSurface, getDocument } from "../planes/hindsight.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { QdrantPlane } from "../planes/qdrant.ts";
@@ -67,8 +67,15 @@ function wholeRow(event: SubstrateEvent): ManifestRow {
 }
 
 async function greptimeManifest(source: ExportWindowSource, period: string): Promise<ManifestRead> {
-	const events = await greptimePeriodReader(source, { maxRows: MANIFEST_MAX_ROWS })(period);
-	return { state: "read", rows: events.map(wholeRow), truncated: false };
+	try {
+		const events = await greptimePeriodReader(source, { maxRows: MANIFEST_MAX_ROWS })(period);
+		return { state: "read", rows: events.map(wholeRow), truncated: false };
+	} catch (error) {
+		// Past the cap the reader refuses rather than returning a part-day: never claim that part as whole.
+		const kind = (error as { kind?: unknown; code?: unknown } | null)?.kind ?? (error as { code?: unknown } | null)?.code;
+		if (kind === "truncated") return { state: "read", rows: [], truncated: true };
+		throw error;
+	}
 }
 
 /** The Timescale mirror, when the index database holds one. Its reader has no keyset cursor, so pages advance by `ts` and repeat the last instant. */
@@ -94,19 +101,25 @@ export async function timescaleManifest(sql: SQL, ledger: Pick<TimescaleLedger, 
 export async function databendManifest(databend: Databend, period: string): Promise<ManifestRead> {
 	if (!databend.configured) return { state: "off", reason: "DATABEND_URL is unset" };
 	const { database } = databend.snapshot();
+	assertIdentifier(database, "database");
 	const start = dayStartMs(period);
 	const window = `ts >= '${new Date(start).toISOString()}' AND ts < '${new Date(start + DAY_MS).toISOString()}'`;
 	const rows: ManifestRow[] = [];
+	// Keyset (not OFFSET) pagination over the full-precision instant: inserts/prunes elsewhere in the window cannot shift later pages.
+	let cursor: { us: number; id: string; hash: string } | null = null;
 	for (;;) {
-		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, hash FROM ${database}.wh_events WHERE ${window} ORDER BY ts, event_id, hash LIMIT ${DATABEND_PAGE} OFFSET ${rows.length}`);
+		const after = cursor === null ? "" : ` AND (to_int64(ts), event_id, coalesce(hash, '')) > (${cursor.us}, '${escapeSqlString(cursor.id)}', '${escapeSqlString(cursor.hash)}')`;
+		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, coalesce(hash, '') AS hash FROM ${database}.wh_events WHERE ${window}${after} ORDER BY to_int64(ts), event_id, coalesce(hash, '') LIMIT ${DATABEND_PAGE}`);
 		for (const row of page) rows.push({ id: String(row.event_id), tsMs: Math.floor(numberOf(row.ts_us) / 1000), hash: String(row.hash ?? "") });
+		const last = page.at(-1);
+		if (last !== undefined) cursor = { us: numberOf(last.ts_us), id: String(last.event_id), hash: String(last.hash ?? "") };
 		if (page.length < DATABEND_PAGE) break;
 		if (rows.length >= MANIFEST_MAX_ROWS) return { state: "read", rows, truncated: true };
 	}
 	// The view orders a session by `(ts, event_id)` and puts every sessionless event in one partition, so it also flags rows that are
 	// not broken: a sessionless event (which has no predecessor) and two events of one millisecond. A real break names a predecessor
 	// the mirror does not hold.
-	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${database}.wh_v_ledger_chain WHERE ${window} AND session_id <> '' AND prev NOT IN (SELECT hash FROM ${database}.wh_events WHERE hash <> '')`);
+	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${database}.wh_v_ledger_chain WHERE ${window} AND session_id <> '' AND coalesce(prev, '') <> '' AND prev NOT IN (SELECT hash FROM ${database}.wh_events WHERE hash <> '')`);
 	return { state: "read", rows, truncated: false, viewBreaks: numberOf(breaks[0]?.breaks) };
 }
 
@@ -188,8 +201,9 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 		databend: databend.configured
 			? async () => {
 					const { database } = databend.snapshot();
+					assertIdentifier(database, "database");
 					const counts = await databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`);
-					// No reading of the oldest change not yet synced: the last sync's start is not that instant, so the lag stays unknown (null).
+					// Freshness (last sync start) is the lag plane's reading, not a backlog: the warehouse has no pending queue here, so no oldest-unsynced instant.
 					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs: null };
 				}
 			: null,
@@ -215,7 +229,7 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 			? null
 			: async () => {
 					// The operator creates the table (docs/runbooks/clickhouse-telemetry.md). Until then it holds no rows, which is not a failed read.
-					const answer = await clickhouse.query(`SELECT ifNull(sum(table_rows), 0) AS n FROM information_schema.tables WHERE table_schema = currentDatabase() AND table_name = '${RECALL_EVENTS_TABLE}'`);
+					const answer = await clickhouse.query("SELECT ifNull(sum(table_rows), 0) AS n FROM information_schema.tables WHERE table_schema = currentDatabase() AND table_name = {table:String}", { table: RECALL_EVENTS_TABLE });
 					if (!answer.ok) throw new Error("clickhouse did not answer");
 					return { count: numberOf(answer.value[0]?.n), dlqDepth: null, oldestAtMs: null };
 				},
@@ -260,7 +274,7 @@ export function databendEntryProbe(databend: Databend): PresenceProbe<EntryItem>
 		async present(items) {
 			if (!databend.configured) return { state: "off" };
 			if (items.length === 0) return { state: "read", present: new Set() };
-			const rows = await databendRows(databend, `SELECT DISTINCT entry_id FROM ${databend.snapshot().database}.wh_memory WHERE entry_id IN (${quoted(items.map((item) => item.id))})`);
+			const rows = await databendRows(databend, `SELECT DISTINCT entry_id FROM ${qualifiedTable(`${databend.snapshot().database}.wh_memory`)} WHERE entry_id IN (${quoted(items.map((item) => item.id))})`);
 			return { state: "read", present: new Set(rows.map((row) => String(row.entry_id))) };
 		},
 	};
@@ -367,7 +381,7 @@ type CursorPorts = Pick<BackfillPorts<never>, "loadCursor" | "saveCursor">;
 
 /** Ledger events of `[from, to)` into `wh_events`, as the scheduled sync writes them: same builder, same content hash. */
 export function databendBackfill(source: ExportWindowSource, databend: Databend, range: { from: string; to: string }, cursor: CursorPorts, now: () => string = () => new Date().toISOString()): BackfillPorts<WarehouseRow> {
-	const table = `${databend.snapshot().database}.wh_events`;
+	const table = qualifiedTable(`${databend.snapshot().database}.wh_events`);
 	return {
 		...cursor,
 		async page(at, limit) {
@@ -426,7 +440,7 @@ export function qdrantBackfill(index: Pick<IndexStore, "memoryEntriesAfterCursor
 					saveCursor: async () => {},
 					prepare: async (banks, size) => (await ensureBankCollections(plane, banks, { size })).entries.every((entry) => entry.status === "created" || entry.status === "present"),
 				});
-				if (report.status !== "synced") throw new Error(`embedding sync ${report.status}`);
+				if (report.status !== "synced" && report.status !== "caught-up") throw new Error(`embedding sync ${report.status}`);
 				taken += report.upserted;
 			}
 			return taken;

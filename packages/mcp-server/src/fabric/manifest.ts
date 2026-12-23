@@ -9,7 +9,6 @@
  *
  * What leaves this module is counts and hashes only: no event id, summary, payload, URL or error text.
  */
-import { createHash } from "node:crypto";
 import { stampState } from "./clock-skew.ts";
 
 export const MANIFEST_STORES = ["greptime", "timescale", "databend", "iceberg"] as const;
@@ -115,9 +114,6 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 	const held = isReference ? reference.held : hold(read.rows);
 	const counts = { missing: 0, extra: 0, differing: 0, damaged: 0, conflicting: held.conflicting.length };
 	const hashes = new Set(held.conflicting.map((row) => row.hash));
-	// One divergent row is one mismatch however many categories it falls in (a damaged extra row
-	// is both damaged and extra): the total counts distinct divergent ids, the categories may overlap.
-	const divergent = new Set<string>(held.conflicting.map((row) => row.id));
 	let unjudged = 0;
 	let degradedSkew = 0;
 	for (const row of held.byId.values()) {
@@ -126,7 +122,6 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 		else if (damaged(row)) {
 			counts.damaged += 1;
 			hashes.add(row.hash);
-			divergent.add(row.id);
 		}
 	}
 	let compared = 0;
@@ -143,27 +138,25 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 				compared += 1;
 				counts.missing += 1;
 				hashes.add(expected.hash);
-				divergent.add(id);
 				continue;
 			}
 			if (row.hash === "") continue;
 			compared += 1;
-			if (row.hash !== expected.hash) {
+			// Damaged already counts this row above: one bad row, one category.
+			if (!damaged(row) && row.hash !== expected.hash) {
 				counts.differing += 1;
 				hashes.add(row.hash);
-				divergent.add(id);
 			}
 		}
 		if (!reference.truncated) {
 			for (const [id, row] of held.byId) {
-				if (reference.held.byId.has(id)) continue;
+				if (reference.held.byId.has(id) || damaged(row)) continue;
 				counts.extra += 1;
 				hashes.add(row.hash);
-				divergent.add(id);
 			}
 		}
 	}
-	const total = divergent.size;
+	const total = counts.missing + counts.extra + counts.differing + counts.damaged + counts.conflicting;
 	const incomplete = read.truncated || unjudged > 0 || reference === null || reference.truncated;
 	return {
 		...base,
@@ -211,12 +204,14 @@ export interface LegSummary {
 	head: string | null;
 	/** Events whose stored body no longer gives their hash, or null where the leg does not return bodies. */
 	damaged: number | null;
+	/** Rows whose id is held again under a different hash; 0 when none conflict. */
+	conflicting: number | null;
 	/** Breaks the leg's own chain view reports, or null where it has none. */
 	viewBreaks: number | null;
 	reason: string | null;
 }
 
-export type DivergedOn = "count" | "head" | "chain" | "damaged";
+export type DivergedOn = "count" | "head" | "chain" | "damaged" | "conflicting";
 
 export interface TripleReport {
 	period: string;
@@ -228,7 +223,7 @@ export interface TripleReport {
 }
 
 function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
-	if (read.state !== "read") return { leg, state: read.state, count: null, head: null, damaged: null, viewBreaks: null, reason: read.reason };
+	if (read.state !== "read") return { leg, state: read.state, count: null, head: null, damaged: null, conflicting: null, viewBreaks: null, reason: read.reason };
 	let head: ManifestRow | null = null;
 	const ids = new Set<string>();
 	for (const row of read.rows) {
@@ -240,8 +235,9 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
 		leg,
 		state: "read",
 		count: ids.size,
-		head: head === null ? null : HEX64.test(head.hash) ? head.hash : `malformed-${createHash("sha256").update(head.hash).digest("hex")}`,
-		damaged: whole ? new Set(read.rows.filter(damaged).map((row) => row.id)).size : null,
+		head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
+		damaged: whole ? read.rows.filter(damaged).length : null,
+		conflicting: hold(read.rows).conflicting.length,
 		viewBreaks: read.viewBreaks ?? null,
 		reason: read.truncated ? "read truncated" : null,
 	};
@@ -262,30 +258,20 @@ export function tripleCheck(period: string, reads: ManifestReads): TripleReport 
 	const ledger = usable.find((leg) => leg.leg === "ledger");
 	if (usable.length >= 2) {
 		const agreeing = usable.find((leg) => usable.some((other) => other !== leg && same(leg, other)));
-		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named,
-		// but only on the fields where they actually differ from each other.
+		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named.
 		const truth = agreeing ?? ledger;
-		if (truth !== undefined) {
-			for (const leg of usable) {
+		for (const leg of usable) {
+			if (truth !== undefined) {
 				if (leg.count !== truth.count) blame(leg.leg, "count");
 				if (leg.head !== truth.head) blame(leg.leg, "head");
-			}
-		} else {
-			for (const [index, leg] of usable.entries()) {
-				for (const other of usable.slice(index + 1)) {
-					if (leg.count !== other.count) {
-						blame(leg.leg, "count");
-						blame(other.leg, "count");
-					}
-					if (leg.head !== other.head) {
-						blame(leg.leg, "head");
-						blame(other.leg, "head");
-					}
-				}
+			} else {
+				if (usable.some((other) => other !== leg && other.count !== leg.count)) blame(leg.leg, "count");
+				if (usable.some((other) => other !== leg && other.head !== leg.head)) blame(leg.leg, "head");
 			}
 		}
 	}
 	for (const leg of usable) {
+		if ((leg.conflicting ?? 0) > 0) blame(leg.leg, "conflicting");
 		if ((leg.damaged ?? 0) > 0) blame(leg.leg, "damaged");
 		if ((leg.viewBreaks ?? 0) > 0) blame(leg.leg, "chain");
 	}

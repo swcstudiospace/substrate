@@ -7,8 +7,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import { AndaFake } from "./anda-fake.ts";
+import { type CacheRedis, ReadThroughCache } from "./cache.ts";
 import { loadConfig } from "./config.ts";
+import { loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { Substrate } from "./service.ts";
+import { defined } from "./test-support.ts";
 
 function substrateOver(fake: AndaFake, mode: string): Substrate {
 	return new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: mode }), {
@@ -51,5 +54,60 @@ describe("memory_search Anda composition (Wave B)", () => {
 		const reply = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
 		expect(reply.derived).toEqual([]);
 		expect(fake.requests).toEqual([]);
+	});
+});
+
+describe("the recall router over memory_search (XFD-65)", () => {
+	const tripAnda = (substrate: Substrate): void => {
+		const breaker = defined(substrate.planes.gate("anda").breaker);
+		for (let i = 0; i < substrate.config.breaker.failureThreshold; i += 1) breaker.onFailure("anda 503");
+	};
+
+	test("router on: a Nexus whose breaker is open is skipped with its reason and never called, then asked again once it is closed", async () => {
+		const fake = new AndaFake();
+		fake.seed("sub-unattributed", "Deploys happen on Fridays.");
+		const substrate = substrateOver(fake, "enforce");
+		await substrate.startExtraPlanes(loadExtraPlaneSettings({ SUBSTRATE_DATAPLANE_ROUTER: "on" }));
+		tripAnda(substrate);
+		const down = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
+		expect(down.skipped_stores).toEqual([{ store: "lightrag", reason: "unconfigured" }, { store: "anda", reason: "unavailable" }]);
+		expect(down.derived).toEqual([]);
+		expect(fake.requests).toEqual([]);
+		defined(substrate.planes.gate("anda").breaker).onSuccess();
+		const up = await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
+		expect(up.skipped_stores).toEqual([{ store: "lightrag", reason: "unconfigured" }]);
+		expect(up.derived.map((hit) => hit.bank)).toContain("anda");
+		expect(up.derived.every((hit) => hit.id !== "" && hit.derived)).toBe(true);
+	});
+
+	test("an answer that skipped a store for an outage is not cached; one that only lacks an unconfigured store is", async () => {
+		const values = new Map<string, string>();
+		const redis: CacheRedis = {
+			get: async (key) => values.get(key) ?? null,
+			set: async (key, value) => void values.set(key, value),
+			incr: async (key) => {
+				const next = Number(values.get(key) ?? "0") + 1;
+				values.set(key, String(next));
+				return next;
+			},
+		};
+		const fake = new AndaFake();
+		fake.seed("sub-unattributed", "Deploys happen on Fridays.");
+		const substrate = new Substrate(loadConfig({ ANDA_NEXUS_URL: "http://127.0.0.1:8399", SUBSTRATE_ANDA: "enforce" }), { index: null, greptime: null, andaFetch: fake.fetch, cache: new ReadThroughCache({ redis, enabled: true, log: () => {} }) });
+		await substrate.startExtraPlanes(loadExtraPlaneSettings({ SUBSTRATE_DATAPLANE_ROUTER: "on" }));
+		const ask = () => substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed");
+		tripAnda(substrate);
+		expect((await ask()).skipped_stores).toContainEqual({ store: "anda", reason: "unavailable" });
+		defined(substrate.planes.gate("anda").breaker).onSuccess();
+		expect((await ask()).derived).not.toEqual([]);
+		const asked = fake.requests.length;
+		expect((await ask()).skipped_stores).toEqual([{ store: "lightrag", reason: "unconfigured" }]);
+		expect(fake.requests).toHaveLength(asked);
+	});
+
+	test("router off: the answer names no skipped store", async () => {
+		const substrate = substrateOver(new AndaFake(), "enforce");
+		tripAnda(substrate);
+		expect(await substrate.searchMemory("deploys happen", undefined, 10, false, "unattributed")).not.toHaveProperty("skipped_stores");
 	});
 });
