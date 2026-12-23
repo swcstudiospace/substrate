@@ -207,6 +207,10 @@ export {
 	evaluateCapacitySlos,
 	docsSearchObjective,
 	evaluateDocsSlos,
+	// phase-G20:begin
+	evaluatePublishingSlos,
+	type PublishingResult,
+	// phase-G20:end
 	evaluatePlaneSlos,
 	evaluateSlos,
 	type DocsFreshnessEvalOptions,

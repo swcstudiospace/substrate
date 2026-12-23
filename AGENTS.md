@@ -8,9 +8,9 @@ Substrate writes this file on a schedule; do not edit it by hand.
 
 Cursor cloud agents in this repository follow the rules below. Grok Bot is the `grok-bot` surface; how that surface reaches substrate data is [`docs/grok-bot.md`](docs/grok-bot.md).
 
-- **Draft PR only.** Open a draft pull request into the default branch. No merge: do not merge, enable auto-merge, force-push, or delete branches.
+- **Merge at 5/5 with green CI.** Open a pull request into the default branch. Merge it to main only when the Muse Review verdict is 5/5 and every required CI check is green; the Muse Review driver may arm auto-merge on that verdict. Never merge below 5/5 or with a red, pending, skipped or missing required check, never bypass branch protection, and do not force-push the default branch or delete branches you did not create. (Owner ruling 2026-12-21, replacing the earlier draft-PR-only rule.)
 - **No secrets.** Never print, commit, or echo tokens, keys, passphrases, or bus secrets. Reference environment variables by name only. Do not write tailnet names or internal hostnames into the repo, the pull request, or the session transcript.
-- **Greptile gate.** Every pull request goes through the Greptile merge gate. Do not claim merge-ready while any Greptile finding is unaddressed. A FAILED, SKIPPED, or unavailable review is a blocker to report, never a pass. The Desk Quality / Programming Lead review was waived for this repository by the user on 2026-11-12 (answers: `what=not_real`, `needs=greptile_only`); Programming Lead belongs to the programming-desk and Grok Bot deployment, not to this codebase.
+- **Greptile gate.** Every pull request goes through the Greptile merge gate. Do not claim merge-ready while any Greptile or Muse Review finding is unaddressed. A FAILED, SKIPPED, or unavailable review is a blocker to report, never a pass. The Desk Quality / Programming Lead review was waived for this repository by the user on 2026-11-12 (answers: `what=not_real`, `needs=greptile_only`); Programming Lead belongs to the programming-desk and Grok Bot deployment, not to this codebase.
 
 ## Cursor Cloud specific instructions
 

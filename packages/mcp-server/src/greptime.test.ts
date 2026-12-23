@@ -211,6 +211,70 @@ describe("assertAppendOnly", () => {
 	});
 });
 
+describe("queryEvents lists and cursor (G9)", () => {
+	test("a list filter is an IN over quoted values, beside the equality filters", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		await new GreptimeClient(config).queryEvents({ match: { session_id: "s-one-0001" }, matchIn: { kind: ["note", "warning"], surface: ["omp", "muse"], repo: ["owner/a", "o'brien/x"] } });
+		const select = sql.find((statement) => statement.startsWith("SELECT") && statement.includes('FROM "agent_events"')) ?? "";
+		expect(select).toContain(`"session_id" = 's-one-0001'`);
+		expect(select).toContain(`"kind" IN ('note', 'warning')`);
+		expect(select).toContain(`"surface" IN ('omp', 'muse')`);
+		expect(select).toContain(`"repo" IN ('owner/a', 'o''brien/x')`);
+	});
+
+	test("the cursor is a keyset on (ts, id), greater-than for asc and less-than for desc, with ties broken by id", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		const client = new GreptimeClient(config);
+		await client.queryEvents({ order: "asc", after: { ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" } });
+		await client.queryEvents({ order: "desc", after: { ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" } });
+		const selects = sql.filter((statement) => statement.includes('FROM "agent_events"'));
+		expect(selects[0]).toContain(`("ts" > '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" > 'evt_aa'))`);
+		expect(selects[0]).toContain(`ORDER BY "ts" ASC, "id" ASC`);
+		expect(selects[1]).toContain(`("ts" < '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" < 'evt_aa'))`);
+	});
+
+	test("an empty list adds no filter", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("SELECT") ? records(["id"], []) : defaultReply(statement)));
+		await new GreptimeClient(config).queryEvents({ matchIn: { kind: [] } });
+		expect(sql.find((statement) => statement.includes('FROM "agent_events"'))).not.toContain(" IN (");
+	});
+});
+
+describe("insertEvents (G16)", () => {
+	test("sends one INSERT holding every event, then one ingest record each", async () => {
+		const { sql } = stubFetch();
+		const first = normalizeEvent(input, null);
+		const second = normalizeEvent({ ...input, summary: "second" }, first.hash);
+		const result = await new GreptimeClient(config).insertEvents([first, second]);
+		const inserts = sql.filter((statement) => statement.startsWith('INSERT INTO "agent_events"'));
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]?.match(/'evt_/g)?.length).toBe(2);
+		expect(inserts[0]).toContain(`'${first.hash}'`);
+		expect(inserts[0]).toContain(`'${second.hash}'`);
+		expect(sql.filter((statement) => statement.includes('INTO "event_ingest"'))).toHaveLength(2);
+		expect(result.ingestMissing).toEqual([]);
+	});
+
+	test("refuses the whole batch, sending nothing, when one event carries a backslash before the dialect is known", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("LENGTH") ? new Response("nope", { status: 500 }) : affected));
+		const events = [normalizeEvent(input, null), normalizeEvent({ ...input, summary: "wrote C:\\new" }, null)];
+		await expect(new GreptimeClient(config).insertEvents(events)).rejects.toThrow(/quoting dialect/);
+		expect(insertStatement(sql)).toBe("");
+	});
+
+	test("a failed statement throws and records no ingest", async () => {
+		const { sql } = stubFetch((statement) => (statement.startsWith("INSERT INTO") ? new Response("boom", { status: 500 }) : defaultReply(statement)));
+		await expect(new GreptimeClient(config).insertEvents([normalizeEvent(input, null)])).rejects.toThrow();
+		expect(sql.filter((statement) => statement.includes('INTO "event_ingest"'))).toHaveLength(0);
+	});
+
+	test("an empty batch sends nothing", async () => {
+		const { sql } = stubFetch();
+		expect(await new GreptimeClient(config).insertEvents([])).toEqual({ ingestMissing: [] });
+		expect(sql).toEqual([]);
+	});
+});
+
 describe("insertEvent", () => {
 	test("sends one INSERT naming every stored column in order", async () => {
 		const { sql } = stubFetch();
@@ -1998,6 +2062,31 @@ describe("graphIngest", () => {
 	});
 });
 
+describe("firstIngestTimes", () => {
+	const H10 = Date.UTC(2026, 8, 26, 10);
+
+	test("reads only the asked ids within the stored graph id, in IN batches, and keys each first record by its event_id", async () => {
+		const held: unknown[][] = [
+			["evt_1", H10 + 5_000],
+			["evt_1", H10 + 2_000],
+			["evt_2", H10 + 4_000],
+		];
+		const { sql } = stubFetch((statement) =>
+			statement.includes('FROM "event_ingest"') ? records(["event_id", "ingested_at"], held.filter((row) => statement.includes(`'${String(row[0])}'`))) : defaultReply(statement),
+		);
+		const ids = ["evt_1", "evt_2", "evt_none", ...Array.from({ length: 500 }, (_, i) => `evt_pad_${i}`)];
+		const first = await new GreptimeClient(config).firstIngestTimes("g1", ids);
+		expect(first).toEqual(new Map([["evt_1", H10 + 2_000], ["evt_2", H10 + 4_000]]));
+		const reads = sql.filter((s) => s.includes('FROM "event_ingest"'));
+		expect(reads).toHaveLength(2);
+		for (const read of reads) {
+			expect(read).toContain(`"graph_id" = 'g1' AND "event_id" IN (`);
+			expect(() => assertAppendOnly(read)).not.toThrow();
+		}
+		expect(await new GreptimeClient(config).firstIngestTimes("g1", [])).toEqual(new Map());
+	});
+});
+
 describe("stream reads are bounded in time (uplift-2 R5)", () => {
 	const T0 = Date.UTC(2026, 9, 13, 12);
 
@@ -3146,5 +3235,25 @@ describe("the client's transport is the one it was given", () => {
 
 		expect(injected.some((statement) => statement.startsWith("INSERT INTO"))).toBe(true);
 		expect(globalCalls).toEqual([]);
+	});
+});
+
+describe("the read-only census and lag queries (G17, G18)", () => {
+	test("eventsAfterSummary counts strictly after the keyset cursor, by kind, and reads the oldest waiting event", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("COUNT(*)") ? records(["n"], [[2]]) : statement.startsWith("SELECT") ? records(["ts"], [[Date.parse("2026-12-20T00:00:01.000Z")]]) : defaultReply(statement)));
+		const after = await new GreptimeClient(config).eventsAfterSummary({ ts: "2026-12-20T00:00:00.000Z", id: "evt_aa" }, ["note", "warning"]);
+		expect(after.count).toBe(2);
+		const count = sql.find((statement) => statement.includes("COUNT(*)")) ?? "";
+		expect(count).toContain(`("ts" > '2026-12-20T00:00:00.000Z' OR ("ts" = '2026-12-20T00:00:00.000Z' AND "id" > 'evt_aa'))`);
+		expect(count).toContain(`"kind" IN ('note', 'warning')`);
+	});
+
+	test("eventKindCensus groups by kind and counts older than each kind's cutoff; it writes nothing", async () => {
+		const { sql } = stubFetch((statement) => (statement.includes("GROUP BY") ? records(["kind", "n", "oldest"], [["note", 10, Date.parse("2026-01-01T00:00:00.000Z")]]) : statement.includes("COUNT(*)") ? records(["n"], [[4]]) : defaultReply(statement)));
+		const census = await new GreptimeClient(config).eventKindCensus(() => Date.parse("2026-06-01T00:00:00.000Z"));
+		expect(census).toEqual([{ kind: "note", total: 10, oldestMs: Date.parse("2026-01-01T00:00:00.000Z"), beyondWindow: 4 }]);
+		const older = sql.find((statement) => statement.includes(`"ts" < '2026-06-01T00:00:00.000Z'`)) ?? "";
+		expect(older).toContain(`"kind" = 'note'`);
+		expect(sql.some((statement) => /^(INSERT|DELETE|ALTER|DROP|UPDATE)/i.test(statement))).toBe(false);
 	});
 });

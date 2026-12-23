@@ -282,6 +282,79 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_MEMORY_REVIEW_TOKENS", kind: "secret-ref", plane: "identity", default: "none", allowed: "comma or space separated, 16+ characters", unset: "global memories, human-confirmed trust and quarantine release stay closed", readBy: "mcp-server/config.ts", documented: true, doc: "docs/memory-governance.md" },
 	{ name: "SUBSTRATE_MEMORY_GRANTS", kind: "string", plane: "identity", default: "none", allowed: "JSON array of grants", unset: "only the default-deny RBAC policy; malformed entries are dropped with a warning", readBy: "mcp-server/config.ts", documented: true, doc: "docs/memory-governance.md" },
 	{ name: "SUBSTRATE_MEMORY_SCOPE_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object mapping each canonical memory scope to {kind: programme|repo|agent, owner: surface, bank?: sub-* bank}", unset: "no memory scope is registered, so memory tenancy governs nothing and every scope keeps today's behaviour; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/memory-scope.ts", documented: false, doc: "docs/memory-governance.md" },
+	// phase-F1:begin
+	{ name: "SUBSTRATE_PRESENCE", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: presence_publish and presence_who answer presence.disabled and store nothing", readBy: "mcp-server/config.ts, mcp-server/presence.ts", documented: false, doc: "docs/presence.md" },
+	{ name: "SUBSTRATE_PRESENCE_TTL_S", kind: "number", plane: "identity", default: "900", allowed: "30..86400 seconds (clamped; a bad value falls back to the default)", unset: "900 s: a published focus expires 15 minutes after its last publish", readBy: "mcp-server/config.ts, mcp-server/presence.ts", documented: false, doc: "docs/presence.md" },
+	// phase-F1:end
+	// phase-F19:begin
+	{ name: "SUBSTRATE_HTIL_ESCALATION", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: htil_escalate and htil_sweep answer htil.escalation-disabled; a breached question is only ever flipped to expired by the operator's CLI sweep", readBy: "mcp-server/config.ts, mcp-server/htil-settings.ts", documented: false, doc: "docs/event-vocabulary.md" },
+	{ name: "SUBSTRATE_HTIL_ROUTING", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: htil_ask refuses a route_to, and htil_answer keeps today's rule (any writer may answer, answered_by defaults to the caller)", readBy: "mcp-server/config.ts, mcp-server/htil-settings.ts", documented: false, doc: "docs/event-vocabulary.md" },
+	// phase-F19:end
+	// phase-F15:begin
+	{ name: "SUBSTRATE_MEMORY_DIGEST", kind: "toggle", plane: "brief", default: "off", allowed: "on | off", unset: "off: memory_subscribe answers memory-digest.disabled and the brief carries no digest section, byte-identical to before", readBy: "mcp-server/config.ts, mcp-server/memory-digest.ts", documented: false, doc: "docs/memory-governance.md" },
+	{ name: "SUBSTRATE_MEMORY_SUBSCRIPTIONS", kind: "string", plane: "brief", default: "none", allowed: "JSON object {\"<surface>\": [{scope, kinds?, subject_prefix?}]}", unset: "no subscription is seeded: surfaces subscribe with memory_subscribe; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/memory-digest.ts", documented: false, doc: "docs/memory-governance.md" },
+	// phase-F15:end
+	// phase-F13:begin
+	{ name: "SUBSTRATE_SESSION_SHADOW", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: session_shadow_grant and session_shadow_read answer session-shadow.disabled before anything is read", readBy: "mcp-server/config.ts, mcp-server/session-shadow.ts", documented: false, doc: "docs/session-shadow.md" },
+	{ name: "SUBSTRATE_SHADOW_GRANTS", kind: "string", plane: "identity", default: "none", allowed: "JSON array of grant records {target_surface, grantee, repo, granted_by, granted_at}", unset: "no shadow grants are seeded: shadowing another surface's session stays closed until an operator issues a grant; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/session-shadow.ts", documented: false, doc: "docs/session-shadow.md" },
+	// phase-F13:end
+	// phase-F11:begin
+	{ name: "SUBSTRATE_STEERING_MESSAGING", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: steering_message, steering_receipts and steering_mark_read are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-messaging.ts", documented: false, doc: "docs/live-steering.md" },
+	// phase-F11:end
+	// phase-F24:begin
+	{ name: "SUBSTRATE_STEERING_PHASES", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: steering_phase_queue, steering_phase_seam, steering_phase_list and steering_phase_cancel are not registered, and the steering queue and directives read are unchanged; it also needs SUBSTRATE_PLANNING_STEERING on", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
+	{ name: "SUBSTRATE_STEERING_PHASES_TTL_S", kind: "number", plane: "identity", default: "86400", allowed: "60 to 604800 seconds", unset: "86400: a staged directive that no seam reaches expires after a day; a value outside the range is clamped", readBy: "mcp-server/config.ts, mcp-server/steering-phase.ts", documented: false, doc: "docs/steering-phase.md" },
+	// phase-F24:end
+	// phase-F9:begin
+	{ name: "SUBSTRATE_RECALL_TRUST_WEIGHT", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: recall ranks as the plane scores it, no verdict record is read, and replies and cache keys are unchanged", readBy: "mcp-server/config.ts, mcp-server/trust-weight.ts", documented: true, doc: "docs/memory-governance.md" },
+	// phase-F9:end
+	// phase-F37:begin
+	{ name: "SUBSTRATE_PHASE_RETRIEVAL", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: phase_find answers phase-retrieval-disabled and runs no search", readBy: "mcp-server/config.ts, mcp-server/phase-retrieval.ts", documented: false, doc: "docs/phase-retrieval.md" },
+	// phase-F37:end
+	// phase-F5:begin
+	{ name: "SUBSTRATE_MEMORY_COURT", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: court_file, court_rule and court_cases answer court-disabled; shadow: cases are filed and ruled and recorded, no precedent decision is written and search marks nothing; enforce: a ruling also writes the precedent decision and search marks the entries an open case names (disputed_by)", readBy: "mcp-server/config.ts, mcp-server/court.ts", documented: false, doc: "docs/contradiction-court.md" },
+	// phase-F5:end
+	// phase-F2:begin
+	{ name: "SUBSTRATE_BLACKBOARD", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: blackboard_post, blackboard_read and blackboard_close answer blackboard-disabled; shadow: posts and reads work and close plans the promotion and writes nothing; enforce: close promotes and marks the board closed", readBy: "mcp-server/config.ts, mcp-server/blackboard.ts", documented: false, doc: "docs/blackboards.md" },
+	// phase-F2:end
+	// phase-F6:begin
+	{ name: "SUBSTRATE_CAPABILITY_ROUTING", kind: "mode", plane: "identity", default: "off", allowed: "off | advisory | enforce (case- and space-insensitive; anything else is off)", unset: "off: capability_route answers capability-routing-disabled and no work-order claim is checked; advisory: the claim reply names missing capabilities; enforce: a claim by a surface lacking a required capability is refused", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
+	{ name: "SUBSTRATE_CAPABILITY_REGISTRY", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by surface: {capabilities: [tokens], limits?: {name: number|string}}", unset: "no profile is declared, so every surface is undeclared; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/capability-routing.ts", documented: true, doc: "docs/capability-routing.md" },
+	// phase-F6:end
+	// phase-F18:begin
+	{ name: "SUBSTRATE_PLANNING_COEDIT", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: planning_section_write and planning_section_read answer planning-coedit-disabled and nothing is written or read", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: true, doc: "docs/planning-coedit.md" },
+	// phase-F18:end
+	// phase-F21:begin
+	{ name: "SUBSTRATE_LOOP_CHECKPOINT", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_resume answers loop-checkpoint.disabled and no snapshot is taken; shadow: each accepted loop transition counts the snapshot it would write and writes none, and graph_resume works from the fold; enforce: each accepted transition writes one loop.phase_snapshot note", readBy: "mcp-server/config.ts, mcp-server/loop-phase-checkpoint.ts", documented: false, doc: "docs/loop-phase-checkpoint.md" },
+	// phase-F21:end
+	// phase-F22:begin
+	{ name: "SUBSTRATE_FSM_CONTRACT", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: fsm_contract_publish and fsm_contract_status answer fsm-contract.disabled and graph_claim is unchanged; shadow: a claim in a bound repository whose table is not conformant is granted and carries fsm_contract_advisory; enforce: it is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/fsm-contract-gate.ts", documented: false, doc: "docs/fsm-contract-registry.md" },
+	{ name: "SUBSTRATE_FSM_CONTRACT_BINDINGS", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by repository to {project, table_name, contract_id?}; up to 100", unset: "no repository is bound, so no claim is gated; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/fsm-contract-gate.ts", documented: false, doc: "docs/fsm-contract-registry.md" },
+	// phase-F22:end
+	// phase-F34:begin
+	{ name: "SUBSTRATE_CREW_LOOPS", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_claim on a <loop>/<phase> node is unchanged and crew_status and crew_declare answer crew-loops-disabled; shadow: the claim reply carries crew.would_refuse and the reasons; enforce: a claim lacking the phase capability or a satisfying handoff packet is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/crew-loops.ts", documented: false, doc: "docs/crew-loops.md" },
+	{ name: "SUBSTRATE_CREW_PHASE_REQUIRES", kind: "string", plane: "identity", default: "none", allowed: "JSON object keyed by loop phase (discuss, plan, execute, verify, ship) to capability tokens, matched against SUBSTRATE_CAPABILITY_REGISTRY", unset: "no phase needs a capability; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/crew-loops.ts", documented: false, doc: "docs/crew-loops.md" },
+	// phase-F34:end
+	// phase-F23:begin
+	{ name: "SUBSTRATE_LEASE_FENCE", kind: "mode", plane: "identity", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: graph_fence answers lease-fence.disabled and an events_emit carrying a fence is refused; shadow: the fence is evaluated and stamped on the event, which is always stored; enforce: an emit whose fence is stale is refused and stores nothing", readBy: "mcp-server/config.ts, mcp-server/lease-fence.ts", documented: false, doc: "docs/lease-fencing.md" },
+	// phase-F23:end
+	// phase-F8:begin
+	{ name: "SUBSTRATE_GOVERNED_FORGET", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: memory_forget_plan and memory_forget_commit answer governed-forget-disabled and nothing is read or forgotten", readBy: "mcp-server/config.ts, mcp-server/governed-forget.ts", documented: false, doc: "docs/governed-forget.md" },
+	// phase-F8:end
+	// phase-F4:begin
+	{ name: "SUBSTRATE_HANDOFF_V2", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: coord_handoff refuses decisions and open_threads (handoff-v2-disabled), writes the v1 packet as before, and coord_handoff_ack answers handoff-v2-disabled", readBy: "mcp-server/config.ts, mcp-server/handoff.ts", documented: true, doc: "docs/handoff-v2.md" },
+	// phase-F4:end
+	// phase-F12:begin
+	{ name: "SUBSTRATE_ARTEFACTS", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: artefact_put, artefact_get and artefact_list answer artefacts-disabled and nothing is stored; on needs SUBSTRATE_ARTEFACT_DIR", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
+	{ name: "SUBSTRATE_ARTEFACT_DIR", kind: "path", plane: "identity", default: "none", allowed: "an absolute directory the server may write", unset: "no artefact store: with SUBSTRATE_ARTEFACTS=on an unset or relative value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
+	{ name: "SUBSTRATE_ARTEFACT_MAX_BYTES", kind: "number", plane: "identity", default: "4194304", allowed: "a positive integer number of bytes", unset: "4 MiB per artefact: a larger one is refused and nothing is stored", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
+	{ name: "SUBSTRATE_ARTEFACT_QUOTA_BYTES", kind: "number", plane: "identity", default: "unlimited", allowed: "a positive integer number of bytes", unset: "no per-scope quota; set, a scope's distinct artefact bytes may not exceed it", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
+	{ name: "SUBSTRATE_ARTEFACT_TOTAL_BYTES", kind: "number", plane: "identity", default: "1073741824", allowed: "a positive integer number of bytes", unset: "1 GiB across every scope: a put past it is refused and nothing is stored", readBy: "mcp-server/config.ts, mcp-server/artefact-store.ts", documented: true, doc: "docs/artefacts.md" },
+	// phase-F12:end
+	// phase-F16:begin
+	{ name: "SUBSTRATE_SKILL_LENDING", kind: "toggle", plane: "identity", default: "off", allowed: "on | off", unset: "off: skill_lend_grant, skill_lend_status and skill_borrow answer skill-lending.disabled and no teachable leaves its owner", readBy: "mcp-server/config.ts, mcp-server/skill-lending.ts", documented: true, doc: "docs/skill-lending.md" },
+	{ name: "SUBSTRATE_SKILL_LENDING_GRANTS", kind: "string", plane: "identity", default: "none", allowed: "JSON array of grant records {owner, skill, borrower, granted_by, granted_at}; skill is a card name or *; owner, borrower and granted_by each name a surface", unset: "no lending grants are seeded: lending stays closed until an operator issues a grant; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/skill-lending.ts", documented: true, doc: "docs/skill-lending.md" },
+	// phase-F16:end
 	{ name: "SUBSTRATE_MEMORY_SCOPE_GRANTS", kind: "string", plane: "identity", default: "none", allowed: "JSON array of grant records {scope, grantee, access: read|write|read-write, granted_by, granted_at}", unset: "no sharing grants are seeded: a registered scope is its owner's only, until an operator issues a grant; set, a malformed value refuses the boot", readBy: "mcp-server/config.ts, mcp-server/memory-scope.ts", documented: false, doc: "docs/memory-governance.md" },
 	{ name: "SUBSTRATE_HANDOFF_KEY", kind: "secret-ref", plane: "identity", default: "none", allowed: "signing key", unset: "signed handoffs are unavailable", readBy: "mcp-server/config.ts", documented: true, doc: "docs/coordination.md" },
 	{ name: "SUBSTRATE_HANDOFF_KEY_ID", kind: "string", plane: "identity", default: "k1", allowed: "key id", unset: "k1", readBy: "mcp-server/config.ts", documented: true, doc: "docs/coordination.md" },
@@ -481,6 +554,91 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_REALM_STATE_DIR", kind: "path", plane: "brief", default: "none", allowed: "Realm state directory path", unset: "no realm line in the brief", readBy: "mcp-server/config.ts", documented: true },
 	{ name: "SOLANA_ANCHOR_PUBKEY", kind: "string", plane: "ledger", default: "none", allowed: "public key", unset: "anchors are not verified against a key", readBy: "mcp-server/config.ts", documented: true },
 	{ name: "SUBSTRATE_ANCHOR_SIGNER_SET", kind: "string", plane: "ledger", default: "none", allowed: "JSON array of up to 16 signer entries {pubkey, valid_from_ms, valid_until_ms or null, label}", unset: "the verifier's signer set starts from SOLANA_ANCHOR_PUBKEY alone (valid from the epoch, no end); a malformed value makes checkpoint_verify and memory_verify answer unverified, never an empty set", readBy: "mcp-server/config.ts", documented: true, doc: "docs/runbooks/anchor-signer-rotation.md" },
+	// phase-G5:begin
+	{ name: "SUBSTRATE_EVENT_SEQ", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events carry no _seq and events_verify reports no sequence section; a caller-supplied _seq is left as it was", readBy: "mcp-server/config.ts, mcp-server/event-seq.ts", documented: false, doc: "docs/event-sequence.md" },
+	// phase-G5:end
+	// phase-G4:begin
+	{ name: "SUBSTRATE_EVENT_ID", kind: "mode", plane: "ledger", default: "random", allowed: "random | deterministic (case- and space-insensitive; anything else is random)", unset: "random: every event id is a fresh random evt_ value, as before", readBy: "mcp-server/config.ts, mcp-server/event-id.ts", documented: false, doc: "docs/event-id.md" },
+	// phase-G4:end
+	// phase-G16:begin
+	{ name: "SUBSTRATE_EVENT_BATCH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_emit_batch is not registered and the emit path is unchanged", readBy: "mcp-server/config.ts, mcp-server/service.ts", documented: false, doc: "docs/event-batch.md" },
+	// phase-G16:end
+	// phase-G13:begin
+	{ name: "SUBSTRATE_EVENT_GATE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits are redacted at ingest exactly as before and no defect notes are written", readBy: "mcp-server/config.ts, mcp-server/event-gate.ts", documented: false, doc: "docs/event-gate.md" },
+	// phase-G13:end
+	// phase-J4:begin
+	{ name: "SUBSTRATE_VERDICTS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: verdict_record and verdict_trace are not registered", readBy: "mcp-server/config.ts, mcp-server/verdict-graph.ts", documented: false, doc: "docs/verdict-graph.md" },
+	// phase-J4:end
+	// phase-J5:begin
+	{ name: "SUBSTRATE_GATE_PRECEDENT", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: gate_precedent and gate_precedent_record are not registered", readBy: "mcp-server/config.ts, mcp-server/gate-precedent.ts", documented: false, doc: "docs/gate-precedent.md" },
+	// phase-J5:end
+	// phase-J6:begin
+	{ name: "SUBSTRATE_DIFF_RISK", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: diff_risk_record and diff_risk are not registered", readBy: "mcp-server/config.ts, mcp-server/diff-risk.ts", documented: false, doc: "docs/diff-risk.md" },
+	// phase-J6:end
+	// phase-J7:begin
+	{ name: "SUBSTRATE_FAILURE_MODES", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: failure_record, failure_preflight and failure_library are not registered", readBy: "mcp-server/config.ts, mcp-server/failure-modes.ts", documented: false, doc: "docs/failure-modes.md" },
+	// phase-J7:end
+	// phase-J8:begin
+	{ name: "SUBSTRATE_PHASE_ENTRY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: phase_entry is not registered", readBy: "mcp-server/config.ts, mcp-server/phase-entry.ts, mcp-server/service.ts", documented: false, doc: "docs/phase-entry.md" },
+	// phase-J8:end
+	// phase-J10:begin
+	{ name: "SUBSTRATE_PROGRAMME_GRAPH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: programme_member and programme_frontier are not registered", readBy: "mcp-server/config.ts, mcp-server/programme-graph.ts, mcp-server/service.ts", documented: false, doc: "docs/programme-graph.md" },
+	// phase-J10:end
+	// phase-J9:begin
+	{ name: "SUBSTRATE_LOOP_DEPENDENCIES", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: loop_dependency_declare and loop_dependencies are not registered and graph_claim is unchanged; shadow: a claim of a held node carries loop_dependencies.would_refuse; enforce: a held node's claim is refused before the lease is taken", readBy: "mcp-server/config.ts, mcp-server/loop-dependencies.ts, mcp-server/service.ts", documented: false, doc: "docs/loop-dependencies.md" },
+	// phase-J9:end
+	// phase-J11:begin
+	{ name: "SUBSTRATE_SUBGRAPH_LIBRARY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: subgraph_publish, subgraph_list, subgraph_get and subgraph_instantiate are not registered", readBy: "mcp-server/config.ts, mcp-server/subgraph-library.ts, mcp-server/service.ts", documented: false, doc: "docs/subgraph-library.md" },
+	// phase-J11:end
+	// phase-J2:begin
+	{ name: "SUBSTRATE_LOOP_BUDGET", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_budget_set and loop_budget are not registered and no budget is enforced or advised", readBy: "mcp-server/config.ts, mcp-server/loop-budget.ts", documented: false, doc: "docs/loop-budget.md" },
+	// phase-J2:end
+	// phase-J3:begin
+	{ name: "SUBSTRATE_LOOP_REPLAY", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_replay is not registered", readBy: "mcp-server/config.ts, mcp-server/loop-replay-trace.ts", documented: false, doc: "docs/loop-replay.md" },
+	// phase-J3:end
+	// phase-J1:begin
+	{ name: "SUBSTRATE_LOOP_HEALTH", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: loop_health and loop_observatory are not registered and no halt advice is written", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_MAX_ITERATIONS", kind: "number", plane: "ledger", default: "5", allowed: "1 to 100", unset: "5: a node executed more than five times without landing is exhausted", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_CHURN_LIMIT", kind: "number", plane: "ledger", default: "3", allowed: "1 to 100", unset: "3: a node sent back from review three times without landing is churning", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	{ name: "SUBSTRATE_LOOP_HEALTH_STALL_S", kind: "number", plane: "ledger", default: "3600", allowed: "60 to 2592000 seconds", unset: "3600: a loop with unfinished work and no transition for an hour is stalled", readBy: "mcp-server/config.ts, mcp-server/loop-health.ts", documented: false, doc: "docs/loop-health.md" },
+	// phase-J1:end
+	// phase-G15:begin
+	{ name: "SUBSTRATE_AGGREGATE_LEASE", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: the aggregate_lease tool is not registered and external emits to a session are never checked against a writer lease", readBy: "mcp-server/config.ts, mcp-server/aggregate-lease.ts", documented: false, doc: "docs/aggregate-lease.md" },
+	// phase-G15:end
+	// phase-G11:begin
+	{ name: "SUBSTRATE_EVENT_SCHEMA", kind: "mode", plane: "ledger", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: external emits of registered (kind, action) pairs are not checked against their payload schema and no mismatch notes are written; events_schemas still lists the registry", readBy: "mcp-server/config.ts, mcp-server/event-schema.ts", documented: false, doc: "docs/event-schema.md" },
+	{ name: "SUBSTRATE_EVENT_TYPED_FIELDS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events carry no typed v2 fields and no _typed_v2 marker", readBy: "mcp-server/config.ts, mcp-server/event.ts, mcp-server/service.ts", documented: false, doc: "docs/event-contract-v2.md" },
+	{ name: "SUBSTRATE_UI_CARDS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: replies carry no markdown card field", readBy: "mcp-server/config.ts, mcp-server/ui-cards.ts, mcp-server/service.ts", documented: false, doc: "docs/omp-ui-cards.md" },
+	// phase-G11:end
+	// phase-G14:begin
+	{ name: "SUBSTRATE_EVENT_ACK", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_ack and events_acks are not registered and event.ack notes are never written", readBy: "mcp-server/config.ts, mcp-server/event-ack.ts", documented: false, doc: "docs/event-ack.md" },
+	// phase-G14:end
+	// phase-G6:begin
+	{ name: "SUBSTRATE_CONSUMERS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: consumer_register, consumer_retire and consumer_list are not registered and no consumer.* notes are written", readBy: "mcp-server/config.ts, mcp-server/consumer-registry.ts", documented: false, doc: "docs/consumer-registry.md" },
+	// phase-G6:end
+	// phase-G17:begin
+	{ name: "SUBSTRATE_CONSUMER_LAG_SAMPLE_S", kind: "number", plane: "ledger", default: "60", allowed: "0 (off) to 86400 seconds", unset: "60: with SUBSTRATE_CONSUMERS on and the metric history on (SUBSTRATE_METRICS_HISTORY), the worst consumer lag is written to the history every minute; otherwise nothing is sampled", readBy: "mcp-server/config.ts", documented: false, doc: "docs/consumer-lag.md" },
+	// phase-G17:end
+	// phase-G19:begin
+	{ name: "SUBSTRATE_DRILLS", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: no reconciliation drill runs on a schedule and drill_status reports it off; drill_run is still an operator's on-demand call when the tools are registered", readBy: "mcp-server/config.ts, mcp-server/drills.ts", documented: false, doc: "docs/drills.md" },
+	{ name: "SUBSTRATE_DRILLS_INTERVAL_S", kind: "number", plane: "ledger", default: "900", allowed: "60 to 86400 seconds", unset: "900: the drills run every fifteen minutes, the warehouse sync's cadence", readBy: "mcp-server/config.ts, mcp-server/drills.ts", documented: false, doc: "docs/drills.md" },
+	// phase-G19:end
+	// phase-G12:begin
+	{ name: "SUBSTRATE_EVENT_SIGN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: events_attest is not registered; it also needs SUBSTRATE_HANDOFF_KEY (without a key it answers event-attest.no-key)", readBy: "mcp-server/config.ts, mcp-server/event-attest.ts", documented: false, doc: "docs/event-attest.md" },
+	// phase-G12:end
+	// phase-G1:begin
+	// phase-G18:begin
+	{ name: "SUBSTRATE_RETENTION_PLAN", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: the retention_plan tool is not registered; the ledger is never tiered or expired by the substrate either way (the report is plan-only)", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	{ name: "SUBSTRATE_RETENTION_PLAN_DAYS", kind: "number", plane: "ledger", default: "90", allowed: "1 to 3650 days", unset: "90: events older than 90 days are the plan's tier-out candidates", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	{ name: "SUBSTRATE_RETENTION_PLAN_KINDS", kind: "string", plane: "ledger", default: "none", allowed: "a JSON object of event kind to days, for example {\"tool.call\": 14}", unset: "none: every kind uses SUBSTRATE_RETENTION_PLAN_DAYS", readBy: "mcp-server/config.ts, mcp-server/retention-plan.ts", documented: false, doc: "docs/retention-plan.md" },
+	// phase-G18:end
+	// phase-G8:begin
+	{ name: "SUBSTRATE_EVENT_STREAM", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: stored events are not appended to a Dragonfly Stream and events_stream_read is not registered; needs DRAGONFLY_URL on the cache endpoint", readBy: "mcp-server/config.ts, mcp-server/event-stream.ts", documented: false, doc: "docs/event-stream.md" },
+	{ name: "SUBSTRATE_EVENT_STREAM_MAXLEN", kind: "number", plane: "ledger", default: "10000", allowed: "100 to 1000000", unset: "10000: the ring keeps about the last ten thousand stored events", readBy: "mcp-server/config.ts, mcp-server/event-stream.ts", documented: false, doc: "docs/event-stream.md" },
+	// phase-G8:end
+	{ name: "SUBSTRATE_EVENT_OUTBOX", kind: "toggle", plane: "ledger", default: "off", allowed: "on | off", unset: "off: stored events are not announced through the dataplane outbox and the sweep does not run; it also needs SUBSTRATE_FABRIC_OUTBOX on, SUBSTRATE_NATS not off and a Postgres URL (otherwise it is on but unwired, and events_outbox_status says so)", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
+	{ name: "SUBSTRATE_EVENT_OUTBOX_SWEEP_S", kind: "number", plane: "ledger", default: "300", allowed: "0 (off) or 30 to 86400 seconds", unset: "300: the sweep announces stored events the outbox does not hold every five minutes; a value below 30 is raised to 30", readBy: "mcp-server/config.ts, mcp-server/event-outbox.ts", documented: false, doc: "docs/event-outbox.md" },
+	// phase-G1:end
 	{ name: "SOLANA_CLI", kind: "path", plane: "ledger", default: "the solana CLI install path", allowed: "binary", unset: "the built-in path", readBy: "mcp-server/config.ts", documented: true },
 	{ name: "SUBSTRATE_LOOP_ANCHOR", kind: "toggle", plane: "ledger", default: "on", allowed: "1 | true | yes | on (case-insensitive; anything else is off)", unset: "off: submitAnchorBatch never calls the submitter and answers dryRun: true; on: one gate batch anchors per call through the memo path", readBy: "mcp-server/loop-anchor-submit.ts", documented: false, doc: "docs/config-reference.md" },
 	{ name: "SUBSTRATE_VERIFY_TIMEOUT_MS", kind: "number", plane: "ledger", default: "30000", allowed: "positive ms", unset: "30000 ms", readBy: "mcp-server/config.ts", documented: true },
@@ -870,7 +1028,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_RETAIN_OUTBOX_MAX", kind: "number", plane: "recall", default: "10000", allowed: "positive integer", unset: "10000 entries", readBy: "mcp-server/config.ts", documented: true, doc: "docs/data-planes.md" },
 	{ name: "SUBSTRATE_RETAIN_MAX_ATTEMPTS", kind: "number", plane: "recall", default: "10", allowed: "positive integer", unset: "10 attempts", readBy: "mcp-server/config.ts", documented: true, doc: "docs/data-planes.md" },
 	{ name: "SUBSTRATE_RETAIN_DRAIN_MS", kind: "number", plane: "recall", default: "30000", allowed: "positive integer ms", unset: "30000 ms", readBy: "mcp-server/config.ts", documented: true, doc: "docs/data-planes.md" },
-	{ name: "SUBSTRATE_RECALL_AS_OF", kind: "mode", plane: "recall", default: "off", allowed: "off | on (case- and space-insensitive; anything else is off)", unset: "off: memory_recall refuses an as_of argument with the as-of-disabled reason and answers live as before; on: memory_recall accepts as_of and answers from the ledger chain as of that instant", readBy: "mcp-server/config.ts", documented: false },
+	{ name: "SUBSTRATE_RECALL_AS_OF", kind: "mode", plane: "recall", default: "off", allowed: "off | on (case- and space-insensitive; anything else is off)", unset: "off: memory_recall refuses an as_of argument with the as-of-disabled reason and answers live as before; on: memory_recall accepts as_of and answers from the ledger chain as of that instant, and graph_state_as_of answers a graph's node states as of a time or transition", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_RECALL_ANCHOR_PROOF", kind: "mode", plane: "recall", default: "off", allowed: "off | on (case- and space-insensitive; anything else is off)", unset: "off: memory_recall hits carry no anchor provenance and the reply is byte-identical to before; on: each hit whose entry's ledger event sits in an hour with an anchors row carries provenance.anchor, a verified inclusion proof, or pending or failed", readBy: "mcp-server/config.ts", documented: false },
 	{
 		name: "SUBSTRATE_HINDSIGHT_INVENTORY",
@@ -1042,6 +1200,9 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_ANDA_TIMEOUT_MS", kind: "number", plane: "recall", default: "4000", allowed: "100..120000 ms (clamped)", unset: "4000 ms per request", readBy: "mcp-server/config.ts", documented: true, doc: "docs/anda-brain.md" },
 	{ name: "SUBSTRATE_ANDA_DOCS", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no doc-formation consumer is registered, and no doc reference reaches the Nexus; the doc-refresh producer rides this flag, registering only when it is on", readBy: "mcp-server/config.ts", documented: false },
 	{ name: "SUBSTRATE_ANDA_ATTENTION", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: attention items are not ranked into steering directives, and no attention read reaches the Nexus", readBy: "mcp-server/config.ts", documented: false },
+	// phase-F3:begin
+	{ name: "SUBSTRATE_MEMORY_PUSH", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no memory is pushed into a live session's directives, and directive reads are unchanged", readBy: "mcp-server/config.ts, mcp-server/memory-push.ts", documented: false, doc: "docs/live-steering.md" },
+	// phase-F3:end
 	{ name: "SUBSTRATE_ANDA_PLAYBOOK", kind: "toggle", plane: "recall", default: "off", allowed: "on | off", unset: "off: no lane playbook is tallied and no playbook hint line is briefed", readBy: "mcp-server/config.ts", documented: false },
 	// phase-117c:begin
 	{ name: "SUBSTRATE_LESSONS", kind: "mode", plane: "index", default: "off", allowed: "off | shadow | enforce (case- and space-insensitive; anything else is off)", unset: "off: nothing is read or written; shadow distills and scores each lesson and records what would be written, writing nothing; enforce writes each lesson through the governed gate, superseding a standing lesson under the same subject instead of duplicating it (MF30)", readBy: "mcp-server/lessons.ts, mcp-server/config.ts", documented: false },
@@ -1204,6 +1365,10 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_SLO_QUARANTINE", kind: "number", plane: "observability", default: "0.01", allowed: "ratio", unset: "0.01 (provisional)", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_SLO_MIN_SAMPLES", kind: "number", plane: "observability", default: "20", allowed: "count", unset: "20", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_SLO_PLANE_AVAILABILITY", kind: "number", plane: "observability", default: "0.99", allowed: "ratio", unset: "0.99", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
+	// phase-G20:begin
+	{ name: "SUBSTRATE_SLO_PUBLISH_MS", kind: "number", plane: "observability", default: "5000", allowed: "a publish histogram bucket bound: 50, 100, 250, 500, 1000, 2500, 5000 or 10000", unset: "5000 ms: the publishing objective counts an event as published when it is stored within five seconds", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
+	{ name: "SUBSTRATE_SLO_PUBLISH_RATIO", kind: "number", plane: "observability", default: "0.995", allowed: "a ratio between 0 and 1", unset: "0.995: at least 99.5 % of events must be stored within the bound", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
+	// phase-G20:end
 	{ name: "SUBSTRATE_SLO_DOCS_SEARCH_P95_MS", kind: "number", plane: "observability", default: "2000", allowed: "a docs histogram bucket bound", unset: "2000 ms", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_SLO_RUNWAY_DAYS", kind: "number", plane: "observability", default: "14", allowed: "days", unset: "14 days", readBy: "observability/config.ts", documented: true, doc: "docs/observability.md" },
 	{ name: "SUBSTRATE_SLO_CHECKPOINT", kind: "path", plane: "observability", default: "/var/lib/substrate/slo-checkpoint.json when /var/lib/substrate exists", allowed: "absolute path | off", unset: "the default path when its directory exists, else no checkpoint; a relative value is rejected with a boot warning", readBy: "mcp-server/config.ts", documented: true, doc: "docs/observability.md" },
@@ -1368,6 +1533,9 @@ export const FLAGS: readonly FlagSpec[] = [
 
 	// ── harness ───────────────────────────────────────────────────────────────
 	{ name: "SUBSTRATE_TEST_PG_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "scratch postgres URL", unset: "the live index tests are skipped", readBy: "scripts/verify.ts, mirror-smoke.ts", documented: true, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_TEST_NATS_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "test NATS broker URL", unset: "the live NATS JetStream test is skipped", readBy: "scripts/verify.ts", documented: true, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_CONFORMANCE_REDIS_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "loopback redis URL", unset: "the live cache-conformance cases are skipped", readBy: "scripts/verify.ts", documented: true, doc: "docs/ci.md" },
+	{ name: "SUBSTRATE_CONFORMANCE_DRAGONFLY_URL", kind: "secret-ref", plane: "harness", default: "none", allowed: "loopback dragonfly URL", unset: "the live cache-conformance dragonfly cases are skipped", readBy: "scripts/verify.ts", documented: true, doc: "docs/ci.md" },
 	{ name: "SUBSTRATE_SMOKE_REPO", kind: "string", plane: "harness", default: "swcstudiospace/agent-substrate", allowed: "owner/repo", unset: "the default repo", readBy: "scripts/grok-connector-smoke.ts", documented: true, doc: "docs/grok-bot.md" },
 	{ name: "SUBSTRATE_REHEARSAL_OPERATOR_TOKEN", kind: "secret-ref", plane: "harness", default: "none", allowed: "harness-minted token", unset: "the dependent smoke falls back to SUBSTRATE_TOKEN", readBy: "scripts/rehearsal.ts, skills-propose-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_REHEARSAL_PG_IMAGE", kind: "string", plane: "harness", default: "postgres:16", allowed: "image reference", unset: "postgres:16", readBy: "scripts/rehearsal.ts", documented: false, doc: "docs/rehearsal.md" },
@@ -1376,7 +1544,7 @@ export const FLAGS: readonly FlagSpec[] = [
 	{ name: "SUBSTRATE_REHEARSAL_SKILLS_REPO", kind: "path", plane: "harness", default: "none", allowed: "harness-owned", unset: "the skills smokes refuse to run", readBy: "scripts/skills-sync-smoke.ts, skills-propose-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_REHEARSAL_SKILLS_STATE", kind: "path", plane: "harness", default: "none", allowed: "harness-owned", unset: "the skills smokes refuse to run", readBy: "scripts/skills-sync-smoke.ts, skills-propose-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_REHEARSAL_TOKENS_DIR", kind: "path", plane: "harness", default: "none", allowed: "harness-owned", unset: "the smokes refuse to run", readBy: "scripts/desktop-smoke.ts, skills-sync-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
-	{ name: "SUBSTRATE_REHEARSAL_NAME", kind: "string", plane: "harness", default: "none", allowed: "run name the rehearsal wrote to consumer.env", unset: "empty: the run-name comparison is skipped", readBy: "scripts/docs-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
+	{ name: "SUBSTRATE_REHEARSAL_NAME", kind: "string", plane: "harness", default: "none", allowed: "run name the rehearsal wrote to consumer.env", unset: "empty: the run-name comparison is skipped and the verify skip note names it as an unset gate", readBy: "scripts/docs-smoke.ts, scripts/verify.ts", documented: true, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_REHEARSAL_DOCS_STATE_FILE", kind: "path", plane: "harness", default: "none", allowed: "file inside the rehearsal run directory", unset: "empty: the docs state is read as absent", readBy: "scripts/docs-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_STANDIN_FIXTURE_URL", kind: "string", plane: "harness", default: "none", allowed: "recording stand-in endpoint recorded in the run state", unset: "empty: the docs smoke names no verifiable stand-in", readBy: "scripts/docs-smoke.ts", documented: false, doc: "docs/rehearsal.md" },
 	{ name: "SUBSTRATE_STANDIN_FIXTURE_READY", kind: "toggle", plane: "harness", default: "none", allowed: "1", unset: "empty: the recorded stand-in is not marked ready", readBy: "scripts/docs-smoke.ts", documented: false, doc: "docs/rehearsal.md" },

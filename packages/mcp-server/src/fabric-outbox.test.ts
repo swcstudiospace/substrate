@@ -67,14 +67,14 @@ describe("drainOnce", () => {
 			published.push({ subject, payload, msgId });
 		};
 
-		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 2, published: 2, failed: 0, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 2, published: 2, failed: 0, shed: 0, deferred: 0 });
 		expect(published).toEqual([
 			{ subject: "fabric.a", payload: { n: 1 }, msgId: "k-a" },
 			{ subject: "fabric.b", payload: { n: 2 }, msgId: "k-b" },
 		]);
 		expect(store.outboxRows().map((row) => row.publishedAt)).toEqual([1_000, 1_000]);
 
-		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 0, published: 0, failed: 0, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 0, published: 0, failed: 0, shed: 0, deferred: 0 });
 		expect(published).toHaveLength(2);
 	});
 
@@ -87,14 +87,14 @@ describe("drainOnce", () => {
 		const failing: Publish = async () => {
 			throw new Error("broker refused: password: hunter2");
 		};
-		expect(await outbox.drainOnce({ publish: failing, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await outbox.drainOnce({ publish: failing, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: `broker refused: password: ${REDACTED}` });
 
 		const delivered: string[] = [];
 		const recovered: Publish = async (_subject, _payload, msgId) => {
 			delivered.push(msgId);
 		};
-		expect(await outbox.drainOnce({ publish: recovered, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 1, failed: 0, deferred: 0 });
+		expect(await outbox.drainOnce({ publish: recovered, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 1, failed: 0, shed: 0, deferred: 0 });
 		expect(delivered).toEqual(["k-1"]);
 	});
 
@@ -107,7 +107,7 @@ describe("drainOnce", () => {
 		const { promise: neverSettles } = Promise.withResolvers<void>();
 		const hung: Publish = () => neverSettles;
 
-		expect(await outbox.drainOnce({ publish: hung, deadlineMs: 20 })).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await outbox.drainOnce({ publish: hung, deadlineMs: 20 })).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1 });
 		expect(store.outboxRows()[0]?.lastError).toContain("deadline of 20ms exceeded");
 	});
@@ -147,7 +147,7 @@ describe("drainOnce", () => {
 		await expect(outbox.drainOnce({ publish, deadlineMs: 1000 })).rejects.toThrow("connection reset before the mark committed");
 		expect(store.outboxRows()[0]?.publishedAt ?? null).toBeNull();
 
-		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 1, failed: 0, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 1000 })).toEqual({ claimed: 1, published: 1, failed: 0, shed: 0, deferred: 0 });
 		expect(publishedIds).toEqual(["lease-7", "lease-7"]);
 		expect(effects).toEqual(["lease-7"]);
 		expect(outcomes).toEqual(["applied", "duplicate"]);

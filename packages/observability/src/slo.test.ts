@@ -20,6 +20,7 @@ import {
 	evaluateCapacitySlos,
 	docsSearchObjective,
 	evaluateDocsSlos,
+	evaluatePublishingSlos,
 	evaluatePlaneSlos,
 	evaluateSlos,
 	SERVED_TOKENS_ENV,
@@ -1033,3 +1034,48 @@ describe("docs.freshness (uplift-4 S7)", () => {
 		expect(evaluateDocsFreshnessSlo([reading()], options)[0]?.statement).toContain("15 min");
 	});
 });
+
+// phase-G20:begin
+describe("publishing objective and error budget (G20)", () => {
+	function snapshotOf(stored: number[], dropped: number) {
+		const instruments = new SubstrateInstruments();
+		for (const durationMs of stored) instruments.recordEmit({ surface: "omp", kind: "note", stored: true, durationMs });
+		for (let i = 0; i < dropped; i++) instruments.recordEmit({ surface: "omp", kind: "note", stored: false, durationMs: 3 });
+		return instruments.snapshot();
+	}
+
+	test("below the minimum sample count it is insufficient-data with no budget", () => {
+		const [row] = evaluatePublishingSlos(snapshotOf([10, 20], 0));
+		expect(row).toMatchObject({ id: "publish.within", status: "insufficient-data", samples: 2, budget: null, window: "process-lifetime" });
+	});
+
+	test("events within the bound meet it, and the budget counts only the slow and the refused", () => {
+		// 1000 events, 4 slower than 5 s, 1 refused: 5 bad of 5 allowed (0.5 % of 1000) = the whole budget, still at 99.5 %.
+		const stored = [...Array.from({ length: 995 }, () => 40), ...Array.from({ length: 4 }, () => 6000)];
+		const [row] = evaluatePublishingSlos(snapshotOf(stored, 1));
+		expect(row?.budget).toEqual({ total: 1000, good: 995, bad: 5, allowed_bad: 5, consumed: 1, remaining: 0 });
+		expect(row?.status).toBe("ok");
+		expect(row?.observed).toBeCloseTo(0.995, 6);
+	});
+
+	test("one more bad event breaches it and overspends the budget", () => {
+		const stored = [...Array.from({ length: 994 }, () => 40), ...Array.from({ length: 5 }, () => 6000)];
+		const [row] = evaluatePublishingSlos(snapshotOf(stored, 1));
+		expect(row?.status).toBe("breached");
+		expect(row?.budget).toMatchObject({ bad: 6, consumed: 1.2 });
+		expect(row?.budget?.remaining).toBe(-1);
+	});
+
+	test("a bound that is not a histogram edge is unmeasurable, never guessed", () => {
+		const [row] = evaluatePublishingSlos(snapshotOf(Array.from({ length: 30 }, () => 40), 0), { publishMs: 3000 });
+		expect(row?.status).toBe("unmeasurable");
+		expect(row?.detail).toContain("3000 ms is not an edge");
+	});
+
+	test("the bound and the ratio are tunable and the statement says so", () => {
+		const [row] = evaluatePublishingSlos(snapshotOf(Array.from({ length: 30 }, () => 40), 0), { publishMs: 1000, publishRatio: 0.9 });
+		expect(row?.statement).toContain("90.0 % of events stored within 1000 ms");
+		expect(row?.status).toBe("ok");
+	});
+});
+// phase-G20:end

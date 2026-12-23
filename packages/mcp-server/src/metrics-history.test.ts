@@ -1144,7 +1144,8 @@ describe("the extended series (uplift-5 S6)", () => {
 			expect(rows.filter((row) => !Object.hasOwn(METRIC_SERIES, row.series))).toEqual([]);
 		}
 		const rows = await sampled("extended");
-		expect(new Set(rows.map((row) => row.series))).toEqual(new Set(["brief.p50", "brief.p95", "cache.hit_ratio", ...extra]));
+		// The event-written series (the consumer lag gauges) are written by their producer, not sampled from the registry.
+		expect(new Set(rows.map((row) => row.series))).toEqual(new Set(["brief.p50", "brief.p95", "cache.hit_ratio", ...extra.filter((name) => !Object.hasOwn(EVENT_METRIC_SERIES, name))]));
 	});
 
 	describe("GET /slo/history answer by mode", () => {

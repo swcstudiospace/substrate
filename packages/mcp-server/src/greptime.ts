@@ -25,6 +25,9 @@
 import { BreakerOpenError, callPlane, type PlaneGate } from "@substrate/observability";
 import { DEFAULT_LEDGER_SETTINGS, isGreptimeDuration, type GreptimeConfig, type LedgerSettings } from "./config.ts";
 import { redact, redactKnown } from "./redact.ts";
+// phase-G5:begin
+import { seqOf } from "./event-seq.ts";
+// phase-G5:end
 import { IDEMPOTENCY_KEY_PATTERN, IDEMPOTENCY_PAYLOAD_KEY, type StoredLeaf } from "./event.ts";
 import { type ArchiveGateWiring, type PeriodArchiveOutcome, ttlWindowMs, verifyTtlWindow } from "./ledger-period-archive.ts";
 import type { SubstrateEvent } from "./types.ts";
@@ -213,6 +216,12 @@ export interface EventQuery {
 	/** `desc` (the default) reads the newest events first. */
 	order?: "asc" | "desc";
 	includePayload?: boolean;
+	// phase-G9:begin
+	/** G9: a column equal to any of these values (`"col" IN (...)`). Each list is validated and capped by the service. */
+	matchIn?: Partial<Record<"surface" | "kind" | "repo", readonly string[]>>;
+	/** G9: a keyset cursor on `(ts, id)`: only events strictly after it in the read's order (before it, for `desc`). */
+	after?: { ts: string; id: string };
+	// phase-G9:end
 	/**
 	 * Only events whose payload text contains the JSON pair `"key":"value"`. Validated by the service
 	 * and re-checked in {@link GreptimeClient.queryEvents} before it reaches a literal.
@@ -1490,6 +1499,121 @@ export class GreptimeClient {
 		return rows.length > 0;
 	}
 
+	// phase-G16:begin
+	/**
+	 * G16: writes a batch of events as one `INSERT` statement: the ledger applies one statement's rows together or not at all. Every row is
+	 * checked for the dialect refusal before anything is sent. A failed statement leaves the session tips forgotten (the rows may or may not
+	 * have landed) and throws. After a successful insert each session's tip moves to its last event of the batch and each event's ingest record
+	 * is written; the ids whose record could not be written are returned, so the caller can warn: a replay of the batch repairs them.
+	 */
+	async insertEvents(events: readonly SubstrateEvent[]): Promise<{ ingestMissing: string[] }> {
+		if (events.length === 0) return { ingestMissing: [] };
+		await this.probeDialect();
+		if (!this.dialectProbed && events.some((event) => carriesBackslash(event))) {
+			throw new DialectRefusal("refusing to append an event containing a backslash before the server's quoting dialect is known");
+		}
+		const cell = (event: SubstrateEvent, column: (typeof EVENT_COLUMNS)[number]): string => {
+			if (column === "payload") return this.q(JSON.stringify(event.payload));
+			const value = event[column];
+			return value === null ? "NULL" : this.q(value as string | number);
+		};
+		const tuples = events.map((event) => `(${EVENT_COLUMNS.map((column) => cell(event, column)).join(", ")})`).join(", ");
+		const sessions = [...new Set(events.flatMap((event) => (event.session_id === null ? [] : [event.session_id])))];
+		try {
+			await this.sql(`INSERT INTO "agent_events" (${EVENT_COLUMN_LIST}) VALUES ${tuples}`);
+		} catch (cause) {
+			for (const sessionId of sessions) this.chainTips?.delete(sessionId);
+			throw cause;
+		}
+		for (const sessionId of sessions) {
+			const last = events.filter((event) => event.session_id === sessionId).at(-1);
+			if (last !== undefined) this.chainTips?.set(sessionId, last.hash);
+		}
+		const ingestMissing: string[] = [];
+		for (const event of events) {
+			try {
+				await this.recordIngest(event);
+			} catch {
+				ingestMissing.push(event.id);
+			}
+		}
+		return { ingestMissing };
+	}
+	// phase-G16:end
+
+	// phase-G18:begin
+	/**
+	 * G18: the ledger's census per kind: how many events, the oldest `ts`, and how many are older than each kind's cutoff (`cutoffMs` by kind, an ISO instant). Reads only; a kind with no cutoff
+	 * counts none as beyond. Throws on a ledger error: a failed read is never an empty ledger.
+	 */
+	async eventKindCensus(cutoffMs: (kind: string) => number | null): Promise<Array<{ kind: string; total: number; oldestMs: number | null; beyondWindow: number }>> {
+		await this.probeDialect().catch(() => undefined);
+		const rows = await this.sql(`SELECT "kind", COUNT(*) AS n, MIN("ts") AS oldest FROM "agent_events" GROUP BY "kind"`);
+		const census: Array<{ kind: string; total: number; oldestMs: number | null; beyondWindow: number }> = [];
+		for (const row of rows) {
+			const kind = String(row["kind"]);
+			const total = Number(row["n"]);
+			if (!Number.isFinite(total)) throw new GreptimeError("the event count is not a number");
+			const oldest = row["oldest"] === null || row["oldest"] === undefined ? Number.NaN : epochMsAnyUnit(row["oldest"]);
+			const cutoff = cutoffMs(kind);
+			let beyondWindow = 0;
+			if (cutoff !== null && total > 0) {
+				const counted = await this.sql(`SELECT COUNT(*) AS n FROM "agent_events" WHERE "kind" = ${this.q(kind)} AND "ts" < ${this.q(new Date(cutoff).toISOString())}`);
+				beyondWindow = Number(counted[0]?.["n"] ?? 0);
+				if (!Number.isFinite(beyondWindow)) throw new GreptimeError("the event count is not a number");
+			}
+			census.push({ kind, total, oldestMs: Number.isFinite(oldest) ? oldest : null, beyondWindow });
+		}
+		return census;
+	}
+	// phase-G18:end
+
+	// phase-G17:begin
+	/**
+	 * G17: what lies after a consumer's position: how many events (of these kinds, when any are named) are strictly after the `(ts, id)` cursor, and the time of the oldest of them.
+	 * A null cursor counts from the start. Throws on a ledger error: a failed read is never taken for a consumer that is caught up.
+	 */
+	async eventsAfterSummary(cursor: { ts: string; id: string } | null, kinds: readonly string[]): Promise<{ count: number; oldestTs: number | null }> {
+		await this.probeDialect().catch(() => undefined);
+		const where: string[] = [];
+		if (cursor !== null) where.push(`("ts" > ${this.q(cursor.ts)} OR ("ts" = ${this.q(cursor.ts)} AND "id" > ${this.q(cursor.id)}))`);
+		if (kinds.length > 0) where.push(`"kind" IN (${kinds.map((kind) => this.q(kind)).join(", ")})`);
+		const clause = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
+		const counted = await this.sql(`SELECT COUNT(*) AS n FROM "agent_events"${clause}`);
+		const count = Number(counted[0]?.["n"] ?? 0);
+		if (!Number.isFinite(count)) throw new GreptimeError("the event count is not a number");
+		if (count === 0) return { count: 0, oldestTs: null };
+		const oldest = await this.sql(`SELECT "ts" FROM "agent_events"${clause} ORDER BY "ts" ASC, "id" ASC LIMIT 1`);
+		const oldestTs = oldest[0] === undefined ? Number.NaN : epochMsAnyUnit(oldest[0]["ts"]);
+		return { count, oldestTs: Number.isFinite(oldestTs) ? oldestTs : null };
+	}
+	// phase-G17:end
+
+	// phase-G5:begin
+	/**
+	 * The `_seq` the session's tip event carries (G5), read from the tip's own row: null when no row has that hash or the row has no number
+	 * (an empty session, or a tip written before the flag). Bounded to the chain look-back window first, like `lastHash`, then unbounded.
+	 * Throws on a ledger error: a failed read must never be taken for "unnumbered", which would restart a numbered run at 0.
+	 */
+	async tipSeq(sessionId: string, tipHash: string): Promise<number | null> {
+		if (!/^[0-9a-f]{64}$/.test(tipHash)) throw new GreptimeError("refusing a sequence lookup for a malformed hash");
+		const since = this.q(new Date(this.clock() - this.ledger.chainLookbackDays * DAY_MS).toISOString());
+		const where = `"session_id" = ${this.q(sessionId)} AND "hash" = ${this.q(tipHash)}`;
+		let rows = await this.sql(`SELECT "payload" FROM "agent_events" WHERE ${where} AND "ts" >= ${since} LIMIT 1`);
+		if (rows.length === 0) rows = await this.sql(`SELECT "payload" FROM "agent_events" WHERE ${where} LIMIT 1`);
+		const raw = rows[0]?.["payload"];
+		let payload: unknown = raw;
+		if (typeof raw === "string") {
+			try {
+				payload = JSON.parse(raw);
+			} catch {
+				return null;
+			}
+		}
+		return seqOf({ payload });
+	}
+	// phase-G5:end
+
 	/**
 	 * One event with its payload, by id; null when no row has it. The cross-layer reconcile reads its plan record this way.
 	 */
@@ -1732,6 +1856,16 @@ export class GreptimeClient {
 		}
 		if (query.since !== undefined) where.push(`"ts" >= ${this.q(query.since)}`);
 		if (query.until !== undefined) where.push(`"ts" <= ${this.q(query.until)}`);
+		// phase-G9:begin
+		for (const column of ["surface", "kind", "repo"] as const) {
+			const values = query.matchIn?.[column];
+			if (values !== undefined && values.length > 0) where.push(`"${column}" IN (${values.map((value) => this.q(value)).join(", ")})`);
+		}
+		if (query.after !== undefined) {
+			const op = query.order === "asc" ? ">" : "<";
+			where.push(`("ts" ${op} ${this.q(query.after.ts)} OR ("ts" = ${this.q(query.after.ts)} AND "id" ${op} ${this.q(query.after.id)}))`);
+		}
+		// phase-G9:end
 		if (query.payloadPair !== undefined) {
 			const { key, value } = query.payloadPair;
 			if (!PAYLOAD_KEY_PATTERN.test(key) || !PAYLOAD_VALUE_PATTERN.test(value)) {
@@ -2228,7 +2362,6 @@ export class GreptimeClient {
 	 * `ingested_at` here (D27-10 first-record rule), so a retried record can
 	 * never move an event into a later hour.
 	 */
-
 	async graphIngest(storedGraphId: string): Promise<GraphIngestRecord[]> {
 		const rows = await this.sql(
 			`SELECT "event_id", "event_ts", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)}`,
@@ -2245,6 +2378,32 @@ export class GreptimeClient {
 			if (!seen || ingested_at < seen.ingested_at) first.set(event_id, { event_id, event_ts, ingested_at });
 		}
 		return [...first.values()];
+	}
+
+	/**
+	 * The first ingest time (epoch ms) of each of `eventIds`, keyed by the
+	 * `event_id` each record carries, for a `graph_state_as_of` timestamp cut.
+	 * Read by the stored (normalised) graph id as well as the ids, as
+	 * {@link graphIngest} is, so ids from outside the graph never match a record.
+	 * Looked up by id in batches of {@link IN_BATCH}, so the read is bounded by
+	 * the ids asked for, not by the graph's ingest history. Duplicate records
+	 * collapse to the earliest (D27-10 first-record rule); an id with no record
+	 * is absent from the map.
+	 */
+	async firstIngestTimes(storedGraphId: string, eventIds: readonly string[]): Promise<Map<string, number>> {
+		const first = new Map<string, number>();
+		for (let i = 0; i < eventIds.length; i += IN_BATCH) {
+			const batch = eventIds.slice(i, i + IN_BATCH).map((id) => this.q(id)).join(", ");
+			const rows = await this.sql(`SELECT "event_id", "ingested_at" FROM "event_ingest" WHERE "graph_id" = ${this.q(storedGraphId)} AND "event_id" IN (${batch})`);
+			for (const row of rows) {
+				const event_id = String(row.event_id);
+				const ingested_at = epochMs(row.ingested_at);
+				if (!Number.isFinite(ingested_at)) throw new GreptimeError(`ingest record for ${event_id} has a time that is not a number`);
+				const seen = first.get(event_id);
+				if (seen === undefined || ingested_at < seen) first.set(event_id, ingested_at);
+			}
+		}
+		return first;
 	}
 
 	/**

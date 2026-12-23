@@ -59,6 +59,8 @@ export const BRIEF_SECTION_PRIORITY = {
 	sessions: 8,
 	// Phase 68: appended live while the worktree registry is on, never cached. Context on who may collide with this session, as droppable as the sessions list.
 	worktrees: 8,
+	// F15 (SPE-51526): appended live while SUBSTRATE_MEMORY_DIGEST is on, never cached. A digest of memory the surface subscribed to: as droppable as the sessions list.
+	digest: 8,
 	handoffs: 9,
 } as const;
 export type BriefSectionId = keyof typeof BRIEF_SECTION_PRIORITY;
@@ -83,6 +85,7 @@ const OMIT_LABEL: Record<BriefSectionId, string> = {
 	steering: "steering",
 	sessions: "sessions",
 	worktrees: "worktrees",
+	digest: "digest",
 	handoffs: "handoffs",
 };
 

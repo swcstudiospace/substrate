@@ -17,7 +17,10 @@ import {
 	steeringSessionPayload,
 	type StoredLeaf,
 	verifyChain,
+	typedFieldsOf,
+	TYPED_FIELDS_MARKER,
 } from "./event.ts";
+import { rowToEvent } from "./service.ts";
 import { DeadLetterStore, EventBuffer } from "./event-buffer.ts";
 import { REDACTED } from "./redact.ts";
 import { steeringSessionEvent } from "./planning/session-state.ts";
@@ -646,5 +649,177 @@ describe("chain leaves and the anchored head (D73-02, D73-03)", () => {
 		expect(() => headRecordsFromLeaves(blank, H10)).not.toThrow();
 		expect(headRecordsFromLeaves(blank, H10)).toBeNull();
 		expect(compareToAnchoredHead(intact, blank, head)).toMatchObject({ ok: false, kind: "stored-leaves-mismatch" });
+	});
+});
+
+describe("event contract v2 typed fields (Phase 1)", () => {
+	const typedBase = { surface: "omp" as const, kind: "note" as const, summary: "typed field probe", session_id: "s1" };
+	const typedInput = {
+		...typedBase,
+		graph_id: "g1",
+		node_id: "g1/execute",
+		payload: { action: "gate.assessment", outcome: "passed", item: "task-7", phase: "execute", parent_node_id: "g1/phase" },
+	};
+
+	test("promotion derives fields from the payload and stamps the marker", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		expect(event.action).toBe("gate.assessment");
+		expect(event.outcome).toBe("passed");
+		expect(event.item).toBe("task-7");
+		expect(event.phase_id).toBe("execute");
+		expect(event.parent_node_id).toBe("g1/phase");
+		expect(event.trace_id).toBe("g1");
+		expect(event.span_id).toBe("g1/execute");
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBe(true);
+		expect(event.payload["action"]).toBe("gate.assessment");
+	});
+
+	test("explicit input fields win and are written back into the payload", () => {
+		const event = normalizeEvent({ ...typedInput, action: "loop.transition", trace_id: "trace-9" }, null, undefined, { typedFields: true });
+		expect(event.action).toBe("loop.transition");
+		expect(event.trace_id).toBe("trace-9");
+		expect(event.payload["action"]).toBe("loop.transition");
+	});
+
+	test("off by default: no fields, no marker", () => {
+		const event = normalizeEvent(typedInput, null);
+		expect(event.action).toBeUndefined();
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBeUndefined();
+	});
+
+	test("non-strings are omitted and long values are bounded", () => {
+		const event = normalizeEvent({ ...typedBase, payload: { action: 42, outcome: "x".repeat(200) } }, null, undefined, { typedFields: true });
+		expect(event.action).toBeUndefined();
+		expect(event.outcome).toHaveLength(64);
+		// Bounding applies to the typed field only: the payload value consumers read is not truncated by promotion.
+		expect(String(event.payload.outcome)).toHaveLength(200);
+	});
+
+	test("typedFieldsOf is the shared derivation", () => {
+		expect(typedFieldsOf({ action: "a.b", phase: "verify" }, {}, "g", "n")).toEqual({ action: "a.b", phase_id: "verify", trace_id: "g", span_id: "n" });
+	});
+
+	const rowOf = (event: ReturnType<typeof normalizeEvent>) => ({
+		id: event.id,
+		ts: new Date(event.ts).getTime(),
+		surface: event.surface,
+		session_id: event.session_id,
+		graph_id: event.graph_id,
+		node_id: event.node_id,
+		linear_identifier: event.linear_identifier,
+		step: event.step,
+		repo: event.repo,
+		branch: event.branch,
+		actor: event.actor,
+		kind: event.kind,
+		summary: event.summary,
+		payload: JSON.stringify(event.payload),
+		hash: event.hash,
+		prev: event.prev,
+	});
+
+	test("a promoted event round-trips through rowToEvent with its hash intact", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.action).toBe("gate.assessment");
+		expect(restored.trace_id).toBe("g1");
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("a legacy event (no marker) reads with no typed fields and its hash verifies", () => {
+		const event = normalizeEvent(typedInput, null);
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.action).toBeUndefined();
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("a caller-supplied marker is stripped when promotion is off, so its hash verifies", () => {
+		const event = normalizeEvent({ ...typedInput, payload: { ...typedInput.payload, [TYPED_FIELDS_MARKER]: true } }, null);
+		expect(event.payload[TYPED_FIELDS_MARKER]).toBeUndefined();
+		expect(event.action).toBeUndefined();
+		expect(event.trace_id).toBeUndefined();
+		const restored = rowToEvent(rowOf(event));
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("a pre-existing marker-bearing row hashed without typed fields reads with no typed fields", () => {
+		const plain = normalizeEvent(typedInput, null);
+		const forged: SubstrateEvent = { ...plain, payload: { ...plain.payload, [TYPED_FIELDS_MARKER]: true } };
+		const { hash: _plainHash, ...plainRest } = forged;
+		const stored: SubstrateEvent = { ...forged, hash: eventHash(plainRest) };
+		const restored = rowToEvent(rowOf(stored));
+		expect(restored.action).toBeUndefined();
+		expect(restored.trace_id).toBeUndefined();
+		const { hash, ...rest } = restored;
+		expect(eventHash(rest)).toBe(hash);
+	});
+
+	test("empty or non-string higher-precedence candidates fall through to valid fallbacks", () => {
+		expect(typedFieldsOf({ action: "payload.act", trace_id: 123, phase_id: "", phase: "verify" }, { action: "", trace_id: "" }, "g", "n")).toEqual({
+			action: "payload.act",
+			phase_id: "verify",
+			trace_id: "g",
+			span_id: "n",
+		});
+	});
+
+	test("a marker-bearing row whose stored hash matches neither shape reads plain so verifyChain reports it", () => {
+		const event = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		// A reprojection that returns graph_id differently changes the trace_id fallback derivation.
+		const restored = rowToEvent({ ...rowOf(event), graph_id: " g1 " });
+		expect(restored.action).toBeUndefined();
+		expect(verifyChain([restored]).ok).toBe(false);
+	});
+
+	test("a whitespace-only explicit field does not win or truncate the payload value", () => {
+		const event = normalizeEvent({ ...typedBase, outcome: "   ", payload: { outcome: "x".repeat(200) } }, null, undefined, { typedFields: true });
+		expect(event.outcome).toHaveLength(64);
+		expect(String(event.payload.outcome)).toHaveLength(200);
+	});
+
+	test("deterministic ids use cleaned explicit fields: beyond-bound, redacted-portion and empty differences collapse", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const opts = { deterministicId: true, typedFields: true } as const;
+		const baseInput = { ...typedInput, ts: at };
+		const long = (tail: string) => normalizeEvent({ ...baseInput, outcome: `${"y".repeat(64)}${tail}` }, null, undefined, opts);
+		expect(long("a").id).toBe(long("b").id);
+		expect(normalizeEvent({ ...baseInput, action: "token=secret-one-value" }, null, undefined, opts).id).toBe(
+			normalizeEvent({ ...baseInput, action: "token=secret-two-value" }, null, undefined, opts).id,
+		);
+		expect(normalizeEvent({ ...baseInput, action: "" }, null, undefined, opts).id).toBe(normalizeEvent(baseInput, null, undefined, opts).id);
+	});
+
+	test("stripping the marker and typed fields and recomputing one hash breaks the chain at the next event", () => {
+		const first = normalizeEvent(typedInput, null, undefined, { typedFields: true });
+		const second = normalizeEvent({ ...typedBase, summary: "next" }, first.hash);
+		const { hash: _h, action: _a, outcome: _o, item: _i, phase_id: _p, parent_node_id: _pn, trace_id: _t, span_id: _s, ...rest } = first;
+		const strippedPayload = { ...first.payload };
+		delete strippedPayload[TYPED_FIELDS_MARKER];
+		const strippedRest = { ...rest, payload: strippedPayload };
+		const stripped: SubstrateEvent = { ...strippedRest, hash: eventHash(strippedRest) };
+		expect(verifyChain([stripped, second]).ok).toBe(false);
+	});
+
+	test("deterministic ids are stable across the typedFields toggle for the same input", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const on = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true, typedFields: true });
+		const off = normalizeEvent({ ...typedInput, ts: at, action: "act.a" }, null, undefined, { deterministicId: true });
+		expect(on.id).toBe(off.id);
+	});
+
+	test("deterministic ids differ when explicit typed fields differ under promotion", () => {
+		const at = "2026-12-20T00:00:00.000Z";
+		const opts = { deterministicId: true, typedFields: true } as const;
+		const a = normalizeEvent({ ...typedInput, ts: at, action: "act.a", trace_id: "t-a" }, null, undefined, opts);
+		const b = normalizeEvent({ ...typedInput, ts: at, action: "act.b", trace_id: "t-a" }, null, undefined, opts);
+		const c = normalizeEvent({ ...typedInput, ts: at, action: "act.a", trace_id: "t-b" }, null, undefined, opts);
+		expect(a.id).not.toBe(b.id);
+		expect(a.id).not.toBe(c.id);
+		expect(a.hash).not.toBe(b.hash);
 	});
 });

@@ -24,6 +24,10 @@ Accepted inputs:
   verified live; parity treats a both-reject as equal.
 - Vectors are L2-normalized (TEI `normalize: true`; the MCP client always
   sends it). Dimension is always 384.
+| `/bridge/v1` | GET (WS upgrade) | first frame `link.hello`, token in `auth` | `101` on bare upgrade — no credential at upgrade (Option A); good hello → `link.hello.ack`; bad hello → close `1008`. `--bridge-only` skips model load |
+
+When `BEARER_TOKEN_FILE` is set (Mac/VPS deploys), every non-bridge route also requires `Authorization: Bearer <token>` from that file; the same token validates `link.hello`. Unset = open (loopback dev only).
+
 - Other paths → `404 {"error": "not found"}`.
 
 ## Run
@@ -47,6 +51,20 @@ runs it from `/opt/agent-substrate/current`. Standby stays **cold** in
 production: start it only for a drill or a real failover, then stop it.
 Staging is the exception — there it may stay up. See the runbook for the
 warm-cost option.
+
+## Bridge topology v2 (robust cross-machine)
+
+Muse's Omega Prime space bridge is **outbound-only**: it dials KanbanOS listeners; nothing listens on `muse.hedgehog-mooneye.ts.net` (verified: connection refused on :443). KanbanOS runs the stable endpoint on each machine:
+
+| Machine | OS | Listener | Endpoint Muse dials |
+|---|---|---|---|
+| VPS (dev) | Linux | systemd user unit `substrate-embed-bridge` `:3458` | `wss://vps.hedgehog-mooneye.ts.net:443/bridge/v1` (Serve `--set-path=/bridge`) |
+| Mac mini (prod) | macOS | launchd standby `:18081` (TEI+bridge) or `install-bridge-macos.sh` bridge-only `:18082` | `wss://oves-mac-mini.hedgehog-mooneye.ts.net:443/bridge/v1` (Serve) |
+| XPS 15 (prod) | Windows | `install-bridge-windows.ps1` scheduled task `:3458` | `wss://ove-xps-15.hedgehog-mooneye.ts.net:443/bridge/v1` (Serve, `-ConfigureServe`) |
+
+Token contract (all machines): file named by `LINK_TOKEN_FILE` containing the 43-char pairing token, whitespace-stripped before compare, owner-only perms (`chmod 600` Unix; user profile dir on Windows). Legacy `BEARER_TOKEN_FILE` still honored as fallback. Health: `GET /bridge/health` (bearer-gated) → `{status, live_bridge, uptime_s, version}`.
+
+Dev vs prod: VPS is the development endpoint; desktop installs are production. Rotate the token by replacing the file contents on every machine + restarting listeners (values never logged). Dispatch semantics (queue claim/advance via `link.sync`) are tracked in kanbanos SPE-53033.
 
 ## Parity and swap drill
 

@@ -48,8 +48,131 @@ import { EVENT_IDEMPOTENCY_MODES, MEMORY_EXPIRY_MODES, SURFACES, SWARM_SURFACES,
 import { DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REGISTRY_TTL_S, type WorktreeRegistryMode } from "./worktree-registry.ts";
 import { repoScopeFromEnv, type RepoScope } from "./repo-scope.ts";
 import { memoryScopeFromEnv, type MemoryScopeConfig } from "./memory-scope.ts";
+// phase-F1:begin
+import { presenceFromEnv, type PresenceSettings } from "./presence.ts";
+// phase-F1:end
+// phase-F13:begin
+import { parseShadowGrantSeed, type SessionShadowSettings } from "./session-shadow.ts";
+// phase-F13:end
+// phase-F11:begin
+import { steeringMessagingFromEnv, type SteeringMessagingSettings } from "./steering-messaging.ts";
+// phase-F11:end
+// phase-F24:begin
+import { steeringPhasesFromEnv, type SteeringPhasesSettings } from "./steering-phase.ts";
+// phase-F24:end
+// phase-F19:begin
+import { htilFromEnv, type HtilSettings } from "./htil-settings.ts";
+// phase-F19:end
+// phase-F15:begin
+import { type MemoryDigestSettings, parseSubscriptionSeed } from "./memory-digest.ts";
+// phase-F15:end
 // phase-117c:begin (v117 phase 117, MF30 self-learning lessons; off by default)
 import { parseLessonsMode, type LessonsMode } from "./lessons.ts";
+// phase-F5:begin
+import { type CourtMode, parseCourtMode } from "./court.ts";
+// phase-F5:end
+// phase-F21:begin
+import { type CheckpointMode, parseCheckpointMode } from "./loop-phase-checkpoint.ts";
+// phase-G5:begin
+import { eventSeqFromEnv } from "./event-seq.ts";
+// phase-G5:end
+// phase-G4:begin
+import { eventIdDeterministicFromEnv } from "./event-id.ts";
+// phase-G4:end
+// phase-G13:begin
+import { type EventGateMode, parseEventGateMode } from "./event-gate.ts";
+// phase-G13:end
+// phase-G15:begin
+import { type LeaseMode, parseLeaseMode } from "./aggregate-lease.ts";
+// phase-G15:end
+// phase-J1:begin
+import { type LoopHealthSettings, loopHealthFromEnv } from "./loop-health.ts";
+// phase-J1:end
+// phase-J2:begin
+import { loopBudgetFromEnv } from "./loop-budget.ts";
+// phase-J2:end
+// phase-J7:begin
+import { failureModesFromEnv } from "./failure-modes.ts";
+// phase-J7:end
+// phase-J8:begin
+import { phaseEntryFromEnv } from "./phase-entry.ts";
+// phase-J8:end
+// phase-J10:begin
+import { programmeFromEnv } from "./programme-graph.ts";
+// phase-J10:end
+// phase-J9:begin
+import { type DependencyMode, dependencyModeFromEnv } from "./loop-dependencies.ts";
+// phase-J9:end
+// phase-J11:begin
+import { subgraphFromEnv } from "./subgraph-library.ts";
+// phase-J11:end
+// phase-J5:begin
+import { gatePrecedentFromEnv } from "./gate-precedent.ts";
+// phase-J5:end
+// phase-J6:begin
+import { diffRiskFromEnv } from "./diff-risk.ts";
+// phase-J6:end
+// phase-J3:begin
+import { loopReplayFromEnv } from "./loop-replay-trace.ts";
+// phase-J3:end
+// phase-J4:begin
+import { verdictsFromEnv } from "./verdict-graph.ts";
+// phase-J4:end
+// phase-G11:begin
+import { type EventSchemaMode, parseEventSchemaMode } from "./event-schema.ts";
+// phase-G11:end
+// phase-G19:begin
+import { type DrillSettings, drillsFromEnv } from "./drills.ts";
+// phase-G19:end
+// phase-G12:begin
+import { eventSignFromEnv } from "./event-attest.ts";
+// phase-G12:end
+// phase-G1:begin
+import { type EventOutboxSettings, eventOutboxFromEnv } from "./event-outbox.ts";
+// phase-G1:end
+// phase-G8:begin
+import { type EventStreamSettings, eventStreamFromEnv } from "./event-stream.ts";
+// phase-G8:end
+// phase-G18:begin
+import { type RetentionPolicy, retentionFromEnv } from "./retention-plan.ts";
+// phase-G18:end
+// phase-G14:begin
+import { eventAckFromEnv } from "./event-ack.ts";
+// phase-G14:end
+// phase-G6:begin
+import { consumersFromEnv } from "./consumer-registry.ts";
+// phase-G6:end
+// phase-F21:end
+// phase-F22:begin
+import { type FsmBinding, type FsmMode, parseFsmBindings, parseFsmMode } from "./fsm-contract-gate.ts";
+// phase-F22:end
+// phase-F34:begin
+import { type CrewMode, parseCrewMode, parseCrewPhaseRequires } from "./crew-loops.ts";
+import type { LoopPhase } from "./loop-event.ts";
+// phase-F34:end
+// phase-F23:begin
+import { type FenceMode, parseFenceMode } from "./lease-fence.ts";
+// phase-F23:end
+// phase-F2:begin
+import { type BlackboardMode, parseBlackboardMode } from "./blackboard.ts";
+// phase-F2:end
+// phase-F6:begin
+import { type CapabilitySettings, parseCapabilityMode, parseCapabilityRegistry } from "./capability-routing.ts";
+// phase-F6:end
+// phase-F12:begin
+import { type ArtefactSettings, parseArtefactSettings } from "./artefact-store.ts";
+// phase-F12:end
+// phase-F16:begin
+import { parseSkillLendSeed, type SkillLendingSettings } from "./skill-lending.ts";
+// phase-F16:end
+// phase-F9:begin
+import { trustWeightFromEnv } from "./trust-weight.ts";
+// phase-F9:end
+// phase-F3:begin
+import { memoryPushFromEnv, type MemoryPushSettings } from "./memory-push.ts";
+import { eventTypedFieldsFromEnv } from "./event.ts";
+import { uiCardsFromEnv } from "./ui-cards.ts";
+// phase-F3:end
 // phase-117c:end
 
 /** Default hermes-linear-connector base URL (D23-25). */
@@ -823,6 +946,172 @@ export interface SubstrateConfig {
 	// phase-116c:begin
 	/** `SUBSTRATE_RECALL_DECAY=on`: memory search ranks a hit by its class's utility-driven decay, reading `recall_decay_state` (v117 phase 116, MF26). Off by default. */
 	recallDecay: boolean;
+	// phase-F37:begin
+	/** F37 (SPE-51555): semantic phase retrieval. Off by default (`SUBSTRATE_PHASE_RETRIEVAL`). */
+	phaseRetrieval: boolean;
+	// phase-F37:end
+	// phase-F5:begin
+	/** F5 (SPE-51533): the contradiction court. Off by default (`SUBSTRATE_MEMORY_COURT`). */
+	memoryCourt: CourtMode;
+	// phase-F5:end
+	// phase-F2:begin
+	/** F2 (SPE-51528): programme blackboards. Off by default (`SUBSTRATE_BLACKBOARD`). */
+	blackboard: BlackboardMode;
+	// phase-F2:end
+	// phase-F6:begin
+	/** F6 (SPE-51534): capability-aware routing. Off by default (`SUBSTRATE_CAPABILITY_ROUTING`). */
+	capabilityRouting: CapabilitySettings;
+	// phase-F6:end
+	// phase-F18:begin
+	/** F18 (SPE-51532): concurrent planning-doc co-editing. Off by default (`SUBSTRATE_PLANNING_COEDIT`). */
+	planningCoedit: boolean;
+	// phase-F18:end
+	// phase-F21:begin
+	/** F21 (SPE-51539): phase-state checkpointing. Off by default (`SUBSTRATE_LOOP_CHECKPOINT`). */
+	loopCheckpoint: CheckpointMode;
+	// phase-G5:begin
+	/** G5: every event of a session carries its own position in the chain as `payload._seq`. Off by default (`SUBSTRATE_EVENT_SEQ`). */
+	eventSeq: boolean;
+	// phase-G5:end
+	// phase-G4:begin
+	/** G4: event ids derived from the event instead of drawn at random. Off by default (`SUBSTRATE_EVENT_ID=deterministic`). */
+	eventIdDeterministic: boolean;
+	// phase-G4:end
+	// phase-G16:begin
+	/** G16: `events_emit_batch`, an atomic multi-event write. Off by default (`SUBSTRATE_EVENT_BATCH`). */
+	eventBatch: boolean;
+	// phase-G16:end
+	// phase-G13:begin
+	/** G13: the secret gate on external emits. Off by default (`SUBSTRATE_EVENT_GATE=off|shadow|enforce`). */
+	eventGate: EventGateMode;
+	// phase-G13:end
+	// phase-G15:begin
+	/** G15: single-writer leases per aggregate (session): off, shadow or enforce (`SUBSTRATE_AGGREGATE_LEASE`). */
+	aggregateLease: LeaseMode;
+	// phase-G15:end
+	// phase-J1:begin
+	/** J1: loop health (F10, F25, F40): `SUBSTRATE_LOOP_HEALTH` and the default convergence policy. Off by default. */
+	loopHealth: LoopHealthSettings;
+	// phase-J1:end
+	// phase-J2:begin
+	/** J2: the loop budget governor (F35). Off by default (`SUBSTRATE_LOOP_BUDGET`). */
+	loopBudget: boolean;
+	// phase-J2:end
+	// phase-J7:begin
+	/** J7: the failure-mode library (F32). Off by default (`SUBSTRATE_FAILURE_MODES`). */
+	failureModes: boolean;
+	// phase-J7:end
+	// phase-J8:begin
+	/** J8: memory-conditioned phase entry (F31). Off by default (`SUBSTRATE_PHASE_ENTRY`). */
+	phaseEntry: boolean;
+	// phase-J8:end
+	// phase-J10:begin
+	/** J10: graph-native programme memory (F27). Off by default (`SUBSTRATE_PROGRAMME_GRAPH`). */
+	programmeGraph: boolean;
+	// phase-J10:end
+	// phase-J9:begin
+	/** J9: cross-loop dependencies (F28). Off by default (`SUBSTRATE_LOOP_DEPENDENCIES`: shadow | enforce). */
+	loopDependencies: DependencyMode;
+	// phase-J9:end
+	// phase-J11:begin
+	/** J11: the phase subgraph library (F38). Off by default (`SUBSTRATE_SUBGRAPH_LIBRARY`). */
+subgraphLibrary: boolean;
+	// phase-J11:end
+	// phase-J5:begin
+	/** J5: gate precedent over the HTIL bus (F30). Off by default (`SUBSTRATE_GATE_PRECEDENT`). */
+	gatePrecedent: boolean;
+	// phase-J5:end
+	// phase-J6:begin
+	/** J6: diff-risk memory (F33). Off by default (`SUBSTRATE_DIFF_RISK`). */
+	diffRisk: boolean;
+	// phase-J6:end
+	// phase-J3:begin
+	/** J3: deterministic loop replay (F29). Off by default (`SUBSTRATE_LOOP_REPLAY`). */
+	loopReplay: boolean;
+	// phase-J3:end
+	// phase-J4:begin
+	/** J4: the verdict provenance graph (F26). Off by default (`SUBSTRATE_VERDICTS`). */
+	verdicts: boolean;
+	// phase-J4:end
+	// phase-G11:begin
+	/** G11: payload schema enforcement for registered (kind, action) pairs: off, shadow or enforce (`SUBSTRATE_EVENT_SCHEMA`). */
+	eventSchema: EventSchemaMode;
+	// phase-E1:begin
+	/** Phase 1 (E1/E2/E5): typed event fields promoted at ingest. Off by default (`SUBSTRATE_EVENT_TYPED_FIELDS`). */
+	eventTypedFields: boolean;
+	// phase-UI:begin
+	/** Omp UI cards: markdown `card` fields on participating replies. Off by default (`SUBSTRATE_UI_CARDS`). */
+	uiCards: boolean;
+	// phase-UI:end
+	// phase-E1:end
+	// phase-G11:end
+	// phase-G19:begin
+	/** G19: scheduled reconciliation drills. Off by default (`SUBSTRATE_DRILLS`). */
+	drills: DrillSettings;
+	// phase-G19:end
+	// phase-G12:begin
+	/** G12: `events_attest`, signed envelopes for events. Off by default (`SUBSTRATE_EVENT_SIGN`); needs the coord_handoff key. */
+	eventSign: boolean;
+	// phase-G12:end
+	// phase-G1:begin
+	/** G1/G2/G3: announce every stored event through the dataplane outbox, and sweep for the ones that were not. Off by default (`SUBSTRATE_EVENT_OUTBOX`). */
+	eventOutbox: EventOutboxSettings;
+	// phase-G1:end
+	// phase-G8:begin
+	/** G8: the Dragonfly Stream hot tier of stored-event identities (`SUBSTRATE_EVENT_STREAM`). Off by default. */
+	eventStream: EventStreamSettings;
+	// phase-G8:end
+	// phase-G18:begin
+	/** G18: the tiered-retention plan report (plan-only; nothing is moved or deleted). Off by default (`SUBSTRATE_RETENTION_PLAN`). */
+	retentionPlan: RetentionPolicy;
+	// phase-G18:end
+	// phase-G14:begin
+	/** G14: `events_ack` and `events_acks`. Off by default (`SUBSTRATE_EVENT_ACK`). */
+	eventAck: boolean;
+	// phase-G14:end
+	// phase-G6:begin
+	/** G6: the subscriber registry (`consumer_register`, `consumer_retire`, `consumer_list`). Off by default (`SUBSTRATE_CONSUMERS`). */
+	consumers: boolean;
+	// phase-G6:end
+	// phase-G17:begin
+	/** G17: seconds between consumer-lag samples written to the metric history; 0 is off (`SUBSTRATE_CONSUMER_LAG_SAMPLE_S`). */
+	consumerLagSampleS: number;
+	// phase-G17:end
+	// phase-F21:end
+	// phase-F22:begin
+	/** F22 (SPE-51540): the FSM contract registry pipeline and run gate. Off by default (`SUBSTRATE_FSM_CONTRACT`); the repository to table bindings the gate checks (`SUBSTRATE_FSM_CONTRACT_BINDINGS`). */
+	fsmContract: FsmMode;
+	fsmContractBindings: ReadonlyMap<string, FsmBinding>;
+	// phase-F22:end
+	// phase-F34:begin
+	/** F34 (SPE-51552): multi-agent loop crews. Off by default (`SUBSTRATE_CREW_LOOPS`); the operator-declared per-phase capability requirements (`SUBSTRATE_CREW_PHASE_REQUIRES`). */
+	crewLoops: CrewMode;
+	crewPhaseRequires: ReadonlyMap<LoopPhase, string[]>;
+	// phase-F34:end
+	// phase-F23:begin
+	/** F23 (SPE-51541): lease fencing for writes that are not lease calls. Off by default (`SUBSTRATE_LEASE_FENCE`). */
+	leaseFence: FenceMode;
+	// phase-F23:end
+	// phase-F8:begin
+	/** F8 (SPE-51536): governed forgetting (plan, commit, per-layer receipt). Off by default (`SUBSTRATE_GOVERNED_FORGET`). */
+	governedForget: boolean;
+	// phase-F8:end
+	// phase-F4:begin
+	/** F4 (SPE-51529): handoff protocol v2 (decisions, open threads, receipts, acknowledgements). Off by default (`SUBSTRATE_HANDOFF_V2`). */
+	handoffV2: boolean;
+	// phase-F4:end
+	// phase-F12:begin
+	/** F12 (SPE-51530): the binary artefact store. Off by default (`SUBSTRATE_ARTEFACTS`). */
+	artefacts: ArtefactSettings;
+	// phase-F12:end
+	// phase-F16:begin
+	/** F16 (SPE-51531): cross-agent skill lending. Off by default (`SUBSTRATE_SKILL_LENDING`). */
+	skillLending: SkillLendingSettings;
+	// phase-F16:end
+	// phase-F9:begin
+	/** F9 (SPE-51537): recall is ranked by the author surface's verdict track record. Off by default (`SUBSTRATE_RECALL_TRUST_WEIGHT`). */
+	recallTrustWeight: boolean;
+	// phase-F9:end
 	// phase-116c:end
 	// phase-116a:begin (v117 phase 116, learning loops and cache intelligence; both off by default)
 	/** `SUBSTRATE_CACHE_ADAPTIVE=on`: each adaptive cache class's write cap is learned from its hit and stale telemetry, and each adaptive entry carries its expiry (v117 phase 116, MF22). Off by default. */
@@ -902,6 +1191,30 @@ export interface SubstrateConfig {
 	corpus: CorpusSettings;
 	/** The fabric dataplane switches (v1.17 phase 112): NATS mode, the outbox relay and the ledger archive gate. */
 	fabricDataplane: FabricDataplaneSettings;
+	// phase-F1:begin
+	/** F1 (SPE-51522): presence & attention. Off by default (`SUBSTRATE_PRESENCE`). */
+	presence: PresenceSettings;
+	// phase-F1:end
+	// phase-F13:begin
+	/** F13 (SPE-51525): live session shadowing. Off by default (`SUBSTRATE_SESSION_SHADOW`). */
+	sessionShadow: SessionShadowSettings;
+	// phase-F13:end
+	// phase-F11:begin
+	/** F11 (SPE-51524): agent-to-agent messaging with receipts. Off by default (`SUBSTRATE_STEERING_MESSAGING`). */
+	steeringMessaging: SteeringMessagingSettings;
+	// phase-F11:end
+	// phase-F24:begin
+	/** F24 (SPE-51542): phase-addressed steering directives held until the target's own seam. Off by default (`SUBSTRATE_STEERING_PHASES`). */
+	steeringPhases: SteeringPhasesSettings;
+	// phase-F24:end
+	// phase-F19:begin
+	/** F19 (SPE-51527): HTIL escalation and routing. Both off by default. */
+	htil: HtilSettings;
+	// phase-F19:end
+	// phase-F15:begin
+	/** F15 (SPE-51526): subscription digests in the brief. Off by default (`SUBSTRATE_MEMORY_DIGEST`). */
+	memoryDigest: MemoryDigestSettings;
+	// phase-F15:end
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
 	extraPlanes: ExtraPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
@@ -910,6 +1223,10 @@ export interface SubstrateConfig {
 	cognition: CognitionSettings;
 	/** v1.18 phase 122: the analytics switches. All off by default. */
 	analytics: AnalyticsSettings;
+	// phase-F3:begin
+	/** F3 (SPE-51523): memory push to live sessions. Off by default (`SUBSTRATE_MEMORY_PUSH`). */
+	memoryPush: MemoryPushSettings;
+	// phase-F3:end
 	/** The Anda cognition switches (v1.17 phase 114): docs formation, attention steering and the swarm-lane playbook. Each off by default. */
 	andaCognition: AndaCognitionSettings;
 	/** The docs learning loop (v1.7 phase 66): telemetry, the authority re-rank and the gap threshold. Every switch is off by default. */
@@ -1239,6 +1556,68 @@ function repoScopeOrRefuse(env: Record<string, string | undefined>): RepoScope {
 }
 
 /** The memory scope from the environment. A problem is a boot refusal: a registry that cannot be read must not default to ungoverned. */
+// phase-F15:begin
+/** `SUBSTRATE_MEMORY_DIGEST` (off unless exactly `on`) and the optional boot seed `SUBSTRATE_MEMORY_SUBSCRIPTIONS`; a malformed seed refuses the boot. */
+function memoryDigestOrRefuse(env: Record<string, string | undefined>): MemoryDigestSettings {
+	const parsed = parseSubscriptionSeed(env.SUBSTRATE_MEMORY_SUBSCRIPTIONS, new Date().toISOString());
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return { enabled: (env.SUBSTRATE_MEMORY_DIGEST?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+}
+// phase-F15:end
+// phase-F13:begin
+/** `SUBSTRATE_SESSION_SHADOW` (off unless exactly `on`) and the boot seed `SUBSTRATE_SHADOW_GRANTS`; a malformed seed refuses the boot. */
+function sessionShadowOrRefuse(env: Record<string, string | undefined>): SessionShadowSettings {
+	const parsed = parseShadowGrantSeed(env.SUBSTRATE_SHADOW_GRANTS);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return { enabled: (env.SUBSTRATE_SESSION_SHADOW?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+}
+// phase-F13:end
+
+// phase-F6:begin
+/** The routing mode and the operator-declared registry; a malformed registry refuses the boot, a mode with an empty registry is allowed (every surface is then undeclared). */
+function capabilityRoutingOrRefuse(env: Record<string, string | undefined>): CapabilitySettings {
+	const registry = parseCapabilityRegistry(env.SUBSTRATE_CAPABILITY_REGISTRY);
+	if (!registry.ok) throw new ConfigError(`${registry.problem}; fix it or unset it`);
+	return { mode: parseCapabilityMode(env.SUBSTRATE_CAPABILITY_ROUTING), registry: registry.value };
+}
+// phase-F6:end
+
+// phase-F12:begin
+/** The artefact settings from the environment; a malformed value (or `on` without an absolute directory) refuses the boot. */
+function artefactsOrRefuse(env: Record<string, string | undefined>): ArtefactSettings {
+	const parsed = parseArtefactSettings(env);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F12:end
+
+// phase-F16:begin
+/** `SUBSTRATE_SKILL_LENDING` (off unless `on`, case-insensitive, surrounding whitespace ignored) and the boot seed `SUBSTRATE_SKILL_LENDING_GRANTS`; a malformed seed refuses the boot. */
+function skillLendingOrRefuse(env: Record<string, string | undefined>): SkillLendingSettings {
+	const parsed = parseSkillLendSeed(env.SUBSTRATE_SKILL_LENDING_GRANTS);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return { enabled: (env.SUBSTRATE_SKILL_LENDING?.trim().toLowerCase() ?? "") === "on", seed: parsed.value };
+}
+// phase-F16:end
+
+// phase-F22:begin
+/** The repository to table bindings from the environment; a malformed value refuses the boot. */
+function fsmBindingsOrRefuse(env: Record<string, string | undefined>): Map<string, FsmBinding> {
+	const parsed = parseFsmBindings(env.SUBSTRATE_FSM_CONTRACT_BINDINGS);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F22:end
+
+// phase-F34:begin
+/** The per-phase requirements from the environment; a malformed value refuses the boot. */
+function crewPhaseRequiresOrRefuse(env: Record<string, string | undefined>): Map<LoopPhase, string[]> {
+	const parsed = parseCrewPhaseRequires(env.SUBSTRATE_CREW_PHASE_REQUIRES);
+	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it`);
+	return parsed.value;
+}
+// phase-F34:end
+
 function memoryScopeOrRefuse(env: Record<string, string | undefined>): MemoryScopeConfig {
 	const parsed = memoryScopeFromEnv(env);
 	if (!parsed.ok) throw new ConfigError(`${parsed.problem}; fix it or unset it (unset registry governs nothing)`);
@@ -1504,6 +1883,131 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:end
 		// phase-116c:begin (v117 phase 116, recall decay; off by default)
 		recallDecay: (env.SUBSTRATE_RECALL_DECAY?.trim().toLowerCase() ?? "") === "on",
+		// phase-F37:begin
+		phaseRetrieval: (env.SUBSTRATE_PHASE_RETRIEVAL?.trim().toLowerCase() ?? "") === "on",
+		// phase-F37:end
+		// phase-F5:begin
+		memoryCourt: parseCourtMode(env.SUBSTRATE_MEMORY_COURT),
+		// phase-F5:end
+		// phase-F2:begin
+		blackboard: parseBlackboardMode(env.SUBSTRATE_BLACKBOARD),
+		// phase-F2:end
+		// phase-F6:begin
+		capabilityRouting: capabilityRoutingOrRefuse(env),
+		// phase-F6:end
+		// phase-F18:begin
+		planningCoedit: (env.SUBSTRATE_PLANNING_COEDIT?.trim().toLowerCase() ?? "") === "on",
+		// phase-F18:end
+		// phase-F21:begin
+		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
+		// phase-G5:begin
+		eventSeq: eventSeqFromEnv(env.SUBSTRATE_EVENT_SEQ),
+		// phase-G5:end
+		// phase-G4:begin
+		eventIdDeterministic: eventIdDeterministicFromEnv(env.SUBSTRATE_EVENT_ID),
+		// phase-G4:end
+		// phase-G16:begin
+		eventBatch: (env.SUBSTRATE_EVENT_BATCH?.trim().toLowerCase() ?? "") === "on",
+		// phase-G16:end
+		// phase-G13:begin
+		eventGate: parseEventGateMode(env.SUBSTRATE_EVENT_GATE),
+		// phase-G13:end
+		// phase-G15:begin
+		aggregateLease: parseLeaseMode(env.SUBSTRATE_AGGREGATE_LEASE),
+		// phase-G15:end
+		// phase-J1:begin
+		loopHealth: loopHealthFromEnv(env),
+		// phase-J1:end
+		// phase-J2:begin
+		loopBudget: loopBudgetFromEnv(env.SUBSTRATE_LOOP_BUDGET),
+		// phase-J2:end
+		// phase-J7:begin
+		failureModes: failureModesFromEnv(env.SUBSTRATE_FAILURE_MODES),
+		// phase-J7:end
+		// phase-J8:begin
+		phaseEntry: phaseEntryFromEnv(env.SUBSTRATE_PHASE_ENTRY),
+		// phase-J8:end
+		// phase-J10:begin
+		programmeGraph: programmeFromEnv(env.SUBSTRATE_PROGRAMME_GRAPH),
+		// phase-J10:end
+		// phase-J9:begin
+		loopDependencies: dependencyModeFromEnv(env.SUBSTRATE_LOOP_DEPENDENCIES),
+		// phase-J9:end
+		// phase-J11:begin
+	subgraphLibrary: subgraphFromEnv(env.SUBSTRATE_SUBGRAPH_LIBRARY),
+		// phase-J11:end
+		// phase-J5:begin
+		gatePrecedent: gatePrecedentFromEnv(env.SUBSTRATE_GATE_PRECEDENT),
+		// phase-J5:end
+		// phase-J6:begin
+		diffRisk: diffRiskFromEnv(env.SUBSTRATE_DIFF_RISK),
+		// phase-J6:end
+		// phase-J3:begin
+		loopReplay: loopReplayFromEnv(env.SUBSTRATE_LOOP_REPLAY),
+		// phase-J3:end
+		// phase-J4:begin
+		verdicts: verdictsFromEnv(env.SUBSTRATE_VERDICTS),
+		// phase-J4:end
+		// phase-G11:begin
+		eventSchema: parseEventSchemaMode(env.SUBSTRATE_EVENT_SCHEMA),
+		// phase-E1:begin
+		eventTypedFields: eventTypedFieldsFromEnv(env.SUBSTRATE_EVENT_TYPED_FIELDS),
+		// phase-UI:begin
+		uiCards: uiCardsFromEnv(env.SUBSTRATE_UI_CARDS),
+		// phase-UI:end
+		// phase-E1:end
+		// phase-G11:end
+		// phase-G19:begin
+		drills: drillsFromEnv(env),
+		// phase-G19:end
+		// phase-G12:begin
+		eventSign: eventSignFromEnv(env.SUBSTRATE_EVENT_SIGN),
+		// phase-G12:end
+		// phase-G1:begin
+		eventOutbox: eventOutboxFromEnv(env),
+		// phase-G8:begin
+		eventStream: eventStreamFromEnv(env),
+		// phase-G8:end
+		// phase-G18:begin
+		retentionPlan: retentionFromEnv(env),
+		// phase-G18:end
+		// phase-G1:end
+		// phase-G14:begin
+		eventAck: eventAckFromEnv(env.SUBSTRATE_EVENT_ACK),
+		// phase-G14:end
+		// phase-G6:begin
+		consumers: consumersFromEnv(env.SUBSTRATE_CONSUMERS),
+		// phase-G6:end
+		// phase-G17:begin
+		consumerLagSampleS: boundedInt(env.SUBSTRATE_CONSUMER_LAG_SAMPLE_S, 60, 0, 86_400),
+		// phase-G17:end
+		// phase-F21:end
+		// phase-F22:begin
+		fsmContract: parseFsmMode(env.SUBSTRATE_FSM_CONTRACT),
+		fsmContractBindings: fsmBindingsOrRefuse(env),
+		// phase-F22:end
+		// phase-F34:begin
+		crewLoops: parseCrewMode(env.SUBSTRATE_CREW_LOOPS),
+		crewPhaseRequires: crewPhaseRequiresOrRefuse(env),
+		// phase-F34:end
+		// phase-F23:begin
+		leaseFence: parseFenceMode(env.SUBSTRATE_LEASE_FENCE),
+		// phase-F23:end
+		// phase-F8:begin
+		governedForget: (env.SUBSTRATE_GOVERNED_FORGET?.trim().toLowerCase() ?? "") === "on",
+		// phase-F8:end
+		// phase-F4:begin
+		handoffV2: (env.SUBSTRATE_HANDOFF_V2?.trim().toLowerCase() ?? "") === "on",
+		// phase-F4:end
+		// phase-F12:begin
+		artefacts: artefactsOrRefuse(env),
+		// phase-F12:end
+		// phase-F16:begin
+		skillLending: skillLendingOrRefuse(env),
+		// phase-F16:end
+		// phase-F9:begin
+		recallTrustWeight: trustWeightFromEnv(env),
+		// phase-F9:end
 		// phase-116c:end
 		// phase-116a:begin (v117 phase 116; off by default)
 		cacheAdaptive: (env.SUBSTRATE_CACHE_ADAPTIVE?.trim().toLowerCase() ?? "") === "on",
@@ -1559,6 +2063,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		cognition: loadCognitionSettingsForBoot(env),
 		analytics: loadAnalyticsSettings(env),
 		andaCognition: andaCognitionFromEnv(env),
+		// phase-F3:begin
+		memoryPush: memoryPushFromEnv(env),
+		// phase-F3:end
 		// v1.7 phase 65: on unless the flag names another value. Unset or empty is on; `off` and any other word are off.
 		planningHashStore: ["", "on"].includes((env.SUBSTRATE_PLANNING_HASH_STORE?.trim() ?? "").toLowerCase()),
 		docsReflect: loadDocsReflectSettings(env),
@@ -1599,6 +2106,24 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		repoScope: repoScopeOrRefuse(env),
 		// F14 (SPE-51519)
 		memoryScope: memoryScopeOrRefuse(env),
+		// phase-F1:begin
+		presence: presenceFromEnv(env),
+		// phase-F1:end
+		// phase-F13:begin
+		sessionShadow: sessionShadowOrRefuse(env),
+		// phase-F13:end
+		// phase-F11:begin
+		steeringMessaging: steeringMessagingFromEnv(env),
+		// phase-F11:end
+		// phase-F24:begin
+		steeringPhases: steeringPhasesFromEnv(env),
+		// phase-F24:end
+		// phase-F19:begin
+		htil: htilFromEnv(env),
+		// phase-F19:end
+		// phase-F15:begin
+		memoryDigest: memoryDigestOrRefuse(env),
+		// phase-F15:end
 		// Phase 68
 		worktreeRegistry: {
 			mode: (env.SUBSTRATE_WORKTREE_REGISTRY?.trim().toLowerCase() ?? "") === "on" ? "on" : "off",

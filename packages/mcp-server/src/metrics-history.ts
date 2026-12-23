@@ -124,7 +124,7 @@ export const METRIC_SERIES: Readonly<Record<string, SeriesSpec>> = {
 };
 
 /** Series a producer writes when the event happens, not from a registry sample. The sampler's rows and its bound leave them out. */
-export const EVENT_METRIC_SERIES: Readonly<Record<string, true>> = { "planning.transition": true };
+export const EVENT_METRIC_SERIES: Readonly<Record<string, true>> = { "planning.transition": true, "consumer.lag_events": true, "consumer.lag_seconds": true };
 
 const CACHE_RESULT_VALUES: ReadonlySet<string> = new Set<string>(CACHE_METRIC_RESULTS);
 const RECALL_RESULT_VALUES: ReadonlySet<string> = new Set<string>(BRIEF_RECALL_RESULTS);
@@ -163,6 +163,9 @@ export const EXTENDED_METRIC_SERIES: Readonly<Record<string, SeriesSpec>> = {
 	"corpus.ingest_docs_per_s": { kind: "gauge", label: null, values: null, agg: "avg", unit: "{document}/s" },
 	"reconcile.clean": { kind: "gauge", label: null, values: null, agg: "max", unit: "ratio" },
 	"corpus.golden_recall5": { kind: "gauge", label: null, values: null, agg: "avg", unit: "ratio" },
+	// G17: the worst consumer lag, written by the lag sampler (event-written, like planning.transition), not read from a registry instrument.
+	"consumer.lag_events": { kind: "gauge", label: null, values: null, agg: "max", unit: "{event}" },
+	"consumer.lag_seconds": { kind: "gauge", label: null, values: null, agg: "max", unit: "s" },
 };
 
 /** Core plus extended: what the ledger client can store and read, whatever the mode. Never what a caller may ask for; that is {@link metricSeriesFor}. */

@@ -48,6 +48,9 @@ import { SQL } from "bun";
 import { HTIL_THRESHOLDS_MS, computeSlaBurn, type HtilSeverity, type SlaBurnItem } from "./loop-clock.ts";
 import { canonicalContractJson, contractArtefactDigest } from "./loop-contract-registry.ts";
 import { scanWorkbook } from "./loop-workbook-registry.ts";
+// phase-F19:begin
+import type { EventInput, Surface } from "./types.ts";
+// phase-F19:end
 
 /** The `payload.action` an HTIL ask maps onto (kind `note`). No new event kind is added. */
 export const HTIL_ASK_ACTION = "loop.htil.ask";
@@ -57,6 +60,28 @@ export const HTIL_ANSWER_ACTION = "loop.htil.answer";
 
 /** The `payload.action` an HTIL expiry maps onto (kind `warning` — a finding). No new event kind is added. */
 export const HTIL_EXPIRED_ACTION = "loop.htil.expired";
+
+// phase-F19:begin
+/**
+ * The ledger event one bus record becomes. Every record carries a per-question session (`htil:<question_id>`), so the ledger's
+ * per-session chain check verifies each question's records as their own chain: a record with no session fell into the shared
+ * empty-session bucket, whose interleaved heads failed the check (SPE-51559).
+ */
+export function htilEventInput(surface: Surface, record: HtilBusRecord): EventInput {
+	return {
+		surface,
+		kind: record.kind,
+		summary: `htil ${record.action.replace("loop.htil.", "")}: ${record.question_id}`,
+		graph_id: record.graph_id,
+		session_id: `htil:${record.question_id}`,
+		...(record.node_id !== null ? { node_id: record.node_id } : {}),
+		payload: { runtime: "htil-bus", ...record.payload },
+	};
+}
+
+/** F19 (SPE-51527): the `payload.action` an HTIL escalation maps onto (kind `warning` — a finding). No new event kind is added. */
+export const HTIL_ESCALATED_ACTION = "loop.htil.escalated";
+// phase-F19:end
 
 /** The gate name bus questions burn under in the S7 SLA computation. */
 export const HTIL_GATE = "htil";
@@ -69,7 +94,7 @@ export const HTIL_QUESTION_STATUSES = ["open", "answered", "expired"] as const;
 export type HtilQuestionStatus = (typeof HTIL_QUESTION_STATUSES)[number];
 
 /** The typed refusals a bus operation can produce. Callers branch on `rule`, not prose. */
-export type HtilBusRule = "bad_request" | "not_found" | "not_open" | "redaction_refused" | "io";
+export type HtilBusRule = "bad_request" | "not_found" | "not_open" | "redaction_refused" | "io" | "forbidden";
 
 /** A bus refusal. `rule` names what happened; the message says what to do. Never carries stored content. */
 export class HtilBusError extends Error {
@@ -108,7 +133,25 @@ export interface HtilQuestionInput {
 	blocking?: boolean | undefined;
 	severity?: HtilSeverity | undefined;
 	asked_at?: string | undefined;
+	// phase-F19:begin
+	/** F19: the surfaces named to answer this question (up to 8), recorded on the first ask only. Absent means no routing. */
+	route_to?: string[] | undefined;
+	// phase-F19:end
 }
+
+// phase-F19:begin
+/**
+ * F19 (SPE-51527): where a question is routed and how far it has escalated. Kept inside the first asker's jsonb, so no column is added.
+ * `escalated_to` surfaces may answer as well as `route_to`; `level` counts escalations (0 = never escalated).
+ */
+export interface HtilRoute {
+	route_to: string[];
+	escalated_to: string[];
+	level: number;
+	escalated_at: string | null;
+	reason: string | null;
+}
+// phase-F19:end
 
 /** One asker of a question: a project/graph that asked this shape, attached by dedup. */
 export interface HtilAsker {
@@ -117,6 +160,10 @@ export interface HtilAsker {
 	node_id: string | null;
 	question_id: string;
 	asked_at: string;
+	// phase-F19:begin
+	/** F19: the routing and escalation state of the question; carried on the first asker only. */
+	route?: HtilRoute;
+	// phase-F19:end
 }
 
 /**
@@ -168,7 +215,7 @@ export interface HtilAnswerInput {
  * because the asking graph resumes from it; see the vocabulary doc).
  */
 export interface HtilBusRecord {
-	action: typeof HTIL_ASK_ACTION | typeof HTIL_ANSWER_ACTION | typeof HTIL_EXPIRED_ACTION;
+	action: typeof HTIL_ASK_ACTION | typeof HTIL_ANSWER_ACTION | typeof HTIL_EXPIRED_ACTION | typeof HTIL_ESCALATED_ACTION;
 	kind: "note" | "warning";
 	question_id: string;
 	fingerprint: string;
@@ -271,7 +318,24 @@ function optionsFromJsonb(value: unknown): HtilOption[] {
 	return out;
 }
 
-function askersFromJsonb(value: unknown): HtilAsker[] {
+// phase-F19:begin
+function routeFromJsonb(value: unknown): { route: HtilRoute } | Record<string, never> {
+	if (typeof value !== "object" || value === null) return {};
+	const record = value as Record<string, unknown>;
+	const names = (field: unknown): string[] => (Array.isArray(field) ? field.filter((entry): entry is string => typeof entry === "string") : []);
+	return {
+		route: {
+			route_to: names(record["route_to"]),
+			escalated_to: names(record["escalated_to"]),
+			level: typeof record["level"] === "number" && Number.isFinite(record["level"]) ? record["level"] : 0,
+			escalated_at: typeof record["escalated_at"] === "string" ? record["escalated_at"] : null,
+			reason: typeof record["reason"] === "string" ? record["reason"] : null,
+		},
+	};
+}
+// phase-F19:end
+
+export function askersFromJsonb(value: unknown): HtilAsker[] {
 	const parsed = parseJsonb(value);
 	if (!Array.isArray(parsed)) return [];
 	const out: HtilAsker[] = [];
@@ -285,6 +349,9 @@ function askersFromJsonb(value: unknown): HtilAsker[] {
 			node_id: typeof record["node_id"] === "string" ? record["node_id"] : "",
 			...(typeof record["correlation_id"] === "string" ? { correlation_id: record["correlation_id"] } : {}),
 			asked_at: typeof record["asked_at"] === "string" ? record["asked_at"] : "",
+			// phase-F19:begin
+			...routeFromJsonb(record["route"]),
+			// phase-F19:end
 		});
 	}
 	return out;
@@ -492,6 +559,34 @@ function requireName(value: unknown, field: string): string {
 	return value;
 }
 
+// phase-F19:begin
+/** The surface names a routing list carries: up to 8 distinct non-empty names of at most 64 characters. Absent is empty. */
+function routeNames(value: unknown, field: string): string[] {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value) || value.length > 8) throw badRequest(`htil bus: ${field} must be a list of at most 8 surface names`);
+	const out: string[] = [];
+	for (const entry of value) {
+		const name = requireName(entry, `${field}[]`).trim();
+		if (name.length > 64) throw badRequest(`htil bus: ${field} names are at most 64 characters`);
+		if (!out.includes(name)) out.push(name);
+	}
+	return out;
+}
+// phase-F19:end
+
+// phase-F19:begin
+/** The surfaces that may answer or escalate a routed question: those it was routed to, then those it was escalated to. */
+export function routeMembers(item: Pick<HtilQuestionRow, "askers">): string[] {
+	const route = item.askers[0]?.route;
+	return route === undefined ? [] : [...route.route_to, ...route.escalated_to];
+}
+
+/** The next severity up: normal, high, critical; critical stays critical. */
+export function nextSeverity(severity: HtilSeverity): HtilSeverity {
+	return severity === "normal" ? "high" : "critical";
+}
+// phase-F19:end
+
 function optionalName(value: unknown, field: string): string | null {
 	if (value === undefined || value === null) return null;
 	return requireName(value, field);
@@ -617,6 +712,9 @@ export class HtilBus {
 		if (typeof blocking !== "boolean") throw badRequest("htil bus: blocking must be a boolean");
 		const askedAtMs = input?.asked_at !== undefined ? parseInstant(input.asked_at, "asked_at") : this.#now().getTime();
 		const askedAt = new Date(askedAtMs).toISOString();
+		// phase-F19:begin
+		const routeTo = routeNames(input?.route_to, "route_to");
+		// phase-F19:end
 
 		assertCleanText(header, "the header");
 		assertCleanText(question, "the question");
@@ -672,7 +770,7 @@ export class HtilBus {
 			status: "open",
 			asked_at: askedAt,
 			due_at: new Date(askedAtMs + HTIL_THRESHOLDS_MS[severity]).toISOString(),
-			askers: [{ project, graph_id: graphId, node_id: nodeId, question_id: questionId, asked_at: askedAt }],
+			askers: [{ project, graph_id: graphId, node_id: nodeId, question_id: questionId, asked_at: askedAt, ...(routeTo.length === 0 ? {} : { route: { route_to: routeTo, escalated_to: [], level: 0, escalated_at: null, reason: null } }) }],
 			answer: null,
 			answered_by: null,
 			answered_at: null,
@@ -742,7 +840,7 @@ export class HtilBus {
 	 * Answering an overdue-but-unswept item is allowed and recorded as
 	 * answered; it is never retro-expired underneath the answer.
 	 */
-	async answer(input: HtilAnswerInput): Promise<HtilQuestionRow> {
+	async answer(input: HtilAnswerInput, options: { lock?: { isOperator: boolean } } = {}): Promise<HtilQuestionRow> {
 		const questionId = requireName(input?.question_id, "question_id");
 		const answer = requireName(input?.answer, "answer");
 		const answeredBy = requireName(input?.answered_by, "answered_by");
@@ -751,6 +849,12 @@ export class HtilBus {
 		const item = await this.#driver.getQuestion(questionId);
 		if (item === null) throw new HtilBusError("not_found", `htil bus: no question with id ${questionId}`);
 		if (item.status !== "open") throw new HtilBusError("not_open", `htil bus: question ${questionId} is ${item.status}; only an open question can be answered`);
+		// phase-F19:begin
+		// With routing on (`options.lock`) only an operator, or a surface the question was routed or escalated to, may answer it.
+		if (options.lock !== undefined && !options.lock.isOperator && !routeMembers(item).includes(answeredBy)) {
+			throw new HtilBusError("forbidden", `htil bus: question ${questionId} is routed; only an operator or a surface it was routed to may answer it`);
+		}
+		// phase-F19:end
 		item.answer = answer;
 		item.answered_by = answeredBy;
 		item.answered_at = new Date(answeredAtMs).toISOString();
@@ -806,11 +910,84 @@ export class HtilBus {
 		return flipped;
 	}
 
+	// phase-F19:begin
+	/**
+	 * F19 (SPE-51527): escalates an open question one step. Severity rises (normal to high to critical; critical stays), the SLA clock
+	 * restarts from now at the new severity's threshold, and `to` joins the surfaces allowed to answer. Allowed to an operator or a
+	 * surface the question is already routed or escalated to. One `loop.htil.escalated` warning is emitted. Never answers the question
+	 * and never applies its default.
+	 */
+	async escalate(input: { question_id: string; escalated_by: string; isOperator: boolean; to?: string[] | undefined; reason?: string | undefined }): Promise<HtilQuestionRow> {
+		const questionId = requireName(input?.question_id, "question_id");
+		const by = requireName(input?.escalated_by, "escalated_by");
+		const to = routeNames(input?.to, "to");
+		const reason = optionalName(input?.reason, "reason");
+		if (reason !== null) assertCleanText(reason, "the reason");
+		const item = await this.#driver.getQuestion(questionId);
+		if (item === null) throw new HtilBusError("not_found", `htil bus: no question with id ${questionId}`);
+		if (item.status !== "open") throw new HtilBusError("not_open", `htil bus: question ${questionId} is ${item.status}; only an open question can be escalated`);
+		if (!input.isOperator && !routeMembers(item).includes(by)) {
+			throw new HtilBusError("forbidden", `htil bus: question ${questionId} may be escalated by an operator or a surface it was routed to`);
+		}
+		await this.#escalateRow(item, { by, to, reason, nowMs: this.#now().getTime() });
+		return item;
+	}
+
+	async #escalateRow(item: HtilQuestionRow, step: { by: string; to: string[]; reason: string | null; nowMs: number }): Promise<void> {
+		const from = item.severity;
+		const next = nextSeverity(from);
+		const first = item.askers[0];
+		const route: HtilRoute = first?.route ?? { route_to: [], escalated_to: [], level: 0, escalated_at: null, reason: null };
+		const escalatedTo = [...route.escalated_to];
+		for (const name of step.to) if (!escalatedTo.includes(name)) escalatedTo.push(name);
+		const escalatedAt = new Date(step.nowMs).toISOString();
+		const updated: HtilRoute = { route_to: route.route_to, escalated_to: escalatedTo, level: route.level + 1, escalated_at: escalatedAt, reason: step.reason };
+		if (first !== undefined) item.askers = [{ ...first, route: updated }, ...item.askers.slice(1)];
+		item.severity = next;
+		item.due_at = new Date(step.nowMs + HTIL_THRESHOLDS_MS[next]).toISOString();
+		item.updated_at = this.#now().toISOString();
+		await this.#driver.updateQuestion(item);
+		await this.#report(
+			{ action: HTIL_ESCALATED_ACTION, kind: "warning", question_id: item.question_id, fingerprint: item.fingerprint, project: item.project, graph_id: item.graph_id, node_id: item.node_id },
+			{ from_severity: from, to_severity: next, level: updated.level, escalated_by: step.by, escalated_to: escalatedTo, due_at: item.due_at, ...(step.reason === null ? {} : { reason: step.reason }) },
+		);
+	}
+
+	/**
+	 * F19: the escalating sweep. Every open question past its due is escalated one step (its clock restarts, so a second sweep in the same
+	 * window flips nothing), except one already critical, which is flipped to `expired` as `expireOverdue` does. It never applies
+	 * a question's default answer. Returns what changed.
+	 */
+	async sweepEscalating(nowMs: number): Promise<{ escalated: HtilQuestionRow[]; expired: HtilQuestionRow[] }> {
+		const escalated: HtilQuestionRow[] = [];
+		const critical: HtilQuestionRow[] = [];
+		for (const row of await this.#driver.listQuestions()) {
+			if (row.status !== "open") continue;
+			const dueMs = Date.parse(row.due_at);
+			if (!Number.isFinite(dueMs) || nowMs <= dueMs) continue;
+			if (row.severity === "critical") {
+				critical.push(row);
+				continue;
+			}
+			await this.#escalateRow(row, { by: "htil-sweep", to: [], reason: "the SLA was breached", nowMs });
+			escalated.push(row);
+		}
+		const expired = critical.length === 0 ? [] : await this.expireOverdue(nowMs);
+		return { escalated, expired };
+	}
+	// phase-F19:end
+
 	/**
 	 * The operator queue at `nowMs`: open questions with their S7 burn,
 	 * expired questions as findings. An optional `project` filter keeps
 	 * items whose first asker — or any attached asker — is that project.
 	 */
+	/** J5 (F30): the answered questions, newest answer first: the rulings the gate fabric consults as precedent. */
+	async answered(): Promise<HtilQuestionRow[]> {
+		const rows = await this.#driver.listQuestions();
+		return rows.filter((row) => row.status === "answered" && row.answer !== null).sort((a, b) => (b.answered_at ?? "").localeCompare(a.answered_at ?? ""));
+	}
+
 	async queue(nowMs: number, filter?: { project?: string }): Promise<HtilQueue> {
 		const rows = await this.#driver.listQuestions();
 		const matches = (row: HtilQuestionRow): boolean =>

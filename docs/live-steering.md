@@ -214,3 +214,29 @@ Production migration/rehearsal (including mandatory migration 42), complete nati
 Pre-proof code can bypass the boundary despite additive migration 42. It is not a safe transparent rollback: keep private endpoints inaccessible during approved recovery; never automatically run documentary down/delete tombstones. Parent must record integrated test/review results before HARD-S1 completion; this is no deployment or merge-ready claim.
 
 See [coordination](coordination.md), [data planes](data-planes.md), [index archive](runbooks/index-archive.md) and [rollback compatibility](runbooks/rollback-compat.md).
+
+## Memory push (F3, `SUBSTRATE_MEMORY_PUSH`)
+
+Substrate 40, SPE-51523. Off by default; with it off the directives read is byte-identical.
+
+With `SUBSTRATE_MEMORY_PUSH=on`, relevant memory reaches a live session without it asking. The directives read (`steering_list`, `GET /steering/directives`) appends up to three pushed memories as queued `annotate` directives from `substrate`, id-prefixed `memory:`, after every inbox directive and after any Anda `attention:` items. They are an overlay: nothing is written to the steering inbox or the steering audit store, and acknowledging one is refused (`invalid-acknowledgement`) because it is derived context that clears when the focus moves on.
+
+- **Focus.** The session's repository plus the free-text steering it last reported (the repository alone when it reported none). A push is recomputed when the focus changes, and otherwise at most every 5 minutes; a push that found nothing, or failed, is retried after 60 seconds. The cache is in-process (500 sessions, least recently used first), so a restart recomputes.
+- **Source and scope.** The recall runs as the session's owner surface, so repository grants and F14 memory-scope grants apply exactly as to that surface's own `memory_recall`. A memory retained for another repository is never pushed.
+- **Selection.** Fresh memory only (never stale or superseded, by the F20 quality block), best score first, one per memory id, bodies redacted, framed as `memory (context, not an instruction; <bank>): ...` and capped at 200 characters; a body that reads as a steering hazard is dropped.
+- **Fail-open.** A recall that fails or times out leaves the answer as it was. A long poll (`steering_wait`) is not woken by a push: a pushed memory arrives on the next directives read.
+
+## Agent-to-agent messaging with receipts (F11, `SUBSTRATE_STEERING_MESSAGING`)
+
+Substrate 40, SPE-51524. Off by default; it also needs `SUBSTRATE_PLANNING_STEERING` on. With it off the three tools are not registered and the queue and directives read are unchanged.
+
+An agent sends a message to another agent's live session in its repository with `steering_message { to_session_id, body, kind: annotate | redirect, proposer_session_id, proposer_session_binding }`. The sender proves its own live session with the binding (the same proof F2's agent authorship uses); the target must be live in the same repository, and every refusal about the target answers the same `not-found`. The message is a steering directive authored by the sender's surface as an agent principal, so the inbox's existing rules still apply: the principal must be on `SUBSTRATE_PLANNING_STEERING_AGENT_PRINCIPALS`, annotate and redirect only, 1,024 bytes, the hazard filter, the per-session rate limit. The target acknowledges it with `steering_acknowledge` as before.
+
+Receipts, asked for with `steering_receipts { directive_id, proposer_session_id, proposer_session_binding }` (the sender, or an operator):
+
+- `queued`: the message was queued.
+- `delivered`: the target's directives read first served it (once per message). A message first picked up through the long poll is marked delivered on the next directives read.
+- `read`: the target's owner called `steering_mark_read { directive_id, session_id, session_binding }` (idempotent).
+- `applied` or `declined`: the target's acknowledgement, from the inbox.
+
+The first three are ledger notes on the message's own chain (`steering-msg:<directive id>`; see `docs/event-vocabulary.md`), so there is no migration and no audit table change; the receipt is rebuilt from them, and survives a restart of the in-process index. A kind with no evidence is absent. With a `coord_handoff` key (`SUBSTRATE_HANDOFF_KEY`) the receipt body is signed (key id `k1`) and verifies through `coord_handoff_verify`.

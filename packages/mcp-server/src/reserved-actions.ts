@@ -24,14 +24,58 @@ import {
 	ACTIONS_WORK_ORDER_FAILED_ACTION,
 	ACTIONS_WORK_ORDER_OPENED_ACTION,
 } from "./loop-actions-queue.ts";
-import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
+import { MESSAGE_DELIVERED_ACTION, MESSAGE_QUEUED_ACTION, MESSAGE_READ_ACTION } from "./steering-messaging.ts";
+import { HTIL_ANSWER_ACTION, HTIL_ASK_ACTION, HTIL_ESCALATED_ACTION, HTIL_EXPIRED_ACTION } from "./loop-htil-bus.ts";
 import { CONFORMANCE_SUBMIT_ACTION, CONFORMANCE_VERDICT_ACTION } from "./loop-conformance.ts";
 import { ANCHOR_REANCHOR_ACTION } from "./reanchor-plan.ts";
 import { SESSION_CHECKPOINT_ACTION, SESSION_ROLLBACK_ACTION, SESSION_ROLLBACK_REFUSED_ACTION } from "./session-events.ts";
 import { FORGET_BATCH_ACTION } from "./session-rollback.ts";
+import { LOOP_PHASE_SNAPSHOT_ACTION } from "./loop-phase-checkpoint.ts";
+import { EVENT_ACK_ACTION } from "./event-ack.ts";
+import { CONSUMER_CHECKPOINT_ACTION, CONSUMER_RESET_ACTION } from "./consumer-checkpoint.ts";
+import { CONSUMER_REGISTER_ACTION, CONSUMER_RETIRE_ACTION } from "./consumer-registry.ts";
+import { VERDICT_RECORD_ACTION } from "./verdict-graph.ts";
+import { PRECEDENT_APPLIED_ACTION } from "./gate-precedent.ts";
+import { DIFF_RISK_ACTION } from "./diff-risk.ts";
+import { FAILURE_ACTION } from "./failure-modes.ts";
+import { BUDGET_SET_ACTION } from "./loop-budget.ts";
+import { DEPENDENCY_ACTION } from "./loop-dependencies.ts";
+import { PROGRAMME_ACTION } from "./programme-graph.ts";
+import { SUBGRAPH_ACTION } from "./subgraph-library.ts";
+import { HALT_ADVISED_ACTION } from "./loop-health.ts";
+import { LEASE_ACQUIRE_ACTION, LEASE_RELEASE_ACTION, LEASE_RENEW_ACTION, LEASE_VIOLATION_ACTION } from "./aggregate-lease.ts";
+import { DRILL_DIVERGENCE_ACTION } from "./drills.ts";
+import { EVENT_GATE_ACTION } from "./event-gate.ts";
+import { EVENT_SCHEMA_ACTION } from "./event-schema.ts";
+import { PHASE_CANCELLED_ACTION, PHASE_DELIVERED_ACTION, PHASE_EXPIRED_ACTION, PHASE_STAGED_ACTION } from "./steering-phase.ts";
 
 export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ANCHOR_SIGNER_ROTATE_ACTION,
+	EVENT_ACK_ACTION,
+	CONSUMER_CHECKPOINT_ACTION,
+	CONSUMER_RESET_ACTION,
+	CONSUMER_REGISTER_ACTION,
+	CONSUMER_RETIRE_ACTION,
+	VERDICT_RECORD_ACTION,
+	PRECEDENT_APPLIED_ACTION,
+	DIFF_RISK_ACTION,
+	FAILURE_ACTION,
+	BUDGET_SET_ACTION,
+	DEPENDENCY_ACTION,
+	PROGRAMME_ACTION,
+	SUBGRAPH_ACTION,
+	HALT_ADVISED_ACTION,
+	LEASE_ACQUIRE_ACTION,
+	LEASE_RENEW_ACTION,
+	LEASE_RELEASE_ACTION,
+	LEASE_VIOLATION_ACTION,
+	DRILL_DIVERGENCE_ACTION,
+	EVENT_GATE_ACTION,
+	EVENT_SCHEMA_ACTION,
+	PHASE_STAGED_ACTION,
+	PHASE_DELIVERED_ACTION,
+	PHASE_CANCELLED_ACTION,
+	PHASE_EXPIRED_ACTION,
 	ANCHOR_REANCHOR_ACTION,
 	SESSION_CHECKPOINT_ACTION,
 	SESSION_ROLLBACK_ACTION,
@@ -48,6 +92,12 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	HTIL_ASK_ACTION,
 	HTIL_ANSWER_ACTION,
 	HTIL_EXPIRED_ACTION,
+	// F19 (SPE-51527): an escalation raises a question's severity and widens who may answer it, so it is written only by the bus.
+	HTIL_ESCALATED_ACTION,
+	// F11 (SPE-51524): a receipt is evidence the sender relies on, so the three message actions are written only by the service itself.
+	MESSAGE_QUEUED_ACTION,
+	MESSAGE_DELIVERED_ACTION,
+	MESSAGE_READ_ACTION,
 	// FSM Program SB-3: the conformance runner's records. A verdict is the hosted evaluation's word on a
 	// project's table, so both actions are written only by the conformance facade itself (server-side emits
 	// through the `conformance_submit` / `conformance_evaluate` tools and the operator seed).
@@ -60,6 +110,8 @@ export const RESERVED_NOTE_ACTIONS: ReadonlySet<string> = new Set([
 	ACTIONS_WORK_ORDER_CLAIMED_ACTION,
 	ACTIONS_WORK_ORDER_COMPLETED_ACTION,
 	ACTIONS_WORK_ORDER_FAILED_ACTION,
+	// F21 (SPE-51539): a phase snapshot is the state a resuming agent starts from, so it is written only by the service itself.
+	LOOP_PHASE_SNAPSHOT_ACTION,
 ]);
 
 /**

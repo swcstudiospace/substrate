@@ -110,6 +110,14 @@ export interface EventInput {
 	branch?: string | undefined;
 	actor?: Actor | undefined;
 	payload?: Record<string, unknown> | undefined;
+	/** Explicit typed v2 fields (Phase 1); each wins over the payload-derived value and is written back into the stored payload when promotion is on. */
+	action?: string | undefined;
+	outcome?: string | undefined;
+	item?: string | undefined;
+	phase_id?: string | undefined;
+	parent_node_id?: string | undefined;
+	trace_id?: string | undefined;
+	span_id?: string | undefined;
 	/** Collector-supplied timestamp; defaults to ingest time. */
 	ts?: string | undefined;
 	/**
@@ -136,6 +144,20 @@ export interface SubstrateEvent {
 	kind: EventKind;
 	summary: string;
 	payload: Record<string, unknown>;
+	/**
+	 * Event contract v2 typed fields (Phase 1 E1/E2/E5), promoted from the payload at ingest when
+	 * `SUBSTRATE_EVENT_TYPED_FIELDS` is on and the payload carries the `_typed_v2` marker. Optional so events
+	 * stored before promotion omit them (undefined is filtered from the canonical hash, so their hashes are unchanged).
+	 */
+	action?: string | undefined;
+	outcome?: string | undefined;
+	item?: string | undefined;
+	phase_id?: string | undefined;
+	parent_node_id?: string | undefined;
+	/** Identity spine (R1): the trace ID; falls back to `graph_id`. */
+	trace_id?: string | undefined;
+	/** Identity spine (R1): the span ID; falls back to `node_id`. */
+	span_id?: string | undefined;
 	/** sha256 over the canonical JSON of every other field, including `prev`. */
 	hash: string;
 	/** Hash of the previous event in this session; null for the first. */
@@ -236,6 +258,11 @@ export interface MemoryEntry extends MemoryEntryInput {
 	expired?: boolean;
 	/** When a `30d` entry expires, ISO. A `graph` entry's end is an event and carries none. */
 	expires_at?: string;
+	/**
+	 * The contradiction court (F5): the id of an open case naming this entry, set on search results only while `SUBSTRATE_MEMORY_COURT=enforce`. The entry is still in force; the
+	 * mark says its claim is contested.
+	 */
+	disputed_by?: string;
 	idempotency_key?: string;
 }
 

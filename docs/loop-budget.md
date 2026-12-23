@@ -1,0 +1,11 @@
+# The loop budget governor (J2: F35)
+
+Substrate 40 Phase 6. Token, cost and time budgets per loop and per phase, with a burn forecast and a graceful halt at the next phase seam. `SUBSTRATE_LOOP_BUDGET=on` registers `loop_budget_set` and `loop_budget`. Off by default; no migration.
+
+- **A budget is a note.** `loop_budget_set {graph_id, node_id?, max_tokens?, max_cost_usd?, max_wall_s?, clear?}` writes one reserved `loop.budget.set` note on the loop's own chain `loop-budget:<graph>`, attributed to the caller's surface; the latest note per scope (`loop` or `phase:<node>`) wins and the fold of the chain is the current budget. `clear: true` removes a scope's budget. The graph's repository must be granted under repository scope.
+- **Spend is not stored twice.** It is J1's fold of the ledger (`docs/loop-health.md`): tokens and cost from `payload.usage` (node attribution needs `payload.node_id`), elapsed wall seconds from the loop's (or the phase's) first transition, to now (to the phase's last transition once it landed).
+- **`loop_budget {graph_id, node_id?, advise?}`** evaluates each budget: per limit `used`, `remaining`, the burn per active second (spend over first-to-last transition seconds) and `eta_s`, the active seconds to the limit at that burn (a wall limit burns one per second). State: `ok`; `warn` from 80 % of a limit; `exceeded` from 100 % (exactly at the limit is exceeded). The budget's state is its worst limit's and names it (`binding`).
+- **Graceful.** Exceeded means `halt_at: "next-seam"`: the runner stops at the next phase boundary, never mid-phase. With `advise: true`, an exceeded budget also writes one `loop.halt.advised` note (`convergence: "over-budget"`, with `scope` and `binding`), once per loop, scope and limit. **The substrate advises and measures; the runner (Core) halts.**
+- A phase budget on a node the loop has not run is reported `known: false` and judged on zeros: it says so instead of passing quietly. A graph too large for one bounded read (2,500 events) is refused, never judged on a prefix. No budget set is `state: "none"`, not `ok`.
+
+Not covered: cost is only what events reported; there is no per-agent budget (the spend by surface is in `loop_health`); the forecast is linear in active time, not a model of the remaining work; not exercised against a live ledger.

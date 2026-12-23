@@ -140,6 +140,9 @@ substrate.startCognitionLoops();
 substrate.startAnomalyLoop();
 substrate.startCanaryGolden();
 await bootFabricDataplane(config.fabricDataplane, (servers) => substrate.startFabricDataplane(servers));
+// phase-G17:begin
+substrate.startConsumerLagSampler();
+// phase-G17:end
 
 // uplift-4 S6: the durable metrics history, only under SUBSTRATE_METRICS_HISTORY=on.
 // Samples the registry into `metric_samples` through the ledger client; fail-open,

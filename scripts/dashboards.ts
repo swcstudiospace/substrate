@@ -131,6 +131,8 @@ export const SERIES_SOURCES: Readonly<Record<string, string>> = {
 	"corpus.ingest_docs_per_s": CORPUS_INGEST_RATE_METRIC,
 	"reconcile.clean": RECONCILE_CLEAN_METRIC,
 	"corpus.golden_recall5": CORPUS_GOLDEN_RECALL5_METRIC,
+	"consumer.lag_events": "Substrate.sampleConsumerLag (consumer-lag.ts, G17)",
+	"consumer.lag_seconds": "Substrate.sampleConsumerLag (consumer-lag.ts, G17)",
 };
 
 /**
@@ -326,6 +328,8 @@ function planeItems(): Item[] {
 		{ kind: "chart", series: "hindsight.outbox_oldest_age_s", title: "Hindsight retain outbox oldest age", note: "0 for an empty outbox; the worst reading in a step." },
 		{ kind: "chart", series: "index.archive_age_s", title: "Index archive age", note: "Age of the newest complete archive. No point until a first archive exists." },
 		{ kind: "chart", series: "corpus.ingest_docs_per_s", title: "Corpus ingest throughput", note: "Documents per second of the last ingest request's wall time; 0 when it sent nothing. The objective is SUBSTRATE_DOCS_SLO_INGEST_DOCS_PER_S." },
+		{ kind: "chart", series: "consumer.lag_events", title: "Worst consumer lag (events)", note: "Events waiting past the furthest-behind registered consumer's checkpoint; the worst reading in a step. Written under SUBSTRATE_CONSUMERS=on." },
+		{ kind: "chart", series: "consumer.lag_seconds", title: "Worst consumer lag (seconds)", note: "How long the oldest waiting event has waited for the furthest-behind registered consumer; the worst reading in a step." },
 		{ kind: "chart", series: "corpus.golden_recall5", title: "Golden-set recall at 5", note: "As the docs canary last reported it. No point until a first report. The objective is SUBSTRATE_DOCS_SLO_RECALL5." },
 	];
 }

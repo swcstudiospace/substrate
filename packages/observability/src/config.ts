@@ -110,6 +110,10 @@ export function loadObservabilityConfig(
 			planeAvailability: optionalNumber(env.SUBSTRATE_SLO_PLANE_AVAILABILITY),
 			docsSearchP95Ms: optionalNumber(env.SUBSTRATE_SLO_DOCS_SEARCH_P95_MS),
 			runwayDays: optionalNumber(env.SUBSTRATE_SLO_RUNWAY_DAYS),
+			// phase-G20:begin
+			publishMs: optionalNumber(env.SUBSTRATE_SLO_PUBLISH_MS),
+			publishRatio: optionalNumber(env.SUBSTRATE_SLO_PUBLISH_RATIO),
+			// phase-G20:end
 		},
 		indexVolumeBytes: volume !== undefined && volume > 0 ? Math.floor(volume) : null,
 	};

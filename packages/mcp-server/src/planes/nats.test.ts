@@ -177,12 +177,13 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 		const admin = await connect({ servers: url });
 		const jsm = await jetstreamManager(admin);
 		const marker = `ut${Date.now().toString(36)}`;
+		// Connect first: the adapter applies the FABRIC stream template, so the consumer below has a stream on a fresh broker.
+		const port = await connectNatsPort({ servers: url, deadlineMs: 5_000 });
 		await jsm.consumers.add(FABRIC_STREAM, {
 			durable_name: marker,
 			ack_policy: AckPolicy.Explicit,
 			filter_subject: `fabric.ut.${marker}`,
 		});
-		const port = await connectNatsPort({ servers: url });
 		try {
 			const plane = new NatsPlane({ mode: "enforce", port, deadlineMs: 2_000 });
 			expect(await plane.probe()).toEqual({ ok: true, outcome: "probed" });
@@ -250,7 +251,7 @@ describe("the outbox relay", () => {
 		await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: "lease-9", subject: "fabric.graph.lease", payload: { holder: "A01" } }));
 		const port = new FakePort();
 		const relay = new FabricRelay({ outbox, publish: natsPublisher(new NatsPlane({ mode: "enforce", port })), intervalMs: 1_000, deadlineMs: 500 });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, shed: 0, deferred: 0 });
 		expect(port.published).toEqual([{ subject: "fabric.graph.lease", payload: '{"holder":"A01"}', msgId: "lease-9" }]);
 		expect(store.outboxRows()[0]?.publishedAt).not.toBeNull();
 	});
@@ -262,7 +263,7 @@ describe("the outbox relay", () => {
 		const port = new FakePort();
 		port.behavior = "error";
 		const publish = natsPublisher(new NatsPlane({ mode: "enforce", port, deadlineMs: 200 }));
-		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: error" });
 	});
 
@@ -303,10 +304,10 @@ describe("the outbox relay", () => {
 			deadlineMs: 500,
 			onError: () => undefined,
 		});
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(relay.drained).toBe(false);
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: nats-unavailable" });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ attempts: 2 });
 	});
 });

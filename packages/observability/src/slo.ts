@@ -86,6 +86,12 @@ export interface SloThresholds {
 	docsSearchP95Ms?: number;
 	/** Days of index capacity runway the fitted growth must leave; `SUBSTRATE_SLO_RUNWAY_DAYS` (uplift-3 N2). */
 	runwayDays?: number;
+	// phase-G20:begin
+	/** Publishing latency bound, ms; `SUBSTRATE_SLO_PUBLISH_MS` (a publish histogram bucket bound). */
+	publishMs?: number;
+	/** Share of events that must be stored within that bound; `SUBSTRATE_SLO_PUBLISH_RATIO`. */
+	publishRatio?: number;
+	// phase-G20:end
 }
 
 /**
@@ -110,6 +116,10 @@ export const DEFAULT_THRESHOLDS: Required<SloThresholds> = {
 	// uplift-3 N2: two weeks, the lead time a volume resize or an archive run
 	// needs to be scheduled rather than done during an incident.
 	runwayDays: 14,
+	// phase-G20:begin
+	publishMs: 5000,
+	publishRatio: 0.995,
+	// phase-G20:end
 };
 
 export function sloCatalogue(overrides: SloOverrides = {}): SloTarget[] {
@@ -1099,3 +1109,82 @@ export function evaluateDocsFreshnessSlo(readings: readonly DocsFreshnessReading
 		},
 	];
 }
+
+// phase-G20:begin
+// ── publishing latency and its error budget (Substrate "Guaranteeing the telling" G20) ──
+
+/**
+ * The publishing objective: `publishRatio` (99.5 %) of events are stored within `publishMs` (5,000 ms). "Published" here is *accepted and stored in the ledger*, measured from the start of the
+ * emit: the instrument is `substrate.publish.duration` (stored events) with refused events (`substrate.emit.total` outcome=dropped) counted as bad. How long a consumer takes to see a stored
+ * event is not in it: that is the consumer's lag (G17).
+ *
+ * The window is this process's counting lifetime, continued across restarts when an SLO checkpoint is configured (`history.since` on `/slo` says from when), not a rolling 30 days; a rolling
+ * window needs a persisted good/bad series, which does not exist yet. The row says so rather than relabel it.
+ */
+export interface PublishingBudget {
+	/** Events judged: stored plus refused. */
+	total: number;
+	/** Stored within the bound. */
+	good: number;
+	/** Refused, or stored slower than the bound. */
+	bad: number;
+	/** `total * (1 - target)`: the bad events the objective allows. */
+	allowed_bad: number;
+	/** `bad / allowed_bad`: 1 is the whole budget spent; above 1 it is overspent. 0 when nothing is allowed and nothing is bad; null when nothing is allowed and some are bad. */
+	consumed: number | null;
+	/** `allowed_bad - bad`, negative when overspent. */
+	remaining: number;
+}
+
+export interface PublishingResult extends SloResult {
+	budget: PublishingBudget | null;
+	window: "process-lifetime";
+}
+
+export function publishingObjective(overrides: SloOverrides = {}): { id: string; title: string; statement: string; thresholdMs: number; target: number; minSamples: number } {
+	const t = { ...DEFAULT_THRESHOLDS, ...stripUndefined(overrides) };
+	return {
+		id: "publish.within",
+		title: "Event publishing latency",
+		statement: `${(t.publishRatio * 100).toFixed(1)} % of events stored within ${t.publishMs} ms (${METRIC.publishDuration}, refused events counted as bad)`,
+		thresholdMs: t.publishMs,
+		target: t.publishRatio,
+		minSamples: t.minSamples,
+	};
+}
+
+/** The `publishing` array `GET /slo` serves: one row, `publish.within`, with the error budget. Never folded into `breached`. */
+export function evaluatePublishingSlos(snapshot: MetricSnapshot[], overrides: SloOverrides = {}): PublishingResult[] {
+	const objective = publishingObjective(overrides);
+	const base = { id: objective.id, title: objective.title, statement: objective.statement, unit: "ratio" as const, target: objective.target, window: "process-lifetime" as const };
+	const histogram = findHistogram(snapshot, METRIC.publishDuration);
+	const stored = histogram ? mergeHistogram(histogram) : null;
+	const emitCounter = findCounter(snapshot, METRIC.emitTotal);
+	const refused = emitCounter ? sumCounter(emitCounter, { outcome: "dropped" }) : 0;
+	const total = (stored?.count ?? 0) + refused;
+	if (stored !== null && !stored.bounds.includes(objective.thresholdMs)) {
+		return [{ ...base, status: "unmeasurable", observed: null, samples: total, budget: null, detail: `${objective.thresholdMs} ms is not an edge of ${METRIC.publishDuration} (${stored.bounds.join(", ")}), so the share within it cannot be counted exactly` }];
+	}
+	if (total < objective.minSamples) {
+		return [{ ...base, status: "insufficient-data", observed: null, samples: total, budget: null, detail: `${total} of ${objective.minSamples} events needed before this objective is judged` }];
+	}
+	const withinShare = stored === null ? 0 : (exactFractionAtOrBelow(stored, objective.thresholdMs) ?? 0);
+	const good = Math.round((stored?.count ?? 0) * withinShare);
+	const bad = total - good;
+	// Rounded so 1000 events at 99.5 % allow exactly 5, not 5.000000000000004.
+	const allowedBad = Math.round(total * (1 - objective.target) * 1e6) / 1e6;
+	const observed = good / total;
+	const budget: PublishingBudget = { total, good, bad, allowed_bad: allowedBad, consumed: allowedBad > 0 ? bad / allowedBad : bad === 0 ? 0 : null, remaining: Math.round((allowedBad - bad) * 1e6) / 1e6 };
+	const ok = observed >= objective.target;
+	return [
+		{
+			...base,
+			status: ok ? "ok" : "breached",
+			observed,
+			samples: total,
+			budget,
+			detail: `${good} of ${total} events (${(observed * 100).toFixed(3)} %) stored within ${objective.thresholdMs} ms; objective is at least ${(objective.target * 100).toFixed(1)} %. Error budget: ${bad} bad of ${allowedBad.toFixed(1)} allowed (${budget.consumed === null ? "overspent, nothing allowed" : `${(budget.consumed * 100).toFixed(0)} % spent`}), counted over this process's lifetime, not a rolling window`,
+		},
+	];
+}
+// phase-G20:end

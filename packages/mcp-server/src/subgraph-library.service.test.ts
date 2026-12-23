@@ -1,0 +1,112 @@
+/**
+ * The phase subgraph library (J11: F38) at the service seam, over a fake ledger and a stub index: only a converged
+ * loop publishes, the newest publish per name is the entry, instantiation rewrites node ids into a fresh registered
+ * graph and refuses an existing target, and repository scope hides other repositories' entries.
+ */
+import { describe, expect, test } from "bun:test";
+import { loadConfig } from "./config.ts";
+import type { GreptimeClient } from "./greptime.ts";
+import { REPO_REGISTRY_ENV, REPO_SCOPES_ENV } from "./repo-scope.ts";
+import { Substrate } from "./service.ts";
+import { FakeLedger } from "./session-rollback.testkit.ts";
+
+const OMP = { surface: "omp" } as const;
+type View = { graph_id: string; repo: string | null; nodes: Array<{ node_id: string; state: string | null }>; steps: Array<{ node_id: string; step: number }>; edges: Array<{ from_node: string; to_node: string; kind: string }> };
+type Loops = Record<string, View>;
+
+function world(input: Loops, env: Record<string, string> = {}) {
+	const loops: Loops = structuredClone(input);
+	const registered: Array<Record<string, unknown>> = [];
+	const ledger = new FakeLedger();
+	const index = {
+		getGraph: async (id: string) => loops[id] ?? null,
+		registerGraph: async (plan: { graph_id: string; repo?: string | null; branch?: string | null; surface?: string | null; nodes?: Array<{ node_id: string; state?: string | null }>; steps?: Array<{ node_id: string; step: number }>; edges?: Array<{ from_node: string; to_node: string; kind: string }> }) => {
+			registered.push(plan as unknown as Record<string, unknown>);
+			loops[plan.graph_id] = { graph_id: plan.graph_id, repo: plan.repo ?? null, nodes: (plan.nodes ?? []).map((n) => ({ node_id: n.node_id, state: n.state ?? null })), steps: plan.steps ?? [], edges: plan.edges ?? [] };
+			return loops[plan.graph_id];
+		},
+		close: async () => {},
+	};
+	const substrate = new Substrate(loadConfig({ SUBSTRATE_SUBGRAPH_LIBRARY: "on", ...env }), { index: index as never, greptime: ledger as unknown as GreptimeClient, steering: { history: null, liveSessions: null } });
+	return { substrate, ledger, registered, loops };
+}
+
+let seq = 0;
+async function transition(substrate: Substrate, graph: string, node: string, from: string, to: string) {
+	seq += 1;
+	const t = Date.now() - 600_000 + seq * 1000;
+	await substrate.emit({ surface: "omp", kind: "note", summary: `${node} ${from} -> ${to}`, session_id: `s-${graph}`, ts: new Date(t).toISOString(), graph_id: graph, payload: { action: "loop.transition", graph_id: graph, node_id: node, phase: "execute", from_state: from, to_state: to, correlation_id: "run-1", actor: "agent", evidence_refs: [], idempotency_key: `subgraph-key-${seq}`, wall_ts: new Date(t).toISOString(), seq, schema_version: "1" } });
+}
+async function landed(substrate: Substrate, graph: string, nodes: string[]) {
+	for (const node of nodes) {
+		await transition(substrate, graph, node, "PHASE_QUEUED", "PHASE_EXECUTING");
+		await transition(substrate, graph, node, "PHASE_EXECUTING", "PHASE_IN_REVIEW");
+		await transition(substrate, graph, node, "PHASE_IN_REVIEW", "PHASE_MERGED");
+	}
+}
+
+const UT1: View = {
+	graph_id: "ut-1",
+	repo: "owner/a",
+	nodes: [
+		{ node_id: "ut-1/plan", state: "completed" },
+		{ node_id: "ut-1/execute", state: "completed" },
+	],
+	steps: [
+		{ node_id: "ut-1/plan", step: 1 },
+		{ node_id: "ut-1/execute", step: 2 },
+	],
+	edges: [{ from_node: "ut-1/execute", to_node: "ut-1/plan", kind: "depends" }],
+};
+
+describe("subgraph_publish refusals", () => {
+	test("off, unauthenticated, malformed, unknown graph, not converged and oversized are refused typed", async () => {
+		expect((await world({ "ut-1": UT1 }, { SUBSTRATE_SUBGRAPH_LIBRARY: "off" }).substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" })).body).toMatchObject({ error: "subgraph.disabled" });
+		const { substrate } = world({ "ut-1": UT1, open: { graph_id: "open", repo: "owner/a", nodes: [{ node_id: "open/x", state: "started" }], steps: [], edges: [] } });
+		expect((await substrate.subgraphPublishReply({ surface: null }, { graph_id: "ut-1", name: "ship-flow" })).status).toBe(401);
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "Bad Name" })).status).toBe(400);
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "nope", name: "ship-flow" })).status).toBe(404);
+		await transition(substrate, "open", "open/x", "PHASE_QUEUED", "PHASE_EXECUTING");
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "open", name: "open-flow" })).body).toMatchObject({ error: "subgraph.not-converged" });
+		const huge: View = { graph_id: "huge", repo: "owner/a", nodes: Array.from({ length: 201 }, (_, i) => ({ node_id: `huge/n${i}`, state: null })), steps: [], edges: [] };
+		expect((await world({ huge }).substrate.subgraphPublishReply(OMP, { graph_id: "huge", name: "huge-flow" })).status).toBe(400);
+	});
+});
+
+describe("the library", () => {
+	test("publish, list, get; the newest publish per name is the entry", async () => {
+		const { substrate, ledger } = world({ "ut-1": UT1 });
+		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		expect((await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "the proven flow" })).body).toMatchObject({ ok: true, name: "ship-flow", nodes: 2, edges: 1 });
+		expect(ledger.byAction("subgraph.publish")).toHaveLength(1);
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ total: 1, hidden: 0, subgraphs: [{ name: "ship-flow", source_graph: "ut-1", repo: "owner/a", node_count: 2, edge_count: 1 }] });
+		const got = await substrate.subgraphGetReply(OMP, { name: "ship-flow" });
+		expect(((got.body["subgraph"] as { nodes: Array<{ state: string | null }> }).nodes.map((n) => n.state))).toEqual(["completed", "completed"]);
+		await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow", description: "v2" });
+		const listed = await substrate.subgraphListReply(OMP, {});
+		expect(listed.body).toMatchObject({ total: 1, subgraphs: [{ description: "v2" }] });
+		expect((await substrate.subgraphGetReply(OMP, { name: "nope" })).status).toBe(404);
+	});
+
+	test("instantiate registers a fresh graph with rewritten node ids and pending states; an existing target is refused", async () => {
+		const { substrate, registered } = world({ "ut-1": UT1 });
+		await landed(substrate, "ut-1", ["ut-1/plan", "ut-1/execute"]);
+		await substrate.subgraphPublishReply(OMP, { graph_id: "ut-1", name: "ship-flow" });
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9", branch: "feat/ship" })).body).toMatchObject({ ok: true, graph_id: "ut-9", nodes: 2, edges: 1 });
+		expect(registered[0]).toMatchObject({ graph_id: "ut-9", repo: "owner/a", branch: "feat/ship", nodes: [{ node_id: "ut-9/plan", state: null }, { node_id: "ut-9/execute", state: null }], steps: [{ node_id: "ut-9/plan", step: 1 }, { node_id: "ut-9/execute", step: 2 }], edges: [{ from_node: "ut-9/execute", to_node: "ut-9/plan", kind: "depends" }] });
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "ship-flow", graph_id: "ut-9" })).body).toMatchObject({ error: "subgraph.exists" });
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "nope", graph_id: "ut-10" })).status).toBe(404);
+	});
+
+	test("under repository scope another repository's entry is hidden, not found and not instantiable", async () => {
+		const scope = { [REPO_REGISTRY_ENV]: JSON.stringify({ "owner/a": { checkouts: ["/tmp/a"], worktrees: [] }, "owner/b": { checkouts: ["/tmp/b"], worktrees: [] } }), [REPO_SCOPES_ENV]: JSON.stringify({ omp: ["owner/a"], muse: ["owner/a", "owner/b"] }) };
+		const utb: View = { graph_id: "ut-b", repo: "owner/b", nodes: [{ node_id: "ut-b/plan", state: "completed" }], steps: [{ node_id: "ut-b/plan", step: 1 }], edges: [] };
+		const { substrate } = world({ "ut-b": utb }, scope);
+		await landed(substrate, "ut-b", ["ut-b/plan"]);
+		await substrate.subgraphPublishReply({ surface: "muse" }, { graph_id: "ut-b", name: "b-flow" });
+		expect((await substrate.subgraphListReply(OMP, {})).body).toMatchObject({ total: 0, hidden: 1 });
+		expect((await substrate.subgraphGetReply(OMP, { name: "b-flow" })).status).toBe(404);
+		expect((await substrate.subgraphInstantiateReply(OMP, { name: "b-flow", graph_id: "ut-9" })).status).toBe(404);
+		expect((await substrate.subgraphGetReply({ surface: "muse" }, { name: "b-flow" })).status).toBe(200);
+	});
+});

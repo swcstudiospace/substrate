@@ -26,6 +26,10 @@ import { DEFAULT_RECALL_BUDGET_MS as SHARED_RECALL_BUDGET_MS, MAX_RECALL_BUDGET_
 import { redactValue } from "./redact.ts";
 import { SURFACES } from "./types.ts";
 import { visibleToCaller, type MemoryCaller } from "./memory-policy.ts";
+import { attachQuality, type MemoryQuality, type QualityEvidence } from "./memory-quality.ts";
+// phase-F9:begin
+import { applyTrust, type SurfaceRecord, type TrustBlock } from "./trust-weight.ts";
+// phase-F9:end
 
 /** The known surfaces as plain strings, for bank-set membership checks. */
 const KNOWN_SURFACES: readonly string[] = SURFACES;
@@ -82,6 +86,22 @@ export interface DerivedMemoryHit {
 	related?: RelatedRef[];
 	/** MF17: the anchor provenance of this hit's ledger event. Present only while `SUBSTRATE_RECALL_ANCHOR_PROOF` is on. */
 	provenance?: RecallProvenance;
+	/** F20 (SPE-51521): the memory kind the retain carried (`metadata.kind`); the quality lifetime keys on it. */
+	kind?: string;
+	/** F20: the subject lineage the retain carried (`metadata.subject`), when it carried one. */
+	subject?: string;
+	/** F20: the memory's recorded creation (`metadata.created`), when the retain carried it. */
+	created?: string;
+	/**
+	 * F20: the recall-time quality block (`memory-quality.ts`), computed from provenance + events only —
+	 * never from the memory-receipt store, which stays off. Present when the recall was given a quality
+	 * provenance lookup (the service always gives one); absent on the brief's fan-out path.
+	 */
+	quality?: MemoryQuality;
+	// phase-F9:begin
+	/** F9 (SPE-51537): the author surface's verdict track record and the factor the hit's score was multiplied by. Present only with trust weighting on. */
+	trust?: TrustBlock;
+	// phase-F9:end
 }
 
 /** Phase 105 F6: the ledger verification vocabulary a hit may surface. Closed: anything else stays absent. */
@@ -138,6 +158,18 @@ export interface RecallDeps {
 	 * (its metadata); absent, or with no state for a hit's kind, the ranking is the plane's. It reorders hits and never drops one.
 	 */
 	decay?: DecayPenalty;
+	/**
+	 * F20: the provenance lookup the quality block is computed from, keyed by index entry id: the governed
+	 * entry's supersession link, recorded creation, kind and trust record. A lookup that throws leaves the
+	 * hits to their own retain metadata — quality degrades, recall does not fail.
+	 */
+	quality?: (entryIds: readonly string[]) => Promise<ReadonlyMap<string, QualityEvidence>>;
+	/** F20: per-kind lifetime overrides for the quality block; absent, `MEMORY_KIND_LIFETIME_DAYS`. */
+	qualityLifetimes?: Partial<Record<string, number>>;
+	// phase-F9:begin
+	/** F9 (SPE-51537): the per-surface verdict records the ranking is weighted by. A lookup that throws leaves the ranking as it was. Absent means no weighting. */
+	trust?: () => Promise<ReadonlyMap<string, SurfaceRecord>>;
+	// phase-F9:end
 }
 
 /**
@@ -199,6 +231,9 @@ function derive(bank: string, hit: RecallHit, asOf: string): DerivedMemoryHit {
 	const nodeId = typeof hit.metadata.node_id === "string" ? hit.metadata.node_id : undefined;
 	const entryId = entryIdOf(hit);
 	const ledgerStatus = ledgerStatusOf(hit.metadata);
+	const kind = typeof hit.metadata.kind === "string" ? hit.metadata.kind : undefined;
+	const subject = typeof hit.metadata.subject === "string" ? hit.metadata.subject : undefined;
+	const created = typeof hit.metadata.created === "string" ? hit.metadata.created : undefined;
 	return {
 		bank,
 		id: hit.id,
@@ -208,6 +243,9 @@ function derive(bank: string, hit: RecallHit, asOf: string): DerivedMemoryHit {
 		...(entryId !== undefined ? { entry_id: entryId } : {}),
 		asOf,
 		...(ledgerStatus !== undefined ? { ledgerStatus } : {}),
+		...(kind !== undefined ? { kind } : {}),
+		...(subject !== undefined ? { subject } : {}),
+		...(created !== undefined ? { created } : {}),
 		...(hit.type !== undefined ? { type: hit.type } : {}),
 		...(scope !== undefined ? { scope } : {}),
 		...(repo !== undefined ? { repo } : {}),
@@ -495,7 +533,34 @@ export async function recallMemories(
 		failures.push(`${answer.bank}: ${answer.failure.reason}`);
 		if (answer.failure.timedOut) timedOut = true;
 	}
-	const results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
+	let results = attachRelated(rankedHits(answers, Date.now(), deps.recency, deps.decay), deps.relations ?? []);
+	// phase-F9:begin
+	let provenance: ReadonlyMap<string, QualityEvidence> = new Map();
+	// phase-F9:end
+	if (deps.quality !== undefined && results.length > 0) {
+		// F20: the quality block is computed here, at recall time, from the provenance lookup plus each
+		// hit's own retain metadata. A failing lookup degrades to metadata-only evidence, never a failed recall.
+		const entryIds = [...new Set(results.flatMap((hit) => (hit.entry_id !== undefined ? [hit.entry_id] : [])))];
+		if (entryIds.length > 0) {
+			try {
+				provenance = await deps.quality(entryIds);
+			} catch {
+				provenance = new Map();
+			}
+		}
+		results = attachQuality(results, provenance, Date.now(), deps.qualityLifetimes);
+	}
+	// phase-F9:begin
+	// F9: weight the ranking by the author surface's verdict track record. Fail-open: a record that cannot be read leaves the ranking as the plane gave it, with no `trust` block on any hit.
+	if (deps.trust !== undefined && results.length > 0) {
+		try {
+			const records = await deps.trust();
+			results = applyTrust(results, records, (hit) => authorSurfaceOf(hit, hit.entry_id === undefined ? undefined : provenance.get(hit.entry_id)));
+		} catch {
+			// no re-rank
+		}
+	}
+	// phase-F9:end
 	if (unchecked) failures.push(checked.timedOut ? "index: forgotten-entry check timed out, hits that name an index entry were withheld" : "index: forgotten-entry check unavailable, hits that name an index entry were withheld");
 	if (failures.length > 0) {
 		// A budget miss leads with its own marker whichever banks answered; the
@@ -505,6 +570,14 @@ export async function recallMemories(
 	}
 	return { results, degraded: false, notice: UNTRUSTED_MEMORY_NOTICE };
 }
+
+// phase-F9:begin
+/** The surface a hit's author is: the provenance record's writer or surface, else the surface its bank is named for; null when none is a known surface. */
+function authorSurfaceOf(hit: DerivedMemoryHit, evidence: QualityEvidence | undefined): string | null {
+	const known = (value: string | undefined): string | null => (value !== undefined && (SURFACES as readonly string[]).includes(value) ? value : null);
+	return known(evidence?.writer) ?? known(evidence?.surface) ?? known(hit.bank.replace(/^sub-/, ""));
+}
+// phase-F9:end
 
 /** What the brief's recall read takes from one fan-out: the banks that answered and their hits. */
 export interface BriefFanout {

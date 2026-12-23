@@ -38,6 +38,10 @@ import {
 	evaluateBurnSlos,
 	evaluateCapacitySlos,
 	evaluateDocsSlos,
+	// phase-G20:begin
+	evaluatePublishingSlos,
+	type PublishingResult,
+	// phase-G20:end
 	evaluatePlaneSlos,
 	evaluateSlos,
 	loadObservabilityConfig,
@@ -229,6 +233,10 @@ export interface Observability {
 	evaluatePlanes(configured: Partial<Record<PlaneName, boolean>>): PlaneSloResult[];
 	/** The docs-search latency verdict (uplift-3 N5): one row, `docs.search.p95`, beside the catalogue. */
 	evaluateDocs(): SloResult[];
+	// phase-G20:begin
+	/** The publishing objective and its error budget (G20): one row, `publish.within`, beside the catalogue. */
+	evaluatePublishing(): PublishingResult[];
+	// phase-G20:end
 	/** `brief.p95` per surface (uplift-3 N7): one row per surface at or above `minSamples`, beside the catalogue. */
 	evaluateBriefSurfaces(): SurfaceSloResult[];
 	/** The burn verdicts over this process's ledger (restored across restarts since uplift-3 N2). Every call is a sample. */
@@ -531,6 +539,9 @@ export function createObservability(
 				...(settings.slo.minSamples !== undefined ? { minSamples: settings.slo.minSamples } : {}),
 			}),
 		evaluateDocs: () => evaluateDocsSlos(instruments.snapshot(), settings.slo),
+		// phase-G20:begin
+		evaluatePublishing: () => evaluatePublishingSlos(instruments.snapshot(), settings.slo),
+		// phase-G20:end
 		evaluateBriefSurfaces: () => briefBySurfaceObjectives(instruments.snapshot(), settings.slo),
 		evaluateBurn: () => evaluateBurnSlos(instruments.snapshot(), { ledger: burnLedger, env }),
 		evaluateCapacity: () =>
@@ -659,6 +670,49 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_rollback_plan",
 	"session_rollback_commit",
 	"events_emit",
+	"events_emit_batch",
+	"events_attest",
+	"events_schemas",
+	"retention_plan",
+	"events_stream_read",
+	"events_outbox_status",
+	"events_outbox_reconcile",
+	"events_ack",
+	"events_acks",
+	"verdict_record",
+	"verdict_trace",
+	"gate_precedent",
+	"gate_precedent_record",
+	"diff_risk_record",
+	"diff_risk",
+	"failure_record",
+	"failure_preflight",
+	"failure_library",
+	"phase_entry",
+	"programme_member",
+	"programme_frontier",
+	"loop_dependency_declare",
+	"loop_dependencies",
+	"subgraph_publish",
+	"subgraph_list",
+	"subgraph_get",
+	"subgraph_instantiate",
+	"loop_budget_set",
+	"loop_budget",
+	"loop_replay",
+	"loop_health",
+	"loop_observatory",
+	"aggregate_lease",
+	"consumer_register",
+	"consumer_retire",
+	"consumer_list",
+	"consumer_lag",
+	"drill_status",
+	"drill_run",
+	"consumer_checkpoint",
+	"consumer_resume",
+	"consumer_reset",
+	"consumer_onboard",
 	"events_query",
 	"events_verify",
 	"events_dead_letter_list",
@@ -709,6 +763,65 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"session_context",
 	"session_snapshot",
 	"worktree_list",
+	// F37 (SPE-51555): semantic phase retrieval.
+	"phase_find",
+	// F5 (SPE-51533): the contradiction court.
+	"court_file",
+	"court_rule",
+	"court_cases",
+	// F2 (SPE-51528): programme blackboards.
+	"blackboard_post",
+	"blackboard_read",
+	"blackboard_close",
+	// F6 (SPE-51534): capability-aware routing.
+	"capability_route",
+	// F18 (SPE-51532): planning-doc co-editing.
+	"planning_section_write",
+	"planning_section_read",
+	// F21 (SPE-51539): phase-state checkpointing.
+	"graph_resume",
+	// F22 (SPE-51540): the FSM contract registry pipeline.
+	"fsm_contract_publish",
+	"fsm_contract_status",
+	// F34 (SPE-51552): multi-agent loop crews.
+	"crew_status",
+	"crew_declare",
+	// F23 (SPE-51541): lease fencing.
+	"graph_fence",
+	// F8 (SPE-51536): governed forgetting.
+	"memory_forget_plan",
+	"memory_forget_commit",
+	// F4 (SPE-51529): handoff acknowledgements.
+	"coord_handoff_ack",
+	// F12 (SPE-51530): binary artefacts.
+	"artefact_put",
+	"artefact_get",
+	"artefact_list",
+	// F16 (SPE-51531): cross-agent skill lending.
+	"skill_lend_grant",
+	"skill_lend_status",
+	"skill_borrow",
+	// F7 (SPE-51535): loop state as of a cut.
+	"graph_state_as_of",
+	// F13 (SPE-51525): session shadowing.
+	"session_shadow_grant",
+	"session_shadow_read",
+	// F11 (SPE-51524): agent messaging.
+	"steering_message",
+	"steering_mark_read",
+	"steering_receipts",
+	"steering_phase_queue",
+	"steering_phase_seam",
+	"steering_phase_list",
+	"steering_phase_cancel",
+	// F19 (SPE-51527): HTIL escalation.
+	"htil_escalate",
+	"htil_sweep",
+	// F15 (SPE-51526): subscription digests.
+	"memory_subscribe",
+	// F1 (SPE-51522): presence & attention.
+	"presence_publish",
+	"presence_who",
 	"worktree_report",
 	"corpus_status",
 	"corpus_ingest",

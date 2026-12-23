@@ -1,0 +1,13 @@
+# Single-writer leases per aggregate (G15)
+
+"Guaranteeing the telling", item 15. `SUBSTRATE_AGGREGATE_LEASE=off|shadow|enforce` (default off; off does not register the tool). No migration.
+
+An **aggregate** is a session: the chain its events are appended to. A surface that must be the only writer of that chain for a while takes a lease on it with `aggregate_lease`; while the lease is live, external emits to that session from any other surface are noted (`shadow`) or refused (`enforce`).
+
+- **`aggregate_lease {action, aggregate, ttl_s?}`**: `acquire`, `renew`, `release` or `status`. The holder is the caller's authenticated surface, never a name it supplies; two agents on one surface are one writer. `ttl_s` is 10..3600 seconds, default 300. A lease **expires on its own**; there is no force-break, so a crashed holder blocks others for at most its ttl.
+- **Atomic.** Acquire, renew and release read the lease chain and write their note inside one turn per aggregate, so two surfaces racing for a lease cannot both win. An acquire while another surface holds a live lease is `409 aggregate-lease.held` with the holder, the epoch and the seconds left.
+- **`epoch`** counts takeovers (a surface taking a lease it did not already hold live). A holder can present it as a fence.
+- **The lease is not a new store.** Its notes (`aggregate.lease.acquire|renew|release`, reserved actions only the service writes) sit on the chain `aggregate-lease:<aggregate>` under the holder's surface; the current lease is the fold of that chain, so it is attributed, chained and kept with the ledger. The fold is defensive: a note a racing writer got in anyway cannot take a lease from a live holder.
+- **The gate.** Same door as the secret gate (G13), external emits only (`events_emit`, `events_emit_batch`, `POST /events`). A write from another surface to a leased session writes one `aggregate.lease.violation` warning (at most once a minute per aggregate and writer; no event content) and, under `enforce`, is refused (`stored: false`, `aggregate-lease.held: …`); a batch is refused whole. If the lease cannot be read, `enforce` refuses (as F23's fence does) and `shadow` stores. The lease chains themselves are never gated. A lease read is memoised for two seconds on the gate path; this process's own acquire, renew and release update the memo at once, and an expiry is seen within two seconds.
+
+Not covered: this guards a session's append rights, by surface. It does not replace F23, which fences loop-node writes by the index store's lease epoch, and it does not fence the substrate's own writers. There is no operator force-break by design.

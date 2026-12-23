@@ -486,14 +486,64 @@ is encoded in `packages/mcp-server/src/loop-htil-bus.ts` (`HtilBus`).
   Payload: `action`, `question_id`, `fingerprint`, `project`,
   `graph_id`, `node_id` (when named), `severity`, `due_at`.
 
-All three actions are reserved (`RESERVED_NOTE_ACTIONS` in
+- `loop.htil.escalated` (kind `warning`, F19, SPE-51527): an open question
+  was escalated a step, by `htil_escalate` or by the escalating
+  `htil_sweep` (both behind `SUBSTRATE_HTIL_ESCALATION`). Payload:
+  `action`, `question_id`, `fingerprint`, `project`, `graph_id`,
+  `node_id` (when named), `from_severity`, `to_severity`, `level`,
+  `escalated_by`, `escalated_to` (the surfaces that may now answer),
+  `due_at` (the restarted SLA), `reason` (when given). An escalation never
+  answers a question and never applies its default.
+
+Every bus record is emitted with a per-question session id
+(`htil:<question_id>`), so the ledger's per-session chain check verifies
+each question's records as their own chain (the fix for SPE-51559: a
+session-less record fell into the shared empty-session bucket).
+
+With `SUBSTRATE_HTIL_ROUTING=on`, `htil_ask` accepts `route_to` (up to 8
+surfaces, recorded inside the first asker's jsonb, so there is no new
+column); `htil_answer` then records the authenticated surface as
+`answered_by` and accepts an answer only from an operator or a surface the
+question was routed or escalated to (an unrouted question is operator-only).
+With the flag off the answer rule is unchanged.
+
+All four actions are reserved (`RESERVED_NOTE_ACTIONS` in
 `packages/mcp-server/src/reserved-actions.ts`): a reader trusts them by
 their action alone, so `events_emit` and `POST /events` refuse them;
 only the bus's own server-side emits write them (through the `htil_ask`
-/ `htil_answer` MCP tools and the operator-run bus sweep). The
+/ `htil_answer` / `htil_escalate` / `htil_sweep` MCP tools and the operator-run bus sweep). The
 `htil_questions` table in the index (migration step 58) is the queue's
 truth; these events are its routing mirror. The read surface is the
 `htil_queue` MCP tool.
+
+## Agent message receipts (Substrate 40 F11, SPE-51524)
+
+An agent-to-agent message (`steering_message`, behind `SUBSTRATE_STEERING_MESSAGING`) is a steering directive; its receipts are three notes on the message's own session chain, `steering-msg:<directive id>`, so each message's trail verifies as its own chain. No new `EVENT_KIND`. All three are reserved (`RESERVED_NOTE_ACTIONS`): a sender relies on them, so `events_emit` and `POST /events` refuse them and only the service writes them.
+
+- `steering.message.queued` (kind `note`): the message was queued. Payload: `action`, `directive_id`, `from_surface`, `from_session`, `to_surface`, `to_session`, `repo`, `kind` (`annotate` or `redirect`), `queued_at`. Never the body.
+- `steering.message.delivered` (kind `note`): the target's directives read first served the message (once per message). Payload: `action`, `directive_id`, `to_session`.
+- `steering.message.read` (kind `note`): the target's owner said it read the message (`steering_mark_read`). Payload: `action`, `directive_id`, `to_session`.
+- `steering.phase.staged` (kind `note`, F24, behind `SUBSTRATE_STEERING_PHASES`): a directive was staged for a loop-phase boundary of another session, on the target's own chain `steering-phase:<target session id>`. Payload: `action`, `staged_id`, `to_session_id`, `repo`, `author_principal`, `author_kind` (`human` or `agent`), `kind` (`annotate`, `redirect` or `pause`), `priority`, `body` (redacted, framed `[phase <edge>:<phase>] `), `at` (`{phase, edge}`), `requires`, `staged_at_ms`, `expires_at_ms`.
+- `steering.phase.delivered`, `steering.phase.cancelled`, `steering.phase.expired` (kind `note`, F24): the staged directive was handed to the inbox at the target's seam (payload also `directive_id`, equal to `staged_id`), withdrawn or refused at the seam (`reason`), or reached its expiry unreached. Payload: `action`, `staged_id`, `to_session_id`. A restart rebuilds the open items by folding the newest 200 notes of the chain; duplicate and out-of-order notes are tolerated.
+- `event.ack` (kind `note`, G14, behind `SUBSTRATE_EVENT_ACK`): a consumer's acknowledgement of one event, written by `events_ack` on the acknowledged event's own chain `ack:<event id>`, attributed to the caller's surface. Payload: `action`, `event_id`, `outcome` (`applied`, `declined` or `failed`), `reason` (redacted, at most 240 characters; required unless applied), `consumer`.
+- `consumer.checkpoint`, `consumer.reset` (kind `note`, G7, behind `SUBSTRATE_CONSUMERS`): a consumer's position in the ledger, on its own chain `consumer-checkpoint:<surface>:<name>`. A checkpoint is written by `consumer_checkpoint` under the consumer's own surface (payload `action`, `name`, `cursor`: a `<ts>|<event id>` cursor); a reset by `consumer_reset` under an operator's (payload `action`, `name`, `consumer_surface`, `to_cursor` (a cursor, or null for the start), `reason`).
+- `verdict.record` (kind `note`, J4, behind `SUBSTRATE_VERDICTS`): one node of the verdict provenance graph, written by the service on the single chain `verdict-provenance` under the surface that recorded it. Payload: `action`, `node_kind` (`finding`, `fix`, `rereview`), `ref`, `graph_id`, `pr_url`, and per kind `severity` and `summary` (finding), `targets` (the findings a fix answers or a re-review judges), `change` (fix), `outcome` (`resolved`, `unresolved`, `dismissed`; re-review). The graph is the fold of the chain; a record that breaks the integrity rules in the order it arrived is skipped.
+- `gate.precedent.applied` (kind `note`, J5, behind `SUBSTRATE_GATE_PRECEDENT`): a loop applied (`applied: true`) or consulted and set aside (`applied: false`) a precedent, written by the service on the session `gate-precedent:<graph>` under the recording surface. Payload: `action`, `applied`, `from` (the answered HTIL question ids relied on), `node_id`, `answer`.
+- `diff.risk.record` (kind `note`, J6, behind `SUBSTRATE_DIFF_RISK`): one gate run on one change, written by the service on the single chain `diff-risk` under the recording surface. Payload: `action`, `ref` (the change), `gate`, `outcome` (`pass`, `fail`), `repo`, the change's shape (`key`, `coarse_key`, `size`, `files`, `classes`, `changed_lines`, `file_count`) and optionally a redacted `reason`. The first outcome per change and gate is the observation. Paths are never stored.
+- `failure.record` (kind `note`, J7, behind `SUBSTRATE_FAILURE_MODES`): one distilled loop failure, written by the service on the single chain `failure-library` under the recording surface. Payload: `action`, `class` (`budget`, `churn`, `conflict`, `gate-fail`, `infra`, `other`, `spec`, `stall`), `pattern` (a 16-hex key over the class and the normalised message), `normalised` (the message with URLs, ids, paths and numbers replaced), `message` (redacted, at most 240 characters), `graph_id`, `node_id`, `phase`, `tool` and optionally `remedy`.
+- `loop.dependency.declare` (kind `note`, J9, behind `SUBSTRATE_LOOP_DEPENDENCIES`): one cross-loop dependency declared or retracted, written by the service on the single chain `loop-dependencies` under the declaring surface. Payload: `action`, `graph_id`, `node_id` (or null: the whole loop), `on_graph`, `on_node` (or null: the whole target loop), `removed` and optionally a redacted `reason`. The latest note per dependency wins.
+- `programme.member` (kind `note`, J10, behind `SUBSTRATE_PROGRAMME_GRAPH`): one programme membership declared or retracted, written by the service on the single chain `programme-members` under the declaring surface. Payload: `action`, `programme_id`, `graph_id`, `node_id` (or null), `role` (or null), `removed` and optionally a redacted `reason`. The latest note per membership wins.
+- `subgraph.publish` (kind `note`, J11, behind `SUBSTRATE_SUBGRAPH_LIBRARY`): one converged loop graph captured as a named subgraph template, written by the service on the single chain `subgraph-library` under the publishing surface. Payload: `action`, `name`, `source_graph`, `repo`, optionally a redacted `description`, `nodes` (node_id, state), `steps` (node_id, step) and `edges` (from_node, to_node, kind). The newest publish per name is the entry.
+- `loop.budget.set` (kind `note`, J2, behind `SUBSTRATE_LOOP_BUDGET`): a loop's or a phase's budget, written by the service on the session `loop-budget:<graph>` under the surface that set it (the latest note per scope wins; the fold is the current budget). Payload: `action`, `scope` (`loop` or `phase:<node>`), `max_tokens`, `max_cost_usd`, `max_wall_s`, or `clear: true`.
+- `loop.halt.advised` (kind `warning`, J1, behind `SUBSTRATE_LOOP_HEALTH`): the substrate's advice that a loop should halt, written by the service under the session `loop-halt:<graph>` once per loop, rule and node when `loop_health` is called with `advise`. Payload: `action`, `signature` (`<graph>|<verdict>|<node>`), `convergence` (`exhausted`, `churning`, `stalled`, or from J2 `over-budget` with `scope` and `binding`), `node_id`, `reason`, and for J1 `executions`, `reworks`, `policy`. The runner acts on it; it halts nothing by itself.
+- `aggregate.lease.acquire`, `aggregate.lease.renew`, `aggregate.lease.release` (kind `note`, G15, behind `SUBSTRATE_AGGREGATE_LEASE=shadow|enforce`): a surface's single-writer lease on a session, written by the service on the session `aggregate-lease:<session>` under the holder's own surface (the fold of that chain is the current lease). Payload: `action`, `aggregate`, `ttl_s` (acquire and renew). `aggregate.lease.violation` (kind `warning`): another surface wrote to a leased session; written under `aggregate-lease-violation:<surface>` at most once a minute per aggregate and writer. Payload: `action`, `mode`, `outcome` (`refused` or `stored`), `holder`, `epoch`, `writer_surface`, `event_kind`, `aggregate`; never any event content.
+- `consumer.register`, `consumer.retire` (kind `note`, G6, behind `SUBSTRATE_CONSUMERS`): a consumer of the ledger registered to a programme, or withdrawn, written by `consumer_register` and `consumer_retire` on the one chain `consumer-registry`, attributed to the consumer's surface. Payload: `action`, `name`, and for a register `programme`, `purpose` (redacted, at most 240 characters) and `kinds`; for a retire `by` (the surface that retired it).
+- `drill.divergence` (kind `warning`, G19, behind `SUBSTRATE_DRILLS`): a scheduled or on-demand reconciliation drill found derived state that disagrees with the ledger, written by the service under the session `drills` (at most once per drill and divergence signature per hour). Payload: `action`, `drill` (`event-outbox`, `loop-snapshot`, `consumer-positions` or `seq-continuity`), `checked`, `divergences` (up to 10 `{ref, detail}`: node, session or consumer names, never event content), `more`, and `error` when the drill could not read what it needed.
+- `event.schema.refused` (kind `warning`, G11, behind `SUBSTRATE_EVENT_SCHEMA=shadow|enforce`): an externally written event of a registered `(kind, action)` pair did not match its payload schema; written by the service under the session `event-schema:<surface>`. Payload: `action`, `mode`, `outcome` (`refused` or `stored`), `schema` (`<kind>:<action>`), `schema_version`, `issues` (up to 10 `path: code` strings, never a value) and the event's `event_surface`, `event_kind`, `event_session_id`.
+- `event.gate.refused` (kind `warning`, G13, behind `SUBSTRATE_EVENT_GATE`): an external emit (the `events_emit` tool, `POST /events`, an `events_emit_batch` event) carried a secret finding, or the scan could not run. Written by the service under the session `event-gate:<surface>`. Payload: `action`, `mode` (`shadow` or `enforce`), `outcome` (`refused` or `stored`), `rules` (rule names), `scan_failed`, `event_surface`, `event_kind`, `event_session_id`, `event_graph_id`. Never any of the event's text.
+- `loop.phase_snapshot` (kind `note`, F21): the state of every node of a loop graph after a transition, written by the service under the session `loop-snapshot:<graph>`. Payload: `action`, `snapshot_graph`, `snapshot` (the phase-snapshot JSON: node states and the cursor), `phases`, `through_seq`, `source_event_id`, `node_count`. It carries no `graph_id` column; readers find it by `snapshot_graph`.
+
+`applied` and `declined` are the existing acknowledgement, read from the steering inbox, not a note. `steering_receipts` rebuilds the timeline from these notes plus the inbox record; a kind with no evidence is absent.
 
 ## Conformance submissions and verdicts (FSM Program SB-3, SPE-45219)
 
