@@ -38,7 +38,9 @@ jobs:
             echo "::error file=user.bazelrc::user.bazelrc is personal and must not be committed."
             exit 1
           fi
-          if git ls-files -s | grep -q '^120000 '; then
+          # Read the whole listing first: `grep -q` closing the pipe early would fail `git ls-files`
+          # under pipefail and let a symlink through.
+          if [ -n "$(git ls-files -s | awk '$1 == "120000"')" ]; then
             echo "::error::Tracked symlinks are not allowed while the Bazel suites copy the tree."
             exit 1
           fi
