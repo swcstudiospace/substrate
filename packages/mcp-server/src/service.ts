@@ -8299,11 +8299,10 @@ export class Substrate {
 	 */
 	private recallRoute(): RecallRoute {
 		if (!this.recallRouterOn) return routeRecall({}, { enabled: false });
-		const gated = (plane: "lightrag" | "anda", configured: boolean) => {
-			if (!configured) return "unconfigured" as const;
-			const breaker = this.planes.gate(plane).breaker?.state();
-			if (breaker === undefined) return "unknown" as const;
-			return breaker === "open" ? "unavailable" as const : breaker === "half-open" ? "degraded" as const : "ok" as const;
+		const gated = (plane: "lightrag" | "anda", configured: boolean): FabricState => {
+			if (!configured) return "unconfigured";
+			const breaker = this.planes.gate(plane).breaker?.state() ?? "closed";
+			return breaker === "open" ? "unavailable" : breaker === "half-open" ? "degraded" : "ok";
 		};
 		const qdrant = this.extraPlanes?.qdrant ?? null;
 		return routeRecall(
@@ -8314,10 +8313,9 @@ export class Substrate {
 
 	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
 	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
-		const andaAsked = this.andaWiring?.recallActive === true && mix != null && mix.anda !== 0;
-		const lightragAsked = andaAsked && mix.lightrag !== 0 && this.config.lightrag !== null;
-		const qdrantAsked = this.config.recallEnhance.hybrid !== "off" && this.extraPlanes?.qdrant != null && this.extraPlanes != null;
-		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? qdrantAsked : store === "lightrag" ? lightragAsked : andaAsked));
+		const andaAsked = this.andaWiring?.recallActive === true && mix?.anda !== 0;
+		const lightragAsked = andaAsked && mix?.lightrag !== 0;
+		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
 		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
 		return skipped;
 	}
