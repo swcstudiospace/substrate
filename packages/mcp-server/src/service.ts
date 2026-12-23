@@ -11416,7 +11416,7 @@ export class Substrate {
 		const gate = this.roomGate(callerSurface, input.graph_id, "read", "room_read");
 		if (!("rooms" in gate)) return gate;
 		const source = input.source === "room" ? "room" : "inbox";
-		const limit = Math.max(1, Math.min(typeof input.limit === "number" ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
+		const limit = Math.max(1, Math.min(typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.trunc(input.limit) : DELTA_ROOM_READ_DEFAULT, DELTA_ROOM_READ_MAX));
 		return this.roomReply(async () => {
 			const messages = await gate.rooms.read(gate.graphId, gate.surface, source, limit);
 			return { graph_id: gate.graphId, source, notice: DELTA_ROOM_NOTICE, messages: messages.map((message) => ({ from: redact(message.from), text: redact(message.text) })) };

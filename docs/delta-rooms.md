@@ -33,8 +33,9 @@ A message is another agent's words. Every read says so in `notice`, and nothing 
 Words cannot be made safe by filtering them, so put in `SUBSTRATE_DELTA_SURFACES` only surfaces whose messages you accept the others reading, and
 register `graph:<id>` for a task whose room must be narrower.
 
-A read returns only what one of the task's own inboxes sent, identified by the sending thread that Delta names, not by the name in the text. A
-message put into a thread any other way was never redacted or recorded here and is left out.
+A read returns only what one of the task's own inboxes sent, identified by the sending thread that Delta names, not by the name in the text, so a
+post from any other thread is left out. This is not proof that Substrate sent it: whoever holds the service user's Delta sign-in can send from an
+inbox directly, and that message was never redacted or recorded here. Protect that sign-in like the service's other credentials.
 
 ## What leaves this host
 
