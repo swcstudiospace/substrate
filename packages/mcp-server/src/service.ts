@@ -6905,7 +6905,7 @@ export class Substrate {
 				// phase-113b: the intent route sizes each leg; off, every leg is called as before.
 				const mix = await this.recallMixFor(query);
 				// XFD-65: the stores plane health rules out, named on the answer. Empty while the router is off.
-				const skipped = this.skippedRecallStores();
+				const skipped = this.skippedRecallStores(mix);
 				const warehouseRead = this.config.warehouseMemoryMerge === "off" ? null : this.routedWarehouseHits(query, limit, mix);
 				const [entries, recall] = await Promise.all([
 					this.index ? this.index.searchMemory(query, scope, limit, includeSuperseded, read) : Promise.resolve([]),
@@ -8311,9 +8311,10 @@ export class Substrate {
 	}
 
 	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
-	private skippedRecallStores(): RecallRoute["skipped"] {
-		const composing = this.andaWiring?.recallActive === true;
-		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : composing));
+	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
+		const andaAsked = this.andaWiring?.recallActive === true && mix?.anda !== 0;
+		const lightragAsked = andaAsked && mix?.lightrag !== 0;
+		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
 		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
 		return skipped;
 	}

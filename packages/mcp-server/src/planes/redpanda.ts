@@ -241,7 +241,7 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		async poll(group, topics, max, timeoutMs) {
 			try {
 				const instance = await instanceFor(group, topics);
-				if (instance.held.length > 0) return instance.held.slice(0, max);
+				if (instance.held.length >= max) return instance.held.slice(0, max);
 				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
 				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
 				instance.held.push(...rows.map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` })));

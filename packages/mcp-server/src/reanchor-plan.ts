@@ -24,7 +24,7 @@
  * operator records AFTER a real re-anchor; the builder and validator live here, pure like
  * `session-events.ts`.
  */
-import { HOUR_MS, hourIso, parseMemo, type ChainVerdict, type SignatureStatus } from "@substrate/ledger";
+import { HOUR_MS, hourIso, hourStart, parseMemo, type ChainVerdict, type SignatureStatus } from "@substrate/ledger";
 import type { AnchorRow } from "./greptime.ts";
 
 export const ANCHOR_REANCHOR_ACTION = "anchor.reanchor";
@@ -233,7 +233,7 @@ export function planAnchorGap(input: { newestAnchoredHour: string | null; uncove
 	return {
 		dry_run: true,
 		newest_anchored_hour: newestAnchoredHour,
-		gap_hours: newest === null ? null : Math.floor((nowMs - newest) / HOUR_MS),
+		gap_hours: newest === null ? null : Math.round((hourStart(nowMs) - newest) / HOUR_MS),
 		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= nowMs - lookbackMs ? "hourly-job" : "period-run" })),
 	};
 }

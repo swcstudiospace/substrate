@@ -136,6 +136,19 @@ describe("live adapter and start", () => {
 		expect([await drain(plane, 2), await drain(plane, 2), await drain(plane, 2)].map((b) => b.offsets)).toEqual([[0, 1], [2, 3], [4]]);
 		expect(state.committed()).toBe(5);
 	});
+	test("a poll tops up a partial held batch instead of serving only the remainder", async () => {
+		const batches = [[0, 1], [2, 3]];
+		let fetchCount = 0;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
+			if (url.endsWith("/consumers/g")) return Response.json({ base_uri: "http://127.0.0.1:8082/consumers/g/instances/i1" });
+			if (!url.includes("/records")) return new Response(null, { status: 204 });
+			const batch = batches[fetchCount++] ?? [];
+			return Response.json(batch.map((offset) => ({ topic: "fabric-x", partition: 0, offset, key: "k", value: { dedupe_key: `d${offset}`, body: "b" } })));
+		}) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 4, 100)).map((r) => r.offset)).toEqual([0, 1]);
+		expect((await port.poll("g", ["fabric-x"], 4, 100)).map((r) => r.offset)).toEqual([0, 1, 2, 3]);
+		expect(fetchCount).toBe(2);
+	});
 	test("an instance the proxy forgot is replaced on the next poll", async () => {
 		const { state, plane } = proxy(1);
 		state.failRecords = true;
