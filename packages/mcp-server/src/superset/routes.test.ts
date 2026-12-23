@@ -115,7 +115,7 @@ describe("the embedded view's iframe src", () => {
 		for (const embedUrl of ["javascript:alert(1)", "  JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "data:text/html,<script>1</script>", "not a url", "//evil.example/x"]) {
 			expect(() => renderView({ ...view, embedUrl })).toThrow();
 		}
-		const door = { plane: { guestView: async () => ({ ok: true, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
+		const door = { plane: { guestView: async () => ({ ok: true as const, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
 		expect([ (await viewRoute(door, { surface: "omp" }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp" }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
 	});
 
