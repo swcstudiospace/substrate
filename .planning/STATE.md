@@ -1017,3 +1017,10 @@ No phase or milestone completion is inferred from local tests, draft delivery, o
 - Delivered XFD-01…XFD-10, all behind `SUBSTRATE_NATS` (default off, unset in production): stream template, crash-recovery proof, DLQ policy, subject registry + lint gate, sequence-gap alerts, promotion ladder + runbook, outbox-depth shedding wired into the relay, dry-run replay (`substrate events replay`), per-plane fan-out verdicts, fail-open registry snapshot cache. Record: `.planning/phases/129-xfd-event-backbone/SUMMARY.md`.
 - Live proof against a throwaway loopback JetStream broker (not the host's other NATS server): template apply and re-apply unchanged, publish/dedupe/pull, dry-run replay counts. Pull deadline grace fixes the main-branch live test.
 - Next: phase 130 (Iceberg over R2) waits on HITL Q2/Q3 (R2 bucket, catalog choice). Phases 132, 134, 136–138 can proceed without cloud answers.
+
+## Phase 131 decision record: idle Railway Dragonfly (XFD-30, SWC-710) — 2026-12-22
+
+- Recorded facts: the Railway Dragonfly (Ultrathink project, 5 GB volume) measured 180–310 ms RTT from the host and is idle; production uses the loopback cache (`docs/data-planes.md`, DragonflyDB wiring row).
+- Status: **DEFERRED on 2026-12-22.** Keep, repurpose or decommission is still the owner's decision and has not been taken; the owner's instruction for this phase was to build it "switched off" with nothing provisioned or bought. Until it is taken the service is left exactly as it is.
+- Take it up again when HITL Q2 (cloud accounts and spending caps) is answered, or at the v1.19 milestone close, whichever comes first.
+- No agent read from, wrote to, reconfigured or deleted any Railway service for this record, and nothing in this repository does so on its own.

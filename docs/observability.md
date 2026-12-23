@@ -347,6 +347,12 @@ The row carries an error `budget`: `total` events judged, `good` stored in time,
 
 What it does and does not measure: "published" is *accepted and stored in the ledger*, from the start of the emit (refused events, `substrate.emit.total` outcome `dropped`, count as bad). How long a consumer takes to see a stored event is its lag (`consumer_lag`, G17), not this. The window is this process's counting lifetime, continued across restarts by the SLO checkpoint (below; `history.since` says from when). It is **not** a rolling 30 days: that needs a persisted good/bad series, which does not exist, and the row says `window: "process-lifetime"` rather than claim it. The other half of G20, anchoring the ledger head to Solana devnet, is not new work: it is the existing hourly anchor job (`SOLANA_ANCHOR_KEYPAIR`, ADR 0006 memo-only anchoring) with divergence checking behind `SUBSTRATE_LEDGER_DIVERGENCE`.
 
+### Consistency budgets per data class (XFD-40)
+
+`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Lag readings are sampled at most once a minute, shared across `/slo` reads, one per configured plane.
+
+`budget_remaining` is the worse budget's unspent share, and `burn` is `healthy`, `burning` (half spent), `exhausted` or `unknown`. `availability` repeats the class's plane objective, or is null where none covers it. The rows are report-only and never folded into `breached`. Below 20 readings a budget is `insufficient-data`. The counters cover this process's lifetime, not a rolling window: the outbox sweep feeds `event-queue`, and the in-process reconcile feeds `ledger` and `cache`.
+
 ### Docs search latency (uplift-3 N5)
 
 `GET /slo` also carries a `docs` array with one row, in the catalogue's entry shape:

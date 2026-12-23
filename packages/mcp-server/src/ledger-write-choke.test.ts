@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const ALLOWED = new Set(["packages/mcp-server/src/service.ts", "packages/mcp-server/src/greptime.ts", "packages/mcp-server/src/cross-layer-reconcile-repair-run.ts"]);
+const ALLOWED = new Set(["packages/mcp-server/src/service.ts", "packages/mcp-server/src/greptime.ts", "packages/mcp-server/src/direct-note-writer.ts"]);
 
 function sources(dir: string): string[] {
 	return readdirSync(dir).flatMap((name) => {

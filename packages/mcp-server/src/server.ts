@@ -1225,6 +1225,8 @@ export function createHttpServer(
 					// phase-G20:begin
 					publishing: observability.evaluatePublishing(),
 					// phase-G20:end
+					// XFD-40: consistency error budgets per data class, report-only, never folded into `breached`.
+					consistency: await substrate.consistencySlos(planes),
 					surfaces,
 					capacity,
 					served,
