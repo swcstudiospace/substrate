@@ -2229,6 +2229,9 @@ export class Substrate {
 	private extraPlanes: ExtraPlanes | null = null;
 	/** XFD-40: mismatch and lag counters per data class, for this process's lifetime. */
 	private readonly consistency = new ConsistencyTally();
+	/** XFD-40: `/slo` must not pay a live Databend/outbox read per request; lag is sampled at most once a minute, single-flight. */
+	private consistencyLagAt = 0;
+	private consistencyLagFlight: Promise<void> | null = null;
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
 	private recallEnhancer: RecallEnhanceRuntime | null = null;
 	/** v1.18 phase 121: bank classification, consolidation, plan hint, calibration, reinforcement. Null with every switch off. */
@@ -8533,9 +8536,19 @@ export class Substrate {
 		};
 	}
 
-	/** XFD-40: the consistency budgets `GET /slo` serves. Every read is one lag sample per configured plane, as with the plane objectives. */
+	/** XFD-40: the consistency budgets `GET /slo` serves. Lag is sampled at most once a minute (single-flight, shared across reads), never a live read per request. */
 	async consistencySlos(planes: readonly PlaneSloResult[]): Promise<ConsistencySloResult[]> {
-		this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+		if (Date.now() - this.consistencyLagAt >= 60_000) {
+			this.consistencyLagFlight ??= (async () => {
+				try {
+					this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+				} finally {
+					this.consistencyLagAt = Date.now();
+					this.consistencyLagFlight = null;
+				}
+			})();
+		}
+		if (this.consistencyLagFlight !== null) await this.consistencyLagFlight;
 		return evaluateConsistencySlos(this.consistency.counts(), planes);
 	}
 

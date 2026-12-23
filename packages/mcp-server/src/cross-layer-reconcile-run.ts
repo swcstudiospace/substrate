@@ -291,16 +291,22 @@ async function main(argv: string[]): Promise<number> {
 		const json = argv.includes("--json");
 		const forget = await runTick(deps, options, json);
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });
-		process.stdout.write(forget.stdout);
 		process.stderr.write(forget.stderr);
 		if (pairs === null) process.stderr.write(`[cross-layer-reconcile] pairs not run: ${RECONCILE_GRAPHS_ENV} is unset\n`);
-		else if (json) process.stdout.write(`${JSON.stringify({ pairs: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete })}\n`);
-		else process.stdout.write(renderPairs(pairs));
 		extra = await ExtraPlanes.start(config.extraPlanes);
 		const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
 		const planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
-		process.stdout.write(planes.stdout);
 		process.stderr.write(planes.stderr);
+		if (json) {
+			// One JSON document on stdout: the forget report, the pairs and the plane rows under their own keys.
+			const report = forget.stdout.trim() === "" ? null : (JSON.parse(forget.stdout) as Record<string, unknown>);
+			const planesReport = (JSON.parse(planes.stdout) as { planes?: unknown }).planes ?? null;
+			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
+		} else {
+			process.stdout.write(forget.stdout);
+			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+			process.stdout.write(planes.stdout);
+		}
 		return combineExit(forget, pairs, planes);
 	} finally {
 		await extra?.stop().catch(() => undefined);

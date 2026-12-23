@@ -1,6 +1,6 @@
 /**
- * `memoryEntriesAfterCursor` pages in millisecond order: the cursor carries `created` to the millisecond while the column
- * holds microseconds, so comparing raw values returned the last row again on every page.
+ * `memoryEntriesAfterCursor` pages in raw `(created, id)` order: the cursor carries `created` at the column's
+ * microsecond precision, so paging neither repeats a row nor reorders sub-millisecond entries by id.
  */
 import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -45,7 +45,7 @@ describeLive("memoryEntriesAfterCursor", () => {
 			seen.push(...result.entries.map((entry) => entry.id));
 			cursor = result.nextCursor;
 		}
-		expect(seen).toEqual([`${RUN}-a`, `${RUN}-b`, `${RUN}-c`]);
+		expect(seen).toEqual([`${RUN}-b`, `${RUN}-a`, `${RUN}-c`]);
 		expect(cursor).toBeNull();
 	});
 });

@@ -3314,14 +3314,14 @@ export class IndexStore implements MemoryStore {
 		}
 		return this.plane("memory.vector-sync.read", async () => {
 			const rows = (await this.sql`
-				select * from memory_entries
+				select *, to_char(created at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_cursor from memory_entries
 				where superseded_by is null
-				  and (date_trunc('milliseconds', created), id) > (${afterCreated}::timestamptz, ${afterId})
-				order by date_trunc('milliseconds', created) asc, id asc
+				  and (created, id) > (${afterCreated}::timestamptz, ${afterId})
+				order by created asc, id asc
 				limit ${limit}`) as Array<Record<string, unknown>>;
 			const entries = rows.map((row) => toMemoryEntry(row));
 			const last = entries.at(-1);
-			return { entries, nextCursor: last === undefined ? null : `${new Date(last.created).toISOString()}|${last.id}` };
+			return { entries, nextCursor: last === undefined ? null : `${String(rows.at(-1)?.created_cursor)}|${last.id}` };
 		});
 	}
 

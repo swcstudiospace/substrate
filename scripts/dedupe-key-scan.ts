@@ -77,6 +77,17 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 	const scan: DedupeScan = { sites: 0, violations: [] };
 
 	const isAny = (type: ts.Type): boolean => (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Unknown)) !== 0;
+	/** A sound string type: every constituent (union parts included) is a non-empty string — `string|undefined`/`string|null` are not. */
+	const isSoundString = (type: ts.Type): boolean => {
+		if (isAny(type)) return false;
+		const union = type as { isUnion?: () => boolean; types?: readonly ts.Type[] };
+		const parts = union.isUnion?.() === true && union.types !== undefined ? union.types : [type];
+		return parts.length > 0 && parts.every((part) => {
+			const flags = part.flags;
+			if ((flags & ts.TypeFlags.StringLike) === 0 || (flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) !== 0) return false;
+			return (part as { value?: unknown }).value !== "";
+		});
+	};
 	/** Whether a key's own expression always holds one: a string by type, and no literal or fallback that is empty. */
 	const keyProblem = (node: ts.Expression): DedupeViolation["reason"] | null => {
 		const value = bare(node);
@@ -84,7 +95,7 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 		if (ts.isConditionalExpression(value)) return keyProblem(value.whenTrue) ?? keyProblem(value.whenFalse);
 		if (ts.isStringLiteralLike(value)) return value.text === "" ? "a key that can be empty" : null;
 		const type = checker.getTypeAtLocation(value);
-		return !isAny(type) && (type.flags & ts.TypeFlags.StringLike) !== 0 ? null : "no dedupe key";
+		return isSoundString(type) ? null : "no dedupe key";
 	};
 	/** An object that carries a key. A literal is judged by the value it gives the key, any other expression by its type. */
 	const carrierProblem = (node: ts.Expression): DedupeViolation["reason"] | null => {
@@ -105,7 +116,7 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 		const element = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
 		const key = KEY_NAMES.map((name) => checker.getPropertyOfType(element ?? type, name)).find((symbol) => symbol !== undefined);
 		if (key === undefined || (key.flags & ts.SymbolFlags.Optional) !== 0) return "no dedupe key";
-		return (checker.getTypeOfSymbolAtLocation(key, value).flags & ts.TypeFlags.StringLike) !== 0 ? null : "no dedupe key";
+		return isSoundString(checker.getTypeOfSymbolAtLocation(key, value)) ? null : "no dedupe key";
 	};
 
 	for (const file of [...files, ...planted.keys()]) {

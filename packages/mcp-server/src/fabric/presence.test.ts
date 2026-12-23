@@ -49,6 +49,8 @@ describe("vector/graph parity sampler (XFD-35)", () => {
 		expect((await sampleParity(sample, [fake("qdrant", ["m1", "m2", "m3"]), lightragOff])).verdict).toBe("incomplete");
 		const memoryOnly = [memory("m1"), memory("m2")];
 		expect((await sampleParity(memoryOnly, [answering("qdrant", { state: "off" }), answering("anda", { state: "unsupported", reason: "no exact read" })])).verdict).toBe("incomplete");
+		// A configured plane that cannot answer is not masked by another plane answering for the same class.
+		expect((await sampleParity(memoryOnly, [fake("qdrant", ["m1", "m2"]), answering("anda", { state: "unsupported", reason: "no exact read" })])).verdict).toBe("incomplete");
 	});
 
 	test("a hung plane is failed at the deadline, and an empty sample is not parity", async () => {

@@ -68,8 +68,15 @@ function wholeRow(event: SubstrateEvent): ManifestRow {
 }
 
 async function greptimeManifest(source: ExportWindowSource, period: string): Promise<ManifestRead> {
-	const events = await greptimePeriodReader(source, { maxRows: MANIFEST_MAX_ROWS })(period);
-	return { state: "read", rows: events.map(wholeRow), truncated: false };
+	try {
+		const events = await greptimePeriodReader(source, { maxRows: MANIFEST_MAX_ROWS })(period);
+		return { state: "read", rows: events.map(wholeRow), truncated: false };
+	} catch (error) {
+		// Past the cap the reader refuses rather than returning a part-day: never claim that part as whole.
+		const kind = (error as { kind?: unknown; code?: unknown } | null)?.kind ?? (error as { code?: unknown } | null)?.code;
+		if (kind === "truncated") return { state: "read", rows: [], truncated: true };
+		throw error;
+	}
 }
 
 /** The Timescale mirror, when the index database holds one. Its reader has no keyset cursor, so pages advance by `ts` and repeat the last instant. */
@@ -98,9 +105,14 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	const start = dayStartMs(period);
 	const window = `ts >= '${new Date(start).toISOString()}' AND ts < '${new Date(start + DAY_MS).toISOString()}'`;
 	const rows: ManifestRow[] = [];
+	// Keyset (not OFFSET) pagination over the full-precision instant: inserts/prunes elsewhere in the window cannot shift later pages.
+	let cursor: { us: number; id: string; hash: string } | null = null;
 	for (;;) {
-		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, hash FROM ${database}.wh_events WHERE ${window} ORDER BY ts, event_id, hash LIMIT ${DATABEND_PAGE} OFFSET ${rows.length}`);
+		const after = cursor === null ? "" : ` AND (to_int64(ts), event_id, coalesce(hash, '')) > (${cursor.us}, '${escapeSqlString(cursor.id)}', '${escapeSqlString(cursor.hash)}')`;
+		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, coalesce(hash, '') AS hash FROM ${database}.wh_events WHERE ${window}${after} ORDER BY to_int64(ts), event_id, coalesce(hash, '') LIMIT ${DATABEND_PAGE}`);
 		for (const row of page) rows.push({ id: String(row.event_id), tsMs: Math.floor(numberOf(row.ts_us) / 1000), hash: String(row.hash ?? "") });
+		const last = page.at(-1);
+		if (last !== undefined) cursor = { us: numberOf(last.ts_us), id: String(last.event_id), hash: String(last.hash ?? "") };
 		if (page.length < DATABEND_PAGE) break;
 		if (rows.length >= MANIFEST_MAX_ROWS) return { state: "read", rows, truncated: true };
 	}

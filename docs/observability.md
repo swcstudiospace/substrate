@@ -349,7 +349,7 @@ What it does and does not measure: "published" is *accepted and stored in the le
 
 ### Consistency budgets per data class (XFD-40)
 
-`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Every `/slo` read takes one lag reading per configured plane.
+`GET /slo` also carries a `consistency` array: one row per dataplane-router class (`vector-recall`, `cdc-stream`, `telemetry-olap`, `event-queue`, `ledger`, `cache`). Each row has two error budgets. `mismatch` counts rows compared across stores and how many differed (99.9 % must agree for `ledger`, `event-queue` and `cdc-stream`, 99 % for the rebuildable classes). `lag` counts readings of the derived planes' lag rows and how many were over the plane's freshness budget (99 % within it). Lag readings are sampled at most once a minute, shared across `/slo` reads, one per configured plane.
 
 `budget_remaining` is the worse budget's unspent share, and `burn` is `healthy`, `burning` (half spent), `exhausted` or `unknown`. `availability` repeats the class's plane objective, or is null where none covers it. The rows are report-only and never folded into `breached`. Below 20 readings a budget is `insufficient-data`. The counters cover this process's lifetime, not a rolling window: the outbox sweep feeds `event-queue`, and the in-process reconcile feeds `ledger` and `cache`.
 
