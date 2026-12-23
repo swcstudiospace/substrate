@@ -7,6 +7,7 @@ import {
 	greptimeEventsFor,
 	parseGreptimeRecallMode,
 	queryTerms,
+	resolveGreptimeRecallMode,
 } from "./greptime-recall.ts";
 
 function row(id: string, surface: string, summary: string, kind = "note"): Record<string, unknown> {
@@ -20,6 +21,14 @@ describe("XFD-76 greptime promotion gate", () => {
 		expect(parseGreptimeRecallMode(" ON ")).toBe("on");
 		expect(parseGreptimeRecallMode("shadow")).toBe("off");
 		expect(parseGreptimeRecallMode(undefined)).toBe("off");
+	});
+	test("resolve downgrades enforce without a recorded row to off (no boot refusal); a recorded row promotes it", () => {
+		expect(resolveGreptimeRecallMode("enforce", undefined)).toBe("off");
+		expect(resolveGreptimeRecallMode("enforce", evidence)).toBe("off");
+		expect(resolveGreptimeRecallMode("enforce", evidence, [evidence])).toBe("enforce");
+		expect(resolveGreptimeRecallMode("on", undefined)).toBe("on");
+		expect(resolveGreptimeRecallMode("shadow", undefined)).toBe("off");
+		expect(resolveGreptimeRecallMode(undefined, undefined)).toBe("off");
 	});
 	test("enforce without a recorded evidence row refuses, naming SUBSTRATE_RECALL_GREPTIME", () => {
 		expect(() => assertGreptimeEnforceAllowed("enforce", undefined)).toThrow("SUBSTRATE_RECALL_GREPTIME");

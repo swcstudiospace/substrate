@@ -24,39 +24,14 @@ export interface GoldenRecallFixture {
 }
 
 /**
- * The standing golden set (XFD-79 fixtures). Ids are the plane-local ids the
- * twin legs serve for these fixed questions; the harness judges presence in
- * the top K, so a fixture only earns a hit when the plane actually surfaces it.
+ * The standing golden set (XFD-79 fixtures). Empty until ids are verified
+ * against a live plane serving them: shipping invented ids as the default
+ * set would report permanent regressions (or zero hits) against any real
+ * port. Callers wire the eval to their own verified fixtures instead; the
+ * harness judges presence in the top K, so a fixture only earns a hit when
+ * the plane actually surfaces it.
  */
-export const GOLDEN_RECALL_FIXTURES: readonly GoldenRecallFixture[] = [
-	{
-		query: "deploy freeze policy",
-		expected: {
-			anda: ["anda-deploy-freeze"],
-			index: ["idx-deploy-freeze"],
-			hindsight: ["hind-deploy-freeze"],
-			lightrag: ["lr-deploy-freeze"],
-			greptime: ["grep-deploy-freeze"],
-		},
-	},
-	{
-		query: "memory recall budget",
-		expected: {
-			anda: ["anda-recall-budget"],
-			index: ["idx-recall-budget"],
-			hindsight: ["hind-recall-budget"],
-			lightrag: ["lr-recall-budget"],
-		},
-	},
-	{
-		query: "provenance anchor proof",
-		expected: {
-			index: ["idx-anchor-proof"],
-			hindsight: ["hind-anchor-proof"],
-			greptime: ["grep-anchor-proof"],
-		},
-	},
-];
+export const GOLDEN_RECALL_FIXTURES: readonly GoldenRecallFixture[] = [];
 
 /** The per-plane leg: the top ids it returns for one query, best first. It may reject; a rejection skips the plane clean. */
 export interface GoldenPlanePort {

@@ -65,7 +65,7 @@ export interface SourceHit {
 	id?: string;
 	/** XFD-78: this hit's plane sync lag in ms, when the producing plane reports it; stale when above the threshold. */
 	lagMs?: number;
-	/** XFD-77/78: every plane that contributed this merged hit; present only on a multi-source or id-carrying merge. */
+	/** XFD-77/78: every plane that contributed this merged hit; present only on a multi-contribution or stale-flagged merge. */
 	sources?: RecallPlaneProvenance[];
 	/** XFD-78: true on the merged hit whenever any contributing plane was stale, even if the surviving hit came from a fresh plane. */
 	stale?: boolean;
@@ -81,7 +81,7 @@ export interface RecallPlaneResult {
 export const RECALL_STALE_LAG_MS = 86_400_000;
 /** XFD-78: the score multiplier a stale plane's hits carry into the merge. */
 export const RECALL_STALE_SCORE_FACTOR = 0.5;
-/** XFD-72: default per-plane deadlines applied when a caller omits one, so no production fan-out is unbounded. Explicit `Infinity` opts a plane out. */
+/** XFD-72: suggested per-plane deadlines a caller may pass explicitly via `planeDeadlinesMs`. Not applied automatically: an omitted deadline stays unbounded, as before XFD-72. */
 export const RECALL_DEFAULT_PLANE_DEADLINES_MS: Record<RecallSourceName, number> = { anda: 5_000, index: 5_000, hindsight: 10_000, lightrag: 30_000 };
 
 /** The record of one composition run handed to `persistRun`. Counts and hashes only; no question text. */
@@ -124,7 +124,7 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
-	/** XFD-72: per-plane deadlines in ms. A plane that misses its deadline settles `timed-out`; an absent plane uses {@link RECALL_DEFAULT_PLANE_DEADLINES_MS} (infinite opts out), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
+	/** XFD-72: per-plane deadlines in ms. A plane that misses its explicit deadline settles `timed-out`; an absent plane is unbounded (the pre-XFD-72 behaviour — a slow-but-valid leg still answers), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
@@ -327,11 +327,11 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
 	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
-	const deadlines: Record<RecallSourceName, number> = {
-		anda: input.planeDeadlinesMs?.anda ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.anda,
-		index: input.planeDeadlinesMs?.index ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.index,
-		hindsight: input.planeDeadlinesMs?.hindsight ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.hindsight,
-		lightrag: input.planeDeadlinesMs?.lightrag ?? RECALL_DEFAULT_PLANE_DEADLINES_MS.lightrag,
+	const deadlines: Record<RecallSourceName, number | undefined> = {
+		anda: input.planeDeadlinesMs?.anda,
+		index: input.planeDeadlinesMs?.index,
+		hindsight: input.planeDeadlinesMs?.hindsight,
+		lightrag: input.planeDeadlinesMs?.lightrag,
 	};
 	const nexusUnconfigured = deps.nexus.configured === false;
 	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
@@ -452,8 +452,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			const entries = [...provenances.values()].sort((a, b) => a.plane.localeCompare(b.plane) || (a.id ?? "").localeCompare(b.id ?? ""));
 			const planes = new Set(entries.map((entry) => entry.plane));
 			const anyStale = entries.some((entry) => entry.stale === true);
-			const withSources =
-				planes.size > 1 || entries.length > 1 || hit.id !== undefined || entries.some((entry) => entry.id !== null) || anyStale;
+			const withSources = planes.size > 1 || entries.length > 1 || anyStale;
 			return {
 				...(planes.size > 1 ? { ...hit, provenance: [...planes].sort().join(",") } : hit),
 				...(anyStale ? { stale: true } : {}),

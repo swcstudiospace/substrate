@@ -35,7 +35,7 @@ import type { AndaRecallRunRow, GreptimeClient } from "../greptime.ts";
 import { createFormationOutbox, type DrainResult, type EnqueueResult, type FormationEntry, type FormationMemory, type FormationOutbox } from "./formation.ts";
 import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerDeps, type LedgerLink } from "./ledger-decision.ts";
 import { spaceForSurface, type NexusPort, type ObserveReceipt, type RecallInput } from "./port.ts";
-import { composeRecall, RECALL_DEFAULT_PLANE_DEADLINES_MS, type ComposedRecall, type RecallRunRecord, type RecallSourceName, type SourceHit } from "./recall-compose.ts";
+import { composeRecall, type ComposedRecall, type RecallRunRecord, type RecallSourceName, type SourceHit } from "./recall-compose.ts";
 import { createProbeCache, probeFirst, scoreParity, type ParityReport, type ProbeCache } from "./reliability.ts";
 
 /** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
@@ -66,7 +66,7 @@ export interface AndaWiringDeps {
 	now?: () => number;
 	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit when the plane value is absent there. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-72: per-plane deadlines (ms) forwarded to every composition; defaults to {@link RECALL_DEFAULT_PLANE_DEADLINES_MS} so the production fan-out is bounded. */
+	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 }
 
@@ -247,7 +247,7 @@ export class AndaWiring {
 		persist?: boolean;
 		/** XFD-78: per-plane sync lag override for this composition (else the wiring deps' value). */
 		planeLagMs?: Partial<Record<RecallSourceName, number>>;
-		/** XFD-72: per-plane deadlines override for this composition (else the wiring deps' value, else the compose defaults). */
+		/** XFD-72: per-plane deadlines override for this composition (else the wiring deps' value; absent is unbounded). */
 		planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;
@@ -279,7 +279,7 @@ export class AndaWiring {
 					space,
 					surface: input.surface,
 					...(input.limit !== undefined ? { limit: input.limit } : {}),
-					planeDeadlinesMs: input.planeDeadlinesMs ?? this.#deps.planeDeadlinesMs ?? RECALL_DEFAULT_PLANE_DEADLINES_MS,
+					...((input.planeDeadlinesMs ?? this.#deps.planeDeadlinesMs) !== undefined ? { planeDeadlinesMs: input.planeDeadlinesMs ?? this.#deps.planeDeadlinesMs } : {}),
 					...((input.planeLagMs ?? this.#deps.planeLagMs) !== undefined ? { planeLagMs: input.planeLagMs ?? this.#deps.planeLagMs } : {}),
 				},
 				{

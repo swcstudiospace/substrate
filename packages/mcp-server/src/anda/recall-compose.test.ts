@@ -452,6 +452,18 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.sources?.map((entry) => entry.id)).toEqual([null, "idx-9"]);
 	});
 
+	test("a sole fresh hit carrying an id has no sources[] (the pre-XFD shape for single-plane hits)", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [{ ...hit("index", "only", "only text", 0.8), id: "idx-only" }],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.id).toBe("idx-only");
+		expect(result.hits[0]?.sources).toBeUndefined();
+		expect(result.hits[0]?.stale).toBeUndefined();
+	});
+
 	test("an expired-before-start deadline does not invoke the plane call at all", async () => {
 		let hindsightCalls = 0;
 		const { deps } = makeHarness({
