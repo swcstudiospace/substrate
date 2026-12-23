@@ -46,23 +46,20 @@ const SWARM_A05_TOKEN = `swarm-a05-${randomUUID()}`;
 const HOST_JOB_TOKEN = `host-job-${randomUUID()}`;
 
 describe("XFD-76 SUBSTRATE_RECALL_GREPTIME promotion gate at boot", () => {
-	test("loadConfig downgrades enforce without a recorded soak row to off instead of refusing boot (pre-XFD-76 tolerance), and the boot gate agrees on the loaded config", () => {
+	test("loadConfig refuses enforce without a recorded soak row, naming SUBSTRATE_RECALL_GREPTIME", () => {
 		const env = { SUBSTRATE_RECALL_GREPTIME: "enforce" };
-		const loaded = loadConfig(env);
-		expect(loaded.recallGreptimeMode).toBe("off");
-		expect(loaded.recallGreptime).toBe(false);
-		expect(() => assertGreptimeEnforceBoot(loaded, env)).not.toThrow();
-		// The explicit hand-built gate still refuses a bare enforce mode.
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => loadConfig(env)).toThrow(ConfigError);
+		// The explicit hand-built gate refuses a bare enforce mode the same way.
 		expect(() => assertGreptimeEnforceBoot({ recallGreptimeMode: "enforce" }, env)).toThrow("SUBSTRATE_RECALL_GREPTIME");
 	});
 
-	test("enforce with a well-formed but unrecorded evidence row downgrades to off (no soak row is recorded yet)", () => {
+	test("enforce with a well-formed but unrecorded evidence row refuses boot (no soak row is recorded yet)", () => {
 		const env = {
 			SUBSTRATE_RECALL_GREPTIME: "enforce",
 			SUBSTRATE_RECALL_GREPTIME_EVIDENCE: `MF7-SOAK-2026-12-22-${"b".repeat(64)}`,
 		};
-		expect(loadConfig(env).recallGreptimeMode).toBe("off");
-		expect(() => assertGreptimeEnforceBoot(loadConfig(env), env)).not.toThrow();
+		expect(() => loadConfig(env)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
 	});
 
 	test("on boots without evidence (shadow unchanged); unset is off", () => {

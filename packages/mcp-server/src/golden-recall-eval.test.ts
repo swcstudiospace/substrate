@@ -117,6 +117,16 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings).toEqual([]);
 	});
 
+	test("a baselined plane that was never queried manufactures no regression finding", async () => {
+		// FIXTURES never expect `greptime` in most queries but do in two; use a
+		// fixture set naming only `index` so every other baselined plane has
+		// queries/expected 0 and must not regress on hits 0.
+		const fixtures = [{ query: "deploy freeze policy", expected: { index: ["idx-deploy-freeze"] } }];
+		const report = await evaluateGoldenRecall(portServing(() => []), { index: 1, greptime: 2, anda: 1 }, fixtures);
+		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);
+		expect(report.perPlane.find((tally) => tally.plane === "greptime")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
+	});
+
 	test("no baseline entry for a plane manufactures no regression finding", async () => {
 		const report = await evaluateGoldenRecall(portServing(() => []), { index: 3 }, FIXTURES);
 		expect(report.findings.map((finding) => finding.plane)).toEqual(["index"]);

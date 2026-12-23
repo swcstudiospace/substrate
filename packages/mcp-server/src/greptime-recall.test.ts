@@ -22,9 +22,9 @@ describe("XFD-76 greptime promotion gate", () => {
 		expect(parseGreptimeRecallMode("shadow")).toBe("off");
 		expect(parseGreptimeRecallMode(undefined)).toBe("off");
 	});
-	test("resolve downgrades enforce without a recorded row to off (no boot refusal); a recorded row promotes it", () => {
-		expect(resolveGreptimeRecallMode("enforce", undefined)).toBe("off");
-		expect(resolveGreptimeRecallMode("enforce", evidence)).toBe("off");
+	test("resolve refuses enforce without a recorded row; a recorded row promotes it", () => {
+		expect(() => resolveGreptimeRecallMode("enforce", undefined)).toThrow("SUBSTRATE_RECALL_GREPTIME");
+		expect(() => resolveGreptimeRecallMode("enforce", evidence)).toThrow("SUBSTRATE_RECALL_GREPTIME_EVIDENCE");
 		expect(resolveGreptimeRecallMode("enforce", evidence, [evidence])).toBe("enforce");
 		expect(resolveGreptimeRecallMode("on", undefined)).toBe("on");
 		expect(resolveGreptimeRecallMode("shadow", undefined)).toBe("off");

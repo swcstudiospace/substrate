@@ -29,7 +29,7 @@ import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
-import { assertGreptimeEnforceAllowed, resolveGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
+import { assertGreptimeEnforceAllowed, parseGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
@@ -932,7 +932,7 @@ export interface SubstrateConfig {
 	// phase-113g:begin
 	/** `SUBSTRATE_RECALL_GREPTIME=on` (default off): a memory search also offers up to five of the caller's own surface's recent events from its served graphs that name a query term (MF7). */
 	recallGreptime: boolean;
-	/** XFD-76: `off | on | enforce`. `enforce` with a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row stays enforce; without one it downgrades to `off` (the pre-XFD-76 anything-else-is-off behaviour) instead of refusing boot. `recallGreptime` is true for `on` and a recorded `enforce`. */
+	/** XFD-76: `off | on | enforce`. `enforce` requires a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row; without one `loadConfig` refuses boot naming `SUBSTRATE_RECALL_GREPTIME`. `recallGreptime` is true for `on` and a recorded `enforce`. */
 	recallGreptimeMode: GreptimeRecallMode;
 	// phase-113g:end
 	// phase-121e:begin
@@ -1771,8 +1771,9 @@ export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallG
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env, probes: ConfigProbes = {}): SubstrateConfig {
-	// XFD-76 gate on the normal load path: `enforce` without a recorded soak row downgrades to `off` (anything-else-is-off, as before) rather than refusing boot.
-	const recallGreptimeMode = resolveGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
+	// XFD-76 gate on the normal load path: `enforce` without a recorded soak row refuses boot (ConfigError, exit 78 in index.ts).
+	const recallGreptimeMode = parseGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME);
+	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
 	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);

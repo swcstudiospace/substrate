@@ -166,6 +166,9 @@ export async function evaluateGoldenRecall(
 		// finding — never manufacture a perfect-score baseline.
 		const baselineHits = baseline[tally.plane];
 		if (baselineHits === undefined) continue;
+		// Never queried (empty default fixtures, or no fixture expected this
+		// plane): hits 0 is absence of evidence, not a drop below baseline.
+		if (tally.queries === 0 || tally.expected === 0) continue;
 		if (tally.hits < baselineHits) {
 			findings.push({
 				kind: "regression",

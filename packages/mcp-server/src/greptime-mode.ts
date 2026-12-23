@@ -43,11 +43,9 @@ export function greptimeEvidenceRow(raw: string | undefined): string | null {
  * evidence variable that satisfies it). `off`/`on` never refuse here.
  */
 /**
- * The effective mode for a deployment: `enforce` without a recorded evidence
- * row downgrades to `off` instead of refusing to boot. This preserves the
- * pre-XFD-76 anything-else-is-off tolerance — a deployment carrying
- * `SUBSTRATE_RECALL_GREPTIME=enforce` booted (with the leg off) before, and
- * must not fail `loadConfig` now merely because no soak row is recorded yet.
+ * The effective mode for a deployment, with the XFD-76 gate applied:
+ * `enforce` without a recorded evidence row refuses (throws, naming
+ * `SUBSTRATE_RECALL_GREPTIME`) instead of silently downgrading to `off`.
  * Only an explicitly recorded row promotes the leg to `enforce`.
  */
 export function resolveGreptimeRecallMode(
@@ -56,9 +54,8 @@ export function resolveGreptimeRecallMode(
 	recordedRows: readonly string[] = RECORDED_GREPTIME_SOAK_ROWS,
 ): GreptimeRecallMode {
 	const mode = parseGreptimeRecallMode(raw);
-	if (mode !== "enforce") return mode;
-	const row = greptimeEvidenceRow(evidenceRaw);
-	return row !== null && recordedRows.some((recorded) => greptimeEvidenceRow(recorded) === row) ? "enforce" : "off";
+	assertGreptimeEnforceAllowed(mode, evidenceRaw, recordedRows);
+	return mode;
 }
 
 export function assertGreptimeEnforceAllowed(
