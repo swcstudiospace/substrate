@@ -130,7 +130,9 @@ export function placeRoute(
 ): PlacedRoute {
 	const { dataClass } = route;
 	const policy = options.policy ?? PLACEMENT[dataClass];
-	const stores = route.stores.filter((store) => !isCloudStore(store));
+	// No duplicates, and the local fallback is never empty: an empty or all-cloud incoming route falls back to today's local stores, so the last entry is always a local store.
+	const localStores = [...new Set(route.stores.filter((store) => !isCloudStore(store)))];
+	const stores = localStores.length > 0 ? localStores : TODAY[dataClass].filter((store) => !isCloudStore(store));
 	// A caller-supplied policy is only trusted for its own class, and today's placement for the class is the ceiling:
 	// a policy may narrow residency or stores, never widen them past what PLACEMENT allows the class.
 	const ceiling = PLACEMENT[dataClass];
@@ -141,7 +143,7 @@ export function placeRoute(
 	const candidates = policy.stores.filter(isCloudStore).filter((store) => ceiling.stores.includes(store));
 	if (candidates.length === 0) return { dataClass, stores, reason: "no-cloud-store" };
 	if (options.access === "write" && residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
-	const up = candidates.filter((store) => cloud[store] === "ok");
+	const up = [...new Set(candidates.filter((store) => cloud[store] === "ok"))].filter((store) => !stores.includes(store));
 	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };
 	return { dataClass, stores: [...up, ...stores], reason: "cloud-ok" };
 }

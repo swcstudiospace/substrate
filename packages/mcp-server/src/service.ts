@@ -16874,7 +16874,12 @@ export class Substrate {
 					// G47: counts from the last corpus neardup comparison; null until one runs.
 					lastNeardup: this.lastNeardup,
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
-					breakers: { ...this.planes.snapshots(), tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei), anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda), databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend) },
+					breakers: (() => {
+						// Every snapshot entry is withheld for its own cloud-tls endpoint, not only the three overwritten below: the cache, greptime and index rows carry the same raw lastError text `health()` withholds.
+						const planeClass = (plane: string): EndpointClass | undefined => (plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : undefined);
+						const clean = Object.fromEntries(Object.entries(this.planes.snapshots()).map(([plane, snapshot]) => [plane, withholdCloudError(snapshot ?? null, planeClass(plane))]));
+						return { ...clean, tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei), anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda), databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend) };
+					})(),
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
 					memoryExpiry: { mode: this.config.memoryExpiry, expiredServedInLastBrief: this.lastExpiredMemoryLines },
 				};

@@ -2985,6 +2985,17 @@ function cloudSuffixesFrom(raw: string | undefined): CloudSuffixes {
  * that is a system of record may not be there at all (ADR 0027). Names the variable, never the URL.
  */
 function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, authoritative: boolean): void {
+	// A Postgres `service` parameter resolves its host outside the URL (pg_service.conf), so the peer cannot be shown local here; an authoritative store may not hide behind one.
+	if (authoritative) {
+		let serviceRedirect = false;
+		try {
+			const parsed = new URL(url);
+			serviceRedirect = (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") && [...parsed.searchParams.keys()].some((name) => name.toLowerCase() === "service");
+		} catch {
+			serviceRedirect = false;
+		}
+		if (serviceRedirect) throw new ConfigError(`${variable} uses a Postgres service redirect, so its peer cannot be shown to be local; point it at the local store directly`);
+	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {
 		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=require, verify-ca or verify-full`);

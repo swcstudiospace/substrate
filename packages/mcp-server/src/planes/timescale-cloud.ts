@@ -26,31 +26,78 @@ const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|trun
 
 /** Accepts one `SELECT` or `WITH` statement made of plain reads. Fails closed: text it cannot tokenise simply (escape strings, dollar quotes) is refused. */
 export function assertIndexRead(text: string): void {
-	if (/\be'|\$([a-z_][a-z0-9_]*)?\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
+	// An escape string is an `e'` not preceded by an identifier character, so a column or alias ending in `e` before a plain string is not mistaken for one.
+	if (/(^|[^A-Za-z0-9_$])e'|\$([a-z_][a-z0-9_]*)?\$/i.test(text)) throw new CloudWriteRefused("escape strings and dollar quotes are not accepted");
 	// Quoted identifiers still resolve as names in Postgres, so a refused word inside them is checked before they are stripped.
 	const quoted = [...text.replace(/'(?:[^']|'')*'/g, " ").matchAll(/"((?:[^"]|"")*)"/g)].map((match) => (match[1] ?? "").replace(/""/g, '"')).join(" ");
 	if (REFUSED_WORDS.test(quoted)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
-	const bare = text.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ").trim().replace(/;\s*$/, "");
+	// Strip strings, quoted identifiers and comments the way Postgres lexes them: block comments nest, so a non-greedy `/*...*/` strip would end at the first `*/` and misread the rest.
+	let bare = "";
+	for (let i = 0; i < text.length; ) {
+		const ch = text[i] ?? "";
+		if (ch === "'") {
+			i += 1;
+			while (i < text.length) {
+				if ((text[i] ?? "") === "'") {
+					if ((text[i + 1] ?? "") === "'") { i += 2; continue; }
+					i += 1;
+					break;
+				}
+				i += 1;
+			}
+			bare += " ";
+		} else if (ch === '"') {
+			const start = i;
+			i += 1;
+			while (i < text.length) {
+				if ((text[i] ?? "") === '"') {
+					if ((text[i + 1] ?? "") === '"') { i += 2; continue; }
+					i += 1;
+					break;
+				}
+				i += 1;
+			}
+			bare += text.slice(start, i);
+		} else if (ch === "-" && (text[i + 1] ?? "") === "-") {
+			while (i < text.length && (text[i] ?? "") !== "\n") i += 1;
+			bare += " ";
+		} else if (ch === "/" && (text[i + 1] ?? "") === "*") {
+			let depth = 0;
+			while (i < text.length) {
+				if ((text[i] ?? "") === "/" && (text[i + 1] ?? "") === "*") { depth += 1; i += 2; }
+				else if ((text[i] ?? "") === "*" && (text[i + 1] ?? "") === "/") { depth -= 1; i += 2; if (depth === 0) break; }
+				else i += 1;
+			}
+			if (depth !== 0) throw new CloudWriteRefused("unterminated block comment");
+			bare += " ";
+		} else {
+			bare += ch;
+			i += 1;
+		}
+	}
+	bare = bare.trim().replace(/;\s*$/, "");
 	if (!/^(select|with)\b/i.test(bare)) throw new CloudWriteRefused("a statement must start with SELECT or WITH");
 	if (bare.includes(";")) throw new CloudWriteRefused("one statement at a time");
 	if (REFUSED_WORDS.test(bare)) throw new CloudWriteRefused("the statement writes, locks or changes the session");
 }
 
-/** Client methods that would start/commit a transaction, pin a connection or send a prepared statement past the guard. */
-const MUTATING_SQL = new Set(["begin", "reserve", "close", "file", "query"]);
+/** Bun SQL value helpers: they build a fragment for a tagged template and send nothing by themselves, so they stay available. */
+const SQL_VALUE_HELPERS = new Set(["values", "array"]);
 
 /**
- * A client that checks every tagged or `unsafe` statement and refuses the mutating client surface (`begin`, `reserve`, ...).
- * Symbols and other metadata pass through to the target: Bun and Node touch `Symbol.toPrimitive`, inspect symbols and
- * similar properties on a legitimate read, and refusing them would break reads that never write.
+ * A fail-closed client: every statement-sending path is checked or refused. The tagged-template call and `unsafe` are
+ * checked with {@link assertIndexRead}; any other function-valued client method (`query`, `file`, `begin`, `reserve`,
+ * `close`, or one Bun adds later) is refused rather than passed through unchecked, without waiting on a deny-list. Symbols and
+ * non-function metadata pass through: Bun and Node touch `Symbol.toPrimitive` and inspect symbols on a legitimate read.
  */
 export function readOnlySql(sql: SQL): SQL {
 	return new Proxy(sql, {
 		apply(target, self, args: unknown[]) {
 			const first = args[0];
-			// A tagged template carries `raw`; a direct string call sends that string as the statement. Anything else is Bun's value helper (`sql(list)`), which sends nothing by itself.
+			// A tagged template carries `raw`; a direct string call sends that string as the statement. A bare array is Bun's value helper (`sql(list)`), which sends nothing by itself. Anything else is refused.
 			if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
 			else if (typeof first === "string") assertIndexRead(first);
+			else if (!Array.isArray(first)) throw new CloudWriteRefused("the client's call form is not available");
 			return Reflect.apply(target, self, args);
 		},
 		get(target, property) {
@@ -60,10 +107,15 @@ export function readOnlySql(sql: SQL): SQL {
 					return target.unsafe(text, params);
 				};
 			}
-			if (typeof property === "string" && MUTATING_SQL.has(property)) {
-				throw new CloudWriteRefused(`the client's ${property} is not available`);
+			const value: unknown = Reflect.get(target, property, target);
+			if (typeof value === "function") {
+				if (typeof property === "string" && SQL_VALUE_HELPERS.has(property)) return (...args: unknown[]) => Reflect.apply(value, target, args);
+				throw new CloudWriteRefused(`the client's ${String(property)} is not available`);
 			}
-			return Reflect.get(target, property, target);
+			return value;
+		},
+		set() {
+			throw new CloudWriteRefused("the client is not mutable");
 		},
 	});
 }

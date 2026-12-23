@@ -1054,7 +1054,8 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 
 /** The hosted twin's reach (XFD-25): needs the mode on and an accepted URL. Throws naming variables only. */
 export function databendCloudConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig {
-	const hosted = loadCloudPlaneSettings(env, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
+	// Validate only the databend settings this sync uses: stripping the index-cloud variable keeps an unrelated index setting from refusing a warehouse-only run.
+	const hosted = loadCloudPlaneSettings({ ...env, SUBSTRATE_INDEX_CLOUD_URL: undefined }, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
 	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
 	const { database, timeoutMs } = databendReachFromEnv(env);
 	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };
@@ -1072,8 +1073,8 @@ export interface DdlDiffRow {
 }
 
 /** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
-export function schemaStatements(): DdlStatement[] {
-	return buildSchemaSql(DEFAULT_DATABEND_DATABASE).map((sql) => {
+export function schemaStatements(database: string = databendReachFromEnv(process.env).database): DdlStatement[] {
+	return buildSchemaSql(database).map((sql) => {
 		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
 		if (match === null) throw new Error("a schema statement has a shape the plan cannot name");
 		const [, verb = "", kind = "", object = "", column] = match;
@@ -1764,7 +1765,11 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 		options = parseSyncArgs(argv);
 		if (!options.help) {
 			if (options.target === "local") config = databendConfigFromEnv();
-			else if (!options.dryRun) config = databendCloudConfigFromEnv();
+			else {
+				// Validate the cloud settings even for a dry run, so an invalid mode or plaintext cloud URL refuses here exactly as it would a real run; only the sending is skipped.
+				const cloud = databendCloudConfigFromEnv();
+				if (!options.dryRun) config = cloud;
+			}
 		}
 	} catch (cause) {
 		process.stderr.write(`${errorText(cause)}\n`);
