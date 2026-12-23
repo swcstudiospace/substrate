@@ -744,18 +744,19 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 					return result;
 				}
 			}
-		const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
-		if (note?.stored !== true) {
-			// The store already failed one write: a later hour must not send
-			// a new transaction after that. Report and stop like the send path.
-			await failHour(periodIso, "store-failed");
-			process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
-			return result;
-		}
-		await announce("sent", periodIso);
-		result.adopted += 1;
-		process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
-		continue;
+			const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
+			if (note?.stored !== true) {
+				// The store already failed one write: a later hour must not send
+				// a new transaction after that. Report (failed envelope via
+				// failHour, never sent) and stop like the send path.
+				await failHour(periodIso, "store-failed");
+				process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
+				return result;
+			}
+			await announce("sent", periodIso);
+			result.adopted += 1;
+			process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
+			continue;
 		}
 
 		// An anchored hour whose memo fell out of the listing window is left
