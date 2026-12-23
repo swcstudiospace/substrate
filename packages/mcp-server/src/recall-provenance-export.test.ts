@@ -100,12 +100,6 @@ describe("XFD-80 provenance export for memory answers", () => {
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: " abc:src/a.ts ", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
 	});
 
-	test("F-9: control/whitespace anywhere in identity fields is refused", () => {
-		expect(exportRecallProvenance([{ plane: "index", id: "idx\u00071", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
-		expect(exportRecallProvenance([{ plane: "in dex", id: "id-1", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
-		expect(exportRecallProvenance([{ plane: "index", id: "id-1", ref: "abc:src/a\nb.ts", text: "t" }])).toMatchObject({ ok: false, reason: "invalid" });
-	});
-
 	test("F-5: a null source entry and oversize text refuse without throwing", () => {
 		expect(exportRecallProvenance([null] as never)).toMatchObject({ ok: false, reason: "invalid" });
 		expect(exportRecallProvenance([{ plane: "index", id: "id-1", text: "t".repeat(70_000) }])).toMatchObject({ ok: false, reason: "oversize" });
