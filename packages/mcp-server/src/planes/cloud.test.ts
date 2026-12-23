@@ -203,7 +203,10 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 		const port = fakePort([CLOUD_GRAPH]);
 		const plane = new TimescaleCloudPlane({ port, endpointClass: "loopback" });
 		await plane.probe();
-		const read = () => readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex((copy) => (copy as unknown as IndexStore).setGraphStatus("g", "done")), local: async () => [LOCAL_GRAPH] });
+		const read = () => readPlaced({ dataClass: "index-read", plane, cloud: () => plane.readIndex(async (copy) => {
+			await (copy as unknown as IndexStore).setGraphStatus("g", "done");
+			return [{ graph_id: "the-cloud-copy", repo: null }];
+		}), local: async () => [LOCAL_GRAPH] });
 		expect(await read()).toEqual([LOCAL_GRAPH]);
 		const { readOnlySql } = await import("./timescale-cloud.ts");
 		const secret = recordingSql([], []) as unknown as Record<string, unknown>;

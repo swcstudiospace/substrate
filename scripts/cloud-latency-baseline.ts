@@ -165,9 +165,16 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 		const url = urls[plane];
 		if (url === undefined) continue;
 		let reader: ReturnType<typeof openReader> | undefined;
+		const current = () => {
+			reader ??= openReader(plane, url);
+			return reader;
+		};
 		try {
-			reader = openReader(plane, url);
-			samples[plane] = await sampleReads((signal) => reader!.read(signal), count, () => performance.now(), READ_TIMEOUT_MS, async () => { await reader?.close().catch(() => {}); reader = openReader(plane, url); });
+			current();
+			samples[plane] = await sampleReads(() => current().read(), count, () => performance.now(), READ_TIMEOUT_MS, async () => {
+				await reader?.close().catch(() => {});
+				reader = undefined;
+			});
 		} catch {
 			process.stderr.write(`${plane} did not answer; nothing was recorded\n`);
 			return 1;
