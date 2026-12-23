@@ -16,6 +16,8 @@ import type { GpcMode } from "./settings.ts";
 export interface GpcHistory {
 	transitions: GpcTransition[];
 	truncated: boolean;
+	/** Stored transitions the fold cannot read or must not fold under this graph, attributed to their node. */
+	refusals?: Array<GpcRefusal & { node_id: string }>;
 }
 
 export interface GpcRuntimeDeps {
@@ -254,7 +256,11 @@ export class GpcRuntime {
 			return this.syncFailed(graphId, "history-unreadable");
 		}
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
-		const appended = await this.deps.ledger.append([...folds.values()].flatMap((fold) => fold.records));
+		const heads = await this.deps.ledger.heads(graphId);
+		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
+		// Append only what the ledger head has not reached: the whole history's ids in SQL on every sync made recording quadratic.
+		const pending = [...folds.values()].flatMap((fold) => fold.records.filter((record) => record.node_seq > (heads.value.get(fold.node_id)?.node_seq ?? 0)));
+		const appended = await this.deps.ledger.append(pending);
 		if (!appended.ok) return this.syncFailed(graphId, `ledger ${appended.reason}`);
 		this.counts.recorded += appended.value.length;
 		// Export before the heads/flow steps below, which can fail after the append: on retry these ids are
@@ -263,8 +269,6 @@ export class GpcRuntime {
 		const spans = [...folds.values()].flatMap((fold) => attemptSpans(fold, fresh));
 		// Telemetry is best effort: a lost span never fails or delays the record.
 		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
-		const heads = await this.deps.ledger.heads(graphId);
-		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
 		for (const fold of folds.values()) {
 			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
 			if (compareHead(mine, heads.value.get(fold.node_id) ?? null) === "diverged") this.divergence(graphId, fold.node_id, "ledger");
@@ -272,9 +276,11 @@ export class GpcRuntime {
 			const key = `${graphId}\0${fold.node_id}`;
 			// Re-read the flow head on every sync: a primed cache would miss messages lost since, and divergences arising after it.
 			const head = await this.deps.flow.head(graphId, fold.node_id);
-			if (!head.ok) return this.syncFailed(graphId, `flow ${head.reason}`);
-			if (compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
-			const after = head.value?.node_seq ?? 0;
+			// An unparseable last message is diverged, not blocking: publish the valid records past it (they supersede it as head) instead of wedging sync forever.
+			if (!head.ok && head.reason !== "bad-message") return this.syncFailed(graphId, `flow ${head.reason}`);
+			if (!head.ok) this.divergence(graphId, fold.node_id, "flow");
+			if (head.ok && compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
+			const after = head.ok ? (head.value?.node_seq ?? 0) : 0;
 			const sent = await this.deps.flow.publish(fold.records.filter((record) => record.node_seq > after));
 			if (!sent.ok) {
 				this.published.delete(key);
@@ -307,6 +313,11 @@ export class GpcRuntime {
 	async report(graphId: string): Promise<GpcReport> {
 		const history = await this.deps.history(graphId);
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		for (const { node_id, ...refusal } of history.refusals ?? []) {
+			const fold = folds.get(node_id);
+			if (fold !== undefined) fold.refusals.push(refusal);
+			else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
+		}
 		const heads = await this.deps.ledger.heads(graphId);
 		const nodes: GpcNodeReport[] = [];
 		for (const fold of [...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id))) {

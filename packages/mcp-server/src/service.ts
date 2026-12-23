@@ -4072,7 +4072,22 @@ export class Substrate {
 			mode: settings.mode,
 			history: async (graphId) => {
 				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES);
-				return { transitions: events.flatMap((event) => transitionFromPayload(event.payload) ?? []), truncated };
+				const column = normalizeIdentifier(graphId) ?? graphId;
+				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
+				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
+				for (const event of events) {
+					const payload = event.payload;
+					if (payload?.["action"] !== "loop.transition") continue;
+					const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value : null);
+					const node_id = text(payload["node_id"]) ?? event.id;
+					const base = { key: text(payload["idempotency_key"]) ?? event.id, node_id, from_state: text(payload["from_state"]) ?? "", to_state: text(payload["to_state"]) ?? "" };
+					const candidate = transitionFromPayload(payload);
+					// Report what the fold cannot read or must not fold under the column graph, instead of dropping/misfolding it (shadow is enforce's pre-flight).
+					if (candidate === null) refusals.push({ ...base, code: "unrecordable", detail: "the stored event would not carry a readable transition (oversized payload or unreadable wall_ts)" });
+					else if (normalizeIdentifier(candidate.graph_id) !== column) refusals.push({ ...base, code: "graph-mismatch", detail: "a transition is recorded under its payload's graph_id" });
+					else transitions.push(candidate);
+				}
+				return { transitions, truncated, refusals };
 			},
 			receiptEvents: async (ids) => {
 				if (this.greptime === null) throw new Error("the ledger is not configured");
@@ -4773,7 +4788,10 @@ export class Substrate {
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
 			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };
 		}
-		return { events, truncated: true };
+		// Exactly `pages` full pages may be the whole history: probe one row past the cap before declaring truncation.
+		if (after === undefined) return { events, truncated: false };
+		const extra = await greptime.queryEvents({ match, order: "asc", limit: 1, includePayload: false, after });
+		return { events, truncated: extra.length > 0 };
 	}
 
 	/** One loop's health from the ledger: its transitions and its spend, folded. */

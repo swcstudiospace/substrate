@@ -68,7 +68,7 @@ export interface GpcRecord {
 	source_key: string;
 }
 
-export type GpcRefusalCode = "unknown-state" | "state-mismatch" | "illegal-transition" | "unresolved-evidence";
+export type GpcRefusalCode = "unknown-state" | "state-mismatch" | "illegal-transition" | "unresolved-evidence" | "unrecordable" | "graph-mismatch";
 
 export interface GpcRefusal {
 	code: GpcRefusalCode;
