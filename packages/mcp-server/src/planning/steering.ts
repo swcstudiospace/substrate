@@ -831,7 +831,7 @@ export class SteeringInbox {
 			return { kind: "error", errorCode: errnoCode(cause), generation };
 		}
 		try {
-			const raw = result as unknown as { ok?: unknown; value?: unknown; error?: unknown } | null;
+			const raw: { ok?: unknown; value?: unknown; error?: unknown } | null = result;
 			if (typeof raw !== "object" || raw === null || (raw.ok !== true && raw.ok !== false)) return { kind: "error", errorCode: "UNKNOWN", generation };
 			if (!raw.ok) {
 				const code = errnoCode(raw.error);
