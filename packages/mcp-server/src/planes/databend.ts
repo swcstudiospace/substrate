@@ -9,7 +9,8 @@
  * Wire: `POST {url}/v1/query/` with `{ sql }` and Basic auth (`DATABEND_USER`/`DATABEND_PASSWORD`, by env
  * name only; the password rides only in the Authorization header). A success answers
  * `{ state: "Succeeded", schema: [{ name, type }], data: [[...]], error: null }`; rows are rebuilt by
- * zipping `schema` names over `data` cells.
+ * zipping `schema` names over `data` cells. A page after the first that fails, is stateless, or is
+ * truncated throws instead of being returned as a partial result.
  *
  * Error classification is by HTTP status: 401/403 is `auth`, 5xx is `unavailable`, anything else non-2xx is
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
@@ -135,13 +136,13 @@ export function databendOp(method: string, url: string): string;
 export function databendOp(inputOrMethod: string | URL | Request, url?: string): string {
 	const raw = url ?? (typeof inputOrMethod === "string" ? inputOrMethod : inputOrMethod instanceof URL ? inputOrMethod.toString() : inputOrMethod.url);
 	const path = raw.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	return /^\/?v1\/query(\/|$)/.test(path) ? "query" : "other";
+	return /(^|\/)v1\/query(\/|$)/.test(path) ? "query" : "other";
 }
 
 /**
  * Databend answers a large or slow result in pages: the first answer can be `Running` with a `next_uri`, and each page
- * after it carries more rows until `next_uri` points at `/final`. Returns one body with every page's rows and the last
- * page's schema and state; a page that fails is returned as it is. `get` fetches one page path with the query's own
+ * after it carries more rows until `next_uri` points at this query's `/final`. Returns one body with every page's rows
+ * and the last page's schema and state; a later page that fails is thrown, never returned as a partial result. `get` fetches one page path with the query's own
  * credentials and deadline.
  */
 /** Bounds on one paged result, so an endless or cyclic page chain fails fast instead of growing without bound. */
@@ -161,6 +162,22 @@ function resolveDatabendNextUri(nextUri: string): string {
 	} catch {
 		throw new Error("databend: next_uri outside the query API");
 	}
+	// Percent-encoded dot segments or separators (%2e, %2f, %5c, incl. double-encoded) must not
+	// slip past the prefix check only to be decoded downstream outside /v1/query/.
+	if (/%(2e|2f|5c)/i.test(resolved.pathname)) throw new Error("databend: next_uri outside the query API");
+	let decoded = resolved.pathname;
+	for (let round = 0; round < 3; round += 1) {
+		let nextDecoded: string;
+		try {
+			nextDecoded = decodeURIComponent(decoded);
+		} catch {
+			throw new Error("databend: next_uri outside the query API");
+		}
+		if (nextDecoded === decoded) break;
+		decoded = nextDecoded;
+	}
+	if (decoded.includes("\\") || decoded.split("/").some((segment) => segment === "." || segment === "..")) throw new Error("databend: next_uri outside the query API");
+	if (!decoded.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
 	if (!resolved.pathname.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
 	return `${resolved.pathname}${resolved.search}`;
 }
@@ -168,29 +185,40 @@ function resolveDatabendNextUri(nextUri: string): string {
 export async function followDatabendPages(first: unknown, get: (path: string) => Promise<unknown>): Promise<unknown> {
 	let page = asRecord(first);
 	if (page === null || !Array.isArray(page.data)) return first;
-	if ((page.error !== null && page.error !== undefined) || (page.state !== undefined && page.state !== "Succeeded" && page.state !== "Running")) return first;
+	if ((page.error !== null && page.error !== undefined) || (page.state !== "Succeeded" && page.state !== "Running")) return first;
 	const data: unknown[] = [...page.data];
 	if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 	const seen = new Set<string>();
 	let pages = 0;
+	let queryId: string | null = null;
 	while (typeof page.next_uri === "string" && page.next_uri !== "") {
 		// Only the query API's own pages are followed, so the credentials go nowhere else.
 		const path = resolveDatabendNextUri(page.next_uri);
-		if (path.split("?")[0]?.endsWith("/final")) break;
+		const pathname = path.split("?")[0] ?? "";
+		// The terminal page is exactly /v1/query/<this query id>/final — not any path ending in /final.
+		const finalMatch = /^\/v1\/query\/([^/]+)\/final\/?$/.exec(pathname);
+		if (finalMatch !== null) {
+			if ((queryId !== null && finalMatch[1] !== queryId) || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
+			break;
+		}
+		if (queryId === null) {
+			const idMatch = /^\/v1\/query\/([^/]+)(?:\/|$)/.exec(pathname);
+			if (idMatch !== null) queryId = idMatch[1] as string;
+		}
 		if (seen.has(path)) throw new Error("databend: cyclic next_uri in paged result");
 		seen.add(path);
 		pages += 1;
 		if (pages > MAX_DATABEND_PAGES) throw new Error("databend: too many pages in paged result");
 		const next = asRecord(await get(path));
-		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== undefined && next.state !== "Succeeded" && next.state !== "Running")) return next;
+		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== "Succeeded" && next.state !== "Running")) throw new Error("databend: paged result incomplete");
 		data.push(...next.data);
 		if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 		page = next;
 	}
-	// Only a terminal page is accepted as complete: a still-Running page (with no next_uri, or one
-	// pointing at /final), an errored page, or any non-Succeeded state is handed back as-is so the
-	// caller rejects it instead of returning partial rows.
-	if ((page.error !== null && page.error !== undefined) || (page.state !== undefined && page.state !== "Succeeded")) return page;
+	// Only a terminal Succeeded page is accepted as complete: a still-Running page (with no
+	// next_uri), an errored page, or a stateless/other-state page fails instead of returning
+	// partial rows to a caller that does not re-validate.
+	if ((page.error !== null && page.error !== undefined) || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
 	return { ...page, data };
 }
 
@@ -293,6 +321,16 @@ function isTimeout(cause: unknown): boolean {
 function classifyThrown(cause: unknown): DatabendReason {
 	if (errorName(cause) === "BreakerOpenError") return "breaker-open";
 	if (errorMessage(cause).includes("circuit open")) return "breaker-open";
+	// A later page's HTTP failure classifies like the initial POST's, not as a thrown fetch.
+	const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(errorMessage(cause));
+	if (pageHttp !== null) {
+		const status = Number(pageHttp[1]);
+		if (status === 401 || status === 403) return "auth";
+		if (status > 499) return "unavailable";
+		return "bad-response";
+	}
+	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
+	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
 	if (isTimeout(cause)) return "timeout";
 	return "unavailable";
 }

@@ -1029,13 +1029,15 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
 	}
-	const body = asPlainRecord(parsed) ?? {};
+	const body = asPlainRecord(parsed);
+	if (body === null) throw new Error("databend returned a non-object response");
 	const errorRecord = asPlainRecord(body.error);
-	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
-	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
-	const schema = Array.isArray(body.schema) ? body.schema : [];
+	if (body.error !== null && body.error !== undefined) throw new Error(errorRecord?.message ? `databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}` : "databend query failed");
+	if (body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
+	if (!Array.isArray(body.schema) || !Array.isArray(body.data)) throw new Error("databend returned a malformed response");
+	const schema = body.schema;
 	const columns = schema.map((column) => asPlainRecord(column)?.name).filter((name): name is string => typeof name === "string");
-	const data = Array.isArray(body.data) ? body.data : [];
+	const data = body.data;
 	return data.map((cells) => {
 		const row: Record<string, unknown> = {};
 		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];

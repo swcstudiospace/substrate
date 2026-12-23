@@ -379,6 +379,8 @@ describe("databendOp", () => {
 		expect(databendOp("POST", "http://databend.test:8000/v1/query/")).toBe("query");
 		expect(databendOp("GET", "http://databend.test:8000/v1/query/q1/page/1")).toBe("query");
 		expect(databendOp("GET", "http://databend.test:8000/health")).toBe("other");
+		expect(databendOp("GET", "http://databend.test:8000/databend/v1/query/")).toBe("query");
+		expect(databendOp("GET", "//databend.test:8000/databend/v1/query/q1")).toBe("query");
 	});
 });
 
@@ -417,13 +419,22 @@ describe("paged results", () => {
 		expect(seen).toEqual(["POST /v1/query/ auth"]);
 	});
 
-	test("a dot-segment next_uri escaping the query API is never fetched, and databendOp anchors at the path start", async () => {
+	test("a dot-segment next_uri escaping the query API is never fetched, and databendOp names prefixed query paths", async () => {
 		const seen: string[] = [];
 		const answer = await client(() => page("Running", [1], "/v1/query/../../other-endpoint"), seen).query("SELECT n");
 		expect(answer.ok).toBe(false);
 		expect(seen).toEqual(["POST /v1/query/ auth"]);
-		expect(databendOp("GET", "http://databend.test:8000/foo/v1/query/bar")).toBe("other");
-		expect(databendOp("GET", "http://databend.test:8000/health/v1/query/")).toBe("other");
+		expect(databendOp("GET", "http://databend.test:8000/foo/v1/query/bar")).toBe("query");
+		expect(databendOp("GET", "http://databend.test:8000/health/v1/query/")).toBe("query");
+	});
+
+	test("a percent-encoded traversal next_uri is never fetched", async () => {
+		for (const uri of ["/v1/query/%2e%2e%2fother-endpoint", "/v1/query/q1%5c..%5cother"]) {
+			const seen: string[] = [];
+			const answer = await client(() => page("Running", [1], uri), seen).query("SELECT n");
+			expect(answer.ok).toBe(false);
+			expect(seen).toEqual(["POST /v1/query/ auth"]);
+		}
 	});
 
 	test("a Running page with no next_uri, or pointing at /final, is bad-response not partial rows", async () => {
@@ -446,5 +457,34 @@ describe("paged results", () => {
 		const cyclic = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Running", [2], "/v1/query/q1/page/1")), cyclicSeen).query("SELECT n");
 		expect(cyclic.ok).toBe(false);
 		expect(cyclicSeen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
+	});
+
+	test("a later page 401/403 classifies as auth, not timeout/unavailable", async () => {
+		for (const status of [401, 403]) {
+			const answer = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : new Response("", { status }))).query("SELECT n");
+			expect(answer).toEqual({ ok: false, reason: "auth" });
+		}
+	});
+
+	test("a stateless or non-record later page fails instead of returning partial rows", async () => {
+		const stateless = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : Response.json({ schema: [{ name: "n" }], data: [["2"]], next_uri: null, error: null }))).query("SELECT n");
+		expect(stateless).toEqual({ ok: false, reason: "bad-response" });
+		const nonRecord = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : Response.json(null))).query("SELECT n");
+		expect(nonRecord).toEqual({ ok: false, reason: "bad-response" });
+		const firstStateless = await client(() => Response.json({ schema: [{ name: "n" }], data: [["1"]], next_uri: "/v1/query/q1/page/1", error: null })).query("SELECT n");
+		expect(firstStateless).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("only this query's exact /final terminates; a page named final is fetched and a mismatched final fails", async () => {
+		const seen: string[] = [];
+		const fetched = await client((path) => {
+			if (path === "/v1/query/") return page("Running", [1], "/v1/query/q1/page/final");
+			if (path.endsWith("/page/final")) return page("Succeeded", [2], "/v1/query/q1/final");
+			return page("Succeeded", [9], null);
+		}, seen).query("SELECT n");
+		expect(fetched).toEqual({ ok: true, rows: [{ n: "1" }, { n: "2" }] });
+		expect(seen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/final auth"]);
+		const mismatched = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Succeeded", [2], "/v1/query/other/final"))).query("SELECT n");
+		expect(mismatched).toEqual({ ok: false, reason: "bad-response" });
 	});
 });
