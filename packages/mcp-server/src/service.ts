@@ -447,7 +447,9 @@ import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS,
 import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotRegistryRow, SnapshotRefusal, SnapshotScope, SnapshotWorktreeRow } from "./session-snapshot.ts";
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { ConsistencyTally } from "./fabric/consistency-tally.ts";
+import { outboxFreshAt, warehouseFreshAt, type LagSources } from "./fabric/lag.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
 import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";

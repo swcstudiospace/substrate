@@ -222,8 +222,8 @@ export interface TripleReport {
 	verdict: "agree" | "diverged" | "partial" | "unavailable";
 }
 
-function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
-	if (read.state !== "read") return { leg, state: read.state, count: null, head: null, damaged: null, conflicting: null, viewBreaks: null, reason: read.reason };
+function summarize(leg: TripleLeg, read: ManifestRead): { summary: LegSummary; rawHead: string | null } {
+	if (read.state !== "read") return { summary: { leg, state: read.state, count: null, head: null, damaged: null, conflicting: null, viewBreaks: null, reason: read.reason }, rawHead: null };
 	let head: ManifestRow | null = null;
 	const ids = new Set<string>();
 	for (const row of read.rows) {
@@ -232,14 +232,18 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
 	}
 	const whole = read.rows.some((row) => row.recomputed !== undefined);
 	return {
-		leg,
-		state: "read",
-		count: ids.size,
-		head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
-		damaged: whole ? read.rows.filter(damaged).length : null,
-		conflicting: hold(read.rows).conflicting.length,
-		viewBreaks: read.viewBreaks ?? null,
-		reason: read.truncated ? "read truncated" : null,
+		summary: {
+			leg,
+			state: "read",
+			count: ids.size,
+			// The public head stays the fixed placeholder for a non-hex64 hash; comparisons use rawHead evidence below so different malformed hashes do not agree.
+			head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
+			damaged: whole ? read.rows.filter(damaged).length : null,
+			conflicting: hold(read.rows).conflicting.length,
+			viewBreaks: read.viewBreaks ?? null,
+			reason: read.truncated ? "read truncated" : null,
+		},
+		rawHead: head?.hash ?? null,
 	};
 }
 
@@ -248,29 +252,31 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
  * included. With no majority the ledger is the authority, so the legs that differ from it are named.
  */
 export function tripleCheck(period: string, reads: ManifestReads): TripleReport {
-	const legs = TRIPLE_LEGS.map((leg) => summarize(leg, reads[LEG_STORE[leg]]));
-	const usable = legs.filter((leg) => leg.state === "read" && leg.reason === null);
-	const same = (a: LegSummary, b: LegSummary): boolean => a.count === b.count && a.head === b.head;
+	const summarized = TRIPLE_LEGS.map((leg) => summarize(leg, reads[LEG_STORE[leg]]));
+	const legs = summarized.map(({ summary }) => summary);
+	const usable = summarized.filter(({ summary }) => summary.state === "read" && summary.reason === null);
+	const same = (a: (typeof summarized)[number], b: (typeof summarized)[number]): boolean => a.summary.count === b.summary.count && a.rawHead === b.rawHead;
 	const on = new Map<TripleLeg, Set<DivergedOn>>();
 	const blame = (leg: TripleLeg, field: DivergedOn): void => {
 		on.set(leg, (on.get(leg) ?? new Set<DivergedOn>()).add(field));
 	};
-	const ledger = usable.find((leg) => leg.leg === "ledger");
+	const ledger = usable.find(({ summary }) => summary.leg === "ledger");
 	if (usable.length >= 2) {
-		const agreeing = usable.find((leg) => usable.some((other) => other !== leg && same(leg, other)));
+		const agreeing = usable.find((item) => usable.some((other) => other !== item && same(item, other)));
 		// With two legs disagreeing and no ledger to hold them to, neither can be blamed over the other: both are named.
 		const truth = agreeing ?? ledger;
-		for (const leg of usable) {
+		for (const item of usable) {
+			const leg = item.summary;
 			if (truth !== undefined) {
-				if (leg.count !== truth.count) blame(leg.leg, "count");
-				if (leg.head !== truth.head) blame(leg.leg, "head");
+				if (leg.count !== truth.summary.count) blame(leg.leg, "count");
+				if (item.rawHead !== truth.rawHead) blame(leg.leg, "head");
 			} else {
-				if (usable.some((other) => other !== leg && other.count !== leg.count)) blame(leg.leg, "count");
-				if (usable.some((other) => other !== leg && other.head !== leg.head)) blame(leg.leg, "head");
+				if (usable.some((other) => other !== item && other.summary.count !== leg.count)) blame(leg.leg, "count");
+				if (usable.some((other) => other !== item && other.rawHead !== item.rawHead)) blame(leg.leg, "head");
 			}
 		}
 	}
-	for (const leg of usable) {
+	for (const { summary: leg } of usable) {
 		if ((leg.conflicting ?? 0) > 0) blame(leg.leg, "conflicting");
 		if ((leg.damaged ?? 0) > 0) blame(leg.leg, "damaged");
 		if ((leg.viewBreaks ?? 0) > 0) blame(leg.leg, "chain");

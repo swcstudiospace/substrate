@@ -91,7 +91,7 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 	/** Whether a key's own expression always holds one: a string by type, and no literal or fallback that is empty. */
 	const keyProblem = (node: ts.Expression): DedupeViolation["reason"] | null => {
 		const value = bare(node);
-		if (ts.isBinaryExpression(value) && (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || value.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return keyProblem(value.right) === null ? null : "a key that can be empty";
+		if (ts.isBinaryExpression(value) && (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || value.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return keyProblem(value.left) === null && keyProblem(value.right) === null ? null : "a key that can be empty";
 		if (ts.isConditionalExpression(value)) {
 			const whenTrue = keyProblem(value.whenTrue);
 			const whenFalse = keyProblem(value.whenFalse);

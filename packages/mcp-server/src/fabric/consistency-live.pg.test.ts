@@ -52,6 +52,16 @@ describeLive("phase 132 index reads against a live index", () => {
 		expect(await paritySample(sql, null, 1, "seed")).toEqual(few);
 	});
 
+	test("unhashed entries do not consume the parity sample limit", async () => {
+		for (let i = 0; i < 5; i++) await put(`h${i}`, "2026-01-01T00:00:00Z", null);
+		for (let i = 0; i < 20; i++) await put(`u${i}`, "2026-01-01T00:00:00Z", null, null);
+		for (const seed of ["seed-a", "seed-b", "seed-c"]) {
+			const sample = await paritySample(sql, null, 3, seed);
+			expect(sample).toHaveLength(3);
+			expect(sample.every((item) => item.contentHash !== undefined && item.contentHash !== "")).toBe(true);
+		}
+	});
+
 	test("a forget id names exactly the entries it tombstoned", async () => {
 		expect([...(await forgottenEntries(sql, index, FORGET)).keys()]).toEqual([`${RUN}-gone`]);
 		expect((await forgottenEntries(sql, index, `fg_${"f".repeat(26)}`)).size).toBe(0);

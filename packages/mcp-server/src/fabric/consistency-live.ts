@@ -351,7 +351,7 @@ const PARITY_SETTLE = "1 hour";
 export async function paritySample(sql: SQL, corpus: Pick<CorpusStore, "activeRows"> | null, size: number, seed: string): Promise<EntryItem[]> {
 	const entries = (await sql`
 		select id, kind, entry_hash from memory_entries
-		where superseded_by is null and created < now() - ${PARITY_SETTLE}::interval
+		where superseded_by is null and entry_hash is not null and entry_hash <> '' and created < now() - ${PARITY_SETTLE}::interval
 		order by md5(id || ${seed}) limit ${size}`) as Array<{ id: string; kind: string; entry_hash: string | null }>;
 	const active = corpus === null ? [] : (await corpus.activeRows(50_000)).rows;
 	const documents = [...new Set(active.flatMap((row) => (row.documentId === null ? [] : [row.documentId])))];

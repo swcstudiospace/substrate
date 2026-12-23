@@ -24,6 +24,7 @@ export async function planted(nats: Pick<NatsPlane, "publish">, redpanda: Redpan
 	await outbox.enqueue(tx, message);
 	await publish("fabric.a.b", {}, message.dedupeKey);
 	await publish("fabric.a.b", {}, key === undefined ? "k:1" : "");
+	await publish("fabric.a.b", {}, key ?? "a:2");
 }
 `;
 
@@ -31,8 +32,8 @@ describe("dedupe-key completeness scan (XFD-33)", () => {
 	test("the current tree passes, and the scan sees its publishers; each planted violation is named by file and line", () => {
 		const { sites, violations } = scanDedupeKeys(undefined, { [FIXTURE]: PLANTED });
 		expect(violations.filter(({ file }) => file !== FIXTURE)).toEqual([]);
-		// The planted file holds nine resolvable publish calls; the rest are the tree's own.
-		expect(sites - 9).toBeGreaterThanOrEqual(12);
+		// The planted file holds ten resolvable publish calls; the rest are the tree's own.
+		expect(sites - 10).toBeGreaterThanOrEqual(12);
 		expect(violations).toEqual([
 			{ file: FIXTURE, line: 7, reason: "no dedupe key" },
 			{ file: FIXTURE, line: 8, reason: "no dedupe key" },
@@ -41,6 +42,7 @@ describe("dedupe-key completeness scan (XFD-33)", () => {
 			{ file: FIXTURE, line: 11, reason: "a key that can be empty" },
 			{ file: FIXTURE, line: 12, reason: "an unresolved publisher" },
 			{ file: FIXTURE, line: 16, reason: "a key that can be empty" },
+			{ file: FIXTURE, line: 17, reason: "a key that can be empty" },
 		]);
 	}, SCAN_MS);
 });

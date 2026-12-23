@@ -169,4 +169,17 @@ describe("triple-check (XFD-36)", () => {
 	test("an empty period agrees", () => {
 		expect(tripleCheck(PERIOD, { greptime: read([]), timescale: read([]), databend: read([]), iceberg: read([]) }).verdict).toBe("agree");
 	});
+
+	test("different malformed head hashes diverge instead of agreeing on the placeholder", () => {
+		const rows = events();
+		const withHead = (hash: string) => read(rows.map((row, i) => (i === rows.length - 1 ? { ...row, hash } : row)));
+		const report = tripleCheck(PERIOD, { greptime: read(whole(rows)), timescale: read(whole(rows)), databend: withHead("not-a-hash-a"), iceberg: withHead("not-a-hash-b") });
+		expect(report.verdict).toBe("diverged");
+		expect(report.diverging).toEqual([
+			{ leg: "databend", on: ["head"] },
+			{ leg: "iceberg", on: ["head"] },
+		]);
+		const emptyVsMalformed = tripleCheck(PERIOD, { greptime: read(whole(rows)), timescale: read(whole(rows)), databend: withHead(""), iceberg: withHead("not-a-hash-b") });
+		expect(emptyVsMalformed.verdict).toBe("diverged");
+	});
 });
