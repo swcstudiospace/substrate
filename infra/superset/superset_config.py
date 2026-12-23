@@ -34,6 +34,8 @@ SQL_MAX_ROW = 1000
 
 # The one origin that may frame an embedded dashboard; unset, no page may.
 _EMBED_ORIGIN = os.environ.get("SUPERSET_EMBED_ORIGIN", "").strip()
+# True only when served over HTTPS (e.g. behind a TLS proxy); the loopback HTTP deployment must not set it.
+_COOKIE_SECURE = os.environ.get("SUPERSET_COOKIE_SECURE", "").strip().lower() in ("1", "on", "true", "yes")
 TALISMAN_ENABLED = True
 TALISMAN_CONFIG = {
     "content_security_policy": {
@@ -49,6 +51,6 @@ TALISMAN_CONFIG = {
     },
     "content_security_policy_nonce_in": ["script-src"],
     "force_https": False,
-    "session_cookie_secure": False,
+    "session_cookie_secure": _COOKIE_SECURE,
     "frame_options": None,
 }

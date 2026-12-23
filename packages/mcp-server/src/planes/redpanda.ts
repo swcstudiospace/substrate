@@ -73,6 +73,12 @@ export interface RedpandaPlaneOptions {
 
 export class RedpandaPlane extends PlaneCore {
 	private readonly port: RedpandaPort;
+	private lastPublishOutcome: "ok" | "failed" | null = null;
+
+	/** The last publish's outcome; probe, poll and commit do not move it. `null` until a publish has run. */
+	lastPublish(): "ok" | "failed" | null {
+		return this.lastPublishOutcome;
+	}
 
 	constructor(options: RedpandaPlaneOptions) {
 		super({ name: "redpanda", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now, observe: options.observe });
@@ -82,7 +88,10 @@ export class RedpandaPlane extends PlaneCore {
 	async publish(topic: string, record: ProduceRecord): Promise<PlaneCallResult<void>> {
 		assertFabricTopic(topic);
 		if (record.key === "" || record.dedupeKey === "") throw new RedpandaArgumentError("Redpanda record needs a non-empty key and dedupe key");
-		return this.run(() => this.port.produce(topic, [record]), undefined, "produce");
+		const result = await this.run(() => this.port.produce(topic, [record]), undefined, "produce");
+		if (result.ok) this.lastPublishOutcome = "ok";
+		else if (result.outcome === "failed") this.lastPublishOutcome = "failed";
+		return result;
 	}
 
 	async poll(group: string, topics: readonly string[], max: number, timeoutMs: number): Promise<PlaneCallResult<RedpandaRecord[]>> {

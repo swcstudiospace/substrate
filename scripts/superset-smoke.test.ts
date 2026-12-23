@@ -50,9 +50,9 @@ describe("verify with a twin", () => {
 	});
 });
 
-test("invalid twin settings never throw: smokeSettings answers null and the CLI fails", async () => {
+test("invalid twin settings throw from smokeSettings and the CLI fails", async () => {
 	const bad = { SUBSTRATE_TEST_SUPERSET: "on", SUBSTRATE_SUPERSET: "on" };
-	expect(smokeSettings(bad)).toBeNull();
+	expect(() => smokeSettings(bad)).toThrow("SUBSTRATE_SUPERSET_USER");
 	expect(await main(bad)).toBe(1);
 });
 
@@ -61,7 +61,16 @@ test("a writable database past the first page is still found", async () => {
 	expect(await smoke({ databases })).toMatchObject({ outcome: "failed", problems: ["database db-100: is not read-only"] });
 });
 
-const live = smokeSettings(process.env);
+let live: ReturnType<typeof smokeSettings> = null;
+let liveError: unknown = null;
+try {
+	live = smokeSettings(process.env);
+} catch (cause) {
+	liveError = cause;
+}
+test.skipIf(liveError === null)("both live flags on but settings unloadable fails, not skips", () => {
+	throw liveError;
+});
 test.skipIf(live === null)("the live twin answers read-only and one dataset query returns rows", async () => {
 	expect(await runSmoke(live === null ? null : createSupersetPort(live))).toMatchObject({ outcome: "passed" });
 }, 60_000);

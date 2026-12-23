@@ -21,11 +21,8 @@ export type SmokeResult = { outcome: "skipped"; reason: string } | { outcome: "p
 /** The settings of the twin to smoke, or null when none is named. Both flags are needed, so a deployment's own settings never start it. */
 export function smokeSettings(env: Record<string, string | undefined>): ReturnType<typeof loadSupersetSettings> {
 	if (env.SUBSTRATE_TEST_SUPERSET?.trim().toLowerCase() !== "on") return null;
-	try {
-		return loadSupersetSettings(env);
-	} catch {
-		return null;
-	}
+	// Both flags on with invalid settings throws: a requested live gate must fail, never silently skip.
+	return loadSupersetSettings(env);
 }
 
 export async function runSmoke(port: Pick<SupersetPort, "probe" | "databases" | "datasets" | "datasetRows"> | null): Promise<SmokeResult> {
@@ -53,14 +50,12 @@ export async function runSmoke(port: Pick<SupersetPort, "probe" | "databases" | 
 }
 
 export async function main(env: Record<string, string | undefined> = process.env): Promise<number> {
-	const settings = smokeSettings(env);
-	if (settings === null && env.SUBSTRATE_TEST_SUPERSET?.trim().toLowerCase() === "on" && env.SUBSTRATE_SUPERSET?.trim().toLowerCase() === "on") {
-		try {
-			loadSupersetSettings(env);
-		} catch (cause) {
-			process.stderr.write(`superset smoke: settings: ${cause instanceof Error ? cause.message : "invalid"}\n`);
-			return 1;
-		}
+	let settings: ReturnType<typeof loadSupersetSettings>;
+	try {
+		settings = smokeSettings(env);
+	} catch (cause) {
+		process.stderr.write(`superset smoke: settings: ${cause instanceof Error ? cause.message : "invalid"}\n`);
+		return 1;
 	}
 	const result = await runSmoke(settings === null ? null : createSupersetPort(settings));
 	if (result.outcome === "failed") for (const problem of result.problems) process.stderr.write(`superset smoke: ${problem}\n`);

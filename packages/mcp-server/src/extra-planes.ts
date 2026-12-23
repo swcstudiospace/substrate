@@ -86,7 +86,7 @@ export class ExtraPlanes {
 	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
 		const { redpanda } = this;
 		return {
-			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.snapshot().lastCall !== "failed") ? outboxFreshAt() : null) }),
+			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.lastPublish() !== "failed") ? outboxFreshAt() : null) }),
 			...(this.qdrant === null ? {} : { qdrant: async () => this.vectorFreshAtMs }),
 			...(this.clickhouse === null ? {} : { clickhouse: async () => this.analytics.sinkFreshAtMs }),
 		};
