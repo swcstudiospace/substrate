@@ -153,6 +153,12 @@ describe("triple-check (XFD-36)", () => {
 		]);
 	});
 
+	test("a conflicting duplicate copy diverges even when count and head agree", () => {
+		const rows = events();
+		const conflicting = read([...rows, { ...(rows[0] as ManifestRow), hash: h("second copy") }]);
+		expect(tripleCheck(PERIOD, { ...agreeing(), iceberg: conflicting }).diverging).toEqual([{ leg: "iceberg", on: ["conflicting"] }]);
+	});
+
 	test("an empty period agrees", () => {
 		expect(tripleCheck(PERIOD, { greptime: read([]), timescale: read([]), databend: read([]), iceberg: read([]) }).verdict).toBe("agree");
 	});

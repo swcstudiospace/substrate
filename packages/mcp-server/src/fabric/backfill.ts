@@ -97,7 +97,7 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		}
 		const first = page.items[0];
 		const last = page.items.at(-1);
-		if (first === undefined || last === undefined || page.cursor === null) return stop("exhausted");
+		if (first === undefined || last === undefined) return stop("exhausted");
 		// A source that hands back the cursor it was given would loop for ever.
 		if (page.cursor === cursor) return stop("source-failed");
 		let fresh: BackfillItem<Row>[];
@@ -116,13 +116,14 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		report.fresh += fresh.length;
 		report.duplicates += page.items.length - fresh.length;
 		report.ranges.push({ from: first.at, to: last.at, rows: page.items.length, fresh: fresh.length });
-		if (options.apply) {
+		if (options.apply && page.cursor !== null) {
 			try {
 				await ports.saveCursor(page.cursor);
 			} catch {
 				return stop("cursor-failed");
 			}
 		}
+		if (page.cursor === null) return stop("exhausted");
 		cursor = page.cursor;
 	}
 	return stop("row-cap");

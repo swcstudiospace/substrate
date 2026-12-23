@@ -19,7 +19,7 @@ import { forgetMarker } from "../memory-forget.ts";
 import { forgetDocumentId } from "../memory-forget-plane.ts";
 import type { ClickHousePlane } from "../planes/clickhouse.ts";
 import type { DatabendClient, DatabendRow } from "../planes/databend.ts";
-import { INSERT_BATCH_ROWS, type WarehouseRow, buildInsertSqlBatches, escapeSqlString, eventWarehouseRow } from "../planes/databend-rows.ts";
+import { INSERT_BATCH_ROWS, type WarehouseRow, assertIdentifier, buildInsertSqlBatches, escapeSqlString, eventWarehouseRow, qualifiedTable } from "../planes/databend-rows.ts";
 import { type FetchLike, type HindsightConfig, bankForSurface, getDocument } from "../planes/hindsight.ts";
 import type { LightragBulkPlane } from "../planes/lightrag-bulk.ts";
 import type { QdrantPlane } from "../planes/qdrant.ts";
@@ -30,7 +30,6 @@ import { MEMORY_KINDS, type MemoryEntry, type SubstrateEvent } from "../types.ts
 import { collectionNameForBank, ensureBankCollections } from "../vector-collections.ts";
 import type { BackfillItem, BackfillPorts } from "./backfill.ts";
 import { type ClockState, clockState } from "./clock-skew.ts";
-import { warehouseFreshAt } from "./lag.ts";
 import type { ManifestRead, ManifestReads, ManifestRow } from "./manifest.ts";
 import type { PresenceItem, PresenceProbe, PresenceRead } from "./presence.ts";
 import type { PlaneReaders } from "./reconcile-rows.ts";
@@ -102,6 +101,7 @@ export async function timescaleManifest(sql: SQL, ledger: Pick<TimescaleLedger, 
 export async function databendManifest(databend: Databend, period: string): Promise<ManifestRead> {
 	if (!databend.configured) return { state: "off", reason: "DATABEND_URL is unset" };
 	const { database } = databend.snapshot();
+	assertIdentifier(database, "database");
 	const start = dayStartMs(period);
 	const window = `ts >= '${new Date(start).toISOString()}' AND ts < '${new Date(start + DAY_MS).toISOString()}'`;
 	const rows: ManifestRow[] = [];
@@ -119,7 +119,7 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	// The view orders a session by `(ts, event_id)` and puts every sessionless event in one partition, so it also flags rows that are
 	// not broken: a sessionless event (which has no predecessor) and two events of one millisecond. A real break names a predecessor
 	// the mirror does not hold.
-	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${database}.wh_v_ledger_chain WHERE ${window} AND session_id <> '' AND prev NOT IN (SELECT hash FROM ${database}.wh_events WHERE hash <> '')`);
+	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${database}.wh_v_ledger_chain WHERE ${window} AND session_id <> '' AND coalesce(prev, '') <> '' AND prev NOT IN (SELECT hash FROM ${database}.wh_events WHERE hash <> '')`);
 	return { state: "read", rows, truncated: false, viewBreaks: numberOf(breaks[0]?.breaks) };
 }
 
@@ -201,8 +201,10 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 		databend: databend.configured
 			? async () => {
 					const { database } = databend.snapshot();
-					const [counts, oldestAtMs] = await Promise.all([databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`), warehouseFreshAt(databend)]);
-					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs };
+					assertIdentifier(database, "database");
+					const counts = await databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`);
+					// Freshness (last sync start) is the lag plane's reading, not a backlog: the warehouse has no pending queue here, so no oldest-unsynced instant.
+					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs: null };
 				}
 			: null,
 		redpanda: redpanda === null
@@ -272,7 +274,7 @@ export function databendEntryProbe(databend: Databend): PresenceProbe<EntryItem>
 		async present(items) {
 			if (!databend.configured) return { state: "off" };
 			if (items.length === 0) return { state: "read", present: new Set() };
-			const rows = await databendRows(databend, `SELECT DISTINCT entry_id FROM ${databend.snapshot().database}.wh_memory WHERE entry_id IN (${quoted(items.map((item) => item.id))})`);
+			const rows = await databendRows(databend, `SELECT DISTINCT entry_id FROM ${qualifiedTable(`${databend.snapshot().database}.wh_memory`)} WHERE entry_id IN (${quoted(items.map((item) => item.id))})`);
 			return { state: "read", present: new Set(rows.map((row) => String(row.entry_id))) };
 		},
 	};
@@ -379,7 +381,7 @@ type CursorPorts = Pick<BackfillPorts<never>, "loadCursor" | "saveCursor">;
 
 /** Ledger events of `[from, to)` into `wh_events`, as the scheduled sync writes them: same builder, same content hash. */
 export function databendBackfill(source: ExportWindowSource, databend: Databend, range: { from: string; to: string }, cursor: CursorPorts, now: () => string = () => new Date().toISOString()): BackfillPorts<WarehouseRow> {
-	const table = `${databend.snapshot().database}.wh_events`;
+	const table = qualifiedTable(`${databend.snapshot().database}.wh_events`);
 	return {
 		...cursor,
 		async page(at, limit) {
@@ -438,7 +440,7 @@ export function qdrantBackfill(index: Pick<IndexStore, "memoryEntriesAfterCursor
 					saveCursor: async () => {},
 					prepare: async (banks, size) => (await ensureBankCollections(plane, banks, { size })).entries.every((entry) => entry.status === "created" || entry.status === "present"),
 				});
-				if (report.status !== "synced") throw new Error(`embedding sync ${report.status}`);
+				if (report.status !== "synced" && report.status !== "caught-up") throw new Error(`embedding sync ${report.status}`);
 				taken += report.upserted;
 			}
 			return taken;

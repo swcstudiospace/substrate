@@ -203,12 +203,14 @@ export interface LegSummary {
 	head: string | null;
 	/** Events whose stored body no longer gives their hash, or null where the leg does not return bodies. */
 	damaged: number | null;
+	/** Rows whose id is held again under a different hash; 0 when none conflict. */
+	conflicting: number | null;
 	/** Breaks the leg's own chain view reports, or null where it has none. */
 	viewBreaks: number | null;
 	reason: string | null;
 }
 
-export type DivergedOn = "count" | "head" | "chain" | "damaged";
+export type DivergedOn = "count" | "head" | "chain" | "damaged" | "conflicting";
 
 export interface TripleReport {
 	period: string;
@@ -220,7 +222,7 @@ export interface TripleReport {
 }
 
 function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
-	if (read.state !== "read") return { leg, state: read.state, count: null, head: null, damaged: null, viewBreaks: null, reason: read.reason };
+	if (read.state !== "read") return { leg, state: read.state, count: null, head: null, damaged: null, conflicting: null, viewBreaks: null, reason: read.reason };
 	let head: ManifestRow | null = null;
 	const ids = new Set<string>();
 	for (const row of read.rows) {
@@ -234,6 +236,7 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
 		count: ids.size,
 		head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
 		damaged: whole ? read.rows.filter(damaged).length : null,
+		conflicting: hold(read.rows).conflicting.length,
 		viewBreaks: read.viewBreaks ?? null,
 		reason: read.truncated ? "read truncated" : null,
 	};
@@ -267,6 +270,7 @@ export function tripleCheck(period: string, reads: ManifestReads): TripleReport 
 		}
 	}
 	for (const leg of usable) {
+		if ((leg.conflicting ?? 0) > 0) blame(leg.leg, "conflicting");
 		if ((leg.damaged ?? 0) > 0) blame(leg.leg, "damaged");
 		if ((leg.viewBreaks ?? 0) > 0) blame(leg.leg, "chain");
 	}

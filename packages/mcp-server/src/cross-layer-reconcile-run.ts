@@ -297,17 +297,29 @@ async function main(argv: string[]): Promise<number> {
 		const readers = planeReaders({ greptime, sql, databend: createDatabendClient(config.databend), planes: extra, cdcRelay: config.extraPlanes.cdcRelay });
 		const planes = await runPlanesTick(readers, consistencyEventsOn() ? directNoteWriter(greptime, config.allowDeduplicatingLedger) : null, { nowMs: Date.now(), json });
 		process.stderr.write(planes.stderr);
+		let jsonFailed = false;
 		if (json) {
-			// One JSON document on stdout: the forget report, the pairs and the plane rows under their own keys.
-			const report = forget.stdout.trim() === "" ? null : (JSON.parse(forget.stdout) as Record<string, unknown>);
-			const planesReport = (JSON.parse(planes.stdout) as { planes?: unknown }).planes ?? null;
-			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
+			// One JSON document on stdout. Parse defensively: a malformed payload must not throw after the work ran, and the forget report's own pairs/planes keys must not be silently overwritten.
+			const parseObject = (text: string): Record<string, unknown> | null => {
+				if (text.trim() === "") return null;
+				try {
+					const parsed: unknown = JSON.parse(text);
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { jsonFailed = true; return null; }
+					return parsed as Record<string, unknown>;
+				} catch { jsonFailed = true; return null; }
+			};
+			const report = parseObject(forget.stdout);
+			const planesObj = parseObject(planes.stdout);
+			const planesReport = planesObj?.planes ?? null;
+			const clash = report !== null && ("pairs" in report || "planes" in report);
+			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
+			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be merged\n");
 		} else {
 			process.stdout.write(forget.stdout);
 			if (pairs !== null) process.stdout.write(renderPairs(pairs));
 			process.stdout.write(planes.stdout);
 		}
-		return combineExit(forget, pairs, planes);
+		return jsonFailed ? EXIT.failed : combineExit(forget, pairs, planes);
 	} finally {
 		await extra?.stop().catch(() => undefined);
 		await sql.close({ timeout: 1 }).catch(() => undefined);
