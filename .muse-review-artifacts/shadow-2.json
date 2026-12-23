@@ -1,10 +1,10 @@
 {
-  "briefHash": "922656878f448cf7d7a16094d90a33c6edf4a2f07e4739a08151daa31f384bb7",
+  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
   "verdict": {
-    "briefHash": "922656878f448cf7d7a16094d90a33c6edf4a2f07e4739a08151daa31f384bb7",
+    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
     "repo": "swcstudiospace/substrate",
-    "pr": 471,
-    "headSha": "4fcddee6e45cdccdcaec9b1de04ad19979fb933d",
+    "pr": 467,
+    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
     "round": 2,
     "score": {
       "score": 4,
@@ -24,18 +24,18 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 471,
-        "headSha": "4fcddee6e45cdccdcaec9b1de04ad19979fb933d",
+        "pr": 467,
+        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/gpc/live.test.ts",
-          "lineStart": 44,
+          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
+          "lineStart": 87,
           "side": "RIGHT"
         },
         "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
-        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect((await client.query(`DROP DATABASE IF EXISTS ${database}`, 30_000)).ok).toBe(true);`",
+        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
         "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
         "disposition": {
           "status": "open",
@@ -49,7 +49,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 45 files"
+        "detail": "7 parts across 36 files"
       },
       {
         "stage": "ember",
@@ -64,17 +64,17 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+        "detail": "no dependency manifest or lockfile changes"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "1 finding(s) from 1 match(es) on added lines (48 file(s) scanned, engine cache)"
+        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1798034439004,
-    "signature": "04f7f44219c23feaf8bd47f6147bb14f41884022cdcccd852153c2b72e400e04"
+    "synthesisAt": 1798034202910,
+    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
   },
   "panelScore": {
     "score": 4,
@@ -204,10 +204,10 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 3,
-    "openNits": 0,
-    "minorDeduction": 1.5,
+    "openMajors": 5,
+    "openMinors": 6,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -220,12 +220,12 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
+      "detail": "no dependency manifest or lockfile changes"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "1 finding(s) from 1 match(es) on added lines (48 file(s) scanned, engine cache)"
+      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -235,16 +235,21 @@
   ],
   "diff": {
     "agreed": [
-      "packages/mcp-server/src/gpc/live.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
+      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
     ],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/gpc/ledger.ts|correctness|Heads select arg_max(to_state, node_seq), but node_seq is rewritten when an inserted transition shifts later records whi",
-      "packages/mcp-server/src/gpc/runtime.ts|correctness|A batch containing the receipt event followed by a landing that cites event:<receipt-id> is refused as unresolved-eviden",
-      "packages/mcp-server/src/planes/nats.ts|runtime|lastOnSubject relies on getMessage(last_by_subj) returning null for a subject with no message. JetStream reports a missi",
-      "packages/mcp-server/src/service.ts|correctness|Enforce writes that judgeTransition cannot classify return null and then enter the ungated emit path. A payload that is ",
-      "packages/mcp-server/src/service.ts|correctness|changed ledgerRowsPaged default behaviour now probes one extra row after exactly filling the page cap and can return tru",
-      "packages/mcp-server/src/service.ts|security|The read tool is registered and admitted as read-only, but graphContinuum first calls resync, which appends Databend row"
+      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
+      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
+      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
+      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
+      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
+      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
+      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
+      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
+      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
+      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
     ]
   },
   "perLens": [
@@ -274,7 +279,7 @@
       "raised": 1,
       "matched": 1,
       "precision": 1,
-      "recall": 0.14285714285714285
+      "recall": 0.08333333333333333
     },
     {
       "lens": "adversary",
@@ -285,7 +290,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-471-4fcddee6e45c",
+    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

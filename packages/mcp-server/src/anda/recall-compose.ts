@@ -104,7 +104,7 @@ export interface ComposedRecall {
 	hits: SourceHit[];
 	cache: "hit" | "miss" | "stale" | "bypass";
 	nexus: "used" | "unavailable" | "not-configured";
-	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `source_timed_out:<name>`, `cache_stale`, `persist_failed`. */
+	/** Closed-ish markers: `nexus_unavailable`, `source_failed:<name>`, `source_timed_out:<name>`, `source_skipped:<name>:<reason>`, `cache_stale`, `persist_failed`. */
 	degradedReasons: string[];
 	/** XFD-72: per-plane outcomes in fixed source order; a late plane reads `timed-out`, never `ok`. Absent only on cache hits stored before XFD-72. */
 	planeResults?: RecallPlaneResult[];
@@ -124,6 +124,8 @@ export interface ComposeRecallInput {
 	ttlS?: number;
 	/** How old an entry may be and still serve as a stale fallback, ms; default 2×ttl. */
 	staleMs?: number;
+	/** XFD-65: stores the router skipped, with why. A skipped store is never called, adds `source_skipped:<name>:<reason>`, and counts as one that did not answer. */
+	skipped?: readonly { store: "lightrag" | "anda"; reason: string }[] | undefined;
 	/** XFD-72: per-plane deadlines in ms. A plane that misses its explicit deadline settles `timed-out`; an absent plane is unbounded (the pre-XFD-72 behaviour — a slow-but-valid leg still answers), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale; a hit's own `lagMs` takes precedence over this plane value for that hit. */
@@ -338,6 +340,10 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		}
 	}
 
+	const skippedReason = (store: "lightrag" | "anda"): string | null => input.skipped?.find((s) => s.store === store)?.reason ?? null;
+	const nexusSkipped = skippedReason("anda");
+	const lightragSkipped = skippedReason("lightrag");
+
 	// All four calls start before any is awaited; each wrapper never rejects (allSettled semantics).
 	// XFD-72: each plane races only its own deadline; a late plane settles timed-out, never ok.
 	const deadlines: Record<RecallSourceName, number | undefined> = {
@@ -348,6 +354,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	};
 	const nexusUnconfigured = deps.nexus.configured === false;
 	const nexusCall = (async (): Promise<{ result: NexusResult<RecallOutput> | null; timedOut: boolean }> => {
+		if (nexusSkipped !== null) return { result: null, timedOut: false };
 		const raced = await withinDeadline(async () => {
 			try {
 				return await deps.nexus.recall({ space: input.space, query: input.query, limit });
@@ -361,7 +368,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		nexusCall,
 		settleSource("index", () => deps.indexSearch(input.query, limit), deadlines.index),
 		settleSource("hindsight", () => deps.hindsightRecall(input.query, limit), deadlines.hindsight),
-		settleSource("lightrag", () => deps.lightragSearch(input.query, limit), deadlines.lightrag),
+		lightragSkipped !== null ? Promise.resolve<SettledSource>({ name: "lightrag", ok: false }) : settleSource("lightrag", () => deps.lightragSearch(input.query, limit), deadlines.lightrag),
 	]);
 	const nexusResult = nexusSettled.result;
 
@@ -387,6 +394,9 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		// on the latter keep firing) and agrees with planeResults' `timed-out`.
 		nexusStatus = "unavailable";
 		degradedReasons.push("nexus_unavailable", "nexus_timed_out");
+	} else if (nexusSkipped !== null) {
+		nexusStatus = nexusSkipped === "unconfigured" ? "not-configured" : "unavailable";
+		degradedReasons.push(`source_skipped:anda:${nexusSkipped}`, "nexus_unavailable");
 	} else if (nexusUnconfigured) {
 		nexusStatus = "not-configured";
 		degradedReasons.push("nexus_unavailable");
@@ -395,12 +405,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			nexusUnconfigured || (nexusResult !== null && !nexusResult.ok && nexusResult.reason === "not-configured")
 				? "not-configured"
 				: "unavailable";
-		// Explicit contract (F-3): a missing nexus adds `nexus_unavailable` too, so degraded-state monitors keep firing.
 		degradedReasons.push("nexus_unavailable");
 	}
 
 	const settledByName: Record<RecallSourceName, SettledSource> = {
-		anda: nexusUsed ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false, timedOut: nexusSettled.timedOut },
+		// ok only on an actual ok result: a skipped nexus settles {result:null,timedOut:false} above, so it is never ok here.
+		anda: nexusResult?.ok === true ? { name: "anda", ok: true, hits: nexusHits } : { name: "anda", ok: false, timedOut: nexusSettled.timedOut },
 		index: indexResult,
 		hindsight: hindsightResult,
 		lightrag: lightragResult,
@@ -418,7 +428,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			planeResults.push({ name, status });
 			if (name !== "anda") {
 				failedSources += 1;
-				degradedReasons.push(settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
+				degradedReasons.push(name === "lightrag" && lightragSkipped !== null ? `source_skipped:lightrag:${lightragSkipped}` : settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
 			}
 			// An anda timeout is already reported as `nexus_unavailable` above; `planeResults` still records it timed-out.
 			continue;
@@ -528,7 +538,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		state = "empty";
 		hits = [];
 		cacheStatus = composedCache;
-	} else if (degradedReasons.length > 0) {
+	// An unconfigured anda store is configuration state, not an outage: keep its markers for monitors, but it alone does not degrade an otherwise answered composition.
+	} else if (degradedReasons.some((r) => !(nexusStatus === "not-configured" && (r === "nexus_unavailable" || r === "source_skipped:anda:unconfigured")))) {
 		state = "degraded";
 		hits = composedHits;
 		cacheStatus = composedCache;

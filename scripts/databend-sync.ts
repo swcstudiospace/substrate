@@ -73,30 +73,37 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ * Target (XFD-25): `--target=cloud` writes the hosted warehouse twin named by
+ * `DATABEND_CLOUD_URL` instead of the local one, and needs `SUBSTRATE_DATABEND`
+ * set to shadow or enforce. With --dry-run it needs neither, sends nothing, and
+ * adds the DDL plan to the summary: every warehouse statement, compared with
+ * the DDL recorded in scripts/databend-ddl.recorded.json.
+ *
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
+import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
+import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
+import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import recordedDdl from "./databend-ddl.recorded.json";
+
+// The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
+export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
-/** Cap applied to every body/text field read from a source, after redaction. */
-export const BODY_CAP_CHARS = 20_000;
-export const INSERT_BATCH_ROWS = 500;
 export const DEDUPE_LIMIT = 200_000;
 export const DEFAULT_LIMIT = 500;
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
-const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "all";
-export type WarehouseValue = string | number | null;
-export type WarehouseRow = { [column: string]: WarehouseValue };
 
 export interface SyncOptions {
+	target: "local" | "cloud";
 	source: SyncSource;
 	dryRun: boolean;
 	limit: number;
@@ -125,87 +132,6 @@ interface Totals {
 // needed to test them).
 // ---------------------------------------------------------------------------
 
-/**
- * Escape a string for a Databend single-quoted literal: backslash first
- * (`\` -> `\\`), then quote (`'` -> `\'`), so an already-escaped quote in the
- * input cannot close the literal early.
- */
-export function escapeSqlString(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-}
-
-/**
- * Content hash for one warehouse row: sha256 hex over the row kind/table and
- * its identifying parts, NUL-joined so part boundaries cannot collide
- * (["ab","c"] and ["a","bc"] hash differently).
- */
-export function contentHashOf(kind: string, parts: readonly string[]): string {
-	const hash = createHash("sha256");
-	hash.update(kind);
-	for (const part of parts) hash.update(`\u0000${part}`);
-	return hash.digest("hex");
-}
-
-/** True when `hash` is not already in the warehouse (or this run's inserts). */
-export function shouldInsert(existing: ReadonlySet<string>, hash: string): boolean {
-	return !existing.has(hash);
-}
-
-function assertIdentifier(name: string, what: string): void {
-	if (!IDENTIFIER.test(name)) throw new Error(`invalid ${what} identifier: ${JSON.stringify(name)}`);
-}
-
-/** A table reference may be `table` or `database.table`; every part must be a bare identifier. */
-function qualifiedTable(table: string): string {
-	const parts = table.split(".");
-	if (parts.length < 1 || parts.length > 2) throw new Error(`invalid table reference: ${JSON.stringify(table)}`);
-	for (const part of parts) assertIdentifier(part, "table");
-	return parts.join(".");
-}
-
-function sqlValue(value: WarehouseValue): string {
-	if (value === null) return "NULL";
-	if (typeof value === "number") {
-		if (!Number.isFinite(value)) throw new Error(`non-finite numeric value cannot be inserted: ${value}`);
-		return String(value);
-	}
-	return `'${escapeSqlString(value)}'`;
-}
-
-/**
- * One batched INSERT statement for `rows`, columns in first-row key order.
- * Empty rows yield null (no statement). Throws on a bad identifier, a
- * non-finite number, or rows whose key sets differ — a warehouse write must
- * never guess which column a value belongs to.
- */
-export function buildInsertSql(table: string, rows: readonly WarehouseRow[]): string | null {
-	if (rows.length === 0) return null;
-	const target = qualifiedTable(table);
-	const columns = Object.keys(rows[0] as WarehouseRow);
-	if (columns.length === 0) throw new Error("cannot insert a row with no columns");
-	for (const column of columns) assertIdentifier(column, "column");
-	const tuples: string[] = [];
-	for (const row of rows) {
-		const keys = Object.keys(row);
-		if (keys.length !== columns.length || columns.some((column) => !(column in row))) {
-			throw new Error(`row keys [${keys.join(",")}] do not match insert columns [${columns.join(",")}]`);
-		}
-		tuples.push(`(${columns.map((column) => sqlValue(row[column] as WarehouseValue)).join(", ")})`);
-	}
-	return `INSERT INTO ${target} (${columns.join(", ")}) VALUES ${tuples.join(", ")}`;
-}
-
-/** `buildInsertSql` chunked to at most `batchSize` rows per statement. */
-export function buildInsertSqlBatches(table: string, rows: readonly WarehouseRow[], batchSize = INSERT_BATCH_ROWS): string[] {
-	if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error(`invalid batch size: ${batchSize}`);
-	const statements: string[] = [];
-	for (let start = 0; start < rows.length; start += batchSize) {
-		const statement = buildInsertSql(table, rows.slice(start, start + batchSize));
-		if (statement !== null) statements.push(statement);
-	}
-	return statements;
-}
-
 /** Scrub `text` and report how many redaction markers were introduced. */
 export function scrubWithCount(text: string): { text: string; redactions: number } {
 	const scrubbed = redact(text);
@@ -213,32 +139,18 @@ export function scrubWithCount(text: string): { text: string; redactions: number
 	return { text: scrubbed, redactions: Math.max(0, markers(scrubbed) - markers(text)) };
 }
 
-/** Scrub first (so no secret fragment survives the cut), then cap the length. */
-export function scrubCapped(text: string, cap = BODY_CAP_CHARS): string {
-	return redact(text).slice(0, cap);
-}
-
-/** Any source timestamp (Date, epoch millis, numeric or ISO string) as an ISO instant; garbage falls back to the epoch. */
-export function toIsoTimestamp(value: unknown): string {
-	if (value instanceof Date) return Number.isNaN(value.getTime()) ? EPOCH_ISO : value.toISOString();
-	if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
-	if (typeof value === "string") {
-		const trimmed = value.trim();
-		if (/^\d+(\.\d+)?$/.test(trimmed)) return new Date(Number(trimmed)).toISOString();
-		const parsed = Date.parse(trimmed);
-		if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-	}
-	return EPOCH_ISO;
-}
-
 export function parseSyncArgs(argv: readonly string[]): SyncOptions {
-	const options: SyncOptions = { source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
+	const options: SyncOptions = { target: "local", source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
 	for (let i = 0; i !== argv.length; i++) {
 		const arg = argv[i] as string;
 		if (arg === "--dry-run") options.dryRun = true;
 		else if (arg === "--apply") options.apply = true;
 		else if (arg === "--help" || arg === "-h") options.help = true;
-		else if (arg === "--source" || arg.startsWith("--source=")) {
+		else if (arg === "--target" || arg.startsWith("--target=")) {
+			const value = arg === "--target" ? argv[++i] : arg.slice("--target=".length);
+			if (value !== "local" && value !== "cloud") throw new Error(`invalid --target ${JSON.stringify(value ?? "")}: expected local|cloud`);
+			options.target = value;
+		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
 			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "all") options.source = value;
 			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|all`);
@@ -270,12 +182,14 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 export function databendConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig | null {
 	const url = env.DATABEND_URL?.trim().replace(/\/+$/, "");
 	if (!url) return null;
+	return { url, user: env.DATABEND_USER?.trim() || "root", password: env.DATABEND_PASSWORD ?? "", ...databendReachFromEnv(env) };
+}
+
+/** The database name and request timeout, the same for either target. */
+function databendReachFromEnv(env: Record<string, string | undefined>): Pick<DatabendConfig, "database" | "timeoutMs"> {
 	const database = env.SUBSTRATE_DATABEND_DB?.trim() || DEFAULT_DATABEND_DATABASE;
 	const timeoutRaw = Number(env.SUBSTRATE_DATABEND_TIMEOUT_MS);
 	return {
-		url,
-		user: env.DATABEND_USER?.trim() || "root",
-		password: env.DATABEND_PASSWORD ?? "",
 		database: IDENTIFIER.test(database) ? database : DEFAULT_DATABEND_DATABASE,
 		timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw >= 100 && timeoutRaw <= 300_000 ? Math.floor(timeoutRaw) : DEFAULT_DATABEND_TIMEOUT_MS,
 	};
@@ -873,36 +787,6 @@ export function hindsightBankStatsWarehouseRow(row: WarehouseRow, ingestedAt: st
 }
 
 /**
- * One ledger event as a warehouse row. The session hash chain rides along:
- * `hash`/`prev` from the source row, empty when absent (a pre-chain row, or a
- * genesis prev). The payload is never read from the ledger, so it lands null.
- * The content hash keeps its original parts (event id, ts, kind, summary), so
- * rows already mirrored are not re-inserted by the new columns.
- */
-export function eventWarehouseRow(row: WarehouseRow, ingestedAt: string): WarehouseRow {
-	const eventId = String(row.id ?? "");
-	const ts = toIsoTimestamp(row.ts);
-	const kind = String(row.kind ?? "");
-	const summary = scrubCapped(String(row.summary ?? ""));
-	return {
-		event_id: eventId,
-		ts,
-		kind,
-		surface: String(row.surface ?? ""),
-		repo: String(row.repo ?? ""),
-		graph_id: String(row.graph_id ?? ""),
-		summary,
-		payload: null,
-		session_id: String(row.session_id ?? ""),
-		actor: String(row.actor ?? ""),
-		hash: String(row.hash ?? ""),
-		prev: String(row.prev ?? ""),
-		content_hash: contentHashOf("wh_events", [eventId, ts, kind, summary]),
-		ingested_at: ingestedAt,
-	};
-}
-
-/**
  * One cache key-class snapshot row. The sources reader already counted the
  * class (`{key_class, key_count, sampled_at}`); this transform normalises the
  * count to a non-negative integer and the sample instant to ISO, and hashes
@@ -1033,6 +917,48 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 		});
 		return row;
 	});
+}
+
+/** The hosted twin's reach (XFD-25): needs the mode on and an accepted URL. Throws naming variables only. */
+export function databendCloudConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig {
+	// Validate only the databend settings this sync uses: stripping the index-cloud variable keeps an unrelated index setting from refusing a warehouse-only run.
+	const hosted = loadCloudPlaneSettings({ ...env, SUBSTRATE_INDEX_CLOUD_URL: undefined }, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
+	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
+	const { database, timeoutMs } = databendReachFromEnv(env);
+	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };
+}
+
+/** One schema statement as the plan names it, with its digest under a neutral database name. */
+export interface DdlStatement {
+	statement: string;
+	sha256: string;
+}
+export interface DdlDiffRow {
+	statement: string;
+	target: "cloud";
+	recorded: "same" | "changed" | "new" | "removed";
+}
+
+/** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
+export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): DdlStatement[] {
+	return buildSchemaSql(database).map((sql) => {
+		const sha256 = createHash("sha256").update(sql).digest("hex");
+		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
+		// An unnameable shape becomes an opaque row instead of escaping printSummary/main as a stack trace (F-10);
+		// it still diffs by digest against the recorded DDL.
+		if (match === null) throw new Error(`unparsed DDL statement cannot be planned: ${sha256.slice(0, 8)}`);
+		const [, verb = "", kind = "", object = "", column] = match;
+		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256 };
+	});
+}
+
+/** The plan: every current statement, each compared with the recorded DDL, then the recorded ones that no longer exist. Pure. */
+export function diffSchemaDdl(current: readonly DdlStatement[], recorded: Readonly<Record<string, string>>): DdlDiffRow[] {
+	const names = new Set(current.map((row) => row.statement));
+	return [
+		...current.map(({ statement, sha256 }): DdlDiffRow => ({ statement, target: "cloud", recorded: recorded[statement] === undefined ? "new" : recorded[statement] === sha256 ? "same" : "changed" })),
+		...Object.keys(recorded).filter((statement) => !names.has(statement)).map((statement): DdlDiffRow => ({ statement, target: "cloud", recorded: "removed" })),
+	];
 }
 
 async function ensureSchema(config: DatabendConfig): Promise<void> {
@@ -1704,20 +1630,28 @@ async function runPrune(state: SyncState, options: SyncOptions) {
 
 async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
 	let options: SyncOptions;
+	let config: DatabendConfig | null = null;
 	try {
 		options = parseSyncArgs(argv);
+		if (!options.help) {
+			if (options.target === "local") config = databendConfigFromEnv();
+			else if (!options.dryRun) {
+				// A dry run needs no account and sends nothing, so it must not require SUBSTRATE_DATABEND or a cloud URL; only a real run validates them.
+				config = databendCloudConfigFromEnv();
+			}
+		}
 	} catch (cause) {
 		process.stderr.write(`${errorText(cause)}\n`);
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
 	const totals: Totals = { seen: 0, written: 0, skipped: 0, failed: 0 };
 	const state: SyncState = {
-		config: databendConfigFromEnv(),
+		config,
 		dryRun: options.dryRun,
 		ingestedAt: new Date().toISOString(),
 		dlqPath: process.env.SUBSTRATE_DATABEND_DLQ_PATH?.trim() || "/tmp/substrate-databend-dlq.jsonl",
@@ -1728,7 +1662,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	const startedAt = state.ingestedAt;
 	let pruneCounts: { [table: string]: number | null } = {};
 	const printSummary = (): void => {
-		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
+		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.target === "cloud" ? { target: options.target, ...(options.dryRun ? { ddl: diffSchemaDdl(schemaStatements(), recordedDdl) } : {}) } : {}), ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
 	};
 
 	// The one hard failure: Databend unreachable (or unconfigured) in a real run.
