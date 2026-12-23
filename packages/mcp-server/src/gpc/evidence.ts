@@ -3,7 +3,8 @@
  * event already in the ledger for the same graph that is not itself a transition: a node cannot prove itself landed by
  * citing the act of landing.
  */
-const EVENT_REF = /^event:([A-Za-z0-9_.:-]{8,128})$/;
+/** Any stored event id may be cited: ids are not bound to the idempotency-key alphabet or its 8-128 length (short and hyphenated ids are legitimate receipts). Only whitespace/quotes make a ref malformed. */
+export const EVENT_REF = /^event:([^\s'"]{1,512})$/;
 
 export interface ReceiptEvent {
 	id: string;

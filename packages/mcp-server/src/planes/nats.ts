@@ -446,7 +446,11 @@ export async function connectNatsPort(options: {
 				const fields = cause !== null && typeof cause === "object" ? cause as Record<string, unknown> : {};
 				const detail = [fields["code"], fields["apiCode"], fields["errCode"], fields["api_code"], fields["status"], fields["description"], fields["message"], fields["name"], cause instanceof Error ? cause.message : String(cause)].map((value) => String(value ?? "")).join(" ");
 				const code = fields["code"] ?? fields["apiCode"] ?? fields["errCode"];
-				if (code === 10037 || String(code) === "10037" || fields["status"] === 404 || /10037|no (?:further )?messages?|no message|not found|no such|does not exist|message[^\n]{0,40}not found|404|empty stream/i.test(detail)) return null;
+				// Only the JetStream "no messages" answer (err 10037) is "no message". A stream-not-found, permission or
+				// transient broker error must surface as a failure, never as an empty subject: code/status alone, and
+				// bare "not found" text, are not that answer.
+				if (code === 10037 || String(code) === "10037") return null;
+				if (fields["status"] === 404 && /no (?:further )?messages?/i.test(detail) && !/stream/i.test(detail)) return null;
 				throw cause;
 			}
 			return stored === null ? null : stored.string();

@@ -5988,21 +5988,21 @@ export class Substrate {
 		};
 		const batchReceipts = new Map<string, Set<string>>();
 		inputs.forEach((input, index) => {
-			if (isLoopTransition(input) || couldBeLoopTransition(input)) return;
-			// Key and ref must match what appendBatch will store, not the caller's raw fields: normalize a snapshot
-			// exactly as the write path does and read the stored graph_id, surface and session from it.
+			// Exact transitions are never receipts (evidence excludes them); could-be-shaped neighbours ARE receipts
+			// when the stored event is not a transition, wherever they sit in the batch, so they must be registered.
+			if (isLoopTransition(input)) return;
+			// Key and ref must match what appendBatch will store: appendBatch derives ids from the raw surface string
+			// and sessions[index], so use exactly that; the graph comes from the normalized snapshot when readable.
 			let gid: string | null;
-			let ref: string;
 			try {
 				const stored = normalizeEvent(structuredClone(input), null);
+				if (isLoopTransition(stored as unknown as EventInput)) return;
 				gid = stored.graph_id;
-				if (gid === null) return;
-				ref = `event:${deriveBatchEventId(String(stored.surface), stored.session_id, batchKey, index)}`;
 			} catch {
 				gid = normalizeIdentifier(input?.graph_id);
-				if (gid === null) return;
-				ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
 			}
+			if (gid === null) return;
+			const ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
 			const refs = batchReceipts.get(gid) ?? new Set<string>();
 			refs.add(ref);
 			batchReceipts.set(gid, refs);
@@ -9021,16 +9021,19 @@ export class Substrate {
 	 */
 	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent): Promise<EventDelivery> {
 		const continuum = this.continuum;
-		if (continuum?.mode === "enforce" && event.payload?.["action"] === "loop.transition") {
+		if (continuum?.mode === "enforce" && couldBeLoopTransition(event as unknown as EventInput)) {
 			// The buffered path is an emit by another door: parked, pre-enforce or dead-lettered transitions are
-			// judged inside the graph turn before any write, exactly as `emit` judges them.
+			// judged inside the graph turn before any write, exactly as `emit` judges them. Classification is the
+			// fail-closed couldBe check on the stored event, not an exact action match, so a normalized variant
+			// cannot bypass the judge via the fall-through below.
 			const candidate = transitionFromPayload(event.payload);
-			if (candidate === null) return { transient: "continuum: unrecordable: the stored event would not carry a readable transition" };
-			if (typeof event.graph_id === "string" && event.graph_id !== normalizeIdentifier(candidate.graph_id)) return { transient: "continuum: graph-mismatch: a transition is recorded under its payload's graph_id" };
+			if (candidate === null) return { refused: "continuum: unrecordable: the stored event would not carry a readable transition" };
+			if (typeof event.graph_id === "string" && event.graph_id !== normalizeIdentifier(candidate.graph_id)) return { refused: "continuum: graph-mismatch: a transition is recorded under its payload's graph_id" };
 			const graphId = typeof event.graph_id === "string" && event.graph_id.length > 0 ? event.graph_id : candidate.graph_id;
 			return continuum.turn(graphId, async () => {
 				const refused = await continuum.refusal(graphId, [candidate]);
-				if (refused !== null) return { transient: `continuum: ${refused.code}: ${refused.detail}` };
+				// Ledger/history outages are transient (retry); machine refusals are deterministic — dead-letter now.
+				if (refused !== null) return refused.code === "ledger-unavailable" || refused.code === "history-unreadable" || refused.code === "history-truncated" ? { transient: `continuum: ${refused.code}: ${refused.detail}` } : { refused: `continuum: ${refused.code}: ${refused.detail}` };
 				const delivery = await this.writeBufferedEvent(greptime, event);
 				if (delivery === "delivered") {
 					this.noteDocsCanary(event);
@@ -9231,7 +9234,7 @@ export class Substrate {
 			return { ok: true, id, stored: true };
 		}
 		if (delivery === "held") return { ok: false, id, reason: "held", error: "the ledger's breaker is open; the event stays in the dead-letter store" };
-		const reason = redact(delivery.transient);
+		const reason = redact("refused" in delivery ? delivery.refused : delivery.transient);
 		this.deadLetters.add({ ...record, attempts: record.attempts + 1, last_reason: reason.slice(0, 300) });
 		process.stderr.write(`[substrate] dead-letter replay of ${id} failed, re-parked — ${reason}\n`);
 		return { ok: false, id, reason: "re-parked", error: reason };

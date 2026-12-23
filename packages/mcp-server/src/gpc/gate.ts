@@ -18,18 +18,24 @@ export function couldBeLoopTransition(input: EventInput): boolean {
 		return true;
 	}
 	const action = (payload as Record<string, unknown>)["action"];
-	if (typeof action === "string" && action.trim().toLowerCase() === "loop.transition") return true;
+	if (typeof action === "string" && action.trim().toLowerCase().includes("transition")) return true;
+	const record = payload as Record<string, unknown>;
+	const has = (field: string) => record[field] !== undefined && record[field] !== null && record[field] !== "";
+	// No seq/wall_ts requirement: normalization can drop, convert or supply those, so their absence on the raw
+	// input proves nothing about the stored event. The four fields above are what a stored transition is read from.
+	const transitionShaped = has("node_id") && has("from_state") && has("to_state") && has("idempotency_key");
 	try {
 		const snapshot = structuredClone(input);
 		if (isLoopTransition(snapshot)) return true;
 		const stored = normalizeEvent(snapshot, null);
 		if (isLoopTransition(stored as unknown as EventInput)) return true;
+		const storedAction = (stored.payload as Record<string, unknown>)?.["action"];
+		if (typeof storedAction === "string" && storedAction.trim().toLowerCase() === "loop.transition") return true;
+		if (transitionFromPayload(stored.payload) !== null) return true;
 	} catch {
-		// An unreadable snapshot falls through to the shape check below.
+		// An unreadable snapshot is itself fail-closed evidence when the payload is transition-shaped or names a transition.
+		if (transitionShaped || (typeof action === "string" && action.trim().toLowerCase().includes("transition"))) return true;
 	}
-	const record = payload as Record<string, unknown>;
-	const has = (field: string) => record[field] !== undefined && record[field] !== null && record[field] !== "";
-	const transitionShaped = has("node_id") && has("from_state") && has("to_state") && has("idempotency_key") && (has("seq") || has("wall_ts"));
 	return transitionShaped && (typeof action !== "string" || action.trim() === "" || action.trim().toLowerCase().includes("transition"));
 }
 

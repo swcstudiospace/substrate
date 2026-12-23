@@ -4,6 +4,7 @@
  * append-only and never rewritten. A node's kernel state is derived here and nowhere else. Pure.
  */
 import { createPhaseNode, type PhaseEvent, type PhaseNode, type PhaseState } from "@continuum/kernel";
+import { EVENT_REF } from "./evidence.ts";
 
 /** Loop and swarm state vocabularies to kernel states (wave-4 contract 1.0.0). */
 export const GPC_STATE_MAP: Readonly<Record<string, PhaseState>> = {
@@ -66,6 +67,8 @@ export interface GpcRecord {
 	evidence_ref: string | null;
 	at: string;
 	source_key: string;
+	/** Writer seq of the source transition: ledger head order is (seq, at, source_key), never key order alone. */
+	seq: number;
 }
 
 export type GpcRefusalCode = "unknown-state" | "state-mismatch" | "illegal-transition" | "unresolved-evidence" | "unrecordable" | "graph-mismatch";
@@ -145,7 +148,10 @@ function plan(current: PhaseState, origin: PhaseState | undefined, target: Phase
 	if (target === "landed") {
 		if (current !== "active") return { code: "illegal-transition", detail: `only an active node can land, not a ${current} one` };
 		const receipt = transition.evidence_refs.find((ref) => resolved.has(ref));
-		if (receipt === undefined) return { code: "unresolved-evidence", detail: "a landing needs a receipt that resolves (event:<id> of this graph)" };
+		if (receipt === undefined) {
+			const malformed = transition.evidence_refs.filter((ref) => ref.startsWith("event:") && !EVENT_REF.test(ref));
+			return { code: "unresolved-evidence", detail: malformed.length > 0 ? `malformed receipt ref(s) ${malformed.slice(0, 3).join(", ")}: a landing needs a receipt that resolves (event:<stored event id> of this graph)` : "a landing needs a receipt that resolves (event:<id> of this graph); no cited stored event of this graph was found" };
+		}
 		return [{ event: { type: "LAND", at, evidenceRef: receipt }, evidence_ref: receipt }];
 	}
 	switch (current) {
@@ -187,6 +193,9 @@ function preamble(from: PhaseState, transition: GpcTransition): Step[] {
 	const activate: Step = { event: { type: "ACTIVATE", at } };
 	if (from === "active") return [activate];
 	if (from === "gated") return [activate, { event: { type: "GATE", at, question: "human_needed" } }];
+	// A hold entered by answering a gate "no" (failed/gaps_found) came from the gate, not from active work:
+	// reconstruct activate -> gate -> reject so its origin is gated and a later resume-to-gate is not lost.
+	if (from === "held" && REJECTING.has(transition.from_state)) return [activate, { event: { type: "GATE", at, question: "human_needed" } }, { event: { type: "GATE_REJECT", at, reason: `${transition.from_state} before the first recorded transition` } }];
 	if (from === "held") return [activate, { event: { type: "BLOCK", at, reason: "held before the first recorded transition" } }];
 	return [];
 }
@@ -229,6 +238,7 @@ export class GpcNodeFolder {
 					evidence_ref: evidence_ref ?? null,
 					at: transition.wall_ts,
 					source_key: transition.key,
+					seq: transition.seq,
 				});
 			}
 		};
@@ -245,7 +255,10 @@ export class GpcNodeFolder {
 			refuse("state-mismatch", `the transition starts from ${from} but the node is ${current}`);
 			return this.refusals.slice(before);
 		}
-		const planned = plan(current, fresh ? undefined : (node.holdOrigin() as PhaseState | undefined), target, transition, this.resolved);
+		// A fresh node's plan must use the origin its preamble will actually record, not undefined: a gate-origin
+		// hold must not resume straight into active work the kernel would send back to the gate.
+		const freshOrigin = fresh && from === "held" ? (REJECTING.has(transition.from_state) ? ("gated" as PhaseState) : ("active" as PhaseState)) : undefined;
+		const planned = plan(current, fresh ? freshOrigin : (node.holdOrigin() as PhaseState | undefined), target, transition, this.resolved);
 		if (!Array.isArray(planned)) {
 			refuse(planned.code, planned.detail);
 			return this.refusals.slice(before);
