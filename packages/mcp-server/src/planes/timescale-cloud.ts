@@ -47,7 +47,6 @@ export function assertIndexRead(text: string): void {
 			}
 			bare += " ";
 		} else if (ch === '"') {
-			const start = i;
 			i += 1;
 			while (i < text.length) {
 				if ((text[i] ?? "") === '"') {
@@ -57,7 +56,6 @@ export function assertIndexRead(text: string): void {
 				}
 				i += 1;
 			}
-			void start;
 			// Quoted identifiers were already checked above; strip them so their words are not re-matched as bare SQL.
 			bare += " ";
 		} else if (ch === "-" && (text[i + 1] ?? "") === "-") {

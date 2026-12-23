@@ -213,7 +213,7 @@ describe("the counter gate (XFD-24)", () => {
 		expect(await readInfoMemory(base)).toBeNull();
 		expect(await readInfoMemory({ ...base, info: () => Promise.reject(new Error("down")) })).toBeNull();
 		expect(await readInfoMemory({ ...base, info: () => new Promise(() => {}) }, 5)).toBeNull();
-		expect(await readInfoMemory({ ...base, info: "not-a-function" } as unknown as typeof base & { info: string })).toBeNull();
+		expect(await readInfoMemory({ ...base, info: "not-a-function" } as unknown as Parameters<typeof readInfoMemory>[0])).toBeNull();
 		expect(await readInfoMemory({ ...base, info: async () => PLAIN })).toBe(PLAIN);
 	});
 });

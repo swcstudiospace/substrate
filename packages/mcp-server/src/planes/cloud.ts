@@ -91,7 +91,6 @@ export async function readPlaced<T>(input: { dataClass: DataClass; plane: CloudP
 	if (route.stores[0] === plane.store) {
 		const answer = await input.cloud();
 		if (answer.ok) return answer.value;
-		plane.revive();
 	} else if (state !== "ok") plane.revive();
 	return input.local();
 }
