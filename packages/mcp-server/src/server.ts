@@ -317,13 +317,13 @@ const RECONCILE_MAX_BODY_BYTES = 4096;
 const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 + 2_500);
 
 /** How long a request may take to arrive: its headers, then the whole request. Bounds a slow client, not a response. */
+const HEADERS_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 120_000;
+
 /** One stderr line for a caught cause: redacted, newline-flattened and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
 export function stderrCause(cause: unknown): string {
 	return redact(String(cause)).replace(/[\r\n]+/g, " ").slice(0, 200);
 }
-
-const HEADERS_TIMEOUT_MS = 30_000;
-const REQUEST_TIMEOUT_MS = 120_000;
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };

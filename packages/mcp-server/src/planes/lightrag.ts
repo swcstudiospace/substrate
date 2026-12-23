@@ -828,13 +828,14 @@ function readPipeline(body: unknown): PipelineReading {
 	if (body === null || typeof body !== "object" || Array.isArray(body)) return { kind: "unknown" };
 	const record = body as Record<string, unknown>;
 	if (record.recovery_required === true) {
-		const message =
+		const raw =
 			typeof record.recovery_message === "string" && record.recovery_message.length > 0
 				? record.recovery_message
 				: typeof record.recovery_kind === "string" && record.recovery_kind.length > 0
 					? record.recovery_kind
 					: "unspecified";
-		return { kind: "recovery", message };
+		// Redact here, where the untrusted message enters, not only at interpolation: no caller of readPipeline can receive the raw recovery_message.
+		return { kind: "recovery", message: redact(raw).slice(0, 200) };
 	}
 	if (typeof record.busy === "boolean") {
 		const pending = typeof record.pending_enqueues === "number" && record.pending_enqueues > 0;

@@ -39,12 +39,16 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 	const attempts = options.attempts === 1 ? 1 : 2;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		const timeout = base * 2 ** attempt;
-		const started = Date.now();
+		const started = performance.now();
 		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
-		const elapsed = Date.now() - started;
+		const elapsed = performance.now() - started;
 		const code = (result.error as { code?: string } | undefined)?.code;
-		// Our timeout kill lands at ~the deadline; an external/OOM SIGKILL lands well before it. Some runtimes (Bun) surface a timeout only as that signal with no error code, so elapsed time is the discriminator: signal-only counts as a timeout only if the child ran ~the full attempt window. An early SIGKILL is a distinct killed failure below, never retried as a timeout.
-		const timedOut = code === "ETIMEDOUT" || (result.status === null && result.signal === "SIGKILL" && elapsed >= timeout * 0.9);
+		// Our timeout kill lands at the deadline. Node reports it as ETIMEDOUT; Bun can instead surface only a bare SIGKILL, or status/signal both null with no error. That last shape, at the deadline, is a timeout too, not the spawn failure below. Count a kill as ours only within timer/clock granularity of the deadline (1% of the window, capped): an external/OOM SIGKILL materially before it (e.g. at 1.9 s of a 2 s attempt) is the distinct killed failure below, never retried as a timeout. A null/null result well before the deadline stays a spawn failure.
+		const slackMs = Math.min(25, Math.max(5, timeout * 0.01));
+		const atDeadline = elapsed >= timeout - slackMs;
+		const timedOut =
+			code === "ETIMEDOUT" ||
+			(atDeadline && result.status === null && (result.signal === "SIGKILL" || (result.signal === null && code === undefined)));
 		if (timedOut) continue;
 		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo.
 		if (code !== undefined || (result.status === null && result.signal === null)) {

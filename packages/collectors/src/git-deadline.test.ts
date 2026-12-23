@@ -100,6 +100,23 @@ describe("git deadlines", () => {
 		}
 	});
 
+	test("a git killed by SIGKILL just before the deadline is a distinct killed failure, not a timeout, and is not retried", () => {
+		const killBin = mkdtempSync(join(tmpdir(), "ut-killed-late-git-"));
+		try {
+			// Killed at 1.9 s of a 2 s attempt: inside the old 90% window, so this pins that a near-deadline external kill is not mislabelled timedOut and retried at 4 s.
+			writeFileSync(join(killBin, "git"), `#!/bin/sh\necho x >> "${killBin}/count"\nsleep 1.9\nkill -9 $$\n`);
+			chmodSync(join(killBin, "git"), 0o755);
+			const module = join(import.meta.dir, "git-context.ts");
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 2_000 }); console.log(r.timedOut, r.status, r.error, r.signal);`], {
+				env: { ...process.env, PATH: `${killBin}:${process.env.PATH ?? ""}` },
+			});
+			expect(child.stdout.toString().trim()).toBe("false null killed:SIGKILL SIGKILL");
+			expect(readFileSync(join(killBin, "count"), "utf8")).toBe("x\n");
+		} finally {
+			rmSync(killBin, { recursive: true, force: true });
+		}
+	}, 30_000);
+
 	test("boundedGit kills a TERM-ignoring git instead of hanging on it", () => {
 		const hangBin = mkdtempSync(join(tmpdir(), "ut-hang-git-"));
 		try {
