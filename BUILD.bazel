@@ -18,6 +18,8 @@ py_test(
 # The tree the wrapper-first Bun targets run: the whole repository.
 # Bazel has no Bun ruleset and rules_js does not consume bun.lock, so the
 # Bun suites are wrapped, not re-platformed — see docs/bazel.md.
+# `glob` stops at package boundaries, so bun_tree is the root glob plus each
+# other package's own `bun_tree_part`. A new BUILD file must be added here.
 filegroup(
     name = "bun_tree",
     srcs = glob(

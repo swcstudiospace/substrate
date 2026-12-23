@@ -90,7 +90,8 @@ lockfile is stale.
 runner named by the `CI_RUNNER` variable. It checks out with `persist-credentials: false`, sets up Bazel with
 a pinned `bazel-contrib/setup-bazel` and the same Bun as `ci.yml`, checks the lockfile, then runs
 `bazel build //... --config=ci` and `bazel test //... --config=ci --test_env=PATH` (the wrapped suites find
-`bun` on `PATH`). The `ci` config limits local test jobs to 3. Actions are pinned to full commit SHAs. The
+`bun` on `PATH`), with `--local_test_jobs=3`. A committed `user.bazelrc` or tracked symlink fails the job
+before Bazel starts, and only pushes to `main` save caches. Actions are pinned to full commit SHAs. The
 legacy CI workflow still runs beside it.
 
 ## Status

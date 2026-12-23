@@ -19,17 +19,37 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
+    # The wrapped Bun suites run the pull request's own code and are not hermetic. That is why fork
+    # pull requests are skipped above; the CI_RUNNER pool (and GitHub-hosted runners) give every job a
+    # fresh, single-use VM, so nothing a job writes reaches the next one.
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # .bazelrc try-imports user.bazelrc for personal overrides; a committed one would change every
+      # Bazel command here, and a tracked symlink would let the suites' copy pull in files from outside
+      # the checkout. Both are refused before Bazel starts.
+      - name: Refuse a committed user.bazelrc or symlink
+        run: |
+          set -euo pipefail
+          if [ -n "$(git ls-files | awk 'tolower($0) == "user.bazelrc"')" ]; then
+            echo "::error file=user.bazelrc::user.bazelrc is personal and must not be committed."
+            exit 1
+          fi
+          if git ls-files -s | grep -q '^120000 '; then
+            echo "::error::Tracked symlinks are not allowed while the Bazel suites copy the tree."
+            exit 1
+          fi
+
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
+          # Only trusted pushes to main write caches; pull requests restore them and never save.
+          cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
       # The Bun suite targets are not hermetic: bazel/run_bun_suite.sh runs the
       # repository's own runner, so the runner needs the same Bun as ci.yml.
@@ -51,7 +71,7 @@ jobs:
         run: bazel build //... --config=ci
 
       - name: Test
-        run: bazel test //... --config=ci --test_env=PATH
+        run: bazel test //... --config=ci --local_test_jobs=3 --test_env=PATH
 
       # A convenience copy only: artifact storage being full must not fail the build.
       - name: Keep the resolved lockfile

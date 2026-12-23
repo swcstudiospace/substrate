@@ -12,7 +12,7 @@ set -euo pipefail
 SCOPE="${1:?package directory required (e.g. packages/cli)}"
 
 if ! command -v bun >/dev/null 2>&1; then
-  for d in "$HOME/.bun/bin" /usr/local/bin /data/dev/bun/bin; do
+  for d in "${HOME:-}/.bun/bin" /usr/local/bin /data/dev/bun/bin; do
     if [[ -x "$d/bun" ]]; then
       export PATH="$d:$PATH"
       break
