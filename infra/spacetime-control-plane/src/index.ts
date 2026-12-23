@@ -401,6 +401,7 @@ export const askHitl = spacetimedb.reducer(
   { dispatch_id: t.string(), question: t.string() },
   (ctx, { dispatch_id, question }) => {
     requireOperator(ctx);
+    if (question === '') throw new SenderError('a HITL question cannot be empty');
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'hitl_wait', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -433,6 +434,7 @@ export const completeDispatch = spacetimedb.reducer(
   { dispatch_id: t.string(), outcome: t.string() },
   (ctx, { dispatch_id, outcome }) => {
     requireOperator(ctx);
+    if (outcome === '') throw new SenderError('a completion needs an outcome');
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running'], 'completed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -448,6 +450,7 @@ export const failDispatch = spacetimedb.reducer(
   { dispatch_id: t.string(), reason: t.string() },
   (ctx, { dispatch_id, reason }) => {
     requireOperator(ctx);
+    if (reason === '') throw new SenderError('a failure needs a reason');
     const row = mustDispatch(ctx, dispatch_id);
     mustTransition(row, ['running', 'hitl_wait'], 'failed', dispatch_id);
     ctx.db.cpDispatch.dispatch_id.update({
@@ -562,6 +565,8 @@ export const bindConnector = spacetimedb.reducer(
         external_id,
         thread_id,
         state: 'bound',
+        // A rebind after unbind is a new binding.
+        bound_at: existing.state === 'unbound' ? ctx.timestamp : existing.bound_at,
         updated_at: ctx.timestamp,
       });
       return;

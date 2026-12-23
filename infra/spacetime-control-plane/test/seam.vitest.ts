@@ -13,6 +13,9 @@ import spacetimedb, {
   registerSession,
   closeSession,
   bindConnector,
+  unbindConnector,
+  completeDispatch,
+  failDispatch,
   openDispatch,
   claimDispatch,
   startDispatch,
@@ -150,6 +153,24 @@ test('a closed session stays closed, a binding moves only after unbind, and the 
   assert.throws(() => bind('e2', 't1'), /unbind it first/);
   assert.throws(() => bind('e1', 't2'), /unbind it first/);
   assert.throws(() => tx((ctx) => setBridgeUrl(ctx, { url: 'https://user:pass@bridge.invalid/seam' })), /without credentials/);
+});
+
+test('a question, outcome or reason cannot be empty, and a rebind restarts bound_at', () => {
+  session('s-empty');
+  dispatch('d-empty', 's-empty');
+  tx((ctx) => claimDispatch(ctx, { dispatch_id: 'd-empty', claimed_by: 'seat' }));
+  tx((ctx) => startDispatch(ctx, { dispatch_id: 'd-empty' }));
+  assert.throws(() => tx((ctx) => askHitl(ctx, { dispatch_id: 'd-empty', question: '' })), /cannot be empty/);
+  assert.throws(() => tx((ctx) => completeDispatch(ctx, { dispatch_id: 'd-empty', outcome: '' })), /needs an outcome/);
+  assert.throws(() => tx((ctx) => failDispatch(ctx, { dispatch_id: 'd-empty', reason: '' })), /needs a reason/);
+  const bind = () => tx((ctx) => bindConnector(ctx, { binding_id: 'b-time', connector: 'duet', source: 'duet', external_id: 'e', thread_id: 't' }));
+  const boundAt = () => tx((ctx) => ctx.db.cpConnectorBinding.binding_id.find('b-time'))?.bound_at.microsSinceUnixEpoch;
+  bind();
+  const first = boundAt();
+  tx((ctx) => unbindConnector(ctx, { binding_id: 'b-time' }));
+  advance(60);
+  bind();
+  assert.notEqual(boundAt(), first);
 });
 
 test('only the enumerated seam kinds are accepted', () => {
