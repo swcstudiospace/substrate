@@ -61,7 +61,7 @@ function derivedBankFor(surface: string, config: Pick<HindsightConfig, "bankPref
 	return surface === "shared" ? null : bankForSurface(config, surface);
 }
 
-/** Parse the registry JSON defensively: malformed rows fail closed to empty, never thrown. Duplicate/conflicting rows are preserved so drift reporting can localize them; accessors still deny duplicates (exactly-one match + derived equality). */
+/** Parse the registry JSON defensively: malformed rows are skipped individually (never thrown), preserving the rest so drift reporting localizes the bad row and accessors deny the affected surface (no row => no match). Duplicate/conflicting rows are preserved so drift reporting can localize them; accessors still deny duplicates (exactly-one match + derived equality). */
 export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	const empty: SpaceRegistry = { version: 1, mappings: [] };
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !("mappings" in raw)) return empty;
@@ -71,14 +71,16 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 	if (!Array.isArray(rows)) return empty;
 	const mappings: SpaceMapping[] = [];
 	for (const row of rows) {
-		if (row === null || typeof row !== "object" || Array.isArray(row)) return empty;
-		if (!("surface" in row) || !("space" in row) || !("bank" in row)) return empty;
+		// Skip malformed rows individually: one bad row denies only its own surface (no row => no match),
+		// instead of emptying the whole registry and reporting every surface unmapped.
+		if (row === null || typeof row !== "object" || Array.isArray(row)) continue;
+		if (!("surface" in row) || !("space" in row) || !("bank" in row)) continue;
 		const surface = stringOrNull(row.surface);
 		const space = stringOrNull(row.space);
 		const bank = row.bank === null ? null : stringOrNull(row.bank);
 		// A present bank must be null or a non-empty string; a non-string bank is malformed, never coerced to null.
-		if (row.bank !== null && bank === null) return empty;
-		if (surface === null || space === null) return empty;
+		if (row.bank !== null && bank === null) continue;
+		if (surface === null || space === null) continue;
 		// Duplicates are preserved for driftReport localization; spaceForBank/canAccessSpace deny non-unique matches.
 		mappings.push({ surface, bank, space });
 	}
@@ -88,15 +90,19 @@ export function parseSpaceRegistry(raw: unknown): SpaceRegistry {
 /** The registry the code derives today from the surface list: `sub-<surface>` bank and space per surface, plus shared. */
 export function derivedRegistry(surfaces: readonly string[], config: Pick<HindsightConfig, "bankPrefix">): SpaceRegistry {
 	const mappings: SpaceMapping[] = [];
+	const seen = new Set<string>();
 	for (const surface of surfaces) {
 		// `shared` is the special row pushed below (bank null, space SHARED_SPACE); never also derive a
 		// `sub-shared` bank/space row for it, or the registry would carry the shared surface twice.
-		if (surface === "shared") continue;
+		if (surface === "shared" || seen.has(surface)) continue;
 		const space = spaceForSurface(surface);
 		if (space === null) continue;
+		seen.add(surface);
 		mappings.push({ surface, bank: bankForSurface(config, surface), space });
 	}
-	mappings.push({ surface: "shared", bank: null, space: SHARED_SPACE });
+	// Only append shared when at least one derived row (or `shared` itself) is in scope: an empty
+	// deployment derives an empty registry, not a lone shared row driftReport would demand.
+	if (mappings.length > 0 || surfaces.includes("shared")) mappings.push({ surface: "shared", bank: null, space: SHARED_SPACE });
 	return { version: 1, mappings };
 }
 

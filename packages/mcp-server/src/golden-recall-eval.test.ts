@@ -117,15 +117,24 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.findings).toEqual([]);
 	});
 
-	test("a baselined plane never queried is probed: a down leg is listed skipped, a healthy leg is not", async () => {
+	test("a baselined plane never queried is probed with a fixture query: a down leg is listed skipped, a healthy leg is not", async () => {
+		const fixtures = [{ query: "deploy freeze policy", expected: { index: ["idx-deploy-freeze"] } }];
 		const down: GoldenPlanePort = { topIds: async (plane) => { if (plane === "lightrag") throw new Error("twin leg down"); return []; } };
-		const downReport = await evaluateGoldenRecall(down, { lightrag: 2 }, []);
+		const downReport = await evaluateGoldenRecall(down, { lightrag: 2 }, fixtures);
 		expect(downReport.skippedPlanes).toEqual(["lightrag"]);
 		expect(downReport.findings).toEqual([]);
-		const healthyReport = await evaluateGoldenRecall(portServing(() => []), { lightrag: 2 }, []);
+		const healthyReport = await evaluateGoldenRecall(portServing(() => []), { lightrag: 2 }, fixtures);
 		expect(healthyReport.skippedPlanes).toEqual([]);
 		expect(healthyReport.findings).toEqual([]);
 		expect(healthyReport.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 0, queries: 0 });
+	});
+
+	test("F-8: with no fixtures there is no probe query, so the port is never called with an empty query", async () => {
+		let calls = 0;
+		const port: GoldenPlanePort = { topIds: async () => { calls += 1; throw new Error("must not be probed"); } };
+		const report = await evaluateGoldenRecall(port, { lightrag: 2 }, []);
+		expect(calls).toBe(0);
+		expect(report.skippedPlanes).toEqual([]);
 	});
 
 	test("a baselined plane that was never queried manufactures no regression finding", async () => {

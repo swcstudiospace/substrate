@@ -178,8 +178,12 @@ export async function evaluateGoldenRecall(
 	for (const plane of GOLDEN_PLANES) {
 		const tally = tallies.get(plane);
 		if (tally === undefined || skipped.has(plane) || tally.queries !== 0 || baseline[plane] === undefined) continue;
+		// No fixture query to probe with: skip rather than calling the port with an empty query,
+		// which ports are not contracted to handle (a healthy plane could read as down).
+		const probeQuery = fixtures[0]?.query;
+		if (probeQuery === undefined || probeQuery === "") continue;
 		try {
-			const ids = await topIdsWithin(port, plane, fixtures[0]?.query ?? "", effectiveTopK, timeoutMs);
+			const ids = await topIdsWithin(port, plane, probeQuery, effectiveTopK, timeoutMs);
 			if (!Array.isArray(ids)) throw new Error(`golden recall: plane ${plane} returned non-array ids`);
 		} catch {
 			skipped.add(plane);

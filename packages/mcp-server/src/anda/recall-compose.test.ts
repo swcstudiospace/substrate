@@ -554,12 +554,38 @@ describe("composeRecall persistence and identity", () => {
 			nexusRecall: async () => ({ ok: false, reason: "not-configured" }),
 			index: async () => [hit("index", "kept", "kept text", 0.3)],
 		});
-		// configured=false path: nexus port here reports not-configured; deadline 0 expires before any call.
 		const result = await composeRecall(
 			{ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { anda: 0 } },
-			deps,
+			{ ...deps, nexus: { ...deps.nexus, configured: false } },
 		);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "timed-out" });
+		// F-2: the F-3 not-configured contract wins for nexus/degradedReasons despite the expiry.
+		expect(result.nexus).toBe("not-configured");
+		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
+	});
+
+	test("F-3: a fresh survivor without an id preserves the stale hit's id", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			index: async () => [{ ...hit("index", "stale", "same text", 0.8), id: "idx-stale", lagMs: 2 * 86_400_000 }, hit("index", "fresh", "same text", 0.8)],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]?.id).toBe("idx-stale");
+		expect(result.hits[0]?.stale).toBe(true);
+	});
+
+	test("F-4: negative lags (finite and -Infinity, per-hit and plane) are fresh", async () => {
+		const { deps } = makeHarness({
+			withCache: false,
+			hindsight: async () => [
+				{ ...hit("hindsight", "neg", "negative lag", 0.8), lagMs: -5 },
+				{ ...hit("hindsight", "neginf", "negative infinity lag", 0.8), lagMs: Number.NEGATIVE_INFINITY },
+			],
+		});
+		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: Number.NEGATIVE_INFINITY } }, deps);
+		expect(result.hits.every((entry) => entry.stale === undefined)).toBe(true);
+		expect(result.hits.map((entry) => entry.score)).toEqual([0.8, 0.8]);
 	});
 
 	test("a not-configured nexus is not a failed anda plane", async () => {

@@ -91,27 +91,36 @@ export function exportRecallProvenance(sources: readonly RecallSourceRef[]): Rec
 		if (typeof source.text === "string" && source.text.length > RECALL_PROVENANCE_MAX_TEXT_CHARS) {
 			return { ok: false, reason: "oversize", detail: `source text exceeds the ${RECALL_PROVENANCE_MAX_TEXT_CHARS} char cap` };
 		}
+		if (typeof source.plane !== "string") {
+			return { ok: false, reason: "invalid", detail: "invalid plane: source plane must be a string" };
+		}
+		if (typeof source.id !== "string") {
+			return { ok: false, reason: "invalid", detail: "invalid id: source id must be a string" };
+		}
+		if (source.ref !== undefined && typeof source.ref !== "string") {
+			return { ok: false, reason: "invalid", detail: "invalid ref: source ref must be a string" };
+		}
 		const plane = boundedField(source.plane);
+		if (plane === null) {
+			return { ok: false, reason: "invalid", detail: "invalid plane: source plane is empty, oversize, whitespace-padded or redaction-altering" };
+		}
 		const id = boundedField(source.id);
-		if (plane === null || id === null) {
-			return { ok: false, reason: "invalid", detail: "every source needs a non-empty plane and id within the field cap" };
+		if (id === null) {
+			return { ok: false, reason: "invalid", detail: "invalid id: source id is empty, oversize, whitespace-padded or redaction-altering" };
 		}
 		if (typeof source.text !== "string") {
-			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash that redaction would not alter" };
+			return { ok: false, reason: "invalid", detail: "invalid text: every source needs non-empty text to hash that redaction would not alter" };
 		}
 		const redactedText = redact(source.text);
 		if (redactedText.trim() === "" || redactedText !== source.text) {
 			// Secret-bearing text is refused whole: hashing it would emit a deterministic hash enabling offline confirmation.
-			return { ok: false, reason: "invalid", detail: "every source needs non-empty text to hash that redaction would not alter" };
-		}
-		if (typeof source.plane !== "string" || typeof source.id !== "string" || (source.ref !== undefined && typeof source.ref !== "string")) {
-			return { ok: false, reason: "invalid", detail: "every source needs string plane, id and ref fields" };
+			return { ok: false, reason: "invalid", detail: "invalid text: every source needs non-empty text to hash that redaction would not alter" };
 		}
 		// A blank ref is absent (callers always emit the field, empty when unknown); only an overlong or redaction-altering ref refuses.
 		const rawRef = source.ref ?? "";
 		const refText = rawRef.trim();
 		if ((refText !== "" && rawRef !== refText) || refText.length > RECALL_PROVENANCE_MAX_FIELD_CHARS || redact(refText) !== refText) {
-			return { ok: false, reason: "invalid", detail: "a source ref exceeds the field cap" };
+			return { ok: false, reason: "invalid", detail: "invalid ref: source ref exceeds the field cap, is whitespace-padded or redaction-altering" };
 		}
 		const cleanRef: string | undefined = refText === "" ? undefined : refText;
 		out.push({ plane, id, ...(cleanRef !== undefined ? { ref: cleanRef } : {}), hash: recallContentHash(source.text) });
@@ -142,7 +151,7 @@ export function recallRefsOfHits(hits: readonly ProvenanceableHit[]): RecallSour
 			plane: hit.bank,
 			id: hit.id,
 			text: hit.text,
-			...(related !== undefined ? { ref: `${related.commit}:${related.source_path}` } : {}),
+			...(related !== undefined ? { ref: `${related.commit.trim()}:${related.source_path.trim()}` } : {}),
 		};
 	});
 }

@@ -22,6 +22,11 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(report.clean).toBe(true);
 	});
 
+	test("F-6: derivedRegistry dedups surfaces and derives no shared row for an empty deployment", () => {
+		expect(derivedRegistry([], config)).toEqual({ version: 1, mappings: [] });
+		expect(derivedRegistry(["omp", "omp"], config).mappings.map((row) => row.surface)).toEqual(["omp", "shared"]);
+	});
+
 	test("derivedRegistry never duplicates the shared row when surfaces include 'shared'", () => {
 		const derived = derivedRegistry(SURFACES, config);
 		expect(derivedRegistry([...SURFACES, "shared"], config)).toEqual(derived);
@@ -108,8 +113,12 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(parseSpaceRegistry({ mappings: [{ surface: 1 }, "junk", null] })).toEqual({ version: 1, mappings: [] });
 	});
 
-	test("F-8: a non-string bank fails closed to empty; duplicates are preserved for drift localization but deny access", () => {
+	test("F-8: a non-string bank skips only that row (rest preserved, its surface denied); duplicates are preserved for drift localization but deny access", () => {
 		expect(parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }] })).toEqual({ version: 1, mappings: [] });
+		const mixed = parseSpaceRegistry({ mappings: [{ surface: "omp", bank: 42, space: "sub-omp" }, { surface: "muse", bank: "sub-muse", space: "sub-muse" }] });
+		expect(mixed.mappings).toEqual([{ surface: "muse", bank: "sub-muse", space: "sub-muse" }]);
+		expect(canAccessSpace(mixed, "omp", "sub-omp")).toBe(false);
+		expect(canAccessSpace(mixed, "muse", "sub-muse")).toBe(true);
 		const dup = parseSpaceRegistry({
 			mappings: [
 				{ surface: "omp", bank: "sub-omp", space: "sub-omp" },

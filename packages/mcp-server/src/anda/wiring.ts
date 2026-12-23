@@ -64,9 +64,9 @@ export interface AndaWiringDeps {
 	submitMemo?: (memo: string) => Promise<string>;
 	/** The clock, ms since the epoch. */
 	now?: () => number;
-	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. */
+	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. A per-call value replaces this whole object (an explicit `{}` disables deps lag for that call; `undefined` falls back); no per-plane merge. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. */
+	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value replaces this whole object (an explicit `{}` disables deps deadlines for that call; `undefined` falls back); no per-plane merge. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 }
 
@@ -245,9 +245,9 @@ export class AndaWiring {
 		sources: AndaSearchSources;
 		/** Whether the composed run's row is written to `anda_recall_runs`. Absent or true: written (memory_search). False: a read only (the brief). */
 		persist?: boolean;
-		/** XFD-78: per-plane sync lag override for this composition (else the wiring deps' value). */
+		/** XFD-78: per-plane sync lag override for this composition (else the wiring deps' value). An explicit object — including `{}` — replaces the deps value whole-object with no per-plane merge; only `undefined` falls back to deps. */
 		planeLagMs?: Partial<Record<RecallSourceName, number>>;
-		/** XFD-72: per-plane deadlines override for this composition (else the wiring deps' value; absent is unbounded). */
+		/** XFD-72: per-plane deadlines override for this composition (else the wiring deps' value; absent is unbounded). An explicit object — including `{}` — replaces the deps value whole-object with no per-plane merge; only `undefined` falls back to deps. */
 		planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;

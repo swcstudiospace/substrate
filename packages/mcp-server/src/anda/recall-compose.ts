@@ -381,8 +381,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 				provenance: hit.provenance,
 			});
 		}
+	} else if (nexusUnconfigured) {
+		// F-3 contract wins over a deadline expiry: a missing nexus is `not-configured`, even when the
+		// anda deadline was already expired before any call (planeResults still records `timed-out`).
+		nexusStatus = "not-configured";
+		degradedReasons.push("nexus_unavailable");
 	} else if (nexusSettled.timedOut) {
-		// A deadline expiry is unavailability even for an unconfigured nexus: timeout takes precedence.
 		nexusStatus = "unavailable";
 		degradedReasons.push("nexus_unavailable");
 	} else {
@@ -433,10 +437,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 				: RECALL_STALE_LAG_MS;
 	const isStalePlane = (hit: SourceHit): boolean => {
 		if (staleLagMs === Number.POSITIVE_INFINITY) return false;
-		// A hit's finite (+Infinity included) lag wins; an unknown (NaN/-Infinity) per-hit lag falls through to the plane lag
-		// instead of shadowing it. A present-but-unknown lag with no usable fallback is stale, never silently fresh.
+		// A hit's finite (+Infinity included) lag wins; an unknown (NaN) per-hit lag falls through to the plane lag
+		// instead of shadowing it. Negative lags (including -Infinity) are nonsensical input, clamped to 0/fresh
+		// uniformly at either level. A present-but-unknown (NaN) lag with no usable fallback is stale, never silently fresh.
 		for (const lag of [hit.lagMs, input.planeLagMs?.[hit.source]]) {
-			if (lag === undefined || Number.isNaN(lag) || lag === Number.NEGATIVE_INFINITY) continue;
+			if (lag === undefined || Number.isNaN(lag)) continue;
+			if (lag < 0) return false;
 			return lag > staleLagMs;
 		}
 		return hit.lagMs !== undefined || input.planeLagMs?.[hit.source] !== undefined;
@@ -460,7 +466,9 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			if (existing.survivorStale && !stale) {
 				// Fresh duplicate survives over a stale first hit: its fields AND its own score win — the stale
 				// hit's halved score must not be re-attached to the fresh hit. Stale flag/other provenances propagate.
-				existing.hit = { ...effective };
+				// Preserve the prior hit's id when the fresh survivor carries none, so the only id is not lost
+				// (sources[] still lists every contributor).
+				existing.hit = { ...effective, ...(effective.id === undefined && existing.hit.id !== undefined ? { id: existing.hit.id } : {}) };
 				existing.survivorStale = false;
 			} else if (!existing.survivorStale && stale) {
 				// A stale duplicate never raises a fresh survivor's score.

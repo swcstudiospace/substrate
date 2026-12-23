@@ -37,8 +37,8 @@ function refusalReason(space: string): string | null {
 	if (space === SHARED_SPACE) return null;
 	if (!space.startsWith("sub-")) return `space ${space} is not a substrate space (must be sub-<surface> or sub-shared)`;
 	const suffix = space.slice("sub-".length);
-	// The shared space is only the exact SHARED_SPACE row above, never a derived sub-<surface> for surface "shared".
-	if (suffix === "shared" || spaceForSurface(suffix) !== space) return `space ${space} does not name a valid surface`;
+	// The shared space is only the exact SHARED_SPACE row accepted above (`space === SHARED_SPACE`).
+	if (spaceForSurface(suffix) !== space) return `space ${space} does not name a valid surface`;
 	return null;
 }
 
