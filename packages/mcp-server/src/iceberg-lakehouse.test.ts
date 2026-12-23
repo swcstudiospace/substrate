@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { main, parseArgs } from "../../../scripts/iceberg-lakehouse.ts";
 import { S3BlobStore } from "./blob-store-s3.ts";
 import { chainEvents, archiveOf } from "./iceberg-lakehouse-support.ts";
-import { exportRecallDay, ledgerPeriodsPort, restoreDrill, writePeriod } from "./iceberg-lakehouse.ts";
+import { chainParity, exportRecallDay, ledgerPeriodsPort, manifestRow, restoreDrill, writePeriod } from "./iceberg-lakehouse.ts";
 import { exportPeriod, manifestKey, verifyPeriod } from "./ledger-period-archive.ts";
 import { ClickHousePlane, createFakeClickHousePort } from "./planes/clickhouse.ts";
 import type { Row } from "./planes/iceberg-format.ts";
@@ -107,6 +107,25 @@ describe("restore drill (XFD-20)", () => {
 		s.bucket.map.set(`ledger-archive/blobs/${sha}`, kept);
 		await s.lake.append(LEDGER_EVENTS, "stray", [{ session_id: "x", ts: `${DAY}T05:00:00.000Z`, event_id: "stray", hash: "f", prev: "" }], COMMIT);
 		expect((await restoreDrill(s.lake, blobs)).failures).toEqual([`${DAY}: iceberg_events_unexpected`]);
+	});
+	test("a day split over two data files verifies whole, not one file at a time", async () => {
+		const s = await setup();
+		const verified = await verifyPeriod(s.archive, DAY);
+		if (!verified.ok) throw new Error("the period did not verify");
+		const rows = verified.value.events.map((event) => ({ session_id: event.session_id ?? "", ts: new Date(event.ts).toISOString(), event_id: event.id, hash: event.hash, prev: event.prev ?? "" }));
+		await s.lake.append(LEDGER_EVENTS, "events.half1", rows.slice(0, 2), COMMIT);
+		await s.lake.append(LEDGER_EVENTS, "events.half2", rows.slice(2), COMMIT);
+		await s.lake.append(LEDGER_PERIODS, `day.${DAY}`, [manifestRow(verified.value.manifest)], COMMIT);
+		expect((await restoreDrill(s.lake, s.archive.blobs)).failures).toEqual([]);
+	});
+	test("chain parity refuses a day or database that is not a plain identifier or YYYY-MM-DD, unsent", async () => {
+		let sent = 0;
+		const databend = { query: async () => {
+			sent++;
+			return { ok: true, rows: [{ n: 0 }] };
+		} };
+		for (const [database, day] of [["db", "2026-12-01' OR '1'='1"], ["db", "2026-02-30"], ["db;x", DAY]] as const) await expect(chainParity(databend as never, database, day)).rejects.toMatchObject({ rule: "unsupported" });
+		expect(sent).toBe(0);
 	});
 	test("an empty table is a failed drill, never a pass", async () => {
 		const s = await setup();

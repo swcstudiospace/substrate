@@ -359,8 +359,9 @@ export class Lakehouse {
 		}
 	}
 
-	private key(uri: string): string {
+	private key(uri: string, location?: string): string {
 		if (!uri.startsWith(this.root)) throw new IcebergError("unsupported", "a table object is outside the configured bucket");
+		if (location !== undefined && !uri.startsWith(`${location.replace(/\/+$/, "")}/`)) throw new IcebergError("unsupported", "a table object is outside the configured bucket");
 		const key = uri.slice(this.root.length);
 		let decoded: string;
 		try {
@@ -372,13 +373,13 @@ export class Lakehouse {
 		return key;
 	}
 
-	private async read(uri: string): Promise<Uint8Array> {
-		const key = this.key(uri);
+	private async read(uri: string, location?: string): Promise<Uint8Array> {
+		const key = this.key(uri, location);
 		return this.storage(async () => new Uint8Array(await this.store.file(key).arrayBuffer()));
 	}
 
-	private async write(uri: string, bytes: Uint8Array): Promise<void> {
-		const key = this.key(uri);
+	private async write(uri: string, bytes: Uint8Array, location?: string): Promise<void> {
+		const key = this.key(uri, location);
 		await this.storage(() => this.store.write(key, bytes));
 	}
 
@@ -389,6 +390,17 @@ export class Lakehouse {
 	}
 
 	private checked(table: IcebergTable, state: TableState): TableState {
+		// The table's own location prefix: inside the bucket, no dot segments, ending in the table's
+		// name. A catalog pointing the location at another prefix (e.g. the archive's) is refused
+		// before any object under it is read or written.
+		const locationKey = state.location.startsWith(this.root) ? state.location.slice(this.root.length) : null;
+		let decodedLocation: string | null = null;
+		try {
+			decodedLocation = locationKey === null ? null : decodeURIComponent(locationKey);
+		} catch {
+			decodedLocation = null;
+		}
+		if (decodedLocation === null || decodedLocation.split("/").some((segment) => segment === "." || segment === "..") || decodedLocation.split("/").at(-1) !== table.name) throw new IcebergError("unsupported", "a table object is outside the configured bucket");
 		const problem = schemaDiffProblem(state.columns, table.columns) ?? (state.columns.length === table.columns.length ? null : "this release adds a column the live table does not have yet");
 		if (problem !== null) throw new IcebergError("schema", `the live ${table.name} table does not match this release: ${problem}`);
 		return state;
@@ -401,13 +413,13 @@ export class Lakehouse {
 		return snapshot;
 	}
 
-	private async manifests(snapshot: Snapshot): Promise<AvroRecord[]> {
-		return decodeAvro(await this.read(snapshot.manifestList));
+	private async manifests(snapshot: Snapshot, location: string): Promise<AvroRecord[]> {
+		return decodeAvro(await this.read(snapshot.manifestList, location));
 	}
 
-	private async filesOf(manifest: AvroRecord): Promise<DataFile[]> {
+	private async filesOf(manifest: AvroRecord, location: string): Promise<DataFile[]> {
 		if (Number(manifest["517"] ?? 0) !== 0) throw new IcebergError("unsupported", "the table has delete files, which the substrate never writes");
-		const entries = decodeAvro(await this.read(String(manifest["500"])));
+		const entries = decodeAvro(await this.read(String(manifest["500"]), location));
 		return entries
 			.filter((entry) => entry["0"] !== DELETED)
 			.map((entry) => {
@@ -419,18 +431,18 @@ export class Lakehouse {
 	private async liveFiles(state: TableState): Promise<DataFile[]> {
 		const snapshot = this.snapshotOf(state);
 		const files: DataFile[] = [];
-		if (snapshot !== null) for (const manifest of await this.manifests(snapshot)) files.push(...(await this.filesOf(manifest)));
+		if (snapshot !== null) for (const manifest of await this.manifests(snapshot, state.location)) files.push(...(await this.filesOf(manifest, state.location)));
 		return files;
 	}
 
 	/** The current snapshot's rows, one data file at a time. A batch is never split over two files. */
 	async *batches(table: IcebergTable): AsyncGenerator<Row[]> {
 		const state = await this.table(table);
-		if (state !== null) for (const file of await this.liveFiles(state)) yield await this.rowsOf(table, file);
+		if (state !== null) for (const file of await this.liveFiles(state)) yield await this.rowsOf(table, file, state.location);
 	}
 
-	private async rowsOf(table: IcebergTable, file: DataFile): Promise<Row[]> {
-		const rows = decodeParquet(table.columns, await this.read(file.path));
+	private async rowsOf(table: IcebergTable, file: DataFile, location: string): Promise<Row[]> {
+		const rows = decodeParquet(table.columns, await this.read(file.path, location));
 		if (rows.length !== file.rows) throw new IcebergError("unsupported", `a data file of ${table.name} holds ${rows.length} rows where its manifest records ${file.rows}`);
 		return rows;
 	}
@@ -455,7 +467,7 @@ export class Lakehouse {
 		await this.commitSnapshot(table, state, {
 			operation: "append",
 			entries: [{ status: ADDED, record: added }],
-			carried: parent === null ? [] : await this.manifests(parent),
+			carried: parent === null ? [] : await this.manifests(parent, state.location),
 			properties: { [batchProperty(key)]: digest },
 		});
 		return { state: "committed", rows: rows.length };
@@ -463,7 +475,7 @@ export class Lakehouse {
 
 	private async putDataFile(state: TableState, rows: number, bytes: Uint8Array): Promise<AvroRecord> {
 		const path = `${state.location}/data/${randomUUID()}.parquet`;
-		await this.write(path, bytes);
+		await this.write(path, bytes, state.location);
 		return { "134": 0, "100": path, "101": "PARQUET", "102": {}, "103": rows, "104": bytes.byteLength };
 	}
 
@@ -483,7 +495,7 @@ export class Lakehouse {
 		const entries = change.entries.map(({ status, record, from }) => ({ "0": status, "1": status === ADDED ? BigInt(id) : from?.snapshotId, "3": from?.sequence ?? null, "4": from?.fileSequence ?? null, "2": record }));
 		const manifest = encodeAvro(MANIFEST_ENTRY, entries, { schema: JSON.stringify(schemaJson(state.columns, state.schemaId)), "schema-id": String(state.schemaId), "partition-spec": "[]", "partition-spec-id": "0", "format-version": "2", content: "data" });
 		const manifestPath = `${state.location}/metadata/${randomUUID()}-m0.avro`;
-		await this.write(manifestPath, manifest);
+		await this.write(manifestPath, manifest, state.location);
 		const oldest = change.entries.reduce((min, { from }) => Math.min(min, from === undefined ? sequence : Number(from.sequence)), sequence);
 		const listed: AvroRecord = {
 			"500": manifestPath,
@@ -503,7 +515,8 @@ export class Lakehouse {
 			"519": null,
 		};
 		const listPath = `${state.location}/metadata/snap-${id}-${randomUUID()}.avro`;
-		await this.write(listPath, encodeAvro(MANIFEST_FILE, [...change.carried, listed], { "snapshot-id": id, "parent-snapshot-id": state.currentId ?? "-1", "sequence-number": String(sequence), "format-version": "2" }));
+		// No parent on the first snapshot: "-1" is not a valid snapshot id other engines can link to.
+		await this.write(listPath, encodeAvro(MANIFEST_FILE, [...change.carried, listed], { "snapshot-id": id, ...(state.currentId === null ? {} : { "parent-snapshot-id": state.currentId }), "sequence-number": String(sequence), "format-version": "2" }), state.location);
 		const carriedRows = change.carried.reduce((sum, m) => sum + Number(m["512"]) + Number(m["513"]), 0);
 		const carriedFiles = change.carried.reduce((sum, m) => sum + Number(m["504"]) + Number(m["505"]), 0);
 		const snapshot = {
@@ -565,9 +578,9 @@ export class Lakehouse {
 			const seen = new Set<string>();
 			for (const snapshot of snapshots) {
 				seen.add(snapshot.manifestList);
-				for (const manifest of await this.manifests(snapshot)) {
+				for (const manifest of await this.manifests(snapshot, state.location)) {
 					const path = String(manifest["500"]);
-					const files = manifestFiles.get(path) ?? (await this.filesOf(manifest)).map((file) => file.path);
+					const files = manifestFiles.get(path) ?? (await this.filesOf(manifest, state.location)).map((file) => file.path);
 					manifestFiles.set(path, files);
 					for (const each of [path, ...files]) seen.add(each);
 				}
@@ -588,7 +601,7 @@ export class Lakehouse {
 			const picked = new Set(plan.compact);
 			if (state === null || files.filter(({ path }) => picked.has(path)).length !== picked.size) throw new IcebergError("conflict", `another writer changed ${table.name} first; nothing was committed, run again`);
 			const rows: Row[] = [];
-			for (const file of files) if (picked.has(file.path)) for (const row of await this.rowsOf(table, file)) rows.push(row);
+			for (const file of files) if (picked.has(file.path)) for (const row of await this.rowsOf(table, file, state.location)) rows.push(row);
 			const merged = await this.putDataFile(state, rows.length, encodeParquet(table.columns, rows));
 			await this.commitSnapshot(table, state, {
 				operation: "replace",

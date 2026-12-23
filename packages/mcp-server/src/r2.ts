@@ -136,10 +136,13 @@ export function lockHolds(rule: LockRule, key: string, writtenMs: number, nowMs:
 export function r2RetentionProbe(settings: R2Settings, bucket: string, prefix: string, deps: { readonly fetchImpl?: typeof fetch | undefined; readonly now?: (() => number) | undefined } = {}): (manifest: ArchiveManifest) => Promise<boolean> {
 	const host = R2_HOST.exec(new URL(settings.endpoint).hostname);
 	const base = prefix === "" || prefix.endsWith("/") ? prefix : `${prefix}/`;
-	// Shared only while in flight, then cleared on success or failure: the probe outlives gate checks, so a cached
-	// result would honour the first fetch's rules (or a transient failure) until restart instead of refetching.
+	// Fetched once per TTL window and shared while in flight: a TTL gate check probes once per expiring
+	// period, so refetching every time would spend one Cloudflare call per day. A failure is not cached.
+	const RULES_TTL_MS = 60_000;
+	let cached: { readonly rules: readonly LockRule[]; readonly at: number } | null = null;
 	let rulesPromise: Promise<readonly LockRule[]> | null = null;
 	const loadRules = (): Promise<readonly LockRule[]> => {
+		if (cached !== null && (deps.now ?? Date.now)() - cached.at < RULES_TTL_MS) return Promise.resolve(cached.rules);
 		if (rulesPromise !== null) return rulesPromise;
 		rulesPromise = (async () => {
 			if (host === null || settings.apiToken === null) throw new Error("the bucket's lock rules cannot be read: SUBSTRATE_R2_ENDPOINT must be an R2 account endpoint and SUBSTRATE_R2_API_TOKEN set");
@@ -149,7 +152,9 @@ export function r2RetentionProbe(settings: R2Settings, bucket: string, prefix: s
 			if (!response.ok) throw new Error(`the bucket's lock rules could not be read: http ${response.status}`);
 			const answer = LockAnswerSchema.safeParse(await response.json());
 			if (!answer.success) throw new Error("the bucket's lock rules answer is not readable");
-			return answer.data.result.rules ?? [];
+			const rules = answer.data.result.rules ?? [];
+			cached = { rules, at: (deps.now ?? Date.now)() };
+			return rules;
 		})();
 		return rulesPromise;
 	};

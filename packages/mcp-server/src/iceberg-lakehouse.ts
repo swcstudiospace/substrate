@@ -103,10 +103,12 @@ export interface ChainParity {
 }
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** One UTC day of the warehouse's `wh_events` against the Iceberg copy, both read by Databend. Null when Databend did not answer. */
 export async function chainParity(databend: Pick<DatabendClient, "query">, database: string, day: string): Promise<ChainParity | null> {
-	if (!IDENTIFIER.test(database) || Number.isNaN(dayStartMs(day))) throw new IcebergError("unsupported", "the parity check needs a database identifier and a UTC day");
+	const start = dayStartMs(day);
+	if (!IDENTIFIER.test(database) || !DAY_RE.test(day) || Number.isNaN(start) || new Date(start).toISOString().slice(0, 10) !== day) throw new IcebergError("unsupported", "the parity check needs a database identifier and a UTC day");
 	const of = (table: string): string => `(SELECT session_id, ts, event_id, hash, prev FROM ${table} WHERE ts >= to_timestamp('${day} 00:00:00') AND ts < add_days(to_timestamp('${day} 00:00:00'), 1)) AS day_events`;
 	const [local, iceberg] = [of(`${database}.wh_events`), of(DATABEND_LEDGER_EVENTS)];
 	const one = async (sql: string): Promise<number | null> => {
@@ -201,27 +203,34 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 			digests.set(period, chainDigest(verified.value.events.map((event) => ({ ts: instant(event.ts), id: event.id, hash: event.hash }))));
 		}
 	});
-	const compared = new Set<string>();
+	// Accumulate a whole day across every data file before comparing: compaction carry or any split of a
+	// day over several files (one batches() entry per file) must not mismatch the full-day digest.
+	const seen = new Map<string, { ts: string; id: string; hash: string }[]>();
 	await timed("compare the Iceberg events", async () => {
 		for await (const rows of lake.batches(LEDGER_EVENTS)) {
-			const days = Map.groupBy(rows, (row) => String(row.ts).slice(0, 10));
-			for (const [day, of] of days) {
+			for (const row of rows) {
+				const day = String(row.ts).slice(0, 10);
 				// A day with events and no period row is a write that has not finished; it is not part of the index.
-				if (!index.has(manifestKey(day))) continue;
-				const expected = digests.get(day);
-				if (expected === undefined) {
-					// Its blob did not verify, which is already listed, or an earlier file held the whole day.
-					if (compared.has(day)) failures.push(`${day}: iceberg_events_unexpected`);
-					continue;
-				}
-				digests.delete(day);
-				compared.add(day);
-				if (chainDigest(of.map((row) => ({ ts: String(row.ts), id: String(row.event_id), hash: String(row.hash) }))) !== expected) failures.push(`${day}: iceberg_events_mismatch`);
+				// A day whose blob did not verify is already listed; its events are not compared again.
+				if (!index.has(manifestKey(day)) || !digests.has(day)) continue;
+				const got = seen.get(day) ?? [];
+				got.push({ ts: String(row.ts), id: String(row.event_id), hash: String(row.hash) });
+				seen.set(day, got);
 			}
 		}
-		// A verified zero-event day writes no ledger_events batch, so its digest has nothing to clear it.
+		// A verified zero-event day writes no ledger_events batch, so it has nothing to compare.
 		for (const day of zeroDays) digests.delete(day);
-		for (const day of digests.keys()) failures.push(`${day}: iceberg_events_missing`);
+		for (const [day, expected] of digests) {
+			const manifest = index.get(manifestKey(day));
+			const got = seen.get(day) ?? [];
+			if (got.length === 0) {
+				failures.push(`${day}: iceberg_events_missing`);
+			} else if (manifest !== undefined && got.length !== manifest.count) {
+				failures.push(`${day}: iceberg_events_unexpected`);
+			} else if (chainDigest(got) !== expected) {
+				failures.push(`${day}: iceberg_events_mismatch`);
+			}
+		}
 	});
 	if (index.size === 0) failures.push("no period is in the table");
 	return { periods: index.size, events, failures, timings, index };

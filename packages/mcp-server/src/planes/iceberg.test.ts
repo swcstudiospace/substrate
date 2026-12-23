@@ -83,6 +83,16 @@ describe("append", () => {
 		expect(snapshots(server)).toHaveLength(2);
 		expect(await all(lake)).toEqual([...rowsFor(1), ...rowsFor(2)]);
 	});
+	test("the first snapshot's manifest list names no parent; the second names the first", async () => {
+		const { lake, bucket } = setup();
+		await lake.append(LEDGER_EVENTS, "a", rowsFor(1), COMMIT);
+		await lake.append(LEDGER_EVENTS, "b", rowsFor(2), COMMIT);
+		const lists = [...bucket.map.entries()].filter(([key]) => key.includes("/snap-"));
+		expect(lists).toHaveLength(2);
+		const named = lists.filter(([, bytes]) => Buffer.from(bytes).includes("parent-snapshot-id"));
+		expect(named).toHaveLength(1);
+		expect(lists.every(([, bytes]) => !Buffer.from(bytes).includes("-1"))).toBe(true);
+	});
 	test("a plan creates no table and writes no object", async () => {
 		const { lake, server, bucket } = setup();
 		expect(await lake.append(LEDGER_EVENTS, "a", rowsFor(1), { commit: false })).toEqual({ state: "planned", rows: 2 });
@@ -112,7 +122,7 @@ describe("append", () => {
 		meta.schemas = schemas;
 		meta.location = "s3://elsewhere/t";
 		await expect(lake.append(LEDGER_EVENTS, "b", rowsFor(2), COMMIT)).rejects.toMatchObject({ rule: "unsupported" });
-		for (const location of ["s3://lake/../outside", "s3://lake/%2e%2e/outside", "s3://lake/%2E%2E/outside"]) {
+		for (const location of ["s3://lake/../outside", "s3://lake/%2e%2e/outside", "s3://lake/%2E%2E/outside", "s3://lake/ledger-archive", "s3://lake/ledger-archive/ledger_events/../blobs"]) {
 			meta.location = location;
 			await expect(lake.append(LEDGER_EVENTS, "b", rowsFor(2), COMMIT)).rejects.toMatchObject({ rule: "unsupported" });
 		}

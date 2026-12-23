@@ -167,7 +167,7 @@ describe("retention lock in the archive gate (XFD-18)", () => {
 		expect(await probe({ period: DAY, count: 1, first_seq: 1, last_seq: 1, sha256: "a", chain_head: "b", created_at: "2020-01-02T00:00:00Z" })).toBe(true);
 		expect(String(jurisdiction)).toBe("eu");
 	});
-	test("every probe call refetches the lock rules, so a cleared cache never honours the first fetch forever", async () => {
+	test("probe calls within one TTL window share one lock-rules fetch, not one per period", async () => {
 		let fetches = 0;
 		const probe = r2RetentionProbe(settings, BUCKET, "", {
 			fetchImpl: (async () => {
@@ -177,7 +177,7 @@ describe("retention lock in the archive gate (XFD-18)", () => {
 		});
 		const manifest = (period: string) => ({ period, count: 1, first_seq: 1, last_seq: 1, sha256: "a", chain_head: "b", created_at: "2020-01-02T00:00:00Z" });
 		expect([await probe(manifest(DAY)), await probe(manifest("2020-01-02"))]).toEqual([true, true]);
-		expect(fetches).toBe(2);
+		expect(fetches).toBe(1);
 	});
 });
 

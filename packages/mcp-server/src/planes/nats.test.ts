@@ -392,8 +392,8 @@ describe("the outbox status row", () => {
 });
 
 describe("natsConnectOptions", () => {
-	test("a token in userinfo becomes the token option, and the server string carries no credential", () => {
-		expect(natsConnectOptions("nats://s3cret@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], token: "s3cret" });
+	test("a username with no password stays a user credential, and the server string carries no credential", () => {
+		expect(natsConnectOptions("nats://fabric@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], user: "fabric" });
 	});
 
 	test("user and password in userinfo become the user and pass options", () => {
@@ -406,7 +406,7 @@ describe("natsConnectOptions", () => {
 	});
 
 	test("percent-encoded userinfo is decoded", () => {
-		expect(natsConnectOptions("nats://tok%40x@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], token: "tok@x" });
+		expect(natsConnectOptions("nats://user%40x@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], user: "user@x" });
 	});
 
 	test("a server string that does not parse passes through untouched", () => {

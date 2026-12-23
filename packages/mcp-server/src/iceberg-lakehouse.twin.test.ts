@@ -35,6 +35,8 @@ const COMMIT = { commit: true } as const;
 
 (LIVE ? describe : describe.skip)("the Iceberg twin", () => {
 	const run = `ut_${Date.now().toString(36)}`;
+	// `run` is interpolated as an identifier below; refuse anything that is not a plain identifier.
+	if (!/^ut_[a-z0-9]+$/.test(run)) throw new Error("the twin run namespace is not a plain identifier");
 	const store = LIVE ? createR2Client(defined(loadR2Settings({ SUBSTRATE_R2_ENDPOINT: S3_URL, SUBSTRATE_R2_ACCESS_KEY_ID: KEYS.access, SUBSTRATE_R2_SECRET_ACCESS_KEY: KEYS.secret })), BUCKET) : null;
 	const catalog = createRestCatalog({ url: CATALOG_URL ?? "", warehouse: null, namespace: run });
 	const clock = { ms: Date.now() };
@@ -81,16 +83,17 @@ const COMMIT = { commit: true } as const;
 		};
 		// The production names, pointed at this run's namespace.
 		const scoped: Pick<DatabendClient, "query"> = { query: (text, ms) => client.query(text.replaceAll(DATABEND_LEDGER_EVENTS, `${run}.${run}.ledger_events`), ms) };
+		const lit = (value: string): string => `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
 		await sql(`CREATE DATABASE ${run}`);
-		await sql(`CREATE CATALOG ${run} TYPE = ICEBERG CONNECTION = (TYPE = 'rest' ADDRESS = '${INNER_CATALOG}' WAREHOUSE = 's3://${BUCKET}/warehouse' "s3.endpoint" = '${INNER_S3}' "s3.access-key-id" = '${KEYS.access}' "s3.secret-access-key" = '${KEYS.secret}' "s3.region" = 'us-east-1')`);
+		await sql(`CREATE CATALOG ${run} TYPE = ICEBERG CONNECTION = (TYPE = 'rest' ADDRESS = ${lit(INNER_CATALOG)} WAREHOUSE = ${lit(`s3://${BUCKET}/warehouse`)} "s3.endpoint" = ${lit(INNER_S3)} "s3.access-key-id" = ${lit(KEYS.access)} "s3.secret-access-key" = ${lit(KEYS.secret)} "s3.region" = 'us-east-1')`);
 		try {
 			await sql(`CREATE TABLE ${run}.wh_events (event_id STRING, ts TIMESTAMP, session_id STRING, hash STRING, prev STRING)`);
-			const values = (day: string): string => defined(events.get(day)).map((e) => `('${e.id}', '${e.ts.replace("T", " ").replace("Z", "")}', '${e.session_id}', '${e.hash}', '${e.prev ?? ""}')`).join(", ");
+			const values = (day: string): string => defined(events.get(day)).map((e) => `(${lit(e.id)}, ${lit(e.ts.replace("T", " ").replace("Z", ""))}, ${lit(e.session_id)}, ${lit(e.hash)}, ${lit(e.prev ?? "")})`).join(", ");
 			await sql(`INSERT INTO ${run}.wh_events VALUES ${values(DAY)}`);
 			await sql(`INSERT INTO ${run}.wh_events VALUES ${values(NEXT)}`);
 			expect(await chainParity(scoped, run, DAY)).toEqual({ localRows: 250, icebergRows: 250, mismatched: 0, localBreaks: 0, icebergBreaks: 0, match: true });
 			// A changed hash on one side is found by both measures.
-			await sql(`UPDATE ${run}.wh_events SET hash = 'edited' WHERE event_id = '${DAY}-00010'`);
+			await sql(`UPDATE ${run}.wh_events SET hash = 'edited' WHERE event_id = ${lit(`${DAY}-00010`)}`);
 			expect(await chainParity(scoped, run, DAY)).toMatchObject({ mismatched: 1, localBreaks: 1, icebergBreaks: 0, match: false });
 			expect(await chainParity(scoped, run, NEXT)).toMatchObject({ match: true });
 		} finally {

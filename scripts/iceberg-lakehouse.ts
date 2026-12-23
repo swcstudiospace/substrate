@@ -97,7 +97,10 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	if (args === null) return done(2, "", USAGE);
 	try {
 		const settings = loadIcebergSettings(env);
-		if (settings.mode === "off" || settings.catalogUrl === null) return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
+		if (settings.mode === "off") return done(0, "SUBSTRATE_ICEBERG is off: nothing was opened\n");
+		// loadIcebergSettings already refuses shadow/enforce with no URL; fail closed here too rather
+		// than silently no-op if a settings value ever reaches this point without one.
+		if (settings.catalogUrl === null) return done(2, "", "SUBSTRATE_ICEBERG_CATALOG_URL is unset; the lakehouse needs a catalog URL\n");
 		const commit = settings.mode === "enforce";
 		const { r2, ledgerArchiveBucket: bucket, ledgerArchivePrefix } = loadFabricDataplaneSettings(env);
 		if (bucket === null) return done(2, "", "SUBSTRATE_LEDGER_ARCHIVE_BUCKET is unset; the lakehouse shares the archive's bucket\n");
