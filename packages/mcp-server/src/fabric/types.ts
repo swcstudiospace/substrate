@@ -17,6 +17,7 @@ import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
+import type { ShowbackRow } from "./governance.ts";
 
 /** The resources the fabric reports, in report order. */
 export const FABRIC_RESOURCES = [
@@ -41,7 +42,7 @@ export type ServiceName = Exclude<FabricResourceName, "tailscale-proxy" | "corpu
 export const DB_PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 
 /** Which resource a data plane is. The index plane is the TimescaleDB index. */
-export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, FabricResourceName>> = {
+export const RESOURCE_OF_PLANE: Readonly<Record<DbPlane, ServiceName>> = {
 	greptime: "greptime",
 	postgres: "timescaledb-index",
 	dragonfly: "dragonfly",
@@ -136,6 +137,8 @@ export interface FabricStatus {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
+	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
+	showback?: ShowbackRow[];
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -216,6 +219,12 @@ export interface FabricFacts {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
+	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
+	showback?: ShowbackRow[];
+	/** The class of the Hindsight URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */
@@ -380,6 +389,10 @@ export interface FabricConfigView {
 	andaEndpoint: EndpointClass | null;
 	/** The class of `DATABEND_URL`; null when it is unset. */
 	databendEndpoint: EndpointClass | null;
+	/** The class of `HINDSIGHT_URL`; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
+	hindsightEndpoint?: EndpointClass | null;
+	/** The class of the effective LightRAG URL; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
+	lightragEndpoint?: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
 	/** `SUBSTRATE_CORPUS=on`. */
@@ -433,7 +446,7 @@ export interface FabricSources {
 	archiveRead?(): Promise<ArchiveRead | null>;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
-	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
+	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;

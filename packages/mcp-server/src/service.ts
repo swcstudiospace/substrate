@@ -65,7 +65,7 @@ import {
 	type ScriptOutcome,
 } from "./cache.ts";
 import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
-import type { DbPlane } from "./db-endpoints.ts";
+import { classifyEndpoint, hasEndpointTarget, type DbPlane } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
 	DatasetListCache,
@@ -16894,7 +16894,7 @@ export class Substrate {
 					greptime: this.config.greptime !== null,
 					dragonfly: this.config.dragonflyUrl !== undefined || this.config.dragonflyRefused !== null,
 					hindsight: hindsightFromEnv() !== null,
-					lightrag: this.config.lightrag !== null,
+					lightrag: (this.config.lightrag ?? this.config.railwayHosting?.lightrag ?? null) !== null,
 					anda: this.config.anda !== null && this.config.anda.mode !== "off",
 					tei: this.config.tei !== null,
 					databend: this.config.databend !== null,
@@ -16902,6 +16902,8 @@ export class Substrate {
 				teiEndpoint: dbEndpoints.tei ?? null,
 				andaEndpoint: dbEndpoints.anda ?? null,
 				databendEndpoint: dbEndpoints.databend ?? null,
+				...(dbEndpoints.hindsight !== undefined ? { hindsightEndpoint: dbEndpoints.hindsight } : this.config.hindsightEnv.urlSet ? { hindsightEndpoint: null as null } : {}),
+				...(dbEndpoints.lightrag !== undefined ? { lightragEndpoint: dbEndpoints.lightrag } : (() => { const lr = this.config.lightrag ?? this.config.railwayHosting?.lightrag ?? null; if (lr === null) return {}; return { lightragEndpoint: hasEndpointTarget(lr.url) ? classifyEndpoint("lightrag", lr.url, dbEndpoints.allow) : null as null }; })()),
 				dragonflyRefused: this.config.dragonflyRefused !== null,
 				corpusEnabled: this.config.corpus.enabled,
 				docsSlo: { ...this.config.docsSlo },
