@@ -1,16 +1,13 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // These tests run bash synchronously with spawnSync, so bun's 5 s default can fire on a loaded host with every assertion still true.
 setDefaultTimeout(30_000);
 
 const script = join(import.meta.dir, "enable-duet.sh");
-// The script refuses root as the token owner, so a root test run has nobody to act as.
-const me = userInfo().username;
-const run = me === "root" ? describe.skip : describe;
 
 const BASE_ENV = [
 	"SUBSTRATE_PLANNING_STEERING=on",
@@ -46,6 +43,8 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	const envFile = join(dir, "substrate.env");
 	writeFileSync(envFile, options.env ?? BASE_ENV, { mode: 0o600 });
 
+	// The connector's account. `id` is stubbed so the script acts as it directly, also when the test runs as root.
+	writeExec(join(bin, "id"), "#!/bin/sh\necho 1000\n");
 	writeExec(join(bin, "getent"), `#!/bin/sh\nprintf '%s:x:1000:1000::%s:/bin/bash\\n' "$2" "${home}"\n`);
 	writeExec(join(bin, "systemctl"), `#!/bin/sh\necho "systemctl $*" >>"${log}"\n`);
 	// `healthy` is a shell test: the health endpoint answers only while it holds.
@@ -55,7 +54,7 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	const env = {
 		...process.env,
 		PATH: `${bin}:${process.env.PATH ?? ""}`,
-		SUDO_USER: me,
+		SUDO_USER: "connector",
 		SUBSTRATE_ENV_FILE: envFile,
 		SUBSTRATE_RELEASE_ROOT: join(dir, "opt"),
 		SUBSTRATE_UNIT_FILE: join(dir, "missing.service"),
@@ -80,7 +79,7 @@ function value(h: Harness, name: string): string | undefined {
 	return line?.slice(name.length + 1);
 }
 
-run("enable-duet.sh", () => {
+describe("enable-duet.sh", () => {
 	test("gives Duet its own token and an agent grant, without printing the token", () => {
 		const h = harness();
 		const done = h.run();
