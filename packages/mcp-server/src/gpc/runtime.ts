@@ -107,6 +107,8 @@ export class GpcRuntime {
 	private readonly failed = new Set<string>();
 	/** Each node's last step confirmed on the flow; bookkeeping only — syncs re-read the flow head rather than trusting it. */
 	private readonly published = new Map<string, number>();
+	private readonly publishedIds = new Map<string, Set<string>>();
+	private readonly exportedAttempts = new Set<string>();
 	private readonly alerted = new Set<string>();
 	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -147,6 +149,15 @@ export class GpcRuntime {
 	/** Resolves when every queued turn of every graph has run. For shutdown and tests. */
 	async idle(): Promise<void> {
 		while (this.turns.size > 0) await Promise.all(this.turns.values());
+	}
+
+	/** Resolves when this graph's queued turns have run; other graphs' turns never block it. For the request path. */
+	async idleGraph(graphId: string): Promise<void> {
+		for (;;) {
+			const turn = this.turns.get(graphId);
+			if (turn === undefined) return;
+			await turn;
+		}
 	}
 
 	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; awaiting_retry: number } {
@@ -258,15 +269,25 @@ export class GpcRuntime {
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
-		// Append only what the ledger head has not reached: the whole history's ids in SQL on every sync made recording quadratic.
-		const pending = [...folds.values()].flatMap((fold) => fold.records.filter((record) => record.node_seq > (heads.value.get(fold.node_id)?.node_seq ?? 0)));
+		// Offer every record by id, not only those past the ledger head: an out-of-order transition accepted between
+		// recorded ones shifts later records' node_seq without changing their ids, so a seq filter would re-offer
+		// the shifted (already stored) tail and never the inserted middle. The ledger drops ids it already holds.
+		const pending = [...folds.values()].flatMap((fold) => fold.records);
 		const appended = await this.deps.ledger.append(pending);
 		if (!appended.ok) return this.syncFailed(graphId, `ledger ${appended.reason}`);
 		this.counts.recorded += appended.value.length;
 		// Export before the heads/flow steps below, which can fail after the append: on retry these ids are
-		// already known, so `fresh` would be empty and the ended attempts would never be exported.
-		const fresh = new Set(appended.value);
-		const spans = [...folds.values()].flatMap((fold) => attemptSpans(fold, fresh));
+		// already known, so gating on newly appended ids would lose the ended attempts — including the shifted
+		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
+		// already exported in this process instead, so each (closing record, attempt, start) exports once.
+		const spans = [...folds.values()]
+			.flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))))
+			.filter((span) => {
+				const key = `${graphId}\0${span.spanId}\0${span.attributes["gpc.attempt"]}\0${span.startEpochMs}`;
+				if (this.exportedAttempts.has(key)) return false;
+				this.exportedAttempts.add(key);
+				return true;
+			});
 		// Telemetry is best effort: a lost span never fails or delays the record.
 		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
 		for (const fold of folds.values()) {
@@ -281,11 +302,23 @@ export class GpcRuntime {
 			if (!head.ok) this.divergence(graphId, fold.node_id, "flow");
 			if (head.ok && compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
 			const after = head.ok ? (head.value?.node_seq ?? 0) : 0;
-			const sent = await this.deps.flow.publish(fold.records.filter((record) => record.node_seq > after));
+			// Publish from the first record this process has not confirmed on the flow (or past the flow head),
+			// whichever is earlier: an inserted transition's records sit below the head's seq, and the shifted
+			// records after them must be republished so the subject's last message is again the fold's tail.
+			let known = this.publishedIds.get(key);
+			if (!head.ok || head.value === null) known = undefined;
+			const firstMissing = fold.records.findIndex((record) => !(known?.has(record.id) ?? false));
+			const start = Math.min(firstMissing < 0 ? fold.records.length : firstMissing, after);
+			const toPublish = fold.records.slice(start);
+			const sent = await this.deps.flow.publish(toPublish);
 			if (!sent.ok) {
 				this.published.delete(key);
+				this.publishedIds.delete(key);
 				return this.syncFailed(graphId, `flow ${sent.reason}`);
 			}
+			const confirmed = known ?? new Set<string>();
+			for (const record of toPublish) confirmed.add(record.id);
+			this.publishedIds.set(key, confirmed);
 			this.published.set(key, Math.max(after, mine.node_seq));
 		}
 		this.failed.delete(graphId);
@@ -302,6 +335,7 @@ export class GpcRuntime {
 	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
 	resync(graphId: string): void {
 		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
+		for (const key of [...this.publishedIds.keys()]) if (key.startsWith(`${graphId}\0`)) this.publishedIds.delete(key);
 		this.noteStored(graphId);
 	}
 

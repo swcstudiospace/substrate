@@ -76,7 +76,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		async heads(graphId) {
 			const prepared = await ensure();
 			if (!prepared.ok) return prepared;
-			const rows = await run(`SELECT node_id, max(node_seq) AS node_seq, arg_max(to_state, node_seq) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+			const rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, node_seq) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			if (!rows.ok) return rows;
 			return { ok: true, value: new Map(rows.value.map((row) => [String(row["node_id"]), { node_seq: Number(row["node_seq"]), state: String(row["state"]) }])) };
 		},

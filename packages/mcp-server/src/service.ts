@@ -4117,7 +4117,7 @@ export class Substrate {
 		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
 		try {
 			this.continuum.resync(graphId);
-			await this.continuum.idle();
+			await this.continuum.idleGraph(graphId);
 			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId)), runtime: this.continuum.stats() } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };

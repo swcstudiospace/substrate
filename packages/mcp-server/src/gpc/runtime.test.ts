@@ -177,6 +177,43 @@ describe("recording", () => {
 		expect(w.databend.rows.get(id)?.to_state).toBe("landed");
 	});
 
+	test("an out-of-order rework inserted between recorded transitions is recorded, published and exported on the next sync", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		await w.store(t(3, "PHASE_BLOCKED", "PHASE_EXECUTING"));
+		const rework = t(1, "PHASE_IN_REVIEW", "PHASE_EXECUTING");
+		await w.store(rework);
+		expect([...w.databend.rows.keys()]).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#1`, `${rework.key}#2`]));
+		expect(w.flow.published.map((record) => record.id)).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#2`]));
+		expect(w.spans.map((span) => [span.attributes["gpc.attempt"], span.attributes["gpc.ended_by"]])).toEqual(expect.arrayContaining([
+			[1, "HOLD"],
+			[2, "BLOCK"],
+		]));
+		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
+		const published = w.flow.published.length;
+		const spans = w.spans.length;
+		w.runtime.noteStored("g1");
+		await w.runtime.idle();
+		expect(w.flow.published.length).toBe(published);
+		expect(w.spans.length).toBe(spans);
+		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
+	});
+
+	test("idleGraph waits only for its own graph's turns", async () => {
+		const w = world("shadow");
+		let release!: () => void;
+		const slow = w.runtime.turn("g2", () => new Promise<void>((resolve) => (release = resolve)));
+		let settled = false;
+		void slow.then(() => (settled = true));
+		w.history.push(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		w.runtime.noteStored("g1");
+		await w.runtime.idleGraph("g1");
+		expect(settled).toBe(false);
+		release();
+		await w.runtime.idle();
+	});
+
 	test("a ledger outage leaves the graph pending, reported lagging, and the next sync records everything", async () => {
 		const w = world("shadow");
 		w.databend.state.down = true;

@@ -20,13 +20,20 @@ export function fakeDatabend() {
 		}
 		if (sql.includes("arg_max(to_state, node_seq)")) {
 			const graph = /graph_id = '([^']*)'/.exec(sql)?.[1];
-			const heads = new Map<string, { node_seq: number; to_state: string }>();
+			const heads = new Map<string, { count: number; node_seq: number; to_state: string }>();
 			for (const row of rows.values()) {
 				if (row.graph_id !== graph) continue;
 				const head = heads.get(row.node_id);
-				if (head === undefined || row.node_seq > head.node_seq) heads.set(row.node_id, row);
+				if (head === undefined) heads.set(row.node_id, { count: 1, node_seq: row.node_seq, to_state: row.to_state });
+				else {
+					head.count += 1;
+					if (row.node_seq > head.node_seq) {
+						head.node_seq = row.node_seq;
+						head.to_state = row.to_state;
+					}
+				}
 			}
-			return reply(["node_id", "node_seq", "state"], [...heads].map(([node, head]) => [node, String(head.node_seq), head.to_state]));
+			return reply(["node_id", "node_seq", "state"], [...heads].map(([node, head]) => [node, String(head.count), head.to_state]));
 		}
 		return reply([], []);
 	};
