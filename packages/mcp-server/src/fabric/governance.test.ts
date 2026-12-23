@@ -316,6 +316,12 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: false } })[0]?.gateState).toBe("blocked-per-plane-flag");
 		// gate 'none' with a TTL is contradictory: blocked-no-gate surfaces it, never masked as no-ttl or a candidate.
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
+		// The gate check runs before the age/TTL check: a young candidate under a parseable
+		// 'none' TTL still surfaces blocked-no-gate, and an unrecognised gate fails closed
+		// at any age instead of being masked as not-expired.
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
 	});
 
 	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {

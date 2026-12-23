@@ -345,6 +345,15 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				(!ledgerPlan.setTtlProposed || ledgerPlan.expiringDays === undefined || !ledgerPlan.expiringDays.includes(candidate.id))
 			) {
 				gateState = "blocked-archive-gate";
+			} else if (row.gate === "none" && ttlDays !== null) {
+				// `none` with a parseable TTL is contradictory (no gate guards expiry): surface the
+				// misconfiguration as blocked at any age, never mask it as not-expired/`no-ttl`
+				// and never an ungated candidate. An unparseable TTL still fails closed below.
+				gateState = "blocked-no-gate";
+			} else if (row.gate !== "ledger-archive" && row.gate !== "per-plane-flag" && row.gate !== "none") {
+				// An unrecognised gate is never consulted implicitly: fail closed at any age,
+				// never masked as not-expired by the age/TTL check below.
+				gateState = "blocked-per-plane-flag";
 			} else if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
 				// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
 				gateState = "not-expired";
@@ -352,13 +361,10 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				gateState = flagged ? "candidate" : "blocked-per-plane-flag";
 			} else if (row.gate === "ledger-archive") {
 				gateState = "candidate";
-			} else if (row.gate === "none") {
-				// `none` with a parseable TTL is contradictory (no gate guards expiry): surface the
-				// misconfiguration as blocked, never mask it as `no-ttl` and never an ungated candidate.
-				gateState = "blocked-no-gate";
 			} else {
-				// An unrecognised gate is never consulted implicitly: fail closed.
-				gateState = "blocked-per-plane-flag";
+				// Only reachable for gate `none` with an unparseable TTL that passed the age
+				// check above (impossible today); fail closed rather than ungated.
+				gateState = "blocked-no-gate";
 			}
 		}
 		return { plane: candidate.plane, id: candidate.id, ageDays: candidate.ageDays, gateState, deletes: false };

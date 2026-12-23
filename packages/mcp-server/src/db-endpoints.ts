@@ -65,12 +65,15 @@ function allowKey(entry: string): string | undefined {
 
 /**
  * Whether `url` yields a classifiable endpoint target: parseable, with a non-empty canonical host
- * and a port (explicit or the scheme default). This covers exactly `classifyEndpoint`'s
- * direct-fallback cases (undefined/empty/unparseable/hostless/portless URLs yield no target), so
- * report-only callers must leave a URL without one unset instead of letting `classifyEndpoint`
- * invent `direct` egress for it.
+ * and a port (explicit or the scheme default in `DEFAULT_PORTS`). Undefined/empty/unparseable/
+ * hostless URLs, and host-only URLs whose scheme has no default port, yield no target, so
+ * report-only callers must leave such a URL unset instead of letting `classifyEndpoint`
+ * invent `direct` egress for it. The only report-only callers are the Hindsight and LightRAG
+ * classes in config.ts; both are HTTP fetch clients configured with http/https URLs only, and
+ * `DEFAULT_PORTS` covers http (80) and https (443), so a bare-host http/https URL for them
+ * still yields a target (pinned in db-endpoints.test.ts for every scheme branch).
  */
-export function hasEndpointTarget(url: string): boolean {
+export function hasEndpointTarget(url: string | undefined): boolean {
 	if (url === undefined || url === "") return false;
 	const target = endpointTarget(url);
 	return target !== undefined && target.host !== "" && target.port !== "";

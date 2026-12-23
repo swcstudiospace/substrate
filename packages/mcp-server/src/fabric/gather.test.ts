@@ -106,8 +106,11 @@ describe("gatherFabricFacts", () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
 		expect(facts.planes).toEqual([]);
 		expect(facts.showback).toEqual([]);
-		// Status carries both gathered-empty rows as []: gathered is distinguishable from not gathered (absent).
-		expect(buildFabricStatus(facts).planes).toEqual([]);
+		// Status keeps its pre-existing contract: `planes` is omitted unless non-empty, so
+		// presence of `planes` cannot be misread by existing consumers as a gathered signal.
+		// `showback` (new in phase 137) carries the gathered-empty [].
+		expect(buildFabricStatus(facts).planes).toBeUndefined();
+		expect("planes" in buildFabricStatus(facts)).toBe(false);
 		expect(buildFabricStatus(facts).showback).toEqual([]);
 	});
 

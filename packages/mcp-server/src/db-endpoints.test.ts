@@ -90,6 +90,27 @@ describe("hasEndpointTarget", () => {
 		for (const url of ["", "not a url", "://no-scheme", "custom://host", "file:///etc/hosts"]) {
 			expect(hasEndpointTarget(url)).toBe(false);
 		}
+		expect(hasEndpointTarget(undefined)).toBe(false);
+	});
+
+	test("a bare-host URL yields a target in every scheme branch with a default port", () => {
+		// Every DEFAULT_PORTS branch, no explicit port: http/https are the schemes actually
+		// configured for the report-only hindsight/lightrag classes in config.ts; the rest
+		// pin the data-plane branches the same guard would rely on.
+		for (const url of ["http://example.test", "https://example.test", "postgres://example.test/db", "postgresql://example.test/db", "redis://example.test", "rediss://example.test"]) {
+			expect(hasEndpointTarget(url)).toBe(true);
+		}
+		// Bare-host classification uses the scheme default port (proxy match) or direct/loopback.
+		const allow = parseProxyAllow("example.test:80, example.test:443, example.test:5432");
+		expect(classifyEndpoint("greptime", "http://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("greptime", "https://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("postgres", "postgres://example.test/db", allow)).toBe("proxy");
+		expect(classifyEndpoint("greptime", "http://other.test", allow)).toBe("direct");
+		expect(classifyEndpoint("greptime", "https://127.0.0.1", allow)).toBe("loopback");
+		// A host-only URL whose scheme has no default port has no target: report-only callers
+		// leave it unset (unknown egress) rather than inventing direct-internet for it.
+		expect(hasEndpointTarget("custom://example.test")).toBe(false);
+		expect(hasEndpointTarget("custom://127.0.0.1")).toBe(false);
 	});
 });
 
