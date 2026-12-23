@@ -85,7 +85,7 @@ describe("classifyEndpoint", () => {
 describe("classifyEndpoint for the report-only planes", () => {
 	test("a targetless URL fails loudly instead of inventing direct egress", () => {
 		for (const plane of ["hindsight", "lightrag"] as const) {
-			for (const url of [undefined, "", "not a url", "custom://example.test", "file:///etc/hosts"]) {
+			for (const url of [undefined, "", "not a url", "custom://example.test", "file:///etc/hosts", "http://example.test:999999999"]) {
 				expect(() => classifyEndpoint(plane, url, LISTED)).toThrow("no classifiable host:port target");
 			}
 		}

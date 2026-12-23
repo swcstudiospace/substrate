@@ -221,9 +221,9 @@ export interface FabricFacts {
 	archive?: ArchiveStatusRow;
 	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
 	showback?: ShowbackRow[];
-	/** The class of the Hindsight URL (null when unset), when the boot names it. Absent: residency reads the configured fallback. */
+	/** The class of the Hindsight URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
 	hindsightEndpoint?: EndpointClass | null;
-	/** The class of the LightRAG URL (null when unset), when the boot names it. Absent: residency reads the configured fallback. */
+	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
 	lightragEndpoint?: EndpointClass | null;
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
@@ -389,9 +389,9 @@ export interface FabricConfigView {
 	andaEndpoint: EndpointClass | null;
 	/** The class of `DATABEND_URL`; null when it is unset. */
 	databendEndpoint: EndpointClass | null;
-	/** The class of `HINDSIGHT_URL`; null when unset. Optional so older test sources keep the configured fallback. */
+	/** The class of `HINDSIGHT_URL`; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
 	hindsightEndpoint?: EndpointClass | null;
-	/** The class of the effective LightRAG URL; null when unset. Optional so older test sources keep the configured fallback. */
+	/** The class of the effective LightRAG URL; null when set but unclassifiable. Optional so older test sources keep the configured fallback. */
 	lightragEndpoint?: EndpointClass | null;
 	/** The Dragonfly URL was refused by policy: the cache is off, and the boot record says why. */
 	dragonflyRefused: boolean;
@@ -446,7 +446,7 @@ export interface FabricSources {
 	archiveRead?(): Promise<ArchiveRead | null>;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
-	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. */
+	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads gathered-but-empty, distinct from an absent source (not gathered). */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;

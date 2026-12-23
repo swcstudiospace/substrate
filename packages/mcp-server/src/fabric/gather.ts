@@ -259,7 +259,10 @@ export async function gatherFabricFacts(
 	const warehouse = warehouseCoverage === null ? null : (() => { const newestMs = warehouseCoverage.newestIngestedAt === null ? Number.NaN : Date.parse(warehouseCoverage.newestIngestedAt); const lagMs = Number.isFinite(newestMs) ? Date.parse(checkedAt) - newestMs : Number.NaN; return { newestIngestedAt: warehouseCoverage.newestIngestedAt, lagSeconds: Number.isFinite(lagMs) ? Math.max(0, Math.floor(lagMs / 1000)) : null, totalRows: warehouseCoverage.totalRows, thresholdS: config.databendFreshnessS, andaRecallWorst: typeof warehouseCoverage.andaRecallWorst === "number" && Number.isFinite(warehouseCoverage.andaRecallWorst) ? warehouseCoverage.andaRecallWorst : null }; })();
 
 	// Called once and shared by `planes` and `showback` below so both rows read the same snapshot; callers must not expect a second call.
-	const planeSnapshotMap = sources.planeSnapshots?.() ?? undefined;
+	// An absent source is `undefined` (not gathered); a present source returning `null` is gathered-but-empty
+	// (normalised to `{}` so `name in map` cannot throw), preserving the absent-vs-null distinction.
+	const planeSnapshotResult = sources.planeSnapshots?.();
+	const planeSnapshotMap = planeSnapshotResult === null ? {} : planeSnapshotResult;
 	// Mirror `planes` below (`name in snaps`, null included): a gathered plane with a null snapshot gets a showback row with unmeasured counts, so its absence means "not gathered", never "gathered but null".
 	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
 

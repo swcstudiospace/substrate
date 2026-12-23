@@ -143,11 +143,12 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	if (facts.databend.endpointClass === null && facts.services?.databend?.configured === true) egressByResource.set("databend", "unknown");
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
-	// An explicitly-present null endpoint (boot named the store but could not classify its URL) with a
-	// positively configured service reading is `unknown` egress. An absent or unconfigured reading
-	// falls through to `unconfigured` below instead of inventing `unknown` for an unconfigured store.
-	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null && facts.services?.hindsight?.configured === true) egressByResource.set("hindsight", "unknown");
-	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null && facts.services?.lightrag?.configured === true) egressByResource.set("lightrag", "unknown");
+	// An explicitly-present null endpoint is `unknown` egress: the boot emits it only when a URL
+	// was positively set but unclassifiable (hindsightEnv.urlSet / config.lightrag), so null alone
+	// proves a configured store. Requiring a services reading would understate egress as
+	// `unconfigured` whenever that reading is missing/false.
+	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null) egressByResource.set("hindsight", "unknown");
+	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null) egressByResource.set("lightrag", "unknown");
 	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
 	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
 	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
@@ -205,9 +206,10 @@ export function auditRecordForResult(plane: string, result: PlaneCallResult<unkn
 	if (result.ok) {
 		const outcome = "outcome" in result ? (result as { outcome?: unknown }).outcome : undefined;
 		// PlaneProbeResult is `{ok:true, outcome:"probed"}` with no carried value (plane-kit.ts); a probe
-		// carrying an explicit `value: undefined` is still that probe. Only a defined value is a call result.
+		// carrying an explicit `value: undefined` is still that probe. Only a truthy carried value
+		// proves a call result: a probe carrying a falsy-but-defined value (0, false, "") stays probed.
 		const carried = "value" in result ? (result as { value?: unknown }).value : undefined;
-		if (outcome === "probed" && carried === undefined) return { plane, outcome: "probed-ok" };
+		if (outcome === "probed" && !carried) return { plane, outcome: "probed-ok" };
 		if ("value" in result) return { plane, outcome: "succeeded" };
 		// A bare `{ ok: true }` with no probe outcome proves neither, so it records as a succeeded call.
 		return { plane, outcome: "succeeded" };
@@ -349,10 +351,11 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 				(!ledgerPlan.setTtlProposed || ledgerPlan.expiringDays === undefined || !ledgerPlan.expiringDays.includes(candidate.id))
 			) {
 				gateState = "blocked-archive-gate";
-			} else if (row.gate === "none" && ttlDays !== null) {
-				// `none` with a parseable TTL is contradictory (no gate guards expiry): surface the
-				// misconfiguration as blocked at any age, never mask it as not-expired/`no-ttl`
-				// and never an ungated candidate. An unparseable TTL still fails closed below.
+			} else if (row.gate === "none") {
+				// `none` with any TTL (parseable or not, e.g. `soon`) is contradictory (no gate
+				// guards expiry): surface the misconfiguration as blocked at any age, never mask
+				// it as not-expired/`no-ttl` and never an ungated candidate. We are in the
+				// `ttl !== null` branch, so any string TTL counts here.
 				gateState = "blocked-no-gate";
 			} else if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
 				// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.

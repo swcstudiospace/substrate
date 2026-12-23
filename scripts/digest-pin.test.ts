@@ -182,7 +182,7 @@ export function imageReferences(text: string): string[] {
 function inventoryReferences(text: string): string[] {
 	return imageReferences(text).filter((ref) => {
 		const name = ref.match(/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/)?.[1];
-		return name === undefined || !new RegExp(`^\\s*${name}\\s*[:=]`, "m").test(text);
+		return name === undefined || !new RegExp(`^\\s*(?:(?:ARG|ENV)\\s+|export\\s+)?${name}\\s*[:=]`, "m").test(text);
 	});
 }
 

@@ -213,6 +213,10 @@ describe("audit records for bare probe successes (XFD-88)", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: undefined, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
+		for (const falsy of [0, false, ""]) {
+			expect(auditRecordForResult("qdrant", { ok: true, value: falsy, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "probed-ok" });
+			expect(auditRecordForResult("qdrant", { ok: true, value: falsy } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
+		}
 		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("nats", { ok: true, value: 1, outcome: "published" } as never)).toEqual({ plane: "nats", outcome: "succeeded" });
@@ -288,20 +292,21 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], openPlan())[0]?.gateState).toBe("not-expired");
 	});
 
-	test("explicit null hindsight/lightrag endpoints read unknown when configured, unconfigured when the services reading positively says unconfigured", () => {
+	test("explicit null hindsight/lightrag endpoints read unknown on null alone, whatever the services reading", () => {
 		const base = healthyFacts({ hindsightEndpoint: null, lightragEndpoint: null });
 		const facts = { ...base, services: { ...base.services, hindsight: { ...base.services.hindsight, configured: false }, lightrag: { ...base.services.lightrag, configured: false } } };
 		const rows = residencyInventory(facts);
-		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
-		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
+		// Null alone proves a positively-set but unclassifiable URL (urlSet/config.lightrag): unknown, never unconfigured.
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		expect(residencyInventory(base).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(residencyInventory(base).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
-		// An absent services reading proves nothing configured: a null class reads `unconfigured`, never `unknown`.
+		// An absent services reading proves nothing for tei/databend (null class = unset there), but explicit null hindsight/lightrag still reads unknown.
 		const noServices = { ...base, tei: { ...base.tei, endpointClass: null }, databend: { ...base.databend, endpointClass: null } } as Partial<typeof base>;
 		delete noServices.services;
 		const absentRows = residencyInventory(noServices as typeof base);
-		expect(absentRows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
-		expect(absentRows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
+		expect(absentRows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(absentRows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		expect(absentRows.find((row) => row.resource === "tei")?.egress).toBe("unconfigured");
 		expect(absentRows.find((row) => row.resource === "databend")?.egress).toBe("unconfigured");
 		// A hand-built plan with no expiringDays fails the archive gate closed.
@@ -319,7 +324,9 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 
 	test("an unparseable TTL fails closed as not-expired, and a per-plane-flag gate needs the plane flag on", () => {
 		const badTtl = dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "soon", gate: "none" }] });
-		expect(badTtl[0]?.gateState).toBe("not-expired");
+		// 'none' with an unparseable TTL is still contradictory: blocked-no-gate at any age, never not-expired.
+		expect(badTtl[0]?.gateState).toBe("blocked-no-gate");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "soon", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
 		const flagged = [{ plane: "future", ttl: "30d", gate: "per-plane-flag" as const }];
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged })[0]?.gateState).toBe("blocked-per-plane-flag");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: flagged, perPlaneFlags: { future: true } })[0]?.gateState).toBe("candidate");
