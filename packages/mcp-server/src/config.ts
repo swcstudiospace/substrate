@@ -1780,7 +1780,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
-	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS?.trim() || Number.NaN);
+	const leaseTtl = wholeNumberOrRefuse("SUBSTRATE_LEASE_TTL_SECONDS", env.SUBSTRATE_LEASE_TTL_SECONDS);
 	const tokens = tokenConfig(env);
 	const docsWeight = loadDocsRetrievalWeight(env);
 	const desktopNames = (env.SUBSTRATE_DESKTOP_SURFACES ?? "")
@@ -1809,14 +1809,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	}
 	const cachePreload = cache.cacheEnabled ? cachePreloadRequested : { ...cachePreloadRequested, enabled: false };
 	const planning = loadPlanningSettings(env);
-	// Blank reads as unset above; a non-numeric, negative or over-maximum
-	// value must not pass through as port NaN either — it keeps the default
-	// port, so a bad port never reaches listen().
-	const parsedPort = Number(env.SUBSTRATE_PORT?.trim() || 7410);
-	const port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 7410;
+	// Blank reads as unset. A set-but-invalid port refuses boot (ConfigError naming the variable) rather than silently
+	// binding a different port than the operator configured; wholeNumberOrRefuse also rejects hex/exponent forms.
+	const parsedPort = wholeNumberOrRefuse("SUBSTRATE_PORT", env.SUBSTRATE_PORT);
+	if (parsedPort !== null && parsedPort > 65535) throw new ConfigError(`SUBSTRATE_PORT=${JSON.stringify(env.SUBSTRATE_PORT?.trim())} is not a port from 0 to 65535; set one in that range, or unset it for 7410`);
+	const port = parsedPort ?? 7410;
 	return {
 		...readHandoffKeys(env),
-		leaseTtlSeconds: normalizeTtlSeconds(Number.isFinite(leaseTtl) ? leaseTtl : undefined),
+		leaseTtlSeconds: normalizeTtlSeconds(leaseTtl ?? undefined),
 		host: env.SUBSTRATE_HOST?.trim() || "127.0.0.1",
 		port,
 		publicOrigin: (env.SUBSTRATE_PUBLIC_ORIGIN?.trim() || "https://substrate.swcstudio.space").replace(/\/+$/, ""),

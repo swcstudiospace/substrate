@@ -71,10 +71,24 @@ describe("git deadlines", () => {
 		}
 	}, 30_000);
 
+	test("boundedGit reports a missing git as a spawn error, not a completed exit", () => {
+		const emptyBin = mkdtempSync(join(tmpdir(), "ut-no-git-"));
+		try {
+			const module = join(import.meta.dir, "git-context.ts");
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"]); console.log(r.status, r.stdout, r.timedOut, r.error !== undefined);`], {
+				env: { ...process.env, PATH: emptyBin },
+			});
+			expect(child.stdout.toString().trim()).toBe("null undefined false true");
+		} finally {
+			rmSync(emptyBin, { recursive: true, force: true });
+		}
+	});
+
 	test("boundedGit kills a TERM-ignoring git instead of hanging on it", () => {
 		const hangBin = mkdtempSync(join(tmpdir(), "ut-hang-git-"));
 		try {
-			writeFileSync(join(hangBin, "git"), "#!/bin/sh\ntrap '' TERM\nexec sleep 20\n");
+			// No `exec`: the trap must stay in the shell that spawnSync signals, or the test proves nothing about SIGTERM.
+			writeFileSync(join(hangBin, "git"), "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n");
 			chmodSync(join(hangBin, "git"), 0o755);
 			const module = join(import.meta.dir, "git-context.ts");
 			const started = performance.now();

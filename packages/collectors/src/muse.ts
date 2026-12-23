@@ -310,9 +310,15 @@ export function ensureExclude(repo: string): void {
 	if (!existsSync(join(repo, relative))) return;
 	const ignored = boundedGit(["-C", repo, "check-ignore", "-q", relative]);
 	// Only 1 means "not ignored": 0 is ignored, and a failure or timeout is no answer, so nothing is written.
-	if (ignored.status !== 1) return;
+	if (ignored.status !== 1) {
+		if (ignored.error !== undefined || ignored.timedOut) journal(`${repo}: check-ignore unavailable (${ignored.error ?? "timed out"}); exclude left untouched`);
+		return;
+	}
 	const located = boundedGit(["-C", repo, "rev-parse", "--git-path", "info/exclude"]);
-	if (located.status !== 0 || located.stdout === undefined) return;
+	if (located.status !== 0 || located.stdout === undefined) {
+		if (located.error !== undefined || located.timedOut) journal(`${repo}: git-path unavailable (${located.error ?? "timed out"}); exclude left untouched`);
+		return;
+	}
 	const reported = located.stdout.trim();
 	if (!reported) return;
 	const excludePath = isAbsolute(reported) ? reported : join(repo, reported);

@@ -317,6 +317,11 @@ const RECONCILE_MAX_BODY_BYTES = 4096;
 const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 + 2_500);
 
 /** How long a request may take to arrive: its headers, then the whole request. Bounds a slow client, not a response. */
+/** One stderr line for a caught cause: redacted, newline-flattened and capped, so it can neither forge log lines nor grow the log without bound. */
+function stderrCause(cause: unknown): string {
+	return redact(String(cause)).replace(/[\r\n]+/g, " ").slice(0, 200);
+}
+
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
@@ -710,7 +715,7 @@ async function auditRest(
 			// brief is the thing the mode exists to prevent. A fail-closed route is refused,
 			// because there the unrecorded write is the worse outcome; a fail-open route is
 			// served, with the fault on stderr where an operator sees it.
-			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${redact(String(cause))}\n`);
+			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${stderrCause(cause)}\n`);
 			const refused = auditMode(tool) === "fail-closed";
 			// The decision recorded is the decision taken. Counting a refused write as
 			// `allowed` made the audit-failure metric disagree with what the caller was
@@ -805,7 +810,7 @@ function sendLiveFault(res: ServerResponse, body: unknown, cause: unknown): void
 		return;
 	}
 	const correlationId = randomUUID();
-	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${redact(String(cause))}\n`);
+	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${stderrCause(cause)}\n`);
 	sendLiveRefusal(res, liveBatchRefusal(body, { error: "internal error", correlation_id: correlationId }));
 }
 
@@ -2712,7 +2717,7 @@ export function createHttpServer(
 			}
 			const correlationId = randomUUID();
 			process.stderr.write(
-				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${redact(String(cause))}\n`,
+				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${stderrCause(cause)}\n`,
 			);
 			if (!res.headersSent) sendJson(res, 500, { error: "internal error", correlation_id: correlationId });
 		}

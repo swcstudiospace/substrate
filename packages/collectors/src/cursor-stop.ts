@@ -312,7 +312,8 @@ async function readStdin(timeoutMs: number): Promise<string> {
 function originRepo(): string | undefined {
 	const named = process.env.SUBSTRATE_REPO?.trim();
 	if (named) return named;
-	const result = boundedGit(["remote", "get-url", "origin"]);
+	// One short attempt: the default 2s+4s retry would exceed HOOK_TIMEOUT_MS (1.5s) and lose the event to a hook kill.
+	const result = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 500, attempts: 1 });
 	if (result.status !== 0 || result.stdout === undefined) return undefined;
 	return result.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
 }

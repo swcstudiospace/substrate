@@ -11,11 +11,13 @@ import { spawnSync } from "node:child_process";
 /** The longest a git call on an agent hook path may run on its first attempt. */
 export const GIT_DEADLINE_MS = 2_000;
 
-/** What one bounded git call came back as: the exit status, its stdout on success, and whether both attempts timed out. */
+/** What one bounded git call came back as: the exit status, its stdout on success, whether every attempt timed out, and the spawn error code when git could not start at all. */
 export interface BoundedGitResult {
 	status: number | null;
 	stdout: string | undefined;
 	timedOut: boolean;
+	/** Spawn failure (e.g. `ENOENT` when git is missing); null status here is not a completed non-zero exit. Absent otherwise. */
+	error?: string;
 }
 
 /**
@@ -30,11 +32,21 @@ export interface BoundedGitResult {
  * so the next caller tries again. Every git call on an agent hook path
  * goes through here so no call site reads a slow git as no answer.
  */
-export function boundedGit(args: string[], options: { cwd?: string } = {}): BoundedGitResult {
-	for (const timeout of [GIT_DEADLINE_MS, GIT_DEADLINE_MS * 2]) {
+export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: number; attempts?: number } = {}): BoundedGitResult {
+	const base = Number.isFinite(options.timeoutMs) && (options.timeoutMs as number) > 0 ? (options.timeoutMs as number) : GIT_DEADLINE_MS;
+	const attempts = options.attempts === 1 ? 1 : 2;
+	for (let attempt = 0; attempt < attempts; attempt++) {
+		const timeout = base * 2 ** attempt;
 		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
-		const timedOut = (result.error as { code?: string } | undefined)?.code === "ETIMEDOUT";
-		if (!timedOut) return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
+		const code = (result.error as { code?: string } | undefined)?.code;
+		// Some runtimes report a killed-on-timeout child by signal with no error.
+		const timedOut = code === "ETIMEDOUT" || (result.status === null && result.signal === "SIGKILL");
+		if (timedOut) continue;
+		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo.
+		if (code !== undefined || (result.status === null && result.signal === null)) {
+			return { status: null, stdout: undefined, timedOut: false, error: code ?? "spawn-failed" };
+		}
+		return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
 	}
 	return { status: null, stdout: undefined, timedOut: true };
 }

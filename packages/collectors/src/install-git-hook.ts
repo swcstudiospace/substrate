@@ -42,6 +42,10 @@ function writeHook(path: string): void {
 
 function hooksDir(repo: string): string | null {
 	const result = boundedGit(["-C", repo, "rev-parse", "--git-path", "hooks"]);
+	if (result.error !== undefined) {
+		process.stderr.write(`[install-git-hook] git unavailable (${result.error}) for ${repo}; not read as not-a-repo\n`);
+		return null;
+	}
 	if (result.status !== 0 || result.stdout === undefined) return null;
 	const relative = result.stdout.trim();
 	return resolve(repo, relative);

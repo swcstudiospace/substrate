@@ -127,7 +127,8 @@ function timeout(): number {
 }
 
 function git(args: string[], cwd = process.cwd()): string {
-	return boundedGit(args, { cwd }).stdout?.trim() ?? "";
+	// Single bounded attempt in interactive paths: the 2s+4s retry would block up to 6s per call.
+	return boundedGit(args, { cwd, attempts: 1 }).stdout?.trim() ?? "";
 }
 
 /** owner/name from the origin remote, matching what ultrathink records. */
