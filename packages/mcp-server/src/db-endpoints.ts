@@ -23,8 +23,8 @@ export type ProxyAllow = ReadonlySet<string>;
 export type CloudSuffixes = readonly string[];
 const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
 const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
-/** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
-const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
+/** Only `verify-full` both encrypts and verifies the server hostname. `require` does not verify identity and `verify-ca` verifies the CA but not the hostname, so neither counts as TLS here (F-47); `prefer`/`allow` fall back to plaintext. */
+const PG_TLS_MODES: ReadonlySet<string> = new Set(["verify-full"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -73,8 +73,25 @@ export function pgUrlHasHostRedirect(url: string): boolean {
 	try {
 		return pgHostRedirect(new URL(url));
 	} catch {
-		return false;
+		// Unparseable/multi-host authorities still carry a raw query libpq reads (F-49).
+		return rawPgQueryParams(url).some(([name]) => PG_REDIRECT_PARAMS.has(name));
 	}
+}
+
+/** Raw `key=value` pairs from a URL's query, lowercased keys, percent-decoded when possible. */
+export function rawPgQueryParams(url: string): [string, string][] {
+	const q = url.indexOf("?");
+	if (q < 0) return [];
+	const hash = url.indexOf("#", q);
+	const query = url.slice(q + 1, hash < 0 ? undefined : hash);
+	const decode = (s: string): string => { try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch { return s; } };
+	return query.split("&").filter((p) => p !== "").map((p) => { const eq = p.indexOf("="); return [decode(eq < 0 ? p : p.slice(0, eq)).toLowerCase(), eq < 0 ? "" : decode(p.slice(eq + 1))]; });
+}
+
+/** Postgres scheme by raw prefix, so multi-host/unparseable URLs are still recognised (F-49). */
+export function isPostgresUrl(url: string): boolean {
+	if (/^postgres(ql)?:\/\//i.test(url.trim())) return true;
+	try { const p = new URL(url); return p.protocol === "postgres:" || p.protocol === "postgresql:"; } catch { return false; }
 }
 
 function pgHostRedirect(url: URL): boolean {

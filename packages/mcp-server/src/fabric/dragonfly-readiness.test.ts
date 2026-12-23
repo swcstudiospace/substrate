@@ -195,6 +195,12 @@ describe("the counter gate (XFD-24)", () => {
 		expect(counterInvariant("cache_mode:other\nmaxmemory_policy:noeviction")).toBe("evicts-counters");
 		for (const policy of ["allkeys-lru", "allkeys-random"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
 		for (const reply of [null, "", "used_memory:1", "maxmemory_policy:", "cache_mode:\nmaxmemory_policy:noeviction", "cache_mode: \nmaxmemory_policy:noeviction"]) expect(counterInvariant(reply)).toBe("unproven");
+		// F-48: absent cache_mode no longer proves on policy alone; spaced/hyphenated field forms cannot hide eviction.
+		expect(counterInvariant("maxmemory_policy:noeviction")).toBe("unproven");
+		expect(counterInvariant("cache_mode :cache\nmaxmemory_policy:noeviction")).toBe("evicts-counters");
+		expect(counterInvariant("cache-mode:cache\nmaxmemory-policy:noeviction")).toBe("evicts-counters");
+		expect(counterInvariant("Cache_Mode : cache \nMaxmemory_Policy : volatile-lru")).toBe("evicts-counters");
+		expect(counterInvariant("cache-mode:store\nmaxmemory-policy:noeviction")).toBe("proven");
 	});
 
 	test("decision matrix: only enforce, with counters on the cache and the invariant not proven, refuses", () => {

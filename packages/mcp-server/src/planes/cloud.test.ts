@@ -106,8 +106,8 @@ describe("boot settings", () => {
 		const refused: Record<string, string>[] = [
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=prefer") },
-			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
-			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
+			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full") },
+			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: `https://${AUTH}@${SENTINEL.host}.${SUFFIX}` },
 		];
 		for (const env of refused) {
@@ -153,6 +153,14 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 			"select * from t for share",
 			"select 1; drop table t",
 			"select setval('s', 1)",
+			"select pg_logdir_ls()",
+			"select pg_read_file('/etc/passwd')",
+			"select pg_ls_dir('/etc')",
+			"select pg_stat_file('/etc/passwd')",
+			'select "pg_terminate_backend"(1)',
+			'select pg_catalog."pg_terminate_backend"(1)',
+			'select "_pg_sleep"(1)',
+			"select _pg_terminate_backend(1)",
 			"select pg_advisory_lock(1)",
 			"select pg_try_advisory_lock(1)",
 			"select pg_terminate_backend(123)",

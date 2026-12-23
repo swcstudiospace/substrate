@@ -16388,7 +16388,7 @@ export class Substrate {
 		};
 		const planes = {} as SubstrateHealth["planes"];
 		for (const plane of PLANES) {
-			const planeClass = plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : undefined;
+			const planeClass = plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : plane === "hindsight" ? this.config.dbEndpoints.hindsight : plane === "lightrag" ? this.config.dbEndpoints.lightrag : undefined;
 			planes[plane] = { ok: ok[plane], breaker: withholdCloudError(breakers[plane], planeClass), lastErrorAt: breakers[plane]?.lastErrorAt ?? null };
 		}
 		const eventsWritable = this.eventsWritableOf(greptimeReading);
@@ -16900,13 +16900,13 @@ export class Substrate {
 						// Every snapshot entry is withheld for its own cloud-tls endpoint, not only the three overwritten below: the cache, greptime and index rows carry the same raw lastError text `health()` withholds.
 						const snapshots = this.planes.snapshots();
 						const { classes } = this.config.dbEndpoints;
-						// Hindsight and LightRAG have no hosted endpoint class, so their errors stay readable.
+						// Hindsight and LightRAG carry a hosted endpoint class when their URL is cloud-tls (F-52), so their errors are withheld alike.
 						return {
 							cache: withholdCloudError(snapshots.cache ?? null, classes.dragonfly),
 							greptime: withholdCloudError(snapshots.greptime ?? null, classes.greptime),
 							index: withholdCloudError(snapshots.index ?? null, classes.postgres),
-							hindsight: snapshots.hindsight ?? null,
-							lightrag: snapshots.lightrag ?? null,
+							hindsight: withholdCloudError(snapshots.hindsight ?? null, this.config.dbEndpoints.hindsight),
+							lightrag: withholdCloudError(snapshots.lightrag ?? null, this.config.dbEndpoints.lightrag),
 							tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei),
 							anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda),
 							databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend),

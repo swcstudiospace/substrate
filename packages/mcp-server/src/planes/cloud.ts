@@ -8,7 +8,7 @@
 import { TODAY, placeRoute, type CloudStoreName, type DataClass } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import { cloudState, type CloudReason, type CloudSnapshot } from "../fabric/status.ts";
-import { PlaneCore, type PlaneCallResult, type PlaneCoreOptions, type PlaneProbeResult } from "./plane-kit.ts";
+import { PlaneCore, type PlaneCallResult, type PlaneCoreOptions } from "./plane-kit.ts";
 
 export const CLOUD_REPROBE_MS = 30_000;
 
@@ -24,7 +24,7 @@ export class CloudPlane extends PlaneCore {
 	private readonly clock: () => number;
 	private readonly reprobeMs: number;
 	private lastFailure: CloudReason | null = null;
-	private probing: Promise<PlaneProbeResult> | null = null;
+	private probing: Promise<void> | null = null;
 	private probedAt: number | null = null;
 
 	constructor(options: CloudPlaneOptions) {
@@ -79,9 +79,12 @@ export class CloudPlane extends PlaneCore {
 		const now = this.clock();
 		if (this.mode === "off" || this.probing !== null || (!force && this.probedAt !== null && now - this.probedAt < this.reprobeMs)) return;
 		this.probedAt = now;
-		this.probing = this.probe().finally(() => {
-			this.probing = null;
-		});
+		// Catch before finally (F-50): a rejecting probe must never become an unhandled rejection on this background path.
+		this.probing = this.probe()
+			.catch(() => undefined)
+			.finally(() => {
+				this.probing = null;
+			});
 	}
 }
 

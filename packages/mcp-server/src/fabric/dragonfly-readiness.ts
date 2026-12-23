@@ -298,17 +298,25 @@ export function makeDragonflyProbe(
  */
 export type CounterInvariant = "proven" | "evicts-counters" | "unproven";
 
-/** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. */
+/** Reads the invariant from an `INFO memory` reply; null (no reply) or a reply without the field is `unproven`. Fail-closed (F-48): field names and values are normalised (case, surrounding/internal spaces, `-`/`_` separators), and `proven` requires explicit proof of BOTH a `store` cache mode and `noeviction` — an absent cache mode no longer passes on policy alone, since a variant may report/evict under another form. Any known evicting mode/policy is `evicts-counters`; anything merely missing/blank is `unproven` (the gate refuses both). */
 export function counterInvariant(infoMemory: string | null): CounterInvariant {
-	const fields = infoFields(infoMemory, ["maxmemory_policy", "cache_mode"]);
-	// Dragonfly in cache mode evicts any key, whatever its Redis-style policy name says. Any non-store mode is evicting.
-	const cacheMode = fields.get("cache_mode")?.trim().toLowerCase();
-	if (cacheMode === "") return "unproven";
-	if (cacheMode !== undefined && cacheMode !== "store") return "evicts-counters";
-	const policy = fields.get("maxmemory_policy")?.trim().toLowerCase();
-	if (policy === undefined || policy === "") return "unproven";
-	// Admission buckets carry a TTL (PEXPIRE in admission.ts), so volatile-* can evict them under memory pressure; only noeviction proves every counter survives (F-11).
-	return policy === "noeviction" ? "proven" : "evicts-counters";
+	if (typeof infoMemory !== "string") return "unproven";
+	const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
+	const cacheModes: string[] = [];
+	const policies: string[] = [];
+	for (const line of infoMemory.split(/\r?\n/)) {
+		const at = line.indexOf(":");
+		if (at <= 0) continue;
+		const field = norm(line.slice(0, at));
+		const value = norm(line.slice(at + 1));
+		if (field === "cachemode") cacheModes.push(value);
+		else if (field === "maxmemorypolicy") policies.push(value);
+	}
+	if (cacheModes.some((v) => v !== "" && v !== "store")) return "evicts-counters";
+	if (policies.some((v) => v !== "" && v !== "noeviction")) return "evicts-counters";
+	// Admission buckets carry a TTL (PEXPIRE in admission.ts), so volatile-* can evict them under memory pressure; only explicit store+noeviction proves every counter survives (F-11/F-48).
+	if (cacheModes.length > 0 && cacheModes.every((v) => v === "store") && policies.length > 0 && policies.every((v) => v === "noeviction")) return "proven";
+	return "unproven";
 }
 
 /** Null lets the server boot. Only `enforce` with counters on the cache can refuse, and only `proven` satisfies it. */

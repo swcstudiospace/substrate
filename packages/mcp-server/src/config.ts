@@ -18,7 +18,7 @@ import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
-import { classifyEndpoint, hasEndpointTarget, parseProxyAllow, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
+import { classifyEndpoint, hasEndpointTarget, isPostgresUrl, parseProxyAllow, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
@@ -2992,18 +2992,13 @@ function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, 
 	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
 	if (authoritative && suffixes.length > 0) {
 		if (pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
-		let isPostgres = false;
-		try {
-			const parsed = new URL(url);
-			isPostgres = parsed.protocol === "postgres:" || parsed.protocol === "postgresql:";
-		} catch {
-			isPostgres = false;
-		}
-		if (isPostgres && (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim())) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
+		// Raw-scheme Postgres detection: an unparseable/multi-host URL that WHATWG rejects still reaches libpq, whose service file can redirect it to a cloud host (F-49).
+		if (isPostgresUrl(url) && (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim())) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
+		if (isPostgresUrl(url) && pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
 	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {
-		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=require or verify-full`);
+		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=verify-full`);
 	}
 	if (cloud === "tls" && authoritative) {
 		throw new ConfigError(`${variable} is a cloud endpoint, but it holds authoritative data, which stays local; point it at the local store`);
@@ -3102,9 +3097,16 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	// classify via hasEndpointTarget instead of silently reading unknown (pinned in db-endpoints.test.ts).
 	const classifiable = (url: string): boolean => hasEndpointTarget(url);
 	const hindsightUrl = env.HINDSIGHT_URL?.trim();
-	if (hindsightUrl && classifiable(hindsightUrl)) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
+	if (hindsightUrl) {
+		refuseCloudUrl("HINDSIGHT_URL", hindsightUrl, cloudSuffixes, false, env);
+		if (classifiable(hindsightUrl)) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow, cloudSuffixes);
+	}
+	const lightragVar = env.SUBSTRATE_LIGHTRAG_URL?.trim() ? "SUBSTRATE_LIGHTRAG_URL" : "LIGHTRAG_URL";
 	const lightragUrl = env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim();
-	if (lightragUrl && classifiable(lightragUrl)) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
+	if (lightragUrl) {
+		refuseCloudUrl(lightragVar, lightragUrl, cloudSuffixes, false, env);
+		if (classifiable(lightragUrl)) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow, cloudSuffixes);
+	}
 	return result;
 }
 
