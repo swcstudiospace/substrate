@@ -16,8 +16,8 @@ import type { GpcMode } from "./settings.ts";
 export interface GpcHistory {
 	transitions: GpcTransition[];
 	truncated: boolean;
-	/** Stored transitions the fold cannot read or must not fold under this graph, attributed to their node. */
-	refusals?: Array<GpcRefusal & { node_id: string }>;
+	/** Stored transitions the fold cannot read or must not fold under this graph, attributed to their node; `null` node_id is unattributable and handled at graph level, never as a node. */
+	refusals?: Array<GpcRefusal & { node_id: string | null }>;
 }
 
 export interface GpcRuntimeDeps {
@@ -61,6 +61,8 @@ export interface GpcReport {
 	mode: GpcMode;
 	truncated: boolean;
 	agreement: GpcAgreement;
+	/** Stored transitions with no readable node_id: reported at graph level, never as a phantom node. */
+	graph_refusals: GpcRefusal[];
 	nodes: GpcNodeReport[];
 }
 
@@ -200,10 +202,17 @@ export class GpcRuntime {
 			if (event.graph_id !== graphId || event.action === "loop.transition") continue;
 			const ref = byId.get(event.id);
 			if (ref === undefined) continue;
-			// Store order, not payload seq/ts: `transitions` is the stored history in store order followed by
-			// candidates, and a fetched receipt is a stored event, so it precedes every candidate and belongs
-			// to the same store snapshot as the history. Payload seq/ts are caller-supplied and forgeable.
-			if (transitions.some((t) => t.evidence_refs.includes(ref))) resolved.add(ref);
+			// Only an earlier receipt resolves: a receipt stored after the landing citing it does not
+			// retrospectively legitimize it. Compare the receipt's store seq (else its ts) against the
+			// citing transition; with neither signal, fall back to citation alone (older fakes/tests).
+			const earlier = transitions.filter((t) => t.evidence_refs.includes(ref)).some((t) => {
+				if (typeof event.seq === "number" && Number.isFinite(event.seq)) return event.seq <= t.seq;
+				const receiptMs = event.ts === undefined ? Number.NaN : Date.parse(event.ts);
+				const wallMs = Date.parse(t.wall_ts);
+				if (Number.isFinite(receiptMs) && Number.isFinite(wallMs)) return receiptMs <= wallMs;
+				return true;
+			});
+			if (earlier) resolved.add(ref);
 		}
 		return resolved;
 	}
@@ -223,8 +232,9 @@ export class GpcRuntime {
 			return this.refuse(0, "history-unreadable", "the stored transitions could not be read");
 		}
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
+		// Unattributable refusals (node_id null/"") are graph-level: reported by report(), never matched to a candidate node.
 		for (const [index, candidate] of candidates.entries()) {
-			const storedRefusal = (history.refusals ?? []).find((r) => r.node_id === candidate.node_id || r.node_id === "");
+			const storedRefusal = (history.refusals ?? []).find((r) => r.node_id !== null && r.node_id !== "" && r.node_id === candidate.node_id);
 			if (storedRefusal !== undefined) return this.refuse(index, storedRefusal.code, `stored transition ${storedRefusal.key} for this node cannot be folded (${storedRefusal.detail}); a later transition cannot be judged against the readable history alone`);
 		}
 		const known = new Map<string, GpcTransition>();
@@ -370,7 +380,8 @@ export class GpcRuntime {
 			// An unparseable last message is diverged, not blocking: publish the valid records past it (they supersede it as head) instead of wedging sync forever.
 			if (!head.ok && head.reason !== "bad-message") return this.syncFailed(graphId, `flow ${head.reason}`);
 			if (!head.ok) this.divergence(graphId, fold.node_id, "flow");
-			if (head.ok && compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
+			// A diverged flow head is left as-is and merely reported, on a cold cache as on a warm one: never republish over it.
+			if (head.ok && compareHead(mine, head.value) === "diverged") { this.divergence(graphId, fold.node_id, "flow"); continue; }
 			const after = head.ok ? (head.value?.node_seq ?? 0) : 0;
 			// Publish from the first record this process has not confirmed on the flow (or past the flow head),
 			// whichever is earlier: an inserted transition's records sit below the head's seq, and the shifted
@@ -417,7 +428,9 @@ export class GpcRuntime {
 	async report(graphId: string): Promise<GpcReport> {
 		const history = await this.deps.history(graphId);
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		const graphRefusals: GpcRefusal[] = [];
 		for (const { node_id, ...refusal } of history.refusals ?? []) {
+			if (node_id === null || node_id === "") { graphRefusals.push(refusal); continue; }
 			const fold = folds.get(node_id);
 			if (fold !== undefined) fold.refusals.push(refusal);
 			else folds.set(node_id, { graph_id: graphId, node_id, state: "proposed", hold_origin: null, records: [], refusals: [refusal] });
@@ -447,6 +460,6 @@ export class GpcRuntime {
 			const flow = this.failed.has(graphId) && flowAgreement === "diverged" ? "lagging" as const : flowAgreement;
 			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
-		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
+		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), graph_refusals: graphRefusals, nodes };
 	}
 }

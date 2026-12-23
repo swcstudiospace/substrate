@@ -4172,12 +4172,12 @@ export class Substrate {
 				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true, (event) => event.payload?.["action"] === "loop.transition");
 				const column = normalizeIdentifier(graphId) ?? graphId;
 				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
-				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
+				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string | null; from_state: string; to_state: string; detail: string }> = [];
 				for (const event of events) {
 					const payload = event.payload;
 					if (payload?.["action"] !== "loop.transition") continue;
 					const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
-					const node_id = text(payload["node_id"]) ?? "";
+					const node_id = text(payload["node_id"]);
 					const base = { key: text(payload["idempotency_key"]) ?? event.id, node_id, from_state: text(payload["from_state"]) ?? "", to_state: text(payload["to_state"]) ?? "" };
 					const candidate = transitionFromPayload(payload);
 					// Report what the fold cannot read or must not fold under the column graph, instead of dropping/misfolding it (shadow is enforce's pre-flight).
@@ -4886,15 +4886,21 @@ export class Substrate {
 		const events: SubstrateEvent[] = [];
 		const cap = pages * MAX_QUERY_LIMIT;
 		let counted = 0;
+		let rawScanned = 0;
 		let after: { ts: string; id: string } | undefined;
 		let rawAfter: { ts: string; id: string } | undefined;
 		for (let page = 0; ; page++) {
-			// With a counted predicate the cap bounds counted rows, not raw pages: keep paging past
-			// non-counted padding until the counted cap is exceeded or the match is exhausted.
+			// With a counted predicate the cap bounds counted rows, but the raw scan is bounded too
+			// (at most `cap` events, per the 20,000-event history cap): a graph of ordinary notes
+			// beyond the cap reads truncated instead of scanning its whole history. Only counted
+			// rows are retained, since callers with a predicate discard the rest.
 			if (countTowardCap === undefined && page >= pages) break;
+			if (countTowardCap !== undefined && rawScanned > cap) return { events, truncated: true };
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
-			for (const row of rows) { const event = rowToEvent(row); events.push(event); if (countTowardCap?.(event)) counted += 1; }
+			rawScanned += rows.length;
+			for (const row of rows) { const event = rowToEvent(row); const countedRow = countTowardCap?.(event); if (countedRow === undefined || countedRow) events.push(event); if (countedRow) counted += 1; }
 			if (countTowardCap !== undefined && counted > cap) return { events, truncated: true };
+			if (countTowardCap !== undefined && rawScanned > cap) return { events, truncated: true };
 			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
 			const tail = rows[rows.length - 1] as Record<string, unknown>;
 			after = { ts: new Date(epochMsAnyUnit(tail["ts"])).toISOString(), id: String(tail["id"]) };

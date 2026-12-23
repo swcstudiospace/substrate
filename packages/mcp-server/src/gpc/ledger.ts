@@ -48,7 +48,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		const answer = await client.query(sql);
 		return answer.ok ? { ok: true, value: answer.rows as Array<Record<string, unknown>> } : { ok: false, reason: answer.reason };
 	};
-	let seqAvailable = true;
+	let seqAvailable = false;
 	const seqUnsupported = (reason: string): boolean => {
 		const r = reason.toLowerCase();
 		return r === "bad-response" || r.includes("seq") || r.includes("column") || r.includes("arg_max") || r.includes("unsupported");
@@ -105,8 +105,14 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 				}
 				if (fresh.length === 0) continue;
 				const at = now().toISOString();
-				const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, r.seq ?? 0].map(literal).join(", ")})`);
-				const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
+				// Without seq (ALTER refused): insert the at/source_key fallback columns only, so append keeps working there.
+				const insertFor = (withSeq: boolean) => {
+					const columns = withSeq ? COLUMNS : COLUMNS.slice(0, -1);
+					const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at, ...(withSeq ? [r.seq ?? 0] : [])].map(literal).join(", ")})`);
+					return `INSERT INTO ${table} (${columns.join(", ")}) VALUES ${tuples.join(", ")}`;
+				};
+				let written = await run(insertFor(seqAvailable));
+				if (!written.ok && seqAvailable && seqUnsupported(written.reason)) { seqAvailable = false; written = await run(insertFor(false)); }
 				if (!written.ok) {
 					const raced = await selectKnown();
 					if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id && String(row["graph_id"]) === record.graph_id))) continue;

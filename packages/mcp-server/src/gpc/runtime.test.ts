@@ -252,3 +252,59 @@ describe("recording", () => {
 		expect(w.runtime.stats().awaiting_retry).toBe(0);
 	});
 });
+
+describe("round-7 regressions", () => {
+	test("a cold-cache sync leaves a diverged flow head as-is instead of republishing over it", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		const record = w.flow.published[0];
+		if (record === undefined) throw new Error("no flow record");
+		await w.flow.flow.publish([{ ...record, to_state: "landed" }]);
+		const restarted = new GpcRuntime({
+			mode: "shadow",
+			history: async () => ({ transitions: [...w.history], truncated: false }),
+			receiptEvents: async (ids) => ids.filter((id) => w.receipts.has(id)).map((id) => ({ id, graph_id: "g1", action: null })),
+			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: w.databend.fetch }), DATABEND.database),
+			flow: w.flow.flow,
+			log: () => {},
+			alert: (graph, node, store) => w.alerts.push(`${graph}/${node}:${store}`),
+		});
+		const before = w.flow.published.length;
+		restarted.noteStored("g1");
+		await restarted.idle();
+		expect(w.flow.published.length).toBe(before);
+		expect((await restarted.report("g1")).nodes).toMatchObject([{ node_id: "n1", flow: "diverged" }]);
+	});
+
+	test("an unattributable history refusal is graph-level: no phantom node and no refusal of identifiable candidates", async () => {
+		const runtime = new GpcRuntime({
+			mode: "enforce",
+			history: async () => ({ transitions: [], truncated: false, refusals: [{ code: "unrecordable", key: "bad-1", node_id: null, from_state: "", to_state: "", detail: "unreadable" }] }),
+			receiptEvents: async () => [],
+			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: fakeDatabend().fetch }), DATABEND.database),
+			flow: null,
+			log: () => {},
+			alert: () => {},
+		});
+		const report = await runtime.report("g1");
+		expect(report.nodes).toEqual([]);
+		expect(report.graph_refusals).toMatchObject([{ code: "unrecordable", key: "bad-1" }]);
+		expect(await runtime.refusal("g1", [t(1, "PHASE_QUEUED", "PHASE_EXECUTING")])).toBeNull();
+	});
+
+	test("a receipt stored after the landing citing it does not resolve that landing", async () => {
+		const activate = t(1, "PHASE_QUEUED", "PHASE_EXECUTING");
+		const landing = t(2, "PHASE_EXECUTING", "PHASE_AUDITED", ["event:late-proof"]);
+		const make = (seq: number) => new GpcRuntime({
+			mode: "enforce",
+			history: async () => ({ transitions: [activate, landing], truncated: false }),
+			receiptEvents: async () => [{ id: "late-proof", graph_id: "g1", action: null, seq }],
+			ledger: createGpcLedger(createDatabendClient(DATABEND, { fetch: fakeDatabend().fetch }), DATABEND.database),
+			flow: null,
+			log: () => {},
+			alert: () => {},
+		});
+		expect((await make(999).report("g1")).nodes).toMatchObject([{ node_id: "n1", state: "active", refusals: [{ code: "unresolved-evidence" }] }]);
+		expect((await make(0).report("g1")).nodes).toMatchObject([{ node_id: "n1", state: "landed" }]);
+	});
+});
