@@ -250,6 +250,10 @@ export class GpcNodeFolder {
 			}
 		};
 		const refuse = (code: GpcRefusalCode, detail: string) => this.refusals.push({ code, key: transition.key, from_state: transition.from_state, to_state: transition.to_state, detail });
+		if (transition.graph_id !== this.graphId) {
+			refuse("graph-mismatch", `transition belongs to graph ${transition.graph_id}, not ${this.graphId}`);
+			return this.refusals.slice(before);
+		}
 		const signature = JSON.stringify([transition.graph_id, transition.node_id, transition.from_state, transition.to_state, transition.actor, transition.wall_ts, transition.seq, transition.evidence_refs]);
 		const prior = this.seenKeys.get(transition.key);
 		if (prior !== undefined) {

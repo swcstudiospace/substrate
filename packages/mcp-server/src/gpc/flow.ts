@@ -19,7 +19,7 @@ export interface GpcFlow {
 	head(graphId: string, nodeId: string): Promise<GpcStoreAnswer<GpcHead | null>>;
 }
 
-function headOf(payload: string): GpcHead | null {
+function headOf(payload: string, graphId: string, nodeId: string): GpcHead | null {
 	let message: unknown;
 	try {
 		message = JSON.parse(payload);
@@ -27,7 +27,9 @@ function headOf(payload: string): GpcHead | null {
 		return null;
 	}
 	if (message === null || typeof message !== "object" || !("node_seq" in message) || !("to" in message)) return null;
-	const { node_seq, to } = message;
+	const { node_seq, to, graph_id, node_id } = message as { node_seq: unknown; to: unknown; graph_id: unknown; node_id: unknown };
+	// Payload identity must match the queried node: another writer's (or a stale epoch's) message on this subject is not this node's head.
+	if (graph_id !== graphId || node_id !== nodeId) return null;
 	return typeof node_seq === "number" && typeof to === "string" ? { node_seq, state: to } : null;
 }
 
@@ -53,7 +55,7 @@ export function createGpcFlow(plane: () => NatsPlane | null): GpcFlow {
 			if (!last.ok) return { ok: false, reason: last.reason };
 			if (last.value === null) return { ok: true, value: null };
 			// A message this host did not write is not a head.
-			const head = headOf(last.value);
+			const head = headOf(last.value, graphId, nodeId);
 			return head === null ? { ok: false, reason: "bad-message" } : { ok: true, value: head };
 		},
 	};

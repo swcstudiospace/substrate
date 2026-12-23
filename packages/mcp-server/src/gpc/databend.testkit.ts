@@ -21,7 +21,7 @@ function quotedLiterals(sql: string): string[] {
 	return out;
 }
 
-type Field = string | number | null;
+type Field = string | number | bigint | null;
 
 /** Parses the VALUES tuples of an INSERT, honouring backslash-escaped quotes inside literals. */
 function parseTuples(sql: string): Field[][] {
@@ -49,7 +49,7 @@ function parseTuples(sql: string): Field[][] {
 				let raw = "";
 				while (i < sql.length && sql[i] !== "," && sql[i] !== ")") { raw += sql[i]; i += 1; }
 				const trimmed = raw.trim();
-				tuple.push(trimmed === "NULL" ? null : Number(trimmed));
+				tuple.push(trimmed === "NULL" ? null : /^[+-]?\d+$/.test(trimmed) ? BigInt(trimmed) : Number(trimmed));
 			}
 		}
 		tuples.push(tuple);
@@ -58,7 +58,7 @@ function parseTuples(sql: string): Field[][] {
 }
 
 export function fakeDatabend() {
-	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: number }>();
+	const rows = new Map<string, { graph_id: string; node_id: string; node_seq: number; to_state: string; at: string; source_key: string; seq: bigint }>();
 	const statements: string[] = [];
 	const state = { down: false };
 	const reply = (names: string[], data: string[][]) => Response.json({ state: "Succeeded", schema: names.map((name) => ({ name, type: "String" })), data, error: null });
@@ -77,7 +77,7 @@ export function fakeDatabend() {
 			if (tuples.some((tuple) => typeof tuple[0] === "string" && rows.has(tuple[0]))) return duplicateReply();
 			for (const tuple of tuples) {
 				const [id = "", graph_id = "", node_id = "", seq = 0, , , to_state = "", , , at = "", source_key = "", , writer_seq = 0] = tuple;
-				rows.set(String(id), { graph_id: String(graph_id), node_id: String(node_id), node_seq: Number(seq), to_state: String(to_state), at: String(at), source_key: String(source_key), seq: Number(writer_seq) });
+				rows.set(String(id), { graph_id: String(graph_id), node_id: String(node_id), node_seq: Number(seq), to_state: String(to_state), at: String(at), source_key: String(source_key), seq: typeof writer_seq === "bigint" ? writer_seq : BigInt(Number(writer_seq)) });
 			}
 			return reply([], []);
 		}

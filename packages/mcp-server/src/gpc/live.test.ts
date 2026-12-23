@@ -32,6 +32,8 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 (DATABEND ? describe : describe.skip)("continuum ledger on a live Databend", () => {
 	test("appends each record once and reads the heads, then drops its own database", async () => {
 		const database = `gpc_ut_${Date.now().toString(36)}`;
+		// Validate at assignment, before the name can reach any SQL: only then is interpolating it (quoted) into DROP safe.
+		expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 		const client = createDatabendClient({ url: DATABEND as string, user: process.env.SUBSTRATE_TEST_DATABEND_USER ?? "", password: process.env.SUBSTRATE_TEST_DATABEND_PASSWORD ?? "", database, timeoutMs: 30_000 });
 		const ledger = createGpcLedger(client, database);
 		try {
@@ -41,7 +43,6 @@ function record(node: string, nodeSeq: number, to: GpcRecord["to_state"]): GpcRe
 			const heads = await ledger.heads(`${RUN}.g/1`);
 			expect(heads.ok && [...heads.value].sort()).toEqual([["n'1", { node_seq: 2, state: "held" }], ["n2", { node_seq: 2, state: "landed" }]]);
 		} finally {
-			expect(/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)).toBe(true);
 			expect((await client.query(`DROP DATABASE IF EXISTS "${database}"`, 30_000)).ok).toBe(true);
 		}
 	}, 120_000);

@@ -200,17 +200,10 @@ export class GpcRuntime {
 			if (event.graph_id !== graphId || event.action === "loop.transition") continue;
 			const ref = byId.get(event.id);
 			if (ref === undefined) continue;
-			const citing = transitions.filter((t) => t.evidence_refs.includes(ref));
-			const earlier = citing.some((t) => {
-				if (typeof event.seq === "number" && typeof t.seq === "number") return event.seq < t.seq;
-				if (event.ts !== undefined) {
-					const receiptMs = Date.parse(event.ts);
-					const landingMs = Date.parse(t.wall_ts);
-					if (Number.isFinite(receiptMs) && Number.isFinite(landingMs)) return receiptMs <= landingMs;
-				}
-				return true;
-			});
-			if (earlier) resolved.add(ref);
+			// Store order, not payload seq/ts: `transitions` is the stored history in store order followed by
+			// candidates, and a fetched receipt is a stored event, so it precedes every candidate and belongs
+			// to the same store snapshot as the history. Payload seq/ts are caller-supplied and forgeable.
+			if (transitions.some((t) => t.evidence_refs.includes(ref))) resolved.add(ref);
 		}
 		return resolved;
 	}
@@ -329,7 +322,9 @@ export class GpcRuntime {
 		} catch {
 			return this.syncFailed(graphId, "history-unreadable");
 		}
-		if (history.truncated) return this.syncFailed(graphId, "history-truncated");
+		if (history.truncated && this.deps.mode === "enforce") return this.syncFailed(graphId, "history-truncated");
+		// Shadow refuses nothing: record the readable prefix and leave `truncated` visible via report(), rather than failing every sync forever.
+		if (history.truncated) this.deps.log(`continuum: graph ${graphId} history truncated; recording the readable prefix in shadow`);
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
@@ -344,22 +339,23 @@ export class GpcRuntime {
 		// already known, so gating on newly appended ids would lose the ended attempts — including the shifted
 		// attempt an inserted transition creates, whose closing record is already stored. Gate on attempts
 		// already exported in this process instead, so each (closing record, attempt, start) exports once.
-		// Keyed by the closing record (spanId) alone: a refold can change an attempt's number/start, and re-exporting
-		// the same spanId with a new interval would duplicate it. Marked only after the exporter resolves, so a
-		// rejected export is retried on the next sync instead of being lost behind an in-process set.
+		// Keyed by closing record plus attempt number and interval: a refold that shifts an attempt's start/number
+		// is a distinct corrected interval and must export once, while an unchanged span never re-exports.
+		// Marked only after the exporter resolves, so a rejected export is retried on the next sync.
+		const exportKey = (span: SpanRecord): string => `${graphId}\0${span.spanId}\0${String(span.attributes["gpc.attempt"] ?? "")}\0${span.startEpochMs}\0${span.endEpochMs}`;
 		const allSpans = [...folds.values()].flatMap((fold) => attemptSpans(fold, new Set(fold.records.map((record) => record.id))));
 		// First sync of this process for the graph: attempts whose closing record was already in the ledger
 		// before this append were exported by an earlier process; seed them so a restart does not re-export.
 		if (!this.exportSeeded.has(graphId)) {
-			const freshSpans = new Set([...folds.values()].flatMap((fold) => attemptSpans(fold, new Set(appended.value))).map((span) => span.spanId));
-			for (const span of allSpans) if (!freshSpans.has(span.spanId)) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
+			const freshKeys = new Set([...folds.values()].flatMap((fold) => attemptSpans(fold, new Set(appended.value))).map(exportKey));
+			for (const span of allSpans) if (!freshKeys.has(exportKey(span))) this.exportedAttempts.add(exportKey(span));
 			this.exportSeeded.add(graphId);
 		}
-		const spans = allSpans.filter((span) => !this.exportedAttempts.has(`${graphId}\0${span.spanId}`));
+		const spans = allSpans.filter((span) => !this.exportedAttempts.has(exportKey(span)));
 		if (spans.length > 0 && this.deps.exportSpans !== undefined) {
 			try {
 				await this.deps.exportSpans(spans);
-				for (const span of spans) this.exportedAttempts.add(`${graphId}\0${span.spanId}`);
+				for (const span of spans) this.exportedAttempts.add(exportKey(span));
 			} catch {
 				return this.syncFailed(graphId, "span-export");
 			}
@@ -446,7 +442,9 @@ export class GpcRuntime {
 					if (timer !== undefined) clearTimeout(timer);
 				}
 			}
-			const flow = compareHead(mine, flowHead);
+			// A graph awaiting sync retry may expose a partially published batch; that is lagging, not diverged.
+			const flowAgreement = compareHead(mine, flowHead);
+			const flow = this.failed.has(graphId) && flowAgreement === "diverged" ? "lagging" as const : flowAgreement;
 			return { node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) };
 		}));
 		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };

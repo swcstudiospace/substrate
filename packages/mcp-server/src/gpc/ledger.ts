@@ -29,12 +29,20 @@ const COLUMNS = ["id", "graph_id", "node_id", "node_seq", "event", "from_state",
 
 function literal(value: string | number | null): string {
 	if (value === null) return "NULL";
-	return typeof value === "number" ? String(Math.trunc(value)) : `'${escapeDatabendString(value)}'`;
+	if (typeof value === "number") {
+		// seq/node_seq are BIGINT: refuse values Number cannot represent exactly instead of truncating/corrupting them.
+		if (!Number.isSafeInteger(value)) throw new TypeError(`gpc ledger: non-safe integer ${value} cannot be written as BIGINT`);
+		return String(value);
+	}
+	return `'${escapeDatabendString(value)}'`;
 }
 
 export function createGpcLedger(client: Pick<DatabendClient, "query">, database: string | undefined, now: () => Date = () => new Date()): GpcLedger {
+	// Validated at construction (fallback constant on any mismatch), then quoted: every DDL/DML identifier below
+	// is built only from this validated name and the hard-coded table constant, never from unchecked input.
 	const db = database !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(database) ? database : "substrate_warehouse";
-	const table = `${db}.${GPC_LEDGER_TABLE}`;
+	const quotedDb = `"${db}"`;
+	const table = `${quotedDb}."${GPC_LEDGER_TABLE}"`;
 	let ready = false;
 	const run = async (sql: string): Promise<GpcStoreAnswer<Array<Record<string, unknown>>>> => {
 		const answer = await client.query(sql);
@@ -114,9 +122,10 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			// tail row keeps its old node_seq while inserted records carry fresh ones — (at, node_seq, id) then favours
 			// the inserted middle over the true tail when their `at` ties. (at, source_key, id) follows writer order
 			// (transition time, then the transition, then its step in the id) without trusting the stale seq; count(*) is the true sequence length.
-			let rows = seqAvailable ? await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`) : await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
-			if (!rows.ok && seqAvailable && seqUnsupported(rows.reason)) {
-				seqAvailable = false;
+			// Per-call snapshot, never shared mutation: concurrent heads() calls cannot flap each other's arg_max form.
+			const useSeq = seqAvailable;
+			let rows = useSeq ? await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, seq, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`) : await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
+			if (!rows.ok && useSeq && seqUnsupported(rows.reason)) {
 				rows = await run(`SELECT node_id, count(*) AS node_seq, arg_max(to_state, at, source_key, id) AS state FROM ${table} WHERE graph_id = ${literal(graphId)} GROUP BY node_id`);
 			}
 			if (!rows.ok) return rows;

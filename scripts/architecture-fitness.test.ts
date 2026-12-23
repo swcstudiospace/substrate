@@ -109,7 +109,8 @@ function realSeenKey(path: string, real: string): string {
 	const rel = relPath(path);
 	const normalized = path.split("\\").join("/");
 	const rootReal = tryRealpath(ROOT)?.split("\\").join("/");
-	const allowed = rel.startsWith("..") ? (rootReal !== undefined && (normalized.startsWith(`${rootReal}/packages/ui`) || normalized.startsWith(`${rootReal}/packages/continuum-kernel`)) && /\/packages\/(ui|continuum-kernel)(\/|$)/.test(normalized)) : isXstateHome(rel);
+	const suffix = rootReal !== undefined && normalized.startsWith(`${rootReal}/`) ? normalized.slice(rootReal.length + 1) : normalized;
+	const allowed = rel.startsWith("..") ? rootReal !== undefined && /^packages\/(ui|continuum-kernel)(\/|$)/.test(suffix) : isXstateHome(rel);
 	return `${real}\0${allowed}`;
 }
 

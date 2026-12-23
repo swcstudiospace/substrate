@@ -4136,21 +4136,17 @@ export class Substrate {
 		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
 		if (continuum?.mode === "enforce" && judged === null) {
 			if (couldBeLoopTransition(input)) {
-				let event: SubstrateEvent;
-				try {
-					event = normalizeEvent(input, null);
-				} catch {
-					event = input as unknown as SubstrateEvent;
-				}
-				return { event, stored: false, error: "continuum: unrecordable: a loop transition could not be judged" };
+				// Same empty-id refused shape as every refused emit below: never a would-be id/hash for an unstored event.
+				return { event: invalidEvent((input as { payload?: unknown } | null)?.payload), stored: false, error: "continuum: unrecordable: a loop transition could not be judged" };
 			}
 		}
 		if (continuum === null || judged === null) return this.emitUngated(input, options);
-		if ("problem" in judged) return { event: typeof judged.event?.id === "string" && typeof judged.event?.hash === "string" && judged.event.id !== "" ? judged.event : invalidEvent((judged.event as { payload?: unknown } | null)?.payload), stored: false, error: judged.problem };
+		// Every refused emit returns the same empty-id shape (see invalidEvent): `stored:false` is the authority, never a would-be id/hash.
+		if ("problem" in judged) return { event: invalidEvent((judged.event as { payload?: unknown } | null)?.payload), stored: false, error: judged.problem };
 		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
 		return continuum.turn(judged.graphId, async () => {
 			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
-			if (refused !== null) return { event: judged.event, stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
+			if (refused !== null) return { event: invalidEvent(judged.event.payload), stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
 			// The judged snapshot, not the caller's (mutable) input: what passed the gate is what is appended.
 			return this.emitUngated(structuredClone(judged.event) as EventInput, options);
 		});

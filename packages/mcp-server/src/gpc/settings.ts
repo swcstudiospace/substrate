@@ -29,7 +29,8 @@ function langfuse(env: Record<string, string | undefined>): Pick<GpcSettings, "l
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) return off("LANGFUSE_HOST must be https, or http on a loopback host");
 	if (url.username !== "" || url.password !== "") return off("LANGFUSE_HOST must not carry credentials; use LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY");
 	const authorization = `Basic ${Buffer.from(`${publicKey}:${secretKey}`).toString("base64")}`;
-	const prefix = url.pathname.replace(/\/+$/, "");
+	// Strip a trailing OTLP endpoint an operator may have pasted into LANGFUSE_HOST, so it is not appended twice.
+	const prefix = url.pathname.replace(/\/+$/, "").replace(/\/api\/public\/otel(\/v1\/traces)?$/, "");
 	// The OTLP exporter appends /v1/traces to this base.
 	return { langfuse: { tracesEndpoint: `${url.origin}${prefix}/api/public/otel`, headers: { authorization } }, langfuseProblem: null };
 }
