@@ -145,4 +145,45 @@ describe("loop recall cache", () => {
 		getRecallPackCached(KEY, plain);
 		expect(builds).toBe(1);
 	});
+
+	test("a versionless call never serves a versioned entry and vice versa", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached("shared-key", build, 2);
+		getRecallPackCached("shared-key", build);
+		expect(builds).toBe(2);
+		getRecallPackCached("shared-key", build);
+		expect(builds).toBe(2);
+		getRecallPackCached("shared-key", build, 2);
+		expect(builds).toBe(3);
+		getRecallPackCached("shared-key", build, 2);
+		expect(builds).toBe(3);
+	});
+
+	test("graph invalidation does not evict an opaque entry with the same string; opaque invalidation does not evict graph entries", () => {
+		invalidateRecallCaches();
+		const builds = new Map<string, number>();
+		const builder = (label: string, nodeId: string, graphId: string) => () => {
+			builds.set(label, (builds.get(label) ?? 0) + 1);
+			return pack(nodeId, graphId);
+		};
+		const graphKey: RecallCacheKey = { graphId: "shared", nodeId: "n1", phase: "discuss", kind: "k" };
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		getRecallPackCached("shared", builder("opaque-shared", "n1", "shared"));
+		getRecallPackCached("only-opaque", builder("opaque", "n1", "shared"));
+		invalidateRecallCaches("shared");
+		getRecallPackCached("shared", builder("opaque-shared", "n1", "shared"));
+		expect(builds.get("opaque-shared")).toBe(1);
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		expect(builds.get("graph")).toBe(2);
+		invalidateRecallCaches("only-opaque");
+		getRecallPackCached("only-opaque", builder("opaque", "n1", "shared"));
+		expect(builds.get("opaque")).toBe(2);
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		expect(builds.get("graph")).toBe(2);
+	});
 });

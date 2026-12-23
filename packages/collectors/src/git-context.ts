@@ -47,15 +47,15 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 		const slackMs = Math.min(25, Math.max(5, timeout * 0.01));
 		const atDeadline = elapsed >= timeout - slackMs;
 		const timedOut =
-			code === "ETIMEDOUT" ||
-			(atDeadline && result.status === null && (result.signal === "SIGKILL" || (result.signal === null && code === undefined)));
+			atDeadline &&
+			(code === "ETIMEDOUT" || (result.status === null && (result.signal === "SIGKILL" || (result.signal === null && code === undefined))));
 		if (timedOut) continue;
+		if (result.signal !== null) {
+			return { status: null, stdout: undefined, timedOut: false, error: `killed:${result.signal}`, signal: result.signal };
+		}
 		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo.
 		if (code !== undefined || (result.status === null && result.signal === null)) {
 			return { status: null, stdout: undefined, timedOut: false, error: code ?? "spawn-failed" };
-		}
-		if (result.signal !== null) {
-			return { status: null, stdout: undefined, timedOut: false, error: `killed:${result.signal}`, signal: result.signal };
 		}
 		return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
 	}

@@ -1780,7 +1780,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
-	const leaseTtl = wholeNumberOrRefuse("SUBSTRATE_LEASE_TTL_SECONDS", env.SUBSTRATE_LEASE_TTL_SECONDS);
+	const leaseTtl = env.SUBSTRATE_LEASE_TTL_SECONDS?.trim() ? legacyNumberOrRefuse("SUBSTRATE_LEASE_TTL_SECONDS", env.SUBSTRATE_LEASE_TTL_SECONDS) : null;
 	const tokens = tokenConfig(env);
 	const docsWeight = loadDocsRetrievalWeight(env);
 	const desktopNames = (env.SUBSTRATE_DESKTOP_SURFACES ?? "")
@@ -1811,7 +1811,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	const planning = loadPlanningSettings(env);
 	// Blank reads as unset. A set-but-invalid port refuses boot (ConfigError naming the variable) rather than silently
 	// binding a different port than the operator configured; wholeNumberOrRefuse also rejects hex/exponent forms.
-	const parsedPort = wholeNumberOrRefuse("SUBSTRATE_PORT", env.SUBSTRATE_PORT);
+	const parsedPort = legacyNumberOrRefuse("SUBSTRATE_PORT", env.SUBSTRATE_PORT);
 	if (parsedPort !== null && parsedPort > 65535) throw new ConfigError(`SUBSTRATE_PORT=${JSON.stringify(env.SUBSTRATE_PORT?.trim())} is not a port from 0 to 65535; set one in that range, or unset it for 7410`);
 	const port = parsedPort ?? 7410;
 	return {
@@ -2655,6 +2655,16 @@ function wholeNumberOrRefuse(name: string, raw: string | undefined): number | nu
 	if (trimmed === "") return null;
 	if (!/^\d+$/.test(trimmed)) throw new ConfigError(`${name}=${JSON.stringify(trimmed)} is not a whole number; set one, or unset it for the default`);
 	return Number(trimmed);
+}
+
+/** Legacy Number() semantics for the port/TTL knobs existing deployments may use: blank is 0 (ephemeral port), hex/exponent/fractional forms are accepted and truncated; non-numeric, negative or infinite values refuse boot. */
+function legacyNumberOrRefuse(name: string, raw: string | undefined): number | null {
+	if (raw === undefined) return null;
+	const trimmed = raw.trim();
+	if (trimmed === "") return 0;
+	const value = Number(trimmed);
+	if (!Number.isFinite(value) || value < 0) throw new ConfigError(`${name}=${JSON.stringify(trimmed)} is not a number; set one, or unset it for the default`);
+	return Math.trunc(value);
 }
 
 
