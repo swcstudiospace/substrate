@@ -21,7 +21,7 @@
   ],
   "scripts": {
     "test": "bun test",
-    "test:py": "python3 -m pytest packages/miner/tests packages/dispatcher/tests",
+    "test:py": "python3 -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby",
     "test-stack": "bun scripts/test-stack.ts",
     "mcp": "bun packages/mcp-server/src/index.ts",
     "substrate": "bun packages/cli/src/index.ts",
@@ -51,6 +51,8 @@
     "doctor:runtime": "bun scripts/doctor-runtime.ts",
     "advisor:promote": "bun scripts/promote-advisor.ts",
     "config:reference": "bun scripts/config-reference.ts",
+    "anda:space-plan": "bun scripts/anda-space-plan.ts",
+    "memory:space-drift": "bun scripts/memory-space-drift.ts",
     "deploy:preflight": "bun scripts/deploy-preflight.ts",
     "rehearsal": "bun scripts/rehearsal.ts",
     "gate:boot": "bun scripts/release-gate.ts",

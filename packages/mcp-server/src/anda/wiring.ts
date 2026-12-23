@@ -36,7 +36,7 @@ import { createFormationOutbox, type DrainResult, type EnqueueResult, type Forma
 import { decisionEnvelope, type DecisionEnvelope, type DecisionReadBack } from "./decision-events.ts";
 import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerDeps, type LedgerLink } from "./ledger-decision.ts";
 import { spaceForSurface, type NexusPort, type ObserveReceipt, type RecallInput } from "./port.ts";
-import { composeRecall, type ComposedRecall, type ComposeRecallInput, type RecallRunRecord, type SourceHit } from "./recall-compose.ts";
+import { composeRecall, type ComposedRecall, type ComposeRecallInput, type RecallRunRecord, type RecallSourceName, type SourceHit } from "./recall-compose.ts";
 import { createProbeCache, probeFirst, scoreParity, type ParityReport, type ProbeCache } from "./reliability.ts";
 
 /** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
@@ -70,6 +70,10 @@ export interface AndaWiringDeps {
 	decisionEvents?: { readBack: DecisionReadBack; publish(envelope: DecisionEnvelope): Promise<void> } | undefined;
 	/** The clock, ms since the epoch. */
 	now?: () => number;
+	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. A per-call value replaces this whole object (an explicit `{}` disables deps lag for that call; `undefined` falls back); no per-plane merge. */
+	planeLagMs?: Partial<Record<RecallSourceName, number>>;
+	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value). */
+	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 }
 
 /** The per-call sources of one composed recall: the service's own answers, adapted. */
@@ -249,6 +253,10 @@ export class AndaWiring {
 		persist?: boolean;
 		/** XFD-65: stores the recall router skipped, passed through to the composition. */
 		skipped?: ComposeRecallInput["skipped"];
+		/** XFD-78: per-plane sync lag for this composition, merged per-plane over the wiring deps' value (a named plane overrides, unnamed planes keep the deps value). */
+		planeLagMs?: Partial<Record<RecallSourceName, number>>;
+		/** XFD-72: per-plane deadlines for this composition, merged per-plane over the wiring deps' value (absent everywhere is unbounded). */
+		planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;
 		const space = spaceForSurface(input.surface);
@@ -274,7 +282,15 @@ export class AndaWiring {
 		let composed: ComposedRecall;
 		try {
 			composed = await composeRecall(
-				{ query: input.query, space, surface: input.surface, ...(input.limit !== undefined ? { limit: input.limit } : {}), ...(input.skipped !== undefined ? { skipped: input.skipped } : {}) },
+				{
+					query: input.query,
+					space,
+					surface: input.surface,
+					...(input.limit !== undefined ? { limit: input.limit } : {}),
+					...(input.skipped !== undefined ? { skipped: input.skipped } : {}),
+					...((input.planeDeadlinesMs !== undefined || this.#deps.planeDeadlinesMs !== undefined) ? { planeDeadlinesMs: { ...this.#deps.planeDeadlinesMs, ...input.planeDeadlinesMs } } : {}),
+					...((input.planeLagMs !== undefined || this.#deps.planeLagMs !== undefined) ? { planeLagMs: { ...this.#deps.planeLagMs, ...input.planeLagMs } } : {}),
+				},
 				{
 					nexus: port,
 					indexSearch: async () => input.sources.indexHits,

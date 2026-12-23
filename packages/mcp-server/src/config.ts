@@ -30,6 +30,7 @@ import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
+import { assertGreptimeEnforceAllowed, greptimeEvidenceRow, parseGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
@@ -932,6 +933,10 @@ export interface SubstrateConfig {
 	// phase-113g:begin
 	/** `SUBSTRATE_RECALL_GREPTIME=on` (default off): a memory search also offers up to five of the caller's own surface's recent events from its served graphs that name a query term (MF7). */
 	recallGreptime: boolean;
+	/** XFD-76: `off | on | enforce`. `enforce` requires a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row; without one `loadConfig` refuses boot naming `SUBSTRATE_RECALL_GREPTIME`. `recallGreptime` is true for `on` and a recorded `enforce`. */
+	recallGreptimeMode: GreptimeRecallMode;
+	/** XFD-76: the evidence row snapshot taken by `loadConfig` from the same env, so the boot re-check in index.ts judges the validated snapshot, never a later process.env mutation. Absent on hand-built configs (the re-check then reads the given env). */
+	recallGreptimeEvidence?: string | undefined;
 	// phase-113g:end
 	// phase-121e:begin
 	/** `SUBSTRATE_RECALL_REPLAY=on` (default off): each recall the substrate computes publishes one replay record to `fabric-cdc.recall` (NF21). */
@@ -1759,7 +1764,21 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 	};
 }
 
+/** XFD-76 boot gate: `loadConfig` already refuses `enforce` without a recorded row; this re-checks a hand-built config at boot (index.ts) and wraps the refusal as a {@link ConfigError}. */
+export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode" | "recallGreptimeEvidence">, env: Record<string, string | undefined> = process.env): void {
+	try {
+		// Prefer the loadConfig snapshot over the given env: a re-check after load must judge the
+		// same evidence loadConfig validated, not a process.env mutated in between.
+		assertGreptimeEnforceAllowed(config.recallGreptimeMode, config.recallGreptimeEvidence ?? env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
+	} catch (error) {
+		throw new ConfigError(error instanceof Error ? error.message : String(error));
+	}
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env, probes: ConfigProbes = {}): SubstrateConfig {
+	// XFD-76 gate on the normal load path: `enforce` without a recorded soak row refuses boot (ConfigError, exit 78 in index.ts).
+	const recallGreptimeMode = parseGreptimeRecallMode(env.SUBSTRATE_RECALL_GREPTIME);
+	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
 	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);
@@ -1873,7 +1892,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113a:begin (v117 phase 113, recall intelligence; off by default)
 		recallFeedback: (env.SUBSTRATE_RECALL_FEEDBACK?.trim().toLowerCase() ?? "") === "on",
 		// phase-113g:begin
-		recallGreptime: (env.SUBSTRATE_RECALL_GREPTIME?.trim().toLowerCase() ?? "") === "on",
+		recallGreptime: recallGreptimeMode !== "off",
+		recallGreptimeMode,
+		recallGreptimeEvidence: greptimeEvidenceRow(env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE) ?? undefined,
 		// phase-113g:end
 		// phase-121e:begin
 		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",
@@ -2448,6 +2469,10 @@ export interface FabricDataplaneSettings {
 	nats: NatsMode;
 	/** `SUBSTRATE_NATS_URL`: the `nats://` or `tls://` server, or null when unset or not one. Required while `nats` is not off. */
 	natsUrl: string | null;
+	/** `SUBSTRATE_NATS_STREAM_MAX_BYTES`: the FABRIC stream's byte cap, or null for the template's. */
+	natsStreamMaxBytes: number | null;
+	/** `SUBSTRATE_NATS_STREAM`: an existing stream that already captures `fabric.>`, or null for the FABRIC stream the plane creates. */
+	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
@@ -2539,16 +2564,28 @@ function loadR2SettingsForBoot(env: Record<string, string | undefined>): R2Setti
 	}
 }
 
+/** `SUBSTRATE_NATS_STREAM_MAX_BYTES` as a positive safe integer of bytes; null when unset or blank. Any other value refuses boot, naming the variable only. */
+function natsStreamMaxBytesFrom(raw: string | undefined): number | null {
+	const trimmed = raw?.trim() ?? "";
+	if (trimmed === "") return null;
+	const value = Number(trimmed);
+	if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(value) || value <= 0) throw new ConfigError("SUBSTRATE_NATS_STREAM_MAX_BYTES must be a positive integer of bytes");
+	return value;
+}
+
 /** The fabric dataplane settings. A NATS mode that is not off with no valid `SUBSTRATE_NATS_URL` refuses boot: the message names the variable only. */
 export function loadFabricDataplaneSettings(env: Record<string, string | undefined>): FabricDataplaneSettings {
 	const nats = parseNatsMode(env.SUBSTRATE_NATS);
 	const natsUrl = natsUrlFrom(env.SUBSTRATE_NATS_URL);
+	const natsStreamMaxBytes = natsStreamMaxBytesFrom(env.SUBSTRATE_NATS_STREAM_MAX_BYTES);
 	if (nats !== "off" && natsUrl === null) {
 		throw new ConfigError("SUBSTRATE_NATS_URL is required when SUBSTRATE_NATS is not off, and must be a nats:// or tls:// URL; set it or set SUBSTRATE_NATS=off");
 	}
 	return {
 		nats,
 		natsUrl,
+		natsStreamMaxBytes,
+		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,

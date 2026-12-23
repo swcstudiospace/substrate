@@ -54,8 +54,8 @@ const greptime = new GreptimeClient(config.greptime);
 const substrate = new Substrate(config, { greptime });
 const rpc = createRpc({ url: rpcUrl, timeoutMs: RPC_TIMEOUT_MS, attempts: RPC_ATTEMPTS, backoffMs: RPC_BACKOFF_MS });
 
-const { nats, natsUrl } = config.fabricDataplane;
-const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl });
+const { nats, natsUrl, natsStreamMaxBytes, natsStream } = config.fabricDataplane;
+const plane = flags.dryRun === true ? null : await startNatsPlane({ mode: nats, servers: natsUrl, streamMaxBytes: natsStreamMaxBytes ?? undefined, stream: natsStream ?? undefined });
 if (plane === null && nats !== "off" && flags.dryRun !== true) process.stderr.write("[anchor] NATS unreachable: anchoring without fabric events\n");
 
 const result = await runAnchorJob({

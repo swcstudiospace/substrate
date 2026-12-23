@@ -21,6 +21,7 @@ import {
 	type NatsDelivery,
 	type NatsPort,
 	connectNatsPort,
+	natsConnectOptions,
 	natsPublisher,
 	parseNatsMode,
 	startNatsPlane,
@@ -90,6 +91,25 @@ describe("the mode gate and the no-throw contract", () => {
 		const result = await plane.publish("fabric.recall.feedback", { n: 2 }, { dedupeKey: "feedback-2" });
 		expect(result).toEqual({ ok: false, outcome: "failed", reason: "timeout" });
 		expect(Date.now() - startedAt).toBeLessThan(1_000);
+	});
+});
+
+describe("the pull bound", () => {
+	test("a fetch that lands just past its expiry still returns its messages (the local bound carries grace)", async () => {
+		const slowPort: NatsPort = {
+			publish: async () => {},
+			pull: async () => {
+				await new Promise((resolve) => setTimeout(resolve, 120));
+				return [{ subject: "fabric.memory.write", payload: "{}", ack: async () => {} }];
+			},
+			probe: async () => {},
+			close: async () => {},
+		};
+		const plane = new NatsPlane({ mode: "enforce", port: slowPort });
+		const pulled = await plane.pull("reader", 10, 50);
+		expect(pulled.ok).toBe(true);
+		if (!pulled.ok || pulled.outcome !== "pulled") throw new Error("pull did not return messages");
+		expect(pulled.messages.map((message) => message.payload)).toEqual(["{}"]);
 	});
 });
 
@@ -174,16 +194,19 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 (LIVE_URL ? describe : describe.skip)("live NATS JetStream broker", () => {
 	test("probe, publish a deduplicated message and pull it from a durable consumer on FABRIC", async () => {
 		const url = defined(LIVE_URL, "SUBSTRATE_TEST_NATS_URL");
-		const admin = await connect({ servers: url });
+		const stream = process.env.SUBSTRATE_TEST_NATS_STREAM ?? FABRIC_STREAM;
+		const admin = await connect(natsConnectOptions(url));
 		const jsm = await jetstreamManager(admin);
 		const marker = `ut${Date.now().toString(36)}`;
-		await jsm.consumers.add(FABRIC_STREAM, {
-			durable_name: marker,
-			ack_policy: AckPolicy.Explicit,
-			filter_subject: `fabric.ut.${marker}`,
-		});
-		const port = await connectNatsPort({ servers: url });
+		// The port first: connecting it is what creates the FABRIC stream on a broker that has never
+		// carried one, and the consumer add below needs the stream to already exist.
+		const port = await connectNatsPort({ servers: url, deadlineMs: 5_000, streamMaxBytes: Number(process.env.SUBSTRATE_TEST_NATS_STREAM_MAX_BYTES ?? "") || undefined, stream });
 		try {
+			await jsm.consumers.add(stream, {
+				durable_name: marker,
+				ack_policy: AckPolicy.Explicit,
+				filter_subject: `fabric.ut.${marker}`,
+			});
 			const plane = new NatsPlane({ mode: "enforce", port, deadlineMs: 2_000 });
 			expect(await plane.probe()).toEqual({ ok: true, outcome: "probed" });
 			const subject = `fabric.ut.${marker}`;
@@ -195,7 +218,7 @@ if (LIVE_URL === undefined || LIVE_URL === "") {
 			expect(pulled.messages.map((message) => message.payload)).toEqual(['{"n":1}']);
 			for (const message of pulled.messages) await message.ack();
 		} finally {
-			await jsm.consumers.delete(FABRIC_STREAM, marker);
+			await jsm.consumers.delete(stream, marker).catch(() => undefined);
 			await port.close();
 			await admin.close();
 		}
@@ -233,6 +256,26 @@ describe("the composition path and the late connect", () => {
 		expect(dials).toBe(0);
 	});
 
+	test("(c) a non-positive streamMaxBytes refuses before any dial", async () => {
+		let dials = 0;
+		const dial = async (): Promise<NatsConnection> => {
+			dials += 1;
+			throw new Error("must not dial");
+		};
+		await expect(connectNatsPort({ servers: "nats://127.0.0.1:4222", streamMaxBytes: 0, dial })).rejects.toBeInstanceOf(NatsArgumentError);
+		expect(dials).toBe(0);
+	});
+
+	test("(d) a blank stream name refuses before any dial", async () => {
+		let dials = 0;
+		const dial = async (): Promise<NatsConnection> => {
+			dials += 1;
+			throw new Error("must not dial");
+		};
+		await expect(connectNatsPort({ servers: "nats://127.0.0.1:4222", stream: "  ", dial })).rejects.toBeInstanceOf(NatsArgumentError);
+		expect(dials).toBe(0);
+	});
+
 	test("(b) a connect that completes after its deadline is closed, and the caller gets a connect failure", async () => {
 		const { promise: landing, resolve: land } = Promise.withResolvers<NatsConnection>();
 		const { promise: closed, resolve: markClosed } = Promise.withResolvers<void>();
@@ -250,7 +293,7 @@ describe("the outbox relay", () => {
 		await outbox.transaction((tx) => outbox.enqueue(tx, { dedupeKey: "lease-9", subject: "fabric.graph.lease", payload: { holder: "A01" } }));
 		const port = new FakePort();
 		const relay = new FabricRelay({ outbox, publish: natsPublisher(new NatsPlane({ mode: "enforce", port })), intervalMs: 1_000, deadlineMs: 500 });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 1, failed: 0, shed: 0, deferred: 0 });
 		expect(port.published).toEqual([{ subject: "fabric.graph.lease", payload: '{"holder":"A01"}', msgId: "lease-9" }]);
 		expect(store.outboxRows()[0]?.publishedAt).not.toBeNull();
 	});
@@ -262,7 +305,7 @@ describe("the outbox relay", () => {
 		const port = new FakePort();
 		port.behavior = "error";
 		const publish = natsPublisher(new NatsPlane({ mode: "enforce", port, deadlineMs: 200 }));
-		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await outbox.drainOnce({ publish, deadlineMs: 500 })).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: error" });
 	});
 
@@ -303,10 +346,10 @@ describe("the outbox relay", () => {
 			deadlineMs: 500,
 			onError: () => undefined,
 		});
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(relay.drained).toBe(false);
 		expect(store.outboxRows()[0]).toMatchObject({ publishedAt: null, attempts: 1, lastError: "NATS publish failed: nats-unavailable" });
-		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, deferred: 0 });
+		expect(await relay.tick()).toEqual({ claimed: 1, published: 0, failed: 1, shed: 0, deferred: 0 });
 		expect(store.outboxRows()[0]).toMatchObject({ attempts: 2 });
 	});
 });
@@ -339,5 +382,28 @@ describe("the outbox status row", () => {
 				},
 			}),
 		).toMatchObject({ state: "unknown", lag: null });
+	});
+});
+
+describe("natsConnectOptions", () => {
+	test("a token in userinfo becomes the token option, and the server string carries no credential", () => {
+		expect(natsConnectOptions("nats://s3cret@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], token: "s3cret" });
+	});
+
+	test("user and password in userinfo become the user and pass options", () => {
+		expect(natsConnectOptions("nats://fabric:hunter2@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], user: "fabric", pass: "hunter2" });
+	});
+
+	test("no userinfo: the server passes through and no credential option is set", () => {
+		expect(natsConnectOptions("nats://127.0.0.1:4222")).toEqual({ servers: ["nats://127.0.0.1:4222"] });
+		expect(natsConnectOptions(["127.0.0.1:4222", "127.0.0.1:4223"])).toEqual({ servers: ["127.0.0.1:4222", "127.0.0.1:4223"] });
+	});
+
+	test("percent-encoded userinfo is decoded", () => {
+		expect(natsConnectOptions("nats://tok%40x@127.0.0.1:4422")).toEqual({ servers: ["nats://127.0.0.1:4422"], token: "tok@x" });
+	});
+
+	test("a server string that does not parse passes through untouched", () => {
+		expect(natsConnectOptions("not a url")).toEqual({ servers: ["not a url"] });
 	});
 });

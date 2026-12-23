@@ -303,7 +303,8 @@ describe("S3 pool equivalence", () => {
 				expect(poolInfo.info.modelId).toBe(singleInfo.info.modelId);
 				expect(poolInfo.info.maxClientBatchSize).toBe(singleInfo.info.maxClientBatchSize);
 			}
-			expect(pool.snapshot()).toEqual(single.snapshot());
+			// Latency is wall-clock (0 or 1 ms between the two clients); everything else must match exactly.
+			expect(pool.snapshot()).toEqual({ ...single.snapshot(), lastLatencyMs: expect.any(Number) });
 			expect(pool.size).toBe(1);
 		} finally {
 			await pool.close();

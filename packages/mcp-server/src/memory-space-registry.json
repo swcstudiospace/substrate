@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "mappings": [
+    {
+      "surface": "claude-code",
+      "bank": "sub-claude-code",
+      "space": "sub-claude-code"
+    },
+    {
+      "surface": "cursor",
+      "bank": "sub-cursor",
+      "space": "sub-cursor"
+    },
+    {
+      "surface": "hermes",
+      "bank": "sub-hermes",
+      "space": "sub-hermes"
+    },
+    {
+      "surface": "omp",
+      "bank": "sub-omp",
+      "space": "sub-omp"
+    },
+    {
+      "surface": "muse",
+      "bank": "sub-muse",
+      "space": "sub-muse"
+    },
+    {
+      "surface": "grok-build",
+      "bank": "sub-grok-build",
+      "space": "sub-grok-build"
+    },
+    {
+      "surface": "grok-bot",
+      "bank": "sub-grok-bot",
+      "space": "sub-grok-bot"
+    },
+    {
+      "surface": "codex",
+      "bank": "sub-codex",
+      "space": "sub-codex"
+    },
+    {
+      "surface": "opencode",
+      "bank": "sub-opencode",
+      "space": "sub-opencode"
+    },
+    {
+      "surface": "pi",
+      "bank": "sub-pi",
+      "space": "sub-pi"
+    },
+    {
+      "surface": "rivet-agentos",
+      "bank": "sub-rivet-agentos",
+      "space": "sub-rivet-agentos"
+    },
+    {
+      "surface": "zcode",
+      "bank": "sub-zcode",
+      "space": "sub-zcode"
+    },
+    {
+      "surface": "swarm-a01-orch",
+      "bank": "sub-swarm-a01-orch",
+      "space": "sub-swarm-a01-orch"
+    },
+    {
+      "surface": "swarm-a02-req",
+      "bank": "sub-swarm-a02-req",
+      "space": "sub-swarm-a02-req"
+    },
+    {
+      "surface": "swarm-a03-arch",
+      "bank": "sub-swarm-a03-arch",
+      "space": "sub-swarm-a03-arch"
+    },
+    {
+      "surface": "swarm-a04-uxd",
+      "bank": "sub-swarm-a04-uxd",
+      "space": "sub-swarm-a04-uxd"
+    },
+    {
+      "surface": "swarm-a05-be",
+      "bank": "sub-swarm-a05-be",
+      "space": "sub-swarm-a05-be"
+    },
+    {
+      "surface": "swarm-a06-fe",
+      "bank": "sub-swarm-a06-fe",
+      "space": "sub-swarm-a06-fe"
+    },
+    {
+      "surface": "swarm-a07-data",
+      "bank": "sub-swarm-a07-data",
+      "space": "sub-swarm-a07-data"
+    },
+    {
+      "surface": "swarm-a08-qa",
+      "bank": "sub-swarm-a08-qa",
+      "space": "sub-swarm-a08-qa"
+    },
+    {
+      "surface": "swarm-a09-rev",
+      "bank": "sub-swarm-a09-rev",
+      "space": "sub-swarm-a09-rev"
+    },
+    {
+      "surface": "swarm-a10-sec",
+      "bank": "sub-swarm-a10-sec",
+      "space": "sub-swarm-a10-sec"
+    },
+    {
+      "surface": "swarm-a11-devops",
+      "bank": "sub-swarm-a11-devops",
+      "space": "sub-swarm-a11-devops"
+    },
+    {
+      "surface": "swarm-a12-rel",
+      "bank": "sub-swarm-a12-rel",
+      "space": "sub-swarm-a12-rel"
+    },
+    {
+      "surface": "swarm-a13-obs",
+      "bank": "sub-swarm-a13-obs",
+      "space": "sub-swarm-a13-obs"
+    },
+    {
+      "surface": "swarm-a14-maint",
+      "bank": "sub-swarm-a14-maint",
+      "space": "sub-swarm-a14-maint"
+    },
+    {
+      "surface": "swarm-a15-doc",
+      "bank": "sub-swarm-a15-doc",
+      "space": "sub-swarm-a15-doc"
+    },
+    {
+      "surface": "swarm-a16-cloud",
+      "bank": "sub-swarm-a16-cloud",
+      "space": "sub-swarm-a16-cloud"
+    },
+    {
+      "surface": "swarm-a17-plat",
+      "bank": "sub-swarm-a17-plat",
+      "space": "sub-swarm-a17-plat"
+    },
+    {
+      "surface": "swarm-a18-supply",
+      "bank": "sub-swarm-a18-supply",
+      "space": "sub-swarm-a18-supply"
+    },
+    {
+      "surface": "swarm-a19-event",
+      "bank": "sub-swarm-a19-event",
+      "space": "sub-swarm-a19-event"
+    },
+    {
+      "surface": "swarm-a20-finops",
+      "bank": "sub-swarm-a20-finops",
+      "space": "sub-swarm-a20-finops"
+    },
+    {
+      "surface": "swarm-a21-k8s",
+      "bank": "sub-swarm-a21-k8s",
+      "space": "sub-swarm-a21-k8s"
+    },
+    {
+      "surface": "swarm-a22-gitops",
+      "bank": "sub-swarm-a22-gitops",
+      "space": "sub-swarm-a22-gitops"
+    },
+    {
+      "surface": "swarm-a23-mesh",
+      "bank": "sub-swarm-a23-mesh",
+      "space": "sub-swarm-a23-mesh"
+    },
+    {
+      "surface": "swarm-a24-ksec",
+      "bank": "sub-swarm-a24-ksec",
+      "space": "sub-swarm-a24-ksec"
+    },
+    {
+      "surface": "swarm-a25-resil",
+      "bank": "sub-swarm-a25-resil",
+      "space": "sub-swarm-a25-resil"
+    },
+    {
+      "surface": "swarm-a26-sol",
+      "bank": "sub-swarm-a26-sol",
+      "space": "sub-swarm-a26-sol"
+    },
+    {
+      "surface": "swarm-a27-audit",
+      "bank": "sub-swarm-a27-audit",
+      "space": "sub-swarm-a27-audit"
+    },
+    {
+      "surface": "swarm-a28-chain",
+      "bank": "sub-swarm-a28-chain",
+      "space": "sub-swarm-a28-chain"
+    },
+    {
+      "surface": "swarm-a29-dapp",
+      "bank": "sub-swarm-a29-dapp",
+      "space": "sub-swarm-a29-dapp"
+    },
+    {
+      "surface": "swarm-a30-custody",
+      "bank": "sub-swarm-a30-custody",
+      "space": "sub-swarm-a30-custody"
+    },
+    {
+      "surface": "substrate",
+      "bank": "sub-substrate",
+      "space": "sub-substrate"
+    },
+    {
+      "surface": "shared",
+      "bank": null,
+      "space": "sub-shared"
+    }
+  ]
+}

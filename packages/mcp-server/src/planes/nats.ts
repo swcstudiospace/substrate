@@ -21,6 +21,8 @@
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { DrainReport, FabricOutbox, Publish } from "../fabric-outbox.ts";
 import { jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
+import { type EnsureStreamResult, ensureFabricStreamTemplate, jetStreamStreamAdmin } from "./nats-stream.ts";
+import type { OutboxShedGate } from "../fabric/outbox-shed.ts";
 
 export const NATS_MODES = ["off", "shadow", "enforce"] as const;
 export type NatsMode = (typeof NATS_MODES)[number];
@@ -31,6 +33,8 @@ export const FABRIC_STREAM = "FABRIC";
 export const FABRIC_SUBJECT_PREFIX = "fabric.";
 /** The deadline applied to a call when the caller names none. */
 export const NATS_DEFAULT_DEADLINE_MS = 1_000;
+/** Extra time a pull's deadline allows past the broker's own wait, so a partial batch can come back (XFD-01 live smoke). */
+export const NATS_PULL_GRACE_MS = 500;
 /** The largest batch one pull may ask for. */
 export const NATS_MAX_PULL_BATCH = 1_000;
 
@@ -71,6 +75,16 @@ export interface NatsDelivery {
 	subject: string;
 	payload: string;
 	ack(): Promise<void>;
+	/** How many times the broker has delivered this message, counting this one. Absent from fakes that do not model it. */
+	deliveryCount?: number;
+	/** The message's sequence in its stream: per-message identity for dead-letter dedupe. Absent from fakes that do not model it. */
+	streamSequence?: number;
+	/** The publish dedupe key (`Nats-Msg-Id`) when the broker carries it: per-message identity for dead-letter dedupe. */
+	messageId?: string;
+	/** Asks the broker to redeliver after `delayMs` (XFD-03 bounded retry). */
+	nak?(delayMs?: number): Promise<void>;
+	/** Tells the broker to stop redelivering this message (after it was dead-lettered). */
+	term?(): Promise<void>;
 }
 
 /** The broker surface the plane needs. The live adapter and the in-memory fake both implement it. */
@@ -258,7 +272,11 @@ export class NatsPlane {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
 		}
-		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs);
+		// The broker holds a fetch open until the batch fills or `timeoutMs` passes, so the call needs a little longer than the
+		// server-side wait to hand back a partial batch; without the grace a short batch always lost the race and read as a timeout.
+		// `call` is bounded by the explicit `ms` argument it is given (timeoutMs + grace here), never by the plane's
+		// publish/probe `deadlineMs`, so the grace is a race guard on the broker's own wait, not a second deadline stack.
+		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
@@ -328,15 +346,47 @@ export class NatsConnectError extends Error {
 	}
 }
 
-/** The FABRIC stream: created on first connect when it is absent, with subjects fabric.>, bounded by operator-set limits (ADR 0021): a byte cap so an unbounded stream cannot fill the 98%-full root disk. */
-const FABRIC_STREAM_MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
-const FABRIC_STREAM_MAX_BYTES = 1_073_741_824;
-async function ensureFabricStream(jsm: JetStreamManager): Promise<void> {
-	try {
-		await jsm.streams.info(FABRIC_STREAM);
-	} catch {
-		await jsm.streams.add({ name: FABRIC_STREAM, subjects: [`${FABRIC_SUBJECT_PREFIX}>`], max_age: FABRIC_STREAM_MAX_AGE_NS, max_bytes: FABRIC_STREAM_MAX_BYTES });
+/** The FABRIC stream, applied from its template on connect (XFD-01, `nats-stream.ts`): created when absent, limits kept in step. */
+/**
+ * The FABRIC stream is the plane's to create and keep to the template. An operator-named stream is theirs: it is never
+ * created or altered here, and must already capture the fabric subjects, or the connect fails.
+ */
+async function ensureFabricStream(jsm: JetStreamManager, stream: string, maxBytes: number | undefined): Promise<EnsureStreamResult> {
+	if (stream === FABRIC_STREAM) return ensureFabricStreamTemplate(jetStreamStreamAdmin(jsm), { maxBytes });
+	const subjects = (await jsm.streams.info(stream)).config.subjects ?? [];
+	if (!subjects.includes(">") && !subjects.includes(`${FABRIC_SUBJECT_PREFIX}>`)) throw new NatsArgumentError(`the NATS stream named by SUBSTRATE_NATS_STREAM does not capture ${FABRIC_SUBJECT_PREFIX}>`);
+	return { outcome: "unchanged" };
+}
+
+/**
+ * Connect options for one or more server URLs. A URL may carry the broker credential as userinfo
+ * (`nats://<token>@host` or `nats://<user>:<pass>@host`), because `SUBSTRATE_NATS_URL` is the one string an operator sets;
+ * the client would present a userinfo token as a user name, so it is moved onto the credential options and stripped from
+ * the server string. A string that does not parse passes through for the client to refuse. The last credential wins.
+ */
+export function natsConnectOptions(servers: string | string[]): { servers: string[]; token?: string; user?: string; pass?: string } {
+	const cleaned: string[] = [];
+	let credential: { token?: string; user?: string; pass?: string } = {};
+	for (const server of Array.isArray(servers) ? servers : [servers]) {
+		let url: URL;
+		try {
+			url = new URL(server);
+		} catch {
+			cleaned.push(server);
+			continue;
+		}
+		if (url.username === "") {
+			cleaned.push(server);
+			continue;
+		}
+		const user = decodeURIComponent(url.username);
+		const pass = decodeURIComponent(url.password);
+		credential = pass === "" ? { token: user } : { user, pass };
+		url.username = "";
+		url.password = "";
+		cleaned.push(url.toString());
 	}
+	return { servers: cleaned, ...credential };
 }
 
 /**
@@ -348,9 +398,19 @@ export async function connectNatsPort(options: {
 	deadlineMs?: number | undefined;
 	/** Opens the socket. The live client by default; a test passes a fake to hold a connect past its deadline. */
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	/** Receives the FABRIC stream ensure result on connect, so drift can reach status as well as the log below. */
+	onStreamResult?: ((result: EnsureStreamResult) => void) | undefined;
+	/** The FABRIC stream's byte cap; the template's when absent. A tenant on a shared broker passes what its store can reserve. */
+	streamMaxBytes?: number | undefined;
+	/** The stream the port reads and pulls from: FABRIC, or an operator's stream that already captures `fabric.>`. */
+	stream?: string | undefined;
 }): Promise<NatsPort> {
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
-	const dial = options.dial ?? ((servers: string | string[]) => connect({ servers }));
+	const { streamMaxBytes } = options;
+	if (streamMaxBytes !== undefined && (!Number.isSafeInteger(streamMaxBytes) || streamMaxBytes <= 0)) throw new NatsArgumentError("NATS stream max bytes must be a positive integer");
+	const streamName = options.stream === undefined ? FABRIC_STREAM : options.stream.trim();
+	if (streamName === "") throw new NatsArgumentError("NATS stream name must be non-empty");
+	const dial = options.dial ?? ((servers: string | string[]) => connect(natsConnectOptions(servers)));
 	const dialing = Promise.resolve().then(() => dial(options.servers));
 	const dialed = await bounded(() => dialing, deadlineMs);
 	if (!dialed.ok) {
@@ -365,30 +425,53 @@ export async function connectNatsPort(options: {
 	const startedAt = Date.now();
 	const setup = await bounded(async () => {
 		const manager = await jetstreamManager(nc);
-		await ensureFabricStream(manager);
-		return manager;
+		const stream = await ensureFabricStream(manager, streamName, streamMaxBytes);
+		return { manager, stream };
 	}, Math.max(1, deadlineMs - (Date.now() - startedAt)));
 	if (!setup.ok) {
 		await nc.close().catch(() => {});
 		throw new NatsConnectError(setup.reason);
 	}
-	const jsm = setup.value;
+	const jsm = setup.value.manager;
+	const streamResult = setup.value.stream;
+	try {
+		options.onStreamResult?.(streamResult);
+	} catch {
+		// Fail-soft like the drift log below: a status-recording callback bug must not break an otherwise good connect.
+		process.stderr.write("[substrate] FABRIC stream status callback failed on connect; continuing\n");
+	}
+	if (streamResult.outcome === "drift") {
+		process.stderr.write(`[substrate] FABRIC stream drift on connect: ${streamResult.fields.join(", ")} differ from the template and were left unchanged; recreate the stream to apply the template\n`);
+	} else if (streamResult.outcome === "updated") {
+		process.stderr.write(`[substrate] FABRIC stream updated on connect: ${streamResult.fields.join(", ")}\n`);
+	}
 	const js = jetstream(nc);
 	return {
 		publish: async ({ subject, payload, msgId }) => {
 			await js.publish(subject, payload, { msgID: msgId });
 		},
 		pull: async (consumer, batch, expiresMs) => {
-			const pullConsumer = await js.consumers.get(FABRIC_STREAM, consumer);
+			const pullConsumer = await js.consumers.get(streamName, consumer);
 			const messages = await pullConsumer.fetch({ max_messages: batch, expires: expiresMs });
 			const deliveries: NatsDelivery[] = [];
 			for await (const message of messages) {
-				deliveries.push({ subject: message.subject, payload: message.string(), ack: async () => message.ack() });
+				const messageId = message.headers?.get("Nats-Msg-Id");
+				deliveries.push({
+					subject: message.subject,
+					payload: message.string(),
+					deliveryCount: message.info.deliveryCount,
+					streamSequence: message.info.streamSequence,
+					...(messageId !== undefined && messageId !== "" ? { messageId } : {}),
+					ack: async () => message.ack(),
+					// JsMsg.nak's delay is in nanoseconds; NatsDelivery.nak's is milliseconds.
+					nak: async (delayMs?: number) => message.nak(delayMs === undefined ? undefined : delayMs * 1_000_000),
+					term: async () => message.term(),
+				});
 			}
 			return deliveries;
 		},
 		probe: async () => {
-			await jsm.streams.info(FABRIC_STREAM);
+			await jsm.streams.info(streamName);
 		},
 		close: async () => {
 			await nc.close();
@@ -424,12 +507,14 @@ export async function startNatsPlane(options: {
 	servers: string | string[] | null;
 	deadlineMs?: number | undefined;
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	streamMaxBytes?: number | undefined;
+	stream?: string | undefined;
 }): Promise<NatsPlane | null> {
 	if (options.mode === "off") return null;
 	if (options.servers === null) throw new NatsConfigError(`SUBSTRATE_NATS is ${options.mode} but no NATS server is wired`);
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
 	try {
-		const port = await connectNatsPort({ servers: options.servers, deadlineMs, dial: options.dial });
+		const port = await connectNatsPort({ servers: options.servers, deadlineMs, dial: options.dial, streamMaxBytes: options.streamMaxBytes, stream: options.stream });
 		return new NatsPlane({ mode: options.mode, port, deadlineMs });
 	} catch (cause) {
 		if (cause instanceof NatsConnectError) return null;
@@ -450,6 +535,12 @@ export interface FabricRelayOptions {
 	deadlineMs: number;
 	/** Receives a drain that rejected (its mark failed and the batch rolled back). The rows publish again on the next drain. */
 	onError?: (cause: unknown) => void;
+	/**
+	 * XFD-07: outbox-depth shedding. When set, the relay reads the outbox backlog before every `everyTicks`-th drain, feeds the
+	 * gate with it and the breaker state, and publishes through `gate.wrap`, so derived subjects are deferred (never dropped)
+	 * while the backlog is past its SLO or the breaker is not closed. Unset: the relay behaves exactly as before.
+	 */
+	shed?: { gate: OutboxShedGate; breaker?: () => BreakerState | undefined; everyTicks?: number };
 }
 
 /**
@@ -470,11 +561,59 @@ export class FabricRelay {
 		return this.lastPassOk;
 	}
 
+	private readonly publish: Publish;
+	private ticks = 0;
+
 	constructor(options: FabricRelayOptions) {
 		if (!(options.intervalMs > 0) || !(options.deadlineMs > 0)) {
 			throw new NatsArgumentError("fabric relay interval and drain deadline must be positive numbers of milliseconds");
 		}
+		if (options.shed?.everyTicks !== undefined && !(Number.isInteger(options.shed.everyTicks) && options.shed.everyTicks >= 1)) {
+			throw new NatsArgumentError("fabric relay shed cadence must be a positive whole number of ticks");
+		}
 		this.options = options;
+		// Claim-time shedding is the single admission decision for a shed drain (admitSubject/onShed below): wrapping
+		// publish with gate.wrap too would re-decide at publish time, so a gate change between claim and publish in
+		// the same drain could shed an already-admitted row after its claim (double-counting the shed). The raw
+		// publish runs here; the gate only counts admitted landings via notePassed.
+		const shed = options.shed;
+		this.publish = shed === undefined ? options.publish : async (subject, payload, msgId) => {
+			await options.publish(subject, payload, msgId);
+			shed.gate.notePassed();
+		};
+	}
+
+	/** Feeds the shed gate one reading. A backlog read that fails is passed as null, which keeps the gate's last decision. */
+	private async observeBacklog(): Promise<void> {
+		const shed = this.options.shed;
+		if (shed === undefined) return;
+		const every = shed.everyTicks ?? 1;
+		this.ticks += 1;
+		if ((this.ticks - 1) % every !== 0) return;
+		let depth: number | null = null;
+		let authoritativeDepth: number | null = null;
+		try {
+			depth = (await this.options.outbox.lag()).pending;
+		} catch {
+			depth = null;
+		}
+		// The split is a separate read: its failure must not discard the total depth just obtained.
+		if (depth !== null) {
+			try {
+				const counts = await this.options.outbox.pendingBySubject();
+				if (counts !== null) authoritativeDepth = shed.gate.authoritativeDepthFromCounts(counts);
+			} catch {
+				authoritativeDepth = null;
+			}
+		}
+		// The breaker callback and the gate observe are inside the fail-soft boundary too: if either throws, the
+		// tick must still drain with the gate's last decision, not reject as a drain failure and skip the drain.
+		try {
+			const breaker = shed.breaker?.();
+			shed.gate.observe(breaker === undefined ? { depth, authoritativeDepth } : { depth, breaker, authoritativeDepth });
+		} catch {
+			// Keep the last shedding decision; the drain below still runs.
+		}
 	}
 
 	start(): void {
@@ -485,8 +624,22 @@ export class FabricRelay {
 	/** One drain now, unless one is running (then null). Never rejects. */
 	tick(): Promise<DrainReport | null> {
 		if (this.inFlight !== null) return Promise.resolve(null);
-		const run = this.options.outbox
-			.drainOnce({ publish: this.options.publish, deadlineMs: this.options.deadlineMs })
+		const shed = this.options.shed;
+		const run = this.observeBacklog()
+			.then(() =>
+				this.options.outbox.drainOnce({
+					publish: this.publish,
+					deadlineMs: this.options.deadlineMs,
+					// Claim-time shedding: the drain peeks (unlocked) past shed rows to fill the batch with admitted
+					// ones; onShed counts every deferral and names the error recorded on the row, as wrap would.
+					...(shed === undefined
+						? {}
+						: {
+								admitSubject: (subject: string) => shed.gate.admits(subject),
+								onShed: () => shed.gate.noteShed().message,
+							}),
+				}),
+			)
 			.then((report) => {
 				this.lastPassOk = report.failed === 0;
 				return report;
