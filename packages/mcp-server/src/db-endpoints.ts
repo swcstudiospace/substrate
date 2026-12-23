@@ -93,9 +93,14 @@ function endpointTarget(url: string): { host: string; port: string } | undefined
 	} catch {
 		return undefined;
 	}
-	const host = canonicalHost(parsed.hostname);
-	if (host === undefined) return undefined;
-	const port = parsed.port !== "" ? parsed.port : (DEFAULT_PORTS[parsed.protocol] ?? "");
+	// Some parsers expose no host/port for non-special schemes (postgres/redis): fall back to
+	// the authority as written so the guard (`hasEndpointTarget`) and the classifier agree on
+	// classifiability for bare-host postgres/redis-style URLs instead of diverging at boot.
+	const authority = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^\s:/?#]+)(?::([0-9]+))?/i.exec(url.trim());
+	const host = canonicalHost(parsed.hostname !== "" ? parsed.hostname : (authority?.[1] ?? ""));
+	if (host === undefined || host === "") return undefined;
+	const explicitPort = parsed.port !== "" ? parsed.port : (authority?.[2] ?? "");
+	const port = explicitPort !== "" ? explicitPort : (DEFAULT_PORTS[parsed.protocol] ?? "");
 	return { host, port };
 }
 

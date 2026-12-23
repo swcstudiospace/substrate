@@ -124,6 +124,10 @@ describe("hasEndpointTarget", () => {
 		expect(classifyEndpoint("lightrag", "https://example.test", allow)).toBe("proxy");
 		expect(classifyEndpoint("hindsight", "http://127.0.0.1", allow)).toBe("loopback");
 		expect(classifyEndpoint("lightrag", "https://other.test", allow)).toBe("direct");
+		// Bare-host postgres/redis-style URLs are classifiable for the report-only planes too:
+		// the guard and the classifier agree, so boot never throws for them.
+		expect(classifyEndpoint("hindsight", "postgres://example.test/db", allow)).toBe("proxy");
+		expect(classifyEndpoint("lightrag", "redis://example.test", parseProxyAllow("example.test:6379"))).toBe("proxy");
 		// A host-only URL whose scheme has no default port has no target: report-only callers
 		// leave it unset (unknown egress) rather than inventing direct-internet for it.
 		expect(hasEndpointTarget("custom://example.test")).toBe(false);

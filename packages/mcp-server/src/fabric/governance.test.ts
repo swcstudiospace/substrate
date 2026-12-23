@@ -205,6 +205,10 @@ describe("audit records for mis-typed runtime results (XFD-88)", () => {
 		expect(auditRecordForResult("qdrant", { ok: false } as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
 		expect(auditRecordForResult("qdrant", { ok: false, outcome: "failed" } as never)).toEqual({ plane: "qdrant", outcome: "failed-error" });
 		expect(auditRecordForResult("qdrant", { ok: false, outcome: "failed", reason: "timeout" })).toEqual({ plane: "qdrant", outcome: "failed-timeout" });
+		// A mis-typed outcome must not mask a named failure reason.
+		expect(auditRecordForResult("qdrant", { ok: false, outcome: "skipped", reason: "timeout" } as never)).toEqual({ plane: "qdrant", outcome: "failed-timeout" });
+		expect(auditRecordForResult("qdrant", { ok: false, outcome: "skipped", reason: "breaker-open" } as never)).toEqual({ plane: "qdrant", outcome: "failed-breaker-open" });
+		expect(auditRecordForResult("qdrant", { ok: false, outcome: "skipped", reason: "off" } as never)).toEqual({ plane: "qdrant", outcome: "skipped-off" });
 	});
 });
 
@@ -292,21 +296,22 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], openPlan())[0]?.gateState).toBe("not-expired");
 	});
 
-	test("explicit null hindsight/lightrag endpoints read unknown on null alone, whatever the services reading", () => {
+	test("explicit null hindsight/lightrag endpoints read unknown only for a configured store, unconfigured otherwise", () => {
 		const base = healthyFacts({ hindsightEndpoint: null, lightragEndpoint: null });
 		const facts = { ...base, services: { ...base.services, hindsight: { ...base.services.hindsight, configured: false }, lightrag: { ...base.services.lightrag, configured: false } } };
 		const rows = residencyInventory(facts);
-		// Null alone proves a positively-set but unclassifiable URL (urlSet/config.lightrag): unknown, never unconfigured.
-		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
-		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+		// Null with an unconfigured services reading proves nothing was configured: unconfigured, never unknown.
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
+		// Null with a configured services reading is set-but-unclassifiable: unknown.
 		expect(residencyInventory(base).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
 		expect(residencyInventory(base).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
-		// An absent services reading proves nothing for tei/databend (null class = unset there), but explicit null hindsight/lightrag still reads unknown.
+		// An absent services reading proves nothing for any plane: unconfigured.
 		const noServices = { ...base, tei: { ...base.tei, endpointClass: null }, databend: { ...base.databend, endpointClass: null } } as Partial<typeof base>;
 		delete noServices.services;
 		const absentRows = residencyInventory(noServices as typeof base);
-		expect(absentRows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
-		expect(absentRows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+		expect(absentRows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
+		expect(absentRows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
 		expect(absentRows.find((row) => row.resource === "tei")?.egress).toBe("unconfigured");
 		expect(absentRows.find((row) => row.resource === "databend")?.egress).toBe("unconfigured");
 		// A hand-built plan with no expiringDays fails the archive gate closed.

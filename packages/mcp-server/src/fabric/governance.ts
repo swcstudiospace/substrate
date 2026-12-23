@@ -143,12 +143,13 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	if (facts.databend.endpointClass === null && facts.services?.databend?.configured === true) egressByResource.set("databend", "unknown");
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
-	// An explicitly-present null endpoint is `unknown` egress: the boot emits it only when a URL
-	// was positively set but unclassifiable (hindsightEnv.urlSet / config.lightrag), so null alone
-	// proves a configured store. Requiring a services reading would understate egress as
-	// `unconfigured` whenever that reading is missing/false.
-	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null) egressByResource.set("hindsight", "unknown");
-	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null) egressByResource.set("lightrag", "unknown");
+	// An explicitly-present null endpoint is `unknown` egress only for a positively configured
+	// store: the boot emits it when a URL was set but unclassifiable (hindsightEnv.urlSet /
+	// config.lightrag), and the services reading then proves configuration. Null with an
+	// unconfigured or absent services reading proves nothing was configured, so it falls
+	// through to the `unconfigured` fallback below rather than overstating egress.
+	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null && facts.services?.hindsight?.configured === true) egressByResource.set("hindsight", "unknown");
+	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null && facts.services?.lightrag?.configured === true) egressByResource.set("lightrag", "unknown");
 	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
 	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
 	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
@@ -215,8 +216,12 @@ export function auditRecordForResult(plane: string, result: PlaneCallResult<unkn
 		return { plane, outcome: "succeeded" };
 	}
 	const failure = result as { outcome?: unknown; reason?: unknown };
-	if (failure.outcome === "skipped") return { plane, outcome: "skipped-off" };
+	// A named failure reason outranks a mis-typed `outcome`: a failed probe/call carrying
+	// `outcome: "skipped"` alongside `reason: "timeout"`/`"breaker-open"` must keep that
+	// distinction. Only a genuine skip (reason `off`, or no recognised failure reason) is skipped-off.
 	if (failure.reason === "breaker-open") return { plane, outcome: "failed-breaker-open" };
+	if (failure.reason === "timeout") return { plane, outcome: "failed-timeout" };
+	if (failure.outcome === "skipped") return { plane, outcome: "skipped-off" };
 	// Failed probes and failed calls share this shape (`outcome: "failed"` + `reason`), so both
 	// read here by reason alone; a missing/unrecognised reason is `failed-error`, never a crash.
 	return { plane, outcome: failure.reason === "timeout" ? "failed-timeout" : "failed-error" };

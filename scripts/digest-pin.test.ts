@@ -98,6 +98,18 @@ function filesUnder(dir: string): string[] {
 	return out;
 }
 
+/** Markdown link destinations in `text`, read over the whole text (backslash-continued lines joined first) so a destination wrapping across lines still yields its full target. Whitespace inside the parentheses is link wrapping, not data, so it is removed before the destination (and any title) is read. */
+export function splitMarkdownLinks(text: string): string[] {
+	const joined = text.replace(/\\\r?\n/g, " ");
+	const links: string[] = [];
+	for (const match of joined.matchAll(/\]\(\s*([^)]*?)\s*\)/gs)) {
+		const raw = (match[1] ?? "").replace(/\s+/g, "");
+		const dest = raw.startsWith("<") ? (raw.match(/^<([^>]+)>/)?.[1] ?? raw) : (raw.split(/["']/)[0] ?? "");
+		if (dest) links.push(dest);
+	}
+	return links;
+}
+
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
 export function imageReferences(text: string): string[] {
 	const refs = new Set<string>();
@@ -107,6 +119,9 @@ export function imageReferences(text: string): string[] {
 		for (const m of refFromValue(value).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) if (m[1]) dockerImageVars.add(m[1]);
 	};
 	const logical = text.replace(/\\\r?\n/g, " ");
+	// Bundled textbook supplementary files are inventoried like images: a wrapped markdown
+	// link to one must enter the pin inventory (and fail unpinned), never slip past per-line.
+	for (const link of splitMarkdownLinks(text)) if (link.includes("DataFiles/Supplementary/")) refs.add(link);
 	for (const rawLine of logical.split("\n")) {
 		const line = rawLine.trim();
 		if (line.startsWith("#") || line.startsWith("//")) continue;
@@ -400,6 +415,12 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("IMAGE='${IMAGE:-evil.example/app:1}' # default")).toContain("evil.example/app:1");
 		expect(imageReferences("IMAGE='${IMAGE:-evil.example/app:1}';")).toContain("evil.example/app:1");
 		expect(imageReferences("PAYLOAD='${PAYLOAD:-evil.example/app:1}' # default\ndocker run $PAYLOAD")).toContain("evil.example/app:1");
+	});
+
+	test("a textbook supplementary link wrapping across lines is inventoried, not dropped", () => {
+		expect(splitMarkdownLinks("[t](https://example.com/DataFiles/\nSupplementary/data.zip)")).toEqual(["https://example.com/DataFiles/Supplementary/data.zip"]);
+		expect(imageReferences("[t](https://example.com/DataFiles/\nSupplementary/data.zip)")).toContain("https://example.com/DataFiles/Supplementary/data.zip");
+		expect(imageReferences("[t](\nhttps://example.com/DataFiles/Supplementary/data.zip)")).toContain("https://example.com/DataFiles/Supplementary/data.zip");
 	});
 
 	test("prototype-named references are scanned as ordinary refs (the gate uses own-key lookup)", () => {

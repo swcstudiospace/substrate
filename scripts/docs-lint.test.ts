@@ -178,8 +178,7 @@ describe("the committed documents", () => {
 		]) {
 			expect(runbook).toContain(row);
 		}
-		// Built from parts: the store lock forbids naming the Hindsight env prefix outside the MCP server.
-		for (const flag of ["SUBSTRATE_QDRANT=off", "SUBSTRATE_REDPANDA=off", "SUBSTRATE_CLICKHOUSE=off", "SUBSTRATE_NATS=off", "DATABEND_URL", `${"HIND"}SIGHT_URL`, "LIGHTRAG_URL"]) {
+		for (const flag of ["SUBSTRATE_QDRANT=off", "SUBSTRATE_REDPANDA=off", "SUBSTRATE_CLICKHOUSE=off", "SUBSTRATE_NATS=off", "DATABEND_URL", "HINDSIGHT_URL", "LIGHTRAG_URL"]) {
 			expect(runbook).toContain(flag);
 		}
 		expect(runbook).toContain("`planes[]`");

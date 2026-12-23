@@ -446,7 +446,7 @@ export interface FabricSources {
 	archiveRead?(): Promise<ArchiveRead | null>;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */
 	natsSnapshot?(): NatsSnapshot | null;
-	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads gathered-but-empty, distinct from an absent source (not gathered). */
+	/** The v1.18 planes' snapshots (NF6). A plane absent from the record gets no row; a `null` entry reads off and `unknown`. A `null` map reads not gathered, like an absent source: no `planes`/`showback` rows are served. Only a returned map (even `{}`) counts as gathered. */
 	planeSnapshots?(): Partial<Record<PlaneResourceName, PlaneSnapshot | null>>;
 	/** The v1.18 recall intelligence counters (phase 120). Absent or null with every switch off: no field is served. */
 	recallEnhanceStats?(): RecallEnhanceStats | null;

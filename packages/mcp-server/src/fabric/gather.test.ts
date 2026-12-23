@@ -114,10 +114,12 @@ describe("gatherFabricFacts", () => {
 		]);
 	});
 
-	test("a null plane snapshot map reads as gathered-but-empty instead of throwing, distinct from absent", async () => {
+	test("a null plane snapshot map reads as not gathered, like an absent source, instead of throwing", async () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => null as never }));
-		expect(facts.planes).toEqual([]);
-		expect(facts.showback).toEqual([]);
+		expect(facts.planes).toBeUndefined();
+		expect(facts.showback).toBeUndefined();
+		expect("showback" in facts).toBe(false);
+		expect(buildFabricStatus(facts).showback).toBeUndefined();
 	});
 
 	test("a gathered empty plane snapshot map still carries showback: [] (absence means not gathered)", async () => {

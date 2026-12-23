@@ -16892,7 +16892,7 @@ export class Substrate {
 					greptime: this.config.greptime !== null,
 					dragonfly: this.config.dragonflyUrl !== undefined || this.config.dragonflyRefused !== null,
 					hindsight: hindsightFromEnv() !== null,
-					lightrag: this.config.lightrag !== null,
+					lightrag: (this.config.lightrag ?? this.config.railwayHosting?.lightrag ?? null) !== null,
 					anda: this.config.anda !== null && this.config.anda.mode !== "off",
 					tei: this.config.tei !== null,
 					databend: this.config.databend !== null,
