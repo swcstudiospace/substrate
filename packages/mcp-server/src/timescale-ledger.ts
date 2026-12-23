@@ -147,34 +147,48 @@ export class TimescaleLedger {
 
 	async insertEvent(event: SubstrateEvent): Promise<void> {
 		await this.ensureMode();
-		const values = [
-			event.ts,
-			event.id,
-			event.surface,
-			event.session_id,
-			event.graph_id,
-			event.node_id,
-			event.linear_identifier,
-			event.step,
-			event.repo,
-			event.branch,
-			event.actor,
-			event.kind,
-			event.summary,
-			JSON.stringify(event.payload),
-			event.hash,
-			event.prev,
-		];
-		const columns: string[] = [...EVENT_COLUMNS];
-		// A mirror the expand step has not reached yet takes the insert as before.
-		if (this.traceColumn) {
-			columns.push("trace_id");
-			values.push(event.trace_id ?? null);
+		// The expand step is also applied by an operator directly in SQL while this writer runs, so a stale
+		// "no column" must not silently drop a trace_id that is not in the payload: reprobe before such an insert.
+		if (!this.traceColumn && event.trace_id !== undefined) await this.ensureMode(true);
+		const attempt = async (withTrace: boolean): Promise<void> => {
+			const values: Array<string | number | bigint | null> = [
+				event.ts,
+				event.id,
+				event.surface,
+				event.session_id,
+				event.graph_id,
+				event.node_id,
+				event.linear_identifier,
+				event.step,
+				event.repo,
+				event.branch,
+				event.actor,
+				event.kind,
+				event.summary,
+				JSON.stringify(event.payload),
+				event.hash,
+				event.prev,
+			];
+			const columns: string[] = [...EVENT_COLUMNS];
+			// A mirror the expand step has not reached yet takes the insert as before.
+			if (withTrace) {
+				columns.push("trace_id");
+				values.push(event.trace_id ?? null);
+			}
+			await this.sql.unsafe(
+				`INSERT INTO "agent_events" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
+				values as Array<string | number | null>,
+			);
+		};
+		try {
+			await attempt(this.traceColumn);
+		} catch (error) {
+			// The contract step may likewise have dropped the column under a warm cache: reprobe and retry once without it.
+			if (!this.traceColumn) throw error;
+			await this.ensureMode(true);
+			if (this.traceColumn) throw error;
+			await attempt(false);
 		}
-		await this.sql.unsafe(
-			`INSERT INTO "agent_events" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
-			values as Array<string | number | null>,
-		);
 		await this.recordIngest(event);
 	}
 
@@ -190,10 +204,10 @@ export class TimescaleLedger {
 		this.clock();
 	}
 
-	/** Cached liveness check mirroring `ensureIngestAppendMode`'s shape (one cheap probe, cached 30 s). */
-	private async ensureMode(): Promise<boolean> {
+	/** Cached liveness check mirroring `ensureIngestAppendMode`'s shape (one cheap probe, cached 30 s). `force` reprobes now. */
+	private async ensureMode(force = false): Promise<boolean> {
 		const now = Date.now();
-		if (this.mode !== null && now - this.modeCheckedAt < 30_000) return this.mode;
+		if (!force && this.mode !== null && now - this.modeCheckedAt < 30_000) return this.mode;
 		const found = (await this.sql.unsafe(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = ANY(current_schemas(false)) AND table_name = 'agent_events' AND column_name = 'trace_id'`)) as unknown[];
 		this.traceColumn = found.length > 0;
 		this.mode = true;
@@ -230,12 +244,20 @@ export class TimescaleLedger {
 			where.push(`"payload" LIKE $${params.length}`);
 		}
 		const direction = query.order === "asc" ? "ASC" : "DESC";
-		const rows = (await this.sql.unsafe(
-			`SELECT ${columns.map((c) => `"${c}"`).join(", ")} FROM "agent_events"` +
-				`${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}` +
-				` ORDER BY "ts" ${direction}, "id" ${direction} LIMIT ${queryLimit(query.limit)}`,
-			params,
-		)) as Array<Record<string, unknown>>;
+		const select = (cols: string[]): string =>
+			`SELECT ${cols.map((c) => `"${c}"`).join(", ")} FROM "agent_events"` +
+			`${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}` +
+			` ORDER BY "ts" ${direction}, "id" ${direction} LIMIT ${queryLimit(query.limit)}`;
+		let rows: Array<Record<string, unknown>>;
+		try {
+			rows = (await this.sql.unsafe(select(columns), params)) as Array<Record<string, unknown>>;
+		} catch (error) {
+			// A contract drop applied directly in SQL leaves a warm cache naming the missing column: reprobe and retry once.
+			if (!this.traceColumn) throw error;
+			await this.ensureMode(true);
+			if (this.traceColumn) throw error;
+			rows = (await this.sql.unsafe(select(columns.filter((c) => c !== "trace_id")), params)) as Array<Record<string, unknown>>;
+		}
 		return rows.map((row) => this.normalizeEventRow(row));
 	}
 

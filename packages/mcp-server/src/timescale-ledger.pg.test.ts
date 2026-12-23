@@ -87,4 +87,19 @@ describeLive("trace_id on agent_events", () => {
 		await ledger().insertEvent(event("contracted", "trace-2"));
 		expect(((await sql`select count(*)::int as n from agent_events`) as Array<{ n: number }>)[0]?.n).toBe(4);
 	});
+
+	test("the expand and contract steps applied directly in SQL under a warm cache: traced inserts land the id, and none names the dropped column", async () => {
+		const writer = ledger();
+		const before = event("ext-before", "trace-ext-0");
+		await writer.insertEvent(before);
+		await sql.unsafe(TRACE_ID_MIGRATION.sql);
+		const traced = event("ext-traced", "trace-ext-1");
+		await writer.insertEvent(traced);
+		const stamped = (await sql`select trace_id from agent_events where id = ${traced.id}`) as Array<{ trace_id: string | null }>;
+		expect(stamped[0]?.trace_id).toBe("trace-ext-1");
+
+		await sql.unsafe(TRACE_ID_MIGRATION.down);
+		await writer.insertEvent(event("ext-contracted", "trace-ext-2"));
+		await writer.queryEvents({ match: { session_id: "ext-contracted" } });
+	});
 });
