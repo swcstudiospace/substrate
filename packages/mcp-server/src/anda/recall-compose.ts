@@ -538,7 +538,8 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		state = "empty";
 		hits = [];
 		cacheStatus = composedCache;
-	} else if (degradedReasons.length > 0) {
+	// An unconfigured anda store is configuration state, not an outage: keep its markers for monitors, but it alone does not degrade an otherwise answered composition.
+	} else if (degradedReasons.some((r) => !(nexusStatus === "not-configured" && (r === "nexus_unavailable" || r === "source_skipped:anda:unconfigured")))) {
 		state = "degraded";
 		hits = composedHits;
 		cacheStatus = composedCache;

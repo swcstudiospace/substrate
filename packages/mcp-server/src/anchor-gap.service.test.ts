@@ -67,6 +67,13 @@ describe("anchor gap on the fabric status", () => {
 		broker = "down";
 		expect(await Promise.all([substrate.announceAnchorGap(status), substrate.announceAnchorGap(status)])).toEqual(["not-published", "not-published"]);
 	});
+	test("a newer concurrent read supersedes an older gap waiting on the in-flight publish", async () => {
+		const substrate = await substrateWith(561, "shadow");
+		const base = await statusOf(substrate);
+		const mk = (gap: number) => ({ ...base, anchor: { ...base.anchor!, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))]);
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([20]);
+	});
 	test("a broker that is down is tried again on the next read", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const status = await statusOf(substrate);

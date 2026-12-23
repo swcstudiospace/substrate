@@ -234,7 +234,8 @@ export function planAnchorGap(input: { newestAnchoredHour: string | null; uncove
 		dry_run: true,
 		newest_anchored_hour: newestAnchoredHour,
 		gap_hours: newest === null ? null : Math.round((hourStart(nowMs) - newest) / HOUR_MS),
-		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= hourStart(nowMs) - lookbackMs ? "hourly-job" : "period-run" })),
+		// Match the job's window exactly: anchor.ts uses `now - lookback` (not hourStart(now)-lookback) passed to anchorsBetween, and candidates are hours >= that start. Using hourStart(now) here could claim an hour at the boundary the job never scans.
+		hours: [...starts].sort((a, b) => a - b).map((hour) => ({ period_start: hourIso(hour), via: hour >= nowMs - lookbackMs ? "hourly-job" : "period-run" })),
 	};
 }
 

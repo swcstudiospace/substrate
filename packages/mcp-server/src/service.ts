@@ -8272,6 +8272,8 @@ export class Substrate {
 	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published"> } | null = null;
 	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
 	private anchorGapGeneration = 0;
+	/** Monotonic call sequence for announceAnchorGap: only the latest caller may publish after waiting out an in-flight publish. */
+	private anchorGapSeq = 0;
 
 	/**
 	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
@@ -8280,6 +8282,7 @@ export class Substrate {
 	 */
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
+		const seq = ++this.anchorGapSeq;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
 		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
 		while (this.anchorGapInFlight !== null) {
@@ -8288,6 +8291,8 @@ export class Substrate {
 			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
 			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "announced" ? "already" : "not-published";
 		}
+		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
+		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "already";
 		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
@@ -8334,7 +8339,7 @@ export class Substrate {
 		const andaAsked = this.andaWiring != null && mix?.anda !== 0;
 		const lightragAsked = andaAsked && mix?.lightrag !== 0;
 		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
-		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();
+		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe().catch(() => undefined);
 		return skipped;
 	}
 

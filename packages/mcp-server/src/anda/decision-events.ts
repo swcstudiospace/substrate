@@ -41,7 +41,7 @@ async function readBackFailure(outcome: DecisionOutcome, readBack: DecisionReadB
 		return "read-back-unreadable";
 	}
 	if (found === null) return "read-back-unreadable";
-	const matches = found.memo === outcome.memo && found.err === null && found.payerSigned && (readBack.signer === null || found.payer === readBack.signer);
+	const matches = found.memo === outcome.memo && found.err === null && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer;
 	return matches ? null : "read-back-mismatch";
 }
 

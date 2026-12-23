@@ -218,6 +218,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		const text = await response.text();
 		return text === "" ? null : (JSON.parse(text) as unknown);
 	};
+	// A forgotten instance can surface as 404, a 5xx, a timeout/AbortError, or a non-JSON error from json() parsing — all lack a useful 404 status on the latter two. Replace (carrying held) on any of those; only a 4xx other than 404 is a caller/config error worth keeping the instance for.
+	const shouldReplaceInstance = (cause: unknown): boolean => { const s = (cause as { status?: unknown }).status; return s === undefined || s === 404 || (typeof s === "number" && s >= 500); };
 	const savedHeld = new Map<string, RedpandaRecord[]>();
 	const drop = async (group: string, keepHeld = false): Promise<void> => {
 		const have = instances.get(group);
@@ -262,8 +264,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 				{ const seen = new Set(instance.held.map(recordKey)); for (const r of rows) { const rec = { topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` }; if (!seen.has(recordKey(rec))) { instance.held.push(rec); seen.add(recordKey(rec)); } } }
 				return take();
 			} catch (cause) {
-				// Only a forgotten instance (404) is replaced; a transient failure keeps the instance and its held records for a retry on the same instance.
-				if ((cause as { status?: unknown }).status === 404) await drop(group, true);
+				// A forgotten instance is replaced (carrying held); a 4xx other than 404 keeps the instance for a retry on it.
+				if (shouldReplaceInstance(cause)) await drop(group, true);
 				throw cause;
 			}
 		},
@@ -273,8 +275,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			try {
 				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
 			} catch (cause) {
-				// Only a forgotten instance (404) is replaced, carrying held records; a transient failure keeps the instance and its server-side position, and a retry commits the same held batch.
-				if ((cause as { status?: unknown }).status === 404) await drop(group, true);
+				// A forgotten instance is replaced carrying held records; a 4xx other than 404 keeps the instance and its server-side position for a retry of the same held batch.
+				if (shouldReplaceInstance(cause)) await drop(group, true);
 				throw cause;
 			}
 			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));

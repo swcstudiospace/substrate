@@ -2616,7 +2616,9 @@ export class GreptimeClient {
 		// and lists every uncovered hour, for the gap plan (XFD-67).
 		const wholeGapStart = hourStart(now - COVERAGE_WHOLE_GAP_MAX_HOURS * HOUR_MS);
 		const windowStart = options.wholeGap === true ? (Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : Math.min(lookbackStart, wholeGapStart)) : lookbackStart;
-		const anchored = new Set((await this.anchorsBetween(windowStart, currentHour)).map((row) => hourStart(Date.parse(row.period_start))));
+		// Bounded by the window itself (one anchors row per hour): a whole-gap window must not pull an unbounded year of full rows via anchorsBetween just to collect hour starts.
+		const anchoredRows = await this.sql(`SELECT "period_start" FROM "anchors" WHERE "period_start" >= ${at(windowStart)} AND "period_start" < ${at(currentHour)} ORDER BY "period_start" ASC LIMIT ${Math.ceil((currentHour - windowStart) / HOUR_MS) + 1}`, this.timeoutMs, "coverage");
+		const anchored = new Set(anchoredRows.map((row) => { const ms = epochMsAnyUnit(row.period_start); return Number.isFinite(ms) ? hourStart(ms) : Number.NaN; }).filter(Number.isFinite));
 
 		const histogram = await this.sql(
 			`SELECT to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at")) AS "hour", count("event_id") AS "n" FROM "event_ingest" ` +

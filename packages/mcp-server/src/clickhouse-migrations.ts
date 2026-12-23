@@ -37,7 +37,7 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		const upTargets = new Set(up.map((s) => TARGET.exec(s)?.[1]));
 		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
-		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && (/\bADD\s+(?:COLUMN|INDEX)\b/gi.exec(s)?.length ?? 0) + ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX)\b/gi)].length > 1) + (/,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s) ? 1 : 0) > 1))) return `${id}: an expand may only add`;
+		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX)\b/gi)].length !== 1 || /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s))))) return `${id}: an expand may only add`;
 		// A contract's down must be the column-level inverse of its up, and it may not drop a table an earlier migration created: no down can restore such a table byte for byte.
 		const columnOf = (s: string, verb: string): string | undefined => { const name = new RegExp(`^ALTER TABLE \\S+ ${verb} (?:COLUMN )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1]; return name !== undefined && name.toUpperCase() !== "INDEX" ? name : undefined; };
 		const indexOf = (s: string, verb: string): string | undefined => new RegExp(`^ALTER TABLE \\S+ ${verb} (?:IF NOT EXISTS |IF EXISTS )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1];
