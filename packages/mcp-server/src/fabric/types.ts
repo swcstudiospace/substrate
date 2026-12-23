@@ -244,7 +244,7 @@ export interface FabricFacts {
 	/** C13: records parked in the event dead-letter store. Absent: no DLQ rule fires. */
 	deadLetterDepth?: number;
 	/** C11: hourly-anchor coverage (lag hours, uncovered eligible hours). Absent: no anchor rule fires. */
-	anchor?: { lagHours: number | null; uncovered: number; more: boolean };
+	anchor?: { lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null };
 	/** D15: claimed nodes past lease expiry (stale swarm-bridge holds). Absent: no lease rule fires. */
 	leaseHealth?: { expiredHeld: number };
 	/** D20: nexus formation mirrors dead-lettered (often a missing host-provisioned space). Absent: no rule fires. */
@@ -465,7 +465,7 @@ export interface FabricSources {
 	/** DG-1a gate probe (phase 80): the Dragonfly readiness verdict behind the cache's connection. Absent keeps today's `health().cache` row exactly; `null` likewise. */
 	dragonflyProbe?(): Promise<DragonflyReadinessVerdict | null>;
 	/** C11: hourly-anchor coverage read. Absent keeps today's facts exactly; `null` likewise. */
-	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean } | null>;
+	anchorCoverage?(): Promise<{ lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null } | null>;
 	/** D15: expired-lease hold count. Absent keeps today's facts exactly; `null` likewise. */
 	leaseHealth?(): Promise<number | null>;
 	/** E22: p95 ingest lag over the newest event_ingest records. Absent keeps today's facts exactly; `null` likewise. */

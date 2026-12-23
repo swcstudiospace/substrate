@@ -20,6 +20,7 @@ import { sloBreaches } from "@substrate/corpus";
 import type { CloudStoreName } from "../dataplane-router.ts";
 import type { EndpointClass } from "../db-endpoints.ts";
 import type { BridgeBudgetSnapshot } from "../bridge-budget.ts";
+import { hasAnchorGap } from "../loop-anchor-economics.ts";
 import type { NatsMode, NatsSnapshot } from "../planes/nats.ts";
 import type { PlaneBreakerState, PlaneMode, PlaneSnapshot } from "../planes/plane-kit.ts";
 import {
@@ -330,6 +331,25 @@ export function archiveRow(input: { read: ArchiveRead | "failed" | null }, check
 	const ageMs = Date.parse(checkedAt) - Date.parse(input.read.verifiedAt);
 	if (!Number.isFinite(ageMs)) return unknown;
 	return { ...base, state: "ok", lastVerifiedPeriod: input.read.period, ageS: Math.max(0, Math.round(ageMs / 1000)) };
+}
+/** The devnet anchor row (XFD-67). Counts only: no root, signature or endpoint. */
+export interface AnchorStatusRow {
+	resource: "anchor";
+	state: NatsRowState;
+	/** Whole hours from the newest anchored hour to the current one; 1 is the steady state; null when nothing was ever anchored. */
+	gapHours: number | null;
+	/** The gathered newest anchored hour, when the coverage read supplied it; the gap dedupe key is derived from it. */
+	newestAnchoredHour?: string | null;
+	/** Eligible hours with events and no anchor, inside the coverage lookback. */
+	uncoveredHours: number;
+	more: boolean;
+	source: "anchors";
+	checkedAt: string;
+}
+/** The anchor row: unknown when no hour was ever anchored, degraded when the newest anchor is more than two hours old, else ok. Pure. */
+export function anchorRow(reading: { lagHours: number | null; uncovered: number; more: boolean; newestAnchoredHour?: string | null }, checkedAt: string): AnchorStatusRow {
+	const state = reading.lagHours === null ? "unknown" : hasAnchorGap(reading.lagHours) ? "degraded" : "ok";
+	return { resource: "anchor", state, gapHours: reading.lagHours, ...(reading.newestAnchoredHour !== undefined ? { newestAnchoredHour: reading.newestAnchoredHour } : {}), uncoveredHours: reading.uncovered, more: reading.more, source: "anchors", checkedAt };
 }
 export function outboxRow(input: { enabled: boolean; read: OutboxRead | null }, checkedAt: string): OutboxStatusRow {
 	const base = { resource: "outbox", source: "fabric_outbox", checkedAt } as const;

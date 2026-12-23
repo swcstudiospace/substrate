@@ -5114,6 +5114,7 @@ export function createMcpServer(substrate: Substrate, caller: McpCaller | Surfac
 		// phase-G17:begin
 		async () => {
 			const status = (await fabricRead()).status;
+			await substrate.announceAnchorGap(status).catch(() => undefined);
 			// Additive: the ten resource rows are unchanged; consumer lag rides beside them when the registry is on.
 			const lags = substrate.config.consumers ? await substrate.consumerLags() : undefined;
 			return json(lags === undefined ? status : { ...status, consumer_lag: lags === null ? { available: false } : { available: true, ...summarizeLags(lags) } });

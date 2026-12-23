@@ -687,6 +687,12 @@ export const COVERAGE_LOOKBACK_MS = 7 * 24 * HOUR_MS;
 /** Uncovered hours one coverage report lists; beyond this `more` is set and the oldest are dropped. */
 export const COVERAGE_MAX_UNCOVERED = 48;
 
+/** The widest whole-gap window `anchorCoverage({wholeGap:true})` will scan (about a year of hours); beyond it the read refuses rather than unbounded. */
+export const COVERAGE_WHOLE_GAP_MAX_HOURS = 24 * 366;
+
+/** The most uncovered hours one whole-gap report lists; beyond this `more` is set and the caller must not claim a complete plan. */
+export const COVERAGE_WHOLE_GAP_MAX_UNCOVERED = 2048;
+
 /**
  * How long after an hour *starts* before it counts as eligible for coverage:
  * one hour, so the hour is closed (`INGEST_LAG_MS` after its end) and the
@@ -2591,25 +2597,33 @@ export class GreptimeClient {
 	 *
 	 * `lagHours` is counted in whole hours from the newest anchored hour to the
 	 * hour `now` falls in, so `1` means every eligible hour is anchored. Throws on
-	 * a failed read; `/healthz` turns that into `null` with the reason.
+	 * a failed read; `/healthz` turns that into `null` with the reason. `wholeGap` widens the window to the
+	 * newest anchored hour and lifts the list's cap; the served probes never pass it.
 	 */
-	async anchorCoverage(options: { now?: number } = {}): Promise<AnchorCoverage> {
+	async anchorCoverage(options: { now?: number; wholeGap?: boolean } = {}): Promise<AnchorCoverage> {
 		const now = options.now ?? this.clock();
 		const currentHour = hourStart(now);
 		const at = (ms: number): string => this.q(new Date(ms).toISOString());
-		const windowStart = hourStart(now - COVERAGE_LOOKBACK_MS);
+		const lookbackStart = hourStart(now - COVERAGE_LOOKBACK_MS);
 
 		const newest = await this.sql(`SELECT "period_start" FROM "anchors" ORDER BY "period_start" DESC LIMIT 1`, this.timeoutMs, "coverage");
 		const newestMs = newest.length > 0 ? epochMsAnyUnit(newest[0]?.period_start) : Number.NaN;
 		const newestAnchoredHour = Number.isFinite(newestMs) ? hourIso(newestMs) : null;
 		const lagHours = Number.isFinite(newestMs) ? Math.round((currentHour - hourStart(newestMs)) / HOUR_MS) : null;
 
-		const anchored = new Set((await this.anchorsBetween(windowStart, currentHour)).map((row) => hourStart(Date.parse(row.period_start))));
+		if (options.wholeGap === true && lagHours !== null && lagHours > COVERAGE_WHOLE_GAP_MAX_HOURS) throw new GreptimeError(`anchor gap of ${lagHours} hours exceeds the whole-gap cap of ${COVERAGE_WHOLE_GAP_MAX_HOURS} hours`);
+		// `wholeGap` reaches back to the newest anchored hour (or, when nothing was ever anchored, to the whole-gap cap)
+		// and lists every uncovered hour, for the gap plan (XFD-67).
+		const wholeGapStart = hourStart(now - COVERAGE_WHOLE_GAP_MAX_HOURS * HOUR_MS);
+		const windowStart = options.wholeGap === true ? (Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : Math.min(lookbackStart, wholeGapStart)) : lookbackStart;
+		// Bounded by the window itself (one anchors row per hour): a whole-gap window must not pull an unbounded year of full rows via anchorsBetween just to collect hour starts.
+		const anchoredRows = await this.sql(`SELECT "period_start" FROM "anchors" WHERE "period_start" >= ${at(windowStart)} AND "period_start" < ${at(currentHour)} ORDER BY "period_start" ASC LIMIT ${Math.ceil((currentHour - windowStart) / HOUR_MS) + 1}`, this.timeoutMs, "coverage");
+		const anchored = new Set(anchoredRows.map((row) => { const ms = epochMsAnyUnit(row.period_start); return Number.isFinite(ms) ? hourStart(ms) : Number.NaN; }).filter(Number.isFinite));
 
 		const histogram = await this.sql(
 			`SELECT to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at")) AS "hour", count("event_id") AS "n" FROM "event_ingest" ` +
 				`WHERE "ingested_at" >= ${at(windowStart)} AND "ingested_at" < ${at(currentHour)} ` +
-				`GROUP BY to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at"))`,
+				`GROUP BY to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at")) LIMIT ${Math.ceil((currentHour - windowStart) / HOUR_MS) + 1}`,
 			this.timeoutMs,
 			"coverage",
 		);
@@ -2624,8 +2638,9 @@ export class GreptimeClient {
 			if (now - hour < COVERAGE_ELIGIBLE_AGE_MS || !isClosed(hour, now, INGEST_LAG_MS)) continue;
 			if (!anchored.has(hour)) uncovered.push(hour);
 		}
-		const more = uncovered.length > COVERAGE_MAX_UNCOVERED;
-		const uncoveredHours = (more ? uncovered.slice(uncovered.length - COVERAGE_MAX_UNCOVERED) : uncovered).map(hourIso);
+		const cap = options.wholeGap === true ? COVERAGE_WHOLE_GAP_MAX_UNCOVERED : COVERAGE_MAX_UNCOVERED;
+		const more = uncovered.length > cap;
+		const uncoveredHours = (more ? uncovered.slice(uncovered.length - cap) : uncovered).map(hourIso);
 
 		const notes = await this.sql(
 			`SELECT "ts", "id", "payload" FROM "agent_events" WHERE "surface" = 'substrate' AND "kind" = 'note' ` +
