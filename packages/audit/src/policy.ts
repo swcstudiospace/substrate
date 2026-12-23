@@ -118,6 +118,11 @@ export const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 	// v117 phase 113 (MF6): a recall verdict writes recall_feedback, and the bandit arms it updates change what every later recall serves
 	// under SUBSTRATE_RECALL_BANDIT shadow or enforce. Recorded before it runs: an unrecorded verdict is refused, not kept.
 	"memory_feedback",
+	// Delta rooms: opening creates threads and a post sends agents' words off this host, so both are recorded before they run; a read returns other
+	// agents' messages, gated like `planning_section_read`.
+	"room_open",
+	"room_post",
+	"room_read",
 ]);
 
 /**
