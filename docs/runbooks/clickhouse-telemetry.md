@@ -28,7 +28,7 @@ The same statement is `RECALL_EVENTS_DDL` in `packages/mcp-server/src/recall-tel
 `packages/mcp-server/src/clickhouse-migrations.ts`. Its `down`, which drops the rows with the table:
 
 ```sql
-DROP TABLE IF EXISTS substrate_recall_events
+DROP TABLE substrate_recall_events
 ```
 
 ## Change the schema later

@@ -780,6 +780,14 @@ describe("router skips (XFD-65)", () => {
 		expect(out.planeResults).toEqual(expect.arrayContaining([expect.objectContaining({ name: "anda", status: "failed" })]));
 		expect(out.hits.map((h) => [h.source, h.provenance])).toEqual([["index", "mem-1"], ["lightrag", null]]);
 	});
+	test("a lightrag store skipped as unconfigured does not degrade an otherwise complete answer", async () => {
+		const { deps, calls } = makeHarness({ withCache: false, index: async () => [hit("index", "c", "a fact", 0.5)] });
+		const out = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, skipped: [{ store: "lightrag", reason: "unconfigured" }] }, deps);
+		expect(calls.lightrag).toBe(0);
+		expect(out.state).toBe("success");
+		expect(out.degradedReasons).toEqual(["source_skipped:lightrag:unconfigured"]);
+		expect(out.hits).toEqual([hit("index", "c", "a fact", 0.5)]);
+	});
 	test("both derived stores skipped: the index still answers, and nothing it says is lost", async () => {
 		const { deps, calls } = makeHarness({ withCache: false, index: async () => [{ ...hit("index", "c", "a fact", 0.5), provenance: "mem-1" }] });
 		const out = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, skipped: [{ store: "lightrag", reason: "unavailable" }, { store: "anda", reason: "unknown" }] }, deps);

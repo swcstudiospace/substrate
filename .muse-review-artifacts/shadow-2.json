@@ -1,16 +1,16 @@
 {
-  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+  "briefHash": "7f592b764b3e70000597afc8664a1209202839888695526b6fbdba46c22374fb",
   "verdict": {
-    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+    "briefHash": "7f592b764b3e70000597afc8664a1209202839888695526b6fbdba46c22374fb",
     "repo": "swcstudiospace/substrate",
     "pr": 467,
-    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+    "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
     "round": 2,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
+      "openMajors": 5,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
@@ -25,7 +25,75 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 467,
-        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+        "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/anda/recall-compose.ts composeRecall: any lightrag skip settles ok:false and source_skipped:lightrag:<reason> is never excluded from the degraded-state check (only source_skipp",
+        "body": "packages/mcp-server/src/anda/recall-compose.ts composeRecall: any lightrag skip settles ok:false and source_skipped:lightrag:<reason> is never excluded from the degraded-state check (only source_skipped:anda:unconfigured and nexus_unavailable are), so a router-on answer with lightrag merely unconfigured is state=degraded, unlike the anda-unconfigured case the diff explicitly treats as configuration state rather than an outage.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/substrate",
+        "pr": 467,
+        "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/clickhouse-migrations.ts migrationProblem: the one-clause-per-ALTER rule is enforced only for expand up statements; down statements and contract ups are parsed with single-capt",
+        "body": "packages/mcp-server/src/clickhouse-migrations.ts migrationProblem: the one-clause-per-ALTER rule is enforced only for expand up statements; down statements and contract ups are parsed with single-capture columnOf/indexOf regexes, so a multi-clause ALTER such as DROP COLUMN a, DROP COLUMN b passes if the first column's inverse exists, letting a contract omit re-adding b or a down drop pre-existing columns beyond the inverse.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/substrate",
+        "pr": 467,
+        "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/mcp-server/src/planes/redpanda.ts shouldReplaceInstance: the comment says a forgotten instance surfacing as a non-JSON json() parse error must be replaced, but the code replaces only on numer",
+        "body": "packages/mcp-server/src/planes/redpanda.ts shouldReplaceInstance: the comment says a forgotten instance surfacing as a non-JSON json() parse error must be replaced, but the code replaces only on numeric 404/5xx or AbortError/TimeoutError, so a SyntaxError from a 200 non-JSON response (and generic fetch TypeErrors) keep the dead instance and every later poll fails the same way.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/substrate",
+        "pr": 467,
+        "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "docs/runbooks/clickhouse-telemetry.md documents migration 0001's down as DROP TABLE IF EXISTS substrate_recall_events, while clickhouse-migrations.ts ships plain DROP TABLE substrate_recall_events and",
+        "body": "docs/runbooks/clickhouse-telemetry.md documents migration 0001's down as DROP TABLE IF EXISTS substrate_recall_events, while clickhouse-migrations.ts ships plain DROP TABLE substrate_recall_events and migrationProblem explicitly forbids IF EXISTS downs for created tables; the operator rollback therefore differs from the shipped migration (silent success on a missing table).",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/substrate",
+        "pr": 467,
+        "headSha": "1f997926f39b2e6346578be388bed8379ad54623",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -49,12 +117,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 36 files"
+        "detail": "8 parts across 35 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "score 3 confidence 0.65"
       },
       {
         "stage": "claude",
@@ -74,7 +142,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
+        "detail": "3 finding(s) from 3 match(es) on added lines (51 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -183,14 +251,14 @@
         }
       ]
     },
-    "synthesisAt": 1798034202910,
-    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
+    "synthesisAt": 1798036441894,
+    "signature": "3490e5755dc27d9d2fb616a67be3928ab8338b8dfba930a7416303cb622daeda"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 5,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
@@ -201,13 +269,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 6,
-    "openNits": 1,
-    "minorDeduction": 2,
+    "openMajors": 2,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -225,7 +293,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
+      "detail": "3 finding(s) from 3 match(es) on added lines (51 file(s) scanned, engine cache)"
     },
     {
       "stage": "ai-security",
@@ -237,19 +305,15 @@
     "agreed": [
       "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
     ],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|docs/runbooks/clickhouse-telemetry.md documents migration 0001's down as DROP TABLE IF EXISTS substrate_recall_events, w",
+      "|correctness|packages/mcp-server/src/anda/recall-compose.ts composeRecall: any lightrag skip settles ok:false and source_skipped:ligh",
+      "|correctness|packages/mcp-server/src/clickhouse-migrations.ts migrationProblem: the one-clause-per-ALTER rule is enforced only for ex",
+      "|correctness|packages/mcp-server/src/planes/redpanda.ts shouldReplaceInstance: the comment says a forgotten instance surfacing as a n"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
-      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
-      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
-      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
-      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
-      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
-      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
-      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
+      "docs/runbooks/clickhouse-telemetry.md|correctness|The runbook presents DROP TABLE IF EXISTS substrate_recall_events as migration 0001's down, but clickhouse-migrations.ts",
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|A lightrag store skipped as unconfigured is treated as failed/degraded: the planeResults loop pushes source_skipped:ligh"
     ]
   },
   "perLens": [
@@ -262,9 +326,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 4,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -279,7 +343,7 @@
       "raised": 1,
       "matched": 1,
       "precision": 1,
-      "recall": 0.08333333333333333
+      "recall": 0.3333333333333333
     },
     {
       "lens": "adversary",
@@ -290,7 +354,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
+    "runId": "ci-swcstudiospace/substrate-467-1f997926f39b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
