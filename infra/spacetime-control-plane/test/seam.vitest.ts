@@ -12,6 +12,7 @@ import spacetimedb, {
   setBridgeToken,
   registerSession,
   closeSession,
+  bindConnector,
   openDispatch,
   claimDispatch,
   startDispatch,
@@ -134,6 +135,21 @@ test('work needs an open session on the same surface', () => {
     () => tx((ctx) => issueSteering(ctx, { command_id: 'c-closed', target_session_id: 's-open', kind: 'note', payload: '{}' })),
     /is closed/,
   );
+});
+
+test('a closed session stays closed, a binding moves only after unbind, and the bridge URL holds no credential', () => {
+  session('s-reuse');
+  assert.doesNotThrow(() => session('s-reuse'));
+  assert.throws(() => tx((ctx) => registerSession(ctx, { session_id: 's-reuse', principal: 'p', surface: 'omp' })), /belongs to p on kanbanos/);
+  tx((ctx) => closeSession(ctx, { session_id: 's-reuse' }));
+  assert.throws(() => session('s-reuse'), /is closed/);
+  const bind = (external: string, thread: string) =>
+    tx((ctx) => bindConnector(ctx, { binding_id: 'b1', connector: 'duet', source: 'duet', external_id: external, thread_id: thread }));
+  bind('e1', '');
+  assert.doesNotThrow(() => bind('e1', 't1'));
+  assert.throws(() => bind('e2', 't1'), /unbind it first/);
+  assert.throws(() => bind('e1', 't2'), /unbind it first/);
+  assert.throws(() => tx((ctx) => setBridgeUrl(ctx, { url: 'https://user:pass@bridge.invalid/seam' })), /without credentials/);
 });
 
 test('only the enumerated seam kinds are accepted', () => {

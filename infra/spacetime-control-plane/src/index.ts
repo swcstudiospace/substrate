@@ -193,7 +193,10 @@ export const revokeOperator = spacetimedb.reducer({ identity: t.identity() }, (c
 
 export const setBridgeUrl = spacetimedb.reducer({ url: t.string() }, (ctx, { url }) => {
   requireOwner(ctx);
-  if (!url.startsWith('https://')) throw new SenderError('the bridge URL must be https');
+  // Host and optional port only: no user info, which would put a credential in the URL.
+  if (!/^https:\/\/(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:\d+)?(\/\S*)?$/.test(url)) {
+    throw new SenderError('the bridge URL must be https, without credentials');
+  }
   setConfig(ctx, 'bridge_url', url);
 });
 
@@ -301,13 +304,12 @@ export const registerSession = spacetimedb.reducer(
     requireOperator(ctx);
     const existing = ctx.db.cpSession.session_id.find(session_id);
     if (existing) {
-      ctx.db.cpSession.session_id.update({
-        ...existing,
-        principal,
-        surface,
-        state: 'open',
-        last_seen_at: ctx.timestamp,
-      });
+      // Re-registering keeps an open session alive; it cannot reopen a closed one or hand it to someone else.
+      if (existing.state !== 'open') throw new SenderError(`session ${session_id} is ${existing.state}; register a new id`);
+      if (existing.principal !== principal || existing.surface !== surface) {
+        throw new SenderError(`session ${session_id} belongs to ${existing.principal} on ${existing.surface}`);
+      }
+      ctx.db.cpSession.session_id.update({ ...existing, last_seen_at: ctx.timestamp });
       return;
     }
     ctx.db.cpSession.insert({
@@ -542,6 +544,16 @@ export const bindConnector = spacetimedb.reducer(
   (ctx, { binding_id, connector, source, external_id, thread_id }) => {
     requireOperator(ctx);
     const existing = ctx.db.cpConnectorBinding.binding_id.find(binding_id);
+    // A live binding may gain its thread, but points elsewhere only after unbind.
+    if (
+      existing?.state === 'bound' &&
+      (existing.connector !== connector ||
+        existing.source !== source ||
+        existing.external_id !== external_id ||
+        (existing.thread_id !== '' && existing.thread_id !== thread_id))
+    ) {
+      throw new SenderError(`binding ${binding_id} is bound; unbind it first`);
+    }
     if (existing) {
       ctx.db.cpConnectorBinding.binding_id.update({
         ...existing,
