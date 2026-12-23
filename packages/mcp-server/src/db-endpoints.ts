@@ -24,7 +24,7 @@ export type CloudSuffixes = readonly string[];
 const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
 const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
 /** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
-const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-full"]);
+const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -182,7 +182,7 @@ export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "pl
 }
 
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
-export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow): EndpointClass {
+export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow, suffixes: CloudSuffixes = NO_CLOUD_SUFFIXES): EndpointClass {
 	const target = url === undefined || url === "" ? undefined : endpointTarget(url);
 	// Report-only planes have no enforce-policy backstop: a targetless URL (unparseable, hostless,
 	// or a bare host whose scheme has no default port) must fail loudly here instead of inventing
@@ -201,7 +201,7 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 	const redirected = parsed !== undefined && pgHostRedirect(parsed);
 	// A redirect provably to loopback is loopback, matching the `refuseCloudUrl` exemption; otherwise boot classification would refuse URLs the exemption accepts (F-8).
 	if (redirected && pgRedirectTargetsLoopback(url)) return "loopback";
-	if (!redirected && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
+	if ((!redirected || suffixes.length === 0) && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
 		return "loopback";
 	}
 	// Before the proxy list, so a listed host:port cannot turn a plaintext cloud URL into an accepted one.

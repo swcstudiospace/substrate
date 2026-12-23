@@ -10,7 +10,7 @@ import type { CloudPlaneSettings } from "./cloud-settings.ts";
 
 /** The twin's reach: its own URL and credentials, the local warehouse's database name and timeout. */
 export function databendCloudConfig(settings: NonNullable<CloudPlaneSettings["databend"]>, local: Pick<DatabendConfig, "database" | "timeoutMs">): DatabendConfig {
-	return { url: settings.url, user: settings.user, password: settings.password, database: local.database, timeoutMs: local.timeoutMs };
+	return { url: settings.url, user: settings.readUser ?? settings.user, password: settings.readPassword ?? settings.password, database: local.database, timeoutMs: local.timeoutMs };
 }
 
 /** A coverage read is many statements in a row (one table UNION, one count per view, plus stale/provenance), each under its own timeout, so the plane deadline must cover every statement or it fires mid-batch while statements progress. */

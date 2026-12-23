@@ -233,6 +233,8 @@ export interface CacheRedis {
 	probeSet?(key: string, value: string, ttlSeconds: number): Promise<void>;
 	/** DG-1a optional visibility: `DBSIZE` as a count; reported in probe metrics only, never changes state. */
 	dbsize?(): Promise<number>;
+	/** Close the underlying client, if any. Absent on fakes that own no socket. */
+	close?(): void;
 }
 
 export interface ReadThroughOptions {
@@ -505,6 +507,9 @@ export function bunRedis(url: string, options: BunRedisOptions = {}): CacheRedis
 				return reply;
 			}),
 		cooldownUntil: () => (cooldownUntil !== null && now() < cooldownUntil ? cooldownUntil : null),
+		close: () => {
+			if (client !== null) discard(client);
+		},
 	};
 }
 
@@ -610,6 +615,11 @@ export class ReadThroughCache {
 	/** The gated redis client this cache reads through, or null when it is off. The reconcile pairs read the cache through it, so an open breaker reports `unavailable`. */
 	redisClient(): CacheRedis | null {
 		return this.redis;
+	}
+
+	/** Close the underlying client so a throwaway probe cache leaks no connection. */
+	close(): void {
+		this.redis?.close?.();
 	}
 
 	/**

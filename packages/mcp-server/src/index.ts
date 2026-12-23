@@ -77,6 +77,7 @@ try {
 if (config.dragonflyGate === "enforce" && config.cacheEnabled) {
 	const probeCache = createReadThroughCache(config);
 	const refusal = counterGateRefusal({ gate: config.dragonflyGate, countersOnCache: config.cacheEnabled, invariant: counterInvariant(await readInfoMemory(probeCache.redisClient(), config.cacheCommandTimeoutMs)) });
+	probeCache.close();
 	if (refusal !== null) {
 		const detail = refusal === "evicts-counters" ? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)" : "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
 		process.exitCode = refusal === "evicts-counters" ? 78 : 75;

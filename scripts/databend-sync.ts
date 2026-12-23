@@ -1058,7 +1058,7 @@ export function databendCloudConfigFromEnv(env: Record<string, string | undefine
 	const hosted = loadCloudPlaneSettings({ ...env, SUBSTRATE_INDEX_CLOUD_URL: undefined }, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
 	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
 	const { database, timeoutMs } = databendReachFromEnv(env);
-	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };
+	return { ...databendCloudConfig(hosted, { database, timeoutMs }), user: hosted.user, password: hosted.password };
 }
 
 /** One schema statement as the plan names it, with its digest under a neutral database name. */

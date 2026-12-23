@@ -22,7 +22,7 @@ export class CloudWriteRefused extends PlaneArgumentError {
 }
 
 /** Words that write, lock or leave the transaction, or run another statement. `into` covers `SELECT ... INTO`; `share` and `update` cover the row locks. */
-const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|truncate|grant|revoke|copy|call|do|lock|share|vacuum|analyze|reindex|cluster|refresh|comment|set|reset|notify|listen|unlisten|prepare|execute|begin|commit|rollback|savepoint|nextval|setval|set_config|pg_advisory\w*|pg_try_advisory\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_notify|pg_sleep|pg_read_file|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+)\b/i;
+const REFUSED_WORDS = /\b(insert|update|delete|merge|into|create|alter|drop|truncate|grant|revoke|copy|call|do|lock|share|vacuum|analyze|reindex|cluster|refresh|comment|set|reset|notify|listen|unlisten|prepare|execute|begin|commit|rollback|savepoint|nextval|setval|set_config|pg_advisory\w*|pg_try_advisory\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_switch_wal|pg_create_restore_point|pg_create_physical_replication_slot|pg_drop_replication_slot|pg_rotate_logfile|pg_notify\w*|pg_sleep\w*|pg_read\w*|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+)\b/i;
 /** Known secret-bearing client properties denied by {@link readOnlySql} (F-3); all other data properties pass through. */
 const SECRET_PROPS = new Set(["url", "options", "connection", "password", "connectionString", "dsn"]);
 
@@ -61,7 +61,7 @@ export function assertIndexRead(text: string): void {
 			if (i >= text.length) throw new CloudWriteRefused("unterminated quoted identifier");
 			// A quoted administrative function name still executes, so refuse it here; other quoted identifiers are names, stripped so their words are not re-matched as bare SQL.
 			const quoted = text.slice(0, i);
-			if (/\b(pg_advisory\w*|pg_try_advisory\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_notify|pg_sleep|pg_read_file|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+|set_config|nextval|setval)\b/i.test(quoted.slice(quoted.indexOf('"') + 1))) throw new CloudWriteRefused("the statement writes, locks or changes the session");
+			if (/\b(pg_advisory\w*|pg_try_advisory\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_switch_wal|pg_create_restore_point|pg_create_physical_replication_slot|pg_drop_replication_slot|pg_rotate_logfile|pg_notify\w*|pg_sleep\w*|pg_read\w*|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+|set_config|nextval|setval)\b/i.test(quoted.slice(quoted.indexOf('"') + 1))) throw new CloudWriteRefused("the statement writes, locks or changes the session");
 			bare += " ";
 		} else if (ch === "-" && (text[i + 1] ?? "") === "-") {
 			while (i < text.length && (text[i] ?? "") !== "\n") i += 1;

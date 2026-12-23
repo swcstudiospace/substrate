@@ -179,7 +179,7 @@ describe("the cloud-tls class (XFD-21)", () => {
 	test("classification matrix: TLS under a listed suffix is cloud-tls, plaintext there is refused, everything else is unchanged", () => {
 		const matrix: [DbPlane | "databend", string, "tls" | "plaintext" | null, EndpointClass][] = [
 			["postgres", "postgres://u:p@a.db.example.test:5432/x?sslmode=require", "tls", "cloud-tls"],
-			["postgres", "postgresql://a.db.example.test/x?sslmode=verify-ca", "plaintext", "direct"],
+			["postgres", "postgresql://a.db.example.test/x?sslmode=verify-ca", "tls", "cloud-tls"],
 			["postgres", "postgres://A.DB.example.test./x?sslmode=verify-full", "tls", "cloud-tls"],
 			["postgres", "postgres://a.db.example.test/x", "plaintext", "direct"],
 			["postgres", "postgres://a.db.example.test/x?sslmode=prefer", "plaintext", "direct"],
