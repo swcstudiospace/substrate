@@ -15,6 +15,7 @@ import {
 	deleteDocument,
 	ensureBank,
 	getDocument,
+	hindsightBankPrefixFromEnv,
 	hindsightBanksFromEnv,
 	hindsightFromEnv,
 	hindsightOp,
@@ -48,6 +49,8 @@ describe("hindsightFromEnv", () => {
 	});
 
 	test("honours an explicit bank prefix and parses the bank list", () => {
+		expect(hindsightBankPrefixFromEnv({})).toBe("sub-");
+		expect(hindsightBankPrefixFromEnv({ HINDSIGHT_BANK_PREFIX: " lab- " })).toBe("lab-");
 		const config = hindsightFromEnv({ HINDSIGHT_URL: "http://plane:8888", HINDSIGHT_API_KEY: "k", HINDSIGHT_BANK_PREFIX: "lab-" });
 		expect(config?.bankPrefix).toBe("lab-");
 		expect(hindsightBanksFromEnv({ HINDSIGHT_BANKS: "sub-cursor, sub-hermes\nsub-omp" })).toEqual(["sub-cursor", "sub-hermes", "sub-omp"]);

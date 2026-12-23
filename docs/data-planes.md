@@ -341,7 +341,9 @@ record. See ADR 0027. There is no account yet, so none of this has run against a
 
 **Endpoint classes.** `loopback`, `proxy`, `cloud-tls`, `direct`. Under a listed suffix, a plaintext URL refuses boot, and so does
 `GREPTIME_URL` or `SUBSTRATE_PG_URL`: those stores are authoritative and stay local. `DRAGONFLY_URL` and `DATABEND_URL` may be
-`cloud-tls`.
+`cloud-tls`. A hosted endpoint only ever sits in front of a local one (ADR 0027): a `cloud-tls` `DRAGONFLY_URL` serves the read-through
+cache alone, so presence, event-bus hints and the event stream stay unwired, and a `cloud-tls` `DATABEND_URL` fails the
+`databend-endpoint-private` compliance check.
 
 **Placement.** `placeRoute` in `dataplane-router.ts` decides which store a read tries first.
 

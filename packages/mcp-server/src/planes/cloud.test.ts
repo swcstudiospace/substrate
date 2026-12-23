@@ -267,6 +267,30 @@ describe("XFD-28: a hosted store that goes dark leaves the local answers standin
 		expect(calls).toBe(before);
 	});
 
+	test("databend-cloud: a failing twin never opens the local warehouse breaker", async () => {
+		let calls = 0;
+		const { substrate } = serviceWith(
+			{ DATABEND_URL: "http://127.0.0.1:1", DATABEND_CLOUD_URL: "http://127.0.0.1:2", SUBSTRATE_DATABEND: "shadow" },
+			{
+				databendCloudFetch: async () => {
+					calls += 1;
+					throw new Error("the twin is down");
+				},
+			},
+		);
+		const internals = substrate as unknown as { databendCloud: CloudPlane; planes: { gate(name: "databend"): { breaker: { snapshot(): { state: string } } | null } } };
+		for (let i = 0; i < 8; i += 1) await internals.databendCloud.probe();
+		expect(calls).toBeGreaterThanOrEqual(5);
+		expect(internals.planes.gate("databend").breaker?.snapshot().state).toBe("closed");
+	});
+
+	test("dragonfly-cloud: a hosted cache endpoint carries no presence, bus hint or event stream", async () => {
+		const { substrate } = serviceWith({ DRAGONFLY_URL: `rediss://x.${SUFFIX}:6379`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_EVENT_BUS: "on", SUBSTRATE_EVENT_STREAM: "on" });
+		expect(substrate.eventBus).toBeNull();
+		expect((substrate as unknown as { planning: { presenceConfigured(): boolean } }).planning.presenceConfigured()).toBe(false);
+		expect(await substrate.readEventStream({ surface: "omp" }, {})).toMatchObject({ status: 503, body: { error: "event-stream.unavailable" } });
+	});
+
 	test("databend-cloud: shadow probes and reports the twin but never reads it", async () => {
 		let calls = 0;
 		const { substrate } = serviceWith(

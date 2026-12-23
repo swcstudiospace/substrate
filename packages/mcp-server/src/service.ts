@@ -1971,8 +1971,10 @@ function busClient(url: string, connectTimeoutMs: number): EventBusClient {
  */
 function productionEventBus(config: SubstrateConfig): EventBus | null {
 	if (config.eventBus.offReason !== null) process.stderr.write(`[substrate] event bus off: ${config.eventBus.offReason}\n`);
+	const hosted = hostedCacheEndpoint(config);
+	if (hosted && config.eventBus.enabled) process.stderr.write("[substrate] event bus off: DRAGONFLY_URL is a hosted endpoint, and bus hints are local-only\n");
 	return createEventBus({
-		enabled: config.eventBus.enabled,
+		enabled: config.eventBus.enabled && !hosted,
 		url: config.dragonflyUrl ?? "",
 		makeClient: (url) => busClient(url, config.cacheConnectTimeoutMs),
 		log: (line) => process.stderr.write(`[substrate] ${line}\n`),
@@ -1990,9 +1992,17 @@ function withholdCloudError(breaker: BreakerSnapshot | null, endpointClass: Endp
 	return { ...breaker, lastError: "withheld: hosted endpoint" };
 }
 
-/** The presence store (phase 52): Dragonfly on the cache endpoint, or null when that endpoint is unset or refused. Connects on first use. */
+/**
+ * ADR 0027: a hosted store only ever sits in front of a local one. A `cloud-tls` DRAGONFLY_URL may serve the read-through
+ * cache (its loader is local), and nothing else: presence, bus hints and the event stream are local-only data.
+ */
+function hostedCacheEndpoint(config: SubstrateConfig): boolean {
+	return config.dbEndpoints.classes.dragonfly === "cloud-tls";
+}
+
+/** The presence store (phase 52): Dragonfly on the cache endpoint, or null when that endpoint is unset, refused or hosted. Connects on first use. */
 function productionPresence(config: SubstrateConfig): DragonflyPresenceStore | null {
-	if (!config.dragonflyUrl || config.dragonflyRefused !== null) return null;
+	if (!config.dragonflyUrl || config.dragonflyRefused !== null || hostedCacheEndpoint(config)) return null;
 	return new DragonflyPresenceStore(dragonflyPresenceBackend(config.dragonflyUrl, config.cacheConnectTimeoutMs));
 }
 
@@ -2638,9 +2648,9 @@ export class Substrate {
 		const hosted = config.cloudPlanes.databend;
 		if (config.databend !== null && hosted !== null && hosted.mode !== "off") {
 			const { timeoutMs } = config.databend;
-			// The twin goes through the shared databend gate like the local warehouse, so its breaker sheds and counts it.
-			const twinFetch = gatedFetch(this.planes.gate("databend"), stores?.databendCloudFetch ?? fetch, databendOp);
-			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: twinFetch });
+			// The twin has its own breaker in the CloudPlane below. Behind the local databend gate, its failures would open the
+			// local breaker and shed the fallback reads during the very outage they cover.
+			const twin = createDatabendClient(databendCloudConfig(hosted, config.databend), { fetch: stores?.databendCloudFetch ?? fetch });
 			// Shadow constructs the plane too, probe-only: it is probed and reported, but reads stay local until enforce.
 			this.databendCloud = new CloudPlane({
 				name: "databend-cloud",
@@ -2944,7 +2954,7 @@ export class Substrate {
 		// v1.17 phase 112: the outbox store is built only when both flags allow it. Nothing queries it here; only the relay drains it.
 		this.natsMode = config.fabricDataplane.nats;
 		// phase-G8:begin
-		this.eventStream = stores?.eventStream !== undefined ? stores.eventStream : config.eventStream.enabled && config.dragonflyUrl && config.dragonflyRefused === null ? dragonflyStreamBackend(config.dragonflyUrl, config.cacheConnectTimeoutMs) : null;
+		this.eventStream = stores?.eventStream !== undefined ? stores.eventStream : config.eventStream.enabled && config.dragonflyUrl && config.dragonflyRefused === null && !hostedCacheEndpoint(config) ? dragonflyStreamBackend(config.dragonflyUrl, config.cacheConnectTimeoutMs) : null;
 		// phase-G8:end
 		this.fabricOutbox =
 			stores?.fabricOutbox !== undefined
@@ -5767,7 +5777,7 @@ export class Substrate {
 	async readEventStream(caller: { surface: Surface | null }, input: { after?: unknown; count?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (!this.config.eventStream.enabled) return { status: 503, body: { ok: false, error: "event-stream.disabled", problem: "the event stream is off: set SUBSTRATE_EVENT_STREAM=on" } };
 		const stream = this.eventStream;
-		if (stream === null) return { status: 503, body: { ok: false, error: "event-stream.unavailable", problem: "the stream backend is not wired: the cache endpoint (DRAGONFLY_URL) is unset or refused" } };
+		if (stream === null) return { status: 503, body: { ok: false, error: "event-stream.unavailable", problem: "the stream backend is not wired: the cache endpoint (DRAGONFLY_URL) is unset, refused or hosted" } };
 		if (caller.surface === null) return { status: 401, body: { ok: false, error: "event-stream.unauthenticated", problem: "the stream is read under an authenticated surface" } };
 		const after = parsePosition(input.after);
 		if (!after.ok) return { status: 400, body: { ok: false, error: "event-stream.invalid", problem: after.problem } };
@@ -7096,8 +7106,9 @@ export class Substrate {
 				...(context.limit !== undefined ? { limit: context.limit } : {}),
 				servedConcepts: context.entries.map((entry) => entry.subject ?? entry.id),
 				sources: {
-					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id })),
-					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank })),
+					// No per-hit lagMs here: a document's `created` age is not plane sync lag, so deriving lag from it would down-weight old-but-valid entries. Plane lag, when a plane reports it, arrives via `planeLagMs`.
+					indexHits: context.entries.map((entry): SourceHit => ({ source: "index", concept: entry.subject ?? entry.id, text: entry.text, score: 0, provenance: entry.id, id: entry.id })),
+					hindsightHits: context.recall.results.map((hit): SourceHit => ({ source: "hindsight", concept: hit.entry_id ?? hit.id, text: hit.text, score: 0, provenance: hit.bank, id: hit.entry_id ?? hit.id })),
 					lightragSearch: (query, limit) => this.routedLightragHits(query, limit, context.mix ?? null),
 				},
 			});

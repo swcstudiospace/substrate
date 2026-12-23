@@ -290,8 +290,8 @@ function databendEndpointCheck(facts: FabricFacts): FabricCheck {
 	const id = "databend-endpoint-private";
 	const endpointClass = facts.databend.endpointClass;
 	if (endpointClass === null) return { id, status: "NOT_APPLICABLE", evidence: "Databend is not configured" };
-	if (endpointClass === "direct") {
-		return { id, status: "FAIL", evidence: `direct endpoint under policy ${facts.endpointPolicy}: databend is neither loopback nor in the proxy allow list` };
+	if (endpointClass === "direct" || endpointClass === "cloud-tls") {
+		return { id, status: "FAIL", evidence: `${endpointClass} endpoint under policy ${facts.endpointPolicy}: databend is neither loopback nor in the proxy allow list` };
 	}
 	return { id, status: "PASS", evidence: `databend endpoint is ${endpointClass}` };
 }
