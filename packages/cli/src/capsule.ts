@@ -510,13 +510,11 @@ function errorCode(error: unknown): string | undefined {
 
 /** Record a capsule note through the CLI's event path; fail-open, and say so when it was not recorded. */
 async function recordNote(deps: CapsuleDeps, surface: string, draft: CapsuleEventDraft<CapsuleEventPayload>): Promise<string> {
-	// A malformed (null/array/scalar) payload must fail loudly, not spread to `{}`; clone deeply so later mutation of the draft (nested values included) cannot rewrite the stored event.
-	if (draft.payload === null || typeof draft.payload !== "object" || Array.isArray(draft.payload)) throw new TypeError("capsule draft payload must be an object");
 	const outcome = await deps.emit({
 		surface: surface as EventInput["surface"],
 		kind: draft.kind,
 		summary: draft.summary,
-		payload: structuredClone(draft.payload),
+		payload: { ...draft.payload },
 		idempotency_key: draft.idempotency_key,
 	});
 	const action = draft.payload.action;
