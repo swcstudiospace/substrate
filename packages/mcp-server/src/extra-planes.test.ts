@@ -6,6 +6,28 @@ import { loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 const okFetch = (async () => new Response(JSON.stringify({ result: true }), { status: 200 })) as unknown as typeof fetch;
 
 describe("ExtraPlanes", () => {
+	test("observe is forwarded to every plane's probe at start", async () => {
+		const samples: Array<{ plane: string; op: string; outcome: string }> = [];
+		const settings = loadExtraPlaneSettings({ SUBSTRATE_QDRANT: "shadow", SUBSTRATE_QDRANT_URL: "http://127.0.0.1:6333", SUBSTRATE_REDPANDA: "shadow", SUBSTRATE_REDPANDA_PROXY_URL: "http://127.0.0.1:8082", SUBSTRATE_CLICKHOUSE: "shadow", SUBSTRATE_CLICKHOUSE_URL: "http://127.0.0.1:8123" });
+		const planes = await ExtraPlanes.start(settings, { fetchImpl: okFetch, observe: (sample) => samples.push(sample) });
+		expect([...new Set(samples.filter((s) => s.op === "probe").map((s) => s.plane))].sort()).toEqual(["clickhouse", "qdrant", "redpanda"]);
+		await planes.stop();
+	});
+	test("a failed publish masked by a later probe stops the Redpanda lag reader claiming outbox freshness", async () => {
+		const fetchImpl = (async (url: string) => url.includes("/topics/") ? new Response("refused", { status: 500 }) : new Response(JSON.stringify({ result: true }), { status: 200 })) as unknown as typeof fetch;
+		const settings = loadExtraPlaneSettings({ SUBSTRATE_REDPANDA: "shadow", SUBSTRATE_REDPANDA_PROXY_URL: "http://127.0.0.1:8082", SUBSTRATE_CDC_RELAY: "on" });
+		const planes = await ExtraPlanes.start(settings, { fetchImpl });
+		const redpanda = planes.redpanda;
+		if (redpanda === null) throw new Error("redpanda plane missing");
+		const lag = planes.lagSources(async () => 4242);
+		expect(await lag.redpanda?.()).toBe(4242);
+		expect((await redpanda.publish("fabric-x", { key: "a", value: "{}", dedupeKey: "d" })).ok).toBe(false);
+		await redpanda.probe();
+		expect(redpanda.snapshot().lastCall).toBe("ok");
+		expect(redpanda.lastPublish()).toBe("failed");
+		expect(await lag.redpanda?.()).toBeNull();
+		await planes.stop();
+	});
 	test("every plane off: nothing constructed, no snapshots, the publish is returned untouched", async () => {
 		const planes = await ExtraPlanes.start(loadExtraPlaneSettings({}), { fetchImpl: (async () => { throw new Error("must not be called"); }) as unknown as typeof fetch });
 		expect([planes.qdrant, planes.redpanda, planes.clickhouse]).toEqual([null, null, null]);

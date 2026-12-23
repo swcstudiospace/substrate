@@ -93,6 +93,13 @@ function rowOf(facts: FabricFacts, resource: string) {
 }
 
 describe("gatherFabricFacts", () => {
+	test("planeLag sources populate facts.lag, served by status", async () => {
+		const freshMs = Date.parse(NOW) - 1000;
+		const facts = await gatherFabricFacts(sources({ planeLag: () => ({ databend: async () => null, qdrant: async () => freshMs }) }));
+		expect(facts.lag?.map((row) => [row.resource, row.state, row.lagS])).toEqual([["databend", "unknown", null], ["qdrant", "ok", 1]]);
+		expect(buildFabricStatus(facts).lag).toEqual(facts.lag);
+		expect(buildFabricStatus(await gatherFabricFacts(sources())).lag).toBeUndefined();
+	});
 	test("a gathered plane with a null snapshot still gets a showback row with unmeasured counts, served by status too", async () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({ qdrant: null, redpanda: { mode: "shadow", probe: "ok", lastCall: "ok", breaker: "closed", succeeded: 2, failed: 1, skipped: 9 } }) }));
 		expect(facts.showback).toEqual([

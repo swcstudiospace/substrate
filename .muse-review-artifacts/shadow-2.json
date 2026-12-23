@@ -1,55 +1,33 @@
 {
-  "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+  "briefHash": "f7414b747a606681d6041129eb3bad1ca93575c30d57d7c7e42f5d0a53a3a0ed",
   "verdict": {
-    "briefHash": "e3c0a776136d03540f378c8411609e7136d1f55ead500abb9898e6ec384f51f7",
+    "briefHash": "f7414b747a606681d6041129eb3bad1ca93575c30d57d7c7e42f5d0a53a3a0ed",
     "repo": "swcstudiospace/substrate",
-    "pr": 467,
-    "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
+    "pr": 468,
+    "headSha": "fd2a6d25646b940aa9583b37ab737407eb6e0b7d",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 467,
-        "headSha": "86c4773fb440ad29f87f3ae25f53c21f8f2d7c8b",
-        "kind": "security",
-        "severity": "major",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/clickhouse-twin.test.ts",
-          "lineStart": 87,
-          "side": "RIGHT"
-        },
-        "title": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become",
-        "body": "A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpolated input is SQL injection. Use bound parameters ($1, ?) so values never become SQL text.\n\nMatched line: `expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });`",
-        "evidence": "Opengrep 2.1.0, rule corpus v1; CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 36 files"
+        "detail": "9 parts across 71 files"
       },
       {
         "stage": "ember",
@@ -64,17 +42,17 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "no dependency manifest or lockfile changes"
+        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "3 finding(s) from 3 match(es) on added lines (53 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (77 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -83,8 +61,8 @@
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -183,30 +161,32 @@
         }
       ]
     },
-    "synthesisAt": 1798034202910,
-    "signature": "6bbf454fb415d55fb534164841f1781d1ecd08cf525e8c4e47fbeca6ab25aa3a"
+    "synthesisAt": 1798041850955,
+    "signature": "cbf1453b5e1d234cb820bdb5102fe41cf70b5ed91154c932325c65fe5bd59f33"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 6,
-    "openNits": 1,
+    "openBlockers": 1,
+    "openMajors": 1,
+    "openMinors": 4,
+    "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -220,36 +200,29 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "no dependency manifest or lockfile changes"
+      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "3 finding(s) from 3 match(es) on added lines (54 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (77 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
-    "agreed": [
-      "packages/mcp-server/src/clickhouse-twin.test.ts|security|A query/execute call whose SQL is a template literal with interpolated values builds SQL by string composition: interpol"
-    ],
+    "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/decision-events.ts|security|Decision read-back treats a transaction with err===null, payerSigned true, and memo match as ledgered even when readBack",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|In composeRecall, a skipped anda store sets nexusStatus to unavailable/not-configured and pushes both source_skipped and",
-      "packages/mcp-server/src/clickhouse-migrations.ts|correctness|migrationProblem expand check: EXPANDS allows 'CREATE TABLE ' and 'ALTER TABLE \\S+ ADD COLUMN|INDEX', but the one-clause",
-      "packages/mcp-server/src/greptime.ts|optimisation|anchorCoverage wholeGap with nothing ever anchored sets windowStart to min(lookback, wholeGapStart) where wholeGapStart ",
-      "packages/mcp-server/src/mcp.ts|runtime|`void substrate.announceAnchorGap(status).catch(...)` in the fabric_status MCP handler is fire-and-forget: status is ret",
-      "packages/mcp-server/src/planes/iceberg-ledger-periods.ts|correctness|ledgerPeriodRows validates period only for rows in periods, but anchors map is keyed by row.period_start string exactly;",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|The adapter's poll() brands any broker or parse failure whose cause lacks a status as transient (non-404), so a forgotte",
-      "packages/mcp-server/src/planes/redpanda.ts|correctness|poll() appends fetched rows to instance.held before the caller handles them, and take() slices max from the front and ma",
-      "packages/mcp-server/src/reanchor-plan.ts|correctness|planAnchorGap computes gap_hours with Math.round((hourStart(now)-newest)/HOUR) but newest is parseHour result; if newest",
-      "packages/mcp-server/src/service.ts|correctness|announceAnchorGap re-evaluates alert from the stale status passed in, but inside the while loop after awaiting an in-fli",
-      "packages/mcp-server/src/service.ts|runtime|skippedRecallStores filters skipped stores by mix, but recallRoute() already skipped qdrant when extraPlanes is null as "
+      "packages/mcp-server/src/fabric/status.ts|correctness|FabricFacts.lag and FabricStatus.lag are added and buildFabricStatus passes facts.lag through, but nothing in the diff p",
+      "packages/mcp-server/src/planes/redpanda.ts|simplification|RedpandaPlane.lastPublish() is added and tested, but it has no production caller in the diff; the code that reads Redpan",
+      "packages/mcp-server/src/service.ts|correctness|observe is passed to ExtraPlanes.start, but no change forwards it to the Qdrant, Redpanda or ClickHouse planes whose sta",
+      "packages/mcp-server/src/superset/routes.ts|security|GET /superset/view requires an operator bearer and mints a 5-minute Superset guest token embedded in the returned page, ",
+      "packages/mcp-server/src/superset/routes.ts|security|The alert route accepts any authenticated surface (routeCaller with requireOperator=false), not a dedicated webhook cred",
+      "scripts/databend-sync.ts|runtime|Duplicate import bindings: the new import from databend-rows.ts re-imports EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, ass"
     ]
   },
   "perLens": [
@@ -276,10 +249,10 @@
     },
     {
       "lens": "security",
-      "raised": 1,
-      "matched": 1,
+      "raised": 0,
+      "matched": 0,
       "precision": 1,
-      "recall": 0.08333333333333333
+      "recall": 0
     },
     {
       "lens": "adversary",
@@ -290,7 +263,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-467-86c4773fb440",
+    "runId": "ci-swcstudiospace/substrate-468-fd2a6d25646b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
