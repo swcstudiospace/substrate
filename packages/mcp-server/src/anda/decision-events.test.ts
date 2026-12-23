@@ -54,8 +54,7 @@ describe("decision envelopes (XFD-69)", () => {
 		}
 	});
 	test("a null signer never confirms a read-back, even with a matching memo", async () => {
-		const c = chain();
-		const outcome: DecisionOutcome = { state: "ledgered", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "ledgered"] };
+		const outcome: DecisionOutcome = { state: "ledgered", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "success"] };
 		expect(await decisionEnvelope(outcome, { signer: null, transactionMemo: async () => ({ memo: "anda:v1:d", payer: "anyone", payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1 }) })).toMatchObject({ subject: "fabric.anda.decision.failed", payload: { reason: "read-back-mismatch" } });
 	});
 	test("a read-back that throws or does not know the signature is unreadable, never confirmed, and nothing is sent again", async () => {

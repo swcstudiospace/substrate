@@ -81,13 +81,14 @@
  *
  *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
 import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
 import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
+import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 import recordedDdl from "./databend-ddl.recorded.json";
 

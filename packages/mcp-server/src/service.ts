@@ -67,8 +67,8 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
-import { classifyEndpoint, hasEndpointTarget, type DbPlane } from "./db-endpoints.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
 	DatasetListCache,
@@ -448,12 +448,13 @@ import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS,
 import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotRegistryRow, SnapshotRefusal, SnapshotScope, SnapshotWorktreeRow } from "./session-snapshot.ts";
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import { type RecallRoute, routeRecall, skippedForOutage } from "./dataplane-router.ts";
-import { planeState } from "./fabric/status.ts";
 import type { DragonflyReadinessVerdict, FabricSources, FabricState, FabricStatus } from "./fabric/types.ts";
 import { anchorGapAlert } from "./loop-anchor-economics.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { ConsistencyTally } from "./fabric/consistency-tally.ts";
+import { type LagSources, outboxFreshAt, warehouseFreshAt } from "./fabric/lag.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
-import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
+import { type CloudStatusRow, cloudCacheRow, cloudRow, planeState } from "./fabric/status.ts";
 import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";
 import { databendCloudConfig, withWarehouseCloud } from "./planes/databend-cloud.ts";
 import { type ReadCopyPort, sqlReadCopyPort, TimescaleCloudPlane } from "./planes/timescale-cloud.ts";
@@ -8373,6 +8374,90 @@ export class Substrate {
 		const { dragonflyGate: gate, cacheEnabled: countersOnCache, cacheCommandTimeoutMs } = this.config;
 		if (gate !== "enforce" || !countersOnCache) return null;
 		return counterGateRefusal({ gate, countersOnCache, invariant: counterInvariant(await readInfoMemory(this.cache.redisClient(), cacheCommandTimeoutMs)) });
+	}
+
+	/** The dedupe key of the last anchor gap announced by this process. */
+	private announcedAnchorGap: string | null = null;
+	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
+	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published" | "already"> } | null = null;
+	/** The newest announceAnchorGap caller's gap key (null for a clear), recorded synchronously at entry so a publisher that has not yet reached the broker can be superseded by it. */
+	private anchorGapLatest: { seq: number; key: string | null } | null = null;
+	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
+	private anchorGapGeneration = 0;
+	/** Monotonic call sequence for announceAnchorGap: only the latest caller may publish after waiting out an in-flight publish. */
+	private anchorGapSeq = 0;
+
+	/**
+	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
+	 * single across restarts within its window). Counts only. With NATS off, or no gap, nothing is sent; a publish that fails is
+	 * tried again on the next status read. Never rejects.
+	 */
+	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
+		const row = status.anchor;
+		const seq = ++this.anchorGapSeq;
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
+		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
+		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
+		while (this.anchorGapInFlight !== null) {
+			const inFlight = this.anchorGapInFlight;
+			const outcome = await inFlight.promise;
+			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
+			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "not-published" ? "not-published" : "already";
+		}
+		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
+		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "already";
+		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
+		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
+		if (this.natsPlane === null) return "not-published";
+		const generation = this.anchorGapGeneration;
+		const promise = (async (): Promise<"announced" | "not-published" | "already"> => {
+			// Yield one tick before touching the broker so a concurrent newer caller (invoked synchronously right after this one) can supersede this gap and this stale publish never reaches the broker; a newer same-key caller does not supersede, it waits for this publish below.
+			await Promise.resolve();
+			const latest = this.anchorGapLatest;
+			if (latest !== null && latest.seq > seq && latest.key !== alert.dedupeKey) return "already";
+			let published: { ok: boolean };
+			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
+			if (!published.ok) return "not-published";
+			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
+			return "announced";
+		})();
+		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
+		try {
+			return await promise;
+		} finally {
+			if (this.anchorGapInFlight?.promise === promise) this.anchorGapInFlight = null;
+		}
+	}
+
+	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */
+	private recallRouterOn = false;
+
+	/**
+	 * XFD-65: the derived recall stores to ask now. Every reading is one already held: Qdrant's row state, and the breakers and
+	 * configuration of LightRAG and the Nexus. {@link skippedRecallStores} probes a skipped Qdrant off the path, because nothing else
+	 * would call it and its row would stay unavailable; an open breaker turns half-open by itself.
+	 */
+	private recallRoute(): RecallRoute {
+		if (!this.recallRouterOn) return routeRecall({}, { enabled: false });
+		const gated = (plane: "lightrag" | "anda", configured: boolean): FabricState => {
+			if (!configured) return "unconfigured";
+			const breaker = this.planes.gate(plane).breaker?.state() ?? "closed";
+			return breaker === "open" ? "unavailable" : breaker === "half-open" ? "degraded" : "ok";
+		};
+		const qdrant = this.extraPlanes?.qdrant ?? null;
+		return routeRecall(
+			{ qdrant: qdrant === null ? "unconfigured" : planeState(qdrant.snapshot()), lightrag: gated("lightrag", this.config.lightrag !== null), anda: gated("anda", this.andaClient.configured) },
+			{ enabled: true },
+		);
+	}
+
+	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
+	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
+		const andaAsked = this.andaWiring != null && mix?.anda !== 0;
+		const lightragAsked = andaAsked && mix?.lightrag !== 0;
+		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
+		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe().catch(() => undefined);
+		return skipped;
 	}
 
 	/**

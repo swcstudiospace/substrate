@@ -6,7 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
-import { type DbPlane, classifyEndpoint, hasEndpointTarget, parseProxyAllow } from "./db-endpoints.ts";
+import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 const NONE = parseProxyAllow(undefined);

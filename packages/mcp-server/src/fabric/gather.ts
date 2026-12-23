@@ -308,6 +308,7 @@ export async function gatherFabricFacts(
 		nats: (() => { const snap = sources.natsSnapshot?.(); if (snap !== null && snap !== undefined) return natsRow(snap, checkedAt); if (sources.natsSnapshot !== undefined) return { resource: "nats" as const, state: "unknown" as const, mode: "off" as const, breaker: "closed" as const, source: "nats.probe" as const, checkedAt }; return natsRow({ mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt); })(),
 		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
 		...(showbackRows !== undefined ? { showback: showbackRows } : {}),
+		cloud: sources.cloudRows?.(checkedAt),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,

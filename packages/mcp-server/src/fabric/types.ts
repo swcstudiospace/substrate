@@ -17,7 +17,7 @@ import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
 import type { LagSources, PlaneLagRow } from "./lag.ts";
-import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
+import type { AnchorStatusRow, ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 import type { ShowbackRow } from "./governance.ts";
 
 /** The resources the fabric reports, in report order. */
@@ -142,6 +142,10 @@ export interface FabricStatus {
 	archive?: ArchiveStatusRow;
 	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
 	showback?: ShowbackRow[];
+	/** Per-plane sync lag against its freshness budget (XFD-32), one row per configured derived plane. Absent when none is. */
+	lag?: PlaneLagRow[];
+	/** The devnet anchor row (XFD-67): the gap in hours since the newest anchored hour. Absent when the anchors table was not read. */
+	anchor?: AnchorStatusRow;
 }
 
 /** `resource` is `railway` for a cost finding: the Railway control plane is an input to the suggestions, not a row. */
@@ -229,6 +233,8 @@ export interface FabricFacts {
 	hindsightEndpoint?: EndpointClass | null;
 	/** The class of the LightRAG URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
 	lightragEndpoint?: EndpointClass | null;
+	/** The per-plane lag rows (XFD-32). Absent when no derived plane is configured. */
+	lag?: PlaneLagRow[];
 	railway: { status: CostReading; projectedMonthlyUsd: number | null; budgetUsd: number | null };
 	corpus: CorpusSloFacts;
 	/** DG-1a gate probe verdict (phase 80) when a probe source was present; `null` or absent when it was not. */

@@ -171,7 +171,7 @@ export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "pl
 }
 
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
-export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow): EndpointClass {
+export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow, suffixes: CloudSuffixes = NO_CLOUD_SUFFIXES): EndpointClass {
 	const target = url === undefined || url === "" ? undefined : endpointTarget(url);
 	// Report-only planes have no enforce-policy backstop: a targetless URL (unparseable, hostless,
 	// or a bare host whose scheme has no default port) must fail loudly here instead of inventing
@@ -179,7 +179,7 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 	if ((plane === "hindsight" || plane === "lightrag") && (target === undefined || target.host === "" || target.port === "")) {
 		throw new Error(`${plane} endpoint has no classifiable host:port target`);
 	}
-	if (target === undefined) return "direct";
+	if (url === undefined || target === undefined) return "direct";
 	// A Postgres host redirect runs before the loopback shortcut: the URL hostname is not the peer, so loopback must not accept it.
 	let parsed: URL | undefined;
 	try {
