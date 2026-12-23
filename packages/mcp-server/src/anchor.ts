@@ -527,13 +527,18 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 	const announced = new Set<string>();
 	const announce = async (outcome: "sent" | "failed", hour: string): Promise<void> => {
 		if (deps.publish === undefined || deps.options?.dryRun === true || announced.has(hour)) return;
-		announced.add(hour);
 		const { root = null, count = null, tx_sig = null } = facts.get(hour) ?? {};
 		const payload: AnchorFabricPayload = { hour, root, count, tx_sig };
 		const subject = outcome === "sent" ? ANCHOR_SENT_SUBJECT : ANCHOR_FAILED_SUBJECT;
-		const published = await deps.publish(subject, payload, anchorDedupeKey(outcome, payload)).catch(() => ({ ok: false }));
-		// Only a taken envelope stays announced: a refused publish leaves the hour announceable again on a later attempt in this run.
-		if (!published.ok) { announced.delete(hour); process.stderr.write(`[anchor] ${hour} ${subject} was not published (the anchor result stands)\n`); }
+		// Retry a refused publish once inside this call: store-failed paths return at once, so a single refusal must not lose the envelope.
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			announced.add(hour);
+			const published = await deps.publish(subject, payload, anchorDedupeKey(outcome, payload)).catch(() => ({ ok: false }));
+			if (published.ok) return;
+			// Only a taken envelope stays announced: a refused publish leaves the hour announceable again on a later attempt in this run.
+			announced.delete(hour);
+		}
+		process.stderr.write(`[anchor] ${hour} ${subject} was not published (the anchor result stands)\n`);
 	};
 
 	const failHour = async (periodStartIso: string, reason: AnchorFailReason): Promise<boolean> => {

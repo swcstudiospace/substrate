@@ -59,17 +59,21 @@ function verdictOf(chain: ChainVerdict | undefined): AnchorVerdict {
 export function ledgerPeriodRows(input: { rpcUrl: string; periods: readonly LedgerPeriod[]; anchors: readonly AnchorRow[]; chain?: ReadonlyMap<string, ChainVerdict>; nowMs: number }): LedgerPeriodRow[] {
 	assertDevnetRpcUrl(input.rpcUrl);
 	// Join on the whole hour, not the string: Greptime and callers may spell the same hour with different fractional/zulu forms.
-	const hourMs = (value: string): number => { const ms = Date.parse(value); return Number.isFinite(ms) ? Math.floor(ms / 3_600_000) * 3_600_000 : Number.NaN; };
+	// Only an exact hour-start joins: flooring a mid-hour timestamp would falsely anchor the hour it falls in.
+	const hourMs = (value: string): number => { const ms = Date.parse(value); return Number.isFinite(ms) && ms % 3_600_000 === 0 ? ms : Number.NaN; };
 	const anchors = new Map<number, AnchorRow>();
 	for (const row of input.anchors) {
-		if (row.cluster !== "devnet") throw new NonDevnetAnchorError(`the anchors row for ${row.period_start} is not on devnet`);
-		anchors.set(hourMs(row.period_start), row);
+		if (row.cluster !== "devnet") throw new NonDevnetAnchorError("an anchors row is not on devnet");
+		const hour = hourMs(row.period_start);
+		if (!Number.isFinite(hour)) throw new TypeError("ledgerPeriodRows: an anchors row is not a whole UTC hour");
+		if (anchors.has(hour)) throw new TypeError(`ledgerPeriodRows: duplicate anchors row for hour ${hour}`);
+		anchors.set(hour, row);
 	}
 	const chain = input.chain === undefined ? undefined : new Map<number, ChainVerdict>([...input.chain].map(([k, v]) => [hourMs(k), v] as const));
-	return input.periods.map((period) => {
+	return input.periods.map((period, index) => {
 		const startMs = Date.parse(period.periodStart);
 		const endMs = Date.parse(period.periodEnd);
-		if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs % 3_600_000 !== 0 || endMs - startMs !== 3_600_000 || period.root === "" || !Number.isSafeInteger(period.eventCount) || period.eventCount < 0) throw new TypeError(`ledgerPeriodRows: malformed period ${period.periodStart}`);
+		if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs % 3_600_000 !== 0 || endMs - startMs !== 3_600_000 || period.root === "" || !Number.isSafeInteger(period.eventCount) || period.eventCount < 0) throw new TypeError(`ledgerPeriodRows: malformed period at index ${index}`);
 		const base = { period_start: period.periodStart, period_end: period.periodEnd, root: period.root, event_count: period.eventCount };
 		const anchor = anchors.get(hourMs(period.periodStart));
 		if (anchor === undefined) {

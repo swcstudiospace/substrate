@@ -248,6 +248,12 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		try {
 			await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		} catch (cause) {
+			// Restore the carried held records the failed instance was constructed with, merged without loss or duplication, before discarding it.
+			if (instance.held.length > 0) {
+				const prev = savedHeld.get(group) ?? [];
+				const seen = new Set(instance.held.map(recordKey));
+				savedHeld.set(group, [...instance.held, ...prev.filter((r) => !seen.has(recordKey(r)))]);
+			}
 			await control(instance.base, "DELETE").catch(() => undefined);
 			throw cause;
 		}

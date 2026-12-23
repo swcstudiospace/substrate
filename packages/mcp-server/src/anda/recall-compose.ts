@@ -422,11 +422,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	for (const name of SOURCE_ORDER) {
 		const settled = settledByName[name];
 		if (!settled.ok) {
-			// A not-configured nexus is configuration state, not a failed plane call.
+			// A not-configured nexus is configuration state, not a failed plane call; a lightrag skip as unconfigured/unknown (router state for a never-configured, mode-off plane) is likewise configuration, not an outage.
+			const lightragConfigSkip = name === "lightrag" && (lightragSkipped === "unconfigured" || lightragSkipped === "unknown");
 			const status: RecallPlaneResult["status"] =
-				settled.timedOut === true ? "timed-out" : name === "anda" && nexusStatus === "not-configured" ? "not-configured" : "failed";
+				settled.timedOut === true ? "timed-out" : lightragConfigSkip || (name === "anda" && nexusStatus === "not-configured") ? "not-configured" : "failed";
 			planeResults.push({ name, status });
-			if (name !== "anda") {
+			if (name !== "anda" && !lightragConfigSkip) {
 				failedSources += 1;
 				degradedReasons.push(name === "lightrag" && lightragSkipped !== null ? `source_skipped:lightrag:${lightragSkipped}` : settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
 			}
@@ -539,7 +540,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		hits = [];
 		cacheStatus = composedCache;
 	// An unconfigured anda or lightrag store is configuration state, not an outage: keep its markers for monitors, but it alone does not degrade an otherwise answered composition.
-	} else if (degradedReasons.some((r) => !(r === "source_skipped:lightrag:unconfigured" || (nexusStatus === "not-configured" && (r === "nexus_unavailable" || r === "source_skipped:anda:unconfigured"))))) {
+	} else if (degradedReasons.some((r) => !(r === "source_skipped:lightrag:unconfigured" || r === "source_skipped:lightrag:unknown" || (nexusStatus === "not-configured" && (r === "nexus_unavailable" || r === "source_skipped:anda:unconfigured"))))) {
 		state = "degraded";
 		hits = composedHits;
 		cacheStatus = composedCache;

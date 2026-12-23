@@ -222,6 +222,7 @@ export interface AnchorGapPlan {
 export function planAnchorGap(input: { newestAnchoredHour: string | null; uncoveredHours: readonly string[]; lookbackMs: number; nowMs: number }): AnchorGapPlan {
 	const { newestAnchoredHour, uncoveredHours, lookbackMs, nowMs } = input;
 	if (!Number.isFinite(nowMs)) throw new TypeError("planAnchorGap: nowMs must be a finite number");
+	if (!Number.isFinite(lookbackMs) || lookbackMs < 0) throw new TypeError("planAnchorGap: lookbackMs must be a finite non-negative number");
 	const starts = new Set<number>();
 	for (const period of uncoveredHours) {
 		const hour = parseHour(period);

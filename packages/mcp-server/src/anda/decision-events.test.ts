@@ -28,7 +28,7 @@ function chain(options: { submit?: () => Promise<string>; alter?: Partial<Transa
 			reads += 1;
 			if (options.unreadable === true) throw new Error("https://rpc.example/key said no");
 			if (options.alter === null) return null;
-			return { memo: submitted[0] ?? null, payer: SIGNER, payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1, ...options.alter };
+			return { memo: submitted[0] ?? null, payer: SIGNER, payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1, program: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", ...options.alter } as TransactionMemo;
 		},
 	};
 	return { deps, readBack, submitted, reads: () => reads };
@@ -89,6 +89,14 @@ describe("decision envelopes (XFD-69)", () => {
 		const outcome: DecisionOutcome = { state: "error", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "degraded"], reason: "x_link_persist_failed_y" };
 		expect(await decisionEnvelope(outcome, c.readBack)).toMatchObject({ subject: "fabric.anda.decision.failed", payload: { tx_sig: SIG, reason: "refused" } });
 		expect(c.reads()).toBe(0);
+	});
+	test("a ledger-unknown with a known signature that read-back confirms is ledgered, never outcome-unknown", async () => {
+		const c = chain();
+		const outcome: DecisionOutcome = { state: "ledger-unknown", idempotencyKey: "k", payloadDigest: "d", txRef: SIG, memo: "anda:v1:d", statePath: ["idle", "loading", "degraded"] };
+		const rb: DecisionReadBack = { signer: SIGNER, transactionMemo: async () => ({ memo: "anda:v1:d", payer: SIGNER, payerSigned: true, err: null, fee: 5000, slot: 1, blockTime: 1, program: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" }) };
+		expect(await decisionEnvelope(outcome, rb)).toMatchObject({ subject: "fabric.anda.decision.ledgered", payload: { tx_sig: SIG } });
+		const noFee: DecisionReadBack = { signer: SIGNER, transactionMemo: async () => ({ memo: "anda:v1:d", payer: SIGNER, payerSigned: true, err: null, fee: null, slot: 1, blockTime: 1, program: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" }) };
+		expect(await decisionEnvelope(outcome, noFee)).toMatchObject({ subject: "fabric.anda.decision.failed", payload: { reason: "read-back-mismatch" } });
 	});
 	test("a decision below its threshold and a replay publish nothing", async () => {
 		expect((await settle({}, { score: 0.1 })).envelope).toBeNull();

@@ -83,6 +83,8 @@ export type TransactionMemo = {
 	fee: number | null;
 	slot: number | null;
 	blockTime: number | null;
+	/** The memo program that carried `memo`, when the read named one; absent on older fakes. */
+	program?: string | null;
 };
 
 export type AddressMemo = {
@@ -219,6 +221,7 @@ export function createRpc({ url, timeoutMs, attempts, backoffMs, fetchImpl = fet
 				payerSigned,
 				err: tx.meta ? (tx.meta.err ?? null) : null,
 				fee: numberOrNull(tx.meta?.fee),
+				program: ix?.programId ?? null,
 				slot: numberOrNull(tx.slot),
 				blockTime: numberOrNull(tx.blockTime),
 			};

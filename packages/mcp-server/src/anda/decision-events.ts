@@ -6,7 +6,7 @@
  * Nothing here submits: a failed, unknown or unconfirmed send is reported and never sent again. No URL, memo or error text is in
  * an envelope.
  */
-import type { TransactionMemo } from "@substrate/ledger";
+import { MEMO_PROGRAM_IDS, type TransactionMemo } from "@substrate/ledger";
 import type { DecisionOutcome } from "./ledger-decision.ts";
 
 export const DECISION_LEDGERED_SUBJECT = "fabric.anda.decision.ledgered";
@@ -44,9 +44,18 @@ async function readBackFailure(outcome: DecisionOutcome, readBack: DecisionReadB
 	const raw = found as unknown as Record<string, unknown>;
 	const slotOk = typeof raw.slot === "number" && Number.isFinite(raw.slot) && raw.slot > 0;
 	const blockTimeOk = typeof raw.blockTime === "number" && Number.isFinite(raw.blockTime) && raw.blockTime > 0;
-	const feeOk = raw.fee === undefined || (typeof raw.fee === "number" && Number.isFinite(raw.fee) && raw.fee >= 0);
-	const programOk = raw.program === undefined || raw.program === null || (typeof raw.program === "string" && raw.program.length > 0 && /memo/i.test(raw.program));
-	const matches = found.memo === outcome.memo && outcome.memo !== null && found.err === null && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer && slotOk && blockTimeOk && feeOk && programOk;
+	// Absent fee/program proves nothing: fail closed. A real read names the memo program that carried the memo and the fee paid.
+	const feeOk = typeof raw.fee === "number" && Number.isFinite(raw.fee) && raw.fee >= 0;
+	const programOk = typeof raw.program === "string" && MEMO_PROGRAM_IDS.has(raw.program);
+	// An application error can ride inner instructions while top-level err is null; any nested err refuses confirmation.
+	const hasInnerErr = (value: unknown): boolean => {
+		if (Array.isArray(value)) return value.some(hasInnerErr);
+		if (value === null || typeof value !== "object") return false;
+		const entries = Object.entries(value as Record<string, unknown>);
+		return entries.some(([k, v]) => ((k === "err" || k === "error") && v !== null && v !== undefined) || hasInnerErr(v));
+	};
+	const innerErr = hasInnerErr(raw.innerInstructions) || hasInnerErr((raw.meta as Record<string, unknown> | undefined)?.innerInstructions) || hasInnerErr(raw.innerErr);
+	const matches = found.memo === outcome.memo && outcome.memo !== null && found.err === null && !innerErr && found.payerSigned && readBack.signer !== null && found.payer === readBack.signer && slotOk && blockTimeOk && feeOk && programOk;
 	return matches ? null : "read-back-mismatch";
 }
 
@@ -64,7 +73,8 @@ export async function decisionEnvelope(outcome: DecisionOutcome, readBack: Decis
 			reason = "send-failed";
 			break;
 		case "ledger-unknown":
-			reason = "outcome-unknown";
+			// A send that may have landed is judged by the same read-back when its signature is known, never submitted again.
+			reason = outcome.txRef !== null ? await readBackFailure(outcome, readBack) : "outcome-unknown";
 			break;
 		case "error":
 			if (outcome.reason?.startsWith("seen_failed") === true) reason = "lookup-failed";

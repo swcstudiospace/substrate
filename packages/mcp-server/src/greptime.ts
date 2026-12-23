@@ -2622,8 +2622,9 @@ export class GreptimeClient {
 			if (Number.isFinite(oldestMs) && oldestMs < wholeGapStart) throw new GreptimeError(`anchor gap exceeds the whole-gap cap of ${COVERAGE_WHOLE_GAP_MAX_HOURS} hours (nothing was ever anchored)`);
 		}
 		const windowStart = options.wholeGap === true ? (Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : Math.min(lookbackStart, wholeGapStart)) : lookbackStart;
-		const windowLimit = Math.ceil((currentHour - windowStart) / HOUR_MS) + 1;
-		// Ask for one row past windowLimit so an exactly-full window is told apart from a truncated one: length >= windowLimit would refuse a complete plan.
+		// Both bounds are hour starts and the queries are [windowStart, currentHour), so the window holds exactly this many hourly rows.
+		const windowLimit = Math.round((currentHour - windowStart) / HOUR_MS);
+		// Ask for one row past windowLimit so an exactly-full window is told apart from a truncated one: length > windowLimit is truncation, length == windowLimit is complete.
 		const queryLimit = windowLimit + 1;
 		// Bounded by the window itself (one anchors row per hour): a whole-gap window must not pull an unbounded year of full rows via anchorsBetween just to collect hour starts.
 		const anchoredRows = await this.sql(`SELECT "period_start" FROM "anchors" WHERE "period_start" >= ${at(windowStart)} AND "period_start" < ${at(currentHour)} ORDER BY "period_start" ASC LIMIT ${queryLimit}`, this.timeoutMs, "coverage");
