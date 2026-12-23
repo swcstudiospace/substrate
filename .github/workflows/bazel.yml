@@ -17,7 +17,7 @@ jobs:
   bazel:
     name: Build and test with Bazel
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -30,6 +30,13 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
+
+      # The Bun suite targets are not hermetic: bazel/run_bun_suite.sh runs the
+      # repository's own runner, so the runner needs the same Bun as ci.yml.
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: "1.4.0"
 
       - name: Resolve the module lockfile
         run: |
@@ -44,10 +51,12 @@ jobs:
         run: bazel build //... --config=ci
 
       - name: Test
-        run: bazel test //... --config=ci
+        run: bazel test //... --config=ci --test_env=PATH
 
+      # A convenience copy only: artifact storage being full must not fail the build.
       - name: Keep the resolved lockfile
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MODULE.bazel.lock
