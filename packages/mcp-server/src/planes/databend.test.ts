@@ -487,4 +487,38 @@ describe("paged results", () => {
 		const mismatched = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Succeeded", [2], "/v1/query/other/final"))).query("SELECT n");
 		expect(mismatched).toEqual({ ok: false, reason: "bad-response" });
 	});
+
+	test("a non-final next_uri switching query id fails before fetching that page", async () => {
+		const seen: string[] = [];
+		const answer = await client((path) => {
+			if (path === "/v1/query/") return page("Running", [1], "/v1/query/q1/page/1");
+			if (path === "/v1/query/q1/page/1") return page("Running", [2], "/v1/query/q2/page/2");
+			return page("Succeeded", [9], "/v1/query/q2/final");
+		}, seen).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+		expect(seen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
+	});
+
+	test("a next_uri carrying the configured base-url prefix is followed", async () => {
+		const prefixed = { ...config, url: "http://databend.test:8000/databend" };
+		const seen: string[] = [];
+		const prefixedClient = createDatabendClient(prefixed, {
+			fetch: async (input, init) => {
+				const path = String(input).replace(prefixed.url, "");
+				seen.push(`${init?.method} ${path}`);
+				if (path === "/v1/query/") return page("Running", [1], "/databend/v1/query/q1/page/1");
+				if (path === "/v1/query/q1/page/1") return page("Succeeded", [2], "/databend/v1/query/q1/final");
+				return page("Succeeded", [9], null);
+			},
+		});
+		expect(await prefixedClient.query("SELECT n")).toEqual({ ok: true, rows: [{ n: "1" }, { n: "2" }] });
+		expect(seen).toEqual(["POST /v1/query/", "GET /v1/query/q1/page/1"]);
+	});
+
+	test("a large page is appended without spreading it as call arguments", async () => {
+		const many = Array.from({ length: 150_000 }, (_, i) => i);
+		const answer = await client((path) => (path === "/v1/query/" ? page("Running", [0], "/v1/query/q1/page/1") : page("Succeeded", many, "/v1/query/q1/final"))).query("SELECT n");
+		expect(answer.ok).toBe(true);
+		if (answer.ok) expect(answer.rows).toHaveLength(150_001);
+	});
 });

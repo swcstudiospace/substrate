@@ -151,8 +151,11 @@ export const MAX_DATABEND_ROWS = 1_000_000;
 
 /**
  * The `next_uri` resolved against a dummy origin: only an origin-relative path whose resolved pathname
- * still sits under `/v1/query/` is followed, so dot-segment traversal (which URL parsing resolves away)
- * cannot smuggle the query's credentials outside the query API.
+ * contains a `/v1/query/` segment is followed, so dot-segment traversal (which URL parsing resolves away)
+ * cannot smuggle the query's credentials outside the query API. Any configured base-url prefix before
+ * that segment (a prefixed proxy: config.url `…/databend`, next_uri `/databend/v1/query/…`) is stripped;
+ * callers re-add the configured prefix when they fetch `${config.url}${path}`, so both the prefixed and
+ * unprefixed spellings resolve to the one query-API path.
  */
 function resolveDatabendNextUri(nextUri: string): string {
 	if (/^[a-z][a-z0-9+.-]*:/i.test(nextUri) || nextUri.startsWith("//") || nextUri.includes("\\")) throw new Error("databend: next_uri outside the query API");
@@ -177,9 +180,10 @@ function resolveDatabendNextUri(nextUri: string): string {
 		decoded = nextDecoded;
 	}
 	if (decoded.includes("\\") || decoded.split("/").some((segment) => segment === "." || segment === "..")) throw new Error("databend: next_uri outside the query API");
-	if (!decoded.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
-	if (!resolved.pathname.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
-	return `${resolved.pathname}${resolved.search}`;
+	const decodedIndex = decoded.indexOf("/v1/query/");
+	const rawIndex = resolved.pathname.indexOf("/v1/query/");
+	if (decodedIndex === -1 || rawIndex === -1) throw new Error("databend: next_uri outside the query API");
+	return `${resolved.pathname.slice(rawIndex)}${resolved.search}`;
 }
 
 export async function followDatabendPages(first: unknown, get: (path: string) => Promise<unknown>): Promise<unknown> {
@@ -201,9 +205,10 @@ export async function followDatabendPages(first: unknown, get: (path: string) =>
 			if ((queryId !== null && finalMatch[1] !== queryId) || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
 			break;
 		}
-		if (queryId === null) {
-			const idMatch = /^\/v1\/query\/([^/]+)(?:\/|$)/.exec(pathname);
-			if (idMatch !== null) queryId = idMatch[1] as string;
+		const idMatch = /^\/v1\/query\/([^/]+)(?:\/|$)/.exec(pathname);
+		if (idMatch !== null) {
+			if (queryId === null) queryId = idMatch[1] as string;
+			else if (queryId !== idMatch[1]) throw new Error("databend: paged result incomplete");
 		}
 		if (seen.has(path)) throw new Error("databend: cyclic next_uri in paged result");
 		seen.add(path);
@@ -211,7 +216,7 @@ export async function followDatabendPages(first: unknown, get: (path: string) =>
 		if (pages > MAX_DATABEND_PAGES) throw new Error("databend: too many pages in paged result");
 		const next = asRecord(await get(path));
 		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== "Succeeded" && next.state !== "Running")) throw new Error("databend: paged result incomplete");
-		data.push(...next.data);
+		for (const row of next.data) data.push(row);
 		if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 		page = next;
 	}
