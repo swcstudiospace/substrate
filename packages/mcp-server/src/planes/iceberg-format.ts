@@ -292,6 +292,10 @@ const BYTE_ARRAY = 6;
 const GZIP = 2;
 const PLAIN = 0;
 const RLE = 3;
+/** Damaged-input caps: a footer, page header or RLE run must not expand a small stored file into an unbounded allocation. The per-byte allowance covers gzip and RLE expansion of honest files. */
+const MAX_ROWS = 10_000_000;
+const MAX_PAGE_BYTES = 64 * 1024 * 1024;
+const MAX_ROWS_PER_STORED_BYTE = 1024;
 
 /** Thrift compact protocol: just the types Parquet's footer uses. */
 type Thrift = { t: "i32" | "i64"; v: number } | { t: "str"; v: string } | { t: "bool"; v: boolean } | { t: "list"; of: Thrift[] } | { t: "struct"; f: ReadonlyArray<readonly [number, Thrift]> };
@@ -479,25 +483,36 @@ export function encodeParquet(columns: readonly Column[], rows: readonly Row[]):
 }
 
 function decodeColumn(column: Column, page: Uint8Array, count: number): Cell[] {
+	if (!Number.isSafeInteger(count) || count < 0 || count > MAX_ROWS) throw new IcebergFormatError("the Parquet file claims more rows than the page holds");
 	const r = new Reader(page);
-	const present: boolean[] = [];
-	if (column.required) for (let i = 0; i < count; i++) present.push(true);
-	else {
-		const levels = new Reader(r.bytes(Buffer.from(r.bytes(4)).readUInt32LE(0)));
-		while (present.length < count) {
-			const head = Number(levels.uvarint());
-			if (head & 1) throw new IcebergFormatError("the Parquet file packs its null levels in a way this reader does not support");
-			const value = levels.byte() === 1;
-			for (let i = 0; i < head >> 1; i++) present.push(value);
-		}
-	}
-	return present.map((has) => {
-		if (!has) return null;
+	const value = (): Cell => {
 		if (column.type === "string") return text.decode(r.bytes(Buffer.from(r.bytes(4)).readUInt32LE(0)));
-		const value = Number(Buffer.from(r.bytes(8)).readBigInt64LE(0));
-		if (!Number.isSafeInteger(value)) throw new IcebergFormatError(`column ${column.name} holds a number past 2^53`);
-		return column.type === "long" ? value : new Date(value / 1000).toISOString();
-	});
+		const held = Number(Buffer.from(r.bytes(8)).readBigInt64LE(0));
+		if (!Number.isSafeInteger(held)) throw new IcebergFormatError(`column ${column.name} holds a number past 2^53`);
+		return column.type === "long" ? held : new Date(held / 1000).toISOString();
+	};
+	if (column.required) {
+		// Every present value costs at least its length prefix (string) or eight bytes, so the page itself bounds the row count.
+		const minCell = column.type === "string" ? 4 : 8;
+		if (count > page.byteLength / minCell) throw new IcebergFormatError("the Parquet file claims more rows than the page holds");
+		const cells: Cell[] = [];
+		for (let i = 0; i < count; i++) cells.push(value());
+		return cells;
+	}
+	const levels = new Reader(r.bytes(Buffer.from(r.bytes(4)).readUInt32LE(0)));
+	const cells: Cell[] = [];
+	let remaining = count;
+	while (remaining > 0) {
+		const head = levels.uvarint();
+		if ((head & 1n) === 1n) throw new IcebergFormatError("the Parquet file packs its null levels in a way this reader does not support");
+		const run = head >> 1n;
+		// `remaining` derives from the footer count, which readParquet bounds by the stored file size; a run past it is damaged, however the levels header encodes it.
+		if (run === 0n || run > BigInt(remaining)) throw new IcebergFormatError("the Parquet file claims more rows than the page holds");
+		const present = levels.byte() === 1;
+		remaining -= Number(run);
+		for (let i = 0; i < Number(run); i++) cells.push(present ? value() : null);
+	}
+	return cells;
 }
 
 /** The rows of a file {@link encodeParquet} wrote, by column id: an optional column the file predates reads as null. Corrupt input is a format error, never a raw decode or zlib error. */
@@ -517,6 +532,8 @@ function readParquet(columns: readonly Column[], file: Uint8Array): Row[] {
 	const by = footer.get(6);
 	if (!(by instanceof Uint8Array) || text.decode(by) !== CREATED_BY) throw new IcebergFormatError("the Parquet file was written by another engine; this reader reads only the substrate's own files");
 	const count = numberOf(footer.get(3));
+	if (!Number.isSafeInteger(count) || count < 0 || count > MAX_ROWS || count > file.byteLength * MAX_ROWS_PER_STORED_BYTE)
+		throw new IcebergFormatError("the Parquet footer claims more rows than the file holds");
 	const chunks = listOf(structOf(listOf(footer.get(4))[0]).get(1));
 	const written = new Map(
 		listOf(footer.get(2))
@@ -532,7 +549,17 @@ function readParquet(columns: readonly Column[], file: Uint8Array): Row[] {
 		const meta = structOf(structOf(chunks[index]).get(3));
 		const r = new Reader(file, numberOf(meta.get(9)));
 		const page = structOf(readThrift(r, 12));
-		return decodeColumn(column, gunzipSync(r.bytes(numberOf(page.get(3)))), count);
+		const claimed = page.get(2);
+		if (typeof claimed === "bigint" && (claimed < 0n || claimed > BigInt(MAX_PAGE_BYTES)))
+			throw new IcebergFormatError("the Parquet page is larger than this reader accepts");
+		const compressed = r.bytes(numberOf(page.get(3)));
+		let body: Buffer;
+		try {
+			body = gunzipSync(compressed, { maxOutputLength: MAX_PAGE_BYTES });
+		} catch {
+			throw new IcebergFormatError("the Parquet page is truncated or damaged");
+		}
+		return decodeColumn(column, body, count);
 	});
 	return Array.from({ length: count }, (_, row) => Object.fromEntries(columns.map((column, i) => [column.name, cells[i]?.[row] ?? null])));
 }
