@@ -37,6 +37,7 @@ import { decideAndLedger, type DecisionOutcome, type DecisionState, type LedgerD
 import { spaceForSurface, type NexusPort, type ObserveReceipt, type RecallInput } from "./port.ts";
 import { composeRecall, type ComposedRecall, type RecallRunRecord, type RecallSourceName, type SourceHit } from "./recall-compose.ts";
 import { createProbeCache, probeFirst, scoreParity, type ParityReport, type ProbeCache } from "./reliability.ts";
+import { canAccessSpace, type SpaceRegistry } from "../memory-space-registry.ts";
 
 /** The Greptime surface the wiring persists through (the Wave B evidence tables); null when no ledger is configured. */
 export type AndaEvidenceStore = Pick<GreptimeClient, "andaDecisionLink" | "insertAndaDecisionLink" | "insertAndaRecallRun">;
@@ -64,10 +65,12 @@ export interface AndaWiringDeps {
 	submitMemo?: (memo: string) => Promise<string>;
 	/** The clock, ms since the epoch. */
 	now?: () => number;
-	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. A per-call value replaces this whole object (an explicit `{}` disables deps lag for that call; `undefined` falls back); no per-plane merge. */
+	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; a hit's effective lag is the max of its per-hit `lagMs` and the plane value. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value; an explicit `{}` therefore keeps deps lag — it does not disable it). */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value). */
+	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value; an explicit `{}` keeps deps deadlines). */
+	/** F-6: when set, `composeForSearch` denies (answers null) any surface whose derived space the registry does not grant via `canAccessSpace` — a tampered/duplicate/unmapped registry then blocks routing instead of merely reporting drift. Absent: no registry check (see memory-space-registry.ts). */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
+	spaceRegistry?: SpaceRegistry;
 }
 
 /** The per-call sources of one composed recall: the service's own answers, adapted. */
@@ -253,6 +256,8 @@ export class AndaWiring {
 		if (!this.recallActive) return null;
 		const space = spaceForSurface(input.surface);
 		if (space === null) return null;
+		// F-6: registry-gated routing when a registry is injected — default-deny on tampered/duplicate/unmapped rows.
+		if (this.#deps.spaceRegistry !== undefined && !canAccessSpace(this.#deps.spaceRegistry, input.surface, space)) return null;
 		const andaConcepts: string[] = [];
 		const lightragConcepts: string[] = [];
 		let capturedRun: RecallRunRecord | null = null;

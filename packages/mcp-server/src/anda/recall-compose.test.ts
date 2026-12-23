@@ -512,13 +512,13 @@ describe("composeRecall persistence and identity", () => {
 		// NaN per-hit lag falls through to a stale plane lag.
 		const nanStalePlane = await composeWith({ ...hit("hindsight", "c", "nan hit stale plane", 0.8), lagMs: Number.NaN }, 2 * 86_400_000);
 		expect(nanStalePlane.hits[0]?.stale).toBe(true);
-		// Unknown lag with no usable fallback is unknown, not proven stale: fresh, full score, no flag.
+		// F-3: malformed lag with no usable fallback is stale fail-closed (down-weighted and flagged).
 		const nanAlone = await composeWith({ ...hit("hindsight", "c", "nan alone", 0.8), lagMs: Number.NaN });
-		expect(nanAlone.hits[0]?.score).toBe(0.8);
-		expect(nanAlone.hits[0]?.stale).toBeUndefined();
+		expect(nanAlone.hits[0]?.score).toBeCloseTo(0.4);
+		expect(nanAlone.hits[0]?.stale).toBe(true);
 		const nanPlane = await composeWith(hit("hindsight", "c", "nan plane", 0.8), Number.NaN);
-		expect(nanPlane.hits[0]?.score).toBe(0.8);
-		expect(nanPlane.hits[0]?.stale).toBeUndefined();
+		expect(nanPlane.hits[0]?.score).toBeCloseTo(0.4);
+		expect(nanPlane.hits[0]?.stale).toBe(true);
 	});
 
 	test("a sole fresh hit carrying an id has no sources[] (the pre-XFD shape for single-plane hits)", async () => {
@@ -578,7 +578,7 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits[0]?.stale).toBeUndefined();
 	});
 
-	test("F-4: negative lags (finite and -Infinity, per-hit and plane) are fresh", async () => {
+	test("F-3/F-4: negative lags (finite and -Infinity) with no usable fallback are stale fail-closed", async () => {
 		const { deps } = makeHarness({
 			withCache: false,
 			hindsight: async () => [
@@ -587,8 +587,8 @@ describe("composeRecall persistence and identity", () => {
 			],
 		});
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: Number.NEGATIVE_INFINITY } }, deps);
-		expect(result.hits.every((entry) => entry.stale === undefined)).toBe(true);
-		expect(result.hits.map((entry) => entry.score)).toEqual([0.8, 0.8]);
+		expect(result.hits.every((entry) => entry.stale === true)).toBe(true);
+		expect(result.hits.map((entry) => entry.score)).toEqual([0.4, 0.4]);
 	});
 
 	test("a not-configured nexus is not a failed anda plane", async () => {
@@ -612,10 +612,11 @@ describe("composeRecall persistence and identity", () => {
 		});
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { anda: 2 * 86_400_000 } }, deps);
 		expect(result.hits).toHaveLength(1);
-		expect(result.hits[0]?.source).toBe("index");
-		expect(result.hits[0]?.score).toBe(0.8);
-		expect(result.hits[0]?.stale).toBeUndefined();
-		expect(result.hits[0]?.sources?.find((entry) => entry.plane === "anda")?.stale).toBe(true);
+		// F-4: cross-plane fresh duplicate does not replace stale survivor fields/score/provenance.
+		expect(result.hits[0]?.source).toBe("anda");
+		expect(result.hits[0]?.score).toBeCloseTo(0.95);
+		expect(result.hits[0]?.stale).toBe(true);
+		expect(result.hits[0]?.sources?.map((entry) => entry.plane)).toEqual(["anda"]);
 	});
 
 	test("F-1: a per-hit lagMs from the producing plane down-weights and flags stale without planeLagMs", async () => {
@@ -630,11 +631,12 @@ describe("composeRecall persistence and identity", () => {
 		expect(stale?.stale).toBe(true);
 	});
 
-	test("F-1: per-hit lagMs takes precedence over planeLagMs in both directions", async () => {
+	test("F-3: effective lag is the max of per-hit and plane lag in both directions", async () => {
 		const freshHit = makeHarness({ withCache: false, hindsight: async () => [{ ...hit("hindsight", "fresh", "fresh text", 0.8), lagMs: 0 }] });
 		const fresh = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 2 * 86_400_000 } }, freshHit.deps);
-		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.score).toBe(0.8);
-		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.stale).toBeUndefined();
+		// lagMs=0 cannot evade a stale planeLagMs fact.
+		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.score).toBeCloseTo(0.4);
+		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.stale).toBe(true);
 		const staleHit = makeHarness({ withCache: false, hindsight: async () => [{ ...hit("hindsight", "stale", "stale text", 0.8), lagMs: 2 * 86_400_000 }] });
 		const stale = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 0 } }, staleHit.deps);
 		expect(stale.hits.find((entry) => entry.source === "hindsight")?.score).toBeCloseTo(0.4);

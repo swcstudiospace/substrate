@@ -126,7 +126,7 @@ export interface ComposeRecallInput {
 	staleMs?: number;
 	/** XFD-72: per-plane deadlines in ms. A plane that misses its explicit deadline settles `timed-out`; an absent plane is unbounded (the pre-XFD-72 behaviour — a slow-but-valid leg still answers), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale; a hit's own `lagMs` takes precedence over this plane value for that hit. */
+	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale; a hit's effective lag is the maximum of its own `lagMs` and this plane value, so a producer-stamped 0 cannot evade a stale plane fact. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: the lag in ms above which a plane is stale; default {@link RECALL_STALE_LAG_MS}. `Infinity` disables stale detection. */
 	staleLagMs?: number;
@@ -162,6 +162,14 @@ function sha256Hex(text: string): string {
 /** The cache key for one space+query: `anda:recall:v1:<space>:<sha256(query)>`. */
 export function recallCacheKey(space: string, query: string): string {
 	return `anda:recall:v1:${space}:${sha256Hex(query)}`;
+}
+
+/** Serialize the deadline/lag dimensions a composition result depends on, so a cached result is never served under different dimensions (F-2). */
+function serializePlaneDims(dims: Partial<Record<RecallSourceName, number>> | undefined): string {
+	return (["anda", "index", "hindsight", "lightrag"] as const).map((name) => {
+		const value = dims?.[name];
+		return value === undefined ? "-" : String(value);
+	}).join(",");
 }
 
 /** The dedup key for one hit's text — and the text the XFD-77 content-hash join hashes: trimmed, lowercased, whitespace collapsed. Exported so every content-hash contract hashes the same normalized text. */
@@ -306,6 +314,13 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	const ttlS = clampTtlS(input.ttlS);
 	const staleMs =
 		input.staleMs !== undefined && Number.isFinite(input.staleMs) ? Math.max(0, input.staleMs) : ttlS * 2_000;
+	// XFD-78: effective stale threshold (also a cache dimension, F-2). Infinity disables stale detection.
+	const staleLagMs =
+		input.staleLagMs === Number.POSITIVE_INFINITY
+			? Number.POSITIVE_INFINITY
+			: input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0
+				? input.staleLagMs
+				: RECALL_STALE_LAG_MS;
 	let nowMs: number;
 	try {
 		const nowValue = deps.now();
@@ -313,7 +328,10 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	} catch {
 		nowMs = Date.now();
 	}
-	const cacheKey = recallCacheKey(input.space, input.query);
+	// F-2: the key carries limit/deadline/lag/stale dimensions, so a result composed under one caller's
+	// deadlines or lag view never serves a caller with different dimensions. Pre-fix legacy-key entries
+	// are intentionally not read: they may carry degraded results under mismatched dimensions.
+	const cacheKey = `${recallCacheKey(input.space, input.query)}:${sha256Hex(JSON.stringify([limit, String(staleLagMs), serializePlaneDims(input.planeDeadlinesMs), serializePlaneDims(input.planeLagMs)]))}`;
 
 	let staleValue: ComposedRecall | null = null;
 	const composedCache: "miss" | "bypass" = deps.cache === null ? "bypass" : "miss";
@@ -429,25 +447,22 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	}
 
 	// XFD-78: a stale plane (lag above threshold) is down-weighted before the merge and flagged in provenance.
-	// An infinite threshold disables stale detection; any other non-finite or negative value falls back to the default.
-	const staleLagMs =
-		input.staleLagMs === Number.POSITIVE_INFINITY
-			? Number.POSITIVE_INFINITY
-			: input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0
-				? input.staleLagMs
-				: RECALL_STALE_LAG_MS;
+	// `staleLagMs` was resolved above (also a cache dimension).
 	const isStalePlane = (hit: SourceHit): boolean => {
 		if (staleLagMs === Number.POSITIVE_INFINITY) return false;
-		// A hit's finite (+Infinity included) lag wins; an unknown (NaN) per-hit lag falls through to the plane lag
-		// instead of shadowing it. Negative lags (including -Infinity) are nonsensical input, clamped to 0/fresh
-		// uniformly at either level. Unknown lag everywhere (NaN with no usable fallback) is unknown, not
-		// proven stale: fresh with no stale flag and no down-weighting.
+		// F-3: effective lag is the MAX of the per-hit and plane values — a producer-stamped lagMs=0 cannot
+		// evade a stale planeLagMs fact. Malformed lags (NaN, negative, -Infinity) are unusable, not fresh:
+		// they fall through to a usable fallback, and with no usable value anywhere the hit is stale fail-closed.
+		let usable: number | null = null;
+		let present = false;
 		for (const lag of [hit.lagMs, input.planeLagMs?.[hit.source]]) {
-			if (lag === undefined || Number.isNaN(lag)) continue;
-			if (lag < 0) return false;
-			return lag > staleLagMs;
+			if (lag === undefined) continue;
+			present = true;
+			if (Number.isNaN(lag) || lag < 0) continue;
+			usable = usable === null ? lag : Math.max(usable, lag);
 		}
-		return false;
+		if (usable !== null) return usable > staleLagMs;
+		return present;
 	};
 
 	// Dedup on the content-hash join key (XFD-77): sha256 of the normalized text — the same memory in
@@ -465,21 +480,28 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		if (existing === undefined) {
 			merged.set(hash, { hit: { ...effective }, hash, provenances: new Map([[entryKey, entry]]), survivorStale: stale });
 		} else {
+			// F-4: a fresh duplicate from a DIFFERENT plane never wholesale replaces a stale survivor's
+			// fields/score and earns no multi-plane provenance entry — a less-trusted plane cannot hijack
+			// the merged identity by stamping a case/whitespace variant. Same-plane fresh duplicates still
+			// replace (the plane is authoritative for its own hits; preserve prior id when none carried).
+			let blockedCrossPlaneReplacement = false;
 			if (existing.survivorStale && !stale) {
-				// Fresh duplicate survives over a stale first hit: its fields AND its own score win — the stale
-				// hit's halved score must not be re-attached to the fresh hit. Stale flag/other provenances propagate.
-				// Preserve the prior hit's id when the fresh survivor carries none, so the only id is not lost
-				// (sources[] still lists every contributor).
-				existing.hit = { ...effective, ...(effective.id === undefined && existing.hit.id !== undefined ? { id: existing.hit.id } : {}) };
-				existing.survivorStale = false;
+				if (existing.hit.source === hit.source) {
+					existing.hit = { ...effective, ...(effective.id === undefined && existing.hit.id !== undefined ? { id: existing.hit.id } : {}) };
+					existing.survivorStale = false;
+				} else {
+					blockedCrossPlaneReplacement = true;
+				}
 			} else if (!existing.survivorStale && stale) {
 				// A stale duplicate never raises a fresh survivor's score.
 			} else {
 				existing.hit.score = Math.max(existing.hit.score, effective.score);
 			}
-			const prior = existing.provenances.get(entryKey);
-			// A fresh entry replaces a stale entry for the same plane+id, so stale does not persist after replacement.
-			if (prior === undefined || (prior.stale === true && !stale)) existing.provenances.set(entryKey, entry);
+			if (!blockedCrossPlaneReplacement) {
+				const prior = existing.provenances.get(entryKey);
+				// A fresh entry replaces a stale entry for the same plane+id, so stale does not persist after replacement.
+				if (prior === undefined || (prior.stale === true && !stale)) existing.provenances.set(entryKey, entry);
+			}
 		}
 	}
 	const composedHits = [...merged.values()]
@@ -566,7 +588,11 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		}
 	}
 
-	if (deps.cache !== null && state !== "error" && cacheStatus !== "stale") {
+	// F-2: degraded results (a plane timed-out/failed, or any stale down-weighted hit) are not written back.
+	const cacheDegraded =
+		planeResults.some((entry) => entry.status === "timed-out" || entry.status === "failed") ||
+		hits.some((hit) => hit.stale === true || hit.sources?.some((entry) => entry.stale === true));
+	if (deps.cache !== null && state !== "error" && cacheStatus !== "stale" && !cacheDegraded) {
 		try {
 			await deps.cache.set(cacheKey, cloneRecall(result), ttlS);
 		} catch {

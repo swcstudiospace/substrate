@@ -6,8 +6,12 @@
  * `bankForSurface`) to its Anda space (`sub-<surface>`, via `spaceForSurface`),
  * plus the shared row. This module parses the file defensively, reports drift
  * against the banks/spaces the live code derives, and answers scope questions.
- * Cross-scope access is default-deny: a surface reaches only its own space and
- * the shared space; an unmapped bank or space reaches nothing.
+ * Cross-scope access is default-deny in the accessors below: a surface reaches
+ * only its own space and the shared space; an unmapped bank or space reaches
+ * nothing. Enforcement is NOT automatic: drift reporting is report-only, and
+ * the accessors bite only where a caller wires them in (AndaWiring's optional
+ * `spaceRegistry` dep gates `composeForSearch`); absent that wiring a clean
+ * drift report proves nothing about live routing.
  */
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
 import { SURFACES } from "./types.ts";

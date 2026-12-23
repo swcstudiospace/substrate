@@ -1,19 +1,19 @@
 {
-  "briefHash": "787ea244dc50f169ddcf07a6d05f0d85c9d6cfe6dd53ce6081d31c9307ce917b",
+  "briefHash": "0270adf93bf9b19b1f55c71701d79a657ceed8de8cc98f299ac1234ae80262f8",
   "verdict": {
-    "briefHash": "787ea244dc50f169ddcf07a6d05f0d85c9d6cfe6dd53ce6081d31c9307ce917b",
+    "briefHash": "0270adf93bf9b19b1f55c71701d79a657ceed8de8cc98f299ac1234ae80262f8",
     "repo": "swcstudiospace/substrate",
     "pr": 457,
-    "headSha": "36193ac90f4079305b456e904081563166997aab",
+    "headSha": "9d02036f92ae0160dd35012524e077963c3fbe0c",
     "round": 2,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 4,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 2,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,16 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
         "pr": 457,
-        "headSha": "36193ac90f4079305b456e904081563166997aab",
+        "headSha": "9d02036f92ae0160dd35012524e077963c3fbe0c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/anda/recall-compose.ts"
         },
-        "title": "Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store one copy of a normalized text hijack the merged hit's identity and harvest false m",
-        "body": "Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store one copy of a normalized text hijack the merged hit's identity and harvest false multi-plane provenance: attacker seeds the victim text (case/whitespace variants hash alike) in a fresh plane while the authoritative plane is stale, the fresh duplicate's fields survive, and sources[]/provenance then cite anda+index+hindsight as joint contributors to content only the attacker's plane vouched for fresh.\n\nChain: 1) Attacker with write access to any one plane (e.g. hindsight/lightrag twin leg) stores text T' that normalizeText() maps to the same key as authoritative text T in anda/index. 2) Victim query fans out in fixed order anda,index,hindsight,lightrag; all copies merge on sha256(normalizeText(T)). 3) If the anda copy is stale (lag above threshold) and attacker's copy is fresh, survivor replacement keeps the attacker's concept/id/text fields (only stale:true propagates). 4) Output provenance becomes the sorted union of all contributing planes and sources[] lists every plane+id with the same hash, so downstream readers/auditors treat single-plane attacker content as multi-plane corroborated memory and may follow its id/ref for exact reads or fixes.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: recall-provenance-export.ts recallContentHash hashes the same normalizeText join key and exportRecallProvenance emits plane+id+ref per source, so the false corroboration persists into exported provenance, not just the live merge.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Lag evasion (producer-supplied per-hit lagMs, negative treated fresh), content-hash fresh-survivor replacement, and the deadline/lag-blind recall cache compose into a persistent identity hijack: a lyi",
+        "body": "Lag evasion (producer-supplied per-hit lagMs, negative treated fresh), content-hash fresh-survivor replacement, and the deadline/lag-blind recall cache compose into a persistent identity hijack: a lying less-trusted plane copy survives over the stale authoritative hit at full score, inherits its id when it has none, is given multi-plane provenance, and is then cached for later callers whose lag view differs.\n\nChain: 1) An attacker who can store one hit in any fan-out plane (e.g. hindsight/lightrag) stamps lagMs=0 or negative/-Infinity; isStalePlane returns fresh immediately on lag<0 and a finite per-hit lag overrides planeLagMs, so no down-weighting or stale flag applies despite real lag. 2) The stored text is a case/whitespace variant of authoritative anda/index text, so normalizeText yields the same sha256 join key XFD-77 merges on. 3) The authoritative copy is stale and halved/flagged; the attacker's fresh full-score copy triggers fresh-over-stale survivor replacement, its concept/text/score survive wholesale, and the prior authoritative id is preserved when the fresh hit carries none, while sources[]/provenance become the union of all planes. 4) That degraded-but-hit composition is written to cache under anda:recall:v1:<space>:<sha256(query)> with no planeLagMs/deadline/limit dimensions; later same-space callers with corrected lag config receive the cached hijacked survivor as a normal hit until TTL, and recall-provenance-export hashes the same normalized text so the false corroboration persists into exported provenance.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: wiring.ts forwards per-call planeLagMs/planeDeadlinesMs into composeRecall while recallCacheKey is space+sha256(query) only, and recall-provenance-export.ts recallContentHash hashes the same normalizeText join key.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -46,58 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
         "pr": 457,
-        "headSha": "36193ac90f4079305b456e904081563166997aab",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/anda/recall-compose.ts"
-        },
-        "title": "Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is space+sha256(query) only), and degraded partial compositions are written back: a ",
-        "body": "Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is space+sha256(query) only), and degraded partial compositions are written back: a call made under a short or zero deadline (or whole-object {} override semantics in wiring) poisons the cache entry for later callers with different/no deadlines, serving timed-out-plane-omitted hits as a normal cache hit within TTL; conversely a stale-flagged/down-weighted composition cached under one lag configuration is served to callers whose lag view differs.\n\nChain: 1) First composition for (space,query) runs with planeDeadlinesMs {hindsight:5} or planeLagMs marking a plane stale; hindsight settles timed-out / hits are halved and flagged. 2) Because state is degraded-but-has-hits (not error) and cacheStatus is miss, cloneRecall(result) is written to cache under anda:recall:v1:<space>:<sha256(query)> with no deadline/lag dimensions. 3) A later caller for same space/query with unbounded deadlines and fresh lag view gets the cached degraded result (hits missing the slow plane, or stale scores) until TTL expiry / stale window, with planeResults from the earlier run. 4) An attacker or misconfigured caller who can trigger one short-deadline composition (wiring forwards per-call planeDeadlinesMs/planeLagMs, explicit {} replaces deps whole-object) thus denies a plane's evidence to all same-space readers for the TTL window, inverting XFD-72's never-silently-degrade intent since cache hits bypass fresh fan-out.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: wiring.ts forwards per-call planeDeadlinesMs/planeLagMs with ?? whole-object replacement (explicit {} disables deps), so deadline/lag vary per call while recall-cache.ts key has no per-call dimension—two independent code paths whose composition is the poison.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/substrate",
-        "pr": 457,
-        "headSha": "36193ac90f4079305b456e904081563166997aab",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/anda/recall-compose.ts"
-        },
-        "title": "XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -Infinity) as fresh, while NaN falls through: a stale/compromised plane adapter tha",
-        "body": "XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -Infinity) as fresh, while NaN falls through: a stale/compromised plane adapter that stamps lagMs=0 or negative on its hits evades down-weighting and stale flagging entirely, and combined with content-hash merge its undated hits can outrank and (when fresh-survivor rules apply) replace stale authoritative hits at full score.\n\nChain: 1) Plane returns hits with lagMs=-Infinity/negative or 0 despite actual sync lag of days (isStalePlane returns false immediately on lag<0, per-hit lag wins over planeLagMs). 2) Hits enter merge at full score with no stale flag and sources[] omitted for sole hits, indistinguishable from fresh authoritative hits. 3) Same normalized text copies merge by max score, so the lying plane's full-score copy beats the honest stale plane's halved copy, or survives as fresh replacement over a stale anda hit. 4) Readers lose both signals XFD-78 promised (down-weight + stale flag), resurrecting superseded memories at top rank—stale content the operator believed was demoted returns as trusted current recall.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: service.ts stamps no lagMs on index/hindsight hits (comment: plane lag arrives via planeLagMs), so per-hit lagMs originates solely from the producing plane adapter—self-attested freshness with no cross-check against planeLagMs when present.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/substrate",
-        "pr": 457,
-        "headSha": "36193ac90f4079305b456e904081563166997aab",
+        "headSha": "9d02036f92ae0160dd35012524e077963c3fbe0c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/mcp-server/src/memory-space-registry.ts"
         },
-        "title": "Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised only by tests and the drift CLI, while the production compose path (AndaWiring.",
-        "body": "Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised only by tests and the drift CLI, while the production compose path (AndaWiring.composeForSearch) derives space via spaceForSurface(input.surface) with no registry check that the surface->bank->space row is mapped, unique, and untampered. Drift-clean therefore gives operators a false security signal: a tampered/duplicate/drifted registry file (or unmapped surface) neither blocks nor alters live recall routing in this diff.\n\nChain: 1) Operator runs memory:space-drift / relies on registry clean as the cross-scope default-deny boundary described in SUMMARY (canAccessSpace, spaceForBank null when unmapped). 2) Attacker or drifted deployment has a surface whose bank/space no longer matches derivedRegistry, or duplicate conflicting rows (which accessors correctly deny). 3) Live recall never calls those accessors—wiring uses spaceForSurface(surface) directly and service.ts maps entries/hindsight hits by bank without spaceForBank—so cross-scope routing proceeds on the derived name regardless of registry state. 4) The deny decisions exist only in tests/CLI, so the claimed default-deny enforcement is absent on the data path; any future consumer trusting 'registry clean' as authorization inherits unauthenticated space reachability.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: scripts/memory-space-drift.ts is the only non-test consumer and it only prints drift/exit codes; grep of the diff shows no wiring/service/index call site for canAccessSpace/spaceForBank/bankForMappedSurface.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The report-only space registry, unscoped content-hash merge, and provenance export compose into cross-scope laundering: because canAccessSpace/spaceForBank/bankForMappedSurface are never consulted on ",
+        "body": "The report-only space registry, unscoped content-hash merge, and provenance export compose into cross-scope laundering: because canAccessSpace/spaceForBank/bankForMappedSurface are never consulted on the production compose path, a drifted/tampered bank-to-space mapping does not block a less-trusted plane's copy from merging into a victim scope's hit and being exported as jointly corroborated provenance.\n\nChain: 1) Operators rely on memory:space-drift clean / canAccessSpace default-deny as the cross-scope boundary, but AndaWiring.composeForSearch derives space via spaceForSurface(surface) directly and service.ts maps index/hindsight hits by bank/id with no spaceForBank check, so tampered, duplicate or unmapped registry rows neither block nor alter live routing. 2) An attacker with write access to a drifted or less-trusted bank/plane stores a normalized variant of victim-scope text. 3) composeRecall merges solely on sha256(normalizeText(text)) with no registry/bank validation of contributors, so the copy joins the victim hit, can become the fresh survivor, and sources[] lists every plane+id under one hash. 4) recallRefsOfHits/exportRecallProvenance then emit plane=bank, id and ref per source with the identical content hash, so downstream auditors treat single-scope attacker content as multi-plane, in-scope corroborated memory and may follow its id/ref.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: scripts/memory-space-drift.ts is the only non-test consumer of the registry accessors and only prints drift/exit codes; no wiring/service compose call site invokes canAccessSpace, spaceForBank or bankForMappedSurface.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -125,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -140,7 +98,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -244,17 +202,17 @@
         }
       ]
     },
-    "synthesisAt": 1798017841834,
-    "signature": "082cd5ad3167fe3e982fbccef8e67474b749a29e339af5fba5cf9883bb59f5ee"
+    "synthesisAt": 1798018295570,
+    "signature": "e314084dac2f2e596421563f6347a256ca291a7a669708b8109ca446606ba24a"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 4,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -265,8 +223,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 9,
+    "openMajors": 5,
+    "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -291,30 +249,26 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/anda/recall-compose.ts|security|Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store on",
-      "packages/mcp-server/src/anda/recall-compose.ts|security|Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is s",
-      "packages/mcp-server/src/anda/recall-compose.ts|security|XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -In",
-      "packages/mcp-server/src/memory-space-registry.ts|security|Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised"
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Lag evasion (producer-supplied per-hit lagMs, negative treated fresh), content-hash fresh-survivor replacement, and the ",
+      "packages/mcp-server/src/memory-space-registry.ts|security|The report-only space registry, unscoped content-hash merge, and provenance export compose into cross-scope laundering: "
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|When a fresh duplicate replaces a stale survivor, existing.hit is replaced wholesale including provenance/concept/text f",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|isStalePlane returns true when the only lag values present are NaN (hit.lagMs NaN and no plane lag, or plane lag NaN), d",
-      "packages/mcp-server/src/anda/recall-compose.ts|correctness|withinDeadline treats any present deadline that is not finite-positive as already-expired, including -Infinity converted",
-      "packages/mcp-server/src/anda/space-plan.ts|correctness|desiredSpaces always appends sub-shared even when surfaces is empty or contains no shared surface, and planSpaceProvisio",
-      "packages/mcp-server/src/anda/space-plan.ts|correctness|refusalReason falls through for suffix='shared' only via the earlier exact SHARED_SPACE check, but spaceForSurface('shar",
-      "packages/mcp-server/src/anda/wiring.ts|correctness|wiring forwards planeDeadlinesMs/planeLagMs with `input ?? deps`: an explicit empty object {} per-call correctly replace",
-      "packages/mcp-server/src/config.ts|correctness|assertGreptimeEnforceBoot is documented as re-checked at boot in index.ts for hand-built configs, and index.ts now calls",
-      "packages/mcp-server/src/golden-recall-eval.ts|test-quality|evaluateGoldenRecall probes a baselined-but-never-queried plane using fixtures[0].query even when that fixture does not ",
-      "packages/mcp-server/src/greptime-mode.ts|correctness|parseGreptimeRecallMode maps any value other than exactly 'enforce'/'on' (after trim/lower) to 'off', including 'ENFORCE",
-      "packages/mcp-server/src/memory-space-registry.ts|correctness|parseSpaceRegistry skips a row with a non-string bank individually, preserving other rows — but it also preserves duplic",
-      "packages/mcp-server/src/memory-space-registry.ts|security|canAccessSpace authorizes any known surface (e.g. omp) to SHARED_SPACE solely from the parsed registry file, discarding ",
-      "packages/mcp-server/src/recall-provenance-export.ts|correctness|exportRecallProvenance checks typeof plane/id only after the text-length bound, but boundedField then re-checks typeof v"
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|Cached compositions are keyed only by space+sha256(query) via recallCacheKey, omitting planeDeadlinesMs/planeLagMs/stale",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Cache-key omission (space+sha256(query) only, no planeDeadlinesMs/planeLagMs/staleLagMs) composed with content-hash fres",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Content-hash merge plus fresh-over-stale survivor replacement lets a less-trusted plane hijack merged identity: a fresh ",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Self-attested per-hit lagMs overriding planeLagMs, combined with report-only memory-space registry and spaceForSurface-d",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|isStalePlane trusts producer-supplied per-hit lagMs over planeLagMs and returns fresh for any negative lag including -In",
+      "packages/mcp-server/src/anda/wiring.ts|correctness|Wiring merge semantics are inconsistent with their own docs and with caller expectations checked in the shadow findings:",
+      "packages/mcp-server/src/config.ts|correctness|recallGreptime boolean changes semantics: previously only 'on' (trim/lowercase) enabled it, now recallGreptimeMode!=='of",
+      "packages/mcp-server/src/greptime-mode.ts|correctness|parseGreptimeRecallMode maps 'shadow' to 'on' in greptime-mode.ts, but greptime-recall.test.ts expects parseGreptimeReca",
+      "packages/mcp-server/src/memory-space-registry.ts|security|Memory-space registry enforcement is report-only: canAccessSpace/spaceForBank/bankForMappedSurface are never called from",
+      "packages/mcp-server/src/recall-provenance-export.ts|security|exportRecallProvenance validates typeof plane/id only after the text-length bound check that accesses source.text.length"
     ]
   },
   "perLens": [
@@ -341,7 +295,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -355,7 +309,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-457-36193ac90f40",
+    "runId": "ci-swcstudiospace/substrate-457-9d02036f92ae",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

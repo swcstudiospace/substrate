@@ -20,6 +20,8 @@ describe("XFD-76 greptime promotion gate", () => {
 		expect(parseGreptimeRecallMode("enforce")).toBe("enforce");
 		expect(parseGreptimeRecallMode(" ON ")).toBe("on");
 		expect(parseGreptimeRecallMode("shadow")).toBe("off");
+		expect(parseGreptimeRecallMode("promote")).toBe("off");
+		expect(parseGreptimeRecallMode("unknown")).toBe("off");
 		expect(parseGreptimeRecallMode(undefined)).toBe("off");
 	});
 	test("resolve refuses enforce without a recorded row; a recorded row promotes it", () => {

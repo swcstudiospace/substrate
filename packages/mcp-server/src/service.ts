@@ -365,6 +365,8 @@ import type { NexusPort } from "./anda/port.ts";
 import type { SourceHit } from "./anda/recall-compose.ts";
 import { summarizeDecisions, summarizeRecallRuns } from "./anda/recall-summary.ts";
 import { AndaWiring, normalizeRecallText, type AndaWiringStats } from "./anda/wiring.ts";
+import { parseSpaceRegistry } from "./memory-space-registry.ts";
+import { readFileSync } from "node:fs";
 // phase-114a:begin
 import { ANDA_SLEEP_READ_DEADLINE_MS, INTERVAL_JOB_SCHEDULER, readAndaSleepInput, registerAndaSleepJob, type JobRegistration, type JobScheduler } from "./anda-sleep.ts";
 import { SHARED_SPACE, spaceForSurface } from "./anda/port.ts";
@@ -2654,6 +2656,14 @@ export class Substrate {
 						ledgerThreshold: andaConfig.ledgerThreshold,
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
+						// F-6: gate the live compose path on the bundled memory-space registry (fail-closed to an empty registry on any read/parse failure).
+						spaceRegistry: ((): ReturnType<typeof parseSpaceRegistry> => {
+							try {
+								return parseSpaceRegistry(JSON.parse(readFileSync(new URL("./memory-space-registry.json", import.meta.url), "utf8")) as unknown);
+							} catch {
+								return parseSpaceRegistry(null);
+							}
+						})(),
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
 					});
 		// phase-114b:begin

@@ -171,6 +171,27 @@ describe("AndaWiring.composeForSearch", () => {
 		expect(outcome?.composed.hits.some((hit) => hit.source === "lightrag")).toBe(true);
 	});
 
+	test("F-7: per-call planeLagMs merges per-plane over deps (explicit {} keeps deps lag)", async () => {
+		const { instance } = wiring({ planeLagMs: { index: 2 * 86_400_000 } });
+		const outcome = await instance.composeForSearch({
+			query: "when do deploys happen",
+			surface: "muse",
+			servedConcepts: [],
+			planeLagMs: {},
+			sources: {
+				indexHits: [{ source: "index" as const, concept: "deploy-window", text: "Deploys happen on Fridays.", score: 0.8, provenance: "entry-1" }],
+				hindsightHits: [],
+				lightragSearch: async () => [],
+			},
+		});
+		expect(outcome?.composed.hits.find((hit) => hit.source === "index")?.stale).toBe(true);
+	});
+
+	test("F-6: an injected space registry that denies the surface answers null", async () => {
+		const { instance } = wiring({ spaceRegistry: { version: 1, mappings: [] } });
+		expect(await instance.composeForSearch({ query: "q", surface: "muse", servedConcepts: [], sources })).toBeNull();
+	});
+
 	test("the feature off answers null and records nothing", async () => {
 		const { instance, store } = wiring({ recallMode: "off" });
 		expect(await instance.composeForSearch({ query: "q", surface: "muse", servedConcepts: ["x"], sources })).toBeNull();
