@@ -16,8 +16,10 @@ export interface BoundedGitResult {
 	status: number | null;
 	stdout: string | undefined;
 	timedOut: boolean;
-	/** Spawn failure (e.g. `ENOENT` when git is missing); null status here is not a completed non-zero exit. Absent otherwise. */
+	/** Spawn failure (e.g. `ENOENT` when git is missing) or `killed:<signal>` when git was killed externally; null status here is not a completed non-zero exit. Absent otherwise. */
 	error?: string;
+	/** Signal that ended git when it did not exit normally (our timeout `SIGKILL` or an external kill); absent otherwise. */
+	signal?: string;
 }
 
 /**
@@ -37,18 +39,23 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 	const attempts = options.attempts === 1 ? 1 : 2;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		const timeout = base * 2 ** attempt;
+		const started = Date.now();
 		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
+		const elapsed = Date.now() - started;
 		const code = (result.error as { code?: string } | undefined)?.code;
-		// Some runtimes report a killed-on-timeout child by signal with no error.
-		const timedOut = code === "ETIMEDOUT" || (result.status === null && result.signal === "SIGKILL");
+		// Our timeout kill lands at ~the deadline; an external/OOM SIGKILL lands well before it. Some runtimes (Bun) surface a timeout only as that signal with no error code, so elapsed time is the discriminator: signal-only counts as a timeout only if the child ran ~the full attempt window. An early SIGKILL is a distinct killed failure below, never retried as a timeout.
+		const timedOut = code === "ETIMEDOUT" || (result.status === null && result.signal === "SIGKILL" && elapsed >= timeout * 0.9);
 		if (timedOut) continue;
 		// A spawn failure is not a completed non-zero exit: surface it distinctly instead of masking e.g. a missing git as no-repo.
 		if (code !== undefined || (result.status === null && result.signal === null)) {
 			return { status: null, stdout: undefined, timedOut: false, error: code ?? "spawn-failed" };
 		}
+		if (result.signal !== null) {
+			return { status: null, stdout: undefined, timedOut: false, error: `killed:${result.signal}`, signal: result.signal };
+		}
 		return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
 	}
-	return { status: null, stdout: undefined, timedOut: true };
+	return { status: null, stdout: undefined, timedOut: true, signal: "SIGKILL" };
 }
 
 /** Run git and return its stdout, or undefined when it answers nothing. */
