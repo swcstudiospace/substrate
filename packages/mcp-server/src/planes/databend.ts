@@ -194,7 +194,16 @@ export async function followDatabendPages(first: unknown, get: (path: string) =>
 	if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 	const seen = new Set<string>();
 	let pages = 0;
-	let queryId: string | null = null;
+	// Anchor pagination to the query id the first page declares for itself (`id`, else `query_id`), never
+	// to the id a next_uri spells: a first response whose next_uri names another query must fail before
+	// any page of that other query is fetched with this query's credentials. No declared id, no paging.
+	const declaredId = (record: { [key: string]: unknown }): string | null => {
+		const byId = typeof record.id === "string" && record.id !== "" ? record.id : null;
+		const byQueryId = typeof record.query_id === "string" && record.query_id !== "" ? record.query_id : null;
+		if (byId !== null && byQueryId !== null && byId !== byQueryId) throw new Error("databend: paged result incomplete");
+		return byId ?? byQueryId;
+	};
+	let queryId: string | null = declaredId(page);
 	while (typeof page.next_uri === "string" && page.next_uri !== "") {
 		// Only the query API's own pages are followed, so the credentials go nowhere else.
 		const path = resolveDatabendNextUri(page.next_uri);
@@ -202,20 +211,19 @@ export async function followDatabendPages(first: unknown, get: (path: string) =>
 		// The terminal page is exactly /v1/query/<this query id>/final — not any path ending in /final.
 		const finalMatch = /^\/v1\/query\/([^/]+)\/final\/?$/.exec(pathname);
 		if (finalMatch !== null) {
-			if ((queryId !== null && finalMatch[1] !== queryId) || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
+			if (queryId === null || finalMatch[1] !== queryId || page.state !== "Succeeded") throw new Error("databend: paged result incomplete");
 			break;
 		}
 		const idMatch = /^\/v1\/query\/([^/]+)(?:\/|$)/.exec(pathname);
-		if (idMatch !== null) {
-			if (queryId === null) queryId = idMatch[1] as string;
-			else if (queryId !== idMatch[1]) throw new Error("databend: paged result incomplete");
-		}
+		if (idMatch === null || queryId === null || queryId !== idMatch[1]) throw new Error("databend: paged result incomplete");
 		if (seen.has(path)) throw new Error("databend: cyclic next_uri in paged result");
 		seen.add(path);
 		pages += 1;
 		if (pages > MAX_DATABEND_PAGES) throw new Error("databend: too many pages in paged result");
 		const next = asRecord(await get(path));
 		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined) || (next.state !== "Succeeded" && next.state !== "Running")) throw new Error("databend: paged result incomplete");
+		const nextId = declaredId(next);
+		if (nextId !== null && nextId !== queryId) throw new Error("databend: paged result incomplete");
 		for (const row of next.data) data.push(row);
 		if (data.length > MAX_DATABEND_ROWS) throw new Error("databend: too many rows in paged result");
 		page = next;

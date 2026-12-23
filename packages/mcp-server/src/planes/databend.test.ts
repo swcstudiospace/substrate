@@ -386,7 +386,7 @@ describe("databendOp", () => {
 
 describe("paged results", () => {
 	const config = { url: "http://databend.test:8000", user: "u", password: "p", database: "d", timeoutMs: 1_000 };
-	const page = (state: string, values: number[], next: string | null, error: unknown = null) => Response.json({ state, schema: [{ name: "n", type: "Int32" }], data: values.map((n) => [String(n)]), next_uri: next, error });
+	const page = (state: string, values: number[], next: string | null, error: unknown = null, id: string = "q1") => Response.json({ id, state, schema: [{ name: "n", type: "Int32" }], data: values.map((n) => [String(n)]), next_uri: next, error });
 	const client = (answer: (path: string) => Response, seen: string[] = []) =>
 		createDatabendClient(config, {
 			fetch: async (input, init) => {
@@ -494,6 +494,30 @@ describe("paged results", () => {
 			if (path === "/v1/query/") return page("Running", [1], "/v1/query/q1/page/1");
 			if (path === "/v1/query/q1/page/1") return page("Running", [2], "/v1/query/q2/page/2");
 			return page("Succeeded", [9], "/v1/query/q2/final");
+		}, seen).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+		expect(seen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
+	});
+
+	test("a first response pointing at another query's page is never fetched, anchored on the first page's own id", async () => {
+		const seen: string[] = [];
+		const answer = await client(() => page("Running", [1], "/v1/query/victim/page/1"), seen).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+		expect(seen).toEqual(["POST /v1/query/ auth"]);
+	});
+
+	test("a paged first response with no declared query id is never followed", async () => {
+		const seen: string[] = [];
+		const answer = await client(() => Response.json({ state: "Running", schema: [{ name: "n", type: "Int32" }], data: [["1"]], next_uri: "/v1/query/q1/page/1", error: null }), seen).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+		expect(seen).toEqual(["POST /v1/query/ auth"]);
+	});
+
+	test("a later page declaring another query id fails before fetching its next page", async () => {
+		const seen: string[] = [];
+		const answer = await client((path) => {
+			if (path === "/v1/query/") return page("Running", [1], "/v1/query/q1/page/1");
+			return page("Running", [2], "/v1/query/q1/page/2", null, "victim");
 		}, seen).query("SELECT n");
 		expect(answer).toEqual({ ok: false, reason: "bad-response" });
 		expect(seen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
