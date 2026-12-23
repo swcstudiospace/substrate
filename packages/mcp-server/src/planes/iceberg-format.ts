@@ -110,6 +110,8 @@ export interface AvroRecord {
 }
 
 const MAGIC = Uint8Array.of(0x4f, 0x62, 0x6a, 0x01);
+/** Damaged-input cap shared with the Parquet reader: a deflate block must not expand a small stored block into an unbounded allocation. */
+const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
 const fieldKey = (field: AvroField): string => String(field["field-id"] ?? field.name);
 const isRecord = (value: unknown): value is AvroRecord => typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
 
@@ -260,7 +262,7 @@ function readAvro(file: Uint8Array): AvroRecord[] {
 	while (!r.ended) {
 		const count = r.size();
 		const raw = r.bytes(r.size());
-		const block = new Reader(codec === "deflate" ? inflateRawSync(raw) : raw);
+		const block = new Reader(codec === "deflate" ? inflateRawSync(raw, { maxOutputLength: MAX_BLOCK_BYTES }) : raw);
 		for (let i = 0; i < count; i++) {
 			const record = readDatum(block, schema, new Map());
 			if (!isRecord(record)) throw new IcebergFormatError("the Avro file does not hold records");

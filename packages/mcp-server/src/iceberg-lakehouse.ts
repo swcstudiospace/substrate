@@ -203,9 +203,23 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 			digests.set(period, chainDigest(verified.value.events.map((event) => ({ ts: instant(event.ts), id: event.id, hash: event.hash }))));
 		}
 	});
-	// Accumulate a whole day across every data file before comparing: compaction carry or any split of a
-	// day over several files (one batches() entry per file) must not mismatch the full-day digest.
+	// Accumulate one day across every data file, then digest and release it as soon as its expected count is seen:
+	// compaction carry or any split of a day over several files (one batches() entry per file) must not mismatch the
+	// full-day digest, and memory tracks a day rather than the whole archive. A row arriving after its day compared is
+	// unexpected, recorded without retaining it. Outcomes are emitted in digests order, as before.
 	const seen = new Map<string, { ts: string; id: string; hash: string }[]>();
+	const outcomes = new Map<string, string>();
+	const compared = new Set<string>();
+	const compareDay = (day: string, got: { ts: string; id: string; hash: string }[]): void => {
+		compared.add(day);
+		seen.delete(day);
+		const manifest = index.get(manifestKey(day));
+		// A verified zero-event day writes no batch, so an empty comparison passes; any row for it is unexpected.
+		if (got.length === 0 && zeroDays.has(day)) return;
+		if (got.length === 0) outcomes.set(day, `${day}: iceberg_events_missing`);
+		else if (manifest !== undefined && got.length !== manifest.count) outcomes.set(day, `${day}: iceberg_events_unexpected`);
+		else if (chainDigest(got) !== digests.get(day)) outcomes.set(day, `${day}: iceberg_events_mismatch`);
+	};
 	await timed("compare the Iceberg events", async () => {
 		for await (const rows of lake.batches(LEDGER_EVENTS)) {
 			for (const row of rows) {
@@ -213,24 +227,21 @@ export async function restoreDrill(lake: Lakehouse, blobs: PeriodArchivePorts["b
 				// A day with events and no period row is a write that has not finished; it is not part of the index.
 				// A day whose blob did not verify is already listed; its events are not compared again.
 				if (!index.has(manifestKey(day)) || !digests.has(day)) continue;
+				if (compared.has(day)) {
+					outcomes.set(day, `${day}: iceberg_events_unexpected`);
+					continue;
+				}
 				const got = seen.get(day) ?? [];
 				got.push({ ts: String(row.ts), id: String(row.event_id), hash: String(row.hash) });
 				seen.set(day, got);
+				const manifest = index.get(manifestKey(day));
+				if (manifest !== undefined && got.length >= manifest.count) compareDay(day, got);
 			}
 		}
-		// A verified zero-event day writes no batch, so an empty comparison passes; any row for it is unexpected.
-		for (const [day, expected] of digests) {
-			const manifest = index.get(manifestKey(day));
-			const got = seen.get(day) ?? [];
-			if (got.length === 0 && zeroDays.has(day)) {
-				continue;
-			} else if (got.length === 0) {
-				failures.push(`${day}: iceberg_events_missing`);
-			} else if (manifest !== undefined && got.length !== manifest.count) {
-				failures.push(`${day}: iceberg_events_unexpected`);
-			} else if (chainDigest(got) !== expected) {
-				failures.push(`${day}: iceberg_events_mismatch`);
-			}
+		for (const [day] of digests) if (!compared.has(day)) compareDay(day, seen.get(day) ?? []);
+		for (const day of digests.keys()) {
+			const outcome = outcomes.get(day);
+			if (outcome !== undefined) failures.push(outcome);
 		}
 	});
 	if (index.size === 0) failures.push("no period is in the table");

@@ -78,6 +78,26 @@ describe("Avro object containers", () => {
 		expect(decodeAvro(recoded("deflate"))).toEqual([{ "1": 5n, "2": "y", "3": null, plain: true }]);
 		expect(() => decodeAvro(recoded("snappy"))).toThrow("snappy");
 	});
+	test("a deflate block expanding past the cap is a format error", () => {
+		const plain = Buffer.from(encodeAvro(schema, [{ "1": 5n, "2": "y", "3": null, plain: true }]));
+		const sync = plain.subarray(plain.length - 16);
+		const start = plain.indexOf(sync) + 16;
+		const header = Buffer.from(plain.subarray(0, start));
+		const at = header.indexOf("avro.codec") + "avro.codec".length;
+		const bomb = deflateRawSync(Buffer.alloc(65 * 1024 * 1024));
+		const zigzag = (value: number): Buffer => {
+			const out: number[] = [];
+			let rest = value * 2;
+			while (rest >= 0x80) {
+				out.push((rest % 0x80) | 0x80);
+				rest = Math.floor(rest / 0x80);
+			}
+			out.push(rest);
+			return Buffer.from(out);
+		};
+		const file = Buffer.concat([header.subarray(0, at), Buffer.from([14]), Buffer.from("deflate"), header.subarray(at + 5), zigzag(1), zigzag(bomb.length), bomb, sync]);
+		expect(() => decodeAvro(file)).toThrow(IcebergFormatError);
+	});
 	test("a truncated file is refused", () => {
 		const file = encodeAvro(schema, records);
 		expect(() => decodeAvro(file.slice(0, file.length - 3))).toThrow(IcebergFormatError);

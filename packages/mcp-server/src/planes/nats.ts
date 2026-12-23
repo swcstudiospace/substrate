@@ -393,9 +393,9 @@ export function natsConnectOptions(servers: string | string[]): { servers: strin
 		}
 		const user = decodeURIComponent(url.username);
 		const pass = decodeURIComponent(url.password);
-		// A username with no password stays a user credential: the client's token option presents a
-		// different wire credential, and `nats://user@host` deployments authenticate as that user.
-		credential = pass === "" ? { user } : { user, pass };
+		// A lone username is the token form (`nats://<token>@host`): token-authenticated brokers expect it on the
+		// token credential, not as a user name. Only user:pass carries both halves.
+		credential = pass === "" ? { token: user } : { user, pass };
 		url.username = "";
 		url.password = "";
 		cleaned.push(url.toString());
