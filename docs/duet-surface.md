@@ -19,12 +19,12 @@ sudo /root/substrate-duet/infra/vps/enable-duet.sh --remove    # revoke
 `--user NAME` names the account the connector runs as; it defaults to the one
 that ran `sudo`.
 
-When the pinned release predates this surface the script first clones `main`
-into a temporary directory and deploys it with `deploy-release.sh`, preflight
-enforced. It then mints `SUBSTRATE_TOKEN_DUET` in the server env file, writes
-the client copy to `~/.config/substrate/duet.token` (0600) for that account,
-restarts `substrate-mcp` and checks health. A failed check restores the previous
-env file.
+When the pinned release predates this surface the script first deploys the
+clone's own commit with `deploy-release.sh`, preflight enforced; it refuses a
+clone the running user does not own. It then mints a new `SUBSTRATE_TOKEN_DUET`
+on every run, restarts `substrate-mcp`, checks health and writes the client copy
+to `~/.config/substrate/duet.token` (0600) as that account. A failure puts the
+previous env file back; it stays next to the env file as `.bak-duet`.
 
 ## What each grant allows
 
@@ -45,6 +45,7 @@ also run governed forgetting, write memory-scope, skill-lending and shadow
 grants, publish FSM contract tables, rule HTIL cases, replay consumers and
 reconcile the event outbox. Choose `--operator` only if Duet should hold that.
 
-The token file is readable by every process under that account. Session
+The token file is readable by every process under that account, so any of them
+can use whatever grant Duet holds. Session
 bindings separate sessions, not processes; see
 [live-steering.md](live-steering.md).
