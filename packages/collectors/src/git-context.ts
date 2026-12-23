@@ -11,6 +11,9 @@ import { spawnSync } from "node:child_process";
 /** The longest a git call on an agent hook path may run on its first attempt. */
 export const GIT_DEADLINE_MS = 2_000;
 
+/** Signal we send on timeout. Deliberately not SIGKILL: an external/OOM SIGKILL near the deadline must stay distinguishable from our own timeout kill, which elapsed-time thresholds cannot guarantee. */
+const TIMEOUT_SIGNAL = "SIGUSR1";
+
 /** What one bounded git call came back as: the exit status, its stdout on success, whether every attempt timed out, and the spawn error code when git could not start at all. */
 export interface BoundedGitResult {
 	status: number | null;
@@ -18,14 +21,14 @@ export interface BoundedGitResult {
 	timedOut: boolean;
 	/** Spawn failure (e.g. `ENOENT` when git is missing) or `killed:<signal>` when git was killed externally; null status here is not a completed non-zero exit. Absent otherwise. */
 	error?: string;
-	/** Signal that ended git when it did not exit normally (our timeout `SIGKILL` or an external kill); absent otherwise. */
+	/** Signal that ended git when it did not exit normally (our timeout signal or an external kill); absent otherwise. */
 	signal?: string;
 }
 
 /**
- * Run git bounded: `SIGKILL` on timeout (a TERM-ignoring child cannot hang
- * the caller), and a timed-out attempt is retried once at twice the
- * deadline before giving up.
+ * Run git bounded: our timeout signal on timeout (a TERM-ignoring child
+ * cannot hang the caller), and a timed-out attempt is retried once at
+ * twice the deadline before giving up.
  *
  * A timeout is not the same answer as a missing origin or branch: on a
  * loaded system a working git can miss the first deadline, and treating
@@ -41,16 +44,10 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 	const attempts = Number.isFinite(requested) ? Math.min(2, Math.max(1, requested)) : 2;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		const timeout = base * 2 ** attempt;
-		const started = performance.now();
-		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
-		const elapsed = performance.now() - started;
+		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: TIMEOUT_SIGNAL });
 		const code = (result.error as { code?: string } | undefined)?.code;
-		// ETIMEDOUT is spawnSync's own timeout report, so it needs no elapsed gate (a timer firing slightly early on a loaded host must still count as a timeout); but it only counts when git produced no exit status, so a success that finished just before the deadline and is reported with ETIMEDOUT keeps its output. Bun can instead surface only a bare SIGKILL, or status/signal both null with no error; those ambiguous shapes count as ours only within timer/clock granularity of the deadline (1% of the window, capped), so an external/OOM SIGKILL materially before it stays the distinct killed failure below. A null/null result well before the deadline stays a spawn failure.
-		const slackMs = Math.min(25, Math.max(5, timeout * 0.01));
-		const atDeadline = elapsed >= timeout - slackMs;
-		const timedOut =
-			result.status === null &&
-			(code === "ETIMEDOUT" || (atDeadline && (result.signal === "SIGKILL" || (result.signal === null && code === undefined))));
+		// Our timeout is identified by spawnSync's own ETIMEDOUT report or by TIMEOUT_SIGNAL, the signal only we send — never by elapsed time, so an external/OOM SIGKILL any time before the deadline (even milliseconds before it) stays the distinct killed failure below instead of being retried as a timeout. It only counts when git produced no exit status, so a success that finished just before the deadline and is reported with ETIMEDOUT keeps its output.
+		const timedOut = result.status === null && (code === "ETIMEDOUT" || result.signal === TIMEOUT_SIGNAL);
 		if (timedOut) continue;
 		if (result.signal !== null) {
 			return { status: null, stdout: undefined, timedOut: false, error: `killed:${result.signal}`, signal: result.signal };
@@ -61,7 +58,7 @@ export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: 
 		}
 		return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
 	}
-	return { status: null, stdout: undefined, timedOut: true, signal: "SIGKILL" };
+	return { status: null, stdout: undefined, timedOut: true, signal: TIMEOUT_SIGNAL };
 }
 
 /** Run git and return its stdout, or undefined when it answers nothing. */

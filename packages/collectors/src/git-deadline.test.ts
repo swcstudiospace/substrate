@@ -11,14 +11,15 @@ chmodSync(join(bin, "git"), 0o755);
 afterAll(() => rmSync(bin, { recursive: true, force: true }));
 
 describe("git deadlines", () => {
-	test("a hung git yields no slug and no branch within the deadline", () => {
+	test("a hung git yields no slug within the deadline", () => {
 		const module = join(import.meta.dir, "git-context.ts");
 		const started = performance.now();
-		const child = Bun.spawnSync([process.execPath, "-e", `import { branchFor, repoSlug } from ${JSON.stringify(module)}; console.log(String(repoSlug(".")), String(branchFor(".")));`], {
+		// One lookup only: repoSlug and branchFor share gitStdout/boundedGit, and each lookup costs the full 2 s + 4 s of attempts against a hung git.
+		const child = Bun.spawnSync([process.execPath, "-e", `import { repoSlug } from ${JSON.stringify(module)}; console.log(String(repoSlug(".")));`], {
 			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
 		});
-		expect(child.stdout.toString().trim()).toBe("undefined undefined");
-		// Two bounded attempts per lookup (2 s, then 4 s) still answer well inside this.
+		expect(child.stdout.toString().trim()).toBe("undefined");
+		// Two bounded attempts (2 s, then 4 s) still answer well inside this.
 		expect(performance.now() - started).toBeLessThan(20_000);
 	}, 30_000);
 
@@ -49,7 +50,7 @@ describe("git deadlines", () => {
 			);
 			chmodSync(join(slowBin, "git"), 0o755);
 			const module = join(import.meta.dir, "git-context.ts");
-			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"]); console.log(r.status, r.stdout?.trim(), r.timedOut);`], {
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 300 }); console.log(r.status, r.stdout?.trim(), r.timedOut);`], {
 				env: { ...process.env, PATH: `${slowBin}:${process.env.PATH ?? ""}` },
 			});
 			expect(child.stdout.toString().trim()).toBe("0 https://github.com/acme/widgets.git false");
@@ -103,11 +104,11 @@ describe("git deadlines", () => {
 	test("a git killed by SIGKILL just before the deadline is a distinct killed failure, not a timeout, and is not retried", () => {
 		const killBin = mkdtempSync(join(tmpdir(), "ut-killed-late-git-"));
 		try {
-			// Killed at 9.5 s of a 10 s attempt: proportionally just before the deadline (inside the old 90% window), so this pins that a near-deadline external kill is not mislabelled timedOut and retried at twice the deadline. The ~500 ms margin to the classification threshold (deadline minus the capped 25 ms slack) absorbs shell/sleep startup stalls under CI load instead of flipping the classification on an ~80 ms margin.
-			writeFileSync(join(killBin, "git"), `#!/bin/sh\necho x >> "${killBin}/count"\nsleep 9.5\nkill -9 $$\n`);
+			// Killed at 1.8 s of a 2 s attempt: near the deadline (inside the old elapsed-slack window that mislabelled this timedOut and retried it), so this pins that an external SIGKILL is told apart from our timeout by signal, not by elapsed time, however close to the deadline it lands. The 200 ms margin is only scheduling room for shell/sleep startup under CI load before our own timeout fires.
+			writeFileSync(join(killBin, "git"), `#!/bin/sh\necho x >> "${killBin}/count"\nsleep 1.8\nkill -9 $$\n`);
 			chmodSync(join(killBin, "git"), 0o755);
 			const module = join(import.meta.dir, "git-context.ts");
-			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 10_000 }); console.log(r.timedOut, r.status, r.error, r.signal);`], {
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 2_000 }); console.log(r.timedOut, r.status, r.error, r.signal);`], {
 				env: { ...process.env, PATH: `${killBin}:${process.env.PATH ?? ""}` },
 			});
 			expect(child.stdout.toString().trim()).toBe("false null killed:SIGKILL SIGKILL");
@@ -143,7 +144,7 @@ describe("git deadlines", () => {
 			chmodSync(join(hangBin, "git"), 0o755);
 			const module = join(import.meta.dir, "git-context.ts");
 			const started = performance.now();
-			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"]); console.log(r.timedOut, r.status, r.stdout);`], {
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 100 }); console.log(r.timedOut, r.status, r.stdout);`], {
 				env: { ...process.env, PATH: `${hangBin}:${process.env.PATH ?? ""}` },
 			});
 			expect(child.stdout.toString().trim()).toBe("true null undefined");
