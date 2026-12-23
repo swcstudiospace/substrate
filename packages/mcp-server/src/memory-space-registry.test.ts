@@ -87,6 +87,30 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(canAccessSpace(tampered, "omp", "sub-omp")).toBe(false);
 	});
 
+	test("shared access requires a validated shared row, not the SHARED_SPACE constant alone", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const missingShared: SpaceRegistry = { version: 1, mappings: parsed.mappings.filter((row) => row.surface !== "shared") };
+		expect(canAccessSpace(missingShared, "omp", "sub-omp")).toBe(true);
+		expect(canAccessSpace(missingShared, "omp", "sub-shared")).toBe(false);
+		const tamperedShared: SpaceRegistry = {
+			version: 1,
+			mappings: parsed.mappings.map((row) => (row.surface === "shared" ? { ...row, bank: "sub-omp" } : row)),
+		};
+		expect(canAccessSpace(tamperedShared, "omp", "sub-shared")).toBe(false);
+		const dupShared: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "shared", bank: null, space: "sub-shared" }] };
+		expect(canAccessSpace(dupShared, "omp", "sub-shared")).toBe(false);
+	});
+
+	test("duplicate-bank rows are drift and read unmapped, never mapped/clean", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const dupBank: SpaceRegistry = { version: 1, mappings: [...parsed.mappings, { surface: "ghost", bank: "sub-ghost", space: "sub-ghost" }, { surface: "phantom", bank: "sub-ghost", space: "sub-phantom" }] };
+		const report = driftReport(dupBank, SURFACES, config, ["sub-ghost"]);
+		expect(report.duplicateBanks).toContain("sub-ghost");
+		expect(report.unmappedBanks).toContain("sub-ghost");
+		expect(report.clean).toBe(false);
+		expect(spaceForBank(dupBank, "sub-ghost")).toBeNull();
+	});
+
 	test("an unmapped bank maps to no space (deny)", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		expect(spaceForBank(parsed, "sub-omp")).toBe("sub-omp");

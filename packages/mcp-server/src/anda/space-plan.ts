@@ -37,24 +37,29 @@ function refusalReason(space: string): string | null {
 	if (space === SHARED_SPACE) return null;
 	if (!space.startsWith("sub-")) return `space ${space} is not a substrate space (must be sub-<surface> or sub-shared)`;
 	const suffix = space.slice("sub-".length);
-	// The shared space is only the exact SHARED_SPACE row accepted above (`space === SHARED_SPACE`).
+	// The shared space is only the exact SHARED_SPACE row accepted above (`space === SHARED_SPACE`):
+	// guard the suffix explicitly so validity never depends on that earlier check staying first.
+	if (suffix === "shared") return `space ${space} does not name a valid surface`;
 	if (spaceForSurface(suffix) !== space) return `space ${space} does not name a valid surface`;
 	return null;
 }
 
-/** The desired spaces: one `sub-<surface>` per surface that may name a space, plus `sub-shared`, first occurrence wins. */
+/** The desired spaces: one `sub-<surface>` per surface, plus `sub-shared` (only when a valid surface or `shared` itself is in scope, mirroring derivedRegistry), first occurrence wins. A surface that may not name a space contributes its raw `sub-<surface>` candidate so planSpaceProvisioning reports it `refuse` instead of silently dropping it. */
 export function desiredSpaces(surfaces: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
+	let hasValid = false;
 	for (const surface of surfaces) {
 		if (surface === "shared") continue; // shared is appended once below, matching derivedRegistry's special row
 		const space = spaceForSurface(surface);
-		if (space !== null && !seen.has(space)) {
-			seen.add(space);
-			out.push(space);
+		const candidate = space ?? `sub-${surface}`;
+		if (space !== null) hasValid = true;
+		if (!seen.has(candidate)) {
+			seen.add(candidate);
+			out.push(candidate);
 		}
 	}
-	if (!seen.has(SHARED_SPACE)) out.push(SHARED_SPACE);
+	if ((hasValid || surfaces.includes("shared")) && !seen.has(SHARED_SPACE)) out.push(SHARED_SPACE);
 	return out;
 }
 

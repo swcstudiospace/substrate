@@ -66,7 +66,7 @@ export interface AndaWiringDeps {
 	now?: () => number;
 	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. A per-call value replaces this whole object (an explicit `{}` disables deps lag for that call; `undefined` falls back); no per-plane merge. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value replaces this whole object (an explicit `{}` disables deps deadlines for that call; `undefined` falls back); no per-plane merge. */
+	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. A per-call value merges per-plane over this object (a named plane overrides, unnamed planes keep the deps value). */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 }
 
@@ -245,9 +245,9 @@ export class AndaWiring {
 		sources: AndaSearchSources;
 		/** Whether the composed run's row is written to `anda_recall_runs`. Absent or true: written (memory_search). False: a read only (the brief). */
 		persist?: boolean;
-		/** XFD-78: per-plane sync lag override for this composition (else the wiring deps' value). An explicit object — including `{}` — replaces the deps value whole-object with no per-plane merge; only `undefined` falls back to deps. */
+		/** XFD-78: per-plane sync lag for this composition, merged per-plane over the wiring deps' value (a named plane overrides, unnamed planes keep the deps value). */
 		planeLagMs?: Partial<Record<RecallSourceName, number>>;
-		/** XFD-72: per-plane deadlines override for this composition (else the wiring deps' value; absent is unbounded). An explicit object — including `{}` — replaces the deps value whole-object with no per-plane merge; only `undefined` falls back to deps. */
+		/** XFD-72: per-plane deadlines for this composition, merged per-plane over the wiring deps' value (absent everywhere is unbounded). */
 		planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
 	}): Promise<AndaComposedSearch | null> {
 		if (!this.recallActive) return null;
@@ -279,8 +279,8 @@ export class AndaWiring {
 					space,
 					surface: input.surface,
 					...(input.limit !== undefined ? { limit: input.limit } : {}),
-					...((input.planeDeadlinesMs ?? this.#deps.planeDeadlinesMs) !== undefined ? { planeDeadlinesMs: input.planeDeadlinesMs ?? this.#deps.planeDeadlinesMs } : {}),
-					...((input.planeLagMs ?? this.#deps.planeLagMs) !== undefined ? { planeLagMs: input.planeLagMs ?? this.#deps.planeLagMs } : {}),
+					...((input.planeDeadlinesMs !== undefined || this.#deps.planeDeadlinesMs !== undefined) ? { planeDeadlinesMs: { ...this.#deps.planeDeadlinesMs, ...input.planeDeadlinesMs } } : {}),
+					...((input.planeLagMs !== undefined || this.#deps.planeLagMs !== undefined) ? { planeLagMs: { ...this.#deps.planeLagMs, ...input.planeLagMs } } : {}),
 				},
 				{
 					nexus: port,

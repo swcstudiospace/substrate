@@ -439,7 +439,9 @@ describe("composeRecall persistence and identity", () => {
 		);
 		expect(result.hits).toHaveLength(1);
 		expect(result.hits[0]?.source).toBe("index");
-		expect(result.hits[0]?.stale).toBe(true);
+		// stale describes the survivor only; the stale hindsight contributor carries it in sources[].
+		expect(result.hits[0]?.stale).toBeUndefined();
+		expect(result.hits[0]?.sources?.find((entry) => entry.plane === "hindsight")?.stale).toBe(true);
 	});
 
 	test("F-3: same-plane merge keeps sources when only the second hit carries an id", async () => {
@@ -510,12 +512,13 @@ describe("composeRecall persistence and identity", () => {
 		// NaN per-hit lag falls through to a stale plane lag.
 		const nanStalePlane = await composeWith({ ...hit("hindsight", "c", "nan hit stale plane", 0.8), lagMs: Number.NaN }, 2 * 86_400_000);
 		expect(nanStalePlane.hits[0]?.stale).toBe(true);
-		// Unknown lag with no usable fallback is stale, never silently fresh.
+		// Unknown lag with no usable fallback is unknown, not proven stale: fresh, full score, no flag.
 		const nanAlone = await composeWith({ ...hit("hindsight", "c", "nan alone", 0.8), lagMs: Number.NaN });
-		expect(nanAlone.hits[0]?.score).toBeCloseTo(0.4);
-		expect(nanAlone.hits[0]?.stale).toBe(true);
+		expect(nanAlone.hits[0]?.score).toBe(0.8);
+		expect(nanAlone.hits[0]?.stale).toBeUndefined();
 		const nanPlane = await composeWith(hit("hindsight", "c", "nan plane", 0.8), Number.NaN);
-		expect(nanPlane.hits[0]?.stale).toBe(true);
+		expect(nanPlane.hits[0]?.score).toBe(0.8);
+		expect(nanPlane.hits[0]?.stale).toBeUndefined();
 	});
 
 	test("a sole fresh hit carrying an id has no sources[] (the pre-XFD shape for single-plane hits)", async () => {
@@ -559,9 +562,9 @@ describe("composeRecall persistence and identity", () => {
 			{ ...deps, nexus: { ...deps.nexus, configured: false } },
 		);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "timed-out" });
-		// F-2: the F-3 not-configured contract wins for nexus/degradedReasons despite the expiry.
-		expect(result.nexus).toBe("not-configured");
-		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
+		// A timeout is distinguishable from a healthy missing nexus: unavailable + nexus_timed_out.
+		expect(result.nexus).toBe("unavailable");
+		expect(result.degradedReasons).toEqual(["nexus_unavailable", "nexus_timed_out"]);
 	});
 
 	test("F-3: a fresh survivor without an id preserves the stale hit's id", async () => {
@@ -572,7 +575,7 @@ describe("composeRecall persistence and identity", () => {
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
 		expect(result.hits).toHaveLength(1);
 		expect(result.hits[0]?.id).toBe("idx-stale");
-		expect(result.hits[0]?.stale).toBe(true);
+		expect(result.hits[0]?.stale).toBeUndefined();
 	});
 
 	test("F-4: negative lags (finite and -Infinity, per-hit and plane) are fresh", async () => {
@@ -611,7 +614,8 @@ describe("composeRecall persistence and identity", () => {
 		expect(result.hits).toHaveLength(1);
 		expect(result.hits[0]?.source).toBe("index");
 		expect(result.hits[0]?.score).toBe(0.8);
-		expect(result.hits[0]?.stale).toBe(true);
+		expect(result.hits[0]?.stale).toBeUndefined();
+		expect(result.hits[0]?.sources?.find((entry) => entry.plane === "anda")?.stale).toBe(true);
 	});
 
 	test("F-1: a per-hit lagMs from the producing plane down-weights and flags stale without planeLagMs", async () => {
@@ -746,7 +750,8 @@ describe("composeRecall persistence and identity", () => {
 		expect(merged?.concept).toBe("fresh-concept");
 		expect(merged?.id).toBe("idx-fresh");
 		expect(merged?.score).toBe(0.8);
-		expect(merged?.stale).toBe(true);
+		// The surviving index hit is fresh; only the anda contributor entry is stale.
+		expect(merged?.stale).toBeUndefined();
 		expect(merged?.provenance).toBe("anda,index");
 		expect(merged?.sources?.map((entry) => entry.plane)).toEqual(["anda", "index"]);
 		expect(merged?.sources?.find((entry) => entry.plane === "anda")?.stale).toBe(true);

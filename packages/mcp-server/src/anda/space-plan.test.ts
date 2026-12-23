@@ -3,8 +3,12 @@ import { applySpacePlan, desiredSpaces, planSpaceProvisioning, planSpacesFromPor
 
 describe("XFD-73 space provisioning plan (dry-run)", () => {
 	test("desired spaces are sub-<surface> per surface plus sub-shared, deduped", () => {
-		expect(desiredSpaces(["omp", "muse", "shared", "Bad Surface", "omp"])).toEqual(["sub-omp", "sub-muse", "sub-shared"]);
+		// An invalid surface contributes its raw candidate so the plan refuses it, never silently drops it.
+		expect(desiredSpaces(["omp", "muse", "shared", "Bad Surface", "omp"])).toEqual(["sub-omp", "sub-muse", "sub-Bad Surface", "sub-shared"]);
+		expect(planSpaceProvisioning(desiredSpaces(["Bad Surface"]), []).refused).toBe(1);
 		expect(desiredSpaces(["shared", "omp"])).toEqual(["sub-omp", "sub-shared"]);
+		// Empty deployment: no lone shared space, mirroring derivedRegistry.
+		expect(desiredSpaces([])).toEqual([]);
 	});
 
 	test("plan diffs create vs exists against a fake Nexus port and provisions nothing", async () => {

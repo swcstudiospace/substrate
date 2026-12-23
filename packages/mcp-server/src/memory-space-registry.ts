@@ -32,6 +32,8 @@ export interface SpaceDrift {
 	mismatched: { surface: string; expectedBank: string | null; expectedSpace: string | null; foundBank: string | null; foundSpace: string }[];
 	/** Surfaces with more than one registry row: its own drift signal, never a (possibly false) mismatch entry. */
 	duplicateSurfaces: string[];
+	/** Banks claimed by more than one registry row: access denies them, so drift must not read them as mapped. */
+	duplicateBanks: string[];
 	/** Surfaces the code derives but the registry does not map. */
 	unmappedSurfaces: string[];
 	/** Banks present on the plane with no registry row. */
@@ -147,17 +149,22 @@ export function driftReport(
 			mismatched.push({ surface: row.surface, expectedBank: null, expectedSpace: null, foundBank: row.bank, foundSpace: row.space });
 		}
 	}
-	const mappedBanks = new Set(registry.mappings.map((row) => row.bank).filter((bank): bank is string => bank !== null));
+	const bankCounts = new Map<string, number>();
+	for (const row of registry.mappings) if (row.bank !== null) bankCounts.set(row.bank, (bankCounts.get(row.bank) ?? 0) + 1);
+	const duplicateBanks = [...bankCounts.entries()].filter(([, count]) => count > 1).map(([bank]) => bank);
+	// A bank claimed by duplicate rows is denied by spaceForBank, so it must read unmapped here, never mapped/clean.
+	const mappedBanks = new Set([...bankCounts.keys()].filter((bank) => bankCounts.get(bank) === 1));
 	const mappedSpaces = new Set(registry.mappings.map((row) => row.space));
 	const unmappedBanks = observedBanks.filter((bank) => !mappedBanks.has(bank));
 	const unmappedSpaces = observedSpaces.filter((space) => !mappedSpaces.has(space));
 	return {
 		mismatched,
 		duplicateSurfaces,
+		duplicateBanks,
 		unmappedSurfaces,
 		unmappedBanks,
 		unmappedSpaces,
-		clean: mismatched.length === 0 && duplicateSurfaces.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
+		clean: mismatched.length === 0 && duplicateSurfaces.length === 0 && duplicateBanks.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
 	};
 }
 
@@ -208,5 +215,13 @@ export function canAccessSpace(registry: SpaceRegistry, surface: string, space: 
 	const derived = derivedSpaceFor(surface);
 	const derivedBank = derivedBankFor(surface, config);
 	if (derived === null || own.space !== derived || own.bank !== derivedBank) return false;
-	return space === derived || space === SHARED_SPACE;
+	if (space === derived) return true;
+	if (space !== SHARED_SPACE) return false;
+	// The shared leg is granted only by a validated shared registry row (exactly one, bank null,
+	// space SHARED_SPACE), never by the SHARED_SPACE constant alone: a missing/tampered/duplicate
+	// shared row denies shared access even when the caller's own row is derived-correct.
+	const sharedRows = registry.mappings.filter((row) => row.surface === "shared");
+	if (sharedRows.length !== 1) return false;
+	const shared = sharedRows[0] as SpaceMapping;
+	return shared.space === SHARED_SPACE && shared.bank === null;
 }

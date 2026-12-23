@@ -381,13 +381,14 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 				provenance: hit.provenance,
 			});
 		}
-	} else if (nexusUnconfigured) {
-		// F-3 contract wins over a deadline expiry: a missing nexus is `not-configured`, even when the
-		// anda deadline was already expired before any call (planeResults still records `timed-out`).
-		nexusStatus = "not-configured";
-		degradedReasons.push("nexus_unavailable");
 	} else if (nexusSettled.timedOut) {
+		// A timeout wins over not-configured: a hung unconfigured nexus must be distinguishable from a
+		// healthy missing one. `nexus_timed_out` rides alongside `nexus_unavailable` (monitors keying
+		// on the latter keep firing) and agrees with planeResults' `timed-out`.
 		nexusStatus = "unavailable";
+		degradedReasons.push("nexus_unavailable", "nexus_timed_out");
+	} else if (nexusUnconfigured) {
+		nexusStatus = "not-configured";
 		degradedReasons.push("nexus_unavailable");
 	} else {
 		nexusStatus =
@@ -439,13 +440,14 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		if (staleLagMs === Number.POSITIVE_INFINITY) return false;
 		// A hit's finite (+Infinity included) lag wins; an unknown (NaN) per-hit lag falls through to the plane lag
 		// instead of shadowing it. Negative lags (including -Infinity) are nonsensical input, clamped to 0/fresh
-		// uniformly at either level. A present-but-unknown (NaN) lag with no usable fallback is stale, never silently fresh.
+		// uniformly at either level. Unknown lag everywhere (NaN with no usable fallback) is unknown, not
+		// proven stale: fresh with no stale flag and no down-weighting.
 		for (const lag of [hit.lagMs, input.planeLagMs?.[hit.source]]) {
 			if (lag === undefined || Number.isNaN(lag)) continue;
 			if (lag < 0) return false;
 			return lag > staleLagMs;
 		}
-		return hit.lagMs !== undefined || input.planeLagMs?.[hit.source] !== undefined;
+		return false;
 	};
 
 	// Dedup on the content-hash join key (XFD-77): sha256 of the normalized text — the same memory in
@@ -481,17 +483,19 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		}
 	}
 	const composedHits = [...merged.values()]
-		.map(({ hit, provenances }) => {
+		.map(({ hit, provenances, survivorStale }) => {
 			const entries = [...provenances.values()].sort((a, b) => a.plane.localeCompare(b.plane) || (a.id ?? "").localeCompare(b.id ?? ""));
 			const planes = new Set(entries.map((entry) => entry.plane));
 			const anyStale = entries.some((entry) => entry.stale === true);
 			const withSources = planes.size > 1 || entries.length > 1 || anyStale;
 			// Strip any producer-stamped `sources`/`stale` on the raw hit: the merge alone decides both,
 			// so a fresh sole survivor never leaks a stray shape the documented contract forbids.
+			// `stale` describes the surviving hit only, so it always agrees with hit.source's own
+			// sources[] entry; a stale non-survivor is visible as that entry's `stale: true` in sources[].
 			const { sources: _straySources, stale: _strayStale, ...cleanHit } = hit;
 			return {
 				...(planes.size > 1 ? { ...cleanHit, provenance: [...planes].sort().join(",") } : cleanHit),
-				...(anyStale ? { stale: true } : {}),
+				...(survivorStale ? { stale: true } : {}),
 				...(withSources ? { sources: entries } : {}),
 			};
 		})

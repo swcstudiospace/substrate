@@ -29,7 +29,7 @@ import { LINEAR_API_URL } from "./linear.ts";
 import { parseContradictionMode, type ContradictionMode } from "./memory-contradiction.ts";
 import { parseGrants, type MemoryGrant } from "./memory-policy.ts";
 import { clampRecallBudgetMs, DEFAULT_RECALL_BUDGET_MS } from "./memory-recall.ts";
-import { assertGreptimeEnforceAllowed, parseGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
+import { assertGreptimeEnforceAllowed, greptimeEvidenceRow, parseGreptimeRecallMode, type GreptimeRecallMode } from "./greptime-mode.ts";
 import { NOTION_API_URL } from "./notion.ts";
 import { DEFAULT_RETRIEVAL_KNOBS, type RetrievalKnobs } from "./planes/docs-wire.ts";
 import { DEFAULT_LIGHTRAG_QUERY_TIMEOUT_MS, isLightragQueryMode, type LightragQueryMode } from "./planes/lightrag.ts";
@@ -934,6 +934,8 @@ export interface SubstrateConfig {
 	recallGreptime: boolean;
 	/** XFD-76: `off | on | enforce`. `enforce` requires a recorded `SUBSTRATE_RECALL_GREPTIME_EVIDENCE` row; without one `loadConfig` refuses boot naming `SUBSTRATE_RECALL_GREPTIME`. `recallGreptime` is true for `on` and a recorded `enforce`. */
 	recallGreptimeMode: GreptimeRecallMode;
+	/** XFD-76: the evidence row snapshot taken by `loadConfig` from the same env, so the boot re-check in index.ts judges the validated snapshot, never a later process.env mutation. Absent on hand-built configs (the re-check then reads the given env). */
+	recallGreptimeEvidence?: string;
 	// phase-113g:end
 	// phase-121e:begin
 	/** `SUBSTRATE_RECALL_REPLAY=on` (default off): each recall the substrate computes publishes one replay record to `fabric-cdc.recall` (NF21). */
@@ -1762,9 +1764,11 @@ export function loadRagMachineSettings(env: Record<string, string | undefined> =
 }
 
 /** XFD-76 boot gate: `loadConfig` already refuses `enforce` without a recorded row; this re-checks a hand-built config at boot (index.ts) and wraps the refusal as a {@link ConfigError}. */
-export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode">, env: Record<string, string | undefined> = process.env): void {
+export function assertGreptimeEnforceBoot(config: Pick<SubstrateConfig, "recallGreptimeMode" | "recallGreptimeEvidence">, env: Record<string, string | undefined> = process.env): void {
 	try {
-		assertGreptimeEnforceAllowed(config.recallGreptimeMode, env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
+		// Prefer the loadConfig snapshot over the given env: a re-check after load must judge the
+		// same evidence loadConfig validated, not a process.env mutated in between.
+		assertGreptimeEnforceAllowed(config.recallGreptimeMode, config.recallGreptimeEvidence ?? env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE);
 	} catch (error) {
 		throw new ConfigError(error instanceof Error ? error.message : String(error));
 	}
@@ -1889,6 +1893,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-113g:begin
 		recallGreptime: recallGreptimeMode !== "off",
 		recallGreptimeMode,
+		recallGreptimeEvidence: greptimeEvidenceRow(env.SUBSTRATE_RECALL_GREPTIME_EVIDENCE) ?? undefined,
 		// phase-113g:end
 		// phase-121e:begin
 		recallReplay: (env.SUBSTRATE_RECALL_REPLAY?.trim().toLowerCase() ?? "") === "on",

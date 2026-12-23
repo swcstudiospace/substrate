@@ -144,14 +144,15 @@ export function recallRefsOfHits(hits: readonly ProvenanceableHit[]): RecallSour
 			return { plane: "", id: "", text: "" };
 		}
 		const related = Array.isArray(hit.related) ? hit.related[0] : undefined;
-		if (related !== undefined && (related === null || typeof related !== "object" || typeof related.commit !== "string" || typeof related.source_path !== "string" || related.commit.trim() === "" || related.source_path.trim() === "")) {
+		if (related !== undefined && (related === null || typeof related !== "object" || typeof related.commit !== "string" || typeof related.source_path !== "string" || related.commit.trim() === "" || related.source_path.trim() === "" || related.commit !== related.commit.trim() || related.source_path !== related.source_path.trim())) {
+			// Whitespace-padded commit/path fail closed like a padded ref in the exporter: never trim-repair identity.
 			return { plane: "", id: "", text: "" };
 		}
 		return {
 			plane: hit.bank,
 			id: hit.id,
 			text: hit.text,
-			...(related !== undefined ? { ref: `${related.commit.trim()}:${related.source_path.trim()}` } : {}),
+			...(related !== undefined ? { ref: `${related.commit}:${related.source_path}` } : {}),
 		};
 	});
 }

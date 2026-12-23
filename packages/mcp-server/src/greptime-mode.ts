@@ -8,10 +8,10 @@
 /** XFD-76 (Phase 136): the greptime leg's modes. `enforce` is the promotion past shadow/on and is gated below. */
 export type GreptimeRecallMode = "off" | "on" | "enforce";
 
-/** Parse `SUBSTRATE_RECALL_GREPTIME`: `enforce` promotes, `on` enables (shadow), anything else is off — today's behaviour preserved. */
+/** Parse `SUBSTRATE_RECALL_GREPTIME`: `enforce`/`promote` promote (gated below), `on`/`shadow` enable (shadow), anything else is off. `enforce` is reserved until a soak row is recorded in {@link RECORDED_GREPTIME_SOAK_ROWS}: with none recorded it always refuses boot, so it is not advertised as a usable value (see docs/config-reference.md). */
 export function parseGreptimeRecallMode(raw: string | undefined): GreptimeRecallMode {
 	const value = raw?.trim().toLowerCase();
-	return value === "enforce" ? "enforce" : value === "on" ? "on" : "off";
+	return value === "enforce" || value === "promote" ? "enforce" : value === "on" || value === "shadow" ? "on" : "off";
 }
 
 /** A soak-evidence row id shape: `MF7-SOAK-<YYYY-MM-DD>-<sha256hex>`. Format only — matching the shape proves nothing was recorded. */

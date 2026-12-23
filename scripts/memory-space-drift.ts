@@ -48,6 +48,7 @@ for (const row of report.mismatched) {
 	console.log(`mismatched ${safe(row.surface)}: registry bank=${safe(row.foundBank)} space=${safe(row.foundSpace)}, derived bank=${safe(row.expectedBank)} space=${safe(row.expectedSpace)}`);
 }
 for (const surface of report.duplicateSurfaces) console.log(`duplicate surface ${safe(surface)}`);
+for (const bank of report.duplicateBanks) console.log(`duplicate bank ${safe(bank)}`);
 for (const surface of report.unmappedSurfaces) console.log(`unmapped surface ${safe(surface)}`);
 for (const bank of report.unmappedBanks) console.log(`unmapped bank ${safe(bank)}`);
 for (const space of report.unmappedSpaces) console.log(`unmapped space ${safe(space)}`);
