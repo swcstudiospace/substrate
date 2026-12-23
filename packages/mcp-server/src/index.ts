@@ -294,7 +294,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		const recallStopped = substrate.stopRecall();
 		// Phase 47: the cache preloader's timer is cleared with them; a tick in flight finishes on its own.
 		substrate.stopPreload();
-		void substrate.stopContinuum().catch(() => process.stderr.write("[substrate] continuum: queued records were not all written\n"));
+		const continuumStopped = substrate.stopContinuum().catch(() => process.stderr.write("[substrate] continuum: queued records were not all written\n"));
 		// Phase 52: the planning observer's timer is cleared now; a scan in flight is awaited inside the bound below.
 		const planningStopped = substrate.stopPlanning();
 		// Phase 58: the steering expiry timer is cleared with them; a pass in flight is awaited inside the same bound.
@@ -336,6 +336,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 					planningStopped,
 					steeringStopped,
 					substrate.stopFabricDataplane(),
+					continuumStopped,
 				]),
 				Bun.sleep(SHUTDOWN_FLUSH_MS),
 			]);

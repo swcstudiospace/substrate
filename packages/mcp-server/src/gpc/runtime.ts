@@ -68,8 +68,14 @@ function hex(input: string, length: number): string {
 	return createHash("sha256").update(input).digest("hex").slice(0, length);
 }
 
-function refusedKeys(folds: ReadonlyMap<string, GpcNodeFold>): Set<string> {
-	return new Set([...folds.values()].flatMap((fold) => fold.refusals.map((refusal) => refusal.key)));
+function refusalSignature(refusal: GpcRefusal): string {
+	return JSON.stringify([refusal.key, refusal.code, refusal.from_state, refusal.to_state, refusal.detail]);
+}
+function refusedSignatures(folds: ReadonlyMap<string, GpcNodeFold>): Set<string> {
+	return new Set([...folds.values()].flatMap((fold) => fold.refusals.map(refusalSignature)));
+}
+function sameTransition(a: GpcTransition, b: GpcTransition): boolean {
+	return a.key === b.key && a.graph_id === b.graph_id && a.node_id === b.node_id && a.from_state === b.from_state && a.to_state === b.to_state && a.actor === b.actor && a.wall_ts === b.wall_ts && a.seq === b.seq && a.evidence_refs.length === b.evidence_refs.length && a.evidence_refs.every((ref, index) => ref === b.evidence_refs[index]);
 }
 
 /** One span per attempt (a stretch in `active`) whose closing record is in `fresh`, so each attempt is exported once. */
@@ -183,7 +189,7 @@ export class GpcRuntime {
 	 * may be recorded. A candidate is refused when adding it produces a refusal the history did not have, its own or a
 	 * recorded transition it would invalidate. A candidate already stored is a replay.
 	 */
-	async refusal(graphId: string, candidates: readonly GpcTransition[], batchReceipts?: ReadonlySet<string>): Promise<GpcRefused | null> {
+	async refusal(graphId: string, candidates: readonly GpcTransition[], batchReceipts?: ReadonlySet<string> | ReadonlyArray<ReadonlySet<string> | undefined>): Promise<GpcRefused | null> {
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.refuse(0, "ledger-unavailable", `the continuum ledger did not answer (${heads.reason}); phase work waits until it does`);
 		let history: GpcHistory;
@@ -193,10 +199,22 @@ export class GpcRuntime {
 			return this.refuse(0, "history-unreadable", "the stored transitions could not be read");
 		}
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
-		const stored = new Set(history.transitions.map((transition) => transition.key));
+		const known = new Map<string, GpcTransition>();
+		for (const transition of history.transitions) if (!known.has(transition.key)) known.set(transition.key, transition);
+		const replayStatus = (candidate: GpcTransition): "replay" | "conflict" | "new" => {
+			const previous = known.get(candidate.key);
+			return previous === undefined ? "new" : sameTransition(previous, candidate) ? "replay" : "conflict";
+		};
 		const resolved = await this.resolve(graphId, [...history.transitions, ...candidates]);
 		// Receipts an atomic batch writes before its landing resolve for that landing, though not yet stored.
-		if (batchReceipts !== undefined) for (const ref of batchReceipts) resolved.add(ref);
+		// Per-candidate sets (the batch path) apply only to their candidate; a plain set (legacy callers) applies to all.
+		let batchAdded = new Set<string>();
+		const applyBatchReceipts = (index: number) => {
+			for (const ref of batchAdded) resolved.delete(ref);
+			batchAdded = new Set();
+			const refs = Array.isArray(batchReceipts) ? batchReceipts[index] : batchReceipts;
+			if (refs !== undefined) for (const ref of refs) if (!resolved.has(ref)) { resolved.add(ref); batchAdded.add(ref); }
+		};
 		const ordered = orderTransitions(history.transitions);
 		// Incremental folding (one actor per node) is valid only while each candidate follows its node's tail in
 		// writer order; an out-of-order candidate falls back to refolding, which re-sorts.
@@ -204,23 +222,28 @@ export class GpcRuntime {
 		for (const transition of ordered) tail.set(transition.node_id, transition);
 		const before = (a: GpcTransition, b: GpcTransition) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key);
 		let incremental = true;
-		for (const candidate of candidates) {
-			if (stored.has(candidate.key)) continue;
+		for (const [index, candidate] of candidates.entries()) {
+			const status = replayStatus(candidate);
+			if (status === "conflict") return this.refuse(index, "duplicate-key", `idempotency key ${candidate.key} is already stored for a different transition`);
+			if (status === "replay") continue;
 			const last = tail.get(candidate.node_id);
 			if (last !== undefined && before(candidate, last) < 0) incremental = false;
 			tail.set(candidate.node_id, candidate);
 		}
 		if (!incremental) {
 			const accepted = [...history.transitions];
-			let refused = refusedKeys(foldGraph(graphId, accepted, resolved));
+			let refused = refusedSignatures(foldGraph(graphId, accepted, resolved));
 			for (const [index, candidate] of candidates.entries()) {
-				if (stored.has(candidate.key)) continue;
+				const status = replayStatus(candidate);
+				if (status === "conflict") return this.refuse(index, "duplicate-key", `idempotency key ${candidate.key} is already stored for a different transition`);
+				if (status === "replay") continue;
+				applyBatchReceipts(index);
 				const folds = foldGraph(graphId, [...accepted, candidate], resolved);
-				const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusal.key));
+				const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusalSignature(refusal)));
 				if (found !== undefined) return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
 				accepted.push(candidate);
-				stored.add(candidate.key);
-				refused = refusedKeys(folds);
+				known.set(candidate.key, candidate);
+				refused = refusedSignatures(folds);
 			}
 			return null;
 		}
@@ -231,7 +254,10 @@ export class GpcRuntime {
 			folder.apply(transition);
 		}
 		for (const [index, candidate] of candidates.entries()) {
-			if (stored.has(candidate.key)) continue;
+			const status = replayStatus(candidate);
+			if (status === "conflict") return this.refuse(index, "duplicate-key", `idempotency key ${candidate.key} is already stored for a different transition`);
+			if (status === "replay") continue;
+			applyBatchReceipts(index);
 			let folder = folders.get(candidate.node_id);
 			if (folder === undefined) folders.set(candidate.node_id, (folder = new GpcNodeFolder(graphId, candidate.node_id, resolved)));
 			const added = folder.apply(candidate);
@@ -239,7 +265,7 @@ export class GpcRuntime {
 				const found = added[0] as GpcRefusal;
 				return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
 			}
-			stored.add(candidate.key);
+			known.set(candidate.key, candidate);
 		}
 		return null;
 	}
@@ -268,6 +294,7 @@ export class GpcRuntime {
 		} catch {
 			return this.syncFailed(graphId, "history-unreadable");
 		}
+		if (history.truncated) return this.syncFailed(graphId, "history-truncated");
 		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);

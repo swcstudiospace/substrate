@@ -36,7 +36,7 @@ export function couldBeLoopTransition(input: EventInput): boolean {
 		// An unreadable snapshot is itself fail-closed evidence when the payload is transition-shaped or names a transition.
 		if (transitionShaped || (typeof action === "string" && action.trim().toLowerCase().includes("transition"))) return true;
 	}
-	return transitionShaped && (typeof action !== "string" || action.trim() === "" || action.trim().toLowerCase().includes("transition"));
+	return transitionShaped;
 }
 
 /** Null for an input that is not a loop transition. A transition that cannot be normalized is unrecordable, never unjudged. */

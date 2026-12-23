@@ -4162,7 +4162,7 @@ export class Substrate {
 		const runtime = new GpcRuntime({
 			mode: settings.mode,
 			history: async (graphId) => {
-				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, false);
+				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES, true);
 				const column = normalizeIdentifier(graphId) ?? graphId;
 				const transitions = [] as Array<NonNullable<ReturnType<typeof transitionFromPayload>>>;
 				const refusals: Array<{ code: "unrecordable" | "graph-mismatch"; key: string; node_id: string; from_state: string; to_state: string; detail: string }> = [];
@@ -6067,7 +6067,7 @@ export class Substrate {
 			const run = () => this.appendBatch(greptime, gated, sessions, batchKey);
 			return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
 		};
-		const batchReceipts = new Map<string, Set<string>>();
+		const batchReceipts = new Map<string, Array<{ ref: string; index: number; session: string | null; surface: string }>>();
 		inputs.forEach((input, index) => {
 			// Exact transitions are never receipts (evidence excludes them); could-be-shaped neighbours ARE receipts
 			// when the stored event is not a transition, wherever they sit in the batch, so they must be registered.
@@ -6084,15 +6084,15 @@ export class Substrate {
 			}
 			if (gid === null) return;
 			const ref = `event:${deriveBatchEventId(String(input?.surface), sessions[index] ?? null, batchKey, index)}`;
-			const refs = batchReceipts.get(gid) ?? new Set<string>();
-			refs.add(ref);
+			const refs = batchReceipts.get(gid) ?? [];
+			refs.push({ ref, index, session: sessions[index] ?? null, surface: String(input?.surface) });
 			batchReceipts.set(gid, refs);
 		});
 		return this.continuumGatedBatch(inputs, writeBatch, batchReceipts);
 	}
 
 	/** ADR 0028 enforce: every transition of the batch is checked, per graph and in order, before any of it is written. */
-	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>, batchReceipts?: ReadonlyMap<string, ReadonlySet<string>>): Promise<EmitBatchResult> {
+	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>, batchReceipts?: ReadonlyMap<string, ReadonlyArray<{ ref: string; index: number; session: string | null; surface: string }>>): Promise<EmitBatchResult> {
 		const continuum = this.continuum;
 		if (continuum?.mode !== "enforce") return write(inputs);
 		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
@@ -6115,7 +6115,14 @@ export class Substrate {
 		if (byGraph.size === 0) return write(inputs);
 		const checked = async (): Promise<EmitBatchResult> => {
 			for (const [graphId, items] of byGraph) {
-				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate), batchReceipts?.get(graphId));
+				const entries = batchReceipts?.get(graphId) ?? [];
+				const perCandidate = items.map((item) => {
+					const input = inputs[item.index];
+					const session = normalizeIdentifier((input as EventInput | null | undefined)?.session_id) ?? null;
+					const surface = String((input as EventInput | null | undefined)?.surface);
+					return new Set(entries.filter((entry) => entry.index < item.index && entry.session === session && entry.surface === surface).map((entry) => entry.ref));
+				});
+				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate), perCandidate);
 				if (refused === null) continue;
 				const index = items[refused.index]?.index ?? 0;
 				return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: ${refused.code}: ${refused.detail}; nothing was written`, failed_index: index };

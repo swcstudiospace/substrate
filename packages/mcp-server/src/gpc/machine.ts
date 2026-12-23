@@ -122,8 +122,9 @@ export function orderTransitions(transitions: readonly GpcTransition[]): GpcTran
 	return [...transitions]
 		.sort((a, b) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key))
 		.filter((transition) => {
-			if (seen.has(transition.key)) return false;
-			seen.add(transition.key);
+			const scoped = `${transition.node_id}\0${transition.key}`;
+			if (seen.has(scoped)) return false;
+			seen.add(scoped);
 			return true;
 		});
 }
