@@ -132,7 +132,12 @@ export function createSupersetPort(settings: SupersetSettings, fetchImpl: typeof
 				name: text(row.database_name),
 				backend: text(row.backend),
 				// A flag Superset does not report counts as set: only a plain false is read-only.
-				writable: ["allow_dml", "allow_ctas", "allow_cvas", "allow_file_upload", "expose_in_sqllab"].some((flag) => row[flag] !== false),
+				// Superset 6.1 names the upload flag `allow_csv_upload` (the committed asset's spelling), not
+				// `allow_file_upload`: an absent spelling must not count as writable, so the upload flag is
+				// writable only when a reported spelling is not false. The other flags must each be explicitly false.
+				writable:
+					["allow_dml", "allow_ctas", "allow_cvas", "expose_in_sqllab"].some((flag) => row[flag] !== false) ||
+					["allow_csv_upload", "allow_file_upload"].some((flag) => row[flag] !== undefined && row[flag] !== false),
 			}));
 		},
 		async datasets() {

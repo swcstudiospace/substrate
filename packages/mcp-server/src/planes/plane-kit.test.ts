@@ -58,8 +58,8 @@ describe("PlaneBreaker", () => {
 
 describe("PlaneCore", () => {
 	class Demo extends PlaneCore {
-		constructor(mode: "off" | "shadow", port: FakeGate, breaker?: { failureThreshold: number; openMs: number }, now?: () => number) {
-			super({ name: "demo", mode, probePort: () => port.gate(), closePort: async () => {}, deadlineMs: 20, breaker, now });
+		constructor(mode: "off" | "shadow", port: FakeGate, breaker?: { failureThreshold: number; openMs: number }, now?: () => number, observe?: (sample: never) => void) {
+			super({ name: "demo", mode, probePort: () => port.gate(), closePort: async () => {}, deadlineMs: 20, breaker, now, observe });
 		}
 		go(gate: FakeGate) {
 			return this.run(async () => {
@@ -101,6 +101,19 @@ describe("PlaneCore", () => {
 		t = 100;
 		expect(await p.go(g)).toEqual({ ok: true, value: 1 });
 		expect(p.snapshot().breaker).toBe("closed");
+	});
+
+	test("a throwing observer never rejects the call or skips its bookkeeping", async () => {
+		const g = new FakeGate();
+		const p = new Demo("shadow", g, undefined, undefined, () => {
+			throw new Error("telemetry down");
+		});
+		expect(await p.go(g)).toEqual({ ok: true, value: 1 });
+		expect(await p.probe()).toEqual({ ok: true, outcome: "probed" });
+		expect(p.snapshot()).toMatchObject({ lastCall: "ok", probe: "ok", succeeded: 2 });
+		g.failNext();
+		expect(await p.go(g)).toEqual({ ok: false, outcome: "failed", reason: "error" });
+		expect(p.snapshot()).toMatchObject({ lastCall: "failed", failed: 1 });
 	});
 
 	test("probe outcome is recorded and a bad deadline throws", async () => {

@@ -59,6 +59,19 @@ describe("Superset alert to fabric event", () => {
 		expect(sent.map((message) => message.msgId)).toEqual(again.sent.map((message) => message.msgId));
 	});
 
+	test("a retry that succeeds at the window edge restarts the window from the success", async () => {
+		const { sent, clock, bridge } = harness({ fail: 1 });
+		expect(await bridge.deliver(body())).toBe("not-published");
+		clock.ms += REPEAT_WINDOW_MS - 1;
+		expect(await bridge.deliver(body())).toBe("published");
+		// One second past the first attempt's window, this is still a repeat of the successful publish.
+		clock.ms += 1;
+		expect(await bridge.deliver(body())).toBe("repeat");
+		clock.ms += REPEAT_WINDOW_MS - 1;
+		expect(await bridge.deliver(body())).toBe("published");
+		expect(sent).toHaveLength(2);
+	});
+
 	test("concurrent deliveries after a failed publish start only one retry publish", async () => {
 		const { sent, bridge } = harness({ fail: 1 });
 		const outcomes = await Promise.all([bridge.deliver(body()), bridge.deliver(body()), bridge.deliver(body())]);

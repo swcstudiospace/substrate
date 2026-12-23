@@ -17,7 +17,7 @@ export interface FakeSupersetData {
 	down?: boolean;
 }
 
-export const READ_ONLY_DATABASE = { database_name: "substrate_warehouse", backend: "databend", allow_dml: false, allow_ctas: false, allow_cvas: false, allow_file_upload: false, expose_in_sqllab: false };
+export const READ_ONLY_DATABASE = { database_name: "substrate_warehouse", backend: "databend", allow_dml: false, allow_ctas: false, allow_cvas: false, allow_csv_upload: false, expose_in_sqllab: false };
 
 export function fakeSuperset(data: FakeSupersetData = {}): FakeSuperset {
 	const requests: string[] = [];

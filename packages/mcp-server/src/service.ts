@@ -2291,6 +2291,10 @@ export class Substrate {
 	/** XFD-40: `/slo` must not pay a live Databend/outbox read per request; lag is sampled at most once a minute, single-flight. */
 	private consistencyLagAt = 0;
 	private consistencyLagFlight: Promise<void> | null = null;
+	/** XFD-42: plane-gauge lag is sampled at most once a minute (single-flight, shared across scrapes), never a live read per scrape. */
+	private planeLagAt = 0;
+	private planeLagFlight: Promise<void> | null = null;
+	private planeLagRows: Awaited<ReturnType<typeof gatherLagRows>> | null = null;
 	/** v1.18 phase 120: hybrid recall, rerank, expansion, semantic cache, negative memory, explain. Null with every switch off. */
 	private recallEnhancer: RecallEnhanceRuntime | null = null;
 	/** v1.18 phase 121: bank classification, consolidation, plan hint, calibration, reinforcement. Null with every switch off. */
@@ -8911,7 +8915,25 @@ export class Substrate {
 		};
 	}
 
-	/** XFD-42: one scrape of the plane gauges. Breakers answer from memory; the outbox and each lag ride the fabric's source deadline. */
+	/** XFD-42: lag rows for the plane gauges, sampled at most once a minute single-flight (like {@link consistencySlos}), so a scrape never issues a live Databend read of its own. */
+	private async cachedPlaneLagRows(): Promise<Awaited<ReturnType<typeof gatherLagRows>>> {
+		if (Date.now() - this.planeLagAt >= 60_000) {
+			this.planeLagFlight ??= (async () => {
+				try {
+					this.planeLagRows = await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS });
+				} catch {
+					this.planeLagRows ??= [];
+				} finally {
+					this.planeLagAt = Date.now();
+					this.planeLagFlight = null;
+				}
+			})();
+		}
+		if (this.planeLagFlight !== null) await this.planeLagFlight;
+		return this.planeLagRows ?? [];
+	}
+
+	/** XFD-42: one scrape of the plane gauges. Breakers answer from memory; the outbox rides the fabric's source deadline and lag comes from the cached sampling above. */
 	private async planeGaugeReading(): Promise<PlaneGaugeReading> {
 		const breakers: Partial<Record<string, BreakerState>> = {};
 		const configured = { ...this.planesConfigured(), tei: this.teiClient.configured, anda: this.andaClient.configured, databend: this.databendClient.configured };
@@ -8922,7 +8944,7 @@ export class Substrate {
 		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const [outbox, lag] = await Promise.all([
 			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
-			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
+			this.cachedPlaneLagRows(),
 		]);
 		return { breakers, outboxDepth: outbox?.ok ? outbox.value.pending : null, lagSeconds: Object.fromEntries(lag.flatMap((row) => (row.lagS === null ? [] : [[row.resource, row.lagS]]))) };
 	}

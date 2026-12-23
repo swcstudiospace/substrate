@@ -79,6 +79,11 @@ export class SupersetAlertBridge {
 			() => false,
 		);
 		this.seen.set(digest, { atMs: firstMs, sent });
+		// The window restarts on a successful publish, not on the first (possibly failed) attempt:
+		// a retry that lands at the window edge is a fresh delivery, so the next retry of it is still a repeat.
+		void sent.then((ok) => {
+			if (ok && this.seen.get(digest)?.sent === sent) this.seen.set(digest, { atMs: this.now(), sent });
+		});
 		return (await sent) ? "published" : "not-published";
 	}
 }

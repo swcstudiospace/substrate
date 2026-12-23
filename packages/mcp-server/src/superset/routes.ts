@@ -29,13 +29,12 @@ export interface SupersetDoor {
 const json = (status: number, value: unknown): RouteAnswer => ({ status, contentType: "application/json", body: JSON.stringify(value) });
 const OFF = json(404, { error: "Superset is off", reason: "superset-off" });
 const NO_IDENTITY = json(401, { error: "the Superset routes need an authenticated surface", reason: "unauthenticated" });
-const NOT_OPERATOR = json(403, { error: "the Superset view is operator-only", reason: "operator-required" });
+const NOT_OPERATOR = json(403, { error: "the Superset routes are operator-only", reason: "operator-required" });
 
 /** The caller the routes decide on, judged here rather than trusting how the caller was built:
- * no surface, an empty one, or the `anonymous` of an open server is unauthenticated. The alert
- * route then needs no more than that authenticated surface (its only holder on the twin host is
- * a webhook proxy, which must not carry an operator bearer); the view additionally needs the
- * operator role {@link supersetRoleFor} maps an operator surface to. */
+ * no surface, an empty one, or the `anonymous` of an open server is unauthenticated. Both routes
+ * need the operator role {@link supersetRoleFor} maps an operator surface to: any authenticated
+ * agent surface could otherwise forge a fired-alert event the operators rely on. */
 function routeCaller(caller: { surface: string | null; isOperator?: boolean | undefined }, requireOperator: boolean): { surface: string; role: SupersetRole } | RouteAnswer {
 	if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") return NO_IDENTITY;
 	const role = supersetRoleFor({ surface: caller.surface, isOperator: caller.isOperator ?? false });
@@ -48,7 +47,7 @@ const ALERT_STATUS: Readonly<Record<SupersetAlertOutcome, number>> = { published
 
 export async function alertRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, readBody: () => Promise<string>): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	const who = routeCaller(caller, false);
+	const who = routeCaller(caller, true);
 	if ("status" in who) return who;
 	const outcome = await door.alerts.deliver(await readBody());
 	return json(ALERT_STATUS[outcome], { outcome });

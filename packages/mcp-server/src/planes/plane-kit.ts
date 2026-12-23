@@ -214,6 +214,15 @@ export class PlaneCore implements DataPlane {
 		this.observe = options.observe ?? null;
 	}
 
+	/** Telemetry must never fail (or double-count) a data-plane call: a throwing observer is swallowed. */
+	private notify(sample: PlaneCallSample): void {
+		try {
+			this.observe?.(sample);
+		} catch {
+			// Swallowed: the call settles to its real outcome below.
+		}
+	}
+
 	/** Runs one port call under the mode, the breaker and the deadline, and records its outcome. `op` is a fixed label for the span, never a caller's value. */
 	protected async run<T>(work: () => Promise<T>, ms: number = this.deadlineMs, op = "call"): Promise<PlaneCallResult<T>> {
 		if (this.mode === "off") {
@@ -222,12 +231,12 @@ export class PlaneCore implements DataPlane {
 		}
 		if (!this.breaker.allow()) {
 			this.failed += 1;
-			this.observe?.({ plane: this.name, op, outcome: "open", durationMs: 0 });
+			this.notify({ plane: this.name, op, outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
 		const started = performance.now();
 		const settled = await bounded(work, ms);
-		this.observe?.({ plane: this.name, op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
+		this.notify({ plane: this.name, op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";

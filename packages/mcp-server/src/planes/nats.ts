@@ -304,12 +304,12 @@ export class NatsPlane {
 		if (this.mode === "off") return { ok: false, outcome: "skipped", reason: "off" };
 		if (!this.breaker.allow()) {
 			this.failed += 1;
-			this.observe?.({ plane: "nats", op: "probe", outcome: "open", durationMs: 0 });
+			this.notify({ plane: "nats", op: "probe", outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
 		const started = performance.now();
 		const settled = await bounded(() => this.port.probe(), this.deadlineMs);
-		this.observe?.({ plane: "nats", op: "probe", outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
+		this.notify({ plane: "nats", op: "probe", outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
@@ -341,16 +341,25 @@ export class NatsPlane {
 		};
 	}
 
+	/** Telemetry must never fail (or double-count) a data-plane call: a throwing observer is swallowed. */
+	private notify(sample: { plane: string; op: string; outcome: "ok" | "timeout" | "error" | "open"; durationMs: number }): void {
+		try {
+			this.observe?.(sample);
+		} catch {
+			// Swallowed: the call settles to its real outcome below.
+		}
+	}
+
 	/** Runs one port call under the breaker and the deadline, and records its outcome. */
 	private async call<T>(op: "publish" | "pull", work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
 		if (!this.breaker.allow()) {
 			this.failed += 1;
-			this.observe?.({ plane: "nats", op, outcome: "open", durationMs: 0 });
+			this.notify({ plane: "nats", op, outcome: "open", durationMs: 0 });
 			return { ok: false, reason: "breaker-open" };
 		}
 		const started = performance.now();
 		const settled = await bounded(work, ms);
-		this.observe?.({ plane: "nats", op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
+		this.notify({ plane: "nats", op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";

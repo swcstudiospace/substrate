@@ -12,6 +12,7 @@ import {
 	type HourLeaf,
 	type NewAnchor,
 } from "./greptime.ts";
+import { typedFieldsOf } from "./event.ts";
 import type { SubstrateEvent } from "./types.ts";
 
 
@@ -147,9 +148,14 @@ export class TimescaleLedger {
 
 	async insertEvent(event: SubstrateEvent): Promise<void> {
 		await this.ensureMode();
-		// The expand step is also applied by an operator directly in SQL while this writer runs, so a stale
-		// "no column" must not silently drop a trace_id that is not in the payload: reprobe before such an insert.
-		if (!this.traceColumn && event.trace_id !== undefined) await this.ensureMode(true);
+		// Re-derive the trace id the way ingest does (explicit field, then payload), so an event whose
+		// trace_id was never promoted onto the envelope still stamps the column it belongs in.
+		const traceId = typedFieldsOf(event.payload, { trace_id: event.trace_id }, null, null).trace_id;
+		// The expand step is applied by an operator directly in SQL (TRACE_ID_MIGRATION.sql), or here via
+		// expandTraceId()/migrate(); this writer never runs DDL itself, and until the column exists an
+		// insert simply omits it. Reprobe unconditionally while it is absent: a plain event cannot tell
+		// whether the operator expanded under this warm writer since the last probe.
+		if (!this.traceColumn) await this.ensureMode(true);
 		const attempt = async (withTrace: boolean): Promise<void> => {
 			const values: Array<string | number | bigint | null> = [
 				event.ts,
@@ -173,7 +179,7 @@ export class TimescaleLedger {
 			// A mirror the expand step has not reached yet takes the insert as before.
 			if (withTrace) {
 				columns.push("trace_id");
-				values.push(event.trace_id ?? null);
+				values.push(traceId ?? null);
 			}
 			await this.sql.unsafe(
 				`INSERT INTO "agent_events" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
