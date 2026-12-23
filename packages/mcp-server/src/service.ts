@@ -4058,7 +4058,8 @@ export class Substrate {
 		return continuum.turn(judged.graphId, async () => {
 			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
 			if (refused !== null) return { event: judged.event, stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
-			return this.emitUngated(input, options);
+			// The judged snapshot, not the caller's (mutable) input: what passed the gate is what is appended.
+			return this.emitUngated(structuredClone(judged.event) as EventInput, options);
 		});
 	}
 
@@ -5947,26 +5948,36 @@ export class Substrate {
 		// phase-G15:end
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
-		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);
-		const inSessions = turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run);
-		return this.continuumGatedBatch(inputs, inSessions);
+		const writeBatch = (gated: readonly EventInput[]) => {
+			const run = () => this.appendBatch(greptime, gated, sessions, batchKey);
+			return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
+		};
+		return this.continuumGatedBatch(inputs, writeBatch);
 	}
 
 	/** ADR 0028 enforce: every transition of the batch is checked, per graph and in order, before any of it is written. */
-	private async continuumGatedBatch(inputs: readonly EventInput[], write: () => Promise<EmitBatchResult>): Promise<EmitBatchResult> {
+	private async continuumGatedBatch(inputs: readonly EventInput[], write: (inputs: readonly EventInput[]) => Promise<EmitBatchResult>): Promise<EmitBatchResult> {
 		const continuum = this.continuum;
-		if (continuum?.mode !== "enforce") return write();
+		if (continuum?.mode !== "enforce") return write(inputs);
 		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
+		// The judged snapshots replace the caller's inputs below, so the payload checked is the payload written.
+		const gated: EventInput[] = [...inputs];
 		for (const [index, input] of inputs.entries()) {
-			// An input the door refuses is left to appendBatch, which writes nothing of a batch holding one.
 			const judged = judgeTransition(input);
-			if (judged === null) continue;
+			if (judged === null) {
+				// Fail closed: a loop transition the gate could not judge (normalization threw, or the raw shape
+				// was not recognized) must never ride a batch whose other transitions were checked.
+				const action = (input?.payload as Record<string, unknown> | null | undefined)?.["action"];
+				if (action === "loop.transition") return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: unrecordable: a loop transition could not be judged; nothing was written`, failed_index: index };
+				continue;
+			}
 			if ("problem" in judged) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${judged.problem}; nothing was written`, failed_index: index };
+			gated[index] = structuredClone(judged.event) as EventInput;
 			const items = byGraph.get(judged.graphId);
 			if (items === undefined) byGraph.set(judged.graphId, [{ index, candidate: judged.candidate }]);
 			else items.push({ index, candidate: judged.candidate });
 		}
-		if (byGraph.size === 0) return write();
+		if (byGraph.size === 0) return write(inputs);
 		const checked = async (): Promise<EmitBatchResult> => {
 			for (const [graphId, items] of byGraph) {
 				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate));
@@ -5974,7 +5985,7 @@ export class Substrate {
 				const index = items[refused.index]?.index ?? 0;
 				return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: ${refused.code}: ${refused.detail}; nothing was written`, failed_index: index };
 			}
-			return write();
+			return write(gated);
 		};
 		return [...byGraph.keys()].sort().reduceRight<() => Promise<EmitBatchResult>>((next, graphId) => () => continuum.turn(graphId, next), checked)();
 	}
@@ -8955,6 +8966,26 @@ export class Substrate {
 	 * and the buffer decides when the event is dead-lettered.
 	 */
 	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent): Promise<EventDelivery> {
+		const continuum = this.continuum;
+		if (continuum?.mode === "enforce" && event.payload?.["action"] === "loop.transition") {
+			// The buffered path is an emit by another door: parked, pre-enforce or dead-lettered transitions are
+			// judged inside the graph turn before any write, exactly as `emit` judges them.
+			const candidate = transitionFromPayload(event.payload);
+			if (candidate === null) return { transient: "continuum: unrecordable: the stored event would not carry a readable transition" };
+			if (typeof event.graph_id === "string" && event.graph_id !== normalizeIdentifier(candidate.graph_id)) return { transient: "continuum: graph-mismatch: a transition is recorded under its payload's graph_id" };
+			const graphId = typeof event.graph_id === "string" && event.graph_id.length > 0 ? event.graph_id : candidate.graph_id;
+			return continuum.turn(graphId, async () => {
+				const refused = await continuum.refusal(graphId, [candidate]);
+				if (refused !== null) return { transient: `continuum: ${refused.code}: ${refused.detail}` };
+				const delivery = await this.writeBufferedEvent(greptime, event);
+				if (delivery === "delivered") {
+					this.noteDocsCanary(event);
+					this.publishHint(event);
+					this.noteContinuum(event);
+				}
+				return delivery;
+			});
+		}
 		const delivery = await this.writeBufferedEvent(greptime, event);
 		// `emit` runs these callbacks only for an append that stored, and no earlier attempt of a parked event stored. So a landed
 		// event runs them here, once: the buffer removes a delivered entry, and no later pass reaches it again.

@@ -104,12 +104,17 @@ describe("recording", () => {
 		expect(new Set(w.spans.map((span) => span.traceId)).size).toBe(1);
 	});
 
-	test("a flow that lost a node's messages is republished once a report sees it lagging", async () => {
+	test("a flow that lost a node's messages is republished by resync, never by a report", async () => {
 		const w = world("shadow");
 		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
 		w.flow.forget();
+		const publishedBefore = w.flow.published.length;
 		expect((await w.runtime.report("g1")).nodes).toMatchObject([{ flow: "lagging", ledger: "agreed" }]);
 		await w.runtime.idle();
+		expect(w.flow.published.length).toBe(publishedBefore);
+		w.runtime.resync("g1");
+		await w.runtime.idle();
+		expect(w.flow.published.length).toBeGreaterThan(publishedBefore);
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
 	});
 

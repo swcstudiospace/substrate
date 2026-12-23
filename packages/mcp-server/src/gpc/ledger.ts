@@ -1,7 +1,8 @@
 /**
  * The continuum ledger in Databend (ADR 0028: a required record, not a derived copy). One row per kernel edge, appended
- * once: a row's id is its transition's key and step, so a replay or a second publisher adds nothing. Rows are never
- * updated or deleted, and the warehouse pruner does not know this table.
+ * once: a row's id is its transition's key and step, and `UNIQUE KEY (id)` makes the store itself enforce that — a
+ * replay or a second publisher racing the SELECT below adds nothing (its INSERT is refused and the retry settles
+ * through the SELECT). Rows are never updated or deleted, and the warehouse pruner does not know this table.
  */
 import type { DatabendClient } from "../planes/databend.ts";
 import { escapeDatabendString } from "../planes/databend.ts";
@@ -42,7 +43,7 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 		if (ready) return { ok: true, value: undefined };
 		for (const sql of [
 			`CREATE DATABASE IF NOT EXISTS ${db}`,
-			`CREATE TABLE IF NOT EXISTS ${table} (id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL) ENGINE = Fuse`,
+			`CREATE TABLE IF NOT EXISTS ${table} (id STRING NOT NULL, graph_id STRING NOT NULL, node_id STRING NOT NULL, node_seq BIGINT NOT NULL, event STRING NOT NULL, from_state STRING NOT NULL, to_state STRING NOT NULL, origin STRING NULL, evidence_ref STRING NULL, at STRING NOT NULL, source_key STRING NOT NULL, recorded_at TIMESTAMP NOT NULL, UNIQUE KEY (id)) ENGINE = Fuse`,
 		]) {
 			const done = await run(sql);
 			if (!done.ok) return done;
@@ -65,7 +66,12 @@ export function createGpcLedger(client: Pick<DatabendClient, "query">, database:
 			const at = now().toISOString();
 			const tuples = fresh.map((r) => `(${[r.id, r.graph_id, r.node_id, r.node_seq, r.event, r.from_state, r.to_state, r.origin, r.evidence_ref, r.at, r.source_key, at].map(literal).join(", ")})`);
 			const written = await run(`INSERT INTO ${table} (${COLUMNS.join(", ")}) VALUES ${tuples.join(", ")}`);
-			return written.ok ? { ok: true, value: fresh.map((record) => record.id) } : written;
+			if (written.ok) return { ok: true, value: fresh.map((record) => record.id) };
+			// A peer publisher won the race and the unique key refused ours: if every fresh id is now stored, the
+			// append is settled (a replay adding nothing), not failed.
+			const raced = await run(`SELECT id FROM ${table} WHERE graph_id IN (${graphs.map(literal).join(", ")}) AND id IN (${records.map((record) => literal(record.id)).join(", ")})`);
+			if (raced.ok && fresh.every((record) => raced.value.some((row) => String(row["id"]) === record.id))) return { ok: true, value: [] };
+			return written;
 		},
 		async heads(graphId) {
 			const prepared = await ensure();

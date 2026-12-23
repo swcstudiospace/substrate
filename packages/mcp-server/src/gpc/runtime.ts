@@ -9,7 +9,7 @@ import { SPAN_KIND, SPAN_STATUS, type SpanRecord } from "@substrate/observabilit
 import { type ReceiptEvent, resolveEvidence } from "./evidence.ts";
 import type { GpcFlow } from "./flow.ts";
 import type { GpcHead, GpcLedger } from "./ledger.ts";
-import { evidenceCandidates, foldGraph, type GpcNodeFold, type GpcRecord, type GpcRefusal, type GpcTransition } from "./machine.ts";
+import { evidenceCandidates, foldGraph, GpcNodeFolder, orderTransitions, type GpcNodeFold, type GpcRecord, type GpcRefusal, type GpcTransition } from "./machine.ts";
 import { compareHead, type GpcAgreement, type GpcStoreReading, worstAgreement } from "./reconcile.ts";
 import type { GpcMode } from "./settings.ts";
 
@@ -182,15 +182,47 @@ export class GpcRuntime {
 		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
 		const stored = new Set(history.transitions.map((transition) => transition.key));
 		const resolved = await this.resolve(graphId, [...history.transitions, ...candidates]);
-		const accepted = [...history.transitions];
-		let refused = refusedKeys(foldGraph(graphId, accepted, resolved));
+		const ordered = orderTransitions(history.transitions);
+		// Incremental folding (one actor per node) is valid only while each candidate follows its node's tail in
+		// writer order; an out-of-order candidate falls back to refolding, which re-sorts.
+		const tail = new Map<string, GpcTransition>();
+		for (const transition of ordered) tail.set(transition.node_id, transition);
+		const before = (a: GpcTransition, b: GpcTransition) => a.seq - b.seq || a.wall_ts.localeCompare(b.wall_ts) || a.key.localeCompare(b.key);
+		let incremental = true;
+		for (const candidate of candidates) {
+			if (stored.has(candidate.key)) continue;
+			const last = tail.get(candidate.node_id);
+			if (last !== undefined && before(candidate, last) < 0) incremental = false;
+			tail.set(candidate.node_id, candidate);
+		}
+		if (!incremental) {
+			const accepted = [...history.transitions];
+			let refused = refusedKeys(foldGraph(graphId, accepted, resolved));
+			for (const [index, candidate] of candidates.entries()) {
+				if (stored.has(candidate.key)) continue;
+				const folds = foldGraph(graphId, [...accepted, candidate], resolved);
+				const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusal.key));
+				if (found !== undefined) return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
+				accepted.push(candidate);
+				refused = refusedKeys(folds);
+			}
+			return null;
+		}
+		const folders = new Map<string, GpcNodeFolder>();
+		for (const transition of ordered) {
+			let folder = folders.get(transition.node_id);
+			if (folder === undefined) folders.set(transition.node_id, (folder = new GpcNodeFolder(graphId, transition.node_id, resolved)));
+			folder.apply(transition);
+		}
 		for (const [index, candidate] of candidates.entries()) {
 			if (stored.has(candidate.key)) continue;
-			const folds = foldGraph(graphId, [...accepted, candidate], resolved);
-			const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusal.key));
-			if (found !== undefined) return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
-			accepted.push(candidate);
-			refused = refusedKeys(folds);
+			let folder = folders.get(candidate.node_id);
+			if (folder === undefined) folders.set(candidate.node_id, (folder = new GpcNodeFolder(graphId, candidate.node_id, resolved)));
+			const added = folder.apply(candidate);
+			if (added.length > 0) {
+				const found = added[0] as GpcRefusal;
+				return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
+			}
 		}
 		return null;
 	}
@@ -260,9 +292,16 @@ export class GpcRuntime {
 		this.deps.alert(graphId, nodeId, store);
 	}
 
+	/** Queues a fresh sync of one graph from seq 0 of the flow's publish cache: the repair path for a lagging store. */
+	resync(graphId: string): void {
+		for (const key of [...this.published.keys()]) if (key.startsWith(`${graphId}\0`)) this.published.delete(key);
+		this.noteStored(graphId);
+	}
+
 	/**
-	 * Each node's state from its history, and whether the ledger and the flow agree with it; a lagging node is queued to
-	 * be recorded again. Rejects when the history cannot be read.
+	 * Each node's state from its history, and whether the ledger and the flow agree with it. Pure: a read never
+	 * repairs, publishes or records — `resync` (or the next stored transition) does. Rejects when the history cannot
+	 * be read.
 	 */
 	async report(graphId: string): Promise<GpcReport> {
 		const history = await this.deps.history(graphId);
@@ -278,10 +317,6 @@ export class GpcRuntime {
 				if (read.ok) flowHead = read.value;
 			}
 			const flow = compareHead(mine, flowHead);
-			if (ledger === "lagging" || flow === "lagging") {
-				this.published.delete(`${graphId}\0${fold.node_id}`);
-				this.noteStored(graphId);
-			}
 			nodes.push({ node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) });
 		}
 		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };

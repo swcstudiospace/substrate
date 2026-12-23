@@ -191,53 +191,80 @@ function preamble(from: PhaseState, transition: GpcTransition): Step[] {
 	return [];
 }
 
-/** One node's history folded through the kernel. A refused transition leaves the node where it was and is reported. */
-export function foldNode(graphId: string, nodeId: string, transitions: readonly GpcTransition[], resolved: ReadonlySet<string>): GpcNodeFold {
-	const node: PhaseNode = createPhaseNode({ nodeId: `${graphId}/${nodeId}`, title: nodeId, owner: graphId });
-	const records: GpcRecord[] = [];
-	const refusals: GpcRefusal[] = [];
-	const apply = (transition: GpcTransition, steps: readonly Step[]) => {
-		for (const [step, { event, evidence_ref }] of steps.entries()) {
-			const taken = node.send(event);
-			if (taken === null) throw new Error(`gpc: kernel refused a planned ${event.type} from ${node.state()} (${transition.key})`);
-			records.push({
-				id: `${transition.key}#${step}`,
-				graph_id: graphId,
-				node_id: nodeId,
-				node_seq: records.length + 1,
-				event: event.type,
-				from_state: taken.from as PhaseState,
-				to_state: taken.to as PhaseState,
-				origin: (taken.origin as PhaseState | undefined) ?? null,
-				evidence_ref: evidence_ref ?? null,
-				at: transition.wall_ts,
-				source_key: transition.key,
-			});
-		}
-	};
-	for (const transition of transitions) {
-		const refuse = (code: GpcRefusalCode, detail: string) => refusals.push({ code, key: transition.key, from_state: transition.from_state, to_state: transition.to_state, detail });
+/**
+ * One node's incremental fold: a single kernel actor fed transitions in writer order. Reused across candidates so a
+ * check costs one actor per node, not one per (candidate x history). A refused transition leaves the node where it
+ * was and is reported. Callers must apply transitions in `orderTransitions` order.
+ */
+export class GpcNodeFolder {
+	private readonly node: PhaseNode;
+	private readonly records: GpcRecord[] = [];
+	private readonly refusals: GpcRefusal[] = [];
+
+	constructor(
+		private readonly graphId: string,
+		private readonly nodeId: string,
+		private readonly resolved: ReadonlySet<string>,
+	) {
+		this.node = createPhaseNode({ nodeId: `${graphId}/${nodeId}`, title: nodeId, owner: graphId });
+	}
+
+	/** Applies one transition; returns the refusals it added (usually none), so a caller can spot a new one. */
+	apply(transition: GpcTransition): GpcRefusal[] {
+		const before = this.refusals.length;
+		const node = this.node;
+		const applySteps = (steps: readonly Step[]) => {
+			for (const [step, { event, evidence_ref }] of steps.entries()) {
+				const taken = node.send(event);
+				if (taken === null) throw new Error(`gpc: kernel refused a planned ${event.type} from ${node.state()} (${transition.key})`);
+				this.records.push({
+					id: `${transition.key}#${step}`,
+					graph_id: this.graphId,
+					node_id: this.nodeId,
+					node_seq: this.records.length + 1,
+					event: event.type,
+					from_state: taken.from as PhaseState,
+					to_state: taken.to as PhaseState,
+					origin: (taken.origin as PhaseState | undefined) ?? null,
+					evidence_ref: evidence_ref ?? null,
+					at: transition.wall_ts,
+					source_key: transition.key,
+				});
+			}
+		};
+		const refuse = (code: GpcRefusalCode, detail: string) => this.refusals.push({ code, key: transition.key, from_state: transition.from_state, to_state: transition.to_state, detail });
 		const from = GPC_STATE_MAP[transition.from_state];
 		const target = GPC_STATE_MAP[transition.to_state];
 		if (from === undefined || target === undefined) {
 			refuse("unknown-state", "not a state the continuum maps");
-			continue;
+			return this.refusals.slice(before);
 		}
-		const fresh = records.length === 0 && node.state() === "proposed";
+		const fresh = this.records.length === 0 && node.state() === "proposed";
 		const current = fresh ? (from === "landed" ? "proposed" : from) : node.state();
 		if (from !== current) {
 			refuse("state-mismatch", `the transition starts from ${from} but the node is ${current}`);
-			continue;
+			return this.refusals.slice(before);
 		}
-		const planned = plan(current, fresh ? undefined : (node.holdOrigin() as PhaseState | undefined), target, transition, resolved);
+		const planned = plan(current, fresh ? undefined : (node.holdOrigin() as PhaseState | undefined), target, transition, this.resolved);
 		if (!Array.isArray(planned)) {
 			refuse(planned.code, planned.detail);
-			continue;
+			return this.refusals.slice(before);
 		}
 		// The implied history is applied only once the transition itself is legal, so a refused one leaves no records.
-		apply(transition, fresh ? [...preamble(from, transition), ...planned] : planned);
+		applySteps(fresh ? [...preamble(from, transition), ...planned] : planned);
+		return this.refusals.slice(before);
 	}
-	return { graph_id: graphId, node_id: nodeId, state: node.state(), hold_origin: (node.holdOrigin() as PhaseState | undefined) ?? null, records, refusals };
+
+	snapshot(): GpcNodeFold {
+		return { graph_id: this.graphId, node_id: this.nodeId, state: this.node.state(), hold_origin: (this.node.holdOrigin() as PhaseState | undefined) ?? null, records: [...this.records], refusals: [...this.refusals] };
+	}
+}
+
+/** One node's history folded through the kernel. A refused transition leaves the node where it was and is reported. */
+export function foldNode(graphId: string, nodeId: string, transitions: readonly GpcTransition[], resolved: ReadonlySet<string>): GpcNodeFold {
+	const folder = new GpcNodeFolder(graphId, nodeId, resolved);
+	for (const transition of transitions) folder.apply(transition);
+	return folder.snapshot();
 }
 
 /** Every node of a graph's transitions, keyed by node id. Transitions are ordered and de-duplicated first. */

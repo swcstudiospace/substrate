@@ -50,6 +50,13 @@ describe("enforce", () => {
 		expect(ledger.events).toHaveLength(0);
 	});
 
+	test("a batch holding a loop transition the gate cannot judge writes nothing", async () => {
+		const { substrate, ledger } = world("enforce");
+		const bad = { ...move("n4", "PHASE_QUEUED", "PHASE_DISCUSSED"), surface: "no-such-surface" as never };
+		expect(await substrate.emitBatch([move("n4", "PHASE_QUEUED", "PHASE_DISCUSSED"), bad], "gpc-batch-0002")).toMatchObject({ ok: false, failed_index: 1, problem: expect.stringContaining("continuum: unrecordable") });
+		expect(ledger.events).toHaveLength(0);
+	});
+
 	test("a transition that would be stored without its fields is refused", async () => {
 		const { substrate, ledger } = world("enforce");
 		const huge = move("n3", "PHASE_QUEUED", "PHASE_DISCUSSED", [], { notes: Array.from({ length: 6 }, () => "x".repeat(4000)) });
