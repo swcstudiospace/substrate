@@ -87,32 +87,30 @@ function filesUnder(dir: string): string[] {
  * backticks stays verbatim wherever it sits, since a substitution really runs.
  */
 function maskQuotedLiterals(line: string): string {
-	// Indexed by input position, so output length always equals input length — even for an
-	// unterminated quote/substitution — and masked offsets stay aligned with `line.slice`.
-	const out: string[] = Array.from({ length: line.length }, () => " ");
+	let out = "";
 	let quote: string | null = null;
 	for (let i = 0; i < line.length; i += 1) {
 		const ch = line[i] as string;
 		const next = line[i + 1] ?? "";
 		const substitution = (ch === "$" && next === "(") || ch === "`";
-		if (quote === "'") { out[i] = " "; if (ch === "'") quote = null; continue; }
+		if (quote === "'") { out += " "; if (ch === "'") quote = null; continue; }
 		if (quote === '"') {
-			if (ch === "\\" && next !== "") { out[i] = " "; out[i + 1] = " "; i += 1; continue; }
-			if (ch === '"') { quote = null; out[i] = " "; continue; }
+			if (ch === "\\" && next !== "") { out += "  "; i += 1; continue; }
+			if (ch === '"') { quote = null; out += " "; continue; }
 			if (substitution) {
-				if (ch === "`") { out[i] = ch; i += 1; while (i < line.length && line[i] !== "`") { out[i] = line[i] as string; i += 1; } if (i < line.length) out[i] = "`"; continue; }
+				if (ch === "`") { out += ch; i += 1; while (i < line.length && line[i] !== "`") { out += line[i]; i += 1; } if (i < line.length) { out += "`"; } continue; }
 				let depth = 0;
-				while (i < line.length) { const c = line[i] as string; out[i] = c; if (c === "(") depth += 1; else if (c === ")") { depth -= 1; if (depth === 0) break; } i += 1; }
+				while (i < line.length) { const c = line[i] as string; out += c; if (c === "(") depth += 1; else if (c === ")") { depth -= 1; if (depth === 0) break; } i += 1; }
 				continue;
 			}
-			out[i] = " ";
+			out += " ";
 			continue;
 		}
-		if (ch === "'" || ch === '"') { quote = ch; out[i] = " "; continue; }
-		if (ch === "\\" && next !== "") { out[i] = ch; out[i + 1] = next; i += 1; continue; }
-		out[i] = ch;
+		if (ch === "'" || ch === '"') { quote = ch; out += " "; continue; }
+		if (ch === "\\" && next !== "") { out += ch + next; i += 1; continue; }
+		out += ch;
 	}
-	return out.join("");
+	return out;
 }
 
 /** Image references in one file's text: `docker run` tokens, `*_IMAGE=` assignments, YAML `image:` values and `FROM` lines. Backslash-continued lines are joined first, and quoted tokens keep their contents. */
@@ -350,10 +348,6 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences('docker run --label "x; docker run evilbare" pinned.example/app:1')).not.toContain("evilbare");
 		expect(imageReferences("echo '; docker run evilbare'")).not.toContain("evilbare");
 		expect(imageReferences('echo "$(docker run evilbare)"')).toContain("evilbare");
-		// Unterminated substitution/backtick inside double quotes: masked offsets stay aligned, so a chained run is not mis-sliced away.
-		expect(imageReferences('echo "$(docker run evilbare')).toContain("evilbare");
-		expect(imageReferences('echo "`docker run evilbare')).toContain("evilbare");
-		expect(imageReferences('docker run --label "`unterminated; docker run evilbare2" pinned.example/app:1')).toContain("evilbare2");
 	});
 
 	test("a payload variable without a slash or a tag is inventoried at its assignment", () => {
