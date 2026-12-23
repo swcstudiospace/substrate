@@ -29,5 +29,12 @@ SRC_ROOT="$TEST_SRCDIR/$TEST_WORKSPACE"
 # workspace's package.json files are links back into the source tree.
 (cd "$SRC_ROOT" && tar --exclude=node_modules -chf - .) | (cd "$WORK" && tar -xf -)
 cd "$WORK"
+# Some suites expect a git checkout (the muse projector records the commit of
+# the file it copies), and the runfiles tree has no .git: snapshot it as one.
+git init -q
+git add -A
+git -c user.name=bazel -c user.email=bazel@example.invalid -c commit.gpgsign=false commit -qm "bazel suite snapshot"
 bun install --frozen-lockfile >/dev/null
-exec bun test "$SCOPE"
+# Suites run side by side here, so slow file-heavy tests can pass Bun's 5 s
+# default. Per-test timeouts in the source still take precedence.
+exec bun test --timeout 30000 "$SCOPE"
