@@ -377,6 +377,43 @@ describe("coverage", () => {
 describe("databendOp", () => {
 	test("names the query endpoint and nothing else", () => {
 		expect(databendOp("POST", "http://databend.test:8000/v1/query/")).toBe("query");
+		expect(databendOp("GET", "http://databend.test:8000/v1/query/q1/page/1")).toBe("query");
 		expect(databendOp("GET", "http://databend.test:8000/health")).toBe("other");
+	});
+});
+
+describe("paged results", () => {
+	const config = { url: "http://databend.test:8000", user: "u", password: "p", database: "d", timeoutMs: 1_000 };
+	const page = (state: string, values: number[], next: string | null, error: unknown = null) => Response.json({ state, schema: [{ name: "n", type: "Int32" }], data: values.map((n) => [String(n)]), next_uri: next, error });
+	const client = (answer: (path: string) => Response, seen: string[] = []) =>
+		createDatabendClient(config, {
+			fetch: async (input, init) => {
+				const path = String(input).replace(config.url, "");
+				seen.push(`${init?.method} ${path} ${new Headers(init?.headers).has("authorization") ? "auth" : "anonymous"}`);
+				return answer(path);
+			},
+		});
+
+	test("every page's rows arrive, with the query's own credentials, and the final page is not fetched", async () => {
+		const seen: string[] = [];
+		const answer = await client((path) => {
+			if (path === "/v1/query/") return page("Running", [1, 2], "/v1/query/q1/page/1");
+			if (path.endsWith("/page/1")) return page("Succeeded", [3], "/v1/query/q1/page/2");
+			return page("Succeeded", [4], "/v1/query/q1/final");
+		}, seen).query("SELECT n");
+		expect(answer).toMatchObject({ ok: true, rows: [{ n: "1" }, { n: "2" }, { n: "3" }, { n: "4" }] });
+		expect(seen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth", "GET /v1/query/q1/page/2 auth"]);
+	});
+
+	test("a failed page fails the query instead of answering the rows so far", async () => {
+		const answer = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Failed", [], null, { code: 1, message: "boom" }))).query("SELECT n");
+		expect(answer).toEqual({ ok: false, reason: "bad-response" });
+	});
+
+	test("a next page outside the query API is never fetched", async () => {
+		const seen: string[] = [];
+		const answer = await client(() => page("Running", [1], "http://elsewhere.test/v1/query/q1/page/1"), seen).query("SELECT n");
+		expect(answer.ok).toBe(false);
+		expect(seen).toEqual(["POST /v1/query/ auth"]);
 	});
 });

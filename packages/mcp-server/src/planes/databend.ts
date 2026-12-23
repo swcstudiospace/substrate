@@ -135,7 +135,28 @@ export function databendOp(method: string, url: string): string;
 export function databendOp(inputOrMethod: string | URL | Request, url?: string): string {
 	const raw = url ?? (typeof inputOrMethod === "string" ? inputOrMethod : inputOrMethod instanceof URL ? inputOrMethod.toString() : inputOrMethod.url);
 	const path = raw.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/\?.*$/, "");
-	return path.endsWith("/v1/query/") || path.endsWith("/v1/query") ? "query" : "other";
+	return /\/v1\/query(\/|$)/.test(path) ? "query" : "other";
+}
+
+/**
+ * Databend answers a large or slow result in pages: the first answer can be `Running` with a `next_uri`, and each page
+ * after it carries more rows until `next_uri` points at `/final`. Returns one body with every page's rows and the last
+ * page's schema and state; a page that fails is returned as it is. `get` fetches one page path with the query's own
+ * credentials and deadline.
+ */
+export async function followDatabendPages(first: unknown, get: (path: string) => Promise<unknown>): Promise<unknown> {
+	let page = asRecord(first);
+	if (page === null || !Array.isArray(page.data)) return first;
+	const data: unknown[] = [...page.data];
+	while (typeof page.next_uri === "string" && !page.next_uri.endsWith("/final")) {
+		// Only the query API's own pages are followed, so the credentials go nowhere else.
+		if (!page.next_uri.startsWith("/v1/query/")) throw new Error("databend: next_uri outside the query API");
+		const next = asRecord(await get(page.next_uri));
+		if (next === null || !Array.isArray(next.data) || (next.error !== null && next.error !== undefined)) return next;
+		data.push(...next.data);
+		page = next;
+	}
+	return { ...page, data };
 }
 
 /** Escape one value for a single-quoted Databend string literal: backslash first, then quote, CR and LF. */
@@ -332,22 +353,20 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number): 
 	const config = state.config;
 	if (config === null) return { ok: false, reason: "not-configured" };
 	const started = state.now();
+	// One deadline for the whole result, every page included.
+	const signal = AbortSignal.timeout(timeoutMs);
+	const headers = { accept: "application/json", authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}` };
 	let response: Response;
 	try {
 		response = await state.fetchImpl(`${config.url}/v1/query/`, {
 			method: "POST",
-			headers: {
-				accept: "application/json",
-				"content-type": "application/json",
-				authorization: `Basic ${Buffer.from(`${config.user}:${config.password ?? ""}`).toString("base64")}`,
-			},
+			headers: { ...headers, "content-type": "application/json" },
 			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(timeoutMs),
+			signal,
 		});
 	} catch (cause) {
 		return { ok: false, reason: classifyThrown(cause) };
 	}
-	const latencyMs = Math.max(0, state.now() - started);
 	if (!response.ok) {
 		if (response.status === 401) return { ok: false, reason: "auth" };
 		if (response.status === 403) return { ok: false, reason: "auth" };
@@ -360,8 +379,18 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number): 
 	} catch {
 		return { ok: false, reason: "bad-response" };
 	}
+	try {
+		body = await followDatabendPages(body, async (path) => {
+			const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal });
+			if (!page.ok) throw new Error(`databend page http ${page.status}`);
+			return page.json();
+		});
+	} catch (cause) {
+		return { ok: false, reason: classifyThrown(cause) };
+	}
 	const rows = parseQueryRows(body);
 	if (rows === null) return { ok: false, reason: "bad-response" };
+	const latencyMs = Math.max(0, state.now() - started);
 	state.lastLatencyMs = latencyMs;
 	return { ok: true, rows, latencyMs };
 }

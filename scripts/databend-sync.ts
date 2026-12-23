@@ -80,6 +80,7 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Di
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import { followDatabendPages } from "../packages/mcp-server/src/planes/databend.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
 /** Cap applied to every body/text field read from a source, after redaction. */
@@ -998,14 +999,15 @@ function asPlainRecord(value: unknown): Record<string, unknown> | null {
 }
 
 async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array<Record<string, unknown>>> {
-	const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
+	const authorization = `Basic ${Buffer.from(`${config.user}:${config.password}`).toString("base64")}`;
+	const signal = AbortSignal.timeout(config.timeoutMs);
 	let response: Response;
 	try {
 		response = await fetch(`${config.url}/v1/query/`, {
 			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
+			headers: { "content-type": "application/json", authorization },
 			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(config.timeoutMs),
+			signal,
 		});
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
@@ -1018,6 +1020,11 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
+	parsed = await followDatabendPages(parsed, async (path) => {
+		const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
+		if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
+		return page.json();
+	});
 	const body = asPlainRecord(parsed) ?? {};
 	const errorRecord = asPlainRecord(body.error);
 	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
