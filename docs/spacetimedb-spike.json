@@ -1,0 +1,34 @@
+{
+	"version": 1,
+	"generatedBy": "bun scripts/spacetime-spike.ts",
+	"subject": "SpacetimeDB Cloud as a presence mirror",
+	"criteria": [
+		{
+			"id": "converges",
+			"criterion": "after repeated, late and removed heartbeats the mirror equals the source",
+			"observed": "equal, on the in-memory fixture",
+			"result": "pass"
+		},
+		{
+			"id": "latency",
+			"criterion": "hosted upsert-and-list p50 at most 50 ms",
+			"observed": "unmeasured: no account, no call made",
+			"result": "unmeasured"
+		},
+		{
+			"id": "cost",
+			"criterion": "at most US$10 a month",
+			"observed": "unmeasured: no account, no plan chosen",
+			"result": "unmeasured"
+		},
+		{
+			"id": "independence",
+			"criterion": "no production path depends on it",
+			"observed": "0 use(s) in packages/",
+			"result": "pass"
+		}
+	],
+	"verdict": "no-go",
+	"consequence": "presence stays on the local cache store; the placement policy keeps the class local-only",
+	"reopenWhen": "the owner opens an account and the latency and cost criteria can be measured"
+}

@@ -73,14 +73,23 @@
  * non-dry-run (after printing the one-line JSON summary), or on a usage error.
  * Source failures and insert-batch failures are DLQ'd and fail-open.
  *
- *   bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
+ * Target (XFD-25): `--target=cloud` writes the hosted warehouse twin named by
+ * `DATABEND_CLOUD_URL` instead of the local one, and needs `SUBSTRATE_DATABEND`
+ * set to shadow or enforce. With --dry-run it needs neither, sends nothing, and
+ * adds the DDL plan to the summary: every warehouse statement, compared with
+ * the DDL recorded in scripts/databend-ddl.recorded.json.
+ *
+ *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
-import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
+import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
+import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import recordedDdl from "./databend-ddl.recorded.json";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
 export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
@@ -94,6 +103,7 @@ export const DEFAULT_DATABEND_TIMEOUT_MS = 30_000;
 export type SyncSource = "files" | "memory" | "events" | "graph" | "anda" | "hindsight" | "cache" | "dlq" | "all";
 
 export interface SyncOptions {
+	target: "local" | "cloud";
 	source: SyncSource;
 	dryRun: boolean;
 	limit: number;
@@ -130,13 +140,17 @@ export function scrubWithCount(text: string): { text: string; redactions: number
 }
 
 export function parseSyncArgs(argv: readonly string[]): SyncOptions {
-	const options: SyncOptions = { source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
+	const options: SyncOptions = { target: "local", source: "files", dryRun: false, limit: DEFAULT_LIMIT, help: false, pruneOlderThanDays: null, apply: false };
 	for (let i = 0; i !== argv.length; i++) {
 		const arg = argv[i] as string;
 		if (arg === "--dry-run") options.dryRun = true;
 		else if (arg === "--apply") options.apply = true;
 		else if (arg === "--help" || arg === "-h") options.help = true;
-		else if (arg === "--source" || arg.startsWith("--source=")) {
+		else if (arg === "--target" || arg.startsWith("--target=")) {
+			const value = arg === "--target" ? argv[++i] : arg.slice("--target=".length);
+			if (value !== "local" && value !== "cloud") throw new Error(`invalid --target ${JSON.stringify(value ?? "")}: expected local|cloud`);
+			options.target = value;
+		} else if (arg === "--source" || arg.startsWith("--source=")) {
 			const value = arg === "--source" ? argv[++i] : arg.slice("--source=".length);
 			if (value === "files" || value === "memory" || value === "events" || value === "graph" || value === "anda" || value === "hindsight" || value === "cache" || value === "dlq" || value === "all") options.source = value;
 			else throw new Error(`invalid --source ${JSON.stringify(value ?? "")}: expected files|memory|events|graph|anda|hindsight|cache|dlq|all`);
@@ -168,12 +182,14 @@ export function parseSyncArgs(argv: readonly string[]): SyncOptions {
 export function databendConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig | null {
 	const url = env.DATABEND_URL?.trim().replace(/\/+$/, "");
 	if (!url) return null;
+	return { url, user: env.DATABEND_USER?.trim() || "root", password: env.DATABEND_PASSWORD ?? "", ...databendReachFromEnv(env) };
+}
+
+/** The database name and request timeout, the same for either target. */
+function databendReachFromEnv(env: Record<string, string | undefined>): Pick<DatabendConfig, "database" | "timeoutMs"> {
 	const database = env.SUBSTRATE_DATABEND_DB?.trim() || DEFAULT_DATABEND_DATABASE;
 	const timeoutRaw = Number(env.SUBSTRATE_DATABEND_TIMEOUT_MS);
 	return {
-		url,
-		user: env.DATABEND_USER?.trim() || "root",
-		password: env.DATABEND_PASSWORD ?? "",
 		database: IDENTIFIER.test(database) ? database : DEFAULT_DATABEND_DATABASE,
 		timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw >= 100 && timeoutRaw <= 300_000 ? Math.floor(timeoutRaw) : DEFAULT_DATABEND_TIMEOUT_MS,
 	};
@@ -903,6 +919,48 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	});
 }
 
+/** The hosted twin's reach (XFD-25): needs the mode on and an accepted URL. Throws naming variables only. */
+export function databendCloudConfigFromEnv(env: Record<string, string | undefined> = process.env): DatabendConfig {
+	// Validate only the databend settings this sync uses: stripping the index-cloud variable keeps an unrelated index setting from refusing a warehouse-only run.
+	const hosted = loadCloudPlaneSettings({ ...env, SUBSTRATE_INDEX_CLOUD_URL: undefined }, parseCloudSuffixes(env.SUBSTRATE_DB_CLOUD_SUFFIXES), { allowEnforceWithoutLocal: true }).databend;
+	if (hosted === null) throw new Error("--target=cloud writes nothing while SUBSTRATE_DATABEND is off; set it to shadow or enforce, or add --dry-run");
+	const { database, timeoutMs } = databendReachFromEnv(env);
+	return { ...databendCloudConfig(hosted, { database, timeoutMs }), password: hosted.password };
+}
+
+/** One schema statement as the plan names it, with its digest under a neutral database name. */
+export interface DdlStatement {
+	statement: string;
+	sha256: string;
+}
+export interface DdlDiffRow {
+	statement: string;
+	target: "cloud";
+	recorded: "same" | "changed" | "new" | "removed";
+}
+
+/** Every statement the sync's schema step would send, in order: `create table wh_events`, `alter table wh_events hash`, `create view wh_v_...`. */
+export function schemaStatements(database: string = DEFAULT_DATABEND_DATABASE): DdlStatement[] {
+	return buildSchemaSql(database).map((sql) => {
+		const sha256 = createHash("sha256").update(sql).digest("hex");
+		const match = /^(CREATE|ALTER) (?:OR REPLACE )?(DATABASE|TABLE|VIEW) (?:IF NOT EXISTS )?(?:\w+\.)?(\w+)(?: ADD COLUMN IF NOT EXISTS (\w+))?/.exec(sql);
+		// An unnameable shape becomes an opaque row instead of escaping printSummary/main as a stack trace (F-10);
+		// it still diffs by digest against the recorded DDL.
+		if (match === null) throw new Error(`unparsed DDL statement cannot be planned: ${sha256.slice(0, 8)}`);
+		const [, verb = "", kind = "", object = "", column] = match;
+		return { statement: [verb, kind, object, column].filter((part) => part !== undefined).join(" ").replace(/^\w+ \w+/, (words) => words.toLowerCase()), sha256 };
+	});
+}
+
+/** The plan: every current statement, each compared with the recorded DDL, then the recorded ones that no longer exist. Pure. */
+export function diffSchemaDdl(current: readonly DdlStatement[], recorded: Readonly<Record<string, string>>): DdlDiffRow[] {
+	const names = new Set(current.map((row) => row.statement));
+	return [
+		...current.map(({ statement, sha256 }): DdlDiffRow => ({ statement, target: "cloud", recorded: recorded[statement] === undefined ? "new" : recorded[statement] === sha256 ? "same" : "changed" })),
+		...Object.keys(recorded).filter((statement) => !names.has(statement)).map((statement): DdlDiffRow => ({ statement, target: "cloud", recorded: "removed" })),
+	];
+}
+
 async function ensureSchema(config: DatabendConfig): Promise<void> {
 	for (const statement of buildSchemaSql(config.database)) await queryDatabend(config, statement);
 }
@@ -1572,20 +1630,28 @@ async function runPrune(state: SyncState, options: SyncOptions) {
 
 async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
 	let options: SyncOptions;
+	let config: DatabendConfig | null = null;
 	try {
 		options = parseSyncArgs(argv);
+		if (!options.help) {
+			if (options.target === "local") config = databendConfigFromEnv();
+			else if (!options.dryRun) {
+				// A dry run needs no account and sends nothing, so it must not require SUBSTRATE_DATABEND or a cloud URL; only a real run validates them.
+				config = databendCloudConfigFromEnv();
+			}
+		}
 	} catch (cause) {
 		process.stderr.write(`${errorText(cause)}\n`);
 		return 2;
 	}
 	if (options.help) {
-		process.stdout.write("usage: bun scripts/databend-sync.ts [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
+		process.stdout.write("usage: bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]\n");
 		return 0;
 	}
 
 	const totals: Totals = { seen: 0, written: 0, skipped: 0, failed: 0 };
 	const state: SyncState = {
-		config: databendConfigFromEnv(),
+		config,
 		dryRun: options.dryRun,
 		ingestedAt: new Date().toISOString(),
 		dlqPath: process.env.SUBSTRATE_DATABEND_DLQ_PATH?.trim() || "/tmp/substrate-databend-dlq.jsonl",
@@ -1596,7 +1662,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<nu
 	const startedAt = state.ingestedAt;
 	let pruneCounts: { [table: string]: number | null } = {};
 	const printSummary = (): void => {
-		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
+		process.stdout.write(`${JSON.stringify({ source: options.source, seen: totals.seen, written: totals.written, skipped: totals.skipped, failed: totals.failed, dryRun: options.dryRun, details: state.details, ...(options.target === "cloud" ? { target: options.target, ...(options.dryRun ? { ddl: diffSchemaDdl(schemaStatements(), recordedDdl) } : {}) } : {}), ...(options.pruneOlderThanDays === null ? {} : { prune: { days: options.pruneOlderThanDays, applied: options.apply && !options.dryRun, counts: pruneCounts } }) })}\n`);
 	};
 
 	// The one hard failure: Databend unreachable (or unconfigured) in a real run.

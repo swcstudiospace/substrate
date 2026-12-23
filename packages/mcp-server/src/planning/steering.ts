@@ -24,6 +24,10 @@
  *   process rebuilds the inbox with {@link SteeringInbox.restore} from rows the sink read back, and never re-audits
  *   them. {@link SteeringInbox.expireStale} closes every directive that stayed queued past the acknowledgement TTL
  *   with a system acknowledgement (`declined`, reason `timeout`), audited before the directive leaves the pending set.
+ *   An expiry pass first reads the log's still-open directives back through the sink's read port (at most once per
+ *   read-back interval), so a directive a boot restore failed to load — or one queued by a process that has since
+ *   stopped — is still closed with its deadline instead of being stranded outside the in-memory inbox for the life
+ *   of this process.
  * - No file writes. Nothing in this module touches the filesystem.
  *
  * Every mutating call runs under one lock, so audit order, rate tokens and state never interleave.
@@ -94,6 +98,25 @@ export const DEFAULT_STEERING_EXPIRY_SWEEP_S = 60;
 export const STEERING_EXPIRY_SWEEP_BOUNDS_S = { min: 1, max: 3_600 } as const;
 /** One expiry pass closes at most this many directives, so the inbox lock is never held for an unbounded run. */
 export const STEERING_EXPIRY_BATCH = 100;
+/**
+ * The most still-open directives one read-back takes from the durable log, oldest first, before the pass closes what is due.
+ * The fetch runs outside the inbox lock; only applying the fetched page (parsing and restoring it) runs under it, so it is
+ * held to the expiry batch: one pass never restores or closes more than {@link STEERING_EXPIRY_BATCH} directives. A longer
+ * log is walked one page per read-back interval.
+ */
+export const STEERING_READ_BACK_LIMIT = STEERING_EXPIRY_BATCH;
+/**
+ * The longest an expiry pass goes without reading the durable log back (capped at the TTL). Passes in between close
+ * only what the inbox holds, so the steady-state sweep costs no database round trip; a directive this process never
+ * loaded on the first page of the walk is closed at most this long after its deadline, but one N pages deep waits
+ * roughly N intervals after its deadline, because each page of the walk is paced by this interval (its audited time
+ * is still the deadline).
+ */
+export const STEERING_READ_BACK_INTERVAL_MS = 10 * 60_000;
+/** The failure code a sink built without a read port answers a read with (`steering-store.ts`): nothing to read back, not a failure. */
+const STEERING_READ_UNAVAILABLE_CODE = "READ_UNAVAILABLE";
+/** The read-back's code when a truncated page names no cursor past the previous one, so the walk cannot advance. */
+export const STEERING_READ_BACK_NO_CURSOR_CODE = "READ_BACK_NO_CURSOR";
 
 const RATE_WINDOW_MS = 60_000;
 /** The sequence of the first legacy row a restore loads. Stored sequences are at least 1, so legacy rows count up from here and stay below all of them. */
@@ -226,6 +249,23 @@ export type SteeringAuditEntry =
 			idempotency?: SteeringKeyedRequest;
 	  };
 
+/** The answer of {@link SteeringHistorySink.readOpenDirectives}: the still-open directives, or the read's failure code. */
+export type SteeringOpenReadResult =
+	| { ok: true; value: { entries: readonly unknown[]; truncated: boolean } }
+	| { ok: false; error: { code: string } };
+
+/** Where an open-directive read starts: strictly after the directive with this creation time and id, in the read's order. */
+export interface SteeringOpenReadCursor {
+	createdAtMs: number;
+	directiveId: string;
+}
+
+/** One read-back fetch, taken outside the inbox lock and applied under it by `applyReadBack`. `generation` reserves the fetch: only the newest reservation may move the cursor. */
+type ReadBackFetch =
+	| { kind: "skip" }
+	| { kind: "error"; errorCode: string | null; generation: number }
+	| { kind: "page"; entries: readonly unknown[]; truncated: boolean; after: SteeringOpenReadCursor | null; generation: number };
+
 /** The append-only history port (the `HistorySink` shape of phase 52, typed for steering entries). */
 export interface SteeringHistorySink {
 	append(entry: SteeringAuditEntry): Promise<void>;
@@ -245,6 +285,20 @@ export interface SteeringHistorySink {
 	 * a sink with no durable store has none, and the inbox's own per-session counter starts at 1. A rejection is an audit failure.
 	 */
 	maxDeliverySequenceFor?(sessionId: string): Promise<number>;
+	/**
+	 * The durable log's still-open directives (queued and never acknowledged), oldest first, at most `limit` of
+	 * them, starting after `after` when it is given. The order is exactly `(directive.createdAtMs, directive.id)`
+	 * ascending and `after` is compared lexicographically in that order — the read-back cursor is a position in
+	 * that order, so a sink ordering by any other key (e.g. queue time) breaks the walk's contract. The log is the
+	 * trusted durable authority: a due row read back here may be closed with a `timeout` acknowledgement without
+	 * re-checking who queued it beyond the restore schema and agent governance, so the log must not be writable by
+	 * lower-privilege writers. Optional: a sink with no durable store has none.
+	 * {@link SteeringInbox.expireStale} reads them back, a page per pass, and restores the ones past their
+	 * deadline that it does not already hold, so the acknowledgement deadline reaches directives this process
+	 * never loaded. A sink built without a read port answers `ok: false` with the code `READ_UNAVAILABLE`,
+	 * which the inbox treats as "nothing to read back", never as a failure. Any other failure is reported, never guessed.
+	 */
+	readOpenDirectives?(options: { limit: number; after?: SteeringOpenReadCursor }): Promise<SteeringOpenReadResult>;
 }
 
 export interface SteeringClock {
@@ -336,6 +390,14 @@ export interface SteeringExpiryReport {
 	failed: SteeringExpiryFailure[];
 	/** Due but not attempted this pass, because of the batch bound or an audit outage that ended the pass. */
 	deferred: number;
+	/** True when this pass's read-back of the durable log hit {@link STEERING_READ_BACK_LIMIT}: one page was read, and the next read-back (one interval later) reads the page after it. */
+	readBackTruncated: boolean;
+	/**
+	 * The read-back's failure code when the durable log could not be read, else null. The pass still closes what the
+	 * inbox holds; only directives it never loaded wait, and the read is retried after {@link STEERING_READ_BACK_INTERVAL_MS}.
+	 * A code that is not a short upper-case identifier is reported as `UNKNOWN`.
+	 */
+	readBackErrorCode: string | null;
 }
 
 interface TokenBucket {
@@ -360,6 +422,14 @@ export class SteeringInbox {
 	private readonly tails = new Map<string, number>();
 	/** A floor seeded ahead of a session's own counter, so the next queue takes the number after it. */
 	private floor = 0;
+	/** The pass time of the last complete read-back of the durable log's open directives, or null before the first. */
+	private lastReadBackMs: number | null = null;
+	/** Where the next read-back page starts: after the last directive of a truncated page. Null reads from the oldest. */
+	private readBackCursor: SteeringOpenReadCursor | null = null;
+	/** Reservation counter for read-back fetches in flight outside the lock. A fetch applies its cursor only while it is still the newest reservation, so a slow fetch cannot regress a cursor a newer fetch advanced (or clear it in its error path). */
+	private readBackGeneration = 0;
+	/** The monotonic `lastReadBackMs` watermark whose one backwards-step allowance a stepped-back clock has already spent, or null. */
+	private readBackBackwardsConsumedForMs: number | null = null;
 	/** Sessions whose durable maximum has been consulted, so the lookup runs once per session per inbox. */
 	private readonly durableSeeded = new Set<string>();
 	/** Legacy rows restored so far by this inbox; each takes the next value above {@link LEGACY_SEQUENCE_FLOOR}. */
@@ -491,10 +561,28 @@ export class SteeringInbox {
 	 * sink before the directive leaves the pending set. The audited time is the deadline (`queuedAtMs + ttl`), not
 	 * `nowMs`, so two processes expiring one directive write the same payload and the second sees a same-hash repeat.
 	 * A directive is due when `nowMs - queuedAtMs >= ttl`. Running it again changes nothing.
+	 * Before the pass, the sink's open directives are read back at most once per {@link STEERING_READ_BACK_INTERVAL_MS} (see {@link SteeringHistorySink.readOpenDirectives}),
+	 * so the pass also closes directives this process never loaded. Only directives already past their deadline are taken
+	 * from the log: one another process queued and still serves stays with it until its deadline, and closing a due one is
+	 * the same idempotent write every process makes (or adopts). A read-back failure does not stop the pass: what the inbox
+	 * holds is still closed, the failure is reported as `readBackErrorCode`, and the read is retried after the interval.
 	 */
 	expireStale(nowMs: number): Promise<SteeringExpiryReport> {
 		if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new RangeError("nowMs must be a non-negative integer");
-		return this.exclusive(() => this.doExpireStale(nowMs));
+		return this.expireWithReadBack(nowMs);
+	}
+
+	/**
+	 * The read-back fetch runs outside the inbox lock, so a slow durable read never stalls `enqueue`/`acknowledge` for its
+	 * duration; only applying the fetched page (restore, cursor update) and closing due directives run under the lock.
+	 * The throttle slot is reserved synchronously inside {@link fetchReadBack} before its first await, so concurrent passes
+	 * still share one read per interval. `doRestore` is the unlocked core that `restore()` wraps in the lock, so calling it
+	 * from the locked apply step is the same locking `restore()` provides — never a re-entrant lock acquisition.
+	 */
+	private async expireWithReadBack(nowMs: number): Promise<SteeringExpiryReport> {
+		const ttlMs = this.deps.policy.ackTtlMs ?? null;
+		const fetched: ReadBackFetch = ttlMs === null ? { kind: "skip" } : await this.fetchReadBack(nowMs, ttlMs);
+		return this.exclusive(() => this.doExpireStale(nowMs, fetched));
 	}
 
 	private async doEnqueue(input: unknown, keyed?: SteeringKeyedRequest): Promise<SteeringResult<SteeringRecord>> {
@@ -626,9 +714,23 @@ export class SteeringInbox {
 		return report;
 	}
 
-	private async doExpireStale(nowMs: number): Promise<SteeringExpiryReport> {
+	private async doExpireStale(nowMs: number, fetched: ReadBackFetch = { kind: "skip" }): Promise<SteeringExpiryReport> {
 		const ttlMs = this.deps.policy.ackTtlMs ?? null;
-		const report: SteeringExpiryReport = { ttlMs, checked: 0, expired: [], adopted: [], failed: [], deferred: 0 };
+		// The deadline can only close what the inbox holds. The fetched page is applied first (throttled fetch, see
+		// {@link fetchReadBack}), so one this process never loaded — a boot restore that failed or was cut short, a
+		// directive queued by a process that has since stopped — is closed instead of stranded outside the inbox. A
+		// failed read is reported, never a reason to leave what the inbox already holds open past its deadline.
+		const readBack = this.applyReadBack(fetched, nowMs, ttlMs ?? 0);
+		const report: SteeringExpiryReport = {
+			ttlMs,
+			checked: 0,
+			expired: [],
+			adopted: [],
+			failed: [],
+			deferred: 0,
+			readBackTruncated: readBack.truncated,
+			readBackErrorCode: readBack.errorCode,
+		};
 		const due: Array<Extract<SteeringRecord, { state: "queued" }>> = [];
 		for (const record of this.records.values()) {
 			if (record.state !== "queued") continue;
@@ -677,6 +779,119 @@ export class SteeringInbox {
 		}
 		report.deferred = due.length - attempted;
 		return report;
+	}
+
+	/**
+	 * Fetches the durable log's open directives through the sink's optional read port, outside the inbox lock; the fetched
+	 * page is parsed and applied under the lock by `applyReadBack`, which restores only the entries past their deadline
+	 * that this inbox does not already hold. Answers whether the page was cut short at {@link STEERING_READ_BACK_LIMIT}
+	 * and the read's failure code, if any. Never audits, never throws.
+	 * Entries whose directive this inbox already holds are dropped before the restore, so a directive held here —
+	 * queued, delivered, or acknowledged — is never reset by the read-back. Entries not yet due are dropped too: the
+	 * read-back exists to close directives at their deadline, not to take over one another process may still serve.
+	 * The read runs at most once per {@link STEERING_READ_BACK_INTERVAL_MS} (capped at the TTL), so a pass in between
+	 * costs no round trip. A truncated page is reported, and the next read-back (one interval later) reads the page after its last directive, so
+	 * open directives beyond a page of held ones are still reached; a complete read starts the next walk from the oldest.
+	 * A truncated page that names no cursor past the previous one answers {@link STEERING_READ_BACK_NO_CURSOR_CODE} and
+	 * restarts the walk from the oldest on the next read, so a stalled page cannot strand every directive beyond it forever.
+	 * A sink with no read port — or one built without a reader, which answers `READ_UNAVAILABLE` — has nothing to read
+	 * back. Any other failure, answered or thrown, is returned as its code (`UNKNOWN` unless a short upper-case identifier)
+	 * and waits out the interval like a complete read, so a failing sink is not queried on every pass; the caller still
+	 * closes what it holds.
+	 */
+	private async fetchReadBack(nowMs: number, ttlMs: number): Promise<ReadBackFetch> {
+		const read = this.deps.history.readOpenDirectives;
+		if (read === undefined) return { kind: "skip" };
+		const after = this.readBackCursor;
+		const last = this.lastReadBackMs;
+		// The interval paces every read-back — starting a walk, each next page of an in-progress walk, and a
+		// stalled walk alike — so a truncated or non-advancing page cannot turn the sweep into a read loop. A
+		// backwards clock step (`nowMs < last`) counts as the interval elapsed once per watermark: waiting for
+		// the clock to catch up past `last + interval` would delay closing stranded directives by the size of
+		// the step beyond their deadline. The watermark itself never moves backwards — lowering it would let
+		// every later pass at the restored time read again (and an oscillating clock read on every pass) — so
+		// after the one stepped-back read, throttling resumes against the watermark until a pass is
+		// at least `last + interval`; further stepped-back passes for the same watermark are skipped. The slot
+		// and the generation are reserved before the await, synchronously, so concurrent passes share one read
+		// and only the newest reservation may move the cursor when it applies.
+		const intervalMs = Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs);
+		if (last !== null && nowMs >= last && nowMs - last < intervalMs) return { kind: "skip" };
+		if (last !== null && nowMs < last && this.readBackBackwardsConsumedForMs === last) return { kind: "skip" };
+		if (last === null || nowMs >= last) {
+			this.lastReadBackMs = nowMs;
+			this.readBackBackwardsConsumedForMs = null;
+		} else {
+			this.readBackBackwardsConsumedForMs = last;
+		}
+		const generation = ++this.readBackGeneration;
+		let result: SteeringOpenReadResult;
+		try {
+			result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT, ...(after === null ? {} : { after }) });
+		} catch (cause) {
+			return { kind: "error", errorCode: errnoCode(cause), generation };
+		}
+		try {
+			const raw: { ok?: unknown; value?: unknown; error?: unknown } | null = result;
+			if (typeof raw !== "object" || raw === null || (raw.ok !== true && raw.ok !== false)) return { kind: "error", errorCode: "UNKNOWN", generation };
+			if (!raw.ok) {
+				const code = errnoCode(raw.error);
+				return { kind: "error", errorCode: code === STEERING_READ_UNAVAILABLE_CODE ? null : code, generation };
+			}
+			const container = raw.value as { entries?: unknown; truncated?: unknown } | null;
+			if (typeof container !== "object" || container === null || !Array.isArray(container.entries)) return { kind: "error", errorCode: "UNKNOWN", generation };
+			return { kind: "page", entries: container.entries, truncated: container.truncated === true, after, generation };
+		} catch {
+			return { kind: "error", errorCode: "UNKNOWN", generation };
+		}
+	}
+
+	/** Applies a fetched page under the inbox lock. Never throws. */
+	private applyReadBack(fetched: ReadBackFetch, nowMs: number, ttlMs: number): { truncated: boolean; errorCode: string | null } {
+		if (fetched.kind === "skip") return { truncated: false, errorCode: null };
+		// A fetch superseded by a newer reservation while it was in flight outside the lock is stale: it must
+		// not regress or clear a cursor the newer fetch advanced. A stale page's due entries are still offered
+		// below (idempotent, `records.has`-filtered); only its cursor/error effects are dropped.
+		const stale = fetched.generation !== this.readBackGeneration;
+		if (fetched.kind === "error") {
+			if (stale) return { truncated: false, errorCode: null };
+			// Restart the next walk from the oldest rather than resuming mid-walk after an interval in which
+			// earlier pages may have changed (rows inserted, acked, or fixed); re-reading them is idempotent.
+			this.readBackCursor = null;
+			return { truncated: false, errorCode: fetched.errorCode };
+		}
+		try {
+			const { entries, truncated } = fetched;
+			// The id, queue-time and deadline checks only choose which entries to offer; they are not the validation.
+			// doRestore parses every offered entry with SteeringRestoreEntrySchema and re-applies agent governance,
+			// so a malformed or no-longer-permitted row is skipped, never loaded. A negative queuedAtMs is dropped
+			// here (entryQueuedAtMs requires >= 0) before it can be offered or close at a wrong deadline.
+			this.doRestore(
+				entries.filter((entry) => {
+					const id = wellFormedDirectiveId(entry);
+					const queuedAtMs = entryQueuedAtMs(entry);
+					return id !== null && !this.records.has(id) && queuedAtMs !== null && nowMs - queuedAtMs >= ttlMs;
+				}),
+			);
+			if (stale) return { truncated: false, errorCode: null };
+			if (!truncated) {
+				this.readBackCursor = null;
+				return { truncated, errorCode: null };
+			}
+			const next = cursorAfter(entries, fetched.after);
+			if (next === null) {
+				// Restart from the oldest instead of keeping a cursor that re-reads this same stalled page. A
+				// persistently malformed or unreadable head page still strands later directives while it remains —
+				// that is reported on every stall, never hidden as progress — and the walk can advance again once
+				// the stalled rows are gone or readable.
+				this.readBackCursor = null;
+				return { truncated, errorCode: STEERING_READ_BACK_NO_CURSOR_CODE };
+			}
+			this.readBackCursor = next;
+			return { truncated, errorCode: null };
+		} catch {
+			this.readBackCursor = null;
+			return { truncated: false, errorCode: "UNKNOWN" };
+		}
 	}
 
 	/** Append with the bounded retry, except that a conflict is final: the same key and payload will conflict again. */
@@ -932,12 +1147,61 @@ function recordFromStore(directive: SteeringDirective, queuedAtMs: number, ack: 
 	return record;
 }
 
-/** The directive id of an unvalidated restore entry, only when it is well formed; else null. Never an arbitrary value. */
+/** The directive id of an unvalidated restore entry, only when it is well formed; else null. Never an arbitrary value. A throwing accessor yields null, never a throw. */
 function wellFormedDirectiveId(entry: unknown): string | null {
-	if (typeof entry !== "object" || entry === null || !("directive" in entry)) return null;
-	const directive = entry.directive;
-	if (typeof directive !== "object" || directive === null || !("id" in directive)) return null;
-	return typeof directive.id === "string" && DIRECTIVE_ID_RE.test(directive.id) ? directive.id : null;
+	try {
+		if (typeof entry !== "object" || entry === null || !("directive" in entry)) return null;
+		const directive = entry.directive;
+		if (typeof directive !== "object" || directive === null || !("id" in directive)) return null;
+		return typeof directive.id === "string" && DIRECTIVE_ID_RE.test(directive.id) ? directive.id : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The queue time of an unvalidated restore entry, only when it is a non-negative safe integer; else null. A throwing accessor yields null. */
+function entryQueuedAtMs(entry: unknown): number | null {
+	try {
+		if (typeof entry !== "object" || entry === null || !("queuedAtMs" in entry)) return null;
+		return Number.isSafeInteger(entry.queuedAtMs) && (entry.queuedAtMs as number) >= 0 ? (entry.queuedAtMs as number) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The cursor of the last entry in returned order that names a cursor (a well-formed id and a non-negative
+ * integer creation time), or null when no such entry advances past `previous`. Queue time is deliberately
+ * not required: it is not part of the `(createdAtMs, id)` cursor order, so a negative/missing `queuedAtMs`
+ * row (which the restore filter rightly never offers) must still let the walk advance past it instead of
+ * stalling the whole head page. It is the last such entry, never the maximum over the page: starting the
+ * next page after the maximum would skip rows the sink ordered after this page's last row but before the
+ * maximum, which were in neither page. The last-entry cursor can only re-read rows an unordered sink placed
+ * earlier in the page. That holds only for a sink that honoured `previous`: if any cursor-valid entry is
+ * at or before `previous`, the sink demonstrably ignored the cursor, so the gap between `previous` and the
+ * last entry may hide omitted rows — advancing would skip them silently, so null (stall-and-restart,
+ * reported) is returned instead. A sink that returns a purely disjoint page ahead of `previous` with no
+ * re-offered row is indistinguishable from a compliant one; the port contract forbids it.
+ */
+function cursorAfter(entries: readonly unknown[], previous: SteeringOpenReadCursor | null): SteeringOpenReadCursor | null {
+	let last: SteeringOpenReadCursor | null = null;
+	for (const entry of entries) {
+		try {
+			const directiveId = wellFormedDirectiveId(entry);
+			if (directiveId === null || typeof entry !== "object" || entry === null || !("directive" in entry)) continue;
+			const { directive } = entry;
+			if (typeof directive !== "object" || directive === null || !("createdAtMs" in directive)) continue;
+			const { createdAtMs } = directive;
+			if (typeof createdAtMs !== "number" || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0) continue;
+			const cursor = { createdAtMs, directiveId };
+			if (previous !== null && (cursor.createdAtMs < previous.createdAtMs || (cursor.createdAtMs === previous.createdAtMs && cursor.directiveId <= previous.directiveId))) return null;
+			last = cursor;
+		} catch {
+			continue;
+		}
+	}
+	if (last !== null && previous !== null && (last.createdAtMs < previous.createdAtMs || (last.createdAtMs === previous.createdAtMs && last.directiveId <= previous.directiveId))) return null;
+	return last;
 }
 
 function fail<T>(error: SteeringError): SteeringResult<T> {

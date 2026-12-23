@@ -6,14 +6,25 @@
  * SUBSTRATE_DB_PROXY_ALLOW (`proxy`), or anything else (`direct`). The result
  * carries no URL, host text or credential; callers report only the plane and
  * the class.
+ *
+ * XFD-21 adds `cloud-tls`: a TLS endpoint whose host is under a suffix the
+ * operator listed in SUBSTRATE_DB_CLOUD_SUFFIXES. With no suffix listed (the
+ * default) the class cannot occur and every other answer is what it was.
  */
 
 export type DbPlane = "greptime" | "postgres" | "dragonfly";
 
-export type EndpointClass = "loopback" | "proxy" | "direct";
+export type EndpointClass = "loopback" | "proxy" | "cloud-tls" | "direct";
 
 /** Keys are "host:port" with the host lowercased and canonicalised. */
 export type ProxyAllow = ReadonlySet<string>;
+
+/** Lowercased host suffixes with no leading dot; a host matches one exactly or at a label boundary. */
+export type CloudSuffixes = readonly string[];
+const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
+const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
+/** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
+const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;
@@ -43,14 +54,147 @@ export function parseProxyAllow(raw: string | undefined): ProxyAllow {
 	return keys;
 }
 
+/** `SUBSTRATE_DB_CLOUD_SUFFIXES`: comma-separated domain suffixes of at least two labels. Throws naming the variable and the entry's position, never the entry. */
+export function parseCloudSuffixes(raw: string | undefined): CloudSuffixes {
+	if (raw === undefined || raw.trim() === "") return NO_CLOUD_SUFFIXES;
+	return raw.split(",").map((entry, index) => {
+		const suffix = SUFFIX_ENTRY.exec(entry.trim())?.[1];
+		if (suffix === undefined) {
+			throw new Error(`SUBSTRATE_DB_CLOUD_SUFFIXES: entry ${index + 1} is not a domain suffix of at least two labels`);
+		}
+		return suffix.toLowerCase();
+	});
+}
+
+const PG_REDIRECT_PARAMS: ReadonlySet<string> = new Set(["host", "hostaddr", "port", "service"]);
+
+/** Whether a Postgres URL redirects its host or port in the query string, so its URL hostname does not name the peer. */
+export function pgUrlHasHostRedirect(url: string): boolean {
+	try {
+		return pgHostRedirect(new URL(url));
+	} catch {
+		return false;
+	}
+}
+
+function pgHostRedirect(url: URL): boolean {
+	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
+	return [...url.searchParams.keys()].some((name) => PG_REDIRECT_PARAMS.has(name.toLowerCase()));
+}
+
+function isLoopbackHost(raw: string): boolean {
+	const host = canonicalHost(raw.trim());
+	return host !== undefined && (host === "localhost" || host === "[::1]" || LOOPBACK_IPV4.test(host));
+}
+
+/** Hosts named in the raw authority, split on commas (also `%2c`-encoded): WHATWG `URL` may reject or mangle a multi-host authority, so the cloud match must not depend on it alone. */
+function rawAuthorityHosts(url: string): string[] {
+	const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url)?.[1];
+	if (authority === undefined) return [];
+	const hostList = authority.slice(authority.lastIndexOf("@") + 1);
+	const hosts: string[] = [];
+	for (const piece of hostList.split(/%2c|,/i)) {
+		const trimmed = piece.trim();
+		if (trimmed === "") continue;
+		let decoded = trimmed;
+		try { decoded = decodeURIComponent(trimmed); } catch { /* keep raw text */ }
+		const bracketed = /^\[([^\]]+)\]/.exec(decoded);
+		const host = canonicalHost(bracketed ? `[${bracketed[1] ?? ""}]` : decoded.split(":")[0] ?? "");
+		if (host !== undefined && host !== "") hosts.push(host);
+	}
+	return hosts;
+}
+
+/** True only when every Postgres host redirect provably names loopback (or a port-only redirect whose authority host is loopback); a `service` redirect can never be shown local here. */
+export function pgRedirectTargetsLoopback(url: string): boolean {
+	let parsed: URL;
+	try { parsed = new URL(url); } catch { return false; }
+	if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") return false;
+	const targets: string[] = [];
+	for (const [name, value] of parsed.searchParams) {
+		const lowered = name.toLowerCase();
+		if (lowered === "service") return false;
+		if (lowered === "host" || lowered === "hostaddr") targets.push(...value.split(",").map((piece) => piece.trim()).filter((piece) => piece !== ""));
+	}
+	if (targets.length > 0) return targets.every(isLoopbackHost);
+	const authority = rawAuthorityHosts(url);
+	return authority.length > 0 && authority.every((host) => isLoopbackHost(host));
+}
+
+/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
+function requiresTls(url: URL): boolean {
+	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
+	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
+	if (pgHostRedirect(url)) return false;
+	const modes = [...url.searchParams.entries()].filter(([name]) => /^ssl[-_]?mode$/i.test(name)).map(([, value]) => value.toLowerCase());
+	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
+}
+
+/** How an endpoint reads under the cloud suffixes: null when its host is under none of them (or the URL does not parse). A Postgres `host`/`hostaddr` query value names the peer too, so it is matched as well. */
+export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "plaintext" | null {
+	let parsed: URL | undefined;
+	try {
+		parsed = new URL(url);
+	} catch {
+		parsed = undefined;
+	}
+	// Raw authority hosts first: a multi-host authority (`postgres://cloudhost,otherhost/db`, also `%2c`-joined) may not survive WHATWG parsing, and a listed cloud host must match wherever it sits (F-1/F-6).
+	const hosts = rawAuthorityHosts(url);
+	if (parsed === undefined) {
+		for (const match of url.matchAll(/[?&](?:host|hostaddr)=([^&#]*)/gi)) {
+			for (const piece of (match[1] ?? "").split(",")) {
+				let decoded = piece.trim();
+				try { decoded = decodeURIComponent(decoded); } catch { /* keep raw text */ }
+				const host = canonicalHost(decoded);
+				if (host !== undefined && host !== "") hosts.push(host);
+			}
+		}
+		if (!hosts.some((host) => suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) return null;
+		return "plaintext";
+	}
+	for (const piece of parsed.hostname.replace(/%2c/gi, ",").split(",")) {
+		const host = canonicalHost(piece.trim());
+		if (host !== undefined && host !== "" && !hosts.includes(host)) hosts.push(host);
+	}
+	if (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") {
+		for (const [name, value] of parsed.searchParams) {
+			const lowered = name.toLowerCase();
+			if (lowered !== "host" && lowered !== "hostaddr") continue;
+			for (const piece of value.split(",")) {
+				const host = canonicalHost(piece.trim());
+				if (host !== undefined && host !== "") hosts.push(host);
+			}
+		}
+	}
+	if (!hosts.some((host) => suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) return null;
+	return requiresTls(parsed) ? "tls" : "plaintext";
+}
+
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
-export function classifyEndpoint(_plane: DbPlane | "tei" | "anda" | "databend", url: string | undefined, allow: ProxyAllow): EndpointClass {
-	if (url === undefined || url === "") return "direct";
-	const target = endpointTarget(url);
+export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow): EndpointClass {
+	const target = url === undefined || url === "" ? undefined : endpointTarget(url);
+	// Report-only planes have no enforce-policy backstop: a targetless URL (unparseable, hostless,
+	// or a bare host whose scheme has no default port) must fail loudly here instead of inventing
+	// `direct` egress for a future direct caller. Guarded callers (config.ts) never reach this.
+	if ((plane === "hindsight" || plane === "lightrag") && (target === undefined || target.host === "" || target.port === "")) {
+		throw new Error(`${plane} endpoint has no classifiable host:port target`);
+	}
 	if (target === undefined) return "direct";
-	if (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host)) {
+	// A Postgres host redirect runs before the loopback shortcut: the URL hostname is not the peer, so loopback must not accept it.
+	let parsed: URL | undefined;
+	try {
+		parsed = new URL(url);
+	} catch {
+		parsed = undefined;
+	}
+	const redirected = parsed !== undefined && pgHostRedirect(parsed);
+	if (!redirected && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
 		return "loopback";
 	}
+	// Before the proxy list, so a listed host:port cannot turn a plaintext cloud URL into an accepted one.
+	const cloud = cloudEndpoint(url, suffixes);
+	if (cloud !== null) return cloud === "tls" ? "cloud-tls" : "direct";
+	if (redirected) return "direct";
 	return allow.has(`${target.host}:${target.port}`) ? "proxy" : "direct";
 }
 
@@ -63,6 +207,24 @@ function allowKey(entry: string): string | undefined {
 	return host === undefined ? undefined : `${host}:${port}`;
 }
 
+/**
+ * Whether `url` yields a classifiable endpoint target: parseable, with a non-empty canonical host
+ * and a port (explicit or the scheme default in `DEFAULT_PORTS`). Undefined/empty/unparseable/
+ * hostless URLs, and host-only URLs whose scheme has no default port, yield no target, so
+ * report-only callers must leave such a URL unset instead of letting `classifyEndpoint`
+ * invent `direct` egress for it — and `classifyEndpoint` itself refuses such a URL for the
+ * report-only planes, so a future direct caller fails loudly rather than inventing egress.
+ * The only report-only callers are the Hindsight and LightRAG
+ * classes in config.ts; both are HTTP fetch clients configured with http/https URLs only, and
+ * `DEFAULT_PORTS` covers http (80) and https (443), so a bare-host http/https URL for them
+ * still yields a target (pinned in db-endpoints.test.ts for every scheme branch).
+ */
+export function hasEndpointTarget(url: string | undefined): boolean {
+	if (url === undefined || url === "") return false;
+	const target = endpointTarget(url);
+	return target !== undefined && target.host !== "" && target.port !== "";
+}
+
 function endpointTarget(url: string): { host: string; port: string } | undefined {
 	let parsed: URL;
 	try {
@@ -70,9 +232,14 @@ function endpointTarget(url: string): { host: string; port: string } | undefined
 	} catch {
 		return undefined;
 	}
-	const host = canonicalHost(parsed.hostname);
-	if (host === undefined) return undefined;
-	const port = parsed.port !== "" ? parsed.port : (DEFAULT_PORTS[parsed.protocol] ?? "");
+	// Some parsers expose no host/port for non-special schemes (postgres/redis): fall back to
+	// the authority as written so the guard (`hasEndpointTarget`) and the classifier agree on
+	// classifiability for bare-host postgres/redis-style URLs instead of diverging at boot.
+	const authority = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]+\]|[^\s:/?#]+)(?::([0-9]+))?/i.exec(url.trim());
+	const host = canonicalHost(parsed.hostname !== "" ? parsed.hostname : (authority?.[1] ?? ""));
+	if (host === undefined || host === "") return undefined;
+	const explicitPort = parsed.port !== "" ? parsed.port : (authority?.[2] ?? "");
+	const port = explicitPort !== "" ? explicitPort : (DEFAULT_PORTS[parsed.protocol] ?? "");
 	return { host, port };
 }
 
@@ -82,8 +249,11 @@ function endpointTarget(url: string): { host: string; port: string } | undefined
  * scheme.
  */
 function canonicalHost(text: string): string | undefined {
+	const trimmed = text.trim();
+	// Bare IPv6 without brackets (e.g. hostaddr=::1, F-5) needs brackets to parse; normalize to [::1] form.
+	const candidate = !trimmed.startsWith("[") && trimmed.split(":").length > 2 ? `[${trimmed}]` : trimmed;
 	try {
-		return new URL(`http://${text}/`).hostname.replace(/\.+$/, "");
+		return new URL(`http://${candidate}/`).hostname.replace(/\.+$/, "");
 	} catch {
 		return undefined;
 	}

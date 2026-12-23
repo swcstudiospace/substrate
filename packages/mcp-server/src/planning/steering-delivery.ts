@@ -297,6 +297,7 @@ export class SteeringExpirySweeper {
 			report.adopted.length > 0 ? `${report.adopted.length} adopted from another process` : null,
 			report.failed.length > 0 ? `${report.failed.length} could not be closed (${[...new Set(report.failed.map((failure) => failure.lastErrorCode))].join(",")})` : null,
 			report.deferred > 0 ? `${report.deferred} deferred` : null,
+			report.readBackErrorCode !== null ? `read-back of open directives failed (${report.readBackErrorCode})` : null,
 		].filter((part): part is string => part !== null);
 		if (parts.length === 0) {
 			this.lastLine = null;
