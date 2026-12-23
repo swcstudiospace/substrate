@@ -176,7 +176,7 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 			const entry = { callback, delay: delay ?? 0 };
 			scheduled.push(entry);
 			return entry as never;
-		}) as typeof setTimeout;
+		}) as unknown as typeof setTimeout;
 		globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
 		try {
 			const port: GoldenPlanePort = {
