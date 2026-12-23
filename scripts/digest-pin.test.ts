@@ -312,7 +312,7 @@ describe("digest-pin inventory (XFD-87)", () => {
 
 	test("an installer default is inventoried, so an unpinned one cannot hide behind an override variable", () => {
 		expect(imageReferences(`TIMESCALE_IMAGE="\${TIMESCALE_IMAGE:-timescale/timescaledb:2.15.3-pg16}"`)).toContain("timescale/timescaledb:2.15.3-pg16");
-		expect(imageReferences(`HINDSIGHT_IMAGE="\${HINDSIGHT_IMAGE:-hindsight-api:0.9.1}"`)).toContain("hindsight-api:0.9.1");
+		expect(imageReferences(`INDEX_IMAGE="\${INDEX_IMAGE:-hindsight-api:0.9.1}"`)).toContain("hindsight-api:0.9.1");
 		expect(imageReferences(`ADDR="\${ADDR:-127.0.0.1:5432}"`)).not.toContain("127.0.0.1:5432");
 	});
 
