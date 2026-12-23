@@ -10,6 +10,9 @@
  * XFD-22 adds placement: every data class has a {@link PlacementPolicy} (its residency and the stores it may ever name), and
  * {@link placeRoute} puts a cloud store in front of a local route only when the policy, the access and the store's state allow
  * it. The local route always stays behind it, so a cloud store that goes down falls back to the local ones.
+ *
+ * {@link routeRecall} (v1.19 XFD-65) is the recall read path's gate: of the derived recall stores it keeps the ones whose health
+ * allows a call and names why each other one was skipped. The memory index is not in it: it always answers.
  */
 import type { NatsRowState, PlaneResourceName } from "./fabric/status.ts";
 
@@ -152,4 +155,34 @@ export function placeRoute(
 	const up = [...new Set(candidates.filter((store) => cloud[store] === "ok"))].filter((store) => !(stores as readonly string[]).includes(store));
 	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };
 	return { dataClass, stores: [...up, ...stores], reason: "cloud-ok" };
+}
+
+/** The derived stores a hybrid memory recall may ask, in the order they are reported. */
+export const RECALL_STORES = ["qdrant", "lightrag", "anda"] as const;
+export type RecallStore = (typeof RECALL_STORES)[number];
+
+/** The states that stop a call. `degraded` does not: a plane whose breaker is half-open needs the call to recover. */
+export type RecallSkipReason = Exclude<NatsRowState, "ok" | "degraded">;
+
+export interface RecallRoute {
+	stores: readonly RecallStore[];
+	skipped: readonly { store: RecallStore; reason: RecallSkipReason }[];
+}
+
+/** Which derived recall stores to ask, given each one's state. A store with no reading is `unknown` and is skipped. Router off: every store is asked, as today. Pure. */
+export function routeRecall(states: Partial<Record<RecallStore, NatsRowState>>, options: { enabled: boolean }): RecallRoute {
+	if (!options.enabled) return { stores: RECALL_STORES, skipped: [] };
+	const stores: RecallStore[] = [];
+	const skipped: { store: RecallStore; reason: RecallSkipReason }[] = [];
+	for (const store of RECALL_STORES) {
+		const state = states[store] ?? "unknown";
+		if (state === "ok" || state === "degraded") stores.push(store);
+		else skipped.push({ store, reason: state });
+	}
+	return { stores, skipped };
+}
+
+/** Whether an answer missed a store that may come back. Such an answer must not be cached, or it would outlive the outage; an `unconfigured` store changes nothing until a restart. */
+export function skippedForOutage(skipped: RecallRoute["skipped"] | undefined): boolean {
+	return skipped?.some(({ reason }) => reason !== "unconfigured") === true;
 }

@@ -85,6 +85,32 @@ export type AnchorFailReason =
 	| "send-failed"
 	| "store-failed";
 
+/** The fabric subjects of one hour's outcome (XFD-66): anchored on devnet, or the attempt failed. */
+export const ANCHOR_SENT_SUBJECT = "fabric.ledger.anchor.sent";
+export const ANCHOR_FAILED_SUBJECT = "fabric.ledger.anchor.failed";
+
+/** The whole payload of an anchor envelope: the hour, its root, its event count and the transaction signature. Never event content or error text. */
+export type AnchorFabricPayload = {
+	hour: string;
+	/** The hour's recomputed root; null when its digest could not be computed. */
+	root: string | null;
+	count: number | null;
+	/** Null when no transaction signature is known for the hour. */
+	tx_sig: string | null;
+};
+
+/** Publishes one envelope. The entry point backs it with the NATS plane; absent (SUBSTRATE_NATS off) the job publishes nothing. */
+export type AnchorPublish = (subject: string, payload: AnchorFabricPayload, dedupeKey: string) => Promise<{ ok: boolean }>;
+
+/**
+ * The dedupe key is the hour root. A failure carries a `failed:` prefix because consumers apply a key once, for good: with the bare
+ * root on both, an hour that failed and anchored on the next tick would have its `sent` dropped as a repeat of its `failed`.
+ */
+export function anchorDedupeKey(outcome: "sent" | "failed", payload: AnchorFabricPayload): string {
+	const key = payload.root ?? payload.hour;
+	return outcome === "sent" ? key : `failed:${key}`;
+}
+
 export interface AnchorEnv {
 	rpcUrl: string;
 	keypairPath: string;
@@ -102,6 +128,8 @@ export interface AnchorDeps {
 	options?: AnchorCliOptions;
 	/** C12: called after a fresh hour anchors (never on adopt/alarm); a throw is logged and never fails the anchor. */
 	onAnchored?: (info: { periodStartIso: string; root: string; eventCount: number }) => Promise<void> | void;
+	/** XFD-66: publishes one envelope per hour that anchored or failed. A refused or thrown publish is logged and never changes the run. */
+	publish?: AnchorPublish | undefined;
 }
 
 /** What `anchor-run.ts` passes from its flags. */
@@ -493,6 +521,21 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 	const { greptime, substrate, runner, rpc, env } = deps;
 	const result: AnchorResult = { code: 0, anchored: 0, adopted: 0, failed: 0 };
 
+	// XFD-66: what is known of each hour so far, and the hours already announced. An hour is announced once, and only after its
+	// note is stored: a lost note is a `failed` envelope, never a `sent` one for an hour the job reports as failed.
+	const facts = new Map<string, Omit<AnchorFabricPayload, "hour">>();
+	const announced = new Set<string>();
+	const announce = async (outcome: "sent" | "failed", hour: string): Promise<void> => {
+		if (deps.publish === undefined || deps.options?.dryRun === true || announced.has(hour)) return;
+		announced.add(hour);
+		const { root = null, count = null, tx_sig = null } = facts.get(hour) ?? {};
+		const payload: AnchorFabricPayload = { hour, root, count, tx_sig };
+		const subject = outcome === "sent" ? ANCHOR_SENT_SUBJECT : ANCHOR_FAILED_SUBJECT;
+		const published = await deps.publish(subject, payload, anchorDedupeKey(outcome, payload)).catch(() => ({ ok: false }));
+		// Only a taken envelope stays announced: a refused publish leaves the hour announceable again on a later attempt in this run.
+		if (!published.ok) { announced.delete(hour); process.stderr.write(`[anchor] ${hour} ${subject} was not published (the anchor result stands)\n`); }
+	};
+
 	const failHour = async (periodStartIso: string, reason: AnchorFailReason): Promise<boolean> => {
 		// Reports one hour as failed, and whether its `anchor.failed` warning
 		// reached the store. A lost warning is itself a store failure: a
@@ -500,11 +543,15 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		// before the next send.
 		result.failed += 1;
 		result.code = 1;
+		// The note is offered to the store before the envelope, per the header rule; the envelope still publishes when the note is lost.
+		let warned = false;
 		try {
-			return await emitFailed(substrate, periodStartIso, reason);
+			warned = await emitFailed(substrate, periodStartIso, reason);
 		} catch {
-			return false;
+			warned = false;
 		}
+		await announce("failed", periodStartIso);
+		return warned;
 	};
 
 	let coverageMs: number | null;
@@ -653,6 +700,8 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			}
 		}
 		if (digest.root === null || digest.event_count === 0 || digest.memo === null) continue;
+		const known = { root: digest.root, count: digest.event_count, tx_sig: null };
+		facts.set(periodIso, known);
 
 		let verdict: AdoptVerdict;
 		try {
@@ -664,6 +713,7 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			return result;
 		}
 
+		if (verdict.kind !== "none") facts.set(periodIso, { ...known, tx_sig: verdict.signature });
 		if (verdict.kind === "alarm") {
 			// A `--period` re-run over an anchored hour keeps its row: the
 			// alarm is reported, never rewritten over the original.
@@ -698,17 +748,19 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 					return result;
 				}
 			}
-		const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
-		if (note?.stored !== true) {
-			// The store already failed one write: a later hour must not send
-			// a new transaction after that. Report and stop like the send path.
-			await failHour(periodIso, "store-failed");
-			process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
-			return result;
-		}
-		result.adopted += 1;
-		process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
-		continue;
+			const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
+			if (note?.stored !== true) {
+				// The store already failed one write: a later hour must not send
+				// a new transaction after that. Report (failed envelope via
+				// failHour, never sent) and stop like the send path.
+				await failHour(periodIso, "store-failed");
+				process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
+				return result;
+			}
+			await announce("sent", periodIso);
+			result.adopted += 1;
+			process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
+			continue;
 		}
 
 		// An anchored hour whose memo fell out of the listing window is left
@@ -795,6 +847,8 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			return result;
 		}
 
+		facts.set(periodIso, { ...known, tx_sig: signature });
+
 		let readBack: TransactionMemo | null;
 		try {
 			readBack = await rpc.transactionMemo(signature, "confirmed");
@@ -832,13 +886,15 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		}
 		// The row is written, so the transaction is never resent: a lost note
 		// is reported as store-failed instead, and the next sweep still skips
-		// this hour by its row.
+		// this hour by its row. The `sent` envelope waits for the note, so a
+		// lost note publishes `failed`, not a sent for a failed hour.
 		const note = await emitWritten(substrate, digest, signature, false).catch(() => null);
 		if (note?.stored !== true) {
 			await failHour(periodIso, "store-failed");
 			process.stderr.write(`[anchor] ${periodIso} anchored but the anchor note was not stored\n`);
 			return result;
 		}
+		await announce("sent", periodIso);
 		result.anchored += 1;
 		if (deps.onAnchored !== undefined) {
 			try {

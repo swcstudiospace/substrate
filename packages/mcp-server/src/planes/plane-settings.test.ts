@@ -26,3 +26,8 @@ describe("loadExtraPlaneSettings", () => {
 		expect(anyExtraPlane(s)).toBe(true);
 	});
 });
+
+test("Iceberg has no catalog yet: off and unset boot, anything else refuses naming the flag (XFD-68)", () => {
+	expect(() => loadExtraPlaneSettings({ SUBSTRATE_ICEBERG: "off" })).not.toThrow();
+	for (const mode of ["shadow", "enforce", "yes"]) expect(() => loadExtraPlaneSettings({ SUBSTRATE_ICEBERG: mode })).toThrow("SUBSTRATE_ICEBERG");
+});

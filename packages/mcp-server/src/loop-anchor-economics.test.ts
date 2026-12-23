@@ -15,6 +15,7 @@ import {
 	anchorBacklogAlarm,
 	anchorCost,
 	anchorEconomicsSection,
+	anchorGapAlert,
 	anchorLag,
 	type AnchorEconomicsState,
 } from "./loop-anchor-economics.ts";
@@ -138,5 +139,21 @@ describe("anchorEconomicsSection", () => {
 
 	test("a null view renders empty (fail-open)", () => {
 		expect(anchorEconomicsSection(null)).toBe("");
+	});
+});
+
+describe("anchorGapAlert (XFD-67)", () => {
+	const H = Date.UTC(2026, 11, 21, 9);
+	test("a newest anchor older than two hours is one alert that holds counts only", () => {
+		const alert = anchorGapAlert({ lagHours: 561, uncovered: 48, more: true }, H + 20 * 60_000);
+		expect(alert).toEqual({ subject: "fabric.alert.anchor.gap", dedupeKey: "anchor-gap:2026-11-28T00:00:00.000Z", payload: { gap_hours: 561, uncovered_hours: 48, more: true } });
+	});
+	test("the key names the gap, not its length, so a gap that grows is still one alert", () => {
+		const later = anchorGapAlert({ lagHours: 564, uncovered: 48, more: true }, H + 3 * 3_600_000);
+		expect(later?.dedupeKey).toBe("anchor-gap:2026-11-28T00:00:00.000Z");
+	});
+	test("two hours or less, or a ledger that was never anchored, is no gap", () => {
+		for (const lagHours of [0, 1, 2, null]) expect(anchorGapAlert({ lagHours, uncovered: 3, more: false }, H)).toBeNull();
+		expect(anchorGapAlert({ lagHours: 3, uncovered: 0, more: false }, H)).not.toBeNull();
 	});
 });

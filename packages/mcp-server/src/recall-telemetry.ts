@@ -16,7 +16,7 @@ export const RECALL_TELEMETRY_TOPIC = "fabric-telemetry.recall";
 export const RECALL_EVENTS_TABLE = "substrate_recall_events";
 export const RECALL_TELEMETRY_GROUP = "substrate-recall-telemetry";
 
-/** Applied by the operator (the plane never runs DDL): see docs/runbooks/clickhouse-telemetry.md. */
+/** Applied by the operator (the plane never runs DDL), as migration `0001` of `clickhouse-migrations.ts`: see docs/runbooks/clickhouse-telemetry.md. */
 export const RECALL_EVENTS_DDL = `CREATE TABLE IF NOT EXISTS ${RECALL_EVENTS_TABLE} (
 	event_id String,
 	at DateTime64(3, 'UTC'),
