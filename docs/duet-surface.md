@@ -49,3 +49,23 @@ The token file is readable by every process under that account, so any of them
 can use whatever grant Duet holds. Session
 bindings separate sessions, not processes; see
 [live-steering.md](live-steering.md).
+
+## Show the host's agents in Duet
+
+Duet can steer only live sessions, and each agent needs its own surface token to
+open one. As root, from the same root-owned clone:
+
+```bash
+sudo /root/substrate-duet/infra/vps/enable-agents.sh                  # omp, claude-code and codex
+sudo /root/substrate-duet/infra/vps/enable-agents.sh claude-code omp  # only these
+```
+
+For each surface it reuses the server's token when there is one, mints one
+otherwise, and writes it to the agent account's
+`~/.config/substrate/<surface>.token` (mode 0600). A token that carries operator
+powers is skipped. `substrate-mcp` restarts only when a setting changed. The hooks
+that open and renew the sessions ship in gsd-pstack
+(`omp-plugin/scripts/agent_live_install.py`).
+
+To revoke one, delete its `SUBSTRATE_TOKEN_<SURFACE>` line from
+`/etc/substrate/substrate.env`, restart `substrate-mcp` and delete the token file.
