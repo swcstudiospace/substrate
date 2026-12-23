@@ -108,9 +108,9 @@ describe("the embedded view needs the API's own identity", () => {
 		const { url } = await start(twin().env);
 		const response = await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, ...BEARER } });
 		expect([response.status, await response.json()]).toEqual([409, { outcome: "nats-off" }]);
-		// An ordinary authenticated surface suffices for the alert; the view stays operator-only.
+		// An ordinary authenticated surface suffices for both routes.
 		expect((await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(409);
-		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(403);
+		expect((await fetch(`${url}/superset/view?dashboard=ledger`, { headers: { authorization: `Bearer ${HERMES_TOKEN}` } })).status).toBe(200);
 	});
 });
 
@@ -122,10 +122,10 @@ describe("the embedded view's iframe src", () => {
 			expect(() => renderView({ ...view, embedUrl })).toThrow();
 		}
 		const door = { plane: { guestView: async () => ({ ok: true as const, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
-		expect([ (await viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
-		// A non-operator and an `anonymous` caller are refused by the route itself.
-		expect((await viewRoute(door, { surface: "hermes", isOperator: false }, "ledger", "nonce")).status).toBe(403);
-		expect((await viewRoute(door, { surface: "anonymous", isOperator: false }, "ledger", "nonce")).status).toBe(401);
+		expect([ (await viewRoute(door, { surface: "omp" }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp" }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
+		// The route itself refuses a caller with no authenticated surface.
+		expect((await viewRoute(door, { surface: "anonymous" }, "ledger", "nonce")).status).toBe(401);
+		expect((await viewRoute(door, { surface: null }, "ledger", "nonce")).status).toBe(401);
 	});
 
 	test("quotes and spaces in an https embed URL, and a hostile nonce, cannot break out of their attributes", () => {
