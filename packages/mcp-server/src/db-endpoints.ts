@@ -123,15 +123,18 @@ export function pgRedirectTargetsLoopback(url: string): boolean {
 	return authority.length > 0 && authority.every((host) => isLoopbackHost(host));
 }
 
+/** Every TLS mode a Postgres URL names, lower-cased, under the spellings drivers accept. */
+export function pgSslModes(url: URL): string[] {
+	return [...url.searchParams.entries()].filter(([name]) => PG_SSLMODE_NAMES.has(name.toLowerCase())).map(([, value]) => value.toLowerCase());
+}
+
 /** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. The one TLS predicate every caller shares. */
 export function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
 	// libpq and many drivers accept exactly `sslmode`/`ssl-mode`/`ssl_mode` and case-insensitive names/values (`VERIFY-FULL`), and a proxy pooler may be the consumer, so match those spellings exactly instead of trusting only Bun's. A looser spelling (extra `-`/`_` anywhere) is a parameter the driver ignores, so it must not count as TLS. Conflicting duplicates still do not count.
-	const modes = [...url.searchParams.entries()]
-		.filter(([name]) => PG_SSLMODE_NAMES.has(name.toLowerCase()))
-		.map(([, value]) => value.toLowerCase());
+	const modes = pgSslModes(url);
 	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }
 

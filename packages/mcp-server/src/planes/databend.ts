@@ -344,7 +344,8 @@ const MAX_ERROR_CHAIN_NODES = 1000;
 
 /** The specific fetch redirect refusal (`redirect: "error"`), by code/name or exact refusal wording — never any message merely containing "redirect". */
 function isFetchRedirectRefusal(err: Error): boolean {
-	if (errorCode(err) === "ERR_FETCH_REDIRECT" || err.name === "ERR_FETCH_REDIRECT") return true;
+	// Bun reports the refusal as code `UnexpectedRedirect`; undici as `ERR_FETCH_REDIRECT` or one of the messages below.
+	if (errorCode(err) === "UnexpectedRedirect" || errorCode(err) === "ERR_FETCH_REDIRECT" || err.name === "ERR_FETCH_REDIRECT") return true;
 	const message = err.message.trim().toLowerCase();
 	return message === "fetch redirect mode is set to error" || message === "redirect mode is error" || message === "redirect mode is set to error" || message === "fetch redirect mode is set to 'error'" || message === "redirect mode is set to 'error'";
 }
@@ -355,12 +356,12 @@ function errorChain(cause: unknown): Error[] {
 	const chain: Error[] = [];
 	const queue: { node: Error; depth: number }[] = [];
 	const enqueue = (node: unknown, depth: number): void => {
-		if (!(node instanceof Error) || seen.has(node) || depth > MAX_ERROR_CHAIN_DEPTH || chain.length + queue.length >= MAX_ERROR_CHAIN_NODES) return;
+		if (!(node instanceof Error) || seen.has(node) || depth > MAX_ERROR_CHAIN_DEPTH || queue.length >= MAX_ERROR_CHAIN_NODES) return;
 		seen.add(node);
 		queue.push({ node, depth });
 	};
 	enqueue(cause, 0);
-	for (let head = 0; head < queue.length && chain.length < MAX_ERROR_CHAIN_NODES; head += 1) {
+	for (let head = 0; head < queue.length; head += 1) {
 		const { node, depth } = queue[head] as { node: Error; depth: number };
 		chain.push(node);
 		enqueue((node as { cause?: unknown }).cause, depth + 1);

@@ -2,6 +2,14 @@
 
 Shipped changes, newest first. Each entry names the switch or command an operator uses. Commit hashes give the detail.
 
+## 2026-12-24
+
+### Stricter hosted endpoints (SWC-673, breaking for some configurations)
+
+- `SUBSTRATE_INDEX_CLOUD_URL` on a hosted host needs `sslmode=verify-full`. `require` and `verify-ca` now refuse boot.
+- A plaintext `TEI_URL` or Anda URL under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES` now refuses boot in every endpoint policy. Use `https`, or take the host out of the list.
+- Databend queries fail with `bad-response` on a redirect. Point `DATABEND_URL` at the final endpoint.
+
 ## 2026-11-14
 
 ### Claim refused while a prerequisite is open (SPE-5717)

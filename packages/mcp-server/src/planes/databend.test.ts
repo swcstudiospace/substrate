@@ -84,6 +84,32 @@ function sqlOf(call: Call): string {
 }
 
 describe("probe", () => {
+	test("a real redirect refused by the runtime's own fetch is bad-response, and the target is never asked", async () => {
+		let followed = 0;
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch: (request) => {
+				if (new URL(request.url).pathname === "/elsewhere") followed += 1;
+				return new Response("", { status: 307, headers: { location: "/elsewhere" } });
+			},
+		});
+		try {
+			const client = createDatabendClient({ ...CONFIG, url: `http://127.0.0.1:${server.port}` }, {});
+			expect(await client.probe()).toEqual({ ok: false, reason: "bad-response" });
+			expect(followed).toBe(0);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("a signal behind many sibling errors is still found inside the node cap", async () => {
+		const siblings = Array.from({ length: 700 }, () => new Error("connect failed"));
+		const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+		const fake = fakeDatabend([new AggregateError([...siblings, timeout], "fetch failed")]);
+		expect(await clientFor(CONFIG, fake.fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
+	});
+
 	test("ok: version and latency are answered, cached for the snapshot, and sent with Basic auth", async () => {
 		const fake = fakeDatabend([queryResponse(["version"], [["1.2.881"]])]);
 		const { client } = clientFor(CONFIG, fake.fetch);

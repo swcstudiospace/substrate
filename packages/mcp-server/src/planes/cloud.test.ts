@@ -129,6 +129,15 @@ describe("boot settings", () => {
 		expect(message({ DATABEND_CLOUD_URL: `http://${SENTINEL.host}.${SUFFIX}`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_DATABEND: "shadow" })).not.toContain(SENTINEL.host);
 	});
 
+	test("a plaintext TEI or Anda URL under a listed suffix refuses boot even in warn mode, without naming the host", () => {
+		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
+		for (const variable of ["TEI_URL", "ANDA_NEXUS_URL"]) {
+			const refusal = message({ ...env, [variable]: `http://${SENTINEL.host}.${SUFFIX}:8080` });
+			expect(refusal).toContain(`${variable} is a plaintext URL`);
+			expect(refusal).not.toContain(SENTINEL.host);
+		}
+	});
+
 	test("under a listed suffix plaintext refuses boot, and so does an authoritative store, in warn mode too", () => {
 		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
 		expect(message({ ...env, DRAGONFLY_URL: `redis://x.${SUFFIX}:6379` })).toContain("DRAGONFLY_URL is a plaintext URL");
