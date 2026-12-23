@@ -1,0 +1,16 @@
+slice_name: Failed sync writes per day
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - failures
+  groupby:
+    - source
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: c4505c08-d801-53aa-8e3e-0655896824c4
+dataset_uuid: "75daa632-91f6-5b75-aa3a-f6e5204a7270"
+version: "1.0.0"

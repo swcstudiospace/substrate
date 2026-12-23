@@ -20,6 +20,7 @@
  */
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { DrainReport, FabricOutbox, Publish } from "../fabric-outbox.ts";
+import type { PlaneCallObserver } from "./plane-kit.ts";
 import { jetstream, jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
 import { type EnsureStreamResult, ensureFabricStreamTemplate, jetStreamStreamAdmin } from "./nats-stream.ts";
 import type { OutboxShedGate } from "../fabric/outbox-shed.ts";
@@ -138,6 +139,7 @@ export interface NatsPlaneOptions {
 	/** Consecutive failures that open the breaker, and how long it stays open. */
 	breaker?: { failureThreshold?: number; openMs?: number };
 	now?: () => number;
+	observe?: PlaneCallObserver | undefined;
 }
 
 /** Parses the SUBSTRATE_NATS flag: case- and space-insensitive; unset or blank is off; anything else throws. */
@@ -233,7 +235,10 @@ export class NatsPlane {
 	private failed = 0;
 	private skipped = 0;
 
+	private readonly observe: PlaneCallObserver | null;
+
 	constructor(options: NatsPlaneOptions) {
+		this.observe = options.observe ?? null;
 		this.mode = options.mode;
 		this.port = options.port;
 		this.deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
@@ -254,6 +259,7 @@ export class NatsPlane {
 		}
 		const body = JSON.stringify(payload);
 		const result = await this.call(
+			"publish",
 			() => this.port.publish({ subject, payload: body, msgId: options.dedupeKey }),
 			this.deadlineMs,
 		);
@@ -278,7 +284,7 @@ export class NatsPlane {
 		// server-side wait to hand back a partial batch; without the grace a short batch always lost the race and read as a timeout.
 		// `call` is bounded by the explicit `ms` argument it is given (timeoutMs + grace here), never by the plane's
 		// publish/probe `deadlineMs`, so the grace is a race guard on the broker's own wait, not a second deadline stack.
-		const result = await this.call(() => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
+		const result = await this.call("pull", () => this.port.pull(consumer, batch, timeoutMs), timeoutMs + NATS_PULL_GRACE_MS);
 		if (result.ok) return { ok: true, outcome: "pulled", messages: result.value };
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
@@ -298,9 +304,12 @@ export class NatsPlane {
 		if (this.mode === "off") return { ok: false, outcome: "skipped", reason: "off" };
 		if (!this.breaker.allow()) {
 			this.failed += 1;
+			this.observe?.({ plane: "nats", op: "probe", outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
+		const started = performance.now();
 		const settled = await bounded(() => this.port.probe(), this.deadlineMs);
+		this.observe?.({ plane: "nats", op: "probe", outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
@@ -333,12 +342,15 @@ export class NatsPlane {
 	}
 
 	/** Runs one port call under the breaker and the deadline, and records its outcome. */
-	private async call<T>(work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
+	private async call<T>(op: "publish" | "pull", work: () => Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; reason: NatsFailure }> {
 		if (!this.breaker.allow()) {
 			this.failed += 1;
+			this.observe?.({ plane: "nats", op, outcome: "open", durationMs: 0 });
 			return { ok: false, reason: "breaker-open" };
 		}
+		const started = performance.now();
 		const settled = await bounded(work, ms);
+		this.observe?.({ plane: "nats", op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
@@ -538,6 +550,7 @@ export async function startNatsPlane(options: {
 	servers: string | string[] | null;
 	deadlineMs?: number | undefined;
 	dial?: ((servers: string | string[]) => Promise<NatsConnection>) | undefined;
+	observe?: PlaneCallObserver | undefined;
 	streamMaxBytes?: number | undefined;
 	stream?: string | undefined;
 }): Promise<NatsPlane | null> {
@@ -546,7 +559,7 @@ export async function startNatsPlane(options: {
 	const deadlineMs = options.deadlineMs ?? NATS_DEFAULT_DEADLINE_MS;
 	try {
 		const port = await connectNatsPort({ servers: options.servers, deadlineMs, dial: options.dial, streamMaxBytes: options.streamMaxBytes, stream: options.stream });
-		return new NatsPlane({ mode: options.mode, port, deadlineMs });
+		return new NatsPlane({ mode: options.mode, port, deadlineMs, observe: options.observe });
 	} catch (cause) {
 		if (cause instanceof NatsConnectError) return null;
 		throw cause;

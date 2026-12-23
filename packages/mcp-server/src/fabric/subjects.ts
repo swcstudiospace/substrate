@@ -50,6 +50,7 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.ledger.event.", class: "authoritative", legacy: false, summary: "a ledger event, by kind" },
 	{ subject: "fabric.learn.prefetch", class: "derived", legacy: true, summary: "a recall prefetch hint" },
 	{ subject: "fabric.recall.feedback", class: "derived", legacy: true, summary: "recall feedback from a surface" },
+	{ subject: "fabric.alert.superset.fired", class: "derived", legacy: false, summary: "a fired Superset alert, numbers only" },
 	{ subject: "fabric.ledger.anchor.sent", class: "derived", legacy: false, summary: "an hour was anchored on devnet; rebuildable from the anchor store" },
 	{ subject: "fabric.ledger.anchor.failed", class: "derived", legacy: false, summary: "an hour's anchor attempt failed, with a closed reason" },
 	{ subject: "fabric.anda.decision.ledgered", class: "derived", legacy: false, summary: "a decision was read back from devnet" },

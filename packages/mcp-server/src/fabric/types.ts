@@ -141,6 +141,8 @@ export interface FabricStatus {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5): last verified period and age. Absent when not gathered. */
 	archive?: ArchiveStatusRow;
+	/** Per-plane sync lag against its freshness budget (XFD-32), one row per configured derived plane. Absent when none is. */
+	lag?: PlaneLagRow[];
 	/** The R2 operation row (XFD-19). Absent while `SUBSTRATE_R2_BUDGET_ALERT` is off. */
 	r2?: R2StatusRow;
 	/** The devnet anchor row (XFD-67): the gap in hours since the newest anchored hour. Absent when the anchors table was not read. */
@@ -228,6 +230,8 @@ export interface FabricFacts {
 	analytics?: AnalyticsStats | undefined;
 	/** The archive row (v1.17 MF5), built from the last verified period at gather time. Absent when no source was gathered: no `archive` row is served. */
 	archive?: ArchiveStatusRow;
+	/** The per-plane lag rows (XFD-32). Absent when no derived plane is configured. */
+	lag?: PlaneLagRow[];
 	/** The R2 operation row (XFD-19). Absent while its flag is off. */
 	r2?: R2StatusRow;
 	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */

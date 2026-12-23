@@ -7,6 +7,8 @@
  * deadline and a breaker; a plane client never rejects on a transport fault (it settles to a closed outcome).
  */
 
+import type { PlaneCallSample } from "@substrate/observability";
+
 export const PLANE_MODES = ["off", "shadow", "enforce"] as const;
 export type PlaneMode = (typeof PLANE_MODES)[number];
 
@@ -152,6 +154,9 @@ export function parsePlaneUrl(flag: string, raw: string | undefined): string {
 	throw new PlaneConfigError(`${flag} must be an https:// URL, or an http:// URL with a loopback host`);
 }
 
+/** One finished call: the plane, the label its method fixed, and how it ended. Never a payload, key, URL or error text. */
+export type PlaneCallObserver = (sample: PlaneCallSample) => void;
+
 /** What a plane call settles to. `skipped` means the plane is off and the port was not touched. */
 export type PlaneCallResult<T> =
 	| { ok: true; value: T }
@@ -168,6 +173,7 @@ export interface PlaneCoreOptions {
 	deadlineMs?: number | undefined;
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
+	observe?: PlaneCallObserver | undefined;
 }
 
 /** A caller passed an argument the plane can never send (empty key, size outside its range). Thrown before any mode check. */
@@ -190,6 +196,7 @@ export class PlaneCore implements DataPlane {
 	private readonly breaker: PlaneBreaker;
 	private readonly probePort: () => Promise<void>;
 	private readonly closePort: () => Promise<void>;
+	private readonly observe: PlaneCallObserver | null;
 	private probeOutcome: "ok" | "failed" | null = null;
 	private lastCall: "ok" | "failed" | null = null;
 	private succeeded = 0;
@@ -204,19 +211,23 @@ export class PlaneCore implements DataPlane {
 		this.breaker = new PlaneBreaker(options.breaker ?? {}, options.now ?? Date.now);
 		this.probePort = options.probePort;
 		this.closePort = options.closePort;
+		this.observe = options.observe ?? null;
 	}
 
-	/** Runs one port call under the mode, the breaker and the deadline, and records its outcome. */
-	protected async run<T>(work: () => Promise<T>, ms: number = this.deadlineMs): Promise<PlaneCallResult<T>> {
+	/** Runs one port call under the mode, the breaker and the deadline, and records its outcome. `op` is a fixed label for the span, never a caller's value. */
+	protected async run<T>(work: () => Promise<T>, ms: number = this.deadlineMs, op = "call"): Promise<PlaneCallResult<T>> {
 		if (this.mode === "off") {
 			this.skipped += 1;
 			return { ok: false, outcome: "skipped", reason: "off" };
 		}
 		if (!this.breaker.allow()) {
 			this.failed += 1;
+			this.observe?.({ plane: this.name, op, outcome: "open", durationMs: 0 });
 			return { ok: false, outcome: "failed", reason: "breaker-open" };
 		}
+		const started = performance.now();
 		const settled = await bounded(work, ms);
+		this.observe?.({ plane: this.name, op, outcome: settled.ok ? "ok" : settled.reason, durationMs: performance.now() - started });
 		if (settled.ok) {
 			this.breaker.onSuccess();
 			this.lastCall = "ok";
@@ -230,7 +241,7 @@ export class PlaneCore implements DataPlane {
 	}
 
 	async probe(): Promise<PlaneProbeResult> {
-		const result = await this.run(this.probePort);
+		const result = await this.run(this.probePort, undefined, "probe");
 		if (result.ok) {
 			this.probeOutcome = "ok";
 			return { ok: true, outcome: "probed" };

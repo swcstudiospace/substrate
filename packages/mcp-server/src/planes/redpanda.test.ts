@@ -58,6 +58,19 @@ describe("RedpandaPlane", () => {
 		expect(r.ok).toBe(false);
 		expect(port.committed.size).toBe(0);
 	});
+	test("a failed publish stays the last publish after a successful probe and poll", async () => {
+		const { port, plane } = mk();
+		expect(plane.lastPublish()).toBeNull();
+		await plane.publish("fabric-x", rec("a", 1));
+		expect(plane.lastPublish()).toBe("ok");
+		port.failNext();
+		await plane.publish("fabric-x", rec("a", 2));
+		expect(plane.lastPublish()).toBe("failed");
+		await plane.probe();
+		await plane.poll("g", ["fabric-x"], 10, 10);
+		expect(plane.snapshot().lastCall).toBe("ok");
+		expect(plane.lastPublish()).toBe("failed");
+	});
 	test("hang is a timeout and a fault never rejects", async () => {
 		const { port, plane } = mk();
 		port.hangNext();

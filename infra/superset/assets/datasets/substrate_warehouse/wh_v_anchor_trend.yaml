@@ -1,0 +1,33 @@
+table_name: wh_v_anchor_trend
+description: "Anchored hours and events per day."
+main_dttm_col: day
+schema: substrate_warehouse
+uuid: "1434e877-48c1-5e35-82e7-2ff39263c555"
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: day
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: anchor_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: tx_present_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: ingested_event_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: anchored_hours
+    expression: "sum(anchor_count)"
+  - metric_name: anchored_events
+    expression: "sum(ingested_event_count)"

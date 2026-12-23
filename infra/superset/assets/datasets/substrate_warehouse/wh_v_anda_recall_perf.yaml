@@ -1,0 +1,40 @@
+table_name: wh_v_anda_recall_perf
+description: "Recall latency and hits per day."
+main_dttm_col: day
+schema: substrate_warehouse
+uuid: f6175bb6-dbf9-54b0-aabe-46ddbf9ba8f8
+database_uuid: c642dfdc-13d3-519c-9009-2afdf7b7c6d4
+version: "1.0.0"
+columns:
+  - column_name: day
+    type: TIMESTAMP
+    is_dttm: true
+    groupby: true
+    filterable: true
+  - column_name: run_count
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: avg_latency_ms
+    type: DOUBLE
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: max_latency_ms
+    type: BIGINT
+    is_dttm: false
+    groupby: true
+    filterable: true
+  - column_name: avg_hit_count
+    type: DOUBLE
+    is_dttm: false
+    groupby: true
+    filterable: true
+metrics:
+  - metric_name: avg_latency
+    expression: "avg(avg_latency_ms)"
+  - metric_name: max_latency
+    expression: "max(max_latency_ms)"
+  - metric_name: runs
+    expression: "sum(run_count)"

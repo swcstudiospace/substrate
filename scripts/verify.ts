@@ -170,6 +170,7 @@ export function parseLintCounts(output: string): LintCounts {
 export const SKIP_GATE_ENV_VARS: readonly string[] = [
 	"SUBSTRATE_TEST_PG_URL",
 	"SUBSTRATE_TEST_NATS_URL",
+	"SUBSTRATE_TEST_SUPERSET",
 	"SUBSTRATE_TEST_QDRANT_URL",
 	"SUBSTRATE_TEST_CLICKHOUSE_URL",
 	"SUBSTRATE_TEST_REDPANDA_PROXY_URL",

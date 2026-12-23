@@ -24,6 +24,7 @@ Notion and Linear stay the source of truth for intent; GitHub for the change. Ca
 | Qdrant (derived) | `planes/qdrant.ts` | `SUBSTRATE_QDRANT`, `SUBSTRATE_QDRANT_URL` | Implemented default-off; live promotion pending |
 | Redpanda (derived CDC) | `planes/redpanda.ts` | `SUBSTRATE_REDPANDA`, `SUBSTRATE_REDPANDA_PROXY_URL` | Implemented default-off; live promotion pending |
 | ClickHouse (derived analytics) | `planes/clickhouse.ts` | `SUBSTRATE_CLICKHOUSE`, `SUBSTRATE_CLICKHOUSE_URL` | Implemented default-off; live promotion pending |
+| Superset (read-only ops views over the warehouse) | `planes/superset.ts`, `infra/superset` | `SUBSTRATE_SUPERSET`, `SUBSTRATE_SUPERSET_URL` | Implemented default-off; not deployed ([runbook](runbooks/superset-twin.md)) |
 | Iceberg on R2 (derived archive tables) | `planes/iceberg.ts`, `r2.ts` | `SUBSTRATE_ICEBERG`, `SUBSTRATE_ICEBERG_CATALOG_URL`, `SUBSTRATE_R2_ENDPOINT` | Implemented default-off; no account or bucket exists |
 
 ## The six services and where they live

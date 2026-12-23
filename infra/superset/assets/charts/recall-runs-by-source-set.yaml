@@ -1,0 +1,16 @@
+slice_name: Recall runs by source set
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - runs
+  groupby:
+    - sources_used
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: "13de2624-9979-5fb1-a90e-5adef103bb48"
+dataset_uuid: "4692da72-983d-5942-a615-e8fdabf46813"
+version: "1.0.0"

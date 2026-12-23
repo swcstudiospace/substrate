@@ -5,7 +5,7 @@
  *
  * Off (`SUBSTRATE_CLICKHOUSE` unset or `off`) opens nothing and sends nothing.
  */
-import { FakeGate, PlaneArgumentError, PlaneCore, type PlaneCallResult, type PlaneBreakerSettings, type PlaneMode, parsePlaneMode, parsePlaneUrl, type FakePortHooks } from "./plane-kit.ts";
+import { FakeGate, PlaneArgumentError, PlaneCore, type PlaneCallObserver, type PlaneCallResult, type PlaneBreakerSettings, type PlaneMode, parsePlaneMode, parsePlaneUrl, type FakePortHooks } from "./plane-kit.ts";
 
 /** The hard ceiling on one HTTP request. Above any plane deadline or poll timeout; it only bounds a hung connection. */
 const HTTP_ABORT_MS = 30_000;
@@ -116,6 +116,7 @@ export interface ClickHousePlaneOptions {
 	deadlineMs?: number | undefined;
 	breaker?: PlaneBreakerSettings | undefined;
 	now?: (() => number) | undefined;
+	observe?: PlaneCallObserver | undefined;
 	tablePrefix?: string | undefined;
 	maxResultRows?: number | undefined;
 	maxExecutionSeconds?: number | undefined;
@@ -127,7 +128,7 @@ export class ClickHousePlane extends PlaneCore {
 	private readonly limits: ClickHouseQueryLimits;
 
 	constructor(options: ClickHousePlaneOptions) {
-		super({ name: "clickhouse", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now });
+		super({ name: "clickhouse", mode: options.mode, probePort: () => options.port.probe(), closePort: () => options.port.close(), deadlineMs: options.deadlineMs, breaker: options.breaker, now: options.now, observe: options.observe });
 		this.port = options.port;
 		this.prefix = options.tablePrefix ?? CLICKHOUSE_TABLE_PREFIX;
 		this.limits = {
@@ -143,13 +144,13 @@ export class ClickHousePlane extends PlaneCore {
 			if (rows.length === 0) return 0;
 			await this.port.insert(table, rows);
 			return rows.length;
-		});
+		}, undefined, "insert");
 	}
 
 	/** Runs one guarded read-only statement. */
 	async query(sql: string, params: Readonly<Record<string, string | number>> = {}): Promise<PlaneCallResult<Record<string, unknown>[]>> {
 		assertReadOnlyStatement(sql);
-		return this.run(async () => (await this.port.query(sql, params, this.limits)).slice(0, this.limits.maxResultRows), (this.limits.maxExecutionSeconds + 1) * 1000);
+		return this.run(async () => (await this.port.query(sql, params, this.limits)).slice(0, this.limits.maxResultRows), (this.limits.maxExecutionSeconds + 1) * 1000, "query");
 	}
 }
 
@@ -294,8 +295,8 @@ export function createClickHousePort(url: string, auth: { user?: string | undefi
 }
 
 /** Builds the plane from flag values. Returns null when off: nothing is constructed and nothing is opened. */
-export async function startClickHousePlane(options: { mode: ClickHouseMode; url: string | undefined; user?: string | undefined; password?: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined}): Promise<ClickHousePlane | null> {
+export async function startClickHousePlane(options: { mode: ClickHouseMode; url: string | undefined; user?: string | undefined; password?: string | undefined; fetchImpl?: typeof fetch | undefined; deadlineMs?: number | undefined; observe?: PlaneCallObserver | undefined }): Promise<ClickHousePlane | null> {
 	if (options.mode === "off") return null;
 	const url = parsePlaneUrl("SUBSTRATE_CLICKHOUSE_URL", options.url);
-	return new ClickHousePlane({ mode: options.mode, port: createClickHousePort(url, { user: options.user, password: options.password }, options.fetchImpl), deadlineMs: options.deadlineMs });
+	return new ClickHousePlane({ mode: options.mode, port: createClickHousePort(url, { user: options.user, password: options.password }, options.fetchImpl), deadlineMs: options.deadlineMs, observe: options.observe });
 }

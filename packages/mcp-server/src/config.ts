@@ -10,10 +10,11 @@ import { type CognitionSettings, loadCognitionSettings } from "./cognition-setti
 import { parseMemoryQuota } from "./memory-quota.ts";
 import { PlaneConfigError } from "./planes/plane-kit.ts";
 import { loadCloudPlaneSettings, type CloudPlaneSettings } from "./planes/cloud-settings.ts";
-import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
+import { loadSupersetSettings, type SupersetSettings } from "./planes/superset.ts";
+import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
 import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
@@ -1227,6 +1228,8 @@ subgraphLibrary: boolean;
 	// phase-F15:end
 	/** v1.18 phase 119: the Qdrant, Redpanda and ClickHouse planes and their toggles. All off by default. */
 	extraPlanes: ExtraPlaneSettings;
+	/** `SUBSTRATE_SUPERSET=on` (v1.19 phase 133): the read-only Superset twin, or null while off. */
+	superset: SupersetSettings | null;
 	/** The hosted read copies (v1.19 phase 131): the index copy and the warehouse twin. Both off by default. */
 	cloudPlanes: CloudPlaneSettings;
 	/** v1.18 phase 120: the recall intelligence switches. All off by default. */
@@ -2095,6 +2098,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		corpus: loadCorpusSettings(env),
 		fabricDataplane: loadFabricDataplaneSettings(env),
 		extraPlanes: loadExtraPlaneSettingsForBoot(env),
+		superset: loadSupersetSettingsForBoot(env),
 		cloudPlanes: loadCloudPlaneSettingsForBoot(env, dbEndpoints.cloudSuffixes),
 		recallEnhance: loadRecallEnhanceSettingsForBoot(env),
 		cognition: loadCognitionSettingsForBoot(env),
@@ -2572,6 +2576,16 @@ function loadGpcSettingsForBoot(env: Record<string, string | undefined>): GpcSet
 function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>): ExtraPlaneSettings {
 	try {
 		return loadExtraPlaneSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+/** The Superset settings; on without a URL, user or password refuses boot, naming the variable only. */
+function loadSupersetSettingsForBoot(env: Record<string, string | undefined>): SupersetSettings | null {
+	try {
+		return loadSupersetSettings(env);
 	} catch (cause) {
 		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
 		throw cause;

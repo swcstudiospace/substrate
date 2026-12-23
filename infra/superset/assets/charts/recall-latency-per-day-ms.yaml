@@ -1,0 +1,16 @@
+slice_name: "Recall latency per day (ms)"
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - avg_latency
+    - max_latency
+  groupby: []
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: e1fa7ab0-6650-51ce-81d1-bf0d56b7337f
+dataset_uuid: f6175bb6-dbf9-54b0-aabe-46ddbf9ba8f8
+version: "1.0.0"

@@ -1,0 +1,16 @@
+slice_name: Decisions and ledgered decisions per day
+viz_type: echarts_timeseries_line
+params:
+  viz_type: echarts_timeseries_line
+  x_axis: day
+  time_grain_sqla: null
+  metrics:
+    - decisions
+    - ledgered
+  groupby: []
+  row_limit: 1000
+  show_legend: true
+  rich_tooltip: true
+uuid: e0e92e30-7629-57d6-8c10-ba9617242b73
+dataset_uuid: "1bf95298-cd7a-5ad2-a3b8-9bf0cdc8832c"
+version: "1.0.0"

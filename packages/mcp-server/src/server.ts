@@ -37,7 +37,8 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/sdk/types.js";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { alertRoute, viewRoute } from "./superset/routes.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { auditMode } from "@substrate/audit";
 import { MAX_NEARDUP_ITEMS, MAX_NEARDUP_TEXT_CHARS } from "@substrate/corpus";
@@ -56,6 +57,7 @@ import {
 	type ForecastRow,
 	forecastRow,
 	loadBurnThresholds,
+	runInSpanScope,
 	safeCorrelationId,
 } from "@substrate/observability";
 import {
@@ -332,6 +334,7 @@ const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost:
 /** POST routes whose body is parsed as JSON. Any other media type is refused with 415. */
 const JSON_BODY_ROUTES: Record<string, true> = {
 	"/evidence": true,
+	"/superset/alert": true,
 	"/brief": true,
 	"/events": true,
 	"/events/query": true,
@@ -881,7 +884,9 @@ export function createHttpServer(
 	const longPolls = new LongPollSlots();
 	// The configured public origin, parsed once. When it does not parse, only loopback is answered.
 	const publicOrigin = parsePublicOrigin(config.publicOrigin);
-	const server = createServer(async (req, res) => {
+	// XFD-41: a scope per request, so the plane calls it makes are children of its span.
+	const server = createServer((req, res) => void runInSpanScope(() => handleRequest(req, res)));
+	async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		// A malformed Host or request target is the caller's error: a 400, not a throw out of this async listener,
 		// which used to take the process down. A Host that is neither loopback on the bound port nor the public
 		// origin's host is a 421 (DNS rebinding); an Origin that is neither is a 403.
@@ -1122,7 +1127,9 @@ export function createHttpServer(
 				// until a dataset has data. A read: nothing is settled or written here.
 				// The Hindsight per-bank gauges (uplift-4 S5) ride in the same key. The outbox gauges are in
 				// the snapshot below: the call refreshes them first, from in-process state, with no plane call.
+				// The plane gauges (XFD-42) are refreshed the same way, from bounded reads; with no OTLP metrics endpoint there are none.
 				const bankGauges = substrate.hindsightGauges();
+				await observability.refreshPlaneGauges();
 				const gauges = [...freshnessGauges(await substrate.evaluateDocsFreshness().catch(() => [])), ...bankGauges];
 				sendJson(res, 200, {
 					startedAt: new Date(observability.startedAt).toISOString(),
@@ -1241,6 +1248,18 @@ export function createHttpServer(
 					forecast,
 					history: observability.history(),
 				});
+				return;
+			}
+
+			// v1.19 phase 133: the Superset alert webhook (XFD-48) and the embedded ops view (XFD-49). 404 while SUBSTRATE_SUPERSET is off.
+			if (req.method === "POST" && url.pathname === "/superset/alert") {
+				const answer = await alertRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, () => readBody(req));
+				send(res, answer.status, answer.body, answer.contentType, answer.headers);
+				return;
+			}
+			if (req.method === "GET" && url.pathname === "/superset/view") {
+				const answer = await viewRoute({ plane: substrate.superset, alerts: substrate.supersetAlerts }, caller, url.searchParams.get("dashboard"), randomBytes(16).toString("base64"));
+				send(res, answer.status, answer.body, answer.contentType, answer.headers);
 				return;
 			}
 
@@ -2724,7 +2743,7 @@ export function createHttpServer(
 			);
 			if (!res.headersSent) sendJson(res, 500, { error: "internal error", correlation_id: correlationId });
 		}
-	});
+	}
 	// These bound how long a request may take to arrive, not how long a response may run. There is no connection
 	// cap: `/events/stream` holds its connection open by design.
 	server.headersTimeout = HEADERS_TIMEOUT_MS;
