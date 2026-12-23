@@ -81,19 +81,22 @@
  *
  *   bun scripts/databend-sync.ts [--target=local|cloud] [--source=files|memory|events|graph|anda|hindsight|cache|dlq|all] [--dry-run] [--limit=N] [--prune-older-than-days=N] [--apply]
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, relative, basename } from "node:path";
 import { readAndaDecisionsSource, readAndaFsmSnapshotSource, readAndaFormationDeadSource, readAndaFormationSource, readAndaRecallRunsSource, readAndaRelationsSource, readAllPages, readAndaSettlementsSource, readAnchorsSource, readCacheSnapshotSource, readDlqSource, readEventsSource, readFormationQueueJournalSource, readFsmTransitionJournalSource, readGraphEdgesSource, readGraphSource, readGraphStepsSource, readHindsightBankStatsSource, readMemorySource, readSalienceJournalSource, bumpWarehouseGeneration } from "../packages/mcp-server/src/planes/databend-sources.ts";
 import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { ledgerChainSql } from "../packages/mcp-server/src/planes/databend.ts";
 import { parseCloudSuffixes } from "../packages/mcp-server/src/db-endpoints.ts";
 import { loadCloudPlaneSettings } from "../packages/mcp-server/src/planes/cloud-settings.ts";
 import { databendCloudConfig } from "../packages/mcp-server/src/planes/databend-cloud.ts";
 import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
+import { followDatabendPages } from "../packages/mcp-server/src/planes/databend.ts";
 import recordedDdl from "./databend-ddl.recorded.json";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
 export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp, type WarehouseRow, type WarehouseValue } from "../packages/mcp-server/src/planes/databend-rows.ts";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
 
@@ -329,7 +332,7 @@ export function buildSchemaSql(database: string): string[] {
 		wh_v_graph_blocked: `SELECT graph_id, waiting_node, dependency_node, edge_kind FROM (SELECT graph_id, from_node AS waiting_node, to_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind IN ('requires', 'gated_by') UNION ALL SELECT graph_id, to_node AS waiting_node, from_node AS dependency_node, edge_kind FROM ${database}.wh_graph_edges WHERE edge_kind = 'blocks') AS direct_edges WHERE NOT EXISTS (SELECT 1 FROM ${database}.wh_graph_steps s WHERE s.graph_id = direct_edges.graph_id AND s.node_id = direct_edges.dependency_node AND s.step_state IN ('completed', 'canceled'))`,
 		wh_v_error_burn: `SELECT date_trunc('hour', ts) AS hour_bucket, count(*) AS warning_count FROM ${database}.wh_events WHERE kind = 'warning' GROUP BY hour_bucket`,
 		wh_v_anda_recall_trend: `SELECT date_trunc('day', ran_at) AS day, min(CAST(worst_recall_at_k AS DOUBLE)) AS min_worst_recall_at_k, avg(CAST(worst_recall_at_k AS DOUBLE)) AS avg_worst_recall_at_k, count(*) AS scored_run_count FROM ${database}.wh_anda_recall_runs WHERE scored = 'true' GROUP BY day`,
-		wh_v_ledger_chain: `SELECT session_id, ts, event_id, hash, prev, expected_prev FROM (SELECT session_id, ts, event_id, hash, prev, coalesce(lag(hash) OVER (PARTITION BY session_id ORDER BY ts, event_id), '') AS expected_prev FROM ${database}.wh_events WHERE hash <> '') AS chained WHERE prev <> expected_prev`,
+		wh_v_ledger_chain: ledgerChainSql(`${database}.wh_events`),
 		wh_v_sync_lag: syncLagSql,
 		wh_v_lease_turnover: `SELECT graph_id, date_trunc('hour', ts) AS hour_bucket, count(CASE WHEN kind = 'claim' THEN 1 END) AS claim_count, count(CASE WHEN summary LIKE 'took over %' THEN 1 END) AS steal_count, count(CASE WHEN summary LIKE 'released %' THEN 1 END) AS release_count, count(CASE WHEN summary LIKE 'forced the lease off %' THEN 1 END) AS forced_release_count, count(*) AS turnover_count FROM ${database}.wh_events WHERE graph_id <> '' AND (kind = 'claim' OR summary LIKE 'took over %' OR summary LIKE 'released %' OR summary LIKE 'forced the lease off %') GROUP BY graph_id, hour_bucket`,
 		wh_v_docs_provenance_gap: `SELECT doc_id, source_path, CASE WHEN commit = '' AND source_path = '' THEN 'missing-commit-and-source-path' WHEN commit = '' THEN 'missing-commit' ELSE 'missing-source-path' END AS reason FROM ${database}.wh_docs WHERE commit = '' OR source_path = ''`,
@@ -885,14 +888,15 @@ function asPlainRecord(value: unknown): Record<string, unknown> | null {
 }
 
 async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array<Record<string, unknown>>> {
-	const basic = Buffer.from(`${config.user}:${config.password}`).toString("base64");
+	const authorization = `Basic ${Buffer.from(`${config.user}:${config.password}`).toString("base64")}`;
+	const signal = AbortSignal.timeout(config.timeoutMs);
 	let response: Response;
 	try {
 		response = await fetch(`${config.url}/v1/query/`, {
 			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
+			headers: { "content-type": "application/json", authorization },
 			body: JSON.stringify({ sql }),
-			signal: AbortSignal.timeout(config.timeoutMs),
+			signal,
 		});
 	} catch (cause) {
 		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
@@ -905,13 +909,29 @@ async function queryDatabend(config: DatabendConfig, sql: string): Promise<Array
 	} catch {
 		throw new Error(`databend returned non-JSON: ${redact(text).slice(0, 200)}`);
 	}
-	const body = asPlainRecord(parsed) ?? {};
+	try {
+		parsed = await followDatabendPages(parsed, async (path) => {
+			const page = await fetch(`${config.url}${path}`, { headers: { authorization }, signal });
+			if (!page.ok) throw new Error(`databend page failed (http ${page.status})`);
+			return page.json();
+		});
+	} catch (cause) {
+		throw new Error(`databend unreachable: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 300)}`);
+	}
+	// Prior contract for object bodies: a missing/undefined state is tolerated and missing schema/data
+	// default to empty, so a successful answer that omits state returns its rows. A non-object body
+	// (null, array, string, number) has no such contract: fail as malformed instead of dereferencing it.
+	const body = asPlainRecord(parsed);
+	if (body === null) throw new Error("databend returned a malformed response");
 	const errorRecord = asPlainRecord(body.error);
-	if (errorRecord?.message) throw new Error(`databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}`);
+	if (body.error !== null && body.error !== undefined) throw new Error(errorRecord?.message ? `databend query failed: ${redact(String(errorRecord.message)).slice(0, 300)}` : "databend query failed");
 	if (body.state !== undefined && body.state !== "Succeeded") throw new Error(`databend query state ${String(body.state)}: ${redact(text.slice(0, 300))}`);
-	const schema = Array.isArray(body.schema) ? body.schema : [];
+	const schemaRaw: unknown = body.schema ?? [];
+	const dataRaw: unknown = body.data ?? [];
+	if (!Array.isArray(schemaRaw) || !Array.isArray(dataRaw)) throw new Error("databend returned a malformed response");
+	const schema = schemaRaw;
 	const columns = schema.map((column) => asPlainRecord(column)?.name).filter((name): name is string => typeof name === "string");
-	const data = Array.isArray(body.data) ? body.data : [];
+	const data = dataRaw;
 	return data.map((cells) => {
 		const row: Record<string, unknown> = {};
 		const values: ReadonlyArray<unknown> = Array.isArray(cells) ? cells : [];

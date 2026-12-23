@@ -52,7 +52,7 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.recall.feedback", class: "derived", legacy: true, summary: "recall feedback from a surface" },
 	{ subject: "fabric.alert.superset.fired", class: "derived", legacy: false, summary: "a fired Superset alert, numbers only" },
 	{ subject: "fabric.ledger.anchor.sent", class: "derived", legacy: false, summary: "an hour was anchored on devnet; rebuildable from the anchor store" },
-	{ subject: "fabric.ledger.anchor.failed", class: "derived", legacy: false, summary: "an hour's anchor attempt failed" },
+	{ subject: "fabric.ledger.anchor.failed", class: "derived", legacy: false, summary: "an hour's anchor attempt failed, with a closed reason" },
 	{ subject: "fabric.anda.decision.ledgered", class: "derived", legacy: false, summary: "a decision was read back from devnet" },
 	{ subject: "fabric.anda.decision.failed", class: "derived", legacy: false, summary: "a decision could not be confirmed on devnet, with a closed reason" },
 	{ subject: "fabric.alert.anchor.gap", class: "derived", legacy: false, summary: "the ledger's anchor gap, counts only" },
@@ -61,10 +61,11 @@ export const FABRIC_SUBJECTS: readonly SubjectEntry[] = [
 	{ subject: "fabric.alert.recall", class: "derived", legacy: true, summary: "a golden-recall canary alert, counts only" },
 	{ subject: "fabric.alert.sequence.gap", class: "derived", legacy: false, summary: "a per-aggregate sequence gap, counts only" },
 	{ subject: "fabric.dlq.", class: "derived", legacy: false, summary: "a dead-lettered delivery, reason enum only" },
+	{ subject: "fabric.gpc.transition.", class: "derived", legacy: false, summary: "a continuum phase edge, one subject per graph node; rebuilt from the event history" },
 ];
 
 /** The current static registry's version. Bump it with any change to {@link FABRIC_SUBJECTS}. */
-export const FABRIC_SUBJECTS_VERSION = 1;
+export const FABRIC_SUBJECTS_VERSION = 2;
 
 /** A token of a literal subject: no whitespace, no wildcard, not empty. */
 function literalTokens(subject: string): boolean {

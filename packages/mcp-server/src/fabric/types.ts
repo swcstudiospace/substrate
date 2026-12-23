@@ -16,8 +16,9 @@ import type { PlaneSnapshot } from "../planes/plane-kit.ts";
 import type { CognitionStats } from "../cognition-runtime.ts";
 import type { AnalyticsStats } from "../extra-planes-analytics.ts";
 import type { RecallEnhanceStats } from "../recall-enhance-runtime.ts";
+import type { AnchorStatusRow, ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow, R2StatusRow } from "./status.ts";
+import type { R2Usage } from "../r2.ts";
 import type { LagSources, PlaneLagRow } from "./lag.ts";
-import type { ArchiveRead, ArchiveStatusRow, OutboxLagReading, OutboxStatusRow } from "./status.ts";
 import type { ShowbackRow } from "./governance.ts";
 
 /** The resources the fabric reports, in report order. */
@@ -142,6 +143,10 @@ export interface FabricStatus {
 	archive?: ArchiveStatusRow;
 	/** Per-plane sync lag against its freshness budget (XFD-32), one row per configured derived plane. Absent when none is. */
 	lag?: PlaneLagRow[];
+	/** The R2 operation row (XFD-19). Absent while `SUBSTRATE_R2_BUDGET_ALERT` is off. */
+	r2?: R2StatusRow;
+	/** The devnet anchor row (XFD-67): the gap in hours since the newest anchored hour. Absent when the anchors table was not read. */
+	anchor?: AnchorStatusRow;
 	/** Per-plane usage showback rows (phase 137, XFD-85): counts and bytes only, never priced. Absent when no usage was gathered. */
 	showback?: ShowbackRow[];
 }
@@ -227,6 +232,8 @@ export interface FabricFacts {
 	archive?: ArchiveStatusRow;
 	/** The per-plane lag rows (XFD-32). Absent when no derived plane is configured. */
 	lag?: PlaneLagRow[];
+	/** The R2 operation row (XFD-19). Absent while its flag is off. */
+	r2?: R2StatusRow;
 	/** Per-plane usage showback rows (phase 137), built from plane snapshots at gather time. Absent when no snapshot was gathered: no `showback` rows are served. */
 	showback?: ShowbackRow[];
 	/** The class of the Hindsight URL, when the boot names a URL: null when set but unclassifiable. Absent: residency reads the configured fallback. */
@@ -452,6 +459,8 @@ export interface FabricSources {
 	fabricOutbox?(): Promise<OutboxLagReading>;
 	/** The last verified ledger archive period (v1.17 MF5). Absent: no `archive` row is served. */
 	archiveRead?(): Promise<ArchiveRead | null>;
+	/** The R2 calls this process counted (XFD-19), or null with no R2 endpoint set. Absent while the flag is off: no `r2` row is served. */
+	r2Usage?(): R2Usage | null;
 	/** One lag reader per configured derived plane (XFD-32). Absent, or empty: no `lag` rows are served. */
 	planeLag?(): LagSources;
 	/** The NATS plane's snapshot (v1.17 MF5). Absent when no plane is running: no `nats` row is served. */

@@ -230,6 +230,6 @@ export type HookAction = (typeof HOOK_ACTIONS)[number];
 export function runHookCommand(ctx: Pick<WatchContext, "out">, action: HookAction, repo: string): number {
 	const reports = action === "install" ? installCorpusHooks(repo, { check: false }) : action === "status" ? installCorpusHooks(repo, { check: true }) : uninstallCorpusHooks(repo);
 	ctx.out(renderHooks(reports));
-	const refused = reports.some((report) => report.state === "not-a-repo" || (report.state === "foreign" && action !== "status"));
+	const refused = reports.some((report) => report.state === "not-a-repo" || report.state === "unknown" || (report.state === "foreign" && action !== "status"));
 	return refused ? 1 : 0;
 }

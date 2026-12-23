@@ -481,6 +481,7 @@ export const TOOL_CLASSES: Readonly<Record<string, AdmissionClass>> = {
 	// phase-F21:begin
 	graph_resume: "read",
 	// phase-F21:end
+	graph_continuum: "read",
 	// phase-F22:begin
 	fsm_contract_publish: "write",
 	fsm_contract_status: "read",

@@ -1,147 +1,221 @@
-/**
- * `loop-recall-cache`: recall packs cached per (graphId, nodeId, phase).
- *
- * Proved here: a cold cache builds via the builder; a second get with the
- * same key and version hits the cache without calling the builder again; a
- * version bump (new transition seq for the graph) rebuilds; and
- * `invalidateRecallCaches(graphId)` rebuilds only that graph's packs.
- */
+/** Cached packs are reused per key until invalidation or a version change forces a rebuild. */
 import { describe, expect, test } from "bun:test";
 import { getRecallPackCached, invalidateRecallCaches, type RecallCacheKey } from "./loop-recall-cache.ts";
-import type { RecallPack, RecallPhase } from "./loop-recall.ts";
+import type { RecallPack, RecallQuery, RecallSources } from "./loop-recall.ts";
 
-function pack(graphId: string, nodeId: string, phase: RecallPhase): RecallPack {
-	return {
-		graphId,
-		nodeId,
-		phase,
-		prior: [],
-		lessons: [],
-		patterns: [],
-		counts: { prior: 0, lessons: 0, patterns: 0 },
-	};
-}
+const KEY: RecallCacheKey = { graphId: "g", nodeId: "n", phase: "discuss", kind: "k" };
+const OLD_KEY = { graphId: "g", nodeId: "n", phase: "discuss" } as const;
+const pack = (nodeId: string, graphId = "g"): RecallPack => ({ graphId, nodeId, phase: "discuss", prior: [], lessons: [], patterns: [], counts: { prior: 0, lessons: 0, patterns: 0 } });
 
-function countingBuilder(graphId: string, nodeId: string, phase: RecallPhase): {
-	builder: () => RecallPack;
-	calls: () => number;
-} {
-	let count = 0;
-	return {
-		builder: () => {
-			count += 1;
-			return pack(graphId, nodeId, phase);
-		},
-		calls: () => count,
-	};
-}
-
-describe("getRecallPackCached", () => {
-	test("cold cache builds via the builder", () => {
-		const { builder, calls } = countingBuilder("graph-cold", "node-1", "plan");
-
-		const result = getRecallPackCached({ graphId: "graph-cold", nodeId: "node-1", phase: "plan" }, builder, 1);
-
-		expect(calls()).toBe(1);
-		expect(result).toEqual(pack("graph-cold", "node-1", "plan"));
-	});
-
-	test("second get with same key and version hits the cache (builder called once)", () => {
-		const { builder, calls } = countingBuilder("graph-hit", "node-1", "plan");
-		const key: RecallCacheKey = { graphId: "graph-hit", nodeId: "node-1", phase: "plan" };
-
-		const first = getRecallPackCached(key, builder, 1);
-		const second = getRecallPackCached(key, builder, 1);
-
-		expect(calls()).toBe(1);
-		expect(second).toBe(first);
-	});
-
-	test("version bump rebuilds", () => {
-		const { builder, calls } = countingBuilder("graph-bump", "node-1", "discuss");
-		const key: RecallCacheKey = { graphId: "graph-bump", nodeId: "node-1", phase: "discuss" };
-
-		getRecallPackCached(key, builder, 1);
-		getRecallPackCached(key, builder, 2);
-
-		expect(calls()).toBe(2);
-	});
-
-	test("invalidateRecallCaches rebuilds one graph only", () => {
-		const dropped = countingBuilder("graph-drop", "node-1", "plan");
-		const kept = countingBuilder("graph-keep", "node-1", "plan");
-		const dropKey: RecallCacheKey = { graphId: "graph-drop", nodeId: "node-1", phase: "plan" };
-		const keepKey: RecallCacheKey = { graphId: "graph-keep", nodeId: "node-1", phase: "plan" };
-
-		getRecallPackCached(dropKey, dropped.builder, 1);
-		getRecallPackCached(keepKey, kept.builder, 1);
-
-		invalidateRecallCaches("graph-drop");
-
-		getRecallPackCached(dropKey, dropped.builder, 1);
-		getRecallPackCached(keepKey, kept.builder, 1);
-
-		expect(dropped.calls()).toBe(2);
-		expect(kept.calls()).toBe(1);
-	});
-});
-
-describe("getRecallPackCached (additional coverage)", () => {
-	test("different nodeId or phase in one graph is a separate entry", () => {
-		const planNode1 = countingBuilder("graph-split", "node-1", "plan");
-		const planNode2 = countingBuilder("graph-split", "node-2", "plan");
-		const discussNode1 = countingBuilder("graph-split", "node-1", "discuss");
-
-		getRecallPackCached({ graphId: "graph-split", nodeId: "node-1", phase: "plan" }, planNode1.builder, 1);
-		getRecallPackCached({ graphId: "graph-split", nodeId: "node-2", phase: "plan" }, planNode2.builder, 1);
-		getRecallPackCached({ graphId: "graph-split", nodeId: "node-1", phase: "discuss" }, discussNode1.builder, 1);
-
-		expect(planNode1.calls()).toBe(1);
-		expect(planNode2.calls()).toBe(1);
-		expect(discussNode1.calls()).toBe(1);
-	});
-
-	test("a builder that throws caches nothing; retry at the same version builds and caches", () => {
-		let attempts = 0;
-		const builder = (): RecallPack => {
-			attempts += 1;
-			if (attempts === 1) {
-				throw new Error("build failed");
-			}
-			return pack("graph-retry", "node-1", "plan");
+describe("loop recall cache", () => {
+	test("a hit does not rebuild, invalidation forces a rebuild", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
 		};
-		const key: RecallCacheKey = { graphId: "graph-retry", nodeId: "node-1", phase: "plan" };
-
-		expect(() => getRecallPackCached(key, builder, 1)).toThrow("build failed");
-		const first = getRecallPackCached(key, builder, 1);
-		const second = getRecallPackCached(key, builder, 1);
-
-		expect(attempts).toBe(2);
-		expect(second).toBe(first);
+		expect(getRecallPackCached(KEY, build)).toBe(getRecallPackCached(KEY, build));
+		expect(builds).toBe(1);
+		invalidateRecallCaches(KEY);
+		getRecallPackCached(KEY, build);
+		expect(builds).toBe(2);
+		getRecallPackCached(KEY, build);
+		expect(builds).toBe(2);
+		invalidateRecallCaches();
+		getRecallPackCached(KEY, build);
+		expect(builds).toBe(3);
 	});
 
-	test("version downgrade rebuilds and returns a fresh pack", () => {
-		const { builder, calls } = countingBuilder("graph-downgrade", "node-1", "plan");
-		const key: RecallCacheKey = { graphId: "graph-downgrade", nodeId: "node-1", phase: "plan" };
-
-		const v1First = getRecallPackCached(key, builder, 1);
-		const v2 = getRecallPackCached(key, builder, 2);
-		const v1Again = getRecallPackCached(key, builder, 1);
-
-		expect(calls()).toBe(3);
-		expect(v2).not.toBe(v1First);
-		expect(v1Again).not.toBe(v1First);
+	test("the pre-kind signature works: {graphId,nodeId,phase} key with a caller version", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached(OLD_KEY, build, 1);
+		getRecallPackCached(OLD_KEY, build, 1);
+		expect(builds).toBe(1);
+		getRecallPackCached(OLD_KEY, build, 2);
+		expect(builds).toBe(2);
+		getRecallPackCached(OLD_KEY, build, 2);
+		expect(builds).toBe(2);
 	});
 
-	test("invalidating an unknown graph leaves existing entries hittable", () => {
-		const { builder, calls } = countingBuilder("graph-unknown", "node-1", "plan");
-		const key: RecallCacheKey = { graphId: "graph-unknown", nodeId: "node-1", phase: "plan" };
+	test("a version downgrade rebuilds, it does not serve the newer pack", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached(OLD_KEY, build, 2);
+		getRecallPackCached(OLD_KEY, build, 1);
+		expect(builds).toBe(2);
+		getRecallPackCached(OLD_KEY, build, 1);
+		expect(builds).toBe(2);
+	});
 
-		const first = getRecallPackCached(key, builder, 1);
-		invalidateRecallCaches("graph-does-not-exist");
-		const second = getRecallPackCached(key, builder, 1);
+	test("a builder that throws caches nothing, so the next call retries", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const flaky = () => {
+			builds += 1;
+			if (builds === 1) throw new Error("boom");
+			return pack("n");
+		};
+		expect(() => getRecallPackCached(KEY, flaky)).toThrow("boom");
+		expect(getRecallPackCached(KEY, flaky)).toBe(getRecallPackCached(KEY, flaky));
+		expect(builds).toBe(2);
+	});
 
-		expect(calls()).toBe(1);
-		expect(second).toBe(first);
+	test("invalidateRecallCaches(graphId) drops every entry for that graph and no other", () => {
+		invalidateRecallCaches();
+		const builds = new Map<string, number>();
+		const builder = (label: string, nodeId: string, graphId: string) => () => {
+			builds.set(label, (builds.get(label) ?? 0) + 1);
+			return pack(nodeId, graphId);
+		};
+		const g1n1: RecallCacheKey = { graphId: "g1", nodeId: "n1", phase: "discuss", kind: "k" };
+		const g1n2: RecallCacheKey = { graphId: "g1", nodeId: "n2", phase: "plan", kind: "k" };
+		const g2n1: RecallCacheKey = { graphId: "g2", nodeId: "n1", phase: "discuss", kind: "k" };
+		getRecallPackCached(g1n1, builder("g1n1", "n1", "g1"));
+		getRecallPackCached(g1n2, builder("g1n2", "n2", "g1"));
+		getRecallPackCached(g2n1, builder("g2n1", "n1", "g2"));
+		invalidateRecallCaches("g1");
+		getRecallPackCached(g1n1, builder("g1n1", "n1", "g1"));
+		getRecallPackCached(g1n2, builder("g1n2", "n2", "g1"));
+		getRecallPackCached(g2n1, builder("g2n1", "n1", "g2"));
+		expect(builds.get("g1n1")).toBe(2);
+		expect(builds.get("g1n2")).toBe(2);
+		expect(builds.get("g2n1")).toBe(1);
+	});
+
+	test("invalidating an unknown graph is a no-op for other entries", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached(KEY, build);
+		expect(() => invalidateRecallCaches("no-such-graph")).not.toThrow();
+		getRecallPackCached(KEY, build);
+		expect(builds).toBe(1);
+	});
+
+	test("entries are separated by graph, node, phase and kind", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		const keys: RecallCacheKey[] = [
+			{ graphId: "g", nodeId: "n", phase: "discuss", kind: "k" },
+			{ graphId: "g", nodeId: "n", phase: "discuss", kind: "other" },
+			{ graphId: "g", nodeId: "n", phase: "plan", kind: "k" },
+			{ graphId: "g", nodeId: "m", phase: "discuss", kind: "k" },
+			{ graphId: "h", nodeId: "n", phase: "discuss", kind: "k" },
+			{ graphId: "g", nodeId: "n", phase: "discuss" },
+		];
+		for (const key of keys) getRecallPackCached(key, build);
+		expect(builds).toBe(keys.length);
+		for (const key of keys) getRecallPackCached(key, build);
+		expect(builds).toBe(keys.length);
+	});
+
+	test("invalidation during a build stops that pack being cached", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			invalidateRecallCaches("g");
+			return pack("n");
+		};
+		getRecallPackCached(KEY, build);
+		builds = 0;
+		const plain = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached(KEY, plain);
+		expect(builds).toBe(1);
+		getRecallPackCached(KEY, plain);
+		expect(builds).toBe(1);
+	});
+
+	test("a versionless call never serves a versioned entry and vice versa", () => {
+		invalidateRecallCaches();
+		let builds = 0;
+		const build = () => {
+			builds += 1;
+			return pack("n");
+		};
+		getRecallPackCached("shared-key", build, 2);
+		getRecallPackCached("shared-key", build);
+		expect(builds).toBe(2);
+		getRecallPackCached("shared-key", build);
+		expect(builds).toBe(2);
+		getRecallPackCached("shared-key", build, 2);
+		expect(builds).toBe(3);
+		getRecallPackCached("shared-key", build, 2);
+		expect(builds).toBe(3);
+	});
+
+	test("string invalidation drops both graph entries and an opaque entry with the same string; an opaque-only string does not evict other graphs", () => {
+		invalidateRecallCaches();
+		const builds = new Map<string, number>();
+		const builder = (label: string, nodeId: string, graphId: string) => () => {
+			builds.set(label, (builds.get(label) ?? 0) + 1);
+			return pack(nodeId, graphId);
+		};
+		const graphKey: RecallCacheKey = { graphId: "shared", nodeId: "n1", phase: "discuss", kind: "k" };
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		getRecallPackCached("shared", builder("opaque-shared", "n1", "shared"));
+		getRecallPackCached("only-opaque", builder("opaque", "n1", "shared"));
+		invalidateRecallCaches("shared");
+		getRecallPackCached("shared", builder("opaque-shared", "n1", "shared"));
+		expect(builds.get("opaque-shared")).toBe(2);
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		expect(builds.get("graph")).toBe(2);
+		invalidateRecallCaches("only-opaque");
+		getRecallPackCached("only-opaque", builder("opaque", "n1", "shared"));
+		expect(builds.get("opaque")).toBe(2);
+		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
+		expect(builds.get("graph")).toBe(2);
+	});
+
+	test("the sources-form overload builds via buildRecallPack, caches hits and rebuilds on a version change", () => {
+		invalidateRecallCaches();
+		const queries: RecallQuery[] = [];
+		let builds = 0;
+		const sources: RecallSources = {
+			priorNodes: (query) => {
+				builds += 1;
+				queries.push(query);
+				return [{ nodeId: "prev", outcome: "shipped", similarity: 0.9 }];
+			},
+			lessons: (query) => [{ id: "l1", phase: query.phase, text: "keep it small" }],
+			failurePatterns: (query) => [{ kind: query.kind, pattern: "skipped review" }],
+		};
+		const input = { graphId: "g", nodeId: "n", phase: "discuss" as const, kind: "k", sources };
+		const first = getRecallPackCached(input, 1);
+		expect(first).toEqual({ graphId: "g", nodeId: "n", phase: "discuss", prior: [{ nodeId: "prev", outcome: "shipped", similarity: 0.9 }], lessons: [{ id: "l1", phase: "discuss", text: "keep it small" }], patterns: [{ kind: "k", pattern: "skipped review" }], counts: { prior: 1, lessons: 1, patterns: 1 } });
+		expect(queries).toEqual([{ graphId: "g", nodeId: "n", phase: "discuss", kind: "k" }]);
+		expect(getRecallPackCached(input, 1)).toBe(first);
+		expect(builds).toBe(1);
+		const rebuilt = getRecallPackCached(input, 2);
+		expect(rebuilt).not.toBe(first);
+		expect(rebuilt).toEqual(first);
+		expect(builds).toBe(2);
+		expect(getRecallPackCached(input, 2)).toBe(rebuilt);
+		expect(builds).toBe(2);
+		const versionless = getRecallPackCached(input);
+		expect(versionless).not.toBe(rebuilt);
+		expect(builds).toBe(3);
+		expect(getRecallPackCached(input)).toBe(versionless);
+		expect(builds).toBe(3);
 	});
 });

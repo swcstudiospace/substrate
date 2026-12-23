@@ -14,6 +14,8 @@ import { type WriteGuardMode, parseWriteGuardMode } from "./write-guard.ts";
 import { type RecallEnhanceSettings, loadRecallEnhanceSettings } from "./recall-enhance.ts";
 import { type ExtraPlaneSettings, loadExtraPlaneSettings } from "./planes/plane-settings.ts";
 import { loadSupersetSettings, type SupersetSettings } from "./planes/superset.ts";
+import { type GpcSettings, loadGpcSettings } from "./gpc/settings.ts";
+import { loadR2Settings, type R2Settings } from "./r2.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { assertDevnetRpcUrl, parseSignerSet, SignerSetError, SOLANA_CLI_DEFAULT, type SignerSet } from "@substrate/ledger";
 import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
@@ -976,6 +978,8 @@ export interface SubstrateConfig {
 	// phase-F21:begin
 	/** F21 (SPE-51539): phase-state checkpointing. Off by default (`SUBSTRATE_LOOP_CHECKPOINT`). */
 	loopCheckpoint: CheckpointMode;
+	/** `SUBSTRATE_GPC` and the Langfuse trace target (ADR 0028). */
+	gpc: GpcSettings;
 	// phase-G5:begin
 	/** G5: every event of a session carries its own position in the chain as `payload._seq`. Off by default (`SUBSTRATE_EVENT_SEQ`). */
 	eventSeq: boolean;
@@ -1786,7 +1790,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	assertGreptimeEnforceBoot({ recallGreptimeMode }, env);
 	const greptimeUrl = env.GREPTIME_URL?.trim();
 	const dbEndpoints = loadDbEndpointSettings(env);
-	const leaseTtl = Number(env.SUBSTRATE_LEASE_TTL_SECONDS);
+	const leaseTtl = env.SUBSTRATE_LEASE_TTL_SECONDS?.trim() ? legacyNumberOrRefuse("SUBSTRATE_LEASE_TTL_SECONDS", env.SUBSTRATE_LEASE_TTL_SECONDS) : null;
 	const tokens = tokenConfig(env);
 	const docsWeight = loadDocsRetrievalWeight(env);
 	const desktopNames = (env.SUBSTRATE_DESKTOP_SURFACES ?? "")
@@ -1815,11 +1819,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	}
 	const cachePreload = cache.cacheEnabled ? cachePreloadRequested : { ...cachePreloadRequested, enabled: false };
 	const planning = loadPlanningSettings(env);
+	// Unset reads as the default 7410; blank is 0, the ephemeral bind (legacy Number('') === 0, pinned by
+	// config-blank-integers.test.ts), not unset. legacyNumberOrRefuse accepts hex/exponent/fractional forms
+	// truncated (e.g. 90.7 -> 90); a set-but-invalid port (non-numeric/negative, or >65535 below) refuses boot
+	// (ConfigError naming the variable) rather than silently binding a different port than configured.
+	const parsedPort = legacyNumberOrRefuse("SUBSTRATE_PORT", env.SUBSTRATE_PORT);
+	if (parsedPort !== null && parsedPort > 65535) throw new ConfigError(`SUBSTRATE_PORT=${JSON.stringify(env.SUBSTRATE_PORT?.trim())} is not a port from 0 to 65535; set one in that range, or unset it for 7410`);
+	const port = parsedPort ?? 7410;
 	return {
 		...readHandoffKeys(env),
-		leaseTtlSeconds: normalizeTtlSeconds(Number.isFinite(leaseTtl) ? leaseTtl : undefined),
+		leaseTtlSeconds: normalizeTtlSeconds(leaseTtl ?? undefined),
 		host: env.SUBSTRATE_HOST?.trim() || "127.0.0.1",
-		port: Number(env.SUBSTRATE_PORT ?? 7410),
+		port,
 		publicOrigin: (env.SUBSTRATE_PUBLIC_ORIGIN?.trim() || "https://substrate.swcstudio.space").replace(/\/+$/, ""),
 		greptime: greptimeUrl
 			? {
@@ -1927,6 +1938,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// phase-F18:end
 		// phase-F21:begin
 		loopCheckpoint: parseCheckpointMode(env.SUBSTRATE_LOOP_CHECKPOINT),
+		gpc: loadGpcSettingsForBoot(env),
 		// phase-G5:begin
 		eventSeq: eventSeqFromEnv(env.SUBSTRATE_EVENT_SEQ),
 		// phase-G5:end
@@ -2476,6 +2488,10 @@ export interface FabricDataplaneSettings {
 	nats: NatsMode;
 	/** `SUBSTRATE_NATS_URL`: the `nats://` or `tls://` server, or null when unset or not one. Required while `nats` is not off. */
 	natsUrl: string | null;
+	/** `SUBSTRATE_NATS_STREAM_MAX_BYTES`: the FABRIC stream's byte cap, or null for the template's. */
+	natsStreamMaxBytes: number | null;
+	/** `SUBSTRATE_NATS_STREAM`: an existing stream that already captures `fabric.>`, or null for the FABRIC stream the plane creates. */
+	natsStream: string | null;
 	/** `SUBSTRATE_FABRIC_OUTBOX=on`: the outbox relay runs (with `SUBSTRATE_NATS` not off). */
 	fabricOutbox: boolean;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_GATE=on`: the ledger TTL step is gated on a verified manifest for every period. */
@@ -2484,6 +2500,10 @@ export interface FabricDataplaneSettings {
 	ledgerArchiveBucket: string | null;
 	/** `SUBSTRATE_LEDGER_ARCHIVE_PREFIX`: the key prefix the archive uses in that bucket. */
 	ledgerArchivePrefix: string;
+	/** The `SUBSTRATE_R2_*` settings (XFD-11): the archive bucket is on R2. Null with `SUBSTRATE_R2_ENDPOINT` unset, and Bun's S3 environment applies. */
+	r2: R2Settings | null;
+	/** `SUBSTRATE_R2_BUDGET_ALERT=on`: `fabric_status` carries the R2 operation counters (XFD-19). Report only. */
+	r2BudgetAlert: boolean;
 	/** `SUBSTRATE_LEDGER_DIVERGENCE=on`: the anchor divergence detector compares an hour's heads and alerts on a mismatch. */
 	ledgerDivergence: boolean;
 }
@@ -2544,6 +2564,15 @@ function loadRecallEnhanceSettingsForBoot(env: Record<string, string | undefined
 }
 
 /** The v1.18 plane settings; a plane that is not off without a valid URL refuses boot, naming the variable only. */
+function loadGpcSettingsForBoot(env: Record<string, string | undefined>): GpcSettings {
+	try {
+		return loadGpcSettings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
 function loadExtraPlaneSettingsForBoot(env: Record<string, string | undefined>): ExtraPlaneSettings {
 	try {
 		return loadExtraPlaneSettings(env);
@@ -2563,20 +2592,44 @@ function loadSupersetSettingsForBoot(env: Record<string, string | undefined>): S
 	}
 }
 
+/** The R2 settings; a bad endpoint or a missing key refuses boot, naming the variable only. */
+function loadR2SettingsForBoot(env: Record<string, string | undefined>): R2Settings | null {
+	try {
+		return loadR2Settings(env);
+	} catch (cause) {
+		if (cause instanceof PlaneConfigError) throw new ConfigError(cause.message);
+		throw cause;
+	}
+}
+
+/** `SUBSTRATE_NATS_STREAM_MAX_BYTES` as a positive safe integer of bytes; null when unset or blank. Any other value refuses boot, naming the variable only. */
+function natsStreamMaxBytesFrom(raw: string | undefined): number | null {
+	const trimmed = raw?.trim() ?? "";
+	if (trimmed === "") return null;
+	const value = Number(trimmed);
+	if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(value) || value <= 0) throw new ConfigError("SUBSTRATE_NATS_STREAM_MAX_BYTES must be a positive integer of bytes");
+	return value;
+}
+
 /** The fabric dataplane settings. A NATS mode that is not off with no valid `SUBSTRATE_NATS_URL` refuses boot: the message names the variable only. */
 export function loadFabricDataplaneSettings(env: Record<string, string | undefined>): FabricDataplaneSettings {
 	const nats = parseNatsMode(env.SUBSTRATE_NATS);
 	const natsUrl = natsUrlFrom(env.SUBSTRATE_NATS_URL);
+	const natsStreamMaxBytes = natsStreamMaxBytesFrom(env.SUBSTRATE_NATS_STREAM_MAX_BYTES);
 	if (nats !== "off" && natsUrl === null) {
 		throw new ConfigError("SUBSTRATE_NATS_URL is required when SUBSTRATE_NATS is not off, and must be a nats:// or tls:// URL; set it or set SUBSTRATE_NATS=off");
 	}
 	return {
 		nats,
 		natsUrl,
+		natsStreamMaxBytes,
+		natsStream: env.SUBSTRATE_NATS_STREAM?.trim() || null,
 		fabricOutbox: (env.SUBSTRATE_FABRIC_OUTBOX?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveGate: (env.SUBSTRATE_LEDGER_ARCHIVE_GATE?.trim().toLowerCase() ?? "") === "on",
 		ledgerArchiveBucket: env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_BUCKET.trim() : null,
 		ledgerArchivePrefix: env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX?.trim() ? env.SUBSTRATE_LEDGER_ARCHIVE_PREFIX.trim() : "ledger-archive/",
+		r2: loadR2SettingsForBoot(env),
+		r2BudgetAlert: (env.SUBSTRATE_R2_BUDGET_ALERT?.trim().toLowerCase() ?? "") === "on",
 		ledgerDivergence: (env.SUBSTRATE_LEDGER_DIVERGENCE?.trim().toLowerCase() ?? "") === "on",
 	};
 }
@@ -2668,6 +2721,16 @@ function wholeNumberOrRefuse(name: string, raw: string | undefined): number | nu
 	if (trimmed === "") return null;
 	if (!/^\d+$/.test(trimmed)) throw new ConfigError(`${name}=${JSON.stringify(trimmed)} is not a whole number; set one, or unset it for the default`);
 	return Number(trimmed);
+}
+
+/** Legacy Number() semantics for the port/TTL knobs existing deployments may use: blank is 0 (ephemeral port), hex/exponent/fractional forms are accepted and truncated; non-numeric, negative or infinite values refuse boot. */
+function legacyNumberOrRefuse(name: string, raw: string | undefined): number | null {
+	if (raw === undefined) return null;
+	const trimmed = raw.trim();
+	if (trimmed === "") return 0;
+	const value = Number(trimmed);
+	if (!Number.isFinite(value) || value < 0) throw new ConfigError(`${name}=${JSON.stringify(trimmed)} is not a number; set one, or unset it for the default`);
+	return Math.trunc(value);
 }
 
 

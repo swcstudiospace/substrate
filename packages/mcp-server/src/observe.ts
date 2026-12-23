@@ -309,6 +309,14 @@ export interface CheckpointFiles {
 	rename(from: string, to: string): Promise<void>;
 }
 
+/**
+ * A trace-only exporter for a second OTLP target (the continuum's Langfuse, ADR 0028), built here so it redacts with the
+ * same redactor as every other exporter.
+ */
+export function createTraceExporter(target: { tracesEndpoint: string; headers: Record<string, string> }, resource: ConstructorParameters<typeof OtlpExporter>[0]["resource"]): OtlpExporter {
+	return new OtlpExporter({ metricsEndpoint: "", tracesEndpoint: target.tracesEndpoint, headers: target.headers, timeoutMs: 5_000, resource }, { redact });
+}
+
 export function createObservability(
 	config: SubstrateConfig,
 	env: Record<string, string | undefined> = process.env,
@@ -756,6 +764,7 @@ const KNOWN_TOOLS: ReadonlySet<string> = new Set([
 	"events_dead_letter_list",
 	"events_dead_letter_replay",
 	"graph_get",
+	"graph_continuum",
 	"graph_register",
 	"graph_bind",
 	"graph_claim",

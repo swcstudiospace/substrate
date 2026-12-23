@@ -322,6 +322,12 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
+/** One stderr line for a caught cause: redacted, stripped of every control character (C0, DEL/C1 and the Unicode line separators, not just CR/LF, so an upstream message cannot rewrite the terminal line) and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
+export function stderrCause(cause: unknown): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL/C1 control characters and line separators from untrusted error text
+	return redact(String(cause)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").slice(0, 200);
+}
+
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */
 const LOOPBACK_HOSTNAMES: Record<string, true> = { "127.0.0.1": true, localhost: true, "[::1]": true };
 
@@ -713,7 +719,7 @@ async function auditRest(
 			// brief is the thing the mode exists to prevent. A fail-closed route is refused,
 			// because there the unrecorded write is the worse outcome; a fail-open route is
 			// served, with the fault on stderr where an operator sees it.
-			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${String(cause)}\n`);
+			process.stderr.write(`[substrate] audit of ${tool} failed unexpectedly: ${stderrCause(cause)}\n`);
 			const refused = auditMode(tool) === "fail-closed";
 			// The decision recorded is the decision taken. Counting a refused write as
 			// `allowed` made the audit-failure metric disagree with what the caller was
@@ -808,7 +814,7 @@ function sendLiveFault(res: ServerResponse, body: unknown, cause: unknown): void
 		return;
 	}
 	const correlationId = randomUUID();
-	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${String(cause)}\n`);
+	process.stderr.write(`[substrate] POST /mcp correlation=${correlationId}: ${stderrCause(cause)}\n`);
 	sendLiveRefusal(res, liveBatchRefusal(body, { error: "internal error", correlation_id: correlationId }));
 }
 
@@ -2733,7 +2739,7 @@ export function createHttpServer(
 			}
 			const correlationId = randomUUID();
 			process.stderr.write(
-				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${String(cause)}\n`,
+				`[substrate] ${req.method} ${url.pathname} correlation=${correlationId}: ${stderrCause(cause)}\n`,
 			);
 			if (!res.headersSent) sendJson(res, 500, { error: "internal error", correlation_id: correlationId });
 		}

@@ -18,6 +18,9 @@ class FakeNatsPort implements NatsPort {
 	async pull(): Promise<never[]> {
 		return [];
 	}
+	async lastOnSubject(): Promise<null> {
+		return null;
+	}
 	async probe(): Promise<void> {}
 	async close(): Promise<void> {}
 }

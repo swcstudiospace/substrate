@@ -288,6 +288,7 @@ describe("repo units", () => {
 			"substrate-docs-canary.service",
 			"substrate-doctor.service",
 			"substrate-host.service",
+			"substrate-iceberg-maintain.service",
 			"substrate-index-archive.service",
 			"substrate-index-sweep.service",
 			"substrate-ledger-archive.service",
@@ -462,6 +463,13 @@ describe("repo units", () => {
 		expect(databendPrune?.restart).toBeNull();
 		expect(databendPrune?.execStart).toContain("scripts/databend-sync.ts --source=files --limit=1 --prune-older-than-days=90 --apply");
 		expect(databendPrune?.environment.get("SUBSTRATE_DATABEND_DLQ_PATH")).toBe("/var/lib/substrate/databend-retention/dlq.jsonl");
+		// The Iceberg maintenance unit (XFD-15) can only print a plan: the apply is never on a unit.
+		const iceberg = units.find((unit) => unit.name === "substrate-iceberg-maintain.service");
+		expect(iceberg?.workingDirectory).toBe(RELEASE_CURRENT);
+		expect(iceberg?.environmentFiles).toEqual([SHARED_ENV_FILE]);
+		expect(iceberg?.restart).toBeNull();
+		expect(iceberg?.execStart).toContain("scripts/iceberg-lakehouse.ts maintain --dry-run");
+		expect(iceberg?.execStart).not.toContain("--apply");
 	});
 
 	test("the dry-run command reports no findings and does not claim it wrote anything", () => {
