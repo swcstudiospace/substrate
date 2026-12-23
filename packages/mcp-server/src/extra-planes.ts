@@ -48,6 +48,14 @@ export class ExtraPlanes {
 	private running = false;
 	/** When a sync round last found nothing left to embed (XFD-32); null until one has. */
 	private vectorFreshAtMs: number | null = null;
+	/**
+	 * Shadow Redpanda gap latch: a failed shadow publish is marked published in the outbox, so once a failure is
+	 * seen the backlog can never prove the plane gap-free again. Latched for the controller's life (a known-good
+	 * resync means a restart); a later success must not clear it by overwriting `lastCall`.
+	 */
+	private shadowPublishGap = false;
+	/** Cumulative Redpanda failures at construction (the start probe included); any later increase latches the gap. */
+	private readonly redpandaFailedAtStart: number;
 
 	private constructor(
 		readonly qdrant: QdrantPlane | null,
@@ -56,7 +64,9 @@ export class ExtraPlanes {
 		private readonly settings: ExtraPlaneSettings,
 		/** v1.18 phase 122: telemetry, the sink loop and the drift monitor. */
 		readonly analytics: Analytics,
-	) {}
+	) {
+		this.redpandaFailedAtStart = redpanda?.snapshot().failed ?? 0;
+	}
 
 	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
 	static async start(settings: ExtraPlaneSettings, options: { fetchImpl?: typeof fetch | undefined; analytics?: AnalyticsSettings | undefined; onDriftAlert?: ((state: DriftState) => void) | undefined } = {}): Promise<ExtraPlanes> {
@@ -81,12 +91,24 @@ export class ExtraPlanes {
 	/**
 	 * One lag reader per plane that is up (XFD-32). `outboxFreshAt` is the relay backlog's reading: Redpanda is fed by the relay, so
 	 * that is its freshness while `SUBSTRATE_CDC_RELAY` is on. Under `shadow` the relay marks a row published although the
-	 * Redpanda publish failed, so after a failed call the backlog proves nothing and the plane has said nothing.
+	 * Redpanda publish failed, so after a failed call the backlog proves nothing and the plane has said nothing. The failure
+	 * is latched (`shadowPublishGap`): the cumulative failure count rising past its start value proves one even when a later
+	 * success has already overwritten `lastCall`, and only a restart/resync clears it.
 	 */
 	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
 		const { redpanda } = this;
 		return {
-			...(redpanda === null ? {} : { redpanda: async () => (this.settings.cdcRelay && (this.settings.redpanda.mode === "enforce" || redpanda.snapshot().lastCall !== "failed") ? outboxFreshAt() : null) }),
+			...(redpanda === null
+				? {}
+				: {
+						redpanda: async () => {
+							if (!this.settings.cdcRelay) return null;
+							if (this.settings.redpanda.mode === "enforce") return outboxFreshAt();
+							const snap = redpanda.snapshot();
+							if (snap.failed > this.redpandaFailedAtStart || snap.lastCall === "failed") this.shadowPublishGap = true;
+							return this.shadowPublishGap ? null : outboxFreshAt();
+						},
+					}),
 			...(this.qdrant === null ? {} : { qdrant: async () => this.vectorFreshAtMs }),
 			...(this.clickhouse === null ? {} : { clickhouse: async () => this.analytics.sinkFreshAtMs }),
 		};
@@ -95,7 +117,11 @@ export class ExtraPlanes {
 	/** Adds the Redpanda sink behind `primary` when `SUBSTRATE_CDC_RELAY` is on and the plane is up; otherwise returns `primary` untouched. */
 	withCdc(primary: Publish, onSecondaryError?: (cause: unknown) => void): Publish {
 		if (!this.settings.cdcRelay || this.redpanda === null) return primary;
-		return composePublish(primary, redpandaPublisher(this.redpanda), this.settings.redpanda.mode, onSecondaryError);
+		return composePublish(primary, redpandaPublisher(this.redpanda), this.settings.redpanda.mode, (cause) => {
+			// Only reached for a non-enforce secondary: the row is still marked published, so latch the lag gap now rather than waiting for a lag read to notice.
+			this.shadowPublishGap = true;
+			onSecondaryError?.(cause);
+		});
 	}
 
 	/** Runs sync batches until caught up, a batch fails, or `maxBatches` is reached. Never rejects. */

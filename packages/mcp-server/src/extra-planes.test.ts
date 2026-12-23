@@ -30,6 +30,26 @@ describe("ExtraPlanes", () => {
 		const on = await ExtraPlanes.start(loadExtraPlaneSettings({ ...base, SUBSTRATE_CDC_RELAY: "on" }), { fetchImpl: okFetch });
 		expect(on.withCdc(primary)).not.toBe(primary);
 	});
+	test("shadow: a failed publish keeps lag unknown after a later success resets lastCall", async () => {
+		let failProduce = false;
+		const fetchImpl = (async (url: string) => {
+			if (failProduce && String(url).includes("/topics/")) throw new Error("rp down");
+			return new Response(JSON.stringify({ result: true }), { status: 200 });
+		}) as unknown as typeof fetch;
+		const planes = await ExtraPlanes.start(loadExtraPlaneSettings({ SUBSTRATE_REDPANDA: "shadow", SUBSTRATE_REDPANDA_PROXY_URL: "http://127.0.0.1:8082", SUBSTRATE_CDC_RELAY: "on" }), { fetchImpl });
+		const lag = planes.lagSources(async () => 4242).redpanda;
+		expect(lag).toBeDefined();
+		expect(await lag!()).toBe(4242);
+		const publish = planes.withCdc(async () => {});
+		failProduce = true;
+		await publish("fabric.lease.claim", { id: "n1" }, "m1");
+		expect(await lag!()).toBeNull();
+		failProduce = false;
+		await publish("fabric.lease.claim", { id: "n2" }, "m2");
+		expect(planes.redpanda?.snapshot().lastCall).toBe("ok");
+		expect(await lag!()).toBeNull();
+		await planes.stop();
+	});
 });
 
 describe("composePublish", () => {

@@ -294,10 +294,26 @@ async function main(argv: string[]): Promise<number> {
 		const pairs = graphs.ids.length === 0 ? null : await runPairsTick(pairDeps, graphs.ids, { settleMs: options.settleMs });
 		process.stderr.write(forget.stderr);
 		if (pairs === null) process.stderr.write(`[cross-layer-reconcile] pairs not run: ${RECONCILE_GRAPHS_ENV} is unset\n`);
-		// Text mode prints the forget/pairs report now: a plane that fails to start (or hangs) must not discard it.
+		// Print the forget/pairs report now, in both modes: a plane that fails to start (or hangs) must not discard it.
+		// JSON is one document for forget+pairs here and a second {planes} document after the tick, never buffered into one merged document.
+		let jsonFailed = false;
 		if (!json) {
 			process.stdout.write(forget.stdout);
 			if (pairs !== null) process.stdout.write(renderPairs(pairs));
+		} else {
+			// Parse defensively: a malformed payload must not throw after the work ran, and the forget report's own pairs key must not be silently overwritten.
+			const parseObject = (text: string): Record<string, unknown> | null => {
+				if (text.trim() === "") return null;
+				try {
+					const parsed: unknown = JSON.parse(text);
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { jsonFailed = true; return null; }
+					return parsed as Record<string, unknown>;
+				} catch { jsonFailed = true; return null; }
+			};
+			const report = parseObject(forget.stdout);
+			const clash = report !== null && "pairs" in report;
+			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete } })}\n`);
+			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be read\n");
 		}
 		let planes: TickResult;
 		try {
@@ -308,27 +324,8 @@ async function main(argv: string[]): Promise<number> {
 			planes = { code: EXIT.failed, stdout: json ? `${JSON.stringify({ planes: null })}\n` : "planes: failed (extra planes failed to start)\n", stderr: "[cross-layer-reconcile] planes failed to start\n" };
 		}
 		process.stderr.write(planes.stderr);
-		let jsonFailed = false;
-		if (json) {
-			// One JSON document on stdout. Parse defensively: a malformed payload must not throw after the work ran, and the forget report's own pairs/planes keys must not be silently overwritten.
-			const parseObject = (text: string): Record<string, unknown> | null => {
-				if (text.trim() === "") return null;
-				try {
-					const parsed: unknown = JSON.parse(text);
-					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { jsonFailed = true; return null; }
-					return parsed as Record<string, unknown>;
-				} catch { jsonFailed = true; return null; }
-			};
-			const report = parseObject(forget.stdout);
-			const planesObj = parseObject(planes.stdout);
-			const planesReport = planesObj?.planes ?? null;
-			const clash = report !== null && ("pairs" in report || "planes" in report);
-			process.stdout.write(`${JSON.stringify({ ...(report ?? {}), ...(report === null ? { report: null } : {}), ...(clash ? { forget: report } : {}), pairs: pairs === null ? null : { reports: pairs.reports, mismatches: pairs.mismatches, incomplete: pairs.incomplete }, planes: planesReport })}\n`);
-			if (jsonFailed) process.stderr.write("[cross-layer-reconcile] json output could not be merged\n");
-		} else {
-			// forget/pairs already printed above, before the planes tick.
-			process.stdout.write(planes.stdout);
-		}
+		// forget/pairs printed above, before the planes tick; the planes report is its own JSON document in --json mode.
+		process.stdout.write(planes.stdout);
 		return jsonFailed ? EXIT.failed : combineExit(forget, pairs, planes);
 	} finally {
 		await extra?.stop().catch(() => undefined);

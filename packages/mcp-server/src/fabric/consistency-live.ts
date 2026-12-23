@@ -258,10 +258,18 @@ export function qdrantEntryProbe(plane: Pick<QdrantPlane, "findIds"> | null, by:
 			if (plane === null) return { state: "off" };
 			const present = new Set<string>();
 			for (const item of items) {
-				const found = await plane.findIds(collectionNameForBank(item.kind), by === "content" ? { content_hash: item.contentHash ?? "" } : { entry_id: item.id }, 1);
-				if (!found.ok) return { state: "failed", reason: found.outcome === "skipped" ? "off" : found.reason };
+				const collection = collectionNameForBank(item.kind);
+				const byEntry = await plane.findIds(collection, by === "content" ? { content_hash: item.contentHash ?? "" } : { entry_id: item.id }, 1);
+				if (!byEntry.ok) return { state: "failed", reason: byEntry.outcome === "skipped" ? "off" : byEntry.reason };
+				let found = byEntry.value.length > 0;
+				// Entry mode also looks by content hash: the sync keeps one point per hash under the FIRST entry's id, so when that entry is forgotten first, a later-forgotten duplicate finds nothing by its own id while the orphaned point survives.
+				if (!found && by === "entry" && item.contentHash) {
+					const byContent = await plane.findIds(collection, { content_hash: item.contentHash }, 1);
+					if (!byContent.ok) return { state: "failed", reason: byContent.outcome === "skipped" ? "off" : byContent.reason };
+					found = byContent.value.length > 0;
+				}
 				// The sync keeps one point per content hash, under the first entry's id: a point a live entry sharing this hash owns is that entry's, not a survivor (as in the Hindsight probe).
-				if (found.value.length > 0 && (by !== "entry" || shared === undefined || !(await shared(item)))) present.add(item.id);
+				if (found && (by !== "entry" || shared === undefined || !(await shared(item)))) present.add(item.id);
 			}
 			return { state: "read", present };
 		},

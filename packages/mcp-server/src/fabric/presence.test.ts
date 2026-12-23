@@ -104,6 +104,18 @@ describe("governed-forget propagation (XFD-38)", () => {
 		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => false)])).planes[0]?.survivors).toEqual(["m1"]);
 	});
 
+	test("the Qdrant probe finds an orphaned point under the first entry's id by content hash", async () => {
+		const port = createFakeQdrantPort();
+		const plane = new QdrantPlane({ mode: "enforce", port });
+		const collection = collectionNameForBank("fact");
+		await plane.createCollection({ name: collection, size: 2, distance: "Cosine", schemaVersion: 1, payloadIndexes: [] });
+		await plane.upsert(collection, [{ id: "p1", vector: [1, 0], payload: { entry_id: "m1", content_hash: "h1" } }]);
+		// m2 shared the point's hash; the point lives under m1's id, so only the content-hash lookup can find it for m2.
+		const items = [{ id: "m2", cls: "memory" as const, kind: "fact", contentHash: "h1" }];
+		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => false)])).planes[0]?.survivors).toEqual(["m2"]);
+		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => true)])).planes[0]?.survivors).toEqual([]);
+	});
+
 	test("the Qdrant probe finds a surviving point through the real plane client, and its absence after the delete", async () => {
 		const port = createFakeQdrantPort();
 		const plane = new QdrantPlane({ mode: "enforce", port });

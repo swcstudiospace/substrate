@@ -92,7 +92,7 @@ import { REDACTED, redact } from "../packages/mcp-server/src/redact.ts";
 import recordedDdl from "./databend-ddl.recorded.json";
 
 // The row builders live beside the plane client so the XFD-39 backfill writes byte-identical rows; re-exported for this script's callers.
-import { buildInsertSqlBatches, contentHashOf, qualifiedTable, scrubCapped, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
+import { BODY_CAP_CHARS, EPOCH_ISO, IDENTIFIER, INSERT_BATCH_ROWS, assertIdentifier, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, qualifiedTable, scrubCapped, shouldInsert, toIsoTimestamp, type WarehouseRow, type WarehouseValue } from "../packages/mcp-server/src/planes/databend-rows.ts";
 export { BODY_CAP_CHARS, INSERT_BATCH_ROWS, type WarehouseRow, type WarehouseValue, buildInsertSql, buildInsertSqlBatches, contentHashOf, escapeSqlString, eventWarehouseRow, scrubCapped, shouldInsert, toIsoTimestamp } from "../packages/mcp-server/src/planes/databend-rows.ts";
 
 export const DEFAULT_DATABEND_DATABASE = "substrate_warehouse";
