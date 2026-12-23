@@ -103,7 +103,7 @@ export function createDeltaRunner(cli: string, env: Record<string, string | unde
 		workdir ??= mkdtempSync(join(tmpdir(), "substrate-delta-"));
 		const child = Bun.spawn([cli, "--json", ...args], {
 			cwd: workdir,
-			env: { HOME: env.HOME ?? "/root", PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env.LANG ?? "C.UTF-8" },
+			env: { HOME: env.HOME ?? "/root", PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
 			stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
 			stdout: "pipe",
 			stderr: "pipe",
