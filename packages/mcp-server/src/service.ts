@@ -8542,6 +8542,8 @@ export class Substrate {
 			this.consistencyLagFlight ??= (async () => {
 				try {
 					this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+				} catch {
+					// Report-only read: a failed sampling serves the last counters, never a 500.
 				} finally {
 					this.consistencyLagAt = Date.now();
 					this.consistencyLagFlight = null;

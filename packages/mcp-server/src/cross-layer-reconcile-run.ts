@@ -190,13 +190,14 @@ export function renderPairs(outcome: PairsOutcome): string {
 	return outcome.reports.flatMap((pair) => [pair.indexLedger, pair.cacheIndex]).map(renderPairLine).join("");
 }
 
-/** The per-plane rows (XFD-34). A failed plane, or an event the ledger did not take, makes the run not clean. */
+/** The per-plane rows (XFD-34). A failed plane, a degraded-skew stamp, or an event the ledger did not take, makes the run not clean. */
 export async function runPlanesTick(readers: PlaneReaders, writer: NoteWriter | null, options: { nowMs: number; json: boolean; deadlineMs?: number }): Promise<TickResult> {
 	const report = await planeReport(readers, options.nowMs, options.deadlineMs);
 	const said = await publishConsistencyEvents(report.events, writer, options.json);
 	const failed = report.rows.filter((row) => row.state === "failed").map((row) => row.plane);
+	const skewed = report.rows.filter((row) => row.clock === "degraded-skew").map((row) => row.plane);
 	return {
-		code: failed.length > 0 || said.failed > 0 ? EXIT.failed : EXIT.clean,
+		code: failed.length > 0 || skewed.length > 0 || said.failed > 0 ? EXIT.failed : EXIT.clean,
 		stdout: options.json ? `${JSON.stringify({ planes: report })}\n` : `${renderPlaneReport(report)}${said.stdout}`,
 		stderr: `${failed.length > 0 ? `[cross-layer-reconcile] planes not read: ${failed.join(", ")}\n` : ""}${said.stderr}`,
 	};

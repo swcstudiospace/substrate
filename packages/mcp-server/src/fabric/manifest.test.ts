@@ -41,6 +41,13 @@ describe("content-hash verifier (XFD-31)", () => {
 		});
 	}
 
+	test("a row both damaged and differing is counted once, as damaged", () => {
+		const report = verifyManifests(PERIOD, corrupt(agreeing(), "timescale"), NOW);
+		const timescale = report.stores.find((entry) => entry.store === "timescale");
+		expect(timescale?.mismatches).toEqual({ total: 1, missing: 0, extra: 0, differing: 0, damaged: 1, conflicting: 0 });
+		expect(report.mismatches).toBe(1);
+	});
+
 	test("missing, extra and conflicting rows are told apart", () => {
 		const rows = events();
 		const reads: ManifestReads = {

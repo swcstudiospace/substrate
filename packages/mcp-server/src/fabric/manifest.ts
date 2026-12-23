@@ -142,14 +142,15 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 			}
 			if (row.hash === "") continue;
 			compared += 1;
-			if (row.hash !== expected.hash) {
+			// Damaged already counts this row above: one bad row, one category.
+			if (!damaged(row) && row.hash !== expected.hash) {
 				counts.differing += 1;
 				hashes.add(row.hash);
 			}
 		}
 		if (!reference.truncated) {
 			for (const [id, row] of held.byId) {
-				if (reference.held.byId.has(id)) continue;
+				if (reference.held.byId.has(id) || damaged(row)) continue;
 				counts.extra += 1;
 				hashes.add(row.hash);
 			}
