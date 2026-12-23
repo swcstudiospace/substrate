@@ -480,7 +480,7 @@ export class Lakehouse {
 		};
 		const [existing, added, deleted] = [tally(EXISTING), tally(ADDED), tally(DELETED)];
 		// An added entry inherits its numbers from the manifest list; the others keep the file's own.
-		const entries = change.entries.map(({ status, record, from }) => ({ "0": status, "1": status === EXISTING ? from?.snapshotId : BigInt(id), "3": from?.sequence ?? null, "4": from?.fileSequence ?? null, "2": record }));
+		const entries = change.entries.map(({ status, record, from }) => ({ "0": status, "1": status === ADDED ? BigInt(id) : from?.snapshotId, "3": from?.sequence ?? null, "4": from?.fileSequence ?? null, "2": record }));
 		const manifest = encodeAvro(MANIFEST_ENTRY, entries, { schema: JSON.stringify(schemaJson(state.columns, state.schemaId)), "schema-id": String(state.schemaId), "partition-spec": "[]", "partition-spec-id": "0", "format-version": "2", content: "data" });
 		const manifestPath = `${state.location}/metadata/${randomUUID()}-m0.avro`;
 		await this.write(manifestPath, manifest);

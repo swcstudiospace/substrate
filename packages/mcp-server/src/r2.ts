@@ -136,7 +136,8 @@ export function lockHolds(rule: LockRule, key: string, writtenMs: number, nowMs:
 export function r2RetentionProbe(settings: R2Settings, bucket: string, prefix: string, deps: { readonly fetchImpl?: typeof fetch | undefined; readonly now?: (() => number) | undefined } = {}): (manifest: ArchiveManifest) => Promise<boolean> {
 	const host = R2_HOST.exec(new URL(settings.endpoint).hostname);
 	const base = prefix === "" || prefix.endsWith("/") ? prefix : `${prefix}/`;
-	// Fetched once per probe (one gate check) and reused for every period it verifies.
+	// Shared only while in flight, then cleared on success or failure: the probe outlives gate checks, so a cached
+	// result would honour the first fetch's rules (or a transient failure) until restart instead of refetching.
 	let rulesPromise: Promise<readonly LockRule[]> | null = null;
 	const loadRules = (): Promise<readonly LockRule[]> => {
 		if (rulesPromise !== null) return rulesPromise;
@@ -153,9 +154,14 @@ export function r2RetentionProbe(settings: R2Settings, bucket: string, prefix: s
 		return rulesPromise;
 	};
 	return async (manifest) => {
-		const rules = await loadRules();
-		const nowMs = (deps.now ?? Date.now)();
-		const writtenMs = Date.parse(manifest.created_at);
-		return [`${base}${manifestKey(manifest.period)}`, `${base}blobs/${manifest.sha256}`].every((key) => rules.some((rule) => lockHolds(rule, key, writtenMs, nowMs)));
+		const pending = loadRules();
+		try {
+			const rules = await pending;
+			const nowMs = (deps.now ?? Date.now)();
+			const writtenMs = Date.parse(manifest.created_at);
+			return [`${base}${manifestKey(manifest.period)}`, `${base}blobs/${manifest.sha256}`].every((key) => rules.some((rule) => lockHolds(rule, key, writtenMs, nowMs)));
+		} finally {
+			if (rulesPromise === pending) rulesPromise = null;
+		}
 	};
 }
