@@ -145,8 +145,8 @@ export async function evaluateGoldenRecall(
 	topK: number = GOLDEN_RECALL_TOP_K,
 	timeoutMs: number = GOLDEN_RECALL_CALL_TIMEOUT_MS,
 ): Promise<GoldenEvalReport> {
-	const effectiveTopK = Number.isFinite(topK) && topK > 0 ? Math.max(1, Math.floor(topK)) : 0;
-	// A misconfigured topK (≤0/NaN) makes hits impossible: skip/no-op whole rather than manufacturing regressions.
+	const effectiveTopK = topK === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Number.isFinite(topK) && topK > 0 ? Math.max(1, Math.floor(topK)) : 0;
+	// A misconfigured topK (≤0/NaN) makes hits impossible: skip/no-op whole rather than manufacturing regressions. +Infinity is unbounded, not misconfigured.
 	if (effectiveTopK === 0) {
 		return {
 			perPlane: GOLDEN_PLANES.map((plane) => ({ plane, hits: 0, expected: 0, queries: 0 })),
@@ -169,14 +169,15 @@ export async function evaluateGoldenRecall(
 			if (skipped.has(plane)) continue;
 			tally.queries += 1;
 			tally.expected += expected.length;
-			let ids: readonly string[];
+			let top: Set<string>;
 			try {
-				ids = await topIdsWithin(port, plane, fixture.query, effectiveTopK, timeoutMs);
+				const ids = await topIdsWithin(port, plane, fixture.query, effectiveTopK, timeoutMs);
+				if (!Array.isArray(ids)) throw new Error(`golden recall: plane ${plane} returned non-array ids`);
+				top = new Set(ids.slice(0, effectiveTopK));
 			} catch {
 				skipped.add(plane);
 				continue;
 			}
-			const top = new Set(ids.slice(0, effectiveTopK));
 			for (const id of expected) {
 				if (top.has(id)) tally.hits += 1;
 			}

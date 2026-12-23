@@ -50,6 +50,13 @@ describe("XFD-80 provenance export for memory answers", () => {
 		}
 	});
 
+	test("F-1: a non-array hits argument fails closed instead of exporting empty ok", () => {
+		for (const bad of [null, undefined, {}, "hits", 1]) {
+			expect(exportRecallProvenance(recallRefsOfHits(bad as never))).toMatchObject({ ok: false, reason: "invalid" });
+		}
+		expect(exportRecallProvenance(recallRefsOfHits([]))).toMatchObject({ ok: true, sources: [] });
+	});
+
 	test("oversize source count is refused whole, never truncated", () => {
 		const sources = Array.from({ length: RECALL_PROVENANCE_MAX_SOURCES + 1 }, (_, index) => ({
 			plane: "index",

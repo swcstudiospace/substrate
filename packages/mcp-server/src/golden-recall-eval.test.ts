@@ -146,6 +146,32 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.perPlane.find((t) => t.plane === "index")?.hits).toBe(3);
 	});
 
+	test("F-2: a non-array plane answer skips that plane clean instead of rejecting the eval", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane, query) => {
+				if (plane === "lightrag") return null as never;
+				return GOLDEN_RECALL_FIXTURES.find((entry) => entry.query === query)?.expected[plane] ?? [];
+			},
+		};
+		const report = await evaluateGoldenRecall(port, { lightrag: 99 });
+		expect(report.skippedPlanes).toEqual(["lightrag"]);
+		expect(report.findings.some((finding) => finding.plane === "lightrag")).toBe(false);
+		expect(report.perPlane.find((tally) => tally.plane === "lightrag")).toMatchObject({ hits: 0, expected: 1, queries: 1 });
+		expect(report.perPlane.find((tally) => tally.plane === "index")?.hits).toBe(3);
+	});
+
+	test("F-3: an unbounded topK judges every returned id instead of skipping every plane", async () => {
+		const port: GoldenPlanePort = {
+			topIds: async (plane, query) => {
+				const expected = GOLDEN_RECALL_FIXTURES.find((entry) => entry.query === query)?.expected[plane] ?? [];
+				return [...Array.from({ length: 6 }, (_, index) => `noise-${index}`), ...expected];
+			},
+		};
+		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, Number.POSITIVE_INFINITY);
+		expect(report.skippedPlanes).toEqual([]);
+		expect(report.perPlane.find((tally) => tally.plane === "index")).toMatchObject({ hits: 3, expected: 3, queries: 3 });
+	});
+
 	test("only the top K ids count as hits", async () => {
 		const port = portServing(() => ["noise-1", "noise-2", "noise-3", "noise-4", "noise-5", "idx-deploy-freeze"]);
 		const report = await evaluateGoldenRecall(port, {}, GOLDEN_RECALL_FIXTURES, 5);
