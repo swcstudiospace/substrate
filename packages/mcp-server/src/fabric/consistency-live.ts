@@ -229,7 +229,7 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 			? null
 			: async () => {
 					// The operator creates the table (docs/runbooks/clickhouse-telemetry.md). Until then it holds no rows, which is not a failed read.
-					const answer = await clickhouse.query(`SELECT ifNull(sum(table_rows), 0) AS n FROM information_schema.tables WHERE table_schema = currentDatabase() AND table_name = '${RECALL_EVENTS_TABLE}'`);
+					const answer = await clickhouse.query("SELECT ifNull(sum(table_rows), 0) AS n FROM information_schema.tables WHERE table_schema = currentDatabase() AND table_name = {table:String}", { table: RECALL_EVENTS_TABLE });
 					if (!answer.ok) throw new Error("clickhouse did not answer");
 					return { count: numberOf(answer.value[0]?.n), dlqDepth: null, oldestAtMs: null };
 				},

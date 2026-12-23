@@ -9,7 +9,7 @@
  * Only a plane that is configured gets a row, so output is unchanged with every plane off.
  */
 import type { DatabendClient } from "../planes/databend.ts";
-import { assertIdentifier } from "../planes/databend-rows.ts";
+import { qualifiedTable } from "../planes/databend-rows.ts";
 import { stampState } from "./clock-skew.ts";
 import { FABRIC_OUTBOX_MAX_AGE_S, type PlaneResourceName } from "./status.ts";
 
@@ -67,8 +67,7 @@ export function outboxFreshAt(reading: { pending: number; oldestCreatedAt: strin
  */
 export async function warehouseFreshAt(databend: Pick<DatabendClient, "query" | "snapshot">): Promise<number | null> {
 	const { database } = databend.snapshot();
-	assertIdentifier(database, "database");
-	const answer = await databend.query(`SELECT to_int64(max(started_at)) AS fresh_us FROM ${database}.wh_sync_runs WHERE source = 'all' AND status = 'succeeded'`);
+	const answer = await databend.query(`SELECT to_int64(max(started_at)) AS fresh_us FROM ${qualifiedTable(`${database}.wh_sync_runs`)} WHERE source = 'all' AND status = 'succeeded'`);
 	if (!answer.ok) throw new Error(`databend ${answer.reason}`);
 	const cell = answer.rows[0]?.fresh_us;
 	const micros = cell === null || cell === undefined || cell === "" ? Number.NaN : Number(cell);
