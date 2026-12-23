@@ -29,7 +29,7 @@ const PINNED = /@sha256:[0-9a-f]{64}$/;
 /** A registry/path/name token carrying a `:tag` or `@digest` — the shape of an image reference. Bare official images (`postgres:16`) have no `/`. */
 const IMAGE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]+)?(?:\/[A-Za-z0-9._-]+)*(?:(?::[A-Za-z0-9._-]+)|(?:@[a-z0-9]+:[^\s"']+))?$/;
 /** Flags whose value is never an image (paths, mounts, hosts, env): both `--flag=value` and `--flag value` forms are skipped. */
-const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a", "--storage-opt", "--label-file", "--secret"]);
+const NON_IMAGE_FLAGS = new Set(["--mount", "--volume", "-v", "--add-host", "--env", "-e", "--label", "-l", "--name", "--network", "--publish", "-p", "--workdir", "-w", "--user", "-u", "--entrypoint", "--env-file", "--hostname", "--dns", "--device", "--tmpfs", "--restart", "--pull", "--health-cmd", "--model-id", "--memory", "-m", "--memory-swap", "--shm-size", "--cpus", "--stop-timeout", "--health-interval", "--health-timeout", "--health-retries", "--health-start-period", "--platform", "--runtime", "--security-opt", "--cap-add", "--cap-drop", "--sysctl", "--ulimit", "--log-opt", "--dns-opt", "--group-add", "--expose", "--cidfile", "--gpus", "--ip", "--ip6", "--mac-address", "--device-cgroup-rule", "--stop-signal", "--attach", "-a", "--storage-opt", "--label-file", "--secret", "--cgroup-parent", "--device-read-bps", "--device-write-bps", "--device-read-iops", "--device-write-iops", "--oom-score-adj", "--blkio-weight", "--blkio-weight-device", "--cpu-period", "--cpu-quota", "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "-c", "--cpu-count", "--cpu-percent", "--cpuset-cpus", "--cpuset-mems", "--kernel-memory", "--memory-reservation", "--memory-swappiness", "--pids-limit", "--cgroupns", "--ipc", "--pid", "--uts", "--userns", "--log-driver", "--dns-search", "--domainname", "--link", "--network-alias", "--annotation", "--volume-driver"]);
 
 /** Strip surrounding quotes, subshell parentheses and trailing shell separators from one token. */
 function cleanToken(token: string): string {
@@ -132,7 +132,7 @@ export function imageReferences(text: string): string[] {
 				if (raw === "--" || raw.startsWith("--") || /^-[A-Za-z]/.test(raw)) continue;
 				if (raw.startsWith("/") || raw.startsWith(".") || raw.includes("=") || raw.includes(",")) { seenPositional = true; continue; }
 				const ref = raw;
-				if (/^\$\{?[A-Za-z_]/.test(ref) || ref.includes("${")) { refs.add(refFromValue(ref)); noteImageVar(ref); seenPositional = true; continue; }
+				if (/\$(?:\{|[A-Za-z_])/.test(ref)) { refs.add(refFromValue(ref)); noteImageVar(ref); seenPositional = true; continue; }
 				// The first positional token is the image even when bare (`docker run myimage`); later
 				// tokens are command arguments and keep the stricter `/` or `:tag`/`@digest` shape.
 				// Every positional consumes the slot, whether or not it matches the image shape.
@@ -152,7 +152,7 @@ export function imageReferences(text: string): string[] {
 			// `NAME="${NAME:-literal}"` ships `literal` unless the operator overrides it, so the literal is inventoried too: the gate checks what the repo installs by default. An image-named variable inventories its untagged literal too (`IMAGE="${IMAGE:-myreg/app}"`); a non-image name needs a tagged slash path, so file/model defaults stay out.
 			if (fallback && IMAGE_TOKEN.test(fallback) && !/:\d+:\d+/.test(fallback) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(fallback) && (/image/i.test(assignment[1]) || (/[:@]/.test(fallback.split("/").pop() ?? "") && fallback.includes("/")))) refs.add(fallback);
 			const tagged = IMAGE_TOKEN.test(ref) && /[:@]/.test(ref.split("/").pop() ?? "");
-			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
+			const namedForImage = /image/i.test(assignment[1]) && !/^\$[({]/.test(ref) && (ref.startsWith("$") || /\$(?:\{|[A-Za-z_])/.test(ref) || (IMAGE_TOKEN.test(ref) && (ref.includes("/") || tagged)));
 			const passedThrough = /image/i.test(assignment[1]) && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(ref);
 			const imageShaped = IMAGE_TOKEN.test(ref) && !/:\d+:\d+/.test(ref) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref) && (tagged || (ref.includes("/") && /^[A-Z][A-Z0-9_]*$/.test(assignment[1]) && !(ref.split("/").pop() ?? "").includes(".")));
 			if (ref && !ref.startsWith("/") && !ref.startsWith(".") && (namedForImage || passedThrough || imageShaped)) refs.add(ref);
@@ -190,6 +190,7 @@ export function imageReferences(text: string): string[] {
 		if (!dockerImageVars.has(name)) continue;
 		if (fallback && IMAGE_TOKEN.test(fallback) && !/:\d+:\d+/.test(fallback) && !/^[a-z0-9][a-z0-9._-]*:\d+$/.test(fallback)) refs.add(fallback);
 		if (!ref || ref.startsWith("/") || ref.startsWith(".") || ref.startsWith("$") || ref.startsWith("-")) continue;
+		if (/\$(?:\{|[A-Za-z_])/.test(ref)) { refs.add(refFromValue(ref)); continue; }
 		if (!IMAGE_TOKEN.test(ref) || /:\d+:\d+/.test(ref) || /^[a-z0-9][a-z0-9._-]*:\d+$/.test(ref)) continue;
 		refs.add(ref);
 	}
@@ -374,6 +375,20 @@ describe("digest-pin inventory (XFD-87)", () => {
 		expect(imageReferences("docker run --label-file /tmp/labels.json myimage")).toContain("myimage");
 		expect(imageReferences("docker run --secret mysecret myimage")).toContain("myimage");
 		expect(imageReferences("docker run --secret mysecret myimage")).not.toContain("mysecret");
+	});
+
+	test("docker run scan inventories images composed from a bare $VAR segment", () => {
+		expect(imageReferences("docker run registry/$IMAGE")).toContain("registry/$IMAGE");
+		expect(imageReferences("docker run myapp:$TAG")).toContain("myapp:$TAG");
+		expect(imageReferences("IMAGE=registry/$REG/app:1\ndocker run $IMAGE")).toContain("registry/$REG/app:1");
+		expect(imageReferences("PAYLOAD=registry/$REG/app:1\ndocker run $PAYLOAD")).toContain("registry/$REG/app:1");
+	});
+
+	test("docker run scan does not let --cgroup-parent, --device-read-bps or --oom-score-adj values consume the bare-image slot", () => {
+		expect(imageReferences("docker run --cgroup-parent /slice myimage")).toContain("myimage");
+		expect(imageReferences("docker run --cgroup-parent /slice myimage")).not.toContain("/slice");
+		expect(imageReferences("docker run --device-read-bps /dev/sda:1mb myimage")).toContain("myimage");
+		expect(imageReferences("docker run --oom-score-adj -500 myimage")).toContain("myimage");
 	});
 
 	test("a separator inside a quoted flag value does not truncate the docker run", () => {
