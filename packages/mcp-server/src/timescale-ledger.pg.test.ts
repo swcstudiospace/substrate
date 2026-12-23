@@ -75,10 +75,10 @@ describeLive("trace_id on agent_events", () => {
 		const rows = (await sql`select id, trace_id from agent_events`) as Array<{ id: string; trace_id: string | null }>;
 		expect(Object.fromEntries(rows.map((row) => [row.id, row.trace_id]))).toEqual({ [early.id]: null, [traced.id]: "trace-1", [plain.id]: null });
 
-		// Every read is the read it was: the same rows, and no new field for a caller that never asked for one.
+		// Reads carry the trace_id the hash was computed with, so a recomputed hash matches the stored one.
 		const read = await after.queryEvents({ match: { session_id: "traced" }, includePayload: true });
 		expect(read).toHaveLength(1);
-		expect(read[0]).not.toHaveProperty("trace_id");
+		expect(read[0]?.trace_id).toBe("trace-1");
 		const { hash, ...unhashed } = plain;
 		expect(eventHash(unhashed)).toBe(hash);
 

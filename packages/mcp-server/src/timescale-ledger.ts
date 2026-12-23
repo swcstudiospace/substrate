@@ -202,7 +202,9 @@ export class TimescaleLedger {
 	}
 
 	async queryEvents(query: EventQuery = {}): Promise<Array<Record<string, unknown>>> {
-		const columns = query.includePayload ? EVENT_COLUMNS : EVENT_COLUMNS.filter((c) => c !== "payload");
+		await this.ensureMode();
+		const columns: string[] = [...(query.includePayload ? EVENT_COLUMNS : EVENT_COLUMNS.filter((c) => c !== "payload"))];
+		if (this.traceColumn) columns.push("trace_id");
 		const where: string[] = [];
 		const params: Array<string | number | null> = [];
 		for (const column of QUERYABLE_COLUMNS) {

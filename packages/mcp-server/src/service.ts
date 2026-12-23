@@ -453,7 +453,7 @@ import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS,
 import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotRegistryRow, SnapshotRefusal, SnapshotScope, SnapshotWorktreeRow } from "./session-snapshot.ts";
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, FABRIC_SOURCE_DEADLINE_MS, gatherLagRows, within } from "./fabric/gather.ts";
 import { ConsistencyTally } from "./fabric/consistency-tally.ts";
 import { type LagSources, outboxFreshAt, warehouseFreshAt } from "./fabric/lag.ts";
 import { makeDragonflyProbe } from "./fabric/dragonfly-readiness.ts";
@@ -693,8 +693,14 @@ export function rowToEvent(row: Record<string, unknown>): SubstrateEvent {
 	};
 	// phase-E1: derive typed fields only for rows stamped at ingest, so pre-promotion rows keep their exact hashed shape.
 	// A pre-existing row may carry a caller-forged marker whose hash was computed without typed fields; only derive when the derived shape is the hashed shape.
-	if (payload[TYPED_FIELDS_MARKER] !== true) return event;
-	const derived: SubstrateEvent = { ...event, ...typedFieldsOf(payload, {}, event.graph_id, event.node_id) };
+	const columnTraceId = typeof row.trace_id === "string" && row.trace_id !== "" ? row.trace_id : undefined;
+	if (payload[TYPED_FIELDS_MARKER] !== true) {
+		if (columnTraceId === undefined) return event;
+		const traced: SubstrateEvent = { ...event, trace_id: columnTraceId };
+		const { hash: _traceHash, ...traceRest } = traced;
+		return eventHash(traceRest) === event.hash ? traced : event;
+	}
+	const derived: SubstrateEvent = { ...event, ...typedFieldsOf(payload, columnTraceId === undefined ? {} : { trace_id: columnTraceId }, event.graph_id, event.node_id) };
 	const { hash: _derivedHash, ...derivedRest } = derived;
 	if (eventHash(derivedRest) === event.hash) return derived;
 	// A pre-existing marker-bearing row hashed without typed fields still verifies in its plain shape and reads plain.
@@ -8560,7 +8566,7 @@ export class Substrate {
 		}
 		for (const [plane, snapshot] of Object.entries({ ...this.extraPlanes?.snapshots(), nats: this.natsPlane?.snapshot() ?? null, superset: this.superset?.snapshot() ?? null })) if (snapshot) breakers[plane] = snapshot.breaker;
 		const [outbox, lag] = await Promise.all([
-			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_HEALTH_WINDOW_MS),
+			this.fabricOutbox === null ? null : within(() => this.fabricOutboxLag(), FABRIC_SOURCE_DEADLINE_MS),
 			gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }),
 		]);
 		return { breakers, outboxDepth: outbox?.ok ? outbox.value.pending : null, lagSeconds: Object.fromEntries(lag.flatMap((row) => (row.lagS === null ? [] : [[row.resource, row.lagS]]))) };

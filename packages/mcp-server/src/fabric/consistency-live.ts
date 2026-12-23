@@ -30,7 +30,6 @@ import { MEMORY_KINDS, type MemoryEntry, type SubstrateEvent } from "../types.ts
 import { collectionNameForBank, ensureBankCollections } from "../vector-collections.ts";
 import type { BackfillItem, BackfillPorts } from "./backfill.ts";
 import { type ClockState, clockState } from "./clock-skew.ts";
-import { warehouseFreshAt } from "./lag.ts";
 import type { ManifestRead, ManifestReads, ManifestRow } from "./manifest.ts";
 import type { PresenceItem, PresenceProbe, PresenceRead } from "./presence.ts";
 import type { PlaneReaders } from "./reconcile-rows.ts";
@@ -189,8 +188,9 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 		databend: databend.configured
 			? async () => {
 					const { database } = databend.snapshot();
-					const [counts, oldestAtMs] = await Promise.all([databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`), warehouseFreshAt(databend)]);
-					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs };
+					const counts = await databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`);
+					// No reading of the oldest change not yet synced: the last sync's start is not that instant, so the lag stays unknown (null).
+					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs: null };
 				}
 			: null,
 		redpanda: redpanda === null

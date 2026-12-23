@@ -4,8 +4,8 @@
  * result can quote what an agent wrote.
  *
  * Superset sends no delivery id and retries a 5xx up to five times with the same body, over about two and a half minutes. So the
- * same body inside {@link REPEAT_WINDOW_MS} is the same alert: it is answered and not published again. The dedupe key holds the
- * window it was first seen in, so a restart in the middle of the retries is caught by the broker.
+ * same body inside {@link REPEAT_WINDOW_MS} is the same alert: it is answered and not published again. The dedupe key is the
+ * body digest alone, with no time bucket, so a retry after a restart, whenever in the window it lands, maps to the same key.
  */
 import { createHash } from "node:crypto";
 import type { NatsPlane } from "../planes/nats.ts";
@@ -65,7 +65,7 @@ export class SupersetAlertBridge {
 			if (current !== undefined && current !== earlier) return (await current.sent) ? "repeat" : "not-published";
 		}
 		const firstMs = earlier?.atMs ?? atMs;
-		const sent = plane.publish(SUPERSET_ALERT_SUBJECT, payload, { dedupeKey: `superset-alert:${digest.slice(0, 32)}:${Math.floor(firstMs / REPEAT_WINDOW_MS)}` }).then(
+		const sent = plane.publish(SUPERSET_ALERT_SUBJECT, payload, { dedupeKey: `superset-alert:${digest.slice(0, 32)}` }).then(
 			(result) => result.ok,
 			() => false,
 		);
