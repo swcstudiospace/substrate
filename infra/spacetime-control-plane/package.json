@@ -5,7 +5,8 @@
   "description": "Substrate control-plane module for SpacetimeDB: sessions, dispatches, steering and connector bindings. Unpublished.",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify": "bun install --frozen-lockfile && bun run typecheck && bun run test"
   },
   "dependencies": {
     "spacetimedb": "2.19.0"
@@ -13,7 +14,6 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "typescript": "5.9.3",
-    "vitest": "3.2.7",
-    "xstate": "5.33.5"
+    "vitest": "3.2.7"
   }
 }

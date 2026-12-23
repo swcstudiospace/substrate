@@ -6,7 +6,7 @@ command intake; every external effect is queued as a `cp_seam_request` row in th
 the `drain_seam_requests` procedure.
 
 ```sh
-bun install --frozen-lockfile && bun run typecheck && bun run test
+bun run verify   # frozen install, typecheck, reducer and access tests (also a step of `bun run verify` at the root)
 ```
 
 The tests run the real reducers on SpacetimeDB's in-memory test host; nothing connects to a cloud.

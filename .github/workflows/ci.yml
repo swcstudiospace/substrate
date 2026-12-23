@@ -80,12 +80,8 @@ jobs:
         run: bun test
 
       # Its own lockfile and runner: the tests need SpacetimeDB's in-memory test host, which `bun test` cannot load.
-      - name: SpacetimeDB control-plane module (typecheck, reducer and access tests)
-        working-directory: infra/spacetime-control-plane
-        run: |
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun run test
+      - name: SpacetimeDB control-plane module (install, typecheck, reducer and access tests)
+        run: bun run --cwd infra/spacetime-control-plane verify
 
       - name: Install uv (pinned release, checksum-verified)
         uses: ./.github/actions/install-uv

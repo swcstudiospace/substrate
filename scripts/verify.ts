@@ -19,7 +19,7 @@
  */
 import { join } from "node:path";
 
-export type StepId = "install" | "types" | "lint" | "tests" | "python" | "locks" | "audit";
+export type StepId = "install" | "types" | "lint" | "tests" | "spacetime" | "python" | "locks" | "audit";
 
 export interface GateStep {
 	readonly id: StepId;
@@ -35,6 +35,7 @@ export const GATE_STEPS: readonly GateStep[] = [
 	{ id: "types", label: "Typecheck", argv: ["bunx", "tsc", "--noEmit"] },
 	{ id: "lint", label: "Lint (Biome)", argv: ["bunx", "biome", "lint", "--reporter=summary", "."] },
 	{ id: "tests", label: "Test suite", argv: ["bun", "test"] },
+	{ id: "spacetime", label: "SpacetimeDB control-plane module", argv: ["bun", "run", "--cwd", "infra/spacetime-control-plane", "verify"] },
 	{
 		id: "python",
 		label: "Python suites (miner, dispatcher, embed standby bridge)",

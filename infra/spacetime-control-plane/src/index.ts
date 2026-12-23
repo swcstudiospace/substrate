@@ -23,7 +23,7 @@
  * - Every reducer and procedure requires an operator identity; tables are
  *   private (see "Access control" below).
  *
- * State strings mirror the estate dispatch machine (test/dispatch.machine.ts:
+ * State strings mirror the estate dispatch machine (test/dispatch-table.ts:
  * queued/claimed/running/hitl_wait/completed/failed/cancelled); a parity test
  * holds these reducers to the same transition table.
  *

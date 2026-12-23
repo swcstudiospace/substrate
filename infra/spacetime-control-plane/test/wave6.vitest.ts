@@ -9,7 +9,6 @@
  */
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { createActor } from 'xstate';
 import { createModuleTestHarness, TestAuth, type TestHttpResponse } from 'spacetimedb/server/test-utils';
 import spacetimedb, {
   init,
@@ -30,7 +29,7 @@ import spacetimedb, {
   drainSeamRequests,
 } from '../src/index.js';
 import * as moduleExports from '../src/index.js';
-import { dispatchMachine, type DispatchEvent } from './dispatch.machine.js';
+import { DISPATCH_TABLE } from './dispatch-table.js';
 
 const harness = createModuleTestHarness(spacetimedb, moduleExports);
 const auth = TestAuth.internal();
@@ -73,23 +72,6 @@ const PATHS: Record<string, string[]> = {
   cancelled: ['CANCEL'],
 };
 
-function machineTable(machine: typeof dispatchMachine): Record<string, Record<string, string>> {
-  const table: Record<string, Record<string, string>> = {};
-  for (const [state, path] of Object.entries(PATHS)) {
-    table[state] = {};
-    for (const ev of EVENTS) {
-      const actor = createActor(machine, { input: { dispatchId: 'parity' } }).start();
-      for (const step of path) actor.send({ type: step } as DispatchEvent);
-      const before = String(actor.getSnapshot().value);
-      actor.send({ type: ev } as DispatchEvent);
-      table[state][ev] = String(actor.getSnapshot().value);
-      actor.stop();
-      assert.equal(before, state, `machine path to ${state} drifted (${before})`);
-    }
-  }
-  return table;
-}
-
 function reducerTable(): Record<string, Record<string, string>> {
   const table: Record<string, Record<string, string>> = {};
   let n = 0;
@@ -116,14 +98,12 @@ function reducerTable(): Record<string, Record<string, string>> {
   return table;
 }
 
-test('DF-049/DF-063: reducer transition table == dispatchMachine table (7 states x 7 events)', () => {
-  const fromMachine = machineTable(dispatchMachine);
-  const fromReducers = reducerTable();
-  assert.deepEqual(fromReducers, fromMachine);
+test('DF-049/DF-063: reducer transition table == the estate dispatch table (7 states x 7 events)', () => {
+  assert.deepEqual(reducerTable(), DISPATCH_TABLE);
 });
 
 test('DF-063: parity check fails naming a planted extra transition', () => {
-  const honest = machineTable(dispatchMachine);
+  const honest = DISPATCH_TABLE;
   const planted = JSON.parse(JSON.stringify(honest));
   planted.completed.CANCEL = 'cancelled'; // not a legal transition
   const diffs: string[] = [];
