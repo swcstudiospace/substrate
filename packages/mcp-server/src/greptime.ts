@@ -2609,8 +2609,10 @@ export class GreptimeClient {
 		const lagHours = Number.isFinite(newestMs) ? Math.round((currentHour - hourStart(newestMs)) / HOUR_MS) : null;
 
 		if (options.wholeGap === true && lagHours !== null && lagHours > COVERAGE_WHOLE_GAP_MAX_HOURS) throw new GreptimeError(`anchor gap of ${lagHours} hours exceeds the whole-gap cap of ${COVERAGE_WHOLE_GAP_MAX_HOURS} hours`);
-		// `wholeGap` reaches back to the newest anchored hour and lists every uncovered hour, for the gap plan (XFD-67).
-		const windowStart = options.wholeGap === true && Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : lookbackStart;
+		// `wholeGap` reaches back to the newest anchored hour (or, when nothing was ever anchored, to the whole-gap cap)
+		// and lists every uncovered hour, for the gap plan (XFD-67).
+		const wholeGapStart = hourStart(now - COVERAGE_WHOLE_GAP_MAX_HOURS * HOUR_MS);
+		const windowStart = options.wholeGap === true ? (Number.isFinite(newestMs) ? Math.min(lookbackStart, hourStart(newestMs)) : Math.min(lookbackStart, wholeGapStart)) : lookbackStart;
 		const anchored = new Set((await this.anchorsBetween(windowStart, currentHour)).map((row) => hourStart(Date.parse(row.period_start))));
 
 		const histogram = await this.sql(

@@ -169,16 +169,19 @@ describe("live adapter and start", () => {
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async () => Response.json({ offsets: [{ partition: 0, error_code: 3, offset: -1 }] })) as unknown as typeof fetch);
 		await expect(port.produce("fabric-x", [{ key: "k", value: "b", dedupeKey: "d" }])).rejects.toThrow("kafka error 3");
 	});
-	test("a failed subscription does not strand the instance: the next poll recreates it", async () => {
+	test("a failed subscription does not strand the instance: it is deleted and the next poll recreates it", async () => {
 		let creates = 0;
 		let subs = 0;
-		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
+		const deletes: string[] = [];
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string, init?: RequestInit) => {
+			if (init?.method === "DELETE") deletes.push(url);
 			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
 			if (url.includes("/subscription")) { subs += 1; return subs === 1 ? new Response("", { status: 500 }) : new Response(null, { status: 204 }); }
 			if (url.includes("/records")) return Response.json([]);
 			return new Response(null, { status: 204 });
 		}) as unknown as typeof fetch);
 		await expect(port.poll("g", ["fabric-x"], 10, 100)).rejects.toThrow("redpanda http 500");
+		expect(deletes).toEqual(["http://127.0.0.1:8082/consumers/g/instances/i1"]);
 		expect(await port.poll("g", ["fabric-x"], 10, 100)).toEqual([]);
 		expect(creates).toBe(2);
 	});

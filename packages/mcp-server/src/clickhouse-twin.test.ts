@@ -28,6 +28,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		const bad = (over: Partial<ClickHouseMigration>) => migrationProblem([{ ...EXPAND, ...over }]);
 		for (const sql of [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`, `ALTER TABLE ${RECALL_EVENTS_TABLE} MODIFY COLUMN entries UInt32`, `ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN x String, DROP COLUMN hybrid`]) expect(bad({ up: [sql] })).toContain("may only add");
 		for (const sql of ["DROP TABLE users", "TRUNCATE TABLE substrate_recall_events", `${EXPAND.down[0]}; DROP TABLE users`]) expect(bad({ down: [sql] })).toContain("one CREATE, ALTER or DROP TABLE");
+		expect(bad({ down: ["DROP TABLE substrate_other"] })).toContain("a down statement must name a table its up statement changed");
 		expect(bad({ down: [] })).toContain("both an up and a down");
 		expect(migrationProblem([EXPAND, EXPAND])).toContain("ascend");
 		expect(migrationProblem([{ id: "0002-dup", phase: "expand", up: ["CREATE TABLE substrate_dup (n UInt8)", "CREATE TABLE substrate_dup (n UInt8)"], down: ["DROP TABLE substrate_dup"] }])).toContain("may only add a new table");

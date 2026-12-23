@@ -8268,6 +8268,8 @@ export class Substrate {
 
 	/** The dedupe key of the last anchor gap announced by this process. */
 	private announcedAnchorGap: string | null = null;
+	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
+	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published"> } | null = null;
 
 	/**
 	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
@@ -8279,14 +8281,24 @@ export class Substrate {
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
 		if (alert === null) { this.announcedAnchorGap = null; return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
+		if (this.anchorGapInFlight?.key === alert.dedupeKey) {
+			const outcome = await this.anchorGapInFlight.promise;
+			return outcome === "announced" ? "already" : "not-published";
+		}
 		if (this.natsPlane === null) return "not-published";
-		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
-		this.announcedAnchorGap = alert.dedupeKey;
-		let published: { ok: boolean };
-		try { published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }); } catch { published = { ok: false }; }
-		if (published.ok) return "announced";
-		this.announcedAnchorGap = null;
-		return "not-published";
+		const promise = (async (): Promise<"announced" | "not-published"> => {
+			let published: { ok: boolean };
+			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
+			if (!published.ok) return "not-published";
+			this.announcedAnchorGap = alert.dedupeKey;
+			return "announced";
+		})();
+		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
+		try {
+			return await promise;
+		} finally {
+			if (this.anchorGapInFlight?.promise === promise) this.anchorGapInFlight = null;
+		}
 	}
 
 	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */

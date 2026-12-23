@@ -945,8 +945,10 @@ describe("parseAnchorArgs", () => {
 			anchored_at: new Date(H10).toISOString(),
 			stale_hashes: null,
 		};
+		const published: { subject: string; payload: unknown; key: string }[] = [];
 		const { deps: d, emitted, inserts, invocations } = deps({
 			options: { onlyPeriodMs: H10 },
+			publish: async (subject, payload, key) => { published.push({ subject, payload, key }); return { ok: true }; },
 			greptime: {
 				firstIngestMs: async () => H10,
 				anchorsBetween: async () => [anchored],
@@ -977,6 +979,7 @@ describe("parseAnchorArgs", () => {
 		expect(invocations).toEqual([]);
 		expect(inserts).toEqual([]);
 		expect(written(emitted)[0]?.payload).toMatchObject({ adopted: true, tx_sig: SIG });
+		expect(published).toEqual([{ subject: "fabric.ledger.anchor.sent", payload: { hour: new Date(H10).toISOString(), root: ROOT, count: 3, tx_sig: SIG }, key: String(ROOT) }]);
 	});
 
 	test("a --period re-run older than the lookback never anchors twice", async () => {

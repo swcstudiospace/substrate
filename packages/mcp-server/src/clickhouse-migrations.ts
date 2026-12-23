@@ -34,6 +34,8 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		for (const statement of [...up, ...down]) {
 			if (!TARGET.test(statement) || statement.includes(";")) return `${id}: a statement must be one CREATE, ALTER or DROP TABLE on ${CLICKHOUSE_TABLE_PREFIX}*`;
 		}
+		const upTargets = new Set(up.map((s) => TARGET.exec(s)?.[1]));
+		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (s.startsWith("ALTER") && /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s)))) return `${id}: an expand may only add`;
 		// An expand CREATE must name a new table, not recreate one an earlier migration (or an earlier statement of this one) made (whose down would destroy data).

@@ -736,11 +736,9 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 		if (verdict.kind === "adopt") {
 			// A `--period` re-run over an anchored hour: the memo confirms,
 			// so the row stays untouched and only the adopted event is emitted.
-			let storedNew = false;
 			if (anchored[periodIso] !== true) {
 				try {
 					await storeAnchor(greptime, await readHourHeads(greptime, hour, digest.event_ids), anchorRow(digest, verdict.signature, env.pubkey, verdict.slot, verdict.memo, verdict.root, verdict.count, now));
-					storedNew = true;
 				} catch {
 					await failHour(periodIso, "store-failed");
 					return result;
@@ -754,7 +752,7 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			process.stderr.write(`[anchor] ${periodIso} adopted but the anchor note was not stored\n`);
 			return result;
 		}
-		if (storedNew) await announce("sent", periodIso);
+		await announce("sent", periodIso);
 		result.adopted += 1;
 		process.stdout.write(`[anchor] ${periodIso} adopted ${verdict.signature}\n`);
 		continue;

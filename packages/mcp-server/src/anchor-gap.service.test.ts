@@ -61,6 +61,12 @@ describe("anchor gap on the fabric status", () => {
 		expect(sent.map((m) => m.subject)).toEqual(["fabric.alert.anchor.gap"]);
 		await client.close();
 	});
+	test("a concurrent caller is not told a failed publish was already announced", async () => {
+		const substrate = await substrateWith(561, "shadow");
+		const status = await statusOf(substrate);
+		broker = "down";
+		expect(await Promise.all([substrate.announceAnchorGap(status), substrate.announceAnchorGap(status)])).toEqual(["not-published", "not-published"]);
+	});
 	test("a broker that is down is tried again on the next read", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const status = await statusOf(substrate);
