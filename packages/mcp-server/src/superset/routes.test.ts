@@ -7,6 +7,7 @@ import { createObservability } from "../observe.ts";
 import { createHttpServer } from "../server.ts";
 import { Substrate } from "../service.ts";
 import { fakeSuperset } from "./fake-superset.test-support.ts";
+import { renderView, viewRoute } from "./routes.ts";
 
 const TOKENS = { SUBSTRATE_TOKEN_OMP: "tok-omp" };
 const BEARER = { authorization: "Bearer tok-omp" };
@@ -104,6 +105,25 @@ describe("the embedded view needs the API's own identity", () => {
 		const { url } = await start(twin().env);
 		const response = await fetch(`${url}/superset/alert`, { ...alert, headers: { ...alert.headers, ...BEARER } });
 		expect([response.status, await response.json()]).toEqual([409, { outcome: "nats-off" }]);
+	});
+});
+
+describe("the embedded view's iframe src", () => {
+	const view = { title: "Ledger", token: "tok", nonce: "nonce" };
+
+	test("a non-http(s) embed URL is refused however it is spelled, and the route answers 503 for one", async () => {
+		for (const embedUrl of ["javascript:alert(1)", "  JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "data:text/html,<script>1</script>", "not a url", "//evil.example/x"]) {
+			expect(() => renderView({ ...view, embedUrl })).toThrow();
+		}
+		const door = { plane: { guestView: async () => ({ ok: true, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
+		expect([ (await viewRoute(door, { surface: "omp" }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp" }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
+	});
+
+	test("quotes and spaces in an https embed URL, and a hostile nonce, cannot break out of their attributes", () => {
+		const page = renderView({ ...view, embedUrl: `https://s.example/embedded/x" onclick="alert(1)`, nonce: `n"><script>alert(1)</script>` });
+		expect(page).toContain('src="https://s.example/embedded/x%22%20onclick=%22alert(1)"');
+		expect(page).not.toContain('" onclick="');
+		expect(page.split("</script>")).toHaveLength(2);
 	});
 });
 

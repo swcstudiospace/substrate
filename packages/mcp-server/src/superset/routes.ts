@@ -46,7 +46,8 @@ export async function viewRoute(door: SupersetDoor, caller: { surface: string | 
 	if (dashboard === null || title === undefined) return json(400, { error: `dashboard must be one of ${Object.keys(OPS_DASHBOARDS).join(", ")}` });
 	const view = await door.plane.guestView(dashboard, caller.surface);
 	if (!view.ok) return json(503, { error: "Superset did not answer", reason: view.outcome === "failed" ? view.reason : view.outcome });
-	const origin = new URL(view.value.embedUrl).origin;
+	const origin = embedOrigin(view.value.embedUrl);
+	if (origin === null) return json(503, { error: "Superset did not answer", reason: "error" });
 	return {
 		status: 200,
 		contentType: "text/html; charset=utf-8",
@@ -62,6 +63,20 @@ export async function viewRoute(door: SupersetDoor, caller: { surface: string | 
 }
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+
+/**
+ * The origin of an http(s) embed URL, else null. Escaping alone cannot stop a `javascript:`/`data:` iframe src (the URL
+ * parser strips leading space and tab, so matching the scheme textually would miss spellings), so the scheme is checked on the
+ * parsed URL, whose origin — unlike the raw string — can hold no quote, space or control character.
+ */
+const embedOrigin = (embedUrl: string): string | null => {
+	try {
+		const url = new URL(embedUrl);
+		return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+	} catch {
+		return null;
+	}
+};
 /** A JSON literal that cannot close the script element it sits in. */
 const scriptJson = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
 
@@ -75,13 +90,19 @@ export const VIEW_LIFETIME_S = 270;
  */
 export function renderView(view: { title: string; embedUrl: string; token: string; nonce: string }): string {
 	const title = escapeHtml(view.title);
+	const nonce = escapeHtml(view.nonce);
+	// Canonical href, not the raw string: URL serialization percent-encodes quotes, spaces and controls, and a non-http(s)
+	// scheme (`javascript:`, `data:`) is refused outright however it is spelled.
+	const embed = new URL(view.embedUrl);
+	if (embed.protocol !== "http:" && embed.protocol !== "https:") throw new Error("embedUrl must be an http(s) URL");
+	const embedUrl = escapeHtml(embed.href);
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} – Substrate</title>
-<style nonce="${view.nonce}">
+<style nonce="${nonce}">
 :root { color-scheme: light dark; }
 body { margin: 0; display: grid; grid-template-rows: auto auto 1fr; min-height: 100vh; font: 1rem/1.5 system-ui, sans-serif; }
 h1, p { margin: 0; padding: 0.5rem 1rem; }
@@ -92,15 +113,15 @@ iframe { width: 100%; height: 100%; min-height: 40rem; border: 0; }
 <body>
 <h1>${title}</h1>
 <p id="status" role="status" aria-live="polite">Loading the dashboard.</p>
-<iframe id="view" title="${title} dashboard" src="${escapeHtml(view.embedUrl)}" sandbox="allow-same-origin allow-scripts"></iframe>
-<script nonce="${view.nonce}">
+<iframe id="view" title="${title} dashboard" src="${embedUrl}" sandbox="allow-same-origin allow-scripts"></iframe>
+<script nonce="${nonce}">
 const status = document.getElementById("status");
 const frame = document.getElementById("view");
 const say = (text) => { if (status.textContent !== text) status.textContent = text; };
 const slow = setTimeout(() => say("The dashboard has not loaded. Superset may be unavailable."), 20000);
 frame.addEventListener("load", () => {
 	const channel = new MessageChannel();
-	frame.contentWindow.postMessage({ type: "__embedded_comms__", handshake: "port transfer" }, ${scriptJson(new URL(view.embedUrl).origin)}, [channel.port2]);
+	frame.contentWindow.postMessage({ type: "__embedded_comms__", handshake: "port transfer" }, ${scriptJson(embed.origin)}, [channel.port2]);
 	// Superset's embedded app answers this once it runs; an error page in the frame never does.
 	channel.port1.onmessage = () => { clearTimeout(slow); say("The dashboard is open."); };
 	channel.port1.postMessage({ switchboardAction: "emit", method: "guestToken", args: { guestToken: ${scriptJson(view.token)} } });
