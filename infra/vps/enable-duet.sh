@@ -18,7 +18,9 @@
 # SUBSTRATE_HEALTH_URL, SUBSTRATE_DEPLOY_SCRIPT and PATH at stubs.
 set -euo pipefail
 
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_PATH=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+SCRIPT_PATH="$SCRIPT_DIR/$(basename -- "$SCRIPT_PATH")"
 REPO=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
 ENV_FILE="${SUBSTRATE_ENV_FILE:-/etc/substrate/substrate.env}"
 RELEASE_ROOT="${SUBSTRATE_RELEASE_ROOT:-/opt/agent-substrate}"
@@ -61,56 +63,144 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 
-[[ -n $owner && $owner != root ]] || die "pass --user with the account Duet's connector runs as"
-owner_uid=$(id -u "$owner" 2>/dev/null) || die "no such user: $owner"
-owner_home=$(getent passwd "$owner" | cut -d: -f6)
-[[ -n $owner_home && -d $owner_home ]] || die "user $owner has no home directory"
+# --remove must still work when the connector account is already gone: it
+# only needs the server env file. Token-file handling is skipped then.
+owner_valid=0
+owner_uid=""
+owner_home=""
+if [[ -n $owner && $owner != root ]] && owner_uid=$(id -u "$owner" 2>/dev/null) &&
+	owner_home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6) && [[ -n $owner_home && -d $owner_home ]]; then
+	owner_valid=1
+fi
+if [[ $mode != remove && $owner_valid != 1 ]]; then
+	[[ -n $owner && $owner != root ]] || die "pass --user with the account Duet's connector runs as"
+	[[ -n $owner_uid ]] || die "no such user: $owner"
+	die "user $owner has no home directory"
+fi
 [[ -f $ENV_FILE && -r $ENV_FILE && -w $ENV_FILE ]] || die "cannot read and write $ENV_FILE (run with sudo)"
 
+backup=""
+committed=0
+
+# Drop git-redirection and loader variables from the caller's environment;
+# a login shell via runuser resets the rest (PATH, GIT_CONFIG_*, HOME).
 as_owner() {
 	if [[ $(id -u) == "$owner_uid" ]]; then
-		"$@"
+		env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+			-u GIT_NAMESPACE -u GIT_PREFIX -u GIT_CEILING_DIRECTORIES \
+			-u LD_PRELOAD -u LD_LIBRARY_PATH "$@"
 	else
-		runuser -u "$owner" -- "$@"
+		runuser -u "$owner" -l -- env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+			-u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+			-u GIT_NAMESPACE -u GIT_PREFIX -u GIT_CEILING_DIRECTORIES \
+			-u LD_PRELOAD -u LD_LIBRARY_PATH "$@"
 	fi
 }
+
+# systemd EnvironmentFile accepts leading whitespace and an `export`
+# prefix; env_get and env_set must both recognise (and remove) those forms.
+env_assignment_re='^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*='
 
 # Last assignment wins, as in systemd. Surrounding quotes are dropped.
 env_get() {
 	local line value=""
 	while IFS= read -r line || [[ -n $line ]]; do
-		[[ $line == "$1="* ]] && value="${line#*=}"
+		if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*= ]]; then
+			value="${line#*=}"
+		fi
 	done <"$ENV_FILE"
-	if [[ ${#value} -ge 2 && ${value:0:1} == "${value: -1}" && (${value:0:1} == "'" || ${value:0:1} == '"') ]]; then
+	value="${value#"${value%%[![:space:]]*}"}"
+	value="${value%"${value##*[![:space:]]}"}"
+	if [[ ${#value} -ge 2 && (${value:0:1} == "'" || ${value:0:1} == '"') && ${value:0:1} == "${value: -1}" ]]; then
 		value="${value:1:${#value}-2}"
 	fi
 	printf '%s' "$value"
 }
 
-# Rewrites NAME in place, keeping the file's inode, owner and mode. An empty
-# value removes the line.
+# Atomically replace $ENV_FILE with $1's contents (same dir, mode/owner
+# preserved), so a failed write never leaves it truncated.
+install_env_file() {
+	local src="$1" tmp
+	tmp=$(mktemp "$(dirname -- "$ENV_FILE")/.enable-duet.XXXXXX") || return 1
+	if ! cat "$src" >"$tmp"; then
+		rm -f "$tmp"
+		return 1
+	fi
+	chmod --reference="$ENV_FILE" "$tmp" 2>/dev/null || chmod 600 "$tmp" || true
+	chown --reference="$ENV_FILE" "$tmp" 2>/dev/null || true
+	mv -f "$tmp" "$ENV_FILE"
+}
+
+restore_backup() {
+	[[ -n $backup && -f $backup ]] || return 1
+	install_env_file "$backup"
+}
+
+# Roll back any half-applied env edits: restore the backup atomically and
+# restart, preserving the original exit status. No-op once committed.
+rollback_on_exit() {
+	local status=$?
+	trap - EXIT
+	if [[ $status -ne 0 && -n $backup && $committed != 1 ]]; then
+		if restore_backup; then
+			restart_and_check >/dev/null 2>&1 || \
+				printf '%s\n' "enable-duet: rollback restart failed; check journalctl -u $UNIT" >&2
+		else
+			printf '%s\n' "enable-duet: could not restore $backup to $ENV_FILE" >&2
+		fi
+	fi
+	exit "$status"
+}
+trap rollback_on_exit EXIT
+
+prune_backups() {
+	local -a files=()
+	local f i
+	shopt -s nullglob
+	files=("$ENV_FILE".bak-duet-*)
+	shopt -u nullglob
+	for ((i = 0; i < ${#files[@]} - 5; i++)); do
+		rm -f -- "${files[i]}"
+	done
+}
+
+# Rewrites NAME, keeping the file's owner and mode (via atomic rename).
+# An empty value removes every assignment of NAME, in any accepted form.
 env_set() {
 	local name="$1" value="$2" tmp
-	tmp=$(mktemp "$ENV_FILE.XXXXXX")
-	grep -v "^$name=" "$ENV_FILE" >"$tmp" || true
+	case "$value" in
+	*$'\n'* | *$'\r'*) die "$name holds a newline; edit $ENV_FILE by hand" ;;
+esac
+	if [[ -n $value && $value == *"'"* ]]; then
+		die "$name holds a single quote; edit $ENV_FILE by hand"
+	fi
+	tmp=$(mktemp "$ENV_FILE.XXXXXX") || die "cannot write a temporary file next to $ENV_FILE"
+	grep -v -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$ENV_FILE" >"$tmp" || true
 	if [[ -n $value ]]; then
-		[[ $value != *"'"* ]] || die "$name holds a single quote; edit $ENV_FILE by hand"
 		if [[ $value =~ ^[A-Za-z0-9_,.:/@-]+$ ]]; then
 			printf '%s=%s\n' "$name" "$value" >>"$tmp"
 		else
 			printf "%s='%s'\n" "$name" "$value" >>"$tmp"
 		fi
 	fi
-	cat "$tmp" >"$ENV_FILE"
+	if ! install_env_file "$tmp"; then
+		rm -f "$tmp"
+		die "cannot write $ENV_FILE"
+	fi
 	rm -f "$tmp"
 }
 
 # list_edit NAME add|drop MEMBER, for comma or space separated lists.
+# `read -a` splits without pathname expansion, so a token such as `*`
+# is preserved verbatim instead of expanding to filenames in the cwd.
 list_edit() {
 	local name="$1" op="$2" member="$3" item out=()
 	local current
+	local -a items=()
 	current=$(env_get "$name")
-	for item in ${current//,/ }; do
+	IFS=', ' read -r -a items <<<"$current" || true
+	for item in ${items[@]+"${items[@]}"}; do
 		[[ $item == "$member" ]] || out+=("$item")
 	done
 	[[ $op == add ]] && out+=("$member")
@@ -129,16 +219,41 @@ release_has_duet() {
 	grep -q '^[[:space:]]*"duet",' "$RELEASE_ROOT/current/$TYPES_PATH" 2>/dev/null
 }
 
+validate_repo() {
+	local top origin_url
+	[[ -f $REPO/$TYPES_PATH && -f $REPO/infra/vps/deploy-release.sh ]] ||
+		die "$REPO is not a substrate checkout (missing expected files)"
+	[[ $SCRIPT_PATH == "$REPO/infra/vps/enable-duet.sh" ]] ||
+		die "this script is not $REPO/infra/vps/enable-duet.sh; run it from a substrate checkout, not a copy or symlink"
+	top=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse --show-toplevel 2>/dev/null) ||
+		die "$REPO is not a git checkout"
+	top=$(CDPATH='' cd -- "$top" && pwd) || die "$REPO is not a git checkout"
+	[[ $top == "$REPO" ]] ||
+		die "$REPO is not the top of its git checkout (top is $top); refusing to deploy it"
+	origin_url=$(as_owner git -c safe.directory="$REPO" -C "$REPO" remote get-url origin 2>/dev/null) ||
+		die "no origin remote in $REPO"
+	[[ $origin_url == *substrate* ]] ||
+		die "origin in $REPO ($origin_url) is not a substrate remote; refusing to deploy it"
+	[[ -f $DEPLOY_SCRIPT ]] || die "deploy script $DEPLOY_SCRIPT does not exist"
+}
+
 deploy_main() {
-	local sha tag bun_bin
-	# The deploy runs git and bun as root against the owner's checkout.
+	local sha tag bun_bin existing
+	validate_repo
+	# The deploy script runs git as root against the owner's checkout.
 	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$REPO"
-	as_owner git -C "$REPO" fetch -q origin main || die "could not fetch origin/main in $REPO"
-	sha=$(as_owner git -C "$REPO" rev-parse --verify 'origin/main^{commit}')
-	as_owner git -C "$REPO" show "$sha:$TYPES_PATH" | grep -q '^[[:space:]]*"duet",' ||
+	as_owner git -c safe.directory="$REPO" -C "$REPO" fetch -q origin main || die "could not fetch origin/main in $REPO"
+	sha=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse --verify 'origin/main^{commit}')
+	as_owner git -c safe.directory="$REPO" -C "$REPO" show "$sha:$TYPES_PATH" | grep -q '^[[:space:]]*"duet",' ||
 		die "origin/main does not have the duet surface yet; merge it first"
 	tag="release-$(date -u +%Y%m%d)-${sha:0:8}"
-	as_owner git -C "$REPO" rev-parse -q --verify "refs/tags/$tag" >/dev/null || as_owner git -C "$REPO" tag "$tag" "$sha"
+	existing=$(as_owner git -c safe.directory="$REPO" -C "$REPO" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null || true)
+	if [[ -n $existing ]]; then
+		[[ $existing == "$sha" ]] ||
+			die "tag $tag already exists at $existing, not at origin/main $sha; refusing to deploy the wrong release"
+	else
+		as_owner git -c safe.directory="$REPO" -C "$REPO" tag "$tag" "$sha"
+	fi
 	bun_bin=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$UNIT_FILE" 2>/dev/null | head -n 1)
 	[[ -n $bun_bin && -x $bun_bin ]] && PATH="$(dirname -- "$bun_bin"):$PATH"
 	say "deploying $tag (the release is older than the duet surface)"
@@ -169,8 +284,30 @@ if [[ $mode != remove ]]; then
 	release_has_duet || die "the current release still lacks the duet surface"
 fi
 
-backup="$ENV_FILE.bak-duet-$(date -u +%Y%m%dT%H%M%SZ)"
-cp -p "$ENV_FILE" "$backup"
+# Validate/compute the repository-scope migration before any env edit, so
+# a malformed SUBSTRATE_REPO_SCOPES dies with the file untouched (the EXIT
+# trap is the backstop for later failures).
+scopes_json=""
+if [[ $mode != remove ]]; then
+	scopes=$(env_get SUBSTRATE_REPO_SCOPES)
+	if [[ -n $scopes ]]; then
+		scopes_json=$(SCOPES="$scopes" python3 -I -c '
+import json, os, sys
+scopes = json.loads(os.environ["SCOPES"])
+if not isinstance(scopes, dict):
+    sys.exit("SUBSTRATE_REPO_SCOPES must be a JSON object")
+cc = scopes.get("claude-code", [])
+if not isinstance(cc, list) or not all(isinstance(v, str) for v in cc):
+    sys.exit("SUBSTRATE_REPO_SCOPES claude-code must be a list of strings")
+scopes.setdefault("duet", list(cc))
+print(json.dumps(scopes, separators=(",", ":")))
+') || die "SUBSTRATE_REPO_SCOPES must be a JSON object whose claude-code value is a list of strings"
+	fi
+fi
+
+backup="$ENV_FILE.bak-duet-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+(umask 077 && cp "$ENV_FILE" "$backup") || die "cannot back up $ENV_FILE to $backup"
+chmod 600 "$backup" || die "cannot restrict $backup"
 
 token=$(env_get "$TOKEN_NAME")
 if [[ $mode == remove ]]; then
@@ -195,34 +332,35 @@ else
 		list_edit SUBSTRATE_OPERATOR_TOKENS drop "$token"
 		list_edit SUBSTRATE_PLANNING_STEERING_PRINCIPALS drop duet
 	fi
-	# A configured repository scope grants a missing surface nothing.
-	scopes=$(env_get SUBSTRATE_REPO_SCOPES)
-	if [[ -n $scopes ]]; then
-		scopes=$(SCOPES="$scopes" python3 -I -c '
-import json, os
-scopes = json.loads(os.environ["SCOPES"])
-scopes.setdefault("duet", list(scopes.get("claude-code", [])))
-print(json.dumps(scopes, separators=(",", ":")))
-') || die "SUBSTRATE_REPO_SCOPES is not valid JSON"
-		env_set SUBSTRATE_REPO_SCOPES "$scopes"
+	# Computed and validated before the backup above.
+	if [[ -n $scopes_json ]]; then
+		env_set SUBSTRATE_REPO_SCOPES "$scopes_json"
 		say "repository scope for duet follows claude-code"
 	fi
 fi
 
+# On failure the EXIT trap restores $backup atomically and restarts.
 if ! restart_and_check; then
-	cat "$backup" >"$ENV_FILE"
-	restart_and_check || die "substrate-mcp is unhealthy even with the previous env file; check journalctl -u $UNIT"
 	die "substrate-mcp did not come up with the Duet settings; the previous env file is restored"
 fi
 
 token_dir="$owner_home/.config/substrate"
 token_file="$token_dir/duet.token"
 if [[ $mode == remove ]]; then
-	as_owner rm -f "$token_file"
-	say "done: Duet's token and grants are removed"
+	if [[ $owner_valid == 1 ]]; then
+		[[ ! -L $token_file ]] || as_owner rm -f "$token_file"
+		as_owner rm -f "$token_file"
+		say "done: Duet's token and grants are removed"
+	else
+		say "done: Duet's token and grants are removed from $ENV_FILE (user ${owner:-unknown} is absent, so no token file was removed)"
+	fi
 else
+	[[ ! -L $token_dir ]] || die "$token_dir is a symlink; refusing to write the token through it"
 	as_owner mkdir -p -m 700 "$token_dir"
-	printf '%s\n' "$token" | as_owner sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "$token_file"
+	as_owner chmod 700 "$token_dir"
+	printf '%s\n' "$token" | as_owner sh -c 'umask 077; tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1; cat >"$tmp" || { rm -f "$tmp"; exit 1; }; chmod 600 "$tmp" || { rm -f "$tmp"; exit 1; }; mv -f "$tmp" "$1"' sh "$token_file"
 	say "done: Duet connected ($mode grant); token in $token_file"
 fi
-say "previous env file kept at $backup"
+committed=1
+prune_backups
+say "previous env file kept at $backup (older duet backups pruned to the newest 5)"

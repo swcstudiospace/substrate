@@ -30,7 +30,7 @@ function writeExec(path: string, body: string): void {
 	chmodSync(path, 0o755);
 }
 
-function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string } = {}): Harness {
+function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: string; tagSha?: string; originHasDuet?: boolean } = {}): Harness {
 	const dir = mkdtempSync(join(tmpdir(), "enable-duet-"));
 	const bin = join(dir, "bin");
 	const home = join(dir, "home");
@@ -49,7 +49,8 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	writeExec(join(bin, "systemctl"), `#!/bin/sh\necho "systemctl $*" >>"${log}"\n`);
 	// `healthy` is a shell test: the health endpoint answers only while it holds.
 	writeExec(join(bin, "curl"), `#!/bin/sh\n${options.healthy ?? "true"}\n`);
-	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $*" >>"${log}"\ncase "$*" in *show*) echo '\t"zcode",' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
+	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) echo '${(options as { tagSha?: string }).tagSha ?? "1111111111111111111111111111111111111111"}' ;; *show*) echo '${options.originHasDuet ? "\\t\\"duet\\"," : "\\t\\"zcode\\","}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
+	writeExec(join(bin, "deploy-stub"), `#!/bin/sh\necho "deploy $*" >>"${log}"\n`);
 
 	const env = {
 		...process.env,
