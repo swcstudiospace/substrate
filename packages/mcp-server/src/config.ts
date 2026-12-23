@@ -1809,8 +1809,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	}
 	const cachePreload = cache.cacheEnabled ? cachePreloadRequested : { ...cachePreloadRequested, enabled: false };
 	const planning = loadPlanningSettings(env);
-	// Blank reads as unset. A set-but-invalid port refuses boot (ConfigError naming the variable) rather than silently
-	// binding a different port than the operator configured; wholeNumberOrRefuse also rejects hex/exponent forms.
+	// Unset reads as the default 7410; blank is 0, the ephemeral bind (legacy Number('') === 0, pinned by
+	// config-blank-integers.test.ts), not unset. legacyNumberOrRefuse accepts hex/exponent/fractional forms
+	// truncated (e.g. 90.7 -> 90); a set-but-invalid port (non-numeric/negative, or >65535 below) refuses boot
+	// (ConfigError naming the variable) rather than silently binding a different port than configured.
 	const parsedPort = legacyNumberOrRefuse("SUBSTRATE_PORT", env.SUBSTRATE_PORT);
 	if (parsedPort !== null && parsedPort > 65535) throw new ConfigError(`SUBSTRATE_PORT=${JSON.stringify(env.SUBSTRATE_PORT?.trim())} is not a port from 0 to 65535; set one in that range, or unset it for 7410`);
 	const port = parsedPort ?? 7410;

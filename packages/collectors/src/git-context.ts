@@ -34,9 +34,11 @@ export interface BoundedGitResult {
  * so the next caller tries again. Every git call on an agent hook path
  * goes through here so no call site reads a slow git as no answer.
  */
-export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: number; attempts?: number } = {}): BoundedGitResult {
+export function boundedGit(args: string[], options: { cwd?: string; timeoutMs?: number; attempts?: 1 | 2 } = {}): BoundedGitResult {
 	const base = Number.isFinite(options.timeoutMs) && (options.timeoutMs as number) > 0 ? (options.timeoutMs as number) : GIT_DEADLINE_MS;
-	const attempts = options.attempts === 1 ? 1 : 2;
+	// Only 1 or 2 are meaningful (typed above); clamp any out-of-contract runtime value into that range explicitly instead of silently remapping it.
+	const requested = options.attempts === undefined ? 2 : Math.trunc(options.attempts);
+	const attempts = Number.isFinite(requested) ? Math.min(2, Math.max(1, requested)) : 2;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		const timeout = base * 2 ** attempt;
 		const started = performance.now();

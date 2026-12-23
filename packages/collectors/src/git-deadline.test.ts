@@ -117,6 +117,24 @@ describe("git deadlines", () => {
 		}
 	}, 30_000);
 
+	test("boundedGit attempts is typed 1|2 and out-of-contract runtime values clamp into that range", () => {
+		for (const [attempts, expected] of [[0, "x\n"], [1, "x\n"], [3, "x\nx\n"]] as const) {
+			const attemptBin = mkdtempSync(join(tmpdir(), "ut-attempts-git-"));
+			try {
+				writeFileSync(join(attemptBin, "git"), `#!/bin/sh\necho x >> "${attemptBin}/count"\nexec sleep 2\n`);
+				chmodSync(join(attemptBin, "git"), 0o755);
+				const module = join(import.meta.dir, "git-context.ts");
+				const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 100, attempts: ${attempts} }); console.log(r.timedOut);`], {
+					env: { ...process.env, PATH: `${attemptBin}:${process.env.PATH ?? ""}` },
+				});
+				expect(child.stdout.toString().trim()).toBe("true");
+				expect(readFileSync(join(attemptBin, "count"), "utf8")).toBe(expected);
+			} finally {
+				rmSync(attemptBin, { recursive: true, force: true });
+			}
+		}
+	}, 30_000);
+
 	test("boundedGit kills a TERM-ignoring git instead of hanging on it", () => {
 		const hangBin = mkdtempSync(join(tmpdir(), "ut-hang-git-"));
 		try {

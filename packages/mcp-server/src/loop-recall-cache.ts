@@ -27,8 +27,6 @@ let globalVersion = 0;
 let generation = 0;
 const graphVersions = new Map<string, number>();
 const cache = new Map<string, Entry>();
-const opaqueKeys = new Set<string>();
-const knownGraphIds = new Set<string>();
 
 function keyOf(key: RecallCacheKey): string {
 	return typeof key === "string" ? `s:${key}` : `o:${JSON.stringify(key.kind === undefined ? [key.graphId, key.nodeId, key.phase] : [key.graphId, key.nodeId, key.phase, key.kind])}`;
@@ -57,8 +55,6 @@ export function getRecallPackCached(
 	const callerVersion = typeof buildOrVersion === "number" ? buildOrVersion : version;
 	const isObject = typeof keyOrInput !== "string";
 	const graphId = isObject ? keyOrInput.graphId : undefined;
-	if (isObject) knownGraphIds.add(graphId as string);
-	else opaqueKeys.add(keyOrInput);
 	const key = keyOf(keyOrInput);
 	const startGeneration = generation;
 	const startGlobal = globalVersion;
@@ -102,20 +98,16 @@ export function invalidateRecallCaches(key?: RecallCacheKey): void {
 	if (key === undefined) {
 		globalVersion += 1;
 		graphVersions.clear();
-		opaqueKeys.clear();
-		knownGraphIds.clear();
 		cache.clear();
 		return;
 	}
 	if (typeof key === "string") {
-		// A string used only as an opaque key invalidates just that entry; a
-		// graphId (the preserved pre-kind meaning, winning a collision)
-		// bumps only its graph and drops only its object entries. They never
-		// evict each other.
-		if (opaqueKeys.has(key) && !knownGraphIds.has(key)) {
-			cache.delete(keyOf(key));
-			return;
-		}
+		// A string names both namespaces, so drop both: bump the graph version
+		// and delete its object entries, plus the opaque entry keyed by the
+		// same string. On a collision both are dropped (over-eviction is safe
+		// for a cache; leaving the opaque entry would make it undroppable by
+		// that string, since its hit check ignores graphVersion).
+		cache.delete(keyOf(key));
 		graphVersions.set(key, graphVersionOf(key) + 1);
 		for (const entry of [...cache.values()]) {
 			if (entry.graphId === key) cache.delete(entry.key);

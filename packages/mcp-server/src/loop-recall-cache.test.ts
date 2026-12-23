@@ -164,7 +164,7 @@ describe("loop recall cache", () => {
 		expect(builds).toBe(3);
 	});
 
-	test("graph invalidation does not evict an opaque entry with the same string; opaque invalidation does not evict graph entries", () => {
+	test("string invalidation drops both graph entries and an opaque entry with the same string; an opaque-only string does not evict other graphs", () => {
 		invalidateRecallCaches();
 		const builds = new Map<string, number>();
 		const builder = (label: string, nodeId: string, graphId: string) => () => {
@@ -177,7 +177,7 @@ describe("loop recall cache", () => {
 		getRecallPackCached("only-opaque", builder("opaque", "n1", "shared"));
 		invalidateRecallCaches("shared");
 		getRecallPackCached("shared", builder("opaque-shared", "n1", "shared"));
-		expect(builds.get("opaque-shared")).toBe(1);
+		expect(builds.get("opaque-shared")).toBe(2);
 		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
 		expect(builds.get("graph")).toBe(2);
 		invalidateRecallCaches("only-opaque");
