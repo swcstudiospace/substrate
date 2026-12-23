@@ -95,8 +95,10 @@ describe("classifyEndpoint for the report-only planes", () => {
 		expect(() => classifyEndpoint("lightrag", null as never, LISTED)).toThrow("no classifiable host:port target");
 		// Enforce-checked planes keep their fail-closed `direct` for the same URLs.
 		expect(classifyEndpoint("postgres", "not a url", LISTED)).toBe("direct");
-		// A null cast is a programming error on enforce planes too: it throws rather than silently classifying as direct egress.
-		expect(() => classifyEndpoint("postgres", null as never, LISTED)).toThrow("no classifiable host:port target");
+		// A null cast on enforce planes keeps the fail-closed `direct` classification rather than crashing boot/config loading.
+		expect(classifyEndpoint("postgres", null as never, LISTED)).toBe("direct");
+		expect(classifyEndpoint("greptime", null as never, LISTED)).toBe("direct");
+		expect(classifyEndpoint("dragonfly", null as never, LISTED)).toBe("direct");
 	});
 });
 

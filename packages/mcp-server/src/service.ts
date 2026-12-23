@@ -6629,7 +6629,7 @@ export class Substrate {
 		const records = entries.map((entry) => toCapsuleRecord(entry, { now }));
 		const output = exportCapsule(records, { producer: "substrate-mcp", now });
 		const draft = capsuleExportEvent(output);
-		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: { ...draft.payload } });
+		await this.emit({ surface: "substrate", kind: draft.kind, summary: draft.summary, idempotency_key: draft.idempotency_key, payload: structuredClone(draft.payload) });
 		return output;
 	}
 
@@ -8574,7 +8574,7 @@ export class Substrate {
 			const latest = this.anchorGapLatest;
 			if (latest !== null && latest.seq > seq && latest.key !== alert.dedupeKey) return "not-published";
 			let published: { ok: boolean };
-			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
+			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch (cause) { process.stderr.write(`[substrate] anchor gap publish failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`); published = { ok: false }; }
 			if (!published.ok) return "not-published";
 			// The broker already took this gap, so mark it announced even if a newer different-key caller superseded this one while the publish was in flight (the one-tick check above only catches same-tick supersession; a caller arriving later must not cause a duplicate publish of this gap on the next read). A clear that superseded this call is still waiting out this publish, so it clears the mark afterwards via the generation bump.
 			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;

@@ -172,8 +172,8 @@ export function cloudEndpoint(url: string, suffixes: CloudSuffixes): "tls" | "pl
 
 /** `tei` is the embedding service (phase 64), `anda` is the Anda brain and `databend` is the derived warehouse: classified by the same rules, though none is a database plane. */
 export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | "hindsight" | "lightrag", url: string | undefined, allow: ProxyAllow, suffixes: CloudSuffixes = []): EndpointClass {
-	// A null slipped through a cast is a programming error, not "nothing to classify": surface it instead of masking it as direct egress via ?? "" (undefined remains the legitimate unset case below).
-	if ((url as unknown) === null) {
+	// A null slipped through a cast is targetless: report-only planes refuse it below (never invent `direct` egress), while enforce planes keep their fail-closed `direct` (`undefined` remains the legitimate unset case, also `direct` here).
+	if ((url as unknown) === null && (plane === "hindsight" || plane === "lightrag")) {
 		throw new Error(`${plane} endpoint has no classifiable host:port target`);
 	}
 	const raw = url ?? "";

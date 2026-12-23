@@ -277,6 +277,8 @@ export async function gatherFabricFacts(
 	// Called once and shared by `planes` and `showback` below so both rows read the same snapshot; callers must not expect a second call.
 	// An absent source — or a present source returning `null` — is not gathered (`undefined`), so no `planes`/`showback`
 	// rows are served. Only a returned map (even `{}`) counts as gathered; a null map must not read as gathered-empty.
+	// Cloud rows are read synchronously here; a throwing source must degrade to "not gathered", never reject the whole facts read (this function never throws).
+	const cloud = ((): ReturnType<NonNullable<FabricSources["cloudRows"]>> | undefined => { try { return sources.cloudRows?.(checkedAt); } catch { return undefined; } })();
 	const planeSnapshotMap = sources.planeSnapshots?.() ?? undefined;
 	// Mirror `planes` below (`name in snaps`, null included): a gathered plane with a null snapshot gets a showback row with unmeasured counts, so its absence means "not gathered", never "gathered but null".
 	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
@@ -312,7 +314,7 @@ export async function gatherFabricFacts(
 		cognition: sources.cognitionStats?.() ?? undefined,
 		analytics: sources.analyticsStats?.() ?? undefined,
 		archive: archiveRowResult,
-		cloud: sources.cloudRows?.(checkedAt),
+		...(cloud !== undefined ? { cloud } : {}),
 		...(sources.r2Usage !== undefined ? { r2: r2Row(sources.r2Usage(), checkedAt) } : {}),
 		...(lag.length > 0 ? { lag } : {}),
 		railway,
