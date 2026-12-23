@@ -1,0 +1,19 @@
+{
+  "name": "substrate-spacetime-control-plane",
+  "private": true,
+  "type": "module",
+  "description": "Substrate control-plane module for SpacetimeDB: sessions, dispatches, steering and connector bindings. Unpublished.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "spacetimedb": "2.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7",
+    "xstate": "5.33.5"
+  }
+}
