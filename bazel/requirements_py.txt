@@ -1,0 +1,21 @@
+# Third-party Python dependencies for the Bazel Python targets
+# (packages/miner, packages/dispatcher test suites).
+#
+# The direct pins are the exact versions the legacy CI installs for the same
+# suites (.github/workflows/ci.yml: uv run --with httpx==0.28.1 --with
+# pytest==9.1.1); the transitive closure below was resolved from them with:
+#   uv pip compile --python-version 3.13 --universal
+# Regenerate the same way if the direct pins ever move.
+httpx==0.28.1
+pytest==9.1.1
+anyio==4.16.0
+certifi==2026.11.20
+colorama==0.4.6 ; sys_platform == 'win32'
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.1
+typing-extensions==4.16.0 ; python_full_version < '3.15'

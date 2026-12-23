@@ -133,6 +133,44 @@ describe("AndaWiring.composeForSearch", () => {
 		expect(store.runs[0]?.parity).toBeNull();
 	});
 
+	test("F-1/F-2: wiring forwards plane deadlines and lag into the production composition", async () => {
+		const { instance } = wiring();
+		const outcome = await instance.composeForSearch({
+			query: "when do deploys happen",
+			surface: "muse",
+			servedConcepts: [],
+			planeDeadlinesMs: { lightrag: 5 },
+			planeLagMs: { index: 2 * 86_400_000 },
+			sources: {
+				indexHits: [{ source: "index" as const, concept: "deploy-window", text: "Deploys happen on Fridays.", score: 0.8, provenance: "entry-1" }],
+				hindsightHits: [],
+				lightragSearch: async () => new Promise<never>(() => {}),
+			},
+		});
+		expect(outcome?.composed.planeResults).toContainEqual({ name: "lightrag", status: "timed-out" });
+		expect(outcome?.composed.degradedReasons).toContain("source_timed_out:lightrag");
+		expect(outcome?.composed.hits.find((hit) => hit.source === "index")?.stale).toBe(true);
+	});
+
+	test("an omitted plane deadline is unbounded: a slow-but-valid lightrag leg still answers", async () => {
+		const { instance } = wiring();
+		const outcome = await instance.composeForSearch({
+			query: "when do deploys happen",
+			surface: "muse",
+			servedConcepts: [],
+			sources: {
+				indexHits: [],
+				hindsightHits: [],
+				lightragSearch: async () => {
+					await new Promise<void>((resolve) => setTimeout(resolve, 25));
+					return [{ source: "lightrag" as const, concept: "deploy-window", text: "Deploys happen on Fridays.", score: 0.8, provenance: "lr-1" }];
+				},
+			},
+		});
+		expect(outcome?.composed.planeResults).toContainEqual({ name: "lightrag", status: "ok" });
+		expect(outcome?.composed.hits.some((hit) => hit.source === "lightrag")).toBe(true);
+	});
+
 	test("the feature off answers null and records nothing", async () => {
 		const { instance, store } = wiring({ recallMode: "off" });
 		expect(await instance.composeForSearch({ query: "q", surface: "muse", servedConcepts: ["x"], sources })).toBeNull();
