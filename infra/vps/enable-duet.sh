@@ -102,19 +102,15 @@ token_file_snapshot=0
 token_file_existed=0
 token_file_prior=""
 
-# Drop git-redirection and loader variables from the caller's environment;
-# a login shell via runuser resets the rest (PATH, GIT_CONFIG_*, HOME).
+# Run a command as the connector's account. `runuser -u` cannot take `-l`
+# (util-linux refuses the pair), so the environment is rebuilt with `env -i`:
+# nothing of root's git or loader settings reaches the owner's commands.
 as_owner() {
+	local -a clean=(env -i "HOME=$owner_home" "USER=$owner" "LOGNAME=$owner" "PATH=$PATH")
 	if [[ $(id -u) == "$owner_uid" ]]; then
-		env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-			-u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-			-u GIT_NAMESPACE -u GIT_PREFIX -u GIT_CEILING_DIRECTORIES \
-			-u LD_PRELOAD -u LD_LIBRARY_PATH "$@"
+		"${clean[@]}" "$@"
 	else
-		runuser -u "$owner" -l -- env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
-			-u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-			-u GIT_NAMESPACE -u GIT_PREFIX -u GIT_CEILING_DIRECTORIES \
-			-u LD_PRELOAD -u LD_LIBRARY_PATH "$@"
+		runuser -u "$owner" -- "${clean[@]}" "$@"
 	fi
 }
 
@@ -324,7 +320,7 @@ deploy_main() {
 	else
 		as_owner git -c safe.directory="$REPO" -C "$REPO" tag "$tag" "$sha"
 	fi
-	bun_bin=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$UNIT_FILE" 2>/dev/null | head -n 1)
+	bun_bin=$(sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$UNIT_FILE" 2>/dev/null | head -n 1) || bun_bin=""
 	[[ -n $bun_bin && -x $bun_bin ]] && PATH="$(dirname -- "$bun_bin"):$PATH"
 	say "deploying $tag (the release is older than the duet surface)"
 	SUBSTRATE_REPO="$REPO" SUBSTRATE_MAIN_REF=origin/main SUBSTRATE_RELEASE_ROOT="$RELEASE_ROOT" \

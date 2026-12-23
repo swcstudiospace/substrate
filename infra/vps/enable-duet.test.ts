@@ -53,7 +53,7 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 	// tagSha means the tag does not exist (rev-parse refs/tags exits 1);
 	// matching the fallback sha 111... exercises the existing-tag paths.
 	const refsTags = options.tagSha === undefined ? "exit 1" : `echo '${options.tagSha}'`;
-	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) ${refsTags} ;; *" tag "*) echo tagged ;; *show*) echo '${options.originHasDuet ? "\\t\\"duet\\"," : "\\t\\"zcode\\","}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
+	writeExec(join(bin, "git"), `#!/bin/sh\necho "git $* GIT_DIR=\${GIT_DIR-}" >>"${log}"\ncase "$*" in *show-toplevel*) echo '${join(import.meta.dir, "../..")}' ;; *get-url*) echo 'https://example.invalid/substrate.git' ;; *refs/tags*) ${refsTags} ;; *" tag "*) echo tagged ;; *show*) echo '${options.originHasDuet ? '\\t"duet",' : '\\t"zcode",'}' ;; *) echo 1111111111111111111111111111111111111111 ;; esac\n`);
 	writeExec(join(bin, "deploy-stub"), `#!/bin/sh\necho "deploy $*" >>"${log}"\n`);
 
 	const env = {
@@ -64,6 +64,8 @@ function harness(options: { env?: string; releaseHasDuet?: boolean; healthy?: st
 		SUBSTRATE_RELEASE_ROOT: join(dir, "opt"),
 		SUBSTRATE_UNIT_FILE: join(dir, "missing.service"),
 		SUBSTRATE_HEALTH_DEADLINE: options.healthDeadline ?? "1",
+		// Never the real deploy script: a test must not build or swap releases.
+		SUBSTRATE_DEPLOY_SCRIPT: join(bin, "deploy-stub"),
 	};
 	return {
 		dir,
@@ -210,6 +212,21 @@ describe("enable-duet.sh", () => {
 		expect(done.stderr).toContain("still lacks the duet surface");
 		expect(readFileSync(h.log, "utf8")).toContain("deploy ");
 		expect(readFileSync(h.log, "utf8")).not.toContain(" tag release-");
+	});
+
+	test("acts as the connector's account through runuser when run as another user", () => {
+		const h = harness();
+		writeExec(join(h.dir, "bin", "id"), `#!/bin/sh\ncase "$*" in "-u connector") echo 1000 ;; *) echo 0 ;; esac\n`);
+		// util-linux runuser refuses --user together with a login shell.
+		writeExec(
+			join(h.dir, "bin", "runuser"),
+			`#!/bin/sh\n[ "$1" = -u ] && [ "$3" = -- ] || { echo "runuser: options --login and --user are mutually exclusive" >&2; exit 1; }\necho "runuser $2" >>"${h.log}"\nshift 3\nexec "$@"\n`,
+		);
+		const done = h.run();
+		expect(done.stderr).toBe("");
+		expect(done.status).toBe(0);
+		expect(readFileSync(h.log, "utf8")).toContain("runuser connector");
+		expect(statSync(h.tokenFile).mode & 0o777).toBe(0o600);
 	});
 
 	test("refuses before any change when the steering audit table is off", () => {
