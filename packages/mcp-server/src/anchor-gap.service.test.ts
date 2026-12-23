@@ -74,7 +74,7 @@ describe("anchor gap on the fabric status", () => {
 		const row = base.anchor;
 		if (row === undefined) throw new Error("the fixture has no anchor row");
 		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
-		await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))]);
+		expect(await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))])).toEqual(["not-published", "announced"]);
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([20]);
 	});
 	test("a broker that is down is tried again on the next read", async () => {

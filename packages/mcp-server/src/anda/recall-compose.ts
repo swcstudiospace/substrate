@@ -538,7 +538,12 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		state = "empty";
 		hits = [];
 		cacheStatus = composedCache;
-	} else if (degradedReasons.length > 0) {
+	} else if (
+		degradedReasons.some(
+			(reason) =>
+				!(nexusStatus === "not-configured" && (reason === "nexus_unavailable" || reason === "source_skipped:anda:unconfigured")),
+		)
+	) {
 		state = "degraded";
 		hits = composedHits;
 		cacheStatus = composedCache;
