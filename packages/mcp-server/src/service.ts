@@ -67,8 +67,8 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
-import { classifyEndpoint, hasEndpointTarget, type DbPlane } from "./db-endpoints.ts";
+import { DEFAULT_DATABEND_DATABASE, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
 	DatasetListCache,
@@ -452,7 +452,9 @@ import { type RecallRoute, routeRecall, skippedForOutage } from "./dataplane-rou
 import { planeState } from "./fabric/status.ts";
 import type { DragonflyReadinessVerdict, FabricSources, FabricState, FabricStatus } from "./fabric/types.ts";
 import { anchorGapAlert } from "./loop-anchor-economics.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { outboxFreshAt, warehouseFreshAt, type LagSources } from "./fabric/lag.ts";
+import { ConsistencyTally } from "./fabric/consistency-tally.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { type CloudStatusRow, cloudCacheRow, cloudRow } from "./fabric/status.ts";
 import { CLOUD_REPROBE_MS, CloudPlane, readPlaced } from "./planes/cloud.ts";
