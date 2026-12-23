@@ -305,14 +305,17 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 			gateState = "no-ttl";
 		} else {
 			const ttlDays = ttlDaysOf(row.ttl);
-			// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
-			if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
-				gateState = "not-expired";
-			} else if (
+			// Archive gate first: a ledger candidate whose day the plan does not
+			// cover (or whose plan proposes no TTL) reports blocked-archive-gate
+			// at any age, so the TTL age check never masks the gate state.
+			if (
 				row.gate === "ledger-archive" &&
 				(!ledgerPlan.setTtlProposed || ledgerPlan.expiringDays === undefined || !ledgerPlan.expiringDays.includes(candidate.id))
 			) {
 				gateState = "blocked-archive-gate";
+			} else if (!Number.isFinite(candidate.ageDays) || ttlDays === null || !Number.isFinite(ttlDays) || candidate.ageDays < ttlDays) {
+				// Fail closed: an unparseable TTL (`ttlDays === null`) is not-expired, never a candidate at any age.
+				gateState = "not-expired";
 			} else if (row.gate === "per-plane-flag") {
 				// Fail closed: a per-plane-flag gate needs that plane's flag explicitly on.
 				const flagged = options.perPlaneFlags?.[retentionPlaneOf(row.plane)] === true;

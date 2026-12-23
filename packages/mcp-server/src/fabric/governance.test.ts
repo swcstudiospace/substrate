@@ -253,6 +253,19 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 200 }], blockedPlan())[0]?.gateState).toBe("blocked-archive-gate");
 	});
 
+	test("archive gate is reported before the TTL age check, so it is never masked as not-expired", () => {
+		// A day the open plan does not cover is blocked-archive-gate at any age, even below the TTL.
+		expect(dryRunExpiry([{ plane: "greptime", id: "2099-01-01", ageDays: 10 }], openPlan())[0]?.gateState).toBe("blocked-archive-gate");
+		// A blocked plan blocks a young covered day too, rather than reporting not-expired.
+		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], blockedPlan())[0]?.gateState).toBe("blocked-archive-gate");
+		// A hand-built plan without expiringDays fails the gate closed at any age.
+		const handPlan = openPlan();
+		Reflect.deleteProperty(handPlan, "expiringDays");
+		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], handPlan)[0]?.gateState).toBe("blocked-archive-gate");
+		// A covered day inside an open plan still reads not-expired when young.
+		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], openPlan())[0]?.gateState).toBe("not-expired");
+	});
+
 	test("explicit null hindsight/lightrag endpoints read unknown even when the services reading is unconfigured", () => {
 		const base = healthyFacts({ hindsightEndpoint: null, lightragEndpoint: null });
 		const facts = { ...base, services: { ...base.services, hindsight: { ...base.services.hindsight, configured: false }, lightrag: { ...base.services.lightrag, configured: false } } };
