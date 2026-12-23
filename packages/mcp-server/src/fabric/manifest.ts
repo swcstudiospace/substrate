@@ -9,6 +9,7 @@
  *
  * What leaves this module is counts and hashes only: no event id, summary, payload, URL or error text.
  */
+import { createHash } from "node:crypto";
 import { stampState } from "./clock-skew.ts";
 
 export const MANIFEST_STORES = ["greptime", "timescale", "databend", "iceberg"] as const;
@@ -239,7 +240,7 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
 		leg,
 		state: "read",
 		count: ids.size,
-		head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
+		head: head === null ? null : HEX64.test(head.hash) ? head.hash : `malformed-${createHash("sha256").update(head.hash).digest("hex")}`,
 		damaged: whole ? new Set(read.rows.filter(damaged).map((row) => row.id)).size : null,
 		viewBreaks: read.viewBreaks ?? null,
 		reason: read.truncated ? "read truncated" : null,

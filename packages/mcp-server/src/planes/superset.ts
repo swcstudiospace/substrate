@@ -85,7 +85,7 @@ const rows = (value: unknown): Json[] => {
 
 /** The live HTTP adapter. Each method signs in afresh, so no token outlives the call that needed it. */
 export function createSupersetPort(settings: SupersetSettings, fetchImpl: typeof fetch = fetch): SupersetPort {
-	const LIST = "?q=(page_size:100)";
+	const PAGE_SIZE = 100;
 	async function send(path: string, init: RequestInit): Promise<Response> {
 		const response = await fetchImpl(`${settings.url}${path}`, { ...init, signal: AbortSignal.timeout(SUPERSET_DEADLINE_MS) });
 		// The status only: an error body can quote a statement or a connection string.
@@ -106,13 +106,29 @@ export function createSupersetPort(settings: SupersetSettings, fetchImpl: typeof
 			},
 		};
 	}
-	const datasetIds = async (session: { get(path: string): Promise<Json> }): Promise<Map<string, string>> => new Map(rows((await session.get(`/api/v1/dataset/${LIST}`)).result).map((row) => [String(row.id), text(row.table_name)]));
+	const listAll = async (session: { get(path: string): Promise<Json> }, path: string): Promise<Json[]> => {
+		const all: Json[] = [];
+		let previous = "";
+		for (let page = 0; ; page++) {
+			const answer = await session.get(`${path}?q=(page:${page},page_size:${PAGE_SIZE})`);
+			const batch = rows(answer.result);
+			if (batch.length === 0) break;
+			const signature = JSON.stringify(batch);
+			if (signature === previous) break;
+			previous = signature;
+			all.push(...batch);
+			const count = typeof answer.count === "number" && Number.isFinite(answer.count) ? answer.count : null;
+			if (count !== null ? all.length >= count : batch.length < PAGE_SIZE) break;
+		}
+		return all;
+	};
+	const datasetIds = async (session: { get(path: string): Promise<Json> }): Promise<Map<string, string>> => new Map((await listAll(session, "/api/v1/dataset/")).map((row) => [String(row.id), text(row.table_name)]));
 
 	return {
 		probe: async () => void (await send("/health", {})),
 		async databases() {
 			const session = await signIn();
-			return rows((await session.get(`/api/v1/database/${LIST}`)).result).map((row) => ({
+			return (await listAll(session, "/api/v1/database/")).map((row) => ({
 				name: text(row.database_name),
 				backend: text(row.backend),
 				// A flag Superset does not report counts as set: only a plain false is read-only.
@@ -125,7 +141,7 @@ export function createSupersetPort(settings: SupersetSettings, fetchImpl: typeof
 		async dashboards() {
 			const session = await signIn();
 			const names = await datasetIds(session);
-			const found = rows((await session.get(`/api/v1/dashboard/${LIST}`)).result);
+			const found = await listAll(session, "/api/v1/dashboard/");
 			return Promise.all(
 				found.map(async (row) => ({
 					slug: typeof row.slug === "string" ? row.slug : `id-${String(row.id)}`,

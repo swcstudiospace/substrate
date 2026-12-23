@@ -38,7 +38,7 @@ def main() -> int:
         from superset.daos.dashboard import EmbeddedDashboardDAO
         from superset.examples.utils import load_configs_from_directory
         from superset.models.core import Database
-        from superset.models.dashboard import Dashboard
+        from superset.models.dashboard import Dashboard, EmbeddedDashboard
 
         security_manager.sync_role_definitions()
         # The database file in the repo names no password. The import checks each table through its URI, so it gets the real one.
@@ -68,8 +68,13 @@ def main() -> int:
 
         # Only the origin that serves GET /superset/view may frame a dashboard; with none set, none is embeddable.
         origin = os.environ.get("SUPERSET_EMBED_ORIGIN", "").strip()
-        for dashboard in db.session.query(Dashboard).all() if origin else []:
-            EmbeddedDashboardDAO.upsert(dashboard, [origin])
+        if origin:
+            for dashboard in db.session.query(Dashboard).all():
+                EmbeddedDashboardDAO.upsert(dashboard, [origin])
+        else:
+            # Revoke framing left by an earlier bootstrap: with no origin set, none is embeddable.
+            for embedded in db.session.query(EmbeddedDashboard).all():
+                db.session.delete(embedded)
         db.session.commit()
     return 0
 

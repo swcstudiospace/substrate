@@ -152,6 +152,14 @@ describe("triple-check (XFD-36)", () => {
 		]);
 	});
 
+	test("two different malformed heads diverge on head, and neither value reaches the report", () => {
+		const malformed = (hash: string): ManifestRead => read(events().map((row, i) => (i === 3 ? { ...row, hash } : row)));
+		const report = tripleCheck(PERIOD, { ...agreeing(), greptime: malformed(""), databend: malformed("garbage"), iceberg: malformed("garbage") });
+		expect(report.verdict).toBe("diverged");
+		expect(report.diverging).toEqual([{ leg: "ledger", on: ["head"] }]);
+		expect(JSON.stringify(report)).not.toContain("garbage");
+	});
+
 	test("an empty period agrees", () => {
 		expect(tripleCheck(PERIOD, { greptime: read([]), timescale: read([]), databend: read([]), iceberg: read([]) }).verdict).toBe("agree");
 	});

@@ -2,7 +2,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createSupersetPort } from "../packages/mcp-server/src/planes/superset.ts";
 import { fakeSuperset, type FakeSupersetData, READ_ONLY_DATABASE } from "../packages/mcp-server/src/superset/fake-superset.test-support.ts";
-import { runSmoke, smokeSettings } from "./superset-smoke.ts";
+import { main, runSmoke, smokeSettings } from "./superset-smoke.ts";
 import { GATE_STEPS, SKIP_GATE_ENV_VARS, skipNote } from "./verify.ts";
 
 const closing: (() => void)[] = [];
@@ -48,6 +48,17 @@ describe("verify with a twin", () => {
 		expect(await smoke({ databases: [{ database_name: "w", backend: "databend" }] })).toMatchObject({ outcome: "failed", problems: ["database w: is not read-only"] });
 		expect(await smoke({ databases: [] })).toMatchObject({ outcome: "failed", problems: ["databases: none is registered"] });
 	});
+});
+
+test("invalid twin settings never throw: smokeSettings answers null and the CLI fails", async () => {
+	const bad = { SUBSTRATE_TEST_SUPERSET: "on", SUBSTRATE_SUPERSET: "on" };
+	expect(smokeSettings(bad)).toBeNull();
+	expect(await main(bad)).toBe(1);
+});
+
+test("a writable database past the first page is still found", async () => {
+	const databases = Array.from({ length: 101 }, (_, i) => ({ ...READ_ONLY_DATABASE, database_name: `db-${i}`, ...(i === 100 ? { allow_dml: true } : {}) }));
+	expect(await smoke({ databases })).toMatchObject({ outcome: "failed", problems: ["database db-100: is not read-only"] });
 });
 
 const live = smokeSettings(process.env);

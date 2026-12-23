@@ -25,6 +25,12 @@ export function fakeSuperset(data: FakeSupersetData = {}): FakeSuperset {
 	const datasets = data.datasets ?? ["wh_v_sync_lag", "wh_v_anchor_trend"];
 	const dashboards = data.dashboards ?? [];
 	const reply = (value: unknown, headers: Record<string, string> = {}): Response => Response.json(value, { headers });
+	const paged = (all: readonly unknown[], req: Request): unknown => {
+		const q = new URL(req.url).searchParams.get("q") ?? "";
+		const page = Number(/page:(\d+)/.exec(q)?.[1] ?? 0);
+		const size = Number(/page_size:(\d+)/.exec(q)?.[1] ?? 100);
+		return { result: all.slice(page * size, (page + 1) * size), count: all.length };
+	};
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -40,9 +46,9 @@ export function fakeSuperset(data: FakeSupersetData = {}): FakeSuperset {
 			if (req.headers.get("authorization") !== "Bearer access") return new Response("no", { status: 401 });
 			if (pathname === "/api/v1/security/csrf_token/") return reply({ result: "csrf" }, { "set-cookie": "session=s1; Path=/; HttpOnly" });
 			if (req.method === "POST" && (req.headers.get("x-csrftoken") !== "csrf" || req.headers.get("cookie") !== "session=s1")) return new Response("CSRF", { status: 400 });
-			if (pathname === "/api/v1/database/") return reply({ result: data.databases ?? [READ_ONLY_DATABASE] });
-			if (pathname === "/api/v1/dataset/") return reply({ result: datasets.map((name, i) => ({ id: i + 1, table_name: name })) });
-			if (pathname === "/api/v1/dashboard/") return reply({ result: dashboards.map((d, i) => ({ id: i + 1, slug: d.slug, dashboard_title: d.title })) });
+			if (pathname === "/api/v1/database/") return reply(paged(data.databases ?? [READ_ONLY_DATABASE], req));
+			if (pathname === "/api/v1/dataset/") return reply(paged(datasets.map((name, i) => ({ id: i + 1, table_name: name })), req));
+			if (pathname === "/api/v1/dashboard/") return reply(paged(dashboards.map((d, i) => ({ id: i + 1, slug: d.slug, dashboard_title: d.title })), req));
 			const charts = /^\/api\/v1\/dashboard\/(\d+)\/charts$/.exec(pathname);
 			if (charts !== null) return reply({ result: (dashboards[Number(charts[1]) - 1]?.charts ?? []).map((c) => ({ slice_name: c.name, form_data: { ...c.params, slice_id: 9, datasource: `${datasets.indexOf(c.dataset) + 1}__table` } })) });
 			if (/^\/api\/v1\/dashboard\/[a-z-]+\/embedded$/.test(pathname)) return reply({ result: { uuid: "d30fae7b-0c2a-438c-89de-73a268d11962" } });
