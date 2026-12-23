@@ -14,8 +14,10 @@
  *
  * Error classification is by HTTP status: 401/403 is `auth`, 5xx is `unavailable`, anything else non-2xx is
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
- * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. No URL, SQL or
- * credentials ever appear in a reason.
+ * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. The query POST
+ * sends `redirect: "error"` (a redirect would carry the query and credentials off the validated endpoint), so
+ * a 3xx answer, or the fetch refusal it causes, is its own `redirect` reason rather than a generic failure:
+ * point `DATABEND_URL` at the final endpoint instead. No URL, SQL or credentials ever appear in a reason.
  *
  * The production caller hands in a `gatedFetch` over this plane's circuit breaker (the `databend` aux
  * plane), so an open breaker answers `breaker-open` without a request. `probe()` caches its last
@@ -29,7 +31,7 @@ import type { PlaneFetch } from "@substrate/observability";
 import { DEFAULT_DATABEND_DATABASE, type DatabendConfig } from "../config.ts";
 
 /** Why a call answered nothing. Closed: the fabric, the health view and the warehouse tools switch on it. */
-export const DATABEND_REASONS = ["not-configured", "breaker-open", "timeout", "unavailable", "bad-response", "auth"] as const;
+export const DATABEND_REASONS = ["not-configured", "breaker-open", "timeout", "unavailable", "bad-response", "redirect", "auth"] as const;
 export type DatabendReason = (typeof DATABEND_REASONS)[number];
 
 /** One warehouse row: the wire `schema` names zipped over a `data` cell array. */
@@ -345,9 +347,13 @@ function classifyThrown(cause: unknown): DatabendReason {
 	if (pageHttp !== null) {
 		const status = Number(pageHttp[1]);
 		if (status === 401 || status === 403) return "auth";
+		if (status > 299 && status < 400) return "redirect";
 		if (status > 499) return "unavailable";
 		return "bad-response";
 	}
+	// `redirect: "error"` refuses a 3xx fetch by throwing; some fetch implementations nest that cause.
+	const nested = cause instanceof Error && cause.cause instanceof Error ? cause.cause.message : "";
+	if (/redirect/i.test(errorMessage(cause)) || /redirect/i.test(nested)) return "redirect";
 	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
 	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
 	if (isTimeout(cause)) return "timeout";
@@ -476,6 +482,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		if (!response.ok) {
 			if (response.status === 401) return { ok: false, reason: "auth" };
 			if (response.status === 403) return { ok: false, reason: "auth" };
+			if (response.status > 299 && response.status < 400) return { ok: false, reason: "redirect" };
 			if (response.status > 499) return { ok: false, reason: "unavailable" };
 			return { ok: false, reason: "bad-response" };
 		}
@@ -488,7 +495,7 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		}
 		try {
 			body = await followDatabendPages(body, async (path) => {
-				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal });
+				const page = await state.fetchImpl(`${config.url}${path}`, { method: "GET", headers, signal: controller.signal, redirect: "error" });
 				if (!page.ok) throw new Error(`databend page http ${page.status}`);
 				return page.json();
 			});

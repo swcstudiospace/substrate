@@ -21,9 +21,14 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
 	throw new PlaneConfigError(`${variable} must be a TLS URL under a suffix in SUBSTRATE_DB_CLOUD_SUFFIXES, or a loopback URL`);
 }
 
-/** The hosted index copy carries the database credentials, so TLS alone is not enough: the server must prove who it is. */
+/**
+ * The hosted index copy carries the database credentials, so TLS alone is not enough: the server must prove who it is.
+ * Bun's SQL driver honours only the exact `sslmode` parameter name and value, so exactly one such parameter,
+ * spelled `verify-full`, counts; any duplicate or variant spelling is not the mode the driver will apply.
+ */
 function verifiesIdentity(url: string): boolean {
-	return [...new URL(url).searchParams].some(([name, value]) => /^ssl[-_]?mode$/i.test(name) && value.toLowerCase() === "verify-full");
+	const modes = [...new URL(url).searchParams].filter(([name]) => name === "sslmode");
+	return modes.length === 1 && modes[0]?.[1] === "verify-full";
 }
 
 /** Throws {@link PlaneConfigError} naming the variable only. */

@@ -112,6 +112,12 @@ describe("probe", () => {
 		const forbidden = fakeDatabend([new Response("", { status: 403 })]);
 		expect(await clientFor(CONFIG, forbidden.fetch).client.probe()).toEqual({ ok: false, reason: "auth" });
 
+		const redirected = fakeDatabend([new Response("", { status: 302 })]);
+		expect(await clientFor(CONFIG, redirected.fetch).client.probe()).toEqual({ ok: false, reason: "redirect" });
+
+		const redirectThrow = fakeDatabend([new TypeError("fetch redirect mode is set to error")]);
+		expect(await clientFor(CONFIG, redirectThrow.fetch).client.probe()).toEqual({ ok: false, reason: "redirect" });
+
 		const breaker = fakeDatabend([new BreakerOpenError("databend", 3000)]);
 		expect(await clientFor(CONFIG, breaker.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
 

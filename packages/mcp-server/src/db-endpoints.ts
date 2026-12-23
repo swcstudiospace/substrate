@@ -126,7 +126,8 @@ function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
-	const modes = [...url.searchParams.entries()].filter(([name]) => /^ssl[-_]?mode$/i.test(name)).map(([, value]) => value.toLowerCase());
+	// Only the exact `sslmode` name and values Bun's SQL driver applies count; variants fall back to its weaker default.
+	const modes = [...url.searchParams.entries()].filter(([name]) => name === "sslmode").map(([, value]) => value);
 	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }
 
