@@ -320,9 +320,10 @@ const NEARDUP_MAX_BODY_BYTES = MAX_NEARDUP_ITEMS * (MAX_NEARDUP_TEXT_CHARS * 4 +
 const HEADERS_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
-/** One stderr line for a caught cause: redacted, newline-flattened and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
+/** One stderr line for a caught cause: redacted, stripped of every control character (C0, DEL/C1 and the Unicode line separators, not just CR/LF, so an upstream message cannot rewrite the terminal line) and capped, so it can neither forge log lines nor grow the log without bound. Exported for the plane-error redaction regression test. */
 export function stderrCause(cause: unknown): string {
-	return redact(String(cause)).replace(/[\r\n]+/g, " ").slice(0, 200);
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips C0/DEL/C1 control characters and line separators from untrusted error text
+	return redact(String(cause)).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").slice(0, 200);
 }
 
 /** Hostnames a loopback caller uses. The bound port is checked beside them. */

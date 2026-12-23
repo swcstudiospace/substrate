@@ -103,11 +103,11 @@ describe("git deadlines", () => {
 	test("a git killed by SIGKILL just before the deadline is a distinct killed failure, not a timeout, and is not retried", () => {
 		const killBin = mkdtempSync(join(tmpdir(), "ut-killed-late-git-"));
 		try {
-			// Killed at 1.9 s of a 2 s attempt: inside the old 90% window, so this pins that a near-deadline external kill is not mislabelled timedOut and retried at 4 s.
-			writeFileSync(join(killBin, "git"), `#!/bin/sh\necho x >> "${killBin}/count"\nsleep 1.9\nkill -9 $$\n`);
+			// Killed at 9.5 s of a 10 s attempt: proportionally just before the deadline (inside the old 90% window), so this pins that a near-deadline external kill is not mislabelled timedOut and retried at twice the deadline. The ~500 ms margin to the classification threshold (deadline minus the capped 25 ms slack) absorbs shell/sleep startup stalls under CI load instead of flipping the classification on an ~80 ms margin.
+			writeFileSync(join(killBin, "git"), `#!/bin/sh\necho x >> "${killBin}/count"\nsleep 9.5\nkill -9 $$\n`);
 			chmodSync(join(killBin, "git"), 0o755);
 			const module = join(import.meta.dir, "git-context.ts");
-			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 2_000 }); console.log(r.timedOut, r.status, r.error, r.signal);`], {
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"], { timeoutMs: 10_000 }); console.log(r.timedOut, r.status, r.error, r.signal);`], {
 				env: { ...process.env, PATH: `${killBin}:${process.env.PATH ?? ""}` },
 			});
 			expect(child.stdout.toString().trim()).toBe("false null killed:SIGKILL SIGKILL");

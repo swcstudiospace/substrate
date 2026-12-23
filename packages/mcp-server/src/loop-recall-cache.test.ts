@@ -1,7 +1,7 @@
 /** Cached packs are reused per key until invalidation or a version change forces a rebuild. */
 import { describe, expect, test } from "bun:test";
 import { getRecallPackCached, invalidateRecallCaches, type RecallCacheKey } from "./loop-recall-cache.ts";
-import type { RecallPack } from "./loop-recall.ts";
+import type { RecallPack, RecallQuery, RecallSources } from "./loop-recall.ts";
 
 const KEY: RecallCacheKey = { graphId: "g", nodeId: "n", phase: "discuss", kind: "k" };
 const OLD_KEY = { graphId: "g", nodeId: "n", phase: "discuss" } as const;
@@ -185,5 +185,37 @@ describe("loop recall cache", () => {
 		expect(builds.get("opaque")).toBe(2);
 		getRecallPackCached(graphKey, builder("graph", "n1", "shared"));
 		expect(builds.get("graph")).toBe(2);
+	});
+
+	test("the sources-form overload builds via buildRecallPack, caches hits and rebuilds on a version change", () => {
+		invalidateRecallCaches();
+		const queries: RecallQuery[] = [];
+		let builds = 0;
+		const sources: RecallSources = {
+			priorNodes: (query) => {
+				builds += 1;
+				queries.push(query);
+				return [{ nodeId: "prev", outcome: "shipped", similarity: 0.9 }];
+			},
+			lessons: (query) => [{ id: "l1", phase: query.phase, text: "keep it small" }],
+			failurePatterns: (query) => [{ kind: query.kind, pattern: "skipped review" }],
+		};
+		const input = { graphId: "g", nodeId: "n", phase: "discuss" as const, kind: "k", sources };
+		const first = getRecallPackCached(input, 1);
+		expect(first).toEqual({ graphId: "g", nodeId: "n", phase: "discuss", prior: [{ nodeId: "prev", outcome: "shipped", similarity: 0.9 }], lessons: [{ id: "l1", phase: "discuss", text: "keep it small" }], patterns: [{ kind: "k", pattern: "skipped review" }], counts: { prior: 1, lessons: 1, patterns: 1 } });
+		expect(queries).toEqual([{ graphId: "g", nodeId: "n", phase: "discuss", kind: "k" }]);
+		expect(getRecallPackCached(input, 1)).toBe(first);
+		expect(builds).toBe(1);
+		const rebuilt = getRecallPackCached(input, 2);
+		expect(rebuilt).not.toBe(first);
+		expect(rebuilt).toEqual(first);
+		expect(builds).toBe(2);
+		expect(getRecallPackCached(input, 2)).toBe(rebuilt);
+		expect(builds).toBe(2);
+		const versionless = getRecallPackCached(input);
+		expect(versionless).not.toBe(rebuilt);
+		expect(builds).toBe(3);
+		expect(getRecallPackCached(input)).toBe(versionless);
+		expect(builds).toBe(3);
 	});
 });
