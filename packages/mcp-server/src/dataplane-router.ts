@@ -147,7 +147,7 @@ export function placeRoute(
 		return { dataClass, stores, reason: ceilingHasCloud ? "policy-narrowed" : "no-cloud-store" };
 	}
 	if (options.access === "write" && residency !== "cloud-ok") return { dataClass, stores, reason: "local-writes" };
-	const up = [...new Set(candidates.filter((store) => cloud[store] === "ok"))].filter((store) => !stores.includes(store));
+	const up = [...new Set(candidates.filter((store) => cloud[store] === "ok"))].filter((store) => !(stores as readonly string[]).includes(store));
 	if (up.length === 0) return { dataClass, stores, reason: "cloud-not-ok" };
 	return { dataClass, stores: [...up, ...stores], reason: "cloud-ok" };
 }

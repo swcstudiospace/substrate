@@ -16882,10 +16882,19 @@ export class Substrate {
 					// The embedding plane is not a reported plane, so its breaker is read from its gate beside the six.
 					breakers: (() => {
 						// Every snapshot entry is withheld for its own cloud-tls endpoint, not only the three overwritten below: the cache, greptime and index rows carry the same raw lastError text `health()` withholds.
-						const planeClass = (plane: string): EndpointClass | undefined => (plane === "cache" ? this.config.dbEndpoints.classes.dragonfly : plane === "greptime" ? this.config.dbEndpoints.classes.greptime : plane === "index" ? this.config.dbEndpoints.classes.postgres : undefined);
-						// An unmapped plane withholds by default (F-9): a future snapshots() key beside a cloud endpoint must not leak its raw lastError.
-						const clean = Object.fromEntries(Object.entries(this.planes.snapshots()).map(([plane, snapshot]) => [plane, withholdCloudError(snapshot ?? null, planeClass(plane) ?? "cloud-tls")]));
-						return { ...clean, tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei), anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda), databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend) };
+						const snapshots = this.planes.snapshots();
+						const { classes } = this.config.dbEndpoints;
+						// Hindsight and LightRAG have no hosted endpoint class, so their errors stay readable.
+						return {
+							cache: withholdCloudError(snapshots.cache ?? null, classes.dragonfly),
+							greptime: withholdCloudError(snapshots.greptime ?? null, classes.greptime),
+							index: withholdCloudError(snapshots.index ?? null, classes.postgres),
+							hindsight: snapshots.hindsight ?? null,
+							lightrag: snapshots.lightrag ?? null,
+							tei: withholdCloudError(this.planes.gate("tei").breaker?.snapshot() ?? null, this.config.dbEndpoints.tei),
+							anda: withholdCloudError(this.planes.gate("anda").breaker?.snapshot() ?? null, this.config.dbEndpoints.anda),
+							databend: withholdCloudError(this.planes.gate("databend").breaker?.snapshot() ?? null, this.config.dbEndpoints.databend),
+						};
 					})(),
 					// B9: the expiry mode and how many expired-tagged lines the last composed brief carried.
 					memoryExpiry: { mode: this.config.memoryExpiry, expiredServedInLastBrief: this.lastExpiredMemoryLines },
