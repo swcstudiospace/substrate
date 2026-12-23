@@ -3138,8 +3138,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		// Like every non-authoritative endpoint, a plaintext cloud TEI URL refuses only under enforce; warn/audit deployments that accepted the risk keep booting (F-2).
-		if (policy === "enforce") refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
+		// Like every non-authoritative endpoint, a plaintext cloud TEI URL refuses only under enforce; warn/audit deployments that accepted the risk keep booting (F-2). Under enforce it refuses via the direct-class check below, not a separate plaintext message.
 		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
@@ -3151,7 +3150,6 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		if (policy === "enforce") refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
 		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {

@@ -139,8 +139,13 @@ describe("boot settings", () => {
 		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
 		expect(loadConfig({ ...env, TEI_URL: `http://x.${SUFFIX}:8080` }).dbEndpoints.tei).toBe("direct");
 		expect(loadConfig({ ...env, ANDA_NEXUS_URL: `http://x.${SUFFIX}:8080` }).dbEndpoints.anda).toBe("direct");
-		expect(message({ ...env, TEI_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("TEI_URL");
-		expect(message({ ...env, ANDA_NEXUS_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("ANDA_NEXUS_URL");
+		expect(message({ ...env, TEI_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("TEI_URL is a direct endpoint");
+		expect(message({ ...env, ANDA_NEXUS_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("ANDA_NEXUS_URL is a direct endpoint");
+		// Malformed sslmode spellings the driver ignores must not read as cloud-tls (F-3).
+		const malformed = (q: string) => `postgres://${AUTH}@${SENTINEL.host}.${SUFFIX}:5432/db${q}`;
+		for (const q of ["?ssl--mode=require", "?s_s_l_m_o_d_e=require", "?sslmode_=require"]) {
+			expect(message({ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: malformed(q) })).toContain("SUBSTRATE_INDEX_CLOUD_URL");
+		}
 	});
 
 	test("under a listed suffix plaintext refuses boot, and so does an authoritative store, in warn mode too", () => {

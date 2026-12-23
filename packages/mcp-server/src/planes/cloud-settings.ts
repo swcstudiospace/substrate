@@ -3,7 +3,7 @@
  * `cloud-tls` (TLS, under a suffix in `SUBSTRATE_DB_CLOUD_SUFFIXES`) or loopback, which is what a local twin uses. Every
  * refusal names the variable and never the value.
  */
-import { classifyEndpoint, parseProxyAllow, type CloudSuffixes, type EndpointClass } from "../db-endpoints.ts";
+import { classifyEndpoint, parseProxyAllow, requiresTls, type CloudSuffixes, type EndpointClass } from "../db-endpoints.ts";
 import { PlaneConfigError, parsePlaneMode, type PlaneMode } from "./plane-kit.ts";
 
 export interface CloudPlaneSettings {
@@ -29,10 +29,11 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
  * `require`/`verify-ca` and cannot present a verifiable chain/hostname (F-5 grandfathering).
  */
 function verifiesIdentity(url: string): boolean {
-	const modes = [...new URL(url).searchParams]
-		.filter(([name]) => name.trim().toLowerCase().replace(/[-_]/g, "") === "sslmode")
-		.map(([, value]) => value.trim().toLowerCase());
-	return modes.length === 1 && (modes[0] === "require" || modes[0] === "verify-ca" || modes[0] === "verify-full");
+	try {
+		return requiresTls(new URL(url));
+	} catch {
+		return false;
+	}
 }
 
 /** Throws {@link PlaneConfigError} naming the variable only. */

@@ -15,12 +15,14 @@
  * Error classification is by HTTP status: 401/403 is `auth`, 5xx is `unavailable`, anything else non-2xx is
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
  * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. The query POST
- * sends `redirect: "error"` (a redirect would carry the query and credentials off the validated endpoint), so
- * a 3xx answer is `bad-response` and the fetch refusal it causes is the generic thrown `unavailable`, as
- * before `redirect` existed: the closed reason union is not widened for this, so exhaustive consumers
- * keep handling every reason. Point `DATABEND_URL` at the final endpoint instead. No URL, SQL or
- * credentials ever appear in a reason. Thrown causes are walked deeply (`cause` chains and
- * `AggregateError.errors`, with codes) because Bun/undici nest fetch failures several levels down.
+ * and every page GET send `redirect: "error"` (a redirect would carry the query and credentials off the
+ * validated endpoint), so a 3xx answer — returned, as a mock may, or thrown as a fetch refusal, on the
+ * first page or a later one — is `bad-response`, matching the initial POST's explicit 3xx handling
+ * without widening the closed reason union. Point `DATABEND_URL` at the final endpoint instead. No URL,
+ * SQL or credentials ever appear in a reason. Thrown causes are walked deeply (`cause` chains and
+ * `AggregateError.errors`, with codes) because Bun/undici nest fetch failures several levels down, and
+ * the outermost error carrying a specific signal (breaker, page HTTP status, redirect, timeout) wins;
+ * a pagination-shape `databend:` message is only the fallback when no deeper cause carries one.
  *
  * The production caller hands in a `gatedFetch` over this plane's circuit breaker (the `databend` aux
  * plane), so an open breaker answers `breaker-open` without a request. `probe()` caches its last
@@ -360,22 +362,28 @@ function errorCode(cause: Error): string {
 /** The closed reason for a thrown cause: the breaker's refusal keeps its name, a timeout keeps its, the rest is unavailable. */
 function classifyThrown(cause: unknown): DatabendReason {
 	const chain = errorChain(cause);
-	if (chain.some((err) => err.name === "BreakerOpenError" || err.message.includes("circuit open"))) return "breaker-open";
-	// A later page's HTTP failure classifies like the initial POST's, not as a thrown fetch.
+	// Outermost specific signal wins, checked per error in chain order: a deep `circuit open` or
+	// `databend:` must not outrank a top-level timeout/redirect, and a `databend:` wrapper must not
+	// mask the timeout/redirect it wraps.
 	for (const err of chain) {
+		if (err.name === "BreakerOpenError" || err.message.includes("circuit open")) return "breaker-open";
+		// A later page's HTTP failure classifies like the initial POST's, explicitly including 3xx.
 		const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(err.message);
-		if (pageHttp === null) continue;
-		const status = Number(pageHttp[1]);
-		if (status === 401 || status === 403) return "auth";
-		if (status > 499) return "unavailable";
-		return "bad-response";
+		if (pageHttp !== null) {
+			const status = Number(pageHttp[1]);
+			if (status === 401 || status === 403) return "auth";
+			if (status > 299 && status < 400) return "bad-response";
+			if (status > 499) return "unavailable";
+			return "bad-response";
+		}
+		// `redirect: "error"` refuses a 3xx fetch by throwing, often nested deep (or in an
+		// AggregateError/code): a bad response wherever it surfaces, as a returned 3xx is.
+		if (/redirect/i.test(err.message) || errorCode(err) === "ERR_FETCH_REDIRECT") return "bad-response";
+		if (isTimeout(err) || errorCode(err) === "ETIMEDOUT") return "timeout";
 	}
-	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
+	// Pagination-shape failures raised by followDatabendPages are a bad response, not
+	// unavailability — but only when no cause in the chain carries a specific signal above.
 	if (chain.some((err) => err.message.startsWith("databend:"))) return "bad-response";
-	// `redirect: "error"` refuses a 3xx fetch by throwing, often nested deep (or in an AggregateError/code);
-	// it maps to the pre-existing generic thrown reason rather than widening the closed union.
-	if (chain.some((err) => /redirect/i.test(err.message) || errorCode(err) === "ERR_FETCH_REDIRECT")) return "unavailable";
-	if (chain.some((err) => isTimeout(err) || errorCode(err) === "ETIMEDOUT")) return "timeout";
 	return "unavailable";
 }
 
