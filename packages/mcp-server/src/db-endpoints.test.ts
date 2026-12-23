@@ -6,7 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
-import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
+import { type DbPlane, classifyEndpoint, hasEndpointTarget, parseProxyAllow } from "./db-endpoints.ts";
 
 const PLANES: readonly DbPlane[] = ["greptime", "postgres", "dragonfly"];
 const NONE = parseProxyAllow(undefined);
@@ -79,6 +79,59 @@ describe("classifyEndpoint", () => {
 		for (const plane of PLANES) {
 			expect(classifyEndpoint(plane, "postgres://example.test:5432/substrate", NONE)).toBe("direct");
 		}
+	});
+});
+
+describe("classifyEndpoint for the report-only planes", () => {
+	test("a targetless URL fails loudly instead of inventing direct egress", () => {
+		for (const plane of ["hindsight", "lightrag"] as const) {
+			for (const url of [undefined, "", "not a url", "custom://example.test", "file:///etc/hosts", "http://example.test:999999999"]) {
+				expect(() => classifyEndpoint(plane, url, LISTED)).toThrow("no classifiable host:port target");
+			}
+		}
+		// Enforce-checked planes keep their fail-closed `direct` for the same URLs.
+		expect(classifyEndpoint("postgres", "not a url", LISTED)).toBe("direct");
+	});
+});
+
+describe("hasEndpointTarget", () => {
+	test("covers exactly the classify fallback cases: empty/unparseable/hostless/portless have no target", () => {
+		expect(hasEndpointTarget("http://host")).toBe(true);
+		expect(hasEndpointTarget("https://example.test:8443")).toBe(true);
+		expect(hasEndpointTarget("postgres://example.test/db")).toBe(true);
+		for (const url of ["", "not a url", "://no-scheme", "custom://host", "file:///etc/hosts"]) {
+			expect(hasEndpointTarget(url)).toBe(false);
+		}
+		expect(hasEndpointTarget(undefined)).toBe(false);
+	});
+
+	test("a bare-host URL yields a target in every scheme branch with a default port", () => {
+		// Every DEFAULT_PORTS branch, no explicit port: http/https are the schemes actually
+		// configured for the report-only hindsight/lightrag classes in config.ts; the rest
+		// pin the data-plane branches the same guard would rely on.
+		for (const url of ["http://example.test", "https://example.test", "postgres://example.test/db", "postgresql://example.test/db", "redis://example.test", "rediss://example.test"]) {
+			expect(hasEndpointTarget(url)).toBe(true);
+		}
+		// Bare-host classification uses the scheme default port (proxy match) or direct/loopback.
+		const allow = parseProxyAllow("example.test:80, example.test:443, example.test:5432");
+		expect(classifyEndpoint("greptime", "http://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("greptime", "https://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("postgres", "postgres://example.test/db", allow)).toBe("proxy");
+		expect(classifyEndpoint("greptime", "http://other.test", allow)).toBe("direct");
+		expect(classifyEndpoint("greptime", "https://127.0.0.1", allow)).toBe("loopback");
+		// The report-only hindsight/lightrag classes in config.ts classify bare-host http/https URLs via the same DEFAULT_PORTS (http 80, https 443).
+		expect(classifyEndpoint("hindsight", "http://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("lightrag", "https://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("hindsight", "http://127.0.0.1", allow)).toBe("loopback");
+		expect(classifyEndpoint("lightrag", "https://other.test", allow)).toBe("direct");
+		// Bare-host postgres/redis-style URLs are classifiable for the report-only planes too:
+		// the guard and the classifier agree, so boot never throws for them.
+		expect(classifyEndpoint("hindsight", "postgres://example.test/db", allow)).toBe("proxy");
+		expect(classifyEndpoint("lightrag", "redis://example.test", parseProxyAllow("example.test:6379"))).toBe("proxy");
+		// A host-only URL whose scheme has no default port has no target: report-only callers
+		// leave it unset (unknown egress) rather than inventing direct-internet for it.
+		expect(hasEndpointTarget("custom://example.test")).toBe(false);
+		expect(hasEndpointTarget("custom://127.0.0.1")).toBe(false);
 	});
 });
 

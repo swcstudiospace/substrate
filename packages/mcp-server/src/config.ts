@@ -18,8 +18,7 @@ import { loadSloThresholds, type SloThresholds } from "@substrate/corpus";
 import { ADMISSION_CLASSES, loadBreakerSettings, type AdmissionClass, type BreakerSettings } from "@substrate/observability";
 import { loadBriefProfileConfig, type BriefProfileConfig } from "./brief-profile.ts";
 import { ADMISSION_BREAKER_POLICIES, ADMISSION_MODES, type AdmissionBreakerPolicy, type AdmissionMode, type AdmissionSettings, type BucketLimit } from "./admission.ts";
-import { classifyEndpoint, cloudEndpoint, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback, pgUrlHasHostRedirect, type CloudSuffixes, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
-import { type CloudPlaneSettings, loadCloudPlaneSettings } from "./planes/cloud-settings.ts";
+import { classifyEndpoint, hasEndpointTarget, parseProxyAllow, type DbPlane, type EndpointClass, type ProxyAllow } from "./db-endpoints.ts";
 import { parseWriteAdmissionMode, type WriteAdmissionMode } from "./anda/write-admission.ts";
 import { DEFAULT_INGEST_ROOTS } from "./docs-ingest.ts";
 import { loadInventoryConfig, type InventoryConfig } from "./hindsight-inventory.ts";
@@ -2960,6 +2959,10 @@ export interface DbEndpointSettings {
 	databend?: EndpointClass;
 	/** The class of the chosen Anda URL (`ANDA_NEXUS_URL`, else `ANDA_BRAIN_URL`), present only when one is set. Held apart: Anda is not a database plane. */
 	anda?: EndpointClass;
+	/** The class of `HINDSIGHT_URL`, present only when it is set. Report-only: never refuses boot. */
+	hindsight?: EndpointClass;
+	/** The class of the effective LightRAG URL (`SUBSTRATE_LIGHTRAG_URL`, else `LIGHTRAG_URL`), present only when one is set. Report-only: never refuses boot. */
+	lightrag?: EndpointClass;
 }
 
 /** The configured data-plane URLs, in the order the boot names them. */
@@ -3091,6 +3094,17 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 			);
 		}
 	}
+	// Report-only classes: an unparseable URL has no class to report (`classifyEndpoint` itself
+	// refuses a targetless URL for these planes rather than inventing `direct`), so leave it unset;
+	// residency then reads `unknown` for a positively configured service.
+	// Hindsight/LightRAG are HTTP fetch clients configured with http/https URLs only; both schemes
+	// have default ports in endpointTarget (http 80, https 443), so bare-host URLs for them still
+	// classify via hasEndpointTarget instead of silently reading unknown (pinned in db-endpoints.test.ts).
+	const classifiable = (url: string): boolean => hasEndpointTarget(url);
+	const hindsightUrl = env.HINDSIGHT_URL?.trim();
+	if (hindsightUrl && classifiable(hindsightUrl)) result.hindsight = classifyEndpoint("hindsight", hindsightUrl, allow);
+	const lightragUrl = env.SUBSTRATE_LIGHTRAG_URL?.trim() || env.LIGHTRAG_URL?.trim();
+	if (lightragUrl && classifiable(lightragUrl)) result.lightrag = classifyEndpoint("lightrag", lightragUrl, allow);
 	return result;
 }
 
