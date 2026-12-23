@@ -7,7 +7,7 @@ The substrate never runs DDL against ClickHouse. The operator creates the table 
 Run against the ClickHouse HTTP interface with an operator account, before turning `SUBSTRATE_TELEMETRY_SINK` on:
 
 ```sql
-CREATE TABLE IF NOT EXISTS substrate_recall_events (
+CREATE TABLE substrate_recall_events (
 	event_id String,
 	at DateTime64(3, 'UTC'),
 	surface LowCardinality(String),

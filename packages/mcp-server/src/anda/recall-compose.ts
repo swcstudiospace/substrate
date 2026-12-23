@@ -427,8 +427,9 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 			const status: RecallPlaneResult["status"] =
 				settled.timedOut === true ? "timed-out" : lightragConfigSkip || (name === "anda" && nexusStatus === "not-configured") ? "not-configured" : "failed";
 			planeResults.push({ name, status });
-			if (name !== "anda" && !lightragConfigSkip) {
-				failedSources += 1;
+			if (name !== "anda") {
+				// A lightrag config skip still records its reason for monitors, but is not a failed source and (via the state check below) does not degrade an otherwise answered composition.
+				if (!lightragConfigSkip) failedSources += 1;
 				degradedReasons.push(name === "lightrag" && lightragSkipped !== null ? `source_skipped:lightrag:${lightragSkipped}` : settled.timedOut === true ? `source_timed_out:${name}` : `source_failed:${name}`);
 			}
 			// An anda timeout is already reported as `nexus_unavailable` above; `planeResults` still records it timed-out.

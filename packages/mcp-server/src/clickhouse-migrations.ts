@@ -21,7 +21,6 @@ export interface ClickHouseMigration {
 export const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[] = [{ id: "0001-recall-events", phase: "expand", up: [RECALL_EVENTS_DDL.replace(/CREATE TABLE IF NOT EXISTS/i, "CREATE TABLE")], down: [`DROP TABLE ${RECALL_EVENTS_TABLE}`] }];
 
 const TARGET = new RegExp(`^(?:CREATE TABLE(?: IF NOT EXISTS)?|DROP TABLE(?: IF EXISTS)?|ALTER TABLE) (${CLICKHOUSE_TABLE_PREFIX}[a-z0-9_]+)\\b`, "i");
-const EXPANDS = /^CREATE TABLE |^ALTER TABLE \S+ ADD (?:COLUMN|INDEX|PROJECTION|CONSTRAINT) /i;
 
 /** Splits on commas outside parentheses, brackets and quoted text, so any following ALTER clause is counted whatever its verb. */
 const splitTopLevel = (s: string): string[] => {
@@ -47,9 +46,10 @@ const splitTopLevel = (s: string): string[] => {
 };
 
 const alterClauses = (s: string): string[] => {
-	const prefix = /^ALTER\s+TABLE\s+\S+\s*/i.exec(s);
+	// The table token stops at a comma, and empty clauses are kept, so a leading or trailing comma is a clause of its own and is counted (and later refused) rather than swallowing the next clause.
+	const prefix = /^ALTER\s+TABLE\s+[^\s,]+\s*/i.exec(s);
 	if (!prefix) return [];
-	return splitTopLevel(s.slice(prefix[0].length)).map((c) => c.trim()).filter((c) => c !== "");
+	return splitTopLevel(s.slice(prefix[0].length)).map((c) => c.trim());
 };
 
 /** Parses an ADD/DROP clause's object kind and name; the kind defaults to COLUMN only when no object keyword is present. */
@@ -81,7 +81,7 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		const upTargets = new Set(up.map((s) => TARGET.exec(s)?.[1]));
 		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
-		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX|PROJECTION|CONSTRAINT)\b/gi)].length !== 1 || /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s))))) return `${id}: an expand may only add`;
+		if (phase === "expand" && up.some((s) => !/^CREATE TABLE\b/i.test(s) && !(/^ALTER\b/i.test(s) && alterClauses(s).length === 1 && parseClause(alterClauses(s)[0] as string)?.action === "ADD"))) return `${id}: an expand may only add`;
 		const alterClauseCount = (s: string): number => /^ALTER\b/i.test(s) ? Math.max(1, alterClauses(s).length) : 1;
 		if ([...up, ...down].some((s) => alterClauseCount(s) > 1)) return `${id}: one clause per ALTER statement`;
 		if ([...up, ...down].some((s) => alterClauses(s).some((c) => parseClause(c) === null))) return `${id}: an ALTER statement must add or drop a column, index, projection or constraint`;

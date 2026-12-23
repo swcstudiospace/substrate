@@ -16,8 +16,8 @@ const PROXY_URL = process.env.SUBSTRATE_TEST_REDPANDA_PROXY_URL?.trim();
 if (!LIVE_URL) console.log("skip: SUBSTRATE_TEST_CLICKHOUSE_URL is unset; the live ClickHouse twin tests are not run");
 
 /** An expand and its later contract, as a release would ship them; not in the applied list. */
-const EXPAND: ClickHouseMigration = { id: "0002-recall-intent", phase: "expand", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN intent LowCardinality(String) DEFAULT ''`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] };
-const CONTRACT: ClickHouseMigration = { id: "0003-drop-hybrid", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN hybrid LowCardinality(String) AFTER latency_ms`] };
+const EXPAND: ClickHouseMigration = { id: "0002-recall-intent", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent LowCardinality(String) DEFAULT ''"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent"] };
+const CONTRACT: ClickHouseMigration = { id: "0003-drop-hybrid", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP COLUMN hybrid"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid LowCardinality(String) AFTER latency_ms"] };
 
 describe("ClickHouse migrations (XFD-64)", () => {
 	test("the shipped list and the sample pairs keep the rules", () => {
@@ -26,8 +26,8 @@ describe("ClickHouse migrations (XFD-64)", () => {
 	});
 	test("an expand that removes or rewrites, a foreign table, a second statement, a missing down and a reused id are refused", () => {
 		const bad = (over: Partial<ClickHouseMigration>) => migrationProblem([{ ...EXPAND, ...over }]);
-		for (const sql of [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN hybrid`, `ALTER TABLE ${RECALL_EVENTS_TABLE} MODIFY COLUMN entries UInt32`, `ALTER TABLE ${RECALL_EVENTS_TABLE} ADD COLUMN x String, DROP COLUMN hybrid`]) expect(bad({ up: [sql] })).toContain("may only add");
-		for (const sql of ["DROP TABLE users", "TRUNCATE TABLE substrate_recall_events", `${EXPAND.down[0]}; DROP TABLE users`]) expect(bad({ down: [sql] })).toContain("one CREATE, ALTER or DROP TABLE");
+		for (const sql of ["ALTER TABLE substrate_recall_events DROP COLUMN hybrid", "ALTER TABLE substrate_recall_events MODIFY COLUMN entries UInt32", "ALTER TABLE substrate_recall_events ADD COLUMN x String, DROP COLUMN hybrid"]) expect(bad({ up: [sql] })).toContain("may only add");
+		for (const sql of ["DROP TABLE users", "TRUNCATE TABLE substrate_recall_events", "ALTER TABLE substrate_recall_events DROP COLUMN intent; DROP TABLE users"]) expect(bad({ down: [sql] })).toContain("one CREATE, ALTER or DROP TABLE");
 		expect(bad({ down: ["DROP TABLE substrate_other"] })).toContain("a down statement must name a table its up statement changed");
 		expect(bad({ down: [] })).toContain("both an up and a down");
 		expect(migrationProblem([EXPAND, EXPAND])).toContain("ascend");
@@ -38,30 +38,32 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		expect(mig({})).toBeNull();
 		expect(mig({ down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] })).toContain("created table must be dropped by the down");
 		expect(mig({ down: [`DROP TABLE substrate_other`] })).not.toBeNull();
-		const idxUp = `ALTER TABLE ${RECALL_EVENTS_TABLE} ADD INDEX idx_intent intent TYPE bloom_filter GRANULARITY 1`;
-		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`] }])).toBeNull();
-		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] }])).toContain("added index must be dropped by the down");
-		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX other_idx`] }])).toContain("added index must be dropped by the down");
-		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN intent`] }])).toContain("dropped index must be re-added by the down");
+		const idxUp = "ALTER TABLE substrate_recall_events ADD INDEX idx_intent intent TYPE bloom_filter GRANULARITY 1";
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: ["ALTER TABLE substrate_recall_events DROP INDEX idx_intent"] }])).toBeNull();
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent"] }])).toContain("added index must be dropped by the down");
+		expect(migrationProblem([{ id: "0002-idx", phase: "expand", up: [idxUp], down: ["ALTER TABLE substrate_recall_events DROP INDEX other_idx"] }])).toContain("added index must be dropped by the down");
+		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP INDEX idx_intent"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent"] }])).toContain("dropped index must be re-added by the down");
 		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [idxUp] }])).toBeNull();
 		expect(migrationProblem([{ id: "0002-droptab", phase: "contract", up: [`DROP TABLE substrate_inv`], down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] }])).toContain("dropped table must be re-created by the down");
 	});
 	test("a multi-clause ALTER in a contract up or any down is refused, and every clause is checked", () => {
-		const t = RECALL_EVENTS_TABLE;
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP COLUMN a, DROP COLUMN b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`] }])).not.toBeNull();
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP COLUMN a, DROP COLUMN b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`, `ALTER TABLE ${t} ADD COLUMN b String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN hybrid`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`, `ALTER TABLE ${t} ADD COLUMN extra String`], down: [`ALTER TABLE ${t} DROP COLUMN intent, DROP COLUMN extra`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DELETE WHERE hybrid = 'x', DROP COLUMN hybrid`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} UPDATE hybrid = 'x' WHERE hybrid = 'y', DROP COLUMN hybrid`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DELETE WHERE intent = 'x', DROP COLUMN intent`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} UPDATE intent = 'x' WHERE intent = 'y', DROP COLUMN intent`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP a, DROP b`], down: [`ALTER TABLE ${t} ADD COLUMN a String`, `ALTER TABLE ${t} ADD COLUMN b String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`, `ALTER TABLE ${t} ADD COLUMN extra String`], down: [`ALTER TABLE ${t} DROP intent, DROP extra`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP hybrid, DELETE WHERE hybrid = 'x'`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: [`ALTER TABLE ${t} DROP hybrid, UPDATE hybrid = 'x' WHERE hybrid = 'y'`], down: [`ALTER TABLE ${t} ADD COLUMN hybrid String`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DROP intent, DELETE WHERE intent = 'x'`] }])).toContain("one clause");
-		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: [`ALTER TABLE ${t} ADD COLUMN intent String`], down: [`ALTER TABLE ${t} DROP intent, UPDATE intent = 'x' WHERE intent = 'y'`] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP COLUMN a, DROP COLUMN b"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN a String"] }])).not.toBeNull();
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP COLUMN a, DROP COLUMN b"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN a String", "ALTER TABLE substrate_recall_events ADD COLUMN b String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent, DROP COLUMN hybrid"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String", "ALTER TABLE substrate_recall_events ADD COLUMN extra String"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent, DROP COLUMN extra"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DELETE WHERE hybrid = 'x', DROP COLUMN hybrid"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events UPDATE hybrid = 'x' WHERE hybrid = 'y', DROP COLUMN hybrid"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String"], down: ["ALTER TABLE substrate_recall_events DELETE WHERE intent = 'x', DROP COLUMN intent"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String"], down: ["ALTER TABLE substrate_recall_events UPDATE intent = 'x' WHERE intent = 'y', DROP COLUMN intent"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP a, DROP b"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN a String", "ALTER TABLE substrate_recall_events ADD COLUMN b String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String", "ALTER TABLE substrate_recall_events ADD COLUMN extra String"], down: ["ALTER TABLE substrate_recall_events DROP intent, DROP extra"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP hybrid, DELETE WHERE hybrid = 'x'"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP hybrid, UPDATE hybrid = 'x' WHERE hybrid = 'y'"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String"], down: ["ALTER TABLE substrate_recall_events DROP intent, DELETE WHERE intent = 'x'"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String"], down: ["ALTER TABLE substrate_recall_events DROP intent, UPDATE intent = 'x' WHERE intent = 'y'"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "expand", up: ["ALTER TABLE substrate_recall_events ADD COLUMN intent String, COMMENT COLUMN intent 'x'"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent"] }])).toContain("may only add");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events, DROP COLUMN hybrid"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
+		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP COLUMN hybrid,"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN hybrid String"] }])).toContain("one clause");
 	});
 	test("the runbook an operator applies holds each shipped statement", () => {
 		const runbook = readFileSync(new URL("../../../docs/runbooks/clickhouse-telemetry.md", import.meta.url), "utf8");
@@ -71,6 +73,8 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 (LIVE_URL ? describe : describe.skip)("ClickHouse live twin", () => {
 	const database = `ut_xfd_${Date.now().toString(36)}_${process.pid.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+	// Identifiers cannot be bound parameters in ClickHouse DDL: the table SQL below is literal, and this generated name is asserted a plain identifier before the two CREATE/DROP DATABASE statements that interpolate it.
+	if (!/^[a-z0-9_]+$/.test(database)) throw new Error("scratch database name is not a plain identifier");
 	const url = LIVE_URL ?? "";
 	/** The operator's hand: raw statements the plane client refuses to send. */
 	const operator = async (sql: string, db = database): Promise<string> => {
@@ -82,7 +86,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 	const inDatabase = ((target: string, init: RequestInit = {}) => fetch(target, { ...init, headers: { ...(init.headers as Record<string, string>), "x-clickhouse-database": database } })) as unknown as typeof fetch;
 	const port = createClickHousePort(url, {}, inDatabase);
 	const plane = new ClickHousePlane({ mode: "shadow", port, deadlineMs: 10_000 });
-	const schema = () => operator(`SHOW CREATE TABLE ${RECALL_EVENTS_TABLE}`);
+	const schema = () => operator("SHOW CREATE TABLE substrate_recall_events");
 	const applyAll = async (statements: readonly string[]) => {
 		for (const sql of statements) await operator(sql);
 	};
@@ -97,16 +101,16 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 	/** The client guard refuses DDL before sending; behind it, the query path's `readonly=1` makes the server refuse too. */
 	const guardHolds = async () => {
-		for (const sql of [`DROP TABLE ${RECALL_EVENTS_TABLE}`, `ALTER TABLE ${RECALL_EVENTS_TABLE} DROP COLUMN entries`]) {
+		for (const sql of ["DROP TABLE substrate_recall_events", "ALTER TABLE substrate_recall_events DROP COLUMN entries"]) {
 			await expect(plane.query(sql)).rejects.toThrow("SELECT or WITH");
 			await expect(port.query(sql, {}, { maxResultRows: 1, maxExecutionSeconds: 1 })).rejects.toThrow("clickhouse http");
 		}
-		expect(await plane.query(`SELECT count() AS n FROM ${RECALL_EVENTS_TABLE}`)).toMatchObject({ ok: true });
+		expect(await plane.query("SELECT count() AS n FROM substrate_recall_events")).toMatchObject({ ok: true });
 	};
 
 	test("XFD-64: each pair applied then rolled back returns the schema byte for byte, rows kept, with the read-only guard holding", async () => {
 		const tables = () => operator("SHOW TABLES");
-		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
+		await operator("DROP TABLE IF EXISTS substrate_recall_events");
 		const empty = await tables();
 		for (const { up, down } of CLICKHOUSE_MIGRATIONS) {
 			await applyAll(up);
@@ -127,12 +131,12 @@ describe("ClickHouse migrations (XFD-64)", () => {
 			expect(await schema()).toBe(before);
 			await guardHolds();
 		}
-		expect(await plane.query(`SELECT surface, entries FROM ${RECALL_EVENTS_TABLE} FINAL`)).toEqual({ ok: true, value: [{ surface: "omp", entries: 1 }] });
-		await operator(`TRUNCATE TABLE ${RECALL_EVENTS_TABLE}`);
+		expect(await plane.query("SELECT surface, entries FROM substrate_recall_events FINAL")).toEqual({ ok: true, value: [{ surface: "omp", entries: 1 }] });
+		await operator("TRUNCATE TABLE substrate_recall_events");
 	}, 60_000);
 
 	test("XFD-61: a published recall event lands as one row of the v1.18 table and is read back by the attribution query", async () => {
-		await operator(`DROP TABLE IF EXISTS ${RECALL_EVENTS_TABLE}`);
+		await operator("DROP TABLE IF EXISTS substrate_recall_events");
 		for (const { up } of CLICKHOUSE_MIGRATIONS) await applyAll(up);
 		const redpanda = new RedpandaPlane({ mode: "shadow", port: PROXY_URL ? createRedpandaPort(PROXY_URL) : createFakeRedpandaPort(), deadlineMs: 15_000 });
 		const surface = `ut-${database}`;
@@ -142,7 +146,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		for (const e of [event, event, buildRecallEvent({ surface, query: "another", scope: undefined, entries: 1, derived: 0, degraded: false, latencyMs: 11, hybrid: "off", atMs: atMs + 1 })]) expect(await publishRecallEvent(redpanda, e)).toBe("published");
 		const sink = createTelemetrySink({ redpanda, inserter: new BatchInserter({ plane }) });
 		const mine = async () => {
-			const read = await plane.query(`SELECT * FROM ${RECALL_EVENTS_TABLE} FINAL WHERE surface = {surface:String} ORDER BY at`, { surface });
+			const read = await plane.query("SELECT * FROM substrate_recall_events FINAL WHERE surface = {surface:String} ORDER BY at", { surface });
 			return read.ok ? read.value : [];
 		};
 		try {

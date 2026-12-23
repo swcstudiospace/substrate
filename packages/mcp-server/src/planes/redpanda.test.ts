@@ -232,7 +232,7 @@ describe("live adapter and start", () => {
 		expect(creates).toBe(2);
 	});
 	test("a non-JSON 200 or a fetch TypeError on poll replaces the instance", async () => {
-		for (const failRecords of [() => new Response("not json", { status: 200 }), () => { throw new TypeError("fetch failed"); }]) {
+		for (const failRecords of [() => new Response("not json", { status: 200 }), () => { throw new TypeError("fetch failed"); }, () => { throw new TypeError("NetworkError when attempting to fetch resource."); }, () => { throw new SyntaxError("Unexpected token < in JSON at position 0"); }, () => Response.json({ error: "unknown consumer instance" })]) {
 			let creates = 0, failed = false;
 			const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
 				if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: `http://127.0.0.1:8082/consumers/g/instances/i${creates}` }); }
