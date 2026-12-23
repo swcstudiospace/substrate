@@ -107,6 +107,11 @@ describe("hasEndpointTarget", () => {
 		expect(classifyEndpoint("postgres", "postgres://example.test/db", allow)).toBe("proxy");
 		expect(classifyEndpoint("greptime", "http://other.test", allow)).toBe("direct");
 		expect(classifyEndpoint("greptime", "https://127.0.0.1", allow)).toBe("loopback");
+		// The report-only hindsight/lightrag classes in config.ts classify bare-host http/https URLs via the same DEFAULT_PORTS (http 80, https 443).
+		expect(classifyEndpoint("hindsight", "http://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("lightrag", "https://example.test", allow)).toBe("proxy");
+		expect(classifyEndpoint("hindsight", "http://127.0.0.1", allow)).toBe("loopback");
+		expect(classifyEndpoint("lightrag", "https://other.test", allow)).toBe("direct");
 		// A host-only URL whose scheme has no default port has no target: report-only callers
 		// leave it unset (unknown egress) rather than inventing direct-internet for it.
 		expect(hasEndpointTarget("custom://example.test")).toBe(false);

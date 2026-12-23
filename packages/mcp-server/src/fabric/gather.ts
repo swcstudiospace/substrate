@@ -261,7 +261,7 @@ export async function gatherFabricFacts(
 	// Called once and shared by `planes` and `showback` below so both rows read the same snapshot; callers must not expect a second call.
 	const planeSnapshotMap = sources.planeSnapshots?.();
 	// Mirror `planes` below (`name in snaps`, null included): a gathered plane with a null snapshot gets a showback row with unmeasured counts, so its absence means "not gathered", never "gathered but null".
-	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => Object.hasOwn(planeSnapshotMap, name) && planeSnapshotMap[name] !== undefined).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
+	const showbackRows = planeSnapshotMap === undefined ? undefined : PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => { const snap = planeSnapshotMap[name]; return snap != null ? showbackRowFromSnapshot(name, snap) : showbackRow({ plane: name, requests: Number.NaN, bytesIn: null, bytesOut: null }); });
 
 	return {
 		checkedAt,
@@ -288,7 +288,7 @@ export async function gatherFabricFacts(
 		outbox: { parked: outbox.size, oldestAt: outbox.oldestAt },
 		outboxRelay: outboxRelayRead,
 		nats: (() => { const snap = sources.natsSnapshot?.(); if (snap !== null && snap !== undefined) return natsRow(snap, checkedAt); if (sources.natsSnapshot !== undefined) return { resource: "nats" as const, state: "unknown" as const, mode: "off" as const, breaker: "closed" as const, source: "nats.probe" as const, checkedAt }; return natsRow({ mode: "off" as const, probe: null, lastCall: null, breaker: "closed" as const, published: 0, failed: 0, skipped: 0 }, checkedAt); })(),
-		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => Object.hasOwn(planeSnapshotMap, name) && planeSnapshotMap[name] !== undefined).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
+		planes: (() => { if (planeSnapshotMap === undefined) return undefined; return PLANE_RESOURCES.filter((name) => name in planeSnapshotMap).map((name) => planeRow(name, planeSnapshotMap[name] ?? null, checkedAt)); })(),
 		...(showbackRows !== undefined ? { showback: showbackRows } : {}),
 		recallEnhance: sources.recallEnhanceStats?.() ?? undefined,
 		cognition: sources.cognitionStats?.() ?? undefined,

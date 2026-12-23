@@ -102,6 +102,18 @@ describe("gatherFabricFacts", () => {
 		expect(buildFabricStatus(facts).showback).toEqual(facts.showback);
 	});
 
+	test("a prototype-built snapshot map and an undefined-valued entry still get plane and showback rows", async () => {
+		const proto = { qdrant: { mode: "shadow" as const, probe: "ok" as const, lastCall: "ok" as const, breaker: "closed" as const, succeeded: 2, failed: 1, skipped: 9 } };
+		const map = Object.create(proto) as Record<string, unknown>;
+		map.redpanda = undefined;
+		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => map as never }));
+		expect(facts.planes?.map((row) => row.resource)).toEqual(["qdrant", "redpanda"]);
+		expect(facts.showback).toEqual([
+			{ plane: "qdrant", requests: 3, bytesIn: null, bytesOut: null, priced: false },
+			{ plane: "redpanda", requests: null, bytesIn: null, bytesOut: null, priced: false },
+		]);
+	});
+
 	test("a gathered empty plane snapshot map still carries showback: [] (absence means not gathered)", async () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({}) }));
 		expect(facts.planes).toEqual([]);

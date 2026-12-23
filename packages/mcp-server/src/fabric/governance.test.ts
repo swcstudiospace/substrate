@@ -211,7 +211,7 @@ describe("audit records for mis-typed runtime results (XFD-88)", () => {
 describe("audit records for bare probe successes (XFD-88)", () => {
 	test("a carried value or a non-probe outcome is a succeeded call; only a valueless probe is probed-ok", () => {
 		expect(auditRecordForResult("tei", { ok: true })).toEqual({ plane: "tei", outcome: "succeeded" });
-		expect(auditRecordForResult("qdrant", { ok: true, value: undefined, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
+		expect(auditRecordForResult("qdrant", { ok: true, value: undefined, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1, outcome: "probed" } as never)).toEqual({ plane: "qdrant", outcome: "succeeded" });
 		expect(auditRecordForResult("qdrant", { ok: true, outcome: "probed" })).toEqual({ plane: "qdrant", outcome: "probed-ok" });
 		expect(auditRecordForResult("qdrant", { ok: true, value: 1 })).toEqual({ plane: "qdrant", outcome: "succeeded" });
@@ -288,12 +288,14 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "greptime", id: "2026-01-01", ageDays: 10 }], openPlan())[0]?.gateState).toBe("not-expired");
 	});
 
-	test("explicit null hindsight/lightrag endpoints read unknown even when the services reading is unconfigured", () => {
+	test("explicit null hindsight/lightrag endpoints read unknown when configured, unconfigured when the services reading positively says unconfigured", () => {
 		const base = healthyFacts({ hindsightEndpoint: null, lightragEndpoint: null });
 		const facts = { ...base, services: { ...base.services, hindsight: { ...base.services.hindsight, configured: false }, lightrag: { ...base.services.lightrag, configured: false } } };
 		const rows = residencyInventory(facts);
-		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
-		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
+		expect(rows.find((row) => row.resource === "hindsight")?.egress).toBe("unconfigured");
+		expect(rows.find((row) => row.resource === "lightrag")?.egress).toBe("unconfigured");
+		expect(residencyInventory(base).find((row) => row.resource === "hindsight")?.egress).toBe("unknown");
+		expect(residencyInventory(base).find((row) => row.resource === "lightrag")?.egress).toBe("unknown");
 		// A hand-built plan with no expiringDays fails the archive gate closed.
 		const handPlan = openPlan();
 		Reflect.deleteProperty(handPlan, "expiringDays");
@@ -322,6 +324,9 @@ describe("retention table and dry-run expiry (XFD-89)", () => {
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "none" }] })[0]?.gateState).toBe("blocked-no-gate");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 1 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
 		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: "30d", gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
+		// Unrecognised gate with no TTL fails closed too, never masked as `no-ttl` by the null-TTL branch.
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "bogus" as never }] })[0]?.gateState).toBe("blocked-per-plane-flag");
+		expect(dryRunExpiry([{ plane: "future", id: "x", ageDays: 200 }], openPlan(), { table: [{ plane: "future", ttl: null, gate: "none" }] })[0]?.gateState).toBe("no-ttl");
 	});
 
 	test("a verified archive covering the expiring day makes ledger candidates listable, still deleting nothing", () => {

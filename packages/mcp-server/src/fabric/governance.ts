@@ -144,10 +144,10 @@ export function residencyInventory(facts: FabricFacts): ResidencyRow[] {
 	setIfNamed("hindsight", facts.hindsightEndpoint);
 	setIfNamed("lightrag", facts.lightragEndpoint);
 	// An explicitly-present null endpoint (boot named the store but could not classify its URL) is a configured
-	// store with unknown egress, even when the services reading is absent/false: never `unconfigured`. Absent
-	// (undefined, never forwarded) keeps the configured fallback below.
-	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null) egressByResource.set("hindsight", "unknown");
-	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null) egressByResource.set("lightrag", "unknown");
+	// store with unknown egress — unless the services reading positively reports it unconfigured, which wins
+	// (`egressOf(null)` is `unconfigured`). Absent (undefined, never forwarded) keeps the configured fallback.
+	if ("hindsightEndpoint" in facts && facts.hindsightEndpoint === null && facts.services?.hindsight?.configured !== false) egressByResource.set("hindsight", "unknown");
+	if ("lightragEndpoint" in facts && facts.lightragEndpoint === null && facts.services?.lightrag?.configured !== false) egressByResource.set("lightrag", "unknown");
 	// The proxy's egress is `tailscale` only while some configured plane actually rides it (any plane, not just DB planes);
 	// with no proxy rider the facts cannot prove the proxy itself is unconfigured (it may serve non-DB planes), so the
 	// fallback below reads `unknown` when any endpoint is named, `unconfigured` only when nothing is configured.
@@ -203,13 +203,13 @@ export function auditRecordForResult(plane: string, result: PlaneCallResult<unkn
 	// call, never a throw and never a guessed probe outcome.
 	if (result === null || typeof result !== "object" || !("ok" in result)) return { plane, outcome: "failed-error" };
 	if (result.ok) {
-		// A `value` key (even explicitly `undefined`, a void call) is a call result: PlaneCallResult always
-		// carries it and PlaneProbeResult never does, so its presence wins over any outcome field.
-		if ("value" in result) return { plane, outcome: "succeeded" };
 		const outcome = "outcome" in result ? (result as { outcome?: unknown }).outcome : undefined;
-		// Only an explicit probe outcome is a probe. A bare `{ ok: true }` (or extra fields) with no outcome
-		// proves neither, so it records as a succeeded call rather than silently understating calls as probes.
-		if (outcome === "probed") return { plane, outcome: "probed-ok" };
+		// PlaneProbeResult is `{ok:true, outcome:"probed"}` with no carried value (plane-kit.ts); a probe
+		// carrying an explicit `value: undefined` is still that probe. Only a defined value is a call result.
+		const carried = "value" in result ? (result as { value?: unknown }).value : undefined;
+		if (outcome === "probed" && carried === undefined) return { plane, outcome: "probed-ok" };
+		if ("value" in result) return { plane, outcome: "succeeded" };
+		// A bare `{ ok: true }` with no probe outcome proves neither, so it records as a succeeded call.
 		return { plane, outcome: "succeeded" };
 	}
 	const failure = result as { outcome?: unknown; reason?: unknown };
@@ -331,6 +331,9 @@ export function dryRunExpiry(candidates: readonly ExpiryCandidate[], ledgerPlan:
 		// is enforced — the gate is never dead behind the null TTL.
 		if (row === undefined) {
 			gateState = "no-ttl";
+		} else if (row.gate !== "ledger-archive" && row.gate !== "per-plane-flag" && row.gate !== "none") {
+			// Unrecognised gate fails closed before the TTL check, so ttl null never masks it as `no-ttl`.
+			gateState = "blocked-per-plane-flag";
 		} else if (row.gate === "per-plane-flag" && !flagged) {
 			gateState = "blocked-per-plane-flag";
 		} else if (row.ttl === null) {
