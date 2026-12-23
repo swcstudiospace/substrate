@@ -30,6 +30,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		for (const sql of ["DROP TABLE users", "TRUNCATE TABLE substrate_recall_events", `${EXPAND.down[0]}; DROP TABLE users`]) expect(bad({ down: [sql] })).toContain("one CREATE, ALTER or DROP TABLE");
 		expect(bad({ down: [] })).toContain("both an up and a down");
 		expect(migrationProblem([EXPAND, EXPAND])).toContain("ascend");
+		expect(migrationProblem([{ id: "0002-dup", phase: "expand", up: ["CREATE TABLE substrate_dup (n UInt8)", "CREATE TABLE substrate_dup (n UInt8)"], down: ["DROP TABLE substrate_dup"] }])).toContain("may only add a new table");
 	});
 	test("the runbook an operator applies holds each shipped statement", () => {
 		const runbook = readFileSync(new URL("../../../docs/runbooks/clickhouse-telemetry.md", import.meta.url), "utf8");

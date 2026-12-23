@@ -36,9 +36,8 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		}
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (s.startsWith("ALTER") && /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s)))) return `${id}: an expand may only add`;
-		// An expand CREATE must name a new table, not recreate one an earlier migration made (whose down would destroy data).
-		if (phase === "expand") for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined && createdEarlier.has(target)) return `${id}: an expand may only add a new table`; }
-		for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined) createdEarlier.add(target); }
+		// An expand CREATE must name a new table, not recreate one an earlier migration (or an earlier statement of this one) made (whose down would destroy data).
+		for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined) { if (phase === "expand" && createdEarlier.has(target)) return `${id}: an expand may only add a new table`; createdEarlier.add(target); } }
 	}
 	return null;
 }
