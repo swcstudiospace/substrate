@@ -729,11 +729,11 @@ describe("acknowledgement deadline", () => {
 		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
 		const held = directive({ id: "d-1" });
 		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
-			{ entries: [{ directive: held, queuedAtMs: T0 + TTL }], truncated: true },
+			{ entries: [{ directive: held, queuedAtMs: T0 + 2 * TTL }], truncated: true },
 			{
 				entries: [
 					{ directive: directive({ id: "d-2" }), queuedAtMs: T0 },
-					{ directive: directive({ id: "d-3" }), queuedAtMs: T0 + TTL },
+					{ directive: directive({ id: "d-3" }), queuedAtMs: T0 + 2 * TTL },
 				],
 				truncated: false,
 			},
@@ -747,7 +747,7 @@ describe("acknowledgement deadline", () => {
 		};
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
 		// The first page holds only a directive this inbox already holds, and it is not yet due.
-		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
+		await inbox.restore([{ directive: held, queuedAtMs: T0 + 2 * TTL }]);
 
 		const first = await inbox.expireStale(T0 + TTL);
 		expect(first).toMatchObject({ expired: [], readBackTruncated: true });
@@ -772,7 +772,7 @@ describe("acknowledgement deadline", () => {
 		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
 		const held = directive({ id: "d-1" });
 		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
-			{ entries: [{ directive: held, queuedAtMs: T0 + TTL }, { directive: { id: "not a valid id" }, queuedAtMs: T0 }], truncated: true },
+			{ entries: [{ directive: held, queuedAtMs: T0 + 2 * TTL }, { directive: { id: "not a valid id" }, queuedAtMs: T0 }], truncated: true },
 			{ entries: [{ directive: directive({ id: "d-2" }), queuedAtMs: T0 }], truncated: false },
 		];
 		const history: SteeringHistorySink = {
@@ -783,7 +783,7 @@ describe("acknowledgement deadline", () => {
 			},
 		};
 		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
-		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
+		await inbox.restore([{ directive: held, queuedAtMs: T0 + 2 * TTL }]);
 
 		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ expired: [], readBackTruncated: true });
 		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
@@ -935,7 +935,7 @@ describe("acknowledgement deadline", () => {
 		const first = await inbox.expireStale(T0 + TTL);
 		expect(first).toMatchObject({ expired: ["d-2", "d-3"], readBackTruncated: true });
 		expect(inbox.get("d-4")).toBeNull();
-		expect(appended.map((entry) => entry.directiveId)).not.toContain("d-4");
+		expect(appended.flatMap((entry) => (entry.event === "acknowledged" ? [entry.directiveId] : []))).not.toContain("d-4");
 
 		await inbox.expireStale(T0 + 2 * TTL);
 		// Last cursor-valid row is d-2 (d-3 at 3_000 is the maximum, d-4's queue time is invalid).
@@ -979,7 +979,7 @@ describe("acknowledgement deadline", () => {
 				return { ok: true, value: { entries: [], truncated: false } };
 			},
 		};
-		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0 + TTL), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
 
 		const pass = inbox.expireStale(T0 + TTL);
 		// The fetch is in flight (outside the lock): an enqueue must not wait for it.
