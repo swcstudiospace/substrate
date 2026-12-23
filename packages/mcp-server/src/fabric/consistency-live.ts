@@ -84,16 +84,24 @@ export async function timescaleManifest(sql: SQL, ledger: Pick<TimescaleLedger, 
 	if (found[0]?.mirrored !== true) return { state: "off", reason: "the index database holds no agent_events mirror" };
 	const start = dayStartMs(period);
 	const until = new Date(start + DAY_MS - 1).toISOString();
-	const rows = new Map<string, ManifestRow>();
+	const rows: ManifestRow[] = [];
+	const seen = new Set<string>();
 	let since = new Date(start).toISOString();
 	for (;;) {
 		const page = (await ledger.queryEvents({ since, until, order: "asc", limit: 500, includePayload: true })).map((row) => wholeRow(rowToEvent(row)));
-		const before = rows.size;
-		for (const row of page) rows.set(row.id, row);
+		const before = seen.size;
+		// Keep colliding ids under different hashes as separate rows: the judge counts them conflicting instead of
+		// silently overwriting one, which understated divergence while reporting truncated=false.
+		for (const row of page) {
+			const key = `${row.id}\u0000${row.hash}\u0000${row.recomputed ?? ""}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			rows.push(row);
+		}
 		const last = page.at(-1);
-		if (last === undefined || page.length < 500) return { state: "read", rows: [...rows.values()], truncated: false };
+		if (last === undefined || page.length < 500) return { state: "read", rows, truncated: false };
 		// A full page that added nothing is one instant with more events than a page: the rest of the day cannot be reached.
-		if (rows.size === before || rows.size > MANIFEST_MAX_ROWS) return { state: "read", rows: [...rows.values()], truncated: true };
+		if (seen.size === before || rows.length > MANIFEST_MAX_ROWS) return { state: "read", rows, truncated: true };
 		since = new Date(last.tsMs).toISOString();
 	}
 }
@@ -103,13 +111,15 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	const { database } = databend.snapshot();
 	assertIdentifier(database, "database");
 	const start = dayStartMs(period);
+	const eventsTable = qualifiedTable(`${database}.wh_events`);
+	const chainView = qualifiedTable(`${database}.wh_v_ledger_chain`);
 	const window = `ts >= '${new Date(start).toISOString()}' AND ts < '${new Date(start + DAY_MS).toISOString()}'`;
 	const rows: ManifestRow[] = [];
 	// Keyset (not OFFSET) pagination over the full-precision instant: inserts/prunes elsewhere in the window cannot shift later pages.
 	let cursor: { us: number; id: string; hash: string } | null = null;
 	for (;;) {
 		const after = cursor === null ? "" : ` AND (to_int64(ts), event_id, coalesce(hash, '')) > (${cursor.us}, '${escapeSqlString(cursor.id)}', '${escapeSqlString(cursor.hash)}')`;
-		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, coalesce(hash, '') AS hash FROM ${database}.wh_events WHERE ${window}${after} ORDER BY to_int64(ts), event_id, coalesce(hash, '') LIMIT ${DATABEND_PAGE}`);
+		const page = await databendRows(databend, `SELECT event_id, to_int64(ts) AS ts_us, coalesce(hash, '') AS hash FROM ${eventsTable} WHERE ${window}${after} ORDER BY to_int64(ts), event_id, coalesce(hash, '') LIMIT ${DATABEND_PAGE}`);
 		for (const row of page) rows.push({ id: String(row.event_id), tsMs: Math.floor(numberOf(row.ts_us) / 1000), hash: String(row.hash ?? "") });
 		const last = page.at(-1);
 		if (last !== undefined) cursor = { us: numberOf(last.ts_us), id: String(last.event_id), hash: String(last.hash ?? "") };
@@ -119,7 +129,9 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	// The view orders a session by `(ts, event_id)` and puts every sessionless event in one partition, so it also flags rows that are
 	// not broken: a sessionless event (which has no predecessor) and two events of one millisecond. A real break names a predecessor
 	// the mirror does not hold.
-	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${database}.wh_v_ledger_chain WHERE ${window} AND session_id <> '' AND coalesce(prev, '') <> '' AND prev NOT IN (SELECT hash FROM ${database}.wh_events WHERE hash <> '')`);
+	// Only a row whose session already appears earlier in this window can be a break: a session's first in-window
+	// row legitimately points at a predecessor before the window, which may have been pruned.
+	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${chainView} c WHERE ${window.replaceAll("ts", "c.ts")} AND c.session_id <> '' AND coalesce(c.prev, '') <> '' AND c.prev NOT IN (SELECT hash FROM ${eventsTable} WHERE hash <> '') AND EXISTS (SELECT 1 FROM ${eventsTable} p WHERE p.session_id = c.session_id AND to_int64(p.ts) < to_int64(c.ts) AND to_int64(p.ts) >= ${start * 1000})`);
 	return { state: "read", rows, truncated: false, viewBreaks: numberOf(breaks[0]?.breaks) };
 }
 
@@ -202,7 +214,7 @@ export function planeReaders(stores: { greptime: Pick<GreptimeClient, "capacity"
 			? async () => {
 					const { database } = databend.snapshot();
 					assertIdentifier(database, "database");
-					const counts = await databendRows(databend, `SELECT (SELECT count(*) FROM ${database}.wh_events) AS events, (SELECT count(*) FROM ${database}.wh_sync_dlq) AS dead`);
+					const counts = await databendRows(databend, `SELECT (SELECT count(*) FROM ${qualifiedTable(`${database}.wh_events`)}) AS events, (SELECT count(*) FROM ${qualifiedTable(`${database}.wh_sync_dlq`)}) AS dead`);
 					// Freshness (last sync start) is the lag plane's reading, not a backlog: the warehouse has no pending queue here, so no oldest-unsynced instant.
 					return { count: numberOf(counts[0]?.events), dlqDepth: numberOf(counts[0]?.dead), oldestAtMs: null };
 				}
@@ -262,14 +274,19 @@ export function qdrantEntryProbe(plane: Pick<QdrantPlane, "findIds"> | null, by:
 				const byEntry = await plane.findIds(collection, by === "content" ? { content_hash: item.contentHash ?? "" } : { entry_id: item.id }, 1);
 				if (!byEntry.ok) return { state: "failed", reason: byEntry.outcome === "skipped" ? "off" : byEntry.reason };
 				let found = byEntry.value.length > 0;
+				let viaContent = false;
 				// Entry mode also looks by content hash: the sync keeps one point per hash under the FIRST entry's id, so when that entry is forgotten first, a later-forgotten duplicate finds nothing by its own id while the orphaned point survives.
 				if (!found && by === "entry" && item.contentHash) {
 					const byContent = await plane.findIds(collection, { content_hash: item.contentHash }, 1);
 					if (!byContent.ok) return { state: "failed", reason: byContent.outcome === "skipped" ? "off" : byContent.reason };
 					found = byContent.value.length > 0;
+					viaContent = found;
 				}
 				// The sync keeps one point per content hash, under the first entry's id: a point a live entry sharing this hash owns is that entry's, not a survivor (as in the Hindsight probe).
-				if (found && (by !== "entry" || shared === undefined || !(await shared(item)))) present.add(item.id);
+				// That exemption does NOT apply to a content-hash fallback hit: the point found that way lives under another
+				// (possibly forgotten) entry's id, so a live entry merely sharing the hash cannot be shown to own it, and
+				// suppressing it would mask this entry's survivor.
+				if (found && (by !== "entry" || viaContent || shared === undefined || !(await shared(item)))) present.add(item.id);
 			}
 			return { state: "read", present };
 		},
@@ -357,10 +374,17 @@ const PARITY_SETTLE = "1 hour";
  * names others. Memory entries for the vector and graph planes, manifest documents for the docs plane.
  */
 export async function paritySample(sql: SQL, corpus: Pick<CorpusStore, "activeRows"> | null, size: number, seed: string): Promise<EntryItem[]> {
-	const entries = (await sql`
-		select id, kind, entry_hash from memory_entries
-		where superseded_by is null and entry_hash is not null and entry_hash <> '' and created < now() - ${PARITY_SETTLE}::interval
-		order by md5(id || ${seed}) limit ${size}`) as Array<{ id: string; kind: string; entry_hash: string | null }>;
+	// Refill loop: rows the JS filter still drops (null/empty hash despite the WHERE) must not shrink the sample
+	// below `size` while more eligible rows exist beyond the first page.
+	const entries: Array<{ id: string; kind: string; entry_hash: string | null }> = [];
+	for (let offset = 0; size > 0 && entries.length < size; offset += size) {
+		const batch = (await sql`
+			select id, kind, entry_hash from memory_entries
+			where superseded_by is null and entry_hash is not null and entry_hash <> '' and created < now() - ${PARITY_SETTLE}::interval
+			order by md5(id || ${seed}) limit ${size} offset ${offset}`) as Array<{ id: string; kind: string; entry_hash: string | null }>;
+		entries.push(...batch.filter((row) => row.entry_hash !== null && row.entry_hash !== ""));
+		if (batch.length === 0) break;
+	}
 	const active = corpus === null ? [] : (await corpus.activeRows(50_000)).rows;
 	const documents = [...new Set(active.flatMap((row) => (row.documentId === null ? [] : [row.documentId])))];
 	const picked = documents.map((id) => ({ id, rank: sha256Hex(`${id}${seed}`) })).sort((a, b) => (a.rank < b.rank ? -1 : 1)).slice(0, size);
@@ -398,7 +422,10 @@ export function databendBackfill(source: ExportWindowSource, databend: Databend,
 			const { events } = await source.exportWindow({ ...range, ...(after === undefined ? {} : { after }), limit });
 			const items = events.map((event): BackfillItem<WarehouseRow> => {
 				const row = eventWarehouseRow(event as WarehouseRow, now());
-				return { contentHash: String(row.content_hash), at: String(row.ts), row };
+				// The cursor carries the SOURCE ts verbatim when it is a string, not the warehouse-normalized one:
+				// normalizing (epoch fallback, millisecond truncation) would repeat or skip rows at the resume boundary.
+				const sourceTs = (event as { ts?: unknown }).ts;
+				return { contentHash: String(row.content_hash), at: typeof sourceTs === "string" && sourceTs !== "" ? sourceTs : String(row.ts), row };
 			});
 			const last = items.at(-1);
 			return { items, cursor: last === undefined ? null : `${last.at}|${String(last.row.event_id)}` };
@@ -420,16 +447,15 @@ export function qdrantBackfill(index: Pick<IndexStore, "memoryEntriesAfterCursor
 		...cursor,
 		async page(at, limit) {
 			const read = await index.memoryEntriesAfterCursor(at, limit);
-			return { items: read.entries.map((entry) => ({ contentHash: `${collectionNameForBank(entry.kind)}:${entry.entry_hash}`, at: entry.created, row: entry })), cursor: read.nextCursor };
+			// Unhashed entries are excluded here, not marked held: they are skipped-invalid source data, and counting
+			// them as duplicates hid that. The cursor still advances past them via nextCursor.
+			return { items: read.entries.filter((entry) => entry.entry_hash).map((entry) => ({ contentHash: `${collectionNameForBank(entry.kind)}:${entry.entry_hash}`, at: entry.created, row: entry })), cursor: read.nextCursor };
 		},
 		async existing(items) {
 			const held = new Set<string>();
 			for (const { contentHash, row } of items) {
 				// An entry written before the gate has no hash. Nothing could tell its point from another's, so it is never written.
-				if (!row.entry_hash) {
-					held.add(contentHash);
-					continue;
-				}
+				if (!row.entry_hash) continue;
 				const found = await plane.findIds(collectionNameForBank(row.kind), { content_hash: row.entry_hash }, 1);
 				if (!found.ok) throw new Error("qdrant did not answer");
 				if (found.value.length > 0) held.add(contentHash);

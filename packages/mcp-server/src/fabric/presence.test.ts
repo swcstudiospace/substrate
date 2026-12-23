@@ -113,7 +113,14 @@ describe("governed-forget propagation (XFD-38)", () => {
 		// m2 shared the point's hash; the point lives under m1's id, so only the content-hash lookup can find it for m2.
 		const items = [{ id: "m2", cls: "memory" as const, kind: "fact", contentHash: "h1" }];
 		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => false)])).planes[0]?.survivors).toEqual(["m2"]);
-		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => true)])).planes[0]?.survivors).toEqual([]);
+		// A content-hash fallback hit is not suppressed by a live sharer: the point lives under m1's id, so the live
+		// entry cannot be shown to own it, and suppressing it would mask m2's survivor.
+		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => true)])).planes[0]?.survivors).toEqual(["m2"]);
+	});
+
+	test("a not-held plane sampled for zero items does not confirm a forget it was never asked about", async () => {
+		const report = await verifyForget("fg_1", [doc("d1")], [fake("qdrant", []), { plane: "lightrag", carries: ["memory"], present: async () => ({ state: "not-held" as const, reason: "holds no memory entries" }) }]);
+		expect(report.verdict).toBe("incomplete");
 	});
 
 	test("the Qdrant probe finds a surviving point through the real plane client, and its absence after the delete", async () => {

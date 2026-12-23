@@ -100,6 +100,8 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		if (first === undefined || last === undefined) return stop("exhausted");
 		// A source that hands back the cursor it was given would loop for ever.
 		if (page.cursor !== null && page.cursor === cursor) return stop("source-failed");
+		// A cursor that does not advance past the previous page's would repeat or skip rows at the boundary.
+		if (page.cursor !== null && cursor !== null && page.cursor <= cursor) return stop("source-failed");
 		let fresh: BackfillItem<Row>[];
 		try {
 			const held = await ports.existing(page.items);

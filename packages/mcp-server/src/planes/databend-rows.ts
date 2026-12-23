@@ -17,11 +17,12 @@ export type WarehouseRow = { [column: string]: WarehouseValue };
 
 /**
  * Escape a string for a Databend single-quoted literal: backslash first
- * (`\` -> `\\`), then quote (`'` -> `\'`), so an already-escaped quote in the
- * input cannot close the literal early.
+ * (`\` -> `\\`), then quote by doubling (`'` -> `''`). Doubling the quote (not
+ * `\'`) is safe whether or not the dialect honours backslash escapes, so an
+ * already-escaped quote in the input cannot close the literal early.
  */
 export function escapeSqlString(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+	return value.replace(/\\/g, "\\\\").replace(/'/g, "''");
 }
 
 /**
@@ -42,15 +43,16 @@ export function shouldInsert(existing: ReadonlySet<string>, hash: string): boole
 }
 
 export function assertIdentifier(name: string, what: string): void {
-	if (!IDENTIFIER.test(name)) throw new Error(`invalid ${what} identifier: ${JSON.stringify(name)}`);
+	// Fixed phrase only: the offending name is operator config or store content and must not reach an error surface.
+	if (!IDENTIFIER.test(name)) throw new Error(`invalid ${what} identifier`);
 }
 
-/** A table reference may be `table` or `database.table`; every part must be a bare identifier. */
+/** A table reference may be `table` or `database.table`; every part must be a bare identifier, quoted on the way out. */
 export function qualifiedTable(table: string): string {
 	const parts = table.split(".");
-	if (parts.length < 1 || parts.length > 2) throw new Error(`invalid table reference: ${JSON.stringify(table)}`);
+	if (parts.length < 1 || parts.length > 2) throw new Error("invalid table reference");
 	for (const part of parts) assertIdentifier(part, "table");
-	return parts.join(".");
+	return parts.map((part) => `\`${part}\``).join(".");
 }
 
 function sqlValue(value: WarehouseValue): string {

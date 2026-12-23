@@ -64,8 +64,10 @@ export class ExtraPlanes {
 		private readonly settings: ExtraPlaneSettings,
 		/** v1.18 phase 122: telemetry, the sink loop and the drift monitor. */
 		readonly analytics: Analytics,
+		/** Failures before the start probe, supplied by `start`: a baseline read after the probe already includes its failure. */
+		initialRedpandaFailed?: number,
 	) {
-		this.redpandaFailedAtStart = redpanda?.snapshot().failed ?? 0;
+		this.redpandaFailedAtStart = initialRedpandaFailed ?? redpanda?.snapshot().failed ?? 0;
 	}
 
 	/** Starts every plane that is not off and probes it once. Off planes are never constructed. */
@@ -73,10 +75,12 @@ export class ExtraPlanes {
 		const qdrant = await startQdrantPlane({ mode: settings.qdrant.mode, url: settings.qdrant.url ?? undefined, apiKey: settings.qdrant.apiKey, fetchImpl: options.fetchImpl });
 		const redpanda = await startRedpandaPlane({ mode: settings.redpanda.mode, proxyUrl: settings.redpanda.proxyUrl ?? undefined, fetchImpl: options.fetchImpl });
 		const clickhouse = await startClickHousePlane({ mode: settings.clickhouse.mode, url: settings.clickhouse.url ?? undefined, user: settings.clickhouse.user, password: settings.clickhouse.password, fetchImpl: options.fetchImpl });
+		// Baseline BEFORE the probe: the probe itself can increment `failed`, and a post-probe baseline would hide it.
+		const redpandaFailedBeforeProbe = redpanda?.snapshot().failed ?? 0;
 		await Promise.all([qdrant?.probe(), redpanda?.probe(), clickhouse?.probe()]);
 		const analytics = new Analytics(options.analytics ?? ANALYTICS_OFF, redpanda, clickhouse, options.onDriftAlert);
 		analytics.startSink();
-		return new ExtraPlanes(qdrant, redpanda, clickhouse, settings, analytics);
+		return new ExtraPlanes(qdrant, redpanda, clickhouse, settings, analytics, redpandaFailedBeforeProbe);
 	}
 
 	/** One entry per plane that was configured (not off); the fabric status gives each a row. */

@@ -150,7 +150,8 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 		}
 		if (!reference.truncated) {
 			for (const [id, row] of held.byId) {
-				if (reference.held.byId.has(id) || damaged(row)) continue;
+				// A damaged extra row is still extra: skipping it left divergence visible only in the damaged count.
+				if (reference.held.byId.has(id)) continue;
 				counts.extra += 1;
 				hashes.add(row.hash);
 			}
@@ -224,12 +225,18 @@ export interface TripleReport {
 
 function summarize(leg: TripleLeg, read: ManifestRead): { summary: LegSummary; rawHead: string | null } {
 	if (read.state !== "read") return { summary: { leg, state: read.state, count: null, head: null, damaged: null, conflicting: null, viewBreaks: null, reason: read.reason }, rawHead: null };
-	let head: ManifestRow | null = null;
 	const ids = new Set<string>();
+	// Head is chosen deterministically over every row at the maximum (ts, id): non-damaged rows first, then the
+	// lexicographically largest hash, so input order and conflicting duplicates cannot pick the head by accident.
+	let candidates: ManifestRow[] = [];
 	for (const row of read.rows) {
 		ids.add(row.id);
-		if (head === null || row.tsMs > head.tsMs || (row.tsMs === head.tsMs && row.id > head.id)) head = row;
+		const best = candidates[0];
+		if (best === undefined || row.tsMs > best.tsMs || (row.tsMs === best.tsMs && row.id > best.id)) candidates = [row];
+		else if (best.tsMs === row.tsMs && best.id === row.id) candidates.push(row);
 	}
+	const usable = candidates.filter((row) => !damaged(row));
+	const head = (usable.length > 0 ? usable : candidates).reduce<ManifestRow | null>((bestRow, row) => (bestRow === null || row.hash > bestRow.hash ? row : bestRow), null);
 	const whole = read.rows.some((row) => row.recomputed !== undefined);
 	return {
 		summary: {

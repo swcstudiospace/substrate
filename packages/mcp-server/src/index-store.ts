@@ -3308,9 +3308,18 @@ export class IndexStore implements MemoryStore {
 		let afterId = "";
 		if (cursor !== null) {
 			const cut = cursor.lastIndexOf("|");
-			if (cut < 1 || Number.isNaN(Date.parse(cursor.slice(0, cut)))) throw new Error("memoryEntriesAfterCursor: cursor is not <instant>|<id>");
-			afterCreated = cursor.slice(0, cut);
+			const instant = cursor.slice(0, cut);
+			if (cut < 1 || Number.isNaN(Date.parse(instant))) throw new Error("memoryEntriesAfterCursor: cursor is not <instant>|<id>");
+			afterCreated = instant;
 			afterId = cursor.slice(cut + 1);
+			// Legacy millisecond cursors (built from entry.created ISO, or persisted before microsecond cursors) truncate
+			// sub-millisecond rows: such a cursor naming a row resumes after that whole millisecond, or rows already
+			// returned in it at later microseconds would repeat. An empty-id millisecond cursor keeps start-of-ms meaning.
+			const legacyMs = /^(.+T\d\d:\d\d:\d\d\.\d{3})Z$/.exec(instant);
+			if (legacyMs !== null && afterId !== "") {
+				afterCreated = `${legacyMs[1]}999Z`;
+				afterId = "\uffff";
+			}
 		}
 		return this.plane("memory.vector-sync.read", async () => {
 			const rows = (await this.sql`

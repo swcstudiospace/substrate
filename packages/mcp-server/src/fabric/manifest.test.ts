@@ -48,6 +48,13 @@ describe("content-hash verifier (XFD-31)", () => {
 		expect(report.mismatches).toBe(1);
 	});
 
+	test("a damaged extra row counts as extra, not only as damaged", () => {
+		const rows = events();
+		const reads: ManifestReads = { ...agreeing(), databend: read([...rows, { id: "evt_extra", tsMs: START, hash: h("extra"), recomputed: h("other") }]) };
+		const databend = verifyManifests(PERIOD, reads, NOW).stores.find((row) => row.store === "databend");
+		expect(databend?.mismatches).toEqual({ total: 2, missing: 0, extra: 1, differing: 0, damaged: 1, conflicting: 0 });
+	});
+
 	test("missing, extra and conflicting rows are told apart", () => {
 		const rows = events();
 		const reads: ManifestReads = {

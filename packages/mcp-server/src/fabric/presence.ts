@@ -105,7 +105,9 @@ export interface ForgetVerification {
 export async function verifyForget<T extends PresenceItem>(forgetId: string, items: readonly T[], probes: readonly PresenceProbe<T>[], deadlineMs: number = PRESENCE_DEADLINE_MS): Promise<ForgetVerification> {
 	const asked = await askAll(items, probes, deadlineMs);
 	const planes = asked.map((entry) => ({ ...entry.row, confirmed: entry.row.sampled > 0 && (entry.row.state === "not-held" || (entry.row.state === "read" && entry.held.length === 0)), survivors: idsOf(entry.held) }));
-	const configured = planes.filter((plane) => plane.state !== "off" && plane.sampled > 0);
+	// A not-held plane sampled for zero items confirms nothing and must not drop out of `configured`: otherwise a
+	// forget it was never asked about could be confirmed with no probe attesting absence for its class.
+	const configured = planes.filter((plane) => plane.state !== "off" && (plane.sampled > 0 || plane.state === "not-held"));
 	// A plane that cannot hold an entry is absent by construction, but every item needs a read probe that was actually sampled for it: a read of an empty list confirms nothing.
 	const covered = new Set(asked.flatMap((entry) => [...entry.held, ...entry.lacking].map((item) => item.id)));
 	const allCovered = items.length > 0 && items.every((item) => covered.has(item.id));

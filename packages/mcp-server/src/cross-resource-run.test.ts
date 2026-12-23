@@ -194,6 +194,9 @@ describe("the live side over a fake warehouse", () => {
 		await cursorFilePorts(path, "databend:a").saveCursor("c1");
 		expect(await cursorFilePorts(path, "databend:a").loadCursor()).toBe("c1");
 		expect(cursorFilePorts(path, "databend:b").loadCursor()).rejects.toThrow("another backfill");
+		// Save checks scope too: a wrong-scope writer cannot overwrite this run's cursor.
+		expect(cursorFilePorts(path, "databend:b").saveCursor("c2")).rejects.toThrow("another backfill");
+		expect(await cursorFilePorts(path, "databend:a").loadCursor()).toBe("c1");
 		writeFileSync(path, "{");
 		expect((await runBackfill("databend", databendBackfill(ledger(1), new FakeWarehouse(), { from: "", to: "" }, cursorFilePorts(path, "databend:a")), { apply: true })).stopped).toBe("cursor-failed");
 		expect(readFileSync(path, "utf8")).toBe("{");

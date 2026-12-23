@@ -8641,19 +8641,24 @@ export class Substrate {
 
 	/** XFD-40: the consistency budgets `GET /slo` serves. Lag is sampled at most once a minute (single-flight, shared across reads), never a live read per request. */
 	async consistencySlos(planes: readonly PlaneSloResult[]): Promise<ConsistencySloResult[]> {
+		const sampled = this.consistencyLagAt > 0;
 		if (Date.now() - this.consistencyLagAt >= 60_000) {
 			this.consistencyLagFlight ??= (async () => {
 				try {
 					this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+					// Only a successful sample starts the 60 s suppression window; a failed flight must not
+					// suppress resampling behind stale counters.
+					this.consistencyLagAt = Date.now();
 				} catch {
 					// Report-only read: a failed sampling serves the last counters, never a 500.
 				} finally {
-					this.consistencyLagAt = Date.now();
 					this.consistencyLagFlight = null;
 				}
 			})();
 		}
-		if (this.consistencyLagFlight !== null) await this.consistencyLagFlight;
+		// /slo serves counters immediately once any sample exists: a refresh flight (with its live Databend read)
+		// runs in the background for the next request. Only the first-ever sample is awaited.
+		if (!sampled && this.consistencyLagFlight !== null) await this.consistencyLagFlight;
 		return evaluateConsistencySlos(this.consistency.counts(), planes);
 	}
 

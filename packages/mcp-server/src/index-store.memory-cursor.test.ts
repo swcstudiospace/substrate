@@ -39,7 +39,7 @@ describeLive("memoryEntriesAfterCursor", () => {
 
 	test("batch-1 paging returns every row exactly once and then ends", async () => {
 		const seen: string[] = [];
-		let cursor: string | null = "2999-01-01T00:00:00.000Z|";
+		let cursor: string | null = "2999-01-01T00:00:00.000000Z|";
 		for (let page = 0; page <= rows.length && cursor !== null; page += 1) {
 			const result: { entries: Array<{ id: string }>; nextCursor: string | null } = await index.memoryEntriesAfterCursor(cursor, 1);
 			seen.push(...result.entries.map((entry) => entry.id));

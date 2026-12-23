@@ -20,6 +20,7 @@
  * Exit codes: 0 clean (or a backfill that ran to its bound); 1 incomplete: a store failed, is absent or cannot answer;
  * 2 usage; 3 the check found a difference.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
@@ -179,8 +180,15 @@ export function cursorFilePorts(path: string | null, scope: string): Pick<Backfi
 		},
 		async saveCursor(cursor) {
 			if (path === null) throw new Error("no cursor file");
-			writeFileSync(`${path}.tmp`, `${JSON.stringify({ scope, cursor })}\n`, { mode: 0o600 });
-			renameSync(`${path}.tmp`, path);
+			// Scope is checked on save too: a wrong-scope process must never overwrite another run's cursor.
+			if (existsSync(path)) {
+				const saved = CursorFile.parse(JSON.parse(readFileSync(path, "utf8")));
+				if (saved.scope !== scope) throw new Error("the cursor file belongs to another backfill");
+			}
+			// Unique tmp name per writer: two concurrent saves cannot interleave on one shared `${path}.tmp`.
+			const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+			writeFileSync(tmp, `${JSON.stringify({ scope, cursor })}\n`, { mode: 0o600 });
+			renameSync(tmp, path);
 		},
 	};
 }

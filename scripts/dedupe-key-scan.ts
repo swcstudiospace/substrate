@@ -95,7 +95,8 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 		if (ts.isConditionalExpression(value)) {
 			const whenTrue = keyProblem(value.whenTrue);
 			const whenFalse = keyProblem(value.whenFalse);
-			return whenTrue ?? whenFalse;
+			// Both branches must be sound: a sound true branch does not rescue an empty false branch, nor the reverse.
+			return whenTrue !== null ? whenTrue : whenFalse;
 		}
 		if (ts.isStringLiteralLike(value)) return value.text === "" ? "a key that can be empty" : null;
 		const type = checker.getTypeAtLocation(value);
