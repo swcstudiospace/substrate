@@ -1,0 +1,7 @@
+# Host paths for the anchor job, for a host where bun or the Solana CLI are not under /root. The `.example` suffix keeps
+# it out of every `*.conf` reader. Copy it to /etc/systemd/system/substrate-anchor.service.d/20-host-paths.conf, set both
+# paths, then `systemctl daemon-reload`.
+[Service]
+ExecStart=
+ExecStart=/opt/bun/bin/bun packages/mcp-server/src/anchor-run.ts
+Environment=SOLANA_CLI=/opt/solana-cli/bin/solana

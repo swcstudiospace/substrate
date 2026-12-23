@@ -6339,10 +6339,12 @@ export class Substrate {
 	 * silently produced. The anchor job calls this after a successful hour
 	 * anchor via its `onAnchored` hook; a hook failure never fails the anchor.
 	 */
-	async exportMemoryCapsule(): Promise<CapsuleOutput> {
+	async exportMemoryCapsule(): Promise<CapsuleOutput | null> {
 		if (this.index === null) throw new Error("exportMemoryCapsule: no index configured");
 		const { entries, truncated } = await this.index.memoryEntriesForCapsule(MAX_CAPSULE_RECORDS);
 		if (truncated) throw new Error(`exportMemoryCapsule: more than ${MAX_CAPSULE_RECORDS} memory records; refusing a partial capsule`);
+		// Nothing governed to export yet: no capsule and no ledger note.
+		if (entries.length === 0) return null;
 		const now = () => new Date();
 		const records = entries.map((entry) => toCapsuleRecord(entry, { now }));
 		const output = exportCapsule(records, { producer: "substrate-mcp", now });
