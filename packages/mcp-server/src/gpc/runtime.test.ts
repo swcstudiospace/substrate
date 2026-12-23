@@ -186,10 +186,11 @@ describe("recording", () => {
 		await w.store(rework);
 		expect([...w.databend.rows.keys()]).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#1`, `${rework.key}#2`]));
 		expect(w.flow.published.map((record) => record.id)).toEqual(expect.arrayContaining([`${rework.key}#0`, `${rework.key}#2`]));
-		expect(w.spans.map((span) => [span.attributes["gpc.attempt"], span.attributes["gpc.ended_by"]])).toEqual(expect.arrayContaining([
+		// The BLOCK attempt left as attempt 1 before the rework arrived, and a span is never re-exported; only the new HOLD attempt follows.
+		expect(w.spans.map((span) => [span.attributes["gpc.attempt"], span.attributes["gpc.ended_by"]])).toEqual([
+			[1, "BLOCK"],
 			[1, "HOLD"],
-			[2, "BLOCK"],
-		]));
+		]);
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
 		const published = w.flow.published.length;
 		const spans = w.spans.length;

@@ -93,6 +93,12 @@ function rowOf(facts: FabricFacts, resource: string) {
 }
 
 describe("gatherFabricFacts", () => {
+	test("a throwing cloudRows source degrades to not gathered instead of rejecting the facts read", async () => {
+		const facts = await gatherFabricFacts(sources({ cloudRows: () => { throw new Error("cloud down"); } }));
+		expect(facts.cloud).toBeUndefined();
+		expect(buildFabricStatus(facts)).not.toHaveProperty("cloud");
+	});
+
 	test("a gathered plane with a null snapshot still gets a showback row with unmeasured counts, served by status too", async () => {
 		const facts = await gatherFabricFacts(sources({ planeSnapshots: () => ({ qdrant: null, redpanda: { mode: "shadow", probe: "ok", lastCall: "ok", breaker: "closed", succeeded: 2, failed: 1, skipped: 9 } }) }));
 		expect(facts.showback).toEqual([

@@ -411,7 +411,7 @@ export class LoopTransitionRefusal extends InvalidEventError {
 }
 
 /** Whether this event names the loop transition action. */
-export function isLoopTransition(input: EventInput): boolean {
+export function isLoopTransition(input: Pick<EventInput, "payload">): boolean {
 	const payload = input?.payload;
 	return payload !== null && typeof payload === "object" && !Array.isArray(payload) && payload["action"] === LOOP_TRANSITION_ACTION;
 }

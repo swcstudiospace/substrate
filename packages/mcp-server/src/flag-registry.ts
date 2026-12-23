@@ -255,6 +255,8 @@ export const REGISTRY_EXEMPT: readonly { name: string; reason: string }[] = [
 	{ name: "HOME", reason: "platform variable; the code only reads it to build default paths" },
 	{ name: "PATH", reason: "platform variable passed through to child processes" },
 	{ name: "PYTHONPATH", reason: "platform variable the Lane A harness extends for the dispatcher child" },
+	{ name: "PGSERVICE", reason: "libpq's own variable; the endpoint policy only reads it to refuse a service file that hides an authoritative store's peer" },
+	{ name: "PGSERVICEFILE", reason: "libpq's own variable; read beside PGSERVICE for the same refusal" },
 	{ name: "XDG_RUNTIME_DIR", reason: "platform variable naming the per-user runtime directory" },
 	{ name: "XDG_STATE_HOME", reason: "platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories" },
 	{ name: "NOTIFY_SOCKET", reason: "set by systemd for a Type=notify unit; read by the watchdog, never configured" },

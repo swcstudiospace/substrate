@@ -18,6 +18,7 @@ const port: nats.NatsPort = {
 		sent.push(message);
 	},
 	pull: async () => [],
+	lastOnSubject: async () => null,
 	probe: async () => {},
 	close: async () => {},
 };
@@ -70,9 +71,44 @@ describe("anchor gap on the fabric status", () => {
 	test("a newer concurrent read supersedes an older gap waiting on the in-flight publish", async () => {
 		const substrate = await substrateWith(561, "shadow");
 		const base = await statusOf(substrate);
-		const mk = (gap: number) => ({ ...base, anchor: { ...base.anchor!, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
-		await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))]);
+		const row = base.anchor;
+		if (row === undefined) throw new Error("the fixture has no anchor row");
+		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		expect(await Promise.all([substrate.announceAnchorGap(mk(10)), substrate.announceAnchorGap(mk(20))])).toEqual(["not-published", "announced"]);
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([20]);
+	});
+	test("a newer gap arriving after other work is still published, and a clear lets the same gap announce again", async () => {
+		const substrate = await substrateWith(561, "shadow");
+		const base = await statusOf(substrate);
+		const row = base.anchor;
+		if (row === undefined) throw new Error("the fixture has no anchor row");
+		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		const first = substrate.announceAnchorGap(mk(10));
+		await Promise.resolve();
+		const second = substrate.announceAnchorGap(mk(20));
+		const outcomes = await Promise.all([first, second]);
+		// The older call may publish before the newer arrives or be superseded by it; the newest gap must never be dropped.
+		expect(outcomes[1]).toBe("announced");
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toContain(20);
+		// The newest gap stands announced: re-asking it does not publish it again, whether or not the older gap reached the broker first.
+		expect(await substrate.announceAnchorGap(mk(20))).toBe("already");
+		expect(await substrate.announceAnchorGap({ checkedAt: base.checkedAt })).toBe("none");
+		expect(await substrate.announceAnchorGap(mk(20))).toBe("announced");
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours).at(-1)).toBe(20);
+	});
+	test("a stale clear superseded by a newer same-gap read does not wipe the dedupe key or republish", async () => {
+		const substrate = await substrateWith(561, "shadow");
+		const base = await statusOf(substrate);
+		const row = base.anchor;
+		if (row === undefined) throw new Error("the fixture has no anchor row");
+		const mk = (gap: number) => ({ ...base, anchor: { ...row, gapHours: gap, newestAnchoredHour: new Date(Date.now() - gap * HOUR).toISOString() } });
+		expect(await substrate.announceAnchorGap(mk(10))).toBe("announced");
+		// Invoke all three synchronously: the gap-20 publish is in flight, then a clear, then a newer caller for the same gap supersedes the clear.
+		const first = substrate.announceAnchorGap(mk(20));
+		const staleClear = substrate.announceAnchorGap({ checkedAt: base.checkedAt });
+		const newer = substrate.announceAnchorGap(mk(20));
+		expect(await Promise.all([first, staleClear, newer])).toEqual(["announced", "none", "already"]);
+		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toEqual([10, 20]);
 	});
 	test("a broker that is down is tried again on the next read", async () => {
 		const substrate = await substrateWith(561, "shadow");

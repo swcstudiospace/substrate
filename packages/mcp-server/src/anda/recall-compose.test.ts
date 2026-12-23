@@ -599,7 +599,7 @@ describe("composeRecall persistence and identity", () => {
 		});
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE }, deps);
 		expect(result.planeResults).toContainEqual({ name: "anda", status: "not-configured" });
-		expect(result.state).toBe("degraded");
+		expect(result.state).toBe("success");
 		expect(result.degradedReasons).toEqual(["nexus_unavailable"]);
 		expect(result.nexus).toBe("not-configured");
 	});
@@ -779,6 +779,13 @@ describe("router skips (XFD-65)", () => {
 		expect(out.degradedReasons).toEqual(["source_skipped:anda:unavailable", "nexus_unavailable"]);
 		expect(out.planeResults).toEqual(expect.arrayContaining([expect.objectContaining({ name: "anda", status: "failed" })]));
 		expect(out.hits.map((h) => [h.source, h.provenance])).toEqual([["index", "mem-1"], ["lightrag", null]]);
+	});
+	test("an anda skipped as unconfigured is configuration state, not degradation, when the index answers", async () => {
+		const { deps } = makeHarness({ withCache: false, index: async () => [hit("index", "c", "a fact", 0.5)] });
+		const out = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, skipped: [{ store: "anda", reason: "unconfigured" }] }, deps);
+		expect(out.state).toBe("success");
+		expect(out.nexus).toBe("not-configured");
+		expect(out.degradedReasons).toEqual(["source_skipped:anda:unconfigured", "nexus_unavailable"]);
 	});
 	test("both derived stores skipped: the index still answers, and nothing it says is lost", async () => {
 		const { deps, calls } = makeHarness({ withCache: false, index: async () => [{ ...hit("index", "c", "a fact", 0.5), provenance: "mem-1" }] });

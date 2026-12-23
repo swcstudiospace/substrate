@@ -523,6 +523,9 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 
 	// XFD-66: what is known of each hour so far, and the hours already announced. An hour is announced once, and only after its
 	// note is stored: a lost note is a `failed` envelope, never a `sent` one for an hour the job reports as failed.
+	// Do not announce `sent` any earlier: announce() is once per hour, so an early `sent` would swallow the `failed` that must
+	// follow a lost note. Envelopes are best-effort (a refused publish is only logged) and the anchors row is the record, so a
+	// run that dies between the row write and the note publishes nothing for that hour rather than something that may be false.
 	const facts = new Map<string, Omit<AnchorFabricPayload, "hour">>();
 	const announced = new Set<string>();
 	const announce = async (outcome: "sent" | "failed", hour: string): Promise<void> => {
@@ -747,7 +750,6 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 					await failHour(periodIso, "store-failed");
 					return result;
 				}
-				await announce("sent", periodIso);
 			}
 			const note = await emitWritten(substrate, digest, verdict.signature, true).catch(() => null);
 			if (note?.stored !== true) {
@@ -885,7 +887,6 @@ export async function runAnchorJob(deps: AnchorDeps): Promise<AnchorResult> {
 			await failHour(periodIso, "store-failed");
 			return result;
 		}
-		await announce("sent", periodIso);
 		// The row is written, so the transaction is never resent: a lost note
 		// is reported as store-failed instead, and the next sweep still skips
 		// this hour by its row. The `sent` envelope waits for the note, so a

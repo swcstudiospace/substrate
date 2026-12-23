@@ -23,6 +23,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 	"hindsight-api:0.9.1": "2026-12-22: no digest recorded in repo; pin from the live container when recorded",
 	"linuxserver/webtop:ubuntu-xfce": "2026-12-22: desktop image, --pull never; no digest recorded in repo",
 	"node:24-bookworm-slim": "2026-12-22: sandbox base image built locally; no digest recorded in repo",
+	"substrate-superset-twin:6.1.0": "2026-12-24: the tag compose builds from infra/superset; never pulled",
 };
 
 const PINNED = /@sha256:[0-9a-f]{64}$/;
@@ -244,6 +245,7 @@ const EXPECTED_EXCEPTIONS: readonly string[] = [
 	"hindsight-api:0.9.1",
 	"linuxserver/webtop:ubuntu-xfce",
 	"node:24-bookworm-slim",
+	"substrate-superset-twin:6.1.0",
 	"timescale/timescaledb:2.15.3-pg16",
 ];
 
