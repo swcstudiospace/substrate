@@ -157,6 +157,38 @@ describe("XFD-79 golden recall eval (report-only)", () => {
 		expect(report.perPlane.find((t) => t.plane === "index")?.hits).toBe(3);
 	});
 
+	test("F-3: a finite timeout above 2^31-1 is chunked, not unbounded: a hung plane skips clean as chunks elapse", async () => {
+		const realSetTimeout = globalThis.setTimeout;
+		const realClearTimeout = globalThis.clearTimeout;
+		const scheduled: { callback: () => void; delay: number }[] = [];
+		globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+			const entry = { callback, delay: delay ?? 0 };
+			scheduled.push(entry);
+			return entry as never;
+		}) as typeof setTimeout;
+		globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+		try {
+			const port: GoldenPlanePort = {
+				topIds: async (plane) => (plane === "lightrag" ? new Promise<readonly string[]>(() => {}) : []),
+			};
+			const fixtures = [{ query: "deploy freeze policy", expected: { lightrag: ["lr-deploy-freeze"] } }];
+			const pending = evaluateGoldenRecall(port, {}, fixtures, 5, 30 * 86_400_000);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(scheduled).toHaveLength(1);
+			expect(scheduled[0]?.delay).toBe(2_147_483_647);
+			scheduled[0]?.callback();
+			expect(scheduled).toHaveLength(2);
+			expect(scheduled[1]?.delay).toBe(30 * 86_400_000 - 2_147_483_647);
+			scheduled[1]?.callback();
+			const report = await pending;
+			expect(report.skippedPlanes).toEqual(["lightrag"]);
+			expect(report.findings).toEqual([]);
+		} finally {
+			globalThis.setTimeout = realSetTimeout;
+			globalThis.clearTimeout = realClearTimeout;
+		}
+	});
+
 	test("F-2: a non-array plane answer skips that plane clean instead of rejecting the eval", async () => {
 		const port: GoldenPlanePort = {
 			topIds: async (plane, query) => {

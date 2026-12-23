@@ -30,6 +30,8 @@ export interface SpaceRegistry {
 export interface SpaceDrift {
 	/** Registry rows whose bank or space no longer matches the derived name. */
 	mismatched: { surface: string; expectedBank: string | null; expectedSpace: string | null; foundBank: string | null; foundSpace: string }[];
+	/** Surfaces with more than one registry row: its own drift signal, never a (possibly false) mismatch entry. */
+	duplicateSurfaces: string[];
 	/** Surfaces the code derives but the registry does not map. */
 	unmappedSurfaces: string[];
 	/** Banks present on the plane with no registry row. */
@@ -132,13 +134,6 @@ export function driftReport(
 			});
 		}
 	}
-	for (const surface of duplicateSurfaces) {
-		if (!mismatched.some((row) => row.surface === surface)) {
-			const expected = derived.mappings.find((row) => row.surface === surface);
-			const found = registry.mappings.filter((row) => row.surface === surface).find((row) => row.bank !== (expected?.bank ?? null) || row.space !== (expected?.space ?? null)) ?? bySurface.get(surface);
-			mismatched.push({ surface, expectedBank: expected?.bank ?? null, expectedSpace: expected?.space ?? null, foundBank: found?.bank ?? null, foundSpace: found?.space ?? "" });
-		}
-	}
 	// Registry rows for surfaces the code no longer derives are drift too, even when unique and unobserved.
 	const derivedSurfaces = new Set(derived.mappings.map((row) => row.surface));
 	for (const row of registry.mappings) {
@@ -152,10 +147,11 @@ export function driftReport(
 	const unmappedSpaces = observedSpaces.filter((space) => !mappedSpaces.has(space));
 	return {
 		mismatched,
+		duplicateSurfaces,
 		unmappedSurfaces,
 		unmappedBanks,
 		unmappedSpaces,
-		clean: mismatched.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
+		clean: mismatched.length === 0 && duplicateSurfaces.length === 0 && unmappedSurfaces.length === 0 && unmappedBanks.length === 0 && unmappedSpaces.length === 0,
 	};
 }
 

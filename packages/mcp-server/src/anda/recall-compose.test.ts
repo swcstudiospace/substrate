@@ -534,6 +534,17 @@ describe("composeRecall persistence and identity", () => {
 		expect(stale?.stale).toBe(true);
 	});
 
+	test("F-1: per-hit lagMs takes precedence over planeLagMs in both directions", async () => {
+		const freshHit = makeHarness({ withCache: false, hindsight: async () => [{ ...hit("hindsight", "fresh", "fresh text", 0.8), lagMs: 0 }] });
+		const fresh = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 2 * 86_400_000 } }, freshHit.deps);
+		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.score).toBe(0.8);
+		expect(fresh.hits.find((entry) => entry.source === "hindsight")?.stale).toBeUndefined();
+		const staleHit = makeHarness({ withCache: false, hindsight: async () => [{ ...hit("hindsight", "stale", "stale text", 0.8), lagMs: 2 * 86_400_000 }] });
+		const stale = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeLagMs: { hindsight: 0 } }, staleHit.deps);
+		expect(stale.hits.find((entry) => entry.source === "hindsight")?.score).toBeCloseTo(0.4);
+		expect(stale.hits.find((entry) => entry.source === "hindsight")?.stale).toBe(true);
+	});
+
 	test("F-3: a >24.8-day finite deadline does not spuriously time out a fast plane", async () => {
 		const { deps } = makeHarness({ withCache: false, hindsight: async () => [hit("hindsight", "quick", "quick text", 0.9)] });
 		const result = await composeRecall({ query: QUERY, space: SPACE, surface: SURFACE, planeDeadlinesMs: { hindsight: 30 * 86_400_000 } }, deps);

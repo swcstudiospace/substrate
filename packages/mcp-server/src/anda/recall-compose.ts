@@ -126,7 +126,7 @@ export interface ComposeRecallInput {
 	staleMs?: number;
 	/** XFD-72: per-plane deadlines in ms. A plane that misses its explicit deadline settles `timed-out`; an absent plane is unbounded (the pre-XFD-72 behaviour — a slow-but-valid leg still answers), while a present deadline ≤ 0 or NaN is already expired and settles `timed-out` without invoking the plane call. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
-	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale. */
+	/** XFD-78: per-plane sync lag in ms (the warehouse freshness fact for that plane). Lag above the stale threshold down-weights the plane's hits and flags them stale; a hit's own `lagMs` takes precedence over this plane value for that hit. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-78: the lag in ms above which a plane is stale; default {@link RECALL_STALE_LAG_MS}. */
 	staleLagMs?: number;
@@ -424,7 +424,7 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 	// XFD-78: a stale plane (lag above threshold) is down-weighted before the merge and flagged in provenance.
 	const staleLagMs = input.staleLagMs !== undefined && Number.isFinite(input.staleLagMs) && input.staleLagMs >= 0 ? input.staleLagMs : RECALL_STALE_LAG_MS;
 	const isStalePlane = (hit: SourceHit): boolean => {
-		const lag = input.planeLagMs?.[hit.source] ?? hit.lagMs;
+		const lag = hit.lagMs ?? input.planeLagMs?.[hit.source];
 		return lag !== undefined && Number.isFinite(lag) && lag > staleLagMs;
 	};
 

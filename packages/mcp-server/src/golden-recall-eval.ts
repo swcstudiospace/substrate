@@ -90,8 +90,7 @@ async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: st
 		(value) => ({ kind: "value" as const, value }),
 		(error: unknown) => ({ kind: "error" as const, error }),
 	);
-	// Finite deadlines above the setTimeout ceiling (2^31-1 ms) overflow to immediate fire; treat as unbounded.
-	if (timeoutMs === Number.POSITIVE_INFINITY || timeoutMs > 2_147_483_647) {
+	if (timeoutMs === Number.POSITIVE_INFINITY) {
 		const outcome = await settled;
 		if (outcome.kind === "error") throw outcome.error;
 		return outcome.value;
@@ -101,8 +100,21 @@ async function topIdsWithin(port: GoldenPlanePort, plane: GoldenPlane, query: st
 	const expired = new Promise<typeof EXPIRED>((resolve) => {
 		resolveExpired = resolve;
 	});
+	// Finite deadlines above the setTimeout ceiling (2^31-1 ms, ~24.8 days) overflow to an immediate fire in
+	// Node/Bun; schedule in chunks (as recall-compose withinDeadline does) so a multi-week deadline is honoured, not unbounded.
 	// Ref'd while awaited so a hung plane that is the only pending handle cannot let the process exit before the deadline.
-	const handle = setTimeout(() => resolveExpired(EXPIRED), timeoutMs);
+	const MAX_TIMEOUT_MS = 2_147_483_647;
+	let handle!: ReturnType<typeof setTimeout>;
+	let remainingMs = timeoutMs;
+	const schedule = (): void => {
+		const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+		remainingMs -= chunkMs;
+		handle = setTimeout(() => {
+			if (remainingMs > 0) schedule();
+			else resolveExpired(EXPIRED);
+		}, chunkMs);
+	};
+	schedule();
 	try {
 		const raced = await Promise.race([settled, expired]);
 		if (raced === EXPIRED) throw new Error("golden recall: plane call timed out");

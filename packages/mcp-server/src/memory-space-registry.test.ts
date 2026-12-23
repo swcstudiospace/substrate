@@ -44,6 +44,18 @@ describe("XFD-74 bank->space registry + drift (report-only)", () => {
 		expect(report.clean).toBe(false);
 	});
 
+	test("F-2: duplicate identical rows are their own drift signal, never a false mismatch", () => {
+		const parsed = parseSpaceRegistry(registryFile);
+		const omp = parsed.mappings.find((row) => row.surface === "omp") as (typeof parsed.mappings)[number];
+		const dup = driftReport({ version: 1, mappings: [...parsed.mappings, omp] }, SURFACES, config);
+		expect(dup.duplicateSurfaces).toEqual(["omp"]);
+		expect(dup.mismatched).toEqual([]);
+		expect(dup.clean).toBe(false);
+		const conflicting = driftReport({ version: 1, mappings: [...parsed.mappings, { surface: "omp", bank: "sub-omp", space: "sub-other" }] }, SURFACES, config);
+		expect(conflicting.duplicateSurfaces).toEqual(["omp"]);
+		expect(conflicting.mismatched.map((row) => row.surface)).toEqual(["omp"]);
+	});
+
 	test("a surface missing from the registry is unmapped", () => {
 		const parsed = parseSpaceRegistry(registryFile);
 		const shrunk: SpaceRegistry = { version: 1, mappings: parsed.mappings.filter((row) => row.surface !== "muse") };

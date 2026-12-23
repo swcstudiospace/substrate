@@ -64,7 +64,7 @@ export interface AndaWiringDeps {
 	submitMemo?: (memo: string) => Promise<string>;
 	/** The clock, ms since the epoch. */
 	now?: () => number;
-	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit when the plane value is absent there. */
+	/** XFD-78: per-plane sync lag (ms) forwarded to every composition; per-hit `lagMs` on a source hit takes precedence per hit over the plane value. */
 	planeLagMs?: Partial<Record<RecallSourceName, number>>;
 	/** XFD-72: per-plane deadlines (ms) forwarded to every composition when explicitly set; omitted stays unbounded, as before. */
 	planeDeadlinesMs?: Partial<Record<RecallSourceName, number>>;
