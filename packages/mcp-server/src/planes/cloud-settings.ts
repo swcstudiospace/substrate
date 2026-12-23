@@ -21,6 +21,11 @@ function hostedClass(variable: string, plane: "postgres" | "databend", url: stri
 	throw new PlaneConfigError(`${variable} must be a TLS URL under a suffix in SUBSTRATE_DB_CLOUD_SUFFIXES, or a loopback URL`);
 }
 
+/** The hosted index copy carries the database credentials, so TLS alone is not enough: the server must prove who it is. */
+function verifiesIdentity(url: string): boolean {
+	return [...new URL(url).searchParams].some(([name, value]) => /^ssl[-_]?mode$/i.test(name) && value.toLowerCase() === "verify-full");
+}
+
 /** Throws {@link PlaneConfigError} naming the variable only. */
 export function loadCloudPlaneSettings(env: Record<string, string | undefined>, suffixes: CloudSuffixes, options: { allowEnforceWithoutLocal?: boolean | undefined } = {}): CloudPlaneSettings {
 	const indexUrl = env.SUBSTRATE_INDEX_CLOUD_URL?.trim();
@@ -30,10 +35,10 @@ export function loadCloudPlaneSettings(env: Record<string, string | undefined>, 
 	const databendUrl = env.DATABEND_CLOUD_URL?.trim().replace(/\/+$/, "") ?? "";
 	if (mode !== "off" && !/^https?:\/\//i.test(databendUrl)) throw new PlaneConfigError("DATABEND_CLOUD_URL must be an http(s) URL while SUBSTRATE_DATABEND is not off");
 	if (mode === "enforce" && !env.DATABEND_URL?.trim() && !options.allowEnforceWithoutLocal) throw new PlaneConfigError("SUBSTRATE_DATABEND=enforce needs DATABEND_URL: the hosted warehouse falls back to the local one");
-	// classifyEndpoint (via cloudEndpoint/requiresTls in db-endpoints.ts) is the single TLS source:
-	// it yields cloud-tls for Postgres only with a TLS-requiring sslmode (require/verify-ca/verify-full).
-	// A loopback twin is intentionally plaintext: it never leaves this host, so no sslmode is required there.
 	const index = indexUrl ? { url: indexUrl, endpointClass: hostedClass("SUBSTRATE_INDEX_CLOUD_URL", "postgres", indexUrl, suffixes) } : null;
+	if (index?.endpointClass === "cloud-tls" && !verifiesIdentity(index.url)) {
+		throw new PlaneConfigError("SUBSTRATE_INDEX_CLOUD_URL must use sslmode=verify-full: require and verify-ca do not prove the server's identity");
+	}
 	return {
 		index,
 		databend:

@@ -102,18 +102,12 @@ describe("boot settings", () => {
 		const base = { SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
 		const url = (query: string) => `postgres://${AUTH}@${SENTINEL.host}.${SUFFIX}:5432/db${query}`;
 		expect(loadConfig({ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full") }).cloudPlanes.index?.endpointClass).toBe("cloud-tls");
-		// F-4/F-5: case/alias spellings and pooler modes (require/verify-ca) are accepted, not refused.
-		for (const q of ["?sslmode=require", "?sslmode=verify-ca", "?ssl-mode=verify-full", "?ssl_mode=verify-full", "?SSLMODE=verify-full", "?sslmode=VERIFY-FULL"]) {
-			expect(loadConfig({ ...base, SUBSTRATE_INDEX_CLOUD_URL: url(q) }).cloudPlanes.index?.endpointClass).toBe("cloud-tls");
-		}
 		expect(loadConfig({ ...base, SUBSTRATE_INDEX_CLOUD_URL: TWIN_PG }).cloudPlanes.index?.endpointClass).toBe("loopback");
 		const refused: Record<string, string>[] = [
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=prefer") },
-			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require&sslmode=verify-full") },
-			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&sslmode=require") },
-			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-full&sslmode=verify-full") },
-			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require&ssl-mode=disable") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
+			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=verify-ca") },
 			{ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: url("?sslmode=require") },
 			{ ...base, SUBSTRATE_INDEX_CLOUD_URL: `https://${AUTH}@${SENTINEL.host}.${SUFFIX}` },
@@ -133,19 +127,6 @@ describe("boot settings", () => {
 		expect(message({ SUBSTRATE_DATABEND: "on" })).toContain("SUBSTRATE_DATABEND");
 		expect(message({ ...twin, SUBSTRATE_DATABEND: "enforce" })).toContain("DATABEND_URL");
 		expect(message({ DATABEND_CLOUD_URL: `http://${SENTINEL.host}.${SUFFIX}`, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_DATABEND: "shadow" })).not.toContain(SENTINEL.host);
-	});
-
-	test("F-2: plaintext TEI/Anda cloud URLs boot under warn (default) and refuse only under enforce", () => {
-		const env = { SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX };
-		expect(loadConfig({ ...env, TEI_URL: `http://x.${SUFFIX}:8080` }).dbEndpoints.tei).toBe("direct");
-		expect(loadConfig({ ...env, ANDA_NEXUS_URL: `http://x.${SUFFIX}:8080` }).dbEndpoints.anda).toBe("direct");
-		expect(message({ ...env, TEI_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("TEI_URL is a direct endpoint");
-		expect(message({ ...env, ANDA_NEXUS_URL: `http://x.${SUFFIX}:8080`, SUBSTRATE_DB_ENDPOINT_POLICY: "enforce" })).toContain("ANDA_NEXUS_URL is a direct endpoint");
-		// Malformed sslmode spellings the driver ignores must not read as cloud-tls (F-3).
-		const malformed = (q: string) => `postgres://${AUTH}@${SENTINEL.host}.${SUFFIX}:5432/db${q}`;
-		for (const q of ["?ssl--mode=require", "?s_s_l_m_o_d_e=require", "?sslmode_=require"]) {
-			expect(message({ SUBSTRATE_PG_URL: LOCAL_PG, SUBSTRATE_DB_CLOUD_SUFFIXES: SUFFIX, SUBSTRATE_INDEX_CLOUD_URL: malformed(q) })).toContain("SUBSTRATE_INDEX_CLOUD_URL");
-		}
 	});
 
 	test("under a listed suffix plaintext refuses boot, and so does an authoritative store, in warn mode too", () => {

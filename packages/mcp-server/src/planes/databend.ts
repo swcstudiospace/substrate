@@ -364,7 +364,8 @@ function errorChain(cause: unknown): Error[] {
 		const { node, depth } = queue[head] as { node: Error; depth: number };
 		chain.push(node);
 		enqueue((node as { cause?: unknown }).cause, depth + 1);
-		if (Array.isArray((node as { errors?: unknown }).errors)) for (const inner of (node as { errors: unknown[] }).errors) enqueue(inner, depth + 1);
+		const errors: unknown = (node as { errors?: unknown }).errors;
+		if (Array.isArray(errors)) for (const inner of errors) enqueue(inner, depth + 1);
 	}
 	return chain;
 }
