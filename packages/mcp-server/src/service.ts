@@ -43,7 +43,7 @@ import {
 } from "@substrate/observability";
 import { createTraceExporter } from "./observe.ts";
 import { createGpcFlow } from "./gpc/flow.ts";
-import { couldBeLoopTransition, judgeTransition } from "./gpc/gate.ts";
+import { couldBeLoopTransition, judgeTransition, unjudgedEvent } from "./gpc/gate.ts";
 import { createGpcLedger } from "./gpc/ledger.ts";
 import { type GpcTransition, transitionFromPayload } from "./gpc/machine.ts";
 import { GpcRuntime } from "./gpc/runtime.ts";
@@ -79,7 +79,7 @@ import {
 	type ReadThroughCache,
 	type ScriptOutcome,
 } from "./cache.ts";
-import { DEFAULT_DATABEND_DATABASE, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
+import { DEFAULT_DATABEND_DATABASE, DEFAULT_DATABEND_TIMEOUT_MS, isReviewToken, operatorSurfaces, type LightragConfig, type SubstrateConfig } from "./config.ts";
 import { classifyEndpoint, hasEndpointTarget, type DbPlane, type EndpointClass } from "./db-endpoints.ts";
 import { DesktopBusy, type DesktopDriver, type DesktopLogEntry, type DesktopRunResult } from "./desktop/driver.ts";
 import {
@@ -4167,7 +4167,7 @@ export class Substrate {
 				try {
 					event = normalizeEvent(input, null);
 				} catch {
-					event = input as unknown as SubstrateEvent;
+					event = unjudgedEvent(input);
 				}
 				return { event, stored: false, error: "continuum: unrecordable: a loop transition could not be judged" };
 			}
@@ -6106,7 +6106,7 @@ export class Substrate {
 			let gid: string | null;
 			try {
 				const stored = normalizeEvent(structuredClone(input), null);
-				if (isLoopTransition(stored as unknown as EventInput)) return;
+				if (isLoopTransition(stored)) return;
 				gid = stored.graph_id;
 			} catch {
 				gid = normalizeIdentifier(input?.graph_id);
@@ -8536,6 +8536,14 @@ export class Substrate {
 
 	/** The dedupe key of the last anchor gap announced by this process. */
 	private announcedAnchorGap: string | null = null;
+	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
+	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published" | "already"> } | null = null;
+	/** The newest announceAnchorGap caller's gap key (null for a clear), recorded synchronously at entry so a publisher that has not yet reached the broker can be superseded by it. */
+	private anchorGapLatest: { seq: number; key: string | null } | null = null;
+	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
+	private anchorGapGeneration = 0;
+	/** Monotonic call sequence for announceAnchorGap: only the latest caller may publish after waiting out an in-flight publish. */
+	private anchorGapSeq = 0;
 
 	/**
 	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
@@ -8544,16 +8552,40 @@ export class Substrate {
 	 */
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
-		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more }, Date.parse(status.checkedAt));
-		if (alert === null) return "none";
+		const seq = ++this.anchorGapSeq;
+		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
+		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
+		// A clear takes effect only after waiting out any in-flight publish and only if this caller is still the latest (the seq check below): clearing at entry would wipe a gap a newer caller has since superseded this one to publish, causing a duplicate publish — or dropping the gap entirely if that newer caller is itself superseded before publishing.
+		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate from current state, so two gaps never publish concurrently and a failed in-flight publish is retried by the waiting caller instead of being reported from its snapshot.
+		while (this.anchorGapInFlight !== null) {
+			const inFlight = this.anchorGapInFlight;
+			// The publisher's finally clears anchorGapInFlight; a waiter must not clear another publish it did not start.
+			await inFlight.promise;
+		}
+		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
+		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "not-published";
+		if (alert === null) { if (this.announcedAnchorGap !== null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; } return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
-		// Taken before the publish, so two status reads at once announce one gap; given back when the publish fails.
-		this.announcedAnchorGap = alert.dedupeKey;
-		const published = await this.natsPlane.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey });
-		if (published.ok) return "announced";
-		this.announcedAnchorGap = null;
-		return "not-published";
+		const generation = this.anchorGapGeneration;
+		const promise = (async (): Promise<"announced" | "not-published" | "already"> => {
+			// Yield one tick before touching the broker so a concurrent newer caller (invoked synchronously right after this one) can supersede this gap and this stale publish never reaches the broker; a newer same-key caller does not supersede, it waits for this publish below.
+			await Promise.resolve();
+			const latest = this.anchorGapLatest;
+			if (latest !== null && latest.seq > seq && latest.key !== alert.dedupeKey) return "not-published";
+			let published: { ok: boolean };
+			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch (cause) { process.stderr.write(`[substrate] anchor gap publish failed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n`); published = { ok: false }; }
+			if (!published.ok) return "not-published";
+			// The broker already took this gap, so mark it announced even if a newer different-key caller superseded this one while the publish was in flight (the one-tick check above only catches same-tick supersession; a caller arriving later must not cause a duplicate publish of this gap on the next read). A clear that superseded this call is still waiting out this publish, so it clears the mark afterwards via the generation bump.
+			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
+			return "announced";
+		})();
+		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
+		try {
+			return await promise;
+		} finally {
+			if (this.anchorGapInFlight?.promise === promise) this.anchorGapInFlight = null;
+		}
 	}
 
 	/** `SUBSTRATE_DATAPLANE_ROUTER`: the memory search gates its derived stores by plane health (XFD-65). */
@@ -9283,7 +9315,7 @@ export class Substrate {
 	 */
 	private async deliverBufferedEvent(greptime: GreptimeClient, event: SubstrateEvent): Promise<EventDelivery> {
 		const continuum = this.continuum;
-		if (continuum?.mode === "enforce" && couldBeLoopTransition(event as unknown as EventInput)) {
+		if (continuum?.mode === "enforce" && couldBeLoopTransition(event)) {
 			// The buffered path is an emit by another door: parked, pre-enforce or dead-lettered transitions are
 			// judged inside the graph turn before any write, exactly as `emit` judges them. Classification is the
 			// fail-closed couldBe check on the stored event, not an exact action match, so a normalized variant

@@ -141,6 +141,10 @@ describe("audit-record completeness over the plane fakes (XFD-88)", () => {
 						await gate.gate();
 						return [];
 					},
+					lastOnSubject: async () => {
+						await gate.gate();
+						return null;
+					},
 					probe: () => gate.gate(),
 					close: async () => {},
 				};

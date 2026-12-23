@@ -8,8 +8,13 @@ import { type GpcTransition, transitionFromPayload } from "./machine.ts";
 
 export type GpcJudged = { event: SubstrateEvent; graphId: string; candidate: GpcTransition } | { event: SubstrateEvent; problem: string };
 
+/** A transition that could not be normalized, echoed back as the refused event. It is answered, never stored. */
+export function unjudgedEvent(input: EventInput): SubstrateEvent {
+	return input as unknown as SubstrateEvent;
+}
+
 /** Whether an input could be (or become, under normalization) a loop transition, even when its raw action does not say so exactly. Fail-closed classification for the enforce path: judgeTransition returning null must never be the only evidence that an event is not a transition. */
-export function couldBeLoopTransition(input: EventInput): boolean {
+export function couldBeLoopTransition(input: EventInput | SubstrateEvent): boolean {
 	const payload = (input as EventInput | null | undefined)?.payload;
 	if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) return isLoopTransition(input);
 	try {
@@ -27,8 +32,9 @@ export function couldBeLoopTransition(input: EventInput): boolean {
 	try {
 		const snapshot = structuredClone(input);
 		if (isLoopTransition(snapshot)) return true;
-		const stored = normalizeEvent(snapshot, null);
-		if (isLoopTransition(stored as unknown as EventInput)) return true;
+		// A parked event is already stored-shaped; normalization reads it as input, tolerating its nulls.
+		const stored = normalizeEvent(snapshot as EventInput, null);
+		if (isLoopTransition(stored)) return true;
 		const storedAction = (stored.payload as Record<string, unknown>)?.["action"];
 		if (typeof storedAction === "string" && storedAction.trim().toLowerCase() === "loop.transition") return true;
 		if (transitionFromPayload(stored.payload) !== null) return true;
@@ -46,7 +52,7 @@ export function judgeTransition(input: EventInput): GpcJudged | null {
 	try {
 		event = normalizeEvent(input, null);
 	} catch {
-		return { event: input as unknown as SubstrateEvent, problem: "continuum: unrecordable: a loop transition could not be judged" };
+		return { event: unjudgedEvent(input), problem: "continuum: unrecordable: a loop transition could not be judged" };
 	}
 	const candidate = transitionFromPayload(event.payload);
 	if (candidate === null) return { event, problem: "continuum: unrecordable: the stored event would not carry a readable transition (oversized payload or unreadable wall_ts)" };

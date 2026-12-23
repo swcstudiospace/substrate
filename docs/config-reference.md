@@ -752,6 +752,8 @@ Read or touched by the code but not Agent Substrate settings; `flag-registry.tes
 | `HOME` | platform variable; the code only reads it to build default paths |
 | `PATH` | platform variable passed through to child processes |
 | `PYTHONPATH` | platform variable the Lane A harness extends for the dispatcher child |
+| `PGSERVICE` | libpq's own variable; the endpoint policy only reads it to refuse a service file that hides an authoritative store's peer |
+| `PGSERVICEFILE` | libpq's own variable; read beside PGSERVICE for the same refusal |
 | `XDG_RUNTIME_DIR` | platform variable naming the per-user runtime directory |
 | `XDG_STATE_HOME` | platform variable naming the per-user state directory; the doc watch only reads it to build its default mirror and spool directories |
 | `NOTIFY_SOCKET` | set by systemd for a Type=notify unit; read by the watchdog, never configured |
