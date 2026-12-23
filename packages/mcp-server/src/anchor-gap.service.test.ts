@@ -18,6 +18,7 @@ const port: nats.NatsPort = {
 		sent.push(message);
 	},
 	pull: async () => [],
+	lastOnSubject: async () => null,
 	probe: async () => {},
 	close: async () => {},
 };

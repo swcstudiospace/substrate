@@ -1296,7 +1296,7 @@ describe("fabric envelopes (XFD-66)", () => {
 
 	test("through the NATS plane the root is the message id, and mode off never reaches the port", async () => {
 		const sent: { subject: string; payload: string; msgId: string }[] = [];
-		const port: NatsPort = { publish: async (message) => void sent.push(message), pull: async () => [], probe: async () => {}, close: async () => {} };
+		const port: NatsPort = { publish: async (message) => void sent.push(message), pull: async () => [], lastOnSubject: async () => null, probe: async () => {}, close: async () => {} };
 		for (const mode of ["off", "shadow"] as const) {
 			const plane = new NatsPlane({ mode, port });
 			await runAnchorJob(deps({ options: oneHour, publish: (subject, payload, dedupeKey) => plane.publish(subject, payload, { dedupeKey }) }).deps);
