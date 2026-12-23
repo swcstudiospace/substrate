@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -127,6 +127,13 @@ describe("anchor-run entry process boundary", () => {
 			trap.stop(true);
 		}
 	}, 30_000);
+
+	test("a rejected NATS start falls back to anchoring without fabric events, and a rejected close never masks the job code", () => {
+		const source = readFileSync(ANCHOR_RUN, "utf8");
+		expect(source).toContain("await startNatsPlane({ mode: nats, servers: natsUrl }).catch(() => null)");
+		expect(source).not.toContain("await plane?.close();");
+		expect(source.match(/await plane\?\.close\(\)\.catch\(\(\) => undefined\);/g)).toHaveLength(2);
+	});
 
 	test("an unknown flag exits 2 with usage", async () => {
 		const result = await runEntry(["--bogus"]);

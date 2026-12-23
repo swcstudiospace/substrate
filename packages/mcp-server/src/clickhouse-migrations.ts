@@ -39,7 +39,8 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (/^ALTER\b/i.test(s) && (/\bADD\s+(?:COLUMN|INDEX)\b/gi.exec(s)?.length ?? 0) + ([...s.matchAll(/\bADD\s+(?:COLUMN|INDEX)\b/gi)].length > 1) + (/,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s) ? 1 : 0) > 1))) return `${id}: an expand may only add`;
 		// A contract's down must be the column-level inverse of its up, and it may not drop a table an earlier migration created: no down can restore such a table byte for byte.
-		const columnOf = (s: string, verb: string): string | undefined => new RegExp(`^ALTER TABLE \\S+ ${verb} (?:COLUMN )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1];
+		const columnOf = (s: string, verb: string): string | undefined => { const name = new RegExp(`^ALTER TABLE \\S+ ${verb} (?:COLUMN )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1]; return name !== undefined && name.toUpperCase() !== "INDEX" ? name : undefined; };
+		const indexOf = (s: string, verb: string): string | undefined => new RegExp(`^ALTER TABLE \\S+ ${verb} (?:IF NOT EXISTS |IF EXISTS )?([A-Za-z0-9_]+)`, "i").exec(s)?.[1];
 		for (const s of up) {
 			const target = TARGET.exec(s)?.[1];
 			if (phase === "contract" && /^DROP TABLE\b/i.test(s) && target !== undefined && createdEarlier.has(target)) return `${id}: a contract may not drop a table an earlier migration created`;
@@ -47,6 +48,29 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 			if (dropped !== undefined && !down.some((d) => columnOf(d, "ADD COLUMN") === dropped)) return `${id}: a dropped column must be re-added by the down`;
 			const added = columnOf(s, "ADD COLUMN");
 			if (added !== undefined && !down.some((d) => columnOf(d, "DROP COLUMN") === added)) return `${id}: an added column must be dropped by the down`;
+			if (/^CREATE TABLE\b/i.test(s) && !down.some((d) => /^DROP TABLE\b/i.test(d) && TARGET.exec(d)?.[1] === target)) return `${id}: a created table must be dropped by the down`;
+			if (/^DROP TABLE\b/i.test(s) && !down.some((d) => /^CREATE TABLE\b/i.test(d) && TARGET.exec(d)?.[1] === target)) return `${id}: a dropped table must be re-created by the down`;
+			const addedIndex = indexOf(s, "ADD INDEX");
+			if (addedIndex !== undefined && !down.some((d) => indexOf(d, "DROP INDEX") === addedIndex && TARGET.exec(d)?.[1] === target)) return `${id}: an added index must be dropped by the down`;
+			const droppedIndex = indexOf(s, "DROP INDEX");
+			if (droppedIndex !== undefined && !down.some((d) => indexOf(d, "ADD INDEX") === droppedIndex && TARGET.exec(d)?.[1] === target)) return `${id}: a dropped index must be re-added by the down`;
+		}
+		for (const d of down) {
+			const target = TARGET.exec(d)?.[1];
+			const undoes = up.some((s) => {
+				if (/^DROP TABLE\b/i.test(d)) return /^CREATE TABLE\b/i.test(s) && TARGET.exec(s)?.[1] === target;
+				if (/^CREATE TABLE\b/i.test(d)) return /^DROP TABLE\b/i.test(s) && TARGET.exec(s)?.[1] === target;
+				const droppedIndex = indexOf(d, "DROP INDEX");
+				if (droppedIndex !== undefined) return indexOf(s, "ADD INDEX") === droppedIndex && TARGET.exec(s)?.[1] === target;
+				const addedIndex = indexOf(d, "ADD INDEX");
+				if (addedIndex !== undefined) return indexOf(s, "DROP INDEX") === addedIndex && TARGET.exec(s)?.[1] === target;
+				const droppedColumn = columnOf(d, "DROP COLUMN");
+				if (droppedColumn !== undefined) return columnOf(s, "ADD COLUMN") === droppedColumn && TARGET.exec(s)?.[1] === target;
+				const addedColumn = columnOf(d, "ADD COLUMN");
+				if (addedColumn !== undefined) return columnOf(s, "DROP COLUMN") === addedColumn && TARGET.exec(s)?.[1] === target;
+				return false;
+			});
+			if (!undoes) return `${id}: a down statement must undo its up statement`;
 		}
 		// An expand CREATE must name a new table, not recreate one an earlier migration (or an earlier statement of this one) made (whose down would destroy data).
 		for (const s of up) { const target = TARGET.exec(s)?.[1]; if (/^CREATE TABLE\b/i.test(s) && target !== undefined) { if (phase === "expand" && createdEarlier.has(target)) return `${id}: an expand may only add a new table`; createdEarlier.add(target); } }
