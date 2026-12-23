@@ -17,12 +17,11 @@ export type WarehouseRow = { [column: string]: WarehouseValue };
 
 /**
  * Escape a string for a Databend single-quoted literal: backslash first
- * (`\` -> `\\`), then quote by doubling (`'` -> `''`). Doubling the quote (not
- * `\'`) is safe whether or not the dialect honours backslash escapes, so an
- * already-escaped quote in the input cannot close the literal early.
+ * (`\` -> `\\`), then quote as `\'` — the original scheduled-sync escaping,
+ * kept byte-identical so backfill rows match rows the old sync inserted.
  */
 export function escapeSqlString(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/'/g, "''");
+	return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
 /**
@@ -47,12 +46,12 @@ export function assertIdentifier(name: string, what: string): void {
 	if (!IDENTIFIER.test(name)) throw new Error(`invalid ${what} identifier`);
 }
 
-/** A table reference may be `table` or `database.table`; every part must be a bare identifier, quoted on the way out. */
+/** A table reference may be `table` or `database.table`; every part must be a bare identifier. Unquoted on the way out, byte-identical to the old sync's `parts.join('.')`. */
 export function qualifiedTable(table: string): string {
 	const parts = table.split(".");
 	if (parts.length < 1 || parts.length > 2) throw new Error("invalid table reference");
 	for (const part of parts) assertIdentifier(part, "table");
-	return parts.map((part) => `\`${part}\``).join(".");
+	return parts.join(".");
 }
 
 function sqlValue(value: WarehouseValue): string {

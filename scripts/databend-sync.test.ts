@@ -104,6 +104,9 @@ describe("buildInsertSql / buildInsertSqlBatches", () => {
 
 	test("refuses bad identifiers, non-finite numbers and mismatched row keys", () => {
 		expect(() => buildInsertSql("wh_docs; DROP TABLE x", [{ a: "1" }])).toThrow();
+		expect(() => buildInsertSql("wh`docs", [{ a: "1" }])).toThrow();
+		expect(() => buildInsertSql("db.wh_docs; DROP TABLE x", [{ a: "1" }])).toThrow();
+		expect(() => buildInsertSql("a`b.wh_docs", [{ a: "1" }])).toThrow();
 		expect(() => buildInsertSql("wh-docs", [{ a: "1" }])).toThrow();
 		expect(() => buildInsertSql("db.wh_docs.extra", [{ a: "1" }])).toThrow();
 		expect(() => buildInsertSql("wh_docs", [{ "a b": "1" }])).toThrow();

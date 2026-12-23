@@ -447,7 +447,7 @@ import { assembleSessionSnapshot, gateSnapshotScope, SESSION_SNAPSHOT_MAX_REPOS,
 import type { SessionSnapshot, SnapshotBindingRow, SnapshotEventRow, SnapshotRegistryRow, SnapshotRefusal, SnapshotScope, SnapshotWorktreeRow } from "./session-snapshot.ts";
 import { DeadlineError, sharedDeadline } from "./deadline.ts";
 import type { DragonflyReadinessVerdict, FabricSources } from "./fabric/types.ts";
-import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, gatherLagRows, within } from "./fabric/gather.ts";
+import { CORPUS_MANIFEST_READ_MS, FABRIC_HEALTH_WINDOW_MS, FABRIC_SOURCE_DEADLINE_MS, gatherLagRows, within } from "./fabric/gather.ts";
 import { ConsistencyTally } from "./fabric/consistency-tally.ts";
 import { outboxFreshAt, warehouseFreshAt, type LagSources } from "./fabric/lag.ts";
 import { counterGateRefusal, counterInvariant, makeDragonflyProbe, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
@@ -8645,7 +8645,8 @@ export class Substrate {
 		if (Date.now() - this.consistencyLagAt >= 60_000) {
 			this.consistencyLagFlight ??= (async () => {
 				try {
-					this.consistency.observeLag(await gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS }));
+					const sampledRows = await Promise.race([gatherLagRows(this.planeLagSources(), { checkedAt: new Date().toISOString(), databendBudgetS: this.config.databendFreshnessS, deadlineMs: FABRIC_SOURCE_DEADLINE_MS }), new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("lag sample timeout")), 30_000))]);
+					this.consistency.observeLag(sampledRows);
 					// Only a successful sample starts the 60 s suppression window; a failed flight must not
 					// suppress resampling behind stale counters.
 					this.consistencyLagAt = Date.now();

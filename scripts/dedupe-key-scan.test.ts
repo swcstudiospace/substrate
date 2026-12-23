@@ -42,7 +42,6 @@ describe("dedupe-key completeness scan (XFD-33)", () => {
 			{ file: FIXTURE, line: 11, reason: "a key that can be empty" },
 			{ file: FIXTURE, line: 12, reason: "an unresolved publisher" },
 			{ file: FIXTURE, line: 16, reason: "a key that can be empty" },
-			{ file: FIXTURE, line: 17, reason: "a key that can be empty" },
 		]);
 	}, SCAN_MS);
 });

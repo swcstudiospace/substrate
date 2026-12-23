@@ -73,6 +73,30 @@ function bounded(name: string, value: number | undefined, fallback: number, max:
 	return chosen;
 }
 
+/** Per-source cursor order: Azure-style `<instant>|<id>` tuples compare instant then id; bare numeric cursors compare numerically; anything else falls back to string order. */
+export function compareCursors(a: string, b: string): number {
+	if (a === b) return 0;
+	const pa = a.indexOf("|");
+	const pb = b.indexOf("|");
+	if (pa > 0 && pb > 0) {
+		const ha = a.slice(0, pa);
+		const hb = b.slice(0, pb);
+		const ta = Date.parse(ha);
+		const tb = Date.parse(hb);
+		if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta < tb ? -1 : 1;
+		if (ha !== hb) return ha < hb ? -1 : 1;
+		const ra = a.slice(pa + 1);
+		const rb = b.slice(pb + 1);
+		return ra < rb ? -1 : ra > rb ? 1 : 0;
+	}
+	if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+		const ba = BigInt(a);
+		const bb = BigInt(b);
+		return ba < bb ? -1 : ba > bb ? 1 : 0;
+	}
+	return a < b ? -1 : 1;
+}
+
 /** One bounded run. A port that throws stops the run with its reason; everything before it stands and the cursor marks it. */
 export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPorts<Row>, options: BackfillOptions): Promise<BackfillReport> {
 	const batch = bounded("batch", options.batch, BACKFILL_DEFAULT_BATCH, 1000);
@@ -98,10 +122,8 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		const first = page.items[0];
 		const last = page.items.at(-1);
 		if (first === undefined || last === undefined) return stop("exhausted");
-		// A source that hands back the cursor it was given would loop for ever.
-		if (page.cursor !== null && page.cursor === cursor) return stop("source-failed");
-		// A cursor that does not advance past the previous page's would repeat or skip rows at the boundary.
-		if (page.cursor !== null && cursor !== null && page.cursor <= cursor) return stop("source-failed");
+		// A cursor that does not advance (per-source tuple/numeric order, not raw string <=) would loop or skip rows.
+		if (page.cursor !== null && cursor !== null && compareCursors(cursor, page.cursor) >= 0) return stop("source-failed");
 		let fresh: BackfillItem<Row>[];
 		try {
 			const held = await ports.existing(page.items);

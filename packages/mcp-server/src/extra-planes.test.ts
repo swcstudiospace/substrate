@@ -48,6 +48,8 @@ describe("ExtraPlanes", () => {
 		await publish("fabric.lease.claim", { id: "n2" }, "m2");
 		expect(planes.redpanda?.snapshot().lastCall).toBe("ok");
 		expect(await lag!()).toBeNull();
+		planes.noteRedpandaResync();
+		expect(await lag!()).toBe(4242);
 		await planes.stop();
 	});
 });

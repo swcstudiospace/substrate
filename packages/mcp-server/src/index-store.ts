@@ -3317,8 +3317,9 @@ export class IndexStore implements MemoryStore {
 			// returned in it at later microseconds would repeat. An empty-id millisecond cursor keeps start-of-ms meaning.
 			const legacyMs = /^(.+T\d\d:\d\d:\d\d\.\d{3})Z$/.exec(instant);
 			if (legacyMs !== null && afterId !== "") {
-				afterCreated = `${legacyMs[1]}999Z`;
-				afterId = "\uffff";
+				// Re-read that millisecond with the original id: `(created,id) > (ms-start, afterId)` returns the
+				// rest of the ms (some rows may repeat, deduped downstream by content hash) and never skips ids
+				// sorting after a sentinel. No sentinel jump.
 			}
 		}
 		return this.plane("memory.vector-sync.read", async () => {

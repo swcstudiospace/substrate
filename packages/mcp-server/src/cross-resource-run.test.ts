@@ -200,5 +200,8 @@ describe("the live side over a fake warehouse", () => {
 		writeFileSync(path, "{");
 		expect((await runBackfill("databend", databendBackfill(ledger(1), new FakeWarehouse(), { from: "", to: "" }, cursorFilePorts(path, "databend:a")), { apply: true })).stopped).toBe("cursor-failed");
 		expect(readFileSync(path, "utf8")).toBe("{");
+		// A held lock makes a concurrent save fail instead of silently overwriting.
+		writeFileSync(`${path}.lock`, "");
+		expect(cursorFilePorts(path, "databend:a").saveCursor("c3")).rejects.toThrow("locked");
 	});
 });

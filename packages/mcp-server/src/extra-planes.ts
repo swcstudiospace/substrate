@@ -54,8 +54,10 @@ export class ExtraPlanes {
 	 * resync means a restart); a later success must not clear it by overwriting `lastCall`.
 	 */
 	private shadowPublishGap = false;
+	private shadowGapAt = 0;
+	private shadowGapFailed = 0;
 	/** Cumulative Redpanda failures at construction (the start probe included); any later increase latches the gap. */
-	private readonly redpandaFailedAtStart: number;
+	private redpandaFailedAtStart: number;
 
 	private constructor(
 		readonly qdrant: QdrantPlane | null,
@@ -99,6 +101,18 @@ export class ExtraPlanes {
 	 * is latched (`shadowPublishGap`): the cumulative failure count rising past its start value proves one even when a later
 	 * success has already overwritten `lastCall`, and only a restart/resync clears it.
 	 */
+	private latchShadowGap(failed: number): void {
+		this.shadowPublishGap = true;
+		this.shadowGapAt = Date.now();
+		this.shadowGapFailed = failed;
+	}
+
+	/** A resync/replay proved the shadow plane gap-free: clear the latch and re-baseline failures. */
+	noteRedpandaResync(): void {
+		this.shadowPublishGap = false;
+		this.redpandaFailedAtStart = this.redpanda?.snapshot().failed ?? this.redpandaFailedAtStart;
+	}
+
 	lagSources(outboxFreshAt: () => Promise<number | null>): LagSources {
 		const { redpanda } = this;
 		return {
@@ -109,7 +123,9 @@ export class ExtraPlanes {
 							if (!this.settings.cdcRelay) return null;
 							if (this.settings.redpanda.mode === "enforce") return outboxFreshAt();
 							const snap = redpanda.snapshot();
-							if (snap.failed > this.redpandaFailedAtStart || snap.lastCall === "failed") this.shadowPublishGap = true;
+							if (snap.failed > this.redpandaFailedAtStart || snap.lastCall === "failed") this.latchShadowGap(snap.failed);
+							// Time-bounded: with no new failure for 15 minutes the latch expires (a resync clears it sooner via noteRedpandaResync).
+							if (this.shadowPublishGap && snap.failed === this.shadowGapFailed && Date.now() - this.shadowGapAt > 15 * 60_000) this.shadowPublishGap = false;
 							return this.shadowPublishGap ? null : outboxFreshAt();
 						},
 					}),
@@ -123,7 +139,7 @@ export class ExtraPlanes {
 		if (!this.settings.cdcRelay || this.redpanda === null) return primary;
 		return composePublish(primary, redpandaPublisher(this.redpanda), this.settings.redpanda.mode, (cause) => {
 			// Only reached for a non-enforce secondary: the row is still marked published, so latch the lag gap now rather than waiting for a lag read to notice.
-			this.shadowPublishGap = true;
+			this.latchShadowGap(this.redpanda?.snapshot().failed ?? 0);
 			onSecondaryError?.(cause);
 		});
 	}

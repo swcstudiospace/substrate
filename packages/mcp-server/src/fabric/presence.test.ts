@@ -118,6 +118,11 @@ describe("governed-forget propagation (XFD-38)", () => {
 		expect((await verifyForget("fg_1", items, [qdrantEntryProbe(plane, "entry", async () => true)])).planes[0]?.survivors).toEqual(["m2"]);
 	});
 
+	test("a document forget confirmed by a not-held document probe plus a read probe for memory-free items", async () => {
+		const report = await verifyForget("fg_1", [doc("d1")], [{ plane: "lightrag", carries: ["document"], present: async () => ({ state: "not-held" as const, reason: "holds no documents" }) }]);
+		expect(report.verdict).toBe("confirmed");
+	});
+
 	test("a not-held plane sampled for zero items does not confirm a forget it was never asked about", async () => {
 		const report = await verifyForget("fg_1", [doc("d1")], [fake("qdrant", []), { plane: "lightrag", carries: ["memory"], present: async () => ({ state: "not-held" as const, reason: "holds no memory entries" }) }]);
 		expect(report.verdict).toBe("incomplete");

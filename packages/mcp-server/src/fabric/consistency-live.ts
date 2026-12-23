@@ -131,7 +131,8 @@ export async function databendManifest(databend: Databend, period: string): Prom
 	// the mirror does not hold.
 	// Only a row whose session already appears earlier in this window can be a break: a session's first in-window
 	// row legitimately points at a predecessor before the window, which may have been pruned.
-	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${chainView} c WHERE ${window.replaceAll("ts", "c.ts")} AND c.session_id <> '' AND coalesce(c.prev, '') <> '' AND c.prev NOT IN (SELECT hash FROM ${eventsTable} WHERE hash <> '') AND EXISTS (SELECT 1 FROM ${eventsTable} p WHERE p.session_id = c.session_id AND to_int64(p.ts) < to_int64(c.ts) AND to_int64(p.ts) >= ${start * 1000})`);
+	const chainWindow = `c.ts >= '${new Date(start).toISOString()}' AND c.ts < '${new Date(start + DAY_MS).toISOString()}'`;
+	const breaks = await databendRows(databend, `SELECT count(*) AS breaks FROM ${chainView} c WHERE ${chainWindow} AND c.session_id <> '' AND coalesce(c.prev, '') <> '' AND c.prev NOT IN (SELECT hash FROM ${eventsTable} WHERE hash <> '') AND EXISTS (SELECT 1 FROM ${eventsTable} p WHERE p.session_id = c.session_id AND to_int64(p.ts) < to_int64(c.ts) AND to_int64(p.ts) >= ${start * 1000})`);
 	return { state: "read", rows, truncated: false, viewBreaks: numberOf(breaks[0]?.breaks) };
 }
 
@@ -377,17 +378,20 @@ export async function paritySample(sql: SQL, corpus: Pick<CorpusStore, "activeRo
 	// Refill loop: rows the JS filter still drops (null/empty hash despite the WHERE) must not shrink the sample
 	// below `size` while more eligible rows exist beyond the first page.
 	const entries: Array<{ id: string; kind: string; entry_hash: string | null }> = [];
-	for (let offset = 0; size > 0 && entries.length < size; offset += size) {
+	let fetched = 0;
+	for (; size > 0 && entries.length < size;) {
+		const remaining = size - entries.length;
 		const batch = (await sql`
 			select id, kind, entry_hash from memory_entries
 			where superseded_by is null and entry_hash is not null and entry_hash <> '' and created < now() - ${PARITY_SETTLE}::interval
-			order by md5(id || ${seed}) limit ${size} offset ${offset}`) as Array<{ id: string; kind: string; entry_hash: string | null }>;
-		entries.push(...batch.filter((row) => row.entry_hash !== null && row.entry_hash !== ""));
+			order by md5(id || ${seed}) limit ${remaining} offset ${fetched}`) as Array<{ id: string; kind: string; entry_hash: string | null }>;
+		fetched += batch.length;
+		entries.push(...batch.filter((row) => row.entry_hash !== null && row.entry_hash !== "").slice(0, remaining));
 		if (batch.length === 0) break;
 	}
 	const active = corpus === null ? [] : (await corpus.activeRows(50_000)).rows;
 	const documents = [...new Set(active.flatMap((row) => (row.documentId === null ? [] : [row.documentId])))];
-	const picked = documents.map((id) => ({ id, rank: sha256Hex(`${id}${seed}`) })).sort((a, b) => (a.rank < b.rank ? -1 : 1)).slice(0, size);
+	const picked = documents.map((id) => ({ id, rank: sha256Hex(`${id}${seed}`) })).sort((a, b) => (a.rank < b.rank ? -1 : 1)).slice(0, Math.max(0, size - entries.length));
 	return [
 		// An entry written before the gate has no hash, so the sync could never have found it by one.
 		...entries.flatMap((row): EntryItem[] => (row.entry_hash === null || row.entry_hash === "" ? [] : [{ id: row.id, cls: "memory", kind: row.kind, contentHash: row.entry_hash }])),

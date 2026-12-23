@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BACKFILL_PLANES, type BackfillItem, type BackfillPorts, runBackfill } from "./backfill.ts";
+import { BACKFILL_PLANES, type BackfillItem, type BackfillPorts, compareCursors, runBackfill } from "./backfill.ts";
 
 const START = Date.parse("2026-12-20T00:00:00.000Z");
 const at = (i: number): string => new Date(START + i * 1000).toISOString();
@@ -97,6 +97,12 @@ describe("bounded resumable backfill (XFD-39)", () => {
 		expect(await runBackfill("databend", fake, { apply: true, batch: 10 })).toMatchObject({ rows: 3, written: 3, complete: true, stopped: "exhausted" });
 		expect(fake.held).toEqual(["h0", "h1", "h2"]);
 		expect(fake.saved).toBeNull();
+	});
+
+	test("cursor order is per-source: numeric 2 -> 10 advances, instant tuples compare by instant then id", () => {
+		expect(compareCursors("2", "10")).toBeLessThan(0);
+		expect(compareCursors("2026-12-20T00:00:00.000Z|evt_2", "2026-12-20T00:00:01.000Z|evt_1")).toBeLessThan(0);
+		expect(compareCursors("2026-12-20T00:00:01.000Z|a", "2026-12-20T00:00:00.000Z|z")).toBeGreaterThan(0);
 	});
 
 	test("a source that throws or does not advance stops the run; bad bounds are refused", async () => {

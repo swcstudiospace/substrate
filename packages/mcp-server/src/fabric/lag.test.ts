@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { gatherLagRows } from "./gather.ts";
-import { LAG_BUDGET_S, LAG_PLANES, lagRow, outboxFreshAt } from "./lag.ts";
+import { LAG_BUDGET_S, LAG_PLANES, lagRow, outboxFreshAt, warehouseFreshAt } from "./lag.ts";
 
 const CHECKED = "2026-12-22T00:00:00.000Z";
 const NOW = Date.parse(CHECKED);
@@ -27,6 +27,13 @@ describe("per-plane lag rows (XFD-32)", () => {
 		expect(outboxFreshAt({ pending: 2, oldestCreatedAt: "2026-12-21T23:58:00.000Z", relayDrained: true }, NOW)).toBe(NOW - 120_000);
 		expect(outboxFreshAt({ pending: 2, oldestCreatedAt: null, relayDrained: true }, NOW)).toBeNull();
 		expect(outboxFreshAt({ pending: 0, oldestCreatedAt: null, relayDrained: false }, NOW)).toBeNull();
+	});
+
+	test("warehouseFreshAt refuses crafted database identifiers instead of interpolating them", async () => {
+		for (const database of ["x; DROP TABLE y", "x`", "db-name", "a.b"]) {
+			const fake = { snapshot: () => ({ database }), query: async () => ({ ok: true as const, rows: [{ fresh_us: "0" }] }) };
+			expect(warehouseFreshAt(fake as never)).rejects.toThrow("invalid database identifier");
+		}
 	});
 
 	test("the gather gives every configured plane a row and bounds each read by itself", async () => {

@@ -46,6 +46,8 @@ interface Asked<T extends PresenceItem> {
 	row: PlanePresence;
 	held: T[];
 	lacking: T[];
+	/** Classes this probe actually answered for: read probes for their sampled classes, not-held probes for the classes they carry among the items. */
+	answeredClasses: ItemClass[];
 }
 
 async function ask<T extends PresenceItem>(items: readonly T[], probe: PresenceProbe<T>, deadlineMs: number): Promise<Asked<T>> {
@@ -53,10 +55,10 @@ async function ask<T extends PresenceItem>(items: readonly T[], probe: PresenceP
 	const settled = await within(() => probe.present(mine), deadlineMs);
 	const read: PresenceRead = settled.ok ? settled.value : { state: "failed", reason: settled.reason };
 	const base = { plane: probe.plane, state: read.state, sampled: mine.length };
-	if (read.state !== "read") return { row: { ...base, reason: read.state === "off" ? null : read.reason, present: 0, absent: 0 }, held: [], lacking: [] };
+	if (read.state !== "read") return { row: { ...base, reason: read.state === "off" ? null : read.reason, present: 0, absent: 0 }, held: [], lacking: [], answeredClasses: read.state === "not-held" ? [...new Set(mine.map((item) => item.cls))] : [] };
 	const held = mine.filter((item) => read.present.has(item.id));
 	const lacking = mine.filter((item) => !read.present.has(item.id));
-	return { row: { ...base, reason: null, present: held.length, absent: lacking.length }, held, lacking };
+	return { row: { ...base, reason: null, present: held.length, absent: lacking.length }, held, lacking, answeredClasses: [...new Set(mine.map((item) => item.cls))] };
 }
 
 /** A sample is many point lookups, so its bound is wider than one status read's. */
@@ -107,10 +109,10 @@ export async function verifyForget<T extends PresenceItem>(forgetId: string, ite
 	const planes = asked.map((entry) => ({ ...entry.row, confirmed: entry.row.sampled > 0 && (entry.row.state === "not-held" || (entry.row.state === "read" && entry.held.length === 0)), survivors: idsOf(entry.held) }));
 	// A not-held plane sampled for zero items confirms nothing and must not drop out of `configured`: otherwise a
 	// forget it was never asked about could be confirmed with no probe attesting absence for its class.
-	const configured = planes.filter((plane) => plane.state !== "off" && (plane.sampled > 0 || plane.state === "not-held"));
-	// A plane that cannot hold an entry is absent by construction, but every item needs a read probe that was actually sampled for it: a read of an empty list confirms nothing.
-	const covered = new Set(asked.flatMap((entry) => [...entry.held, ...entry.lacking].map((item) => item.id)));
-	const allCovered = items.length > 0 && items.every((item) => covered.has(item.id));
+	const configured = planes.filter((plane) => plane.state !== "off" && plane.sampled > 0);
+	// Coverage is per-class from any answering probe (read, or not-held which is absent by construction for its carried classes).
+	const coveredClasses = new Set(asked.flatMap((entry) => entry.answeredClasses));
+	const allCovered = items.length > 0 && items.every((item) => coveredClasses.has(item.cls));
 	const surviving = asked.filter((entry) => entry.held.length > 0);
 	return {
 		forgetId,

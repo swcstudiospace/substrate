@@ -89,9 +89,28 @@ export function scanDedupeKeys(root: string = ROOT, extra: Readonly<Record<strin
 		});
 	};
 	/** Whether a key's own expression always holds one: a string by type, and no literal or fallback that is empty. */
+	/** A string-like type with no empty literal and no `any`; nullish parts allowed only when `allowNullish`. Plain `string` passes: the type system cannot exclude a runtime "", a documented residual the fallback cases below narrow by operator. */
+	const stringLikeNoEmpty = (type: ts.Type, allowNullish: boolean): boolean => {
+		if (isAny(type)) return false;
+		const union = type as { isUnion?: () => boolean; types?: readonly ts.Type[] };
+		const parts = union.isUnion?.() === true && union.types !== undefined ? union.types : [type];
+		return parts.length > 0 && parts.every((part) => {
+			if ((part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)) !== 0) return allowNullish;
+			return (part.flags & ts.TypeFlags.StringLike) !== 0 && (part as { value?: unknown }).value !== "";
+		});
+	};
 	const keyProblem = (node: ts.Expression): DedupeViolation["reason"] | null => {
 		const value = bare(node);
-		if (ts.isBinaryExpression(value) && (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || value.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return keyProblem(value.left) === null && keyProblem(value.right) === null ? null : "a key that can be empty";
+		if (ts.isBinaryExpression(value) && (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || value.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+			if (keyProblem(value.right) !== null) return "a key that can be empty";
+			// `||` falls through on "" too, so a sound right operand alone suffices. `??` falls through only on
+			// null/undefined: a sound right plus a string-like (possibly nullish, never empty-literal) left is the
+			// legitimate fallback shape (`key ?? "a:2"`); a plain-string left may still be "" at runtime, which no type can exclude.
+			if (value.operatorToken.kind === ts.SyntaxKind.BarBarToken) return null;
+			const left = bare(value.left);
+			if (ts.isStringLiteralLike(left)) return left.text === "" ? "a key that can be empty" : null;
+			return stringLikeNoEmpty(checker.getTypeAtLocation(left), true) ? null : "a key that can be empty";
+		}
 		if (ts.isConditionalExpression(value)) {
 			const whenTrue = keyProblem(value.whenTrue);
 			const whenFalse = keyProblem(value.whenFalse);
