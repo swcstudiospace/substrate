@@ -18,6 +18,13 @@ describe("consistency counters per data class (XFD-40)", () => {
 		expect(tally.counts()).toEqual({ "telemetry-olap": { checked: 0, mismatched: 0, lagChecks: 2, lagOver: 1 }, "cdc-stream": { checked: 0, mismatched: 0, lagChecks: 1, lagOver: 1 } });
 	});
 
+	test("the index, index-read, coordination and presence objectives report insufficient-data until their class is fed", () => {
+		const rows = evaluateConsistencySlos({}, []);
+		for (const dataClass of ["index", "index-read", "coordination", "presence"]) {
+			expect(rows.find((row) => row.data_class === dataClass)).toMatchObject({ status: "insufficient-data", budget_remaining: null, availability: null });
+		}
+	});
+
 	test("mismatch counters accumulate and spend the class's budget", () => {
 		const tally = new ConsistencyTally();
 		tally.observeRows("event-queue", 500, 0);

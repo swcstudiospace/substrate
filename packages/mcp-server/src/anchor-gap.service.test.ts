@@ -90,6 +90,8 @@ describe("anchor gap on the fabric status", () => {
 		// The older call may publish before the newer arrives or be superseded by it; the newest gap must never be dropped.
 		expect(outcomes[1]).toBe("announced");
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours)).toContain(20);
+		// The newest gap stands announced: re-asking it does not publish it again, whether or not the older gap reached the broker first.
+		expect(await substrate.announceAnchorGap(mk(20))).toBe("already");
 		expect(await substrate.announceAnchorGap({ checkedAt: base.checkedAt })).toBe("none");
 		expect(await substrate.announceAnchorGap(mk(20))).toBe("announced");
 		expect(sent.map((m) => JSON.parse(m.payload).gap_hours).at(-1)).toBe(20);

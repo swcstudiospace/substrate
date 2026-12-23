@@ -8559,8 +8559,8 @@ export class Substrate {
 		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate from current state, so two gaps never publish concurrently and a failed in-flight publish is retried by the waiting caller instead of being reported from its snapshot.
 		while (this.anchorGapInFlight !== null) {
 			const inFlight = this.anchorGapInFlight;
+			// The publisher's finally clears anchorGapInFlight; a waiter must not clear another publish it did not start.
 			await inFlight.promise;
-			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
 		}
 		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
 		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "not-published";
@@ -8576,8 +8576,8 @@ export class Substrate {
 			let published: { ok: boolean };
 			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
 			if (!published.ok) return "not-published";
-			const current = this.anchorGapLatest;
-			if (this.anchorGapGeneration === generation && (current === null || current.seq <= seq || current.key === alert.dedupeKey)) this.announcedAnchorGap = alert.dedupeKey;
+			// The broker already took this gap, so mark it announced even if a newer different-key caller superseded this one while the publish was in flight (the one-tick check above only catches same-tick supersession; a caller arriving later must not cause a duplicate publish of this gap on the next read). A clear that superseded this call is still waiting out this publish, so it clears the mark afterwards via the generation bump.
+			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
 			return "announced";
 		})();
 		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
