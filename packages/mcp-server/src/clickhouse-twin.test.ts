@@ -40,7 +40,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 });
 
 (LIVE_URL ? describe : describe.skip)("ClickHouse live twin", () => {
-	const database = `ut_xfd_${Date.now().toString(36)}`;
+	const database = `ut_xfd_${Date.now().toString(36)}_${process.pid.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 	const url = LIVE_URL ?? "";
 	/** The operator's hand: raw statements the plane client refuses to send. */
 	const operator = async (sql: string, db = database): Promise<string> => {

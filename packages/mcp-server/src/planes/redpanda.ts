@@ -218,9 +218,12 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		const text = await response.text();
 		return text === "" ? null : (JSON.parse(text) as unknown);
 	};
-	const drop = async (group: string): Promise<void> => {
+	const savedHeld = new Map<string, RedpandaRecord[]>();
+	const drop = async (group: string, keepHeld = false): Promise<void> => {
 		const have = instances.get(group);
 		instances.delete(group);
+		if (keepHeld && have !== undefined && have.held.length > 0) savedHeld.set(group, have.held);
+		else savedHeld.delete(group);
 		if (have !== undefined) await control(have.base, "DELETE").catch(() => undefined);
 	};
 	const instanceFor = async (group: string, topics: readonly string[]): Promise<ConsumerInstance> => {
@@ -229,7 +232,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 		if (have !== undefined && have.topics === wanted) return have;
 		await drop(group);
 		const created = (await json(await control(`${proxyUrl}/consumers/${encodeURIComponent(group)}`, "POST", { format: "json", "auto.offset.reset": "earliest", "auto.commit.enable": "false" }))) as { base_uri: string };
-		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: [], delivered: new Set<string>() };
+		const instance: ConsumerInstance = { base: created.base_uri, topics: wanted, held: savedHeld.get(group) ?? [], delivered: new Set<string>() };
+		savedHeld.delete(group);
 		try {
 			await json(await control(`${instance.base}/subscription`, "POST", { topics }));
 		} catch (cause) {
@@ -253,11 +257,11 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 				if (instance.held.length >= max) return take();
 				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
 				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
-				instance.held.push(...rows.map((r) => ({ topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` })));
+				{ const seen = new Set(instance.held.map(recordKey)); for (const r of rows) { const rec = { topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` }; if (!seen.has(recordKey(rec))) { instance.held.push(rec); seen.add(recordKey(rec)); } } }
 				return take();
 			} catch (cause) {
 				// Only a forgotten instance (404) is replaced; a transient failure keeps the instance and its held records for a retry on the same instance.
-				if ((cause as { status?: unknown }).status === 404) await drop(group);
+				if ((cause as { status?: unknown }).status === 404) await drop(group, true);
 				throw cause;
 			}
 		},
@@ -267,8 +271,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			try {
 				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
 			} catch (cause) {
-				// Kept, a forgotten instance would serve the same held batch and fail the same commit for good.
-				await drop(group);
+				// Kept, a forgotten instance would serve the same held batch and fail the same commit for good; held records carry to the replacement.
+				await drop(group, true);
 				throw cause;
 			}
 			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));

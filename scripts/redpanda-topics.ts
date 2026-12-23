@@ -56,10 +56,26 @@ export async function main(argv: readonly string[], env: Record<string, string |
 	const render = (plan: TopicPlan): string => (json ? `${JSON.stringify(plan, null, 2)}\n` : formatPlan(plan));
 	if (proxy === null) return { code: 0, stdout: render(planTopics(REDPANDA_TOPICS, { topics: [], offsets: null })), stderr: "SUBSTRATE_REDPANDA is off: no broker was read, so every declared topic is listed\n" };
 
+	const MAX_RESPONSE_BYTES = 1_048_576;
 	const get = async (url: string): Promise<string> => {
 		const response = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
 		if (!response.ok) throw new Error(`http ${response.status}`);
-		return response.text();
+		if (response.body === null) {
+			const text = await response.text();
+			if (text.length > MAX_RESPONSE_BYTES) throw new Error("broker response too large");
+			return text;
+		}
+		const reader = response.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > MAX_RESPONSE_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("broker response too large"); }
+			chunks.push(value);
+		}
+		return new TextDecoder().decode(Buffer.concat(chunks.map((c) => Buffer.from(c))));
 	};
 	try {
 		const topics: unknown = JSON.parse(await get(`${proxy}/topics`));

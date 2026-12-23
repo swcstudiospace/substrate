@@ -2659,7 +2659,7 @@ export class Substrate {
 						rpcUrl: config.solana.rpcUrl,
 						store: this.greptime,
 						...(andaSubmitMemo !== undefined ? { submitMemo: andaSubmitMemo } : {}),
-						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off"
+						...(andaSubmitMode === "enforce" && config.fabricDataplane.nats !== "off" && config.solana.pubkey !== null
 							? {
 									decisionEvents: {
 										readBack: { signer: config.solana.pubkey, transactionMemo: (signature: string) => this.anchorVerifyPorts().rpc().transactionMemo(signature, "confirmed") },
@@ -8270,6 +8270,8 @@ export class Substrate {
 	private announcedAnchorGap: string | null = null;
 	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
 	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published"> } | null = null;
+	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
+	private anchorGapGeneration = 0;
 
 	/**
 	 * XFD-67: publishes `fabric.alert.anchor.gap` for the gap a fabric status shows, once per gap (the broker's dedupe key keeps it
@@ -8279,18 +8281,19 @@ export class Substrate {
 	async announceAnchorGap(status: Pick<FabricStatus, "anchor" | "checkedAt">): Promise<"none" | "announced" | "already" | "not-published"> {
 		const row = status.anchor;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
-		if (alert === null) { this.announcedAnchorGap = null; return "none"; }
+		if (alert === null) { this.announcedAnchorGap = null; this.anchorGapGeneration += 1; return "none"; }
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.anchorGapInFlight?.key === alert.dedupeKey) {
 			const outcome = await this.anchorGapInFlight.promise;
 			return outcome === "announced" ? "already" : "not-published";
 		}
 		if (this.natsPlane === null) return "not-published";
+		const generation = this.anchorGapGeneration;
 		const promise = (async (): Promise<"announced" | "not-published"> => {
 			let published: { ok: boolean };
 			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
 			if (!published.ok) return "not-published";
-			this.announcedAnchorGap = alert.dedupeKey;
+			if (this.anchorGapGeneration === generation) this.announcedAnchorGap = alert.dedupeKey;
 			return "announced";
 		})();
 		this.anchorGapInFlight = { key: alert.dedupeKey, promise };
@@ -8325,7 +8328,7 @@ export class Substrate {
 
 	/** The skipped stores this deployment's memory search would otherwise have asked: Qdrant under hybrid recall, LightRAG and the Nexus under Anda recall. */
 	private skippedRecallStores(mix?: RecallSourceMix | null): RecallRoute["skipped"] {
-		const andaAsked = this.andaWiring?.recallActive === true && mix?.anda !== 0;
+		const andaAsked = this.andaWiring != null && mix?.anda !== 0;
 		const lightragAsked = andaAsked && mix?.lightrag !== 0;
 		const skipped = this.recallRoute().skipped.filter(({ store }) => (store === "qdrant" ? this.config.recallEnhance.hybrid !== "off" : store === "lightrag" ? lightragAsked : andaAsked));
 		if (skipped.some(({ store }) => store === "qdrant")) void this.extraPlanes?.qdrant?.probe();

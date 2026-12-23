@@ -49,6 +49,7 @@ export async function runAnchorGapPlan(argv: readonly string[], deps: { now(): n
 	let plan: AnchorGapPlan;
 	try {
 		const coverage = await deps.ledger.anchorCoverage({ now: nowMs, wholeGap: true });
+		if (coverage.more) return { code: 3, stdout: "", stderr: "the gap is too large to list completely, so no complete plan can be claimed: narrow the gap (anchor the newest hours first) and re-run\n" };
 		plan = planAnchorGap({ newestAnchoredHour: coverage.newestAnchoredHour, uncoveredHours: coverage.uncoveredHours, lookbackMs: COVERAGE_LOOKBACK_MS, nowMs });
 	} catch (cause) {
 		return { code: 3, stdout: "", stderr: `the ledger could not be read, so no plan can be claimed: ${redact(cause instanceof Error ? cause.message : String(cause)).slice(0, 200)}\n` };

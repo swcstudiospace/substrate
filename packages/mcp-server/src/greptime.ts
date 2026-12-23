@@ -690,6 +690,9 @@ export const COVERAGE_MAX_UNCOVERED = 48;
 /** The widest whole-gap window `anchorCoverage({wholeGap:true})` will scan (about a year of hours); beyond it the read refuses rather than unbounded. */
 export const COVERAGE_WHOLE_GAP_MAX_HOURS = 24 * 366;
 
+/** The most uncovered hours one whole-gap report lists; beyond this `more` is set and the caller must not claim a complete plan. */
+export const COVERAGE_WHOLE_GAP_MAX_UNCOVERED = 2048;
+
 /**
  * How long after an hour *starts* before it counts as eligible for coverage:
  * one hour, so the hour is closed (`INGEST_LAG_MS` after its end) and the
@@ -2618,7 +2621,7 @@ export class GreptimeClient {
 		const histogram = await this.sql(
 			`SELECT to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at")) AS "hour", count("event_id") AS "n" FROM "event_ingest" ` +
 				`WHERE "ingested_at" >= ${at(windowStart)} AND "ingested_at" < ${at(currentHour)} ` +
-				`GROUP BY to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at"))`,
+				`GROUP BY to_unixtime(date_bin(INTERVAL '1 hour', "ingested_at")) LIMIT ${Math.ceil((currentHour - windowStart) / HOUR_MS) + 1}`,
 			this.timeoutMs,
 			"coverage",
 		);
@@ -2633,8 +2636,9 @@ export class GreptimeClient {
 			if (now - hour < COVERAGE_ELIGIBLE_AGE_MS || !isClosed(hour, now, INGEST_LAG_MS)) continue;
 			if (!anchored.has(hour)) uncovered.push(hour);
 		}
-		const more = options.wholeGap !== true && uncovered.length > COVERAGE_MAX_UNCOVERED;
-		const uncoveredHours = (more ? uncovered.slice(uncovered.length - COVERAGE_MAX_UNCOVERED) : uncovered).map(hourIso);
+		const cap = options.wholeGap === true ? COVERAGE_WHOLE_GAP_MAX_UNCOVERED : COVERAGE_MAX_UNCOVERED;
+		const more = uncovered.length > cap;
+		const uncoveredHours = (more ? uncovered.slice(uncovered.length - cap) : uncovered).map(hourIso);
 
 		const notes = await this.sql(
 			`SELECT "ts", "id", "payload" FROM "agent_events" WHERE "surface" = 'substrate' AND "kind" = 'note' ` +

@@ -394,6 +394,9 @@ export async function composeRecall(input: ComposeRecallInput, deps: ComposeDeps
 		// on the latter keep firing) and agrees with planeResults' `timed-out`.
 		nexusStatus = "unavailable";
 		degradedReasons.push("nexus_unavailable", "nexus_timed_out");
+	} else if (nexusSkipped !== null) {
+		nexusStatus = nexusSkipped === "unconfigured" ? "not-configured" : "unavailable";
+		degradedReasons.push(`source_skipped:anda:${nexusSkipped}`);
 	} else if (nexusUnconfigured) {
 		nexusStatus = "not-configured";
 		degradedReasons.push("nexus_unavailable");

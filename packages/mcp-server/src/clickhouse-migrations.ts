@@ -38,6 +38,16 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 		if (down.some((s) => !upTargets.has(TARGET.exec(s)?.[1]))) return `${id}: a down statement must name a table its up statement changed`;
 		// One clause per ALTER, so an ADD cannot carry a DROP behind it.
 		if (phase === "expand" && up.some((s) => !EXPANDS.test(s) || (s.startsWith("ALTER") && /,\s*(?:DROP|MODIFY|RENAME|CLEAR|DELETE|UPDATE|ALTER)\b/i.test(s)))) return `${id}: an expand may only add`;
+		// A contract's down must be the column-level inverse of its up, and it may not drop a table an earlier migration created: no down can restore such a table byte for byte.
+		const columnOf = (s: string, verb: string): string | undefined => new RegExp(`^ALTER TABLE \\S+ ${verb} (?:COLUMN )?(\\S+)`, "i").exec(s)?.[1];
+		for (const s of up) {
+			const target = TARGET.exec(s)?.[1];
+			if (phase === "contract" && s.startsWith("DROP TABLE") && target !== undefined && createdEarlier.has(target)) return `${id}: a contract may not drop a table an earlier migration created`;
+			const dropped = columnOf(s, "DROP COLUMN");
+			if (dropped !== undefined && !down.some((d) => columnOf(d, "ADD COLUMN") === dropped)) return `${id}: a dropped column must be re-added by the down`;
+			const added = columnOf(s, "ADD COLUMN");
+			if (added !== undefined && !down.some((d) => columnOf(d, "DROP COLUMN") === added)) return `${id}: an added column must be dropped by the down`;
+		}
 		// An expand CREATE must name a new table, not recreate one an earlier migration (or an earlier statement of this one) made (whose down would destroy data).
 		for (const s of up) { const target = TARGET.exec(s)?.[1]; if (s.startsWith("CREATE TABLE") && target !== undefined) { if (phase === "expand" && createdEarlier.has(target)) return `${id}: an expand may only add a new table`; createdEarlier.add(target); } }
 	}
