@@ -1,0 +1,289 @@
+/**
+ * The continuum runtime (ADR 0028): the kernel fold over each graph's stored transitions, kept in agreement with the
+ * Databend ledger and the JetStream flow. `shadow` records and reports; `enforce` also refuses, before anything is
+ * appended, a transition the machine refuses or one that cannot be recorded because the ledger is down. A store behind
+ * the history is caught up on the next sync; a store that disagrees with it is alerted and never rewritten.
+ */
+import { createHash } from "node:crypto";
+import { SPAN_KIND, SPAN_STATUS, type SpanRecord } from "@substrate/observability";
+import { type ReceiptEvent, resolveEvidence } from "./evidence.ts";
+import type { GpcFlow } from "./flow.ts";
+import type { GpcHead, GpcLedger } from "./ledger.ts";
+import { evidenceCandidates, foldGraph, type GpcNodeFold, type GpcRecord, type GpcRefusal, type GpcTransition } from "./machine.ts";
+import { compareHead, type GpcAgreement, type GpcStoreReading, worstAgreement } from "./reconcile.ts";
+import type { GpcMode } from "./settings.ts";
+
+export interface GpcHistory {
+	transitions: GpcTransition[];
+	truncated: boolean;
+}
+
+export interface GpcRuntimeDeps {
+	mode: Exclude<GpcMode, "off">;
+	/** Every stored transition of a graph; `truncated` when the read hit its cap. Rejects when the event ledger cannot be read. */
+	history(graphId: string): Promise<GpcHistory>;
+	receiptEvents(ids: string[]): Promise<ReceiptEvent[]>;
+	ledger: GpcLedger;
+	/** Null while NATS is off; the flow then reads `unavailable`. */
+	flow: GpcFlow | null;
+	exportSpans?: ((spans: SpanRecord[]) => Promise<unknown>) | undefined;
+	log(line: string): void;
+	/** A store holds a node's history differently; called once per node and store in a process's life. */
+	alert(graphId: string, nodeId: string, store: "ledger" | "flow"): void;
+	/** How often graphs whose last sync failed are tried again. */
+	retryMs?: number | undefined;
+}
+
+export interface GpcRefused {
+	/** The refused candidate's position in the list asked about. */
+	index: number;
+	code: string;
+	detail: string;
+}
+
+export interface GpcNodeReport {
+	node_id: string;
+	state: string;
+	hold_origin: string | null;
+	node_seq: number;
+	refusals: GpcRefusal[];
+	ledger: GpcAgreement;
+	flow: GpcAgreement;
+	agreement: GpcAgreement;
+}
+
+export interface GpcReport {
+	graph_id: string;
+	mode: GpcMode;
+	truncated: boolean;
+	agreement: GpcAgreement;
+	nodes: GpcNodeReport[];
+}
+
+const RETRY_MS = 30_000;
+
+function hex(input: string, length: number): string {
+	return createHash("sha256").update(input).digest("hex").slice(0, length);
+}
+
+function refusedKeys(folds: ReadonlyMap<string, GpcNodeFold>): Set<string> {
+	return new Set([...folds.values()].flatMap((fold) => fold.refusals.map((refusal) => refusal.key)));
+}
+
+/** One span per attempt (a stretch in `active`) whose closing record is in `fresh`, so each attempt is exported once. */
+export function attemptSpans(fold: GpcNodeFold, fresh: ReadonlySet<string>): SpanRecord[] {
+	const spans: SpanRecord[] = [];
+	let start: GpcRecord | null = null;
+	let attempt = 0;
+	for (const record of fold.records) {
+		if (record.to_state === "active" && record.from_state !== "active") {
+			start = record;
+			attempt += 1;
+		} else if (start !== null && record.from_state === "active") {
+			if (fresh.has(record.id)) {
+				spans.push({
+					traceId: hex(`gpc:${fold.graph_id}`, 32),
+					spanId: hex(`gpc:${record.id}`, 16),
+					parentSpanId: null,
+					name: "gpc.phase_attempt",
+					kind: SPAN_KIND.internal,
+					startEpochMs: Date.parse(start.at),
+					endEpochMs: Math.max(Date.parse(record.at), Date.parse(start.at)),
+					attributes: { "session.id": fold.graph_id, "gpc.graph_id": fold.graph_id, "gpc.node_id": fold.node_id, "gpc.attempt": attempt, "gpc.ended_by": record.event, "gpc.state": record.to_state },
+					status: { code: record.to_state === "landed" ? SPAN_STATUS.ok : SPAN_STATUS.unset },
+				});
+			}
+			start = null;
+		}
+	}
+	return spans;
+}
+
+export class GpcRuntime {
+	private readonly turns = new Map<string, Promise<unknown>>();
+	private readonly queued = new Set<string>();
+	private readonly failed = new Set<string>();
+	/** Each node's last step confirmed on the flow, so a sync reads only the heads it does not know. */
+	private readonly published = new Map<string, number>();
+	private readonly alerted = new Set<string>();
+	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
+	private timer: ReturnType<typeof setInterval> | null = null;
+
+	constructor(private readonly deps: GpcRuntimeDeps) {}
+
+	get mode(): Exclude<GpcMode, "off"> {
+		return this.deps.mode;
+	}
+
+	start(): void {
+		if (this.timer !== null) return;
+		this.timer = setInterval(() => {
+			for (const graphId of this.failed) this.noteStored(graphId);
+		}, this.deps.retryMs ?? RETRY_MS);
+		this.timer.unref?.();
+	}
+
+	stop(): void {
+		if (this.timer !== null) clearInterval(this.timer);
+		this.timer = null;
+	}
+
+	/** Runs `work` after every earlier turn of this graph, so a check and its append cannot interleave with another's. */
+	turn<T>(graphId: string, work: () => Promise<T>): Promise<T> {
+		const run = (this.turns.get(graphId) ?? Promise.resolve()).then(work);
+		const settled = run.then(
+			() => {},
+			() => {},
+		);
+		this.turns.set(graphId, settled);
+		void settled.then(() => {
+			if (this.turns.get(graphId) === settled) this.turns.delete(graphId);
+		});
+		return run;
+	}
+
+	/** Resolves when every queued turn of every graph has run. For shutdown and tests. */
+	async idle(): Promise<void> {
+		while (this.turns.size > 0) await Promise.all(this.turns.values());
+	}
+
+	stats(): { mode: GpcMode; refused: number; recorded: number; sync_failed: number; diverged: number; awaiting_retry: number } {
+		return { mode: this.deps.mode, ...this.counts, awaiting_retry: this.failed.size };
+	}
+
+	private refuse(index: number, code: string, detail: string): GpcRefused {
+		this.counts.refused += 1;
+		return { index, code, detail };
+	}
+
+	/** A receipt is never assumed: an unreadable lookup resolves nothing. */
+	private async resolve(graphId: string, transitions: readonly GpcTransition[]): Promise<Set<string>> {
+		try {
+			return await resolveEvidence(graphId, evidenceCandidates(transitions), (ids) => this.deps.receiptEvents(ids));
+		} catch {
+			return new Set();
+		}
+	}
+
+	/**
+	 * The first candidate the continuum refuses when appended, in order, after the stored history; null when all of them
+	 * may be recorded. A candidate is refused when adding it produces a refusal the history did not have, its own or a
+	 * recorded transition it would invalidate. A candidate already stored is a replay.
+	 */
+	async refusal(graphId: string, candidates: readonly GpcTransition[]): Promise<GpcRefused | null> {
+		const heads = await this.deps.ledger.heads(graphId);
+		if (!heads.ok) return this.refuse(0, "ledger-unavailable", `the continuum ledger did not answer (${heads.reason}); phase work waits until it does`);
+		let history: GpcHistory;
+		try {
+			history = await this.deps.history(graphId);
+		} catch {
+			return this.refuse(0, "history-unreadable", "the stored transitions could not be read");
+		}
+		if (history.truncated) return this.refuse(0, "history-truncated", "the graph's history is longer than one read can verify");
+		const stored = new Set(history.transitions.map((transition) => transition.key));
+		const resolved = await this.resolve(graphId, [...history.transitions, ...candidates]);
+		const accepted = [...history.transitions];
+		let refused = refusedKeys(foldGraph(graphId, accepted, resolved));
+		for (const [index, candidate] of candidates.entries()) {
+			if (stored.has(candidate.key)) continue;
+			const folds = foldGraph(graphId, [...accepted, candidate], resolved);
+			const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusal.key));
+			if (found !== undefined) return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
+			accepted.push(candidate);
+			refused = refusedKeys(folds);
+		}
+		return null;
+	}
+
+	/** Queues a sync of one graph; several stored transitions before it starts share it. */
+	noteStored(graphId: string): void {
+		if (this.queued.has(graphId)) return;
+		this.queued.add(graphId);
+		void this.turn(graphId, () => {
+			this.queued.delete(graphId);
+			return this.sync(graphId);
+		}).catch((cause: unknown) => this.syncFailed(graphId, cause instanceof Error ? cause.name : "error"));
+	}
+
+	private syncFailed(graphId: string, reason: string): void {
+		this.counts.sync_failed += 1;
+		this.failed.add(graphId);
+		this.deps.log(`continuum: graph ${graphId} not recorded yet (${reason}); it is retried`);
+	}
+
+	/** Brings the ledger and the flow up to the history, then exports the attempts that ended. */
+	private async sync(graphId: string): Promise<void> {
+		let history: GpcHistory;
+		try {
+			history = await this.deps.history(graphId);
+		} catch {
+			return this.syncFailed(graphId, "history-unreadable");
+		}
+		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		const appended = await this.deps.ledger.append([...folds.values()].flatMap((fold) => fold.records));
+		if (!appended.ok) return this.syncFailed(graphId, `ledger ${appended.reason}`);
+		this.counts.recorded += appended.value.length;
+		const heads = await this.deps.ledger.heads(graphId);
+		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
+		for (const fold of folds.values()) {
+			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
+			if (compareHead(mine, heads.value.get(fold.node_id) ?? null) === "diverged") this.divergence(graphId, fold.node_id, "ledger");
+			if (this.deps.flow === null) continue;
+			const key = `${graphId}\0${fold.node_id}`;
+			let through = this.published.get(key);
+			if (through === undefined) {
+				const head = await this.deps.flow.head(graphId, fold.node_id);
+				if (!head.ok) return this.syncFailed(graphId, `flow ${head.reason}`);
+				if (compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
+				through = head.value?.node_seq ?? 0;
+			}
+			const after = through;
+			const sent = await this.deps.flow.publish(fold.records.filter((record) => record.node_seq > after));
+			if (!sent.ok) {
+				this.published.delete(key);
+				return this.syncFailed(graphId, `flow ${sent.reason}`);
+			}
+			this.published.set(key, Math.max(after, mine.node_seq));
+		}
+		this.failed.delete(graphId);
+		const fresh = new Set(appended.value);
+		const spans = [...folds.values()].flatMap((fold) => attemptSpans(fold, fresh));
+		// Telemetry is best effort: a lost span never fails or delays the record.
+		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
+	}
+
+	private divergence(graphId: string, nodeId: string, store: "ledger" | "flow"): void {
+		const key = `${store}\0${graphId}\0${nodeId}`;
+		if (this.alerted.has(key)) return;
+		this.alerted.add(key);
+		this.counts.diverged += 1;
+		this.deps.alert(graphId, nodeId, store);
+	}
+
+	/**
+	 * Each node's state from its history, and whether the ledger and the flow agree with it; a lagging node is queued to
+	 * be recorded again. Rejects when the history cannot be read.
+	 */
+	async report(graphId: string): Promise<GpcReport> {
+		const history = await this.deps.history(graphId);
+		const folds = foldGraph(graphId, history.transitions, await this.resolve(graphId, history.transitions));
+		const heads = await this.deps.ledger.heads(graphId);
+		const nodes: GpcNodeReport[] = [];
+		for (const fold of [...folds.values()].sort((a, b) => a.node_id.localeCompare(b.node_id))) {
+			const mine: GpcHead = { node_seq: fold.records.length, state: fold.state };
+			const ledger = compareHead(mine, heads.ok ? (heads.value.get(fold.node_id) ?? null) : "unavailable");
+			let flowHead: GpcStoreReading = "unavailable";
+			if (this.deps.flow !== null) {
+				const read = await this.deps.flow.head(graphId, fold.node_id);
+				if (read.ok) flowHead = read.value;
+			}
+			const flow = compareHead(mine, flowHead);
+			if (ledger === "lagging" || flow === "lagging") {
+				this.published.delete(`${graphId}\0${fold.node_id}`);
+				this.noteStored(graphId);
+			}
+			nodes.push({ node_id: fold.node_id, state: fold.state, hold_origin: fold.hold_origin, node_seq: fold.records.length, refusals: fold.refusals, ledger, flow, agreement: worstAgreement([ledger, flow]) });
+		}
+		return { graph_id: graphId, mode: this.deps.mode, truncated: history.truncated, agreement: worstAgreement(nodes.map((node) => node.agreement)), nodes };
+	}
+}

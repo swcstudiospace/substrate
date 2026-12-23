@@ -6,6 +6,8 @@
  * get MCP. Same code underneath.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
+import { KERNEL_VERSION } from "@continuum/kernel";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -32,6 +34,12 @@ import {
 	type RecallPrefetchResult,
 	type ServedTokenTool,
 } from "@substrate/observability";
+import { createTraceExporter } from "./observe.ts";
+import { createGpcFlow } from "./gpc/flow.ts";
+import { judgeTransition } from "./gpc/gate.ts";
+import { createGpcLedger } from "./gpc/ledger.ts";
+import { type GpcTransition, transitionFromPayload } from "./gpc/machine.ts";
+import { GpcRuntime } from "./gpc/runtime.ts";
 import { CORRELATION_ID_PATTERN } from "./loop-event.ts";
 import { DEVNET_GENESIS_HASH } from "./anchor.ts";
 import { composeBriefSections, readWarehouseSnapshot, WAREHOUSE_BRIEF_CAP_MS, type BriefOptions, type BriefRequest, type BriefSource, type WarehouseBriefSnapshot } from "./brief.ts";
@@ -2161,6 +2169,8 @@ export class Substrate {
 	private readonly databendFetch: FetchLike;
 	/** The Databend warehouse client (ADR 0016): null-configured without `DATABEND_URL`, when every call answers `not-configured` and sends nothing. */
 	private readonly databendClient: DatabendClient;
+	/** The Graph Phase Continuum (ADR 0028); null while SUBSTRATE_GPC is off. */
+	private readonly continuum: GpcRuntime | null;
 	/** The Wave B Anda wiring (the F2/F3/Feature B service call sites, `anda/wiring.ts`); null when no Anda feature is on. */
 	private readonly andaWiring: AndaWiring | null;
 	/** MF21 memory receipts: the wiring the governance gate is handed, undefined while `SUBSTRATE_MEMORY_RECEIPTS` is off. */
@@ -2619,6 +2629,7 @@ export class Substrate {
 		this.andaFetch = gatedFetch(this.planes.gate("anda"), stores?.andaFetch ?? fetch, andaOp);
 		this.databendFetch = gatedFetch(this.planes.gate("databend"), stores?.databendFetch ?? fetch, databendOp);
 		this.databendClient = createDatabendClient(config.databend, { fetch: this.databendFetch });
+		this.continuum = this.buildContinuum();
 		// Shadow and enforce both construct a live client; off (or no Anda URL) keeps the null-configured
 		// client, which sends nothing at all. A per-feature mode on its own constructs it too: the Wave B
 		// wiring gates each feature's reach itself, so a feature promoted alone still has its client.
@@ -4039,6 +4050,69 @@ export class Substrate {
 	 * as `stored: false` and is left to the caller to act on or ignore.
 	 */
 	async emit(input: EventInput, options: EmitOptions = {}): Promise<EmitResult> {
+		const continuum = this.continuum;
+		const judged = continuum?.mode === "enforce" ? judgeTransition(input) : null;
+		if (continuum === null || judged === null) return this.emitUngated(input, options);
+		if ("problem" in judged) return { event: judged.event, stored: false, error: judged.problem };
+		// ADR 0028: the check and the append share the graph's turn, so two writers cannot both pass on the same state.
+		return continuum.turn(judged.graphId, async () => {
+			const refused = await continuum.refusal(judged.graphId, [judged.candidate]);
+			if (refused !== null) return { event: judged.event, stored: false, error: `continuum: ${refused.code}: ${refused.detail}` };
+			return this.emitUngated(input, options);
+		});
+	}
+
+	private buildContinuum(): GpcRuntime | null {
+		const settings = this.config.gpc;
+		if (settings.langfuseProblem !== null) process.stderr.write(`[substrate] langfuse export off: ${settings.langfuseProblem}\n`);
+		if (settings.mode === "off") return null;
+		const exporter = settings.langfuse === null ? null : createTraceExporter(settings.langfuse, { serviceName: "substrate-gpc", serviceVersion: KERNEL_VERSION, serviceInstanceId: hostname() });
+		const runtime = new GpcRuntime({
+			mode: settings.mode,
+			history: async (graphId) => {
+				const { events, truncated } = await this.ledgerRowsPaged({ graph_id: graphId }, Substrate.CONTINUUM_PAGES);
+				return { transitions: events.flatMap((event) => transitionFromPayload(event.payload) ?? []), truncated };
+			},
+			receiptEvents: async (ids) => {
+				if (this.greptime === null) throw new Error("the ledger is not configured");
+				const rows = await this.greptime.eventsByIds(ids, true);
+				return rows.map((row) => rowToEvent(row)).map((event) => ({ id: event.id, graph_id: event.graph_id, action: typeof event.payload?.["action"] === "string" ? event.payload["action"] : null }));
+			},
+			// The required record writes to the local warehouse only, never a hosted read copy.
+			ledger: createGpcLedger(createDatabendClient(this.config.databend, { fetch: this.databendFetch }), this.config.databend?.database),
+			flow: this.config.fabricDataplane.nats === "off" ? null : createGpcFlow(() => this.natsPlane),
+			exportSpans: exporter === null ? undefined : (spans) => exporter.exportSpans(spans),
+			log: (line) => process.stderr.write(`[substrate] ${line}\n`),
+			alert: (graphId, nodeId, store) => {
+				process.stderr.write(`[substrate] continuum: node ${nodeId} of graph ${graphId} has diverged in the ${store}\n`);
+				void this.emit({ surface: "substrate", kind: "warning", summary: `continuum: node ${nodeId} diverged in the ${store}`, session_id: `continuum:${graphId}`, graph_id: graphId, payload: { action: "continuum.diverged", node_id: nodeId, store } }).catch(() => {});
+			},
+		});
+		runtime.start();
+		return runtime;
+	}
+
+	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. A read. */
+	async graphContinuum(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
+		if (this.continuum === null) return { status: 503, body: { ok: false, error: "continuum.disabled", problem: "the Graph Phase Continuum is off: set SUBSTRATE_GPC=shadow or enforce" } };
+		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "graph_id is required" } };
+		const gate = await this.scopedGraphRefusal("graph_continuum", callerSurface, input.graph_id);
+		if (gate !== null) return { status: 403, body: gate.body };
+		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
+		try {
+			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId)), runtime: this.continuum.stats() } };
+		} catch (cause) {
+			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };
+		}
+	}
+
+	/** Stops the retry timer and waits for queued records. */
+	async stopContinuum(): Promise<void> {
+		this.continuum?.stop();
+		await this.continuum?.idle();
+	}
+
+	private async emitUngated(input: EventInput, options: EmitOptions): Promise<EmitResult> {
 		// phase-G13:begin
 		if (options.gate === true && this.config.eventGate !== "off") {
 			const refused = await this.eventGate(input);
@@ -4103,6 +4177,7 @@ export class Substrate {
 	/** What follows an append, for a single emit and for each event of a batch alike: planning ingest, the docs canary, the wake-up hint, anchor formation and the loop checkpoint. */
 	private afterAppend(input: EventInput, result: EmitResult): void {
 		this.planningEvent(input);
+		if (result.stored) this.noteContinuum(result.event);
 		if (result.stored) this.noteDocsCanary(result.event);
 		if (result.stored) this.publishHint(result.event);
 		if (result.stored) this.noteAnchorFormation(result.event);
@@ -4674,19 +4749,21 @@ export class Substrate {
 
 	// phase-J1:begin
 	private static readonly LOOP_HEALTH_PAGE = 5;
+	/** The most ledger pages one continuum fold reads; beyond it the graph's history is reported truncated. */
+	private static readonly CONTINUUM_PAGES = 40;
 
 	/** Every event of a graph, oldest first, read in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when the graph holds more. */
 	private async graphLedgerRows(graphId: string): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
 		return this.ledgerRowsPaged({ graph_id: normalizeIdentifier(graphId) ?? graphId });
 	}
 
-	/** Every event matching a column filter, oldest first, in keyset pages (at most five of {@link MAX_QUERY_LIMIT}); `truncated` when there are more. */
-	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
+	/** Every event matching a column filter, oldest first, in keyset pages (at most `pages` of {@link MAX_QUERY_LIMIT}); `truncated` when there are more. */
+	private async ledgerRowsPaged(match: Partial<Record<QueryableColumn, string>>, pages: number = Substrate.LOOP_HEALTH_PAGE): Promise<{ events: SubstrateEvent[]; truncated: boolean }> {
 		const greptime = this.greptime;
 		if (greptime === null) throw new Error("the ledger is not configured");
 		const events: SubstrateEvent[] = [];
 		let after: { ts: string; id: string } | undefined;
-		for (let page = 0; page < Substrate.LOOP_HEALTH_PAGE; page++) {
+		for (let page = 0; page < pages; page++) {
 			const rows = await greptime.queryEvents({ match, order: "asc", limit: MAX_QUERY_LIMIT, includePayload: true, ...(after === undefined ? {} : { after }) });
 			for (const row of rows) events.push(rowToEvent(row));
 			if (rows.length < MAX_QUERY_LIMIT) return { events, truncated: false };
@@ -5871,7 +5948,35 @@ export class Substrate {
 		const sessions = inputs.map((input) => normalizeIdentifier(input?.session_id));
 		const turnKeys = [...new Set(sessions.map((session) => session ?? `${KEY_TURN_PREFIX}${batchKey}`))].sort();
 		const run = () => this.appendBatch(greptime, inputs, sessions, batchKey);
-		return turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run)();
+		const inSessions = turnKeys.reduceRight<() => Promise<EmitBatchResult>>((next, key) => () => this.withSessionTurn(key, next), run);
+		return this.continuumGatedBatch(inputs, inSessions);
+	}
+
+	/** ADR 0028 enforce: every transition of the batch is checked, per graph and in order, before any of it is written. */
+	private async continuumGatedBatch(inputs: readonly EventInput[], write: () => Promise<EmitBatchResult>): Promise<EmitBatchResult> {
+		const continuum = this.continuum;
+		if (continuum?.mode !== "enforce") return write();
+		const byGraph = new Map<string, Array<{ index: number; candidate: GpcTransition }>>();
+		for (const [index, input] of inputs.entries()) {
+			// An input the door refuses is left to appendBatch, which writes nothing of a batch holding one.
+			const judged = judgeTransition(input);
+			if (judged === null) continue;
+			if ("problem" in judged) return { ok: false, error: "event-batch.refused", problem: `event ${index}: ${judged.problem}; nothing was written`, failed_index: index };
+			const items = byGraph.get(judged.graphId);
+			if (items === undefined) byGraph.set(judged.graphId, [{ index, candidate: judged.candidate }]);
+			else items.push({ index, candidate: judged.candidate });
+		}
+		if (byGraph.size === 0) return write();
+		const checked = async (): Promise<EmitBatchResult> => {
+			for (const [graphId, items] of byGraph) {
+				const refused = await continuum.refusal(graphId, items.map((item) => item.candidate));
+				if (refused === null) continue;
+				const index = items[refused.index]?.index ?? 0;
+				return { ok: false, error: "event-batch.refused", problem: `event ${index}: continuum: ${refused.code}: ${refused.detail}; nothing was written`, failed_index: index };
+			}
+			return write();
+		};
+		return [...byGraph.keys()].sort().reduceRight<() => Promise<EmitBatchResult>>((next, graphId) => () => continuum.turn(graphId, next), checked)();
 	}
 
 	private async appendBatch(greptime: GreptimeClient, inputs: readonly EventInput[], sessions: ReadonlyArray<string | null>, batchKey: string): Promise<EmitBatchResult> {
@@ -8856,8 +8961,14 @@ export class Substrate {
 		if (delivery === "delivered") {
 			this.noteDocsCanary(event);
 			this.publishHint(event);
+			this.noteContinuum(event);
 		}
 		return delivery;
+	}
+
+	/** A stored transition is recorded by the continuum, however it landed. */
+	private noteContinuum(event: SubstrateEvent): void {
+		if (typeof event.graph_id === "string" && event.payload?.["action"] === "loop.transition") this.continuum?.noteStored(event.graph_id);
 	}
 
 	/** The ledger write for one parked event: the attempt `deliverBufferedEvent` reports on. */

@@ -93,6 +93,8 @@ export interface NatsPort {
 	publish(message: { subject: string; payload: string; msgId: string }): Promise<void>;
 	/** Fetches up to `batch` messages from the durable pull consumer, waiting at most `expiresMs` on the server. */
 	pull(consumer: string, batch: number, expiresMs: number): Promise<NatsDelivery[]>;
+	/** The newest stored message on a literal subject, or null when the stream holds none. */
+	lastOnSubject(subject: string): Promise<string | null>;
 	/** Confirms the broker and the FABRIC stream answer. */
 	probe(): Promise<void>;
 	close(): Promise<void>;
@@ -281,6 +283,16 @@ export class NatsPlane {
 		return { ok: false, outcome: "failed", reason: result.reason };
 	}
 
+	/** The newest message on `subject`: the flow's head for one aggregate. Off never touches the port; broker trouble answers `failed`, never an empty head. */
+	async lastOnSubject(subject: string): Promise<{ ok: true; value: string | null } | { ok: false; reason: NatsFailure | "off" }> {
+		assertFabricSubject(subject);
+		if (this.mode === "off") {
+			this.skipped += 1;
+			return { ok: false, reason: "off" };
+		}
+		return this.call(() => this.port.lastOnSubject(subject), this.deadlineMs);
+	}
+
 	/** Probes the broker. Off never touches the port. */
 	async probe(): Promise<ProbeResult> {
 		if (this.mode === "off") return { ok: false, outcome: "skipped", reason: "off" };
@@ -423,6 +435,10 @@ export async function connectNatsPort(options: {
 				});
 			}
 			return deliveries;
+		},
+		lastOnSubject: async (subject) => {
+			const stored = await jsm.streams.getMessage(FABRIC_STREAM, { last_by_subj: subject });
+			return stored === null ? null : stored.string();
 		},
 		probe: async () => {
 			await jsm.streams.info(FABRIC_STREAM);

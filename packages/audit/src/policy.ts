@@ -146,6 +146,7 @@ export const FAIL_OPEN_TOOLS: ReadonlySet<string> = new Set([
 	"events_query",
 	"events_verify",
 	"graph_get",
+	"graph_continuum",
 	"coord_handoff_verify",
 	"coord_handoff_list",
 	"coord_drift_scan",
