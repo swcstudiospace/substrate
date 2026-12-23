@@ -59,6 +59,7 @@ describe("auditMode", () => {
 			"warehouse_search",
 			"warehouse_coverage",
 			"checkpoint_verify",
+			"graph_continuum",
 			"memory_verify",
 			"session_rollback_plan",
 			"planning_status",

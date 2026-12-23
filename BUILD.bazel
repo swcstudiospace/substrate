@@ -59,6 +59,7 @@ _BUN_SUITES_GREEN = [
     ("packages/worktree-snapshot", "bun_test_worktree_snapshot"),
     ("packages/fleet", "bun_test_fleet"),
     ("packages/corpus", "bun_test_corpus"),
+    ("packages/continuum-kernel", "bun_test_continuum_kernel"),
     ("packages/graph", "bun_test_graph"),
     ("infra", "bun_test_infra"),
 ]

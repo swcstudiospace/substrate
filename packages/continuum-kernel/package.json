@@ -1,0 +1,14 @@
+{
+  "name": "@continuum/kernel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Graph Phase Continuum kernel (SPEC 1.0.0): the phase and dispatch machines, vendored from the estate kernel (ADR 0028)",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "xstate": "5.33.5"
+  }
+}

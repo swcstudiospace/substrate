@@ -218,6 +218,7 @@ export const MCP_TOOL_POLICY: Readonly<Record<string, Declaration>> = {
 	// phase-F21:begin
 	graph_resume: GATED("graphResume: the graph's repository must be granted (scopedGraphRefusal); ids, states, phases and transition numbers only"),
 	// phase-F21:end
+	graph_continuum: GATED("graphContinuum: the graph's repository must be granted (scopedGraphRefusal); node ids, kernel states, refused transitions and store agreement only"),
 	// phase-F22:begin
 	fsm_contract_publish: GATED("fsmContractPublish: operator-only, refused before anything is stored"),
 	fsm_contract_status: GATED("fsmContractStatus: ids, digests and counts of a table the operator named or bound; no repository content"),
