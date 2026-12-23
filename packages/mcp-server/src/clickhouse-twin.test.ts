@@ -45,6 +45,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP INDEX idx_intent"], down: ["ALTER TABLE substrate_recall_events DROP COLUMN intent"] }])).toContain("dropped index must be re-added by the down");
 		expect(migrationProblem([{ id: "0002-dropidx", phase: "contract", up: [`ALTER TABLE ${RECALL_EVENTS_TABLE} DROP INDEX idx_intent`], down: [idxUp] }])).toBeNull();
 		expect(migrationProblem([{ id: "0002-droptab", phase: "contract", up: [`DROP TABLE substrate_inv`], down: [`ALTER TABLE substrate_inv ADD COLUMN x String`] }])).toContain("dropped table must be re-created by the down");
+		expect(migrationProblem([{ id: "0002-droptab2", phase: "contract", up: [`DROP TABLE substrate_inv`], down: [`CREATE TABLE substrate_inv (other String)`] }])).toContain("a dropped table must be re-created by the down");
 	});
 	test("a multi-clause ALTER in a contract up or any down is refused, and every clause is checked", () => {
 		expect(migrationProblem([{ id: "0002-multi", phase: "contract", up: ["ALTER TABLE substrate_recall_events DROP COLUMN a, DROP COLUMN b"], down: ["ALTER TABLE substrate_recall_events ADD COLUMN a String"] }])).not.toBeNull();
@@ -73,8 +74,9 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 (LIVE_URL ? describe : describe.skip)("ClickHouse live twin", () => {
 	const database = `ut_xfd_${Date.now().toString(36)}_${process.pid.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-	// Identifiers cannot be bound parameters in ClickHouse DDL: the table SQL below is literal, and this generated name is asserted a plain identifier before the two CREATE/DROP DATABASE statements that interpolate it.
-	if (!/^[a-z0-9_]+$/.test(database)) throw new Error("scratch database name is not a plain identifier");
+	// Identifiers cannot be bound parameters in ClickHouse DDL, so every interpolated identifier goes through this one checked quoting helper.
+	const quoteIdentifier = (name: string): string => { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`not a plain identifier: ${name}`); return `\`${name}\``; };
+	const scratchDatabase = quoteIdentifier(database);
 	const url = LIVE_URL ?? "";
 	/** The operator's hand: raw statements the plane client refuses to send. */
 	const operator = async (sql: string, db = database): Promise<string> => {
@@ -93,10 +95,10 @@ describe("ClickHouse migrations (XFD-64)", () => {
 
 	beforeAll(async () => {
 		defined(LIVE_URL, "SUBSTRATE_TEST_CLICKHOUSE_URL");
-		await operator(`CREATE DATABASE ${database}`, "default");
+		await operator(`CREATE DATABASE ${scratchDatabase}`, "default");
 	});
 	afterAll(async () => {
-		await operator(`DROP DATABASE IF EXISTS ${database}`, "default");
+		await operator(`DROP DATABASE IF EXISTS ${scratchDatabase}`, "default");
 	});
 
 	/** The client guard refuses DDL before sending; behind it, the query path's `readonly=1` makes the server refuse too. */
@@ -105,7 +107,7 @@ describe("ClickHouse migrations (XFD-64)", () => {
 			await expect(plane.query(sql)).rejects.toThrow("SELECT or WITH");
 			await expect(port.query(sql, {}, { maxResultRows: 1, maxExecutionSeconds: 1 })).rejects.toThrow("clickhouse http");
 		}
-		expect(await plane.query("SELECT count() AS n FROM substrate_recall_events")).toMatchObject({ ok: true });
+		expect(await plane.query(`SELECT count() AS n FROM ${quoteIdentifier(RECALL_EVENTS_TABLE)}`)).toMatchObject({ ok: true });
 	};
 
 	test("XFD-64: each pair applied then rolled back returns the schema byte for byte, rows kept, with the read-only guard holding", async () => {

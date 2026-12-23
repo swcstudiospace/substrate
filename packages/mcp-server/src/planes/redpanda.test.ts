@@ -211,6 +211,16 @@ describe("live adapter and start", () => {
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => (url.includes("/records") ? Response.json(rows) : Response.json({ base_uri: "http://127.0.0.1:8082/i" }))) as unknown as typeof fetch);
 		expect((await port.poll("g", ["fabric-x"], 10, 100)).map((r) => [r.value, r.dedupeKey])).toEqual([["", "fabric-x/0/0"], ["", "fabric-x/0/1"]]);
 	});
+	test("a malformed row in a 200 array is skipped, not a poison poll", async () => {
+		let creates = 0;
+		const port = createRedpandaPort("http://127.0.0.1:8082", (async (url: string) => {
+			if (url.endsWith("/consumers/g")) { creates += 1; return Response.json({ base_uri: "http://127.0.0.1:8082/consumers/g/instances/i1" }); }
+			if (url.includes("/records")) return Response.json([null, 42, "x", { topic: "fabric-x", partition: 0, offset: 3, key: "k", value: { dedupe_key: "d3", body: "b" } }]);
+			return new Response(null, { status: 204 });
+		}) as unknown as typeof fetch);
+		expect((await port.poll("g", ["fabric-x"], 10, 100)).map((r) => r.offset)).toEqual([3]);
+		expect(creates).toBe(1);
+	});
 	test("a record refused inside a 200 reply is a failed produce", async () => {
 		const port = createRedpandaPort("http://127.0.0.1:8082", (async () => Response.json({ offsets: [{ partition: 0, error_code: 3, offset: -1 }] })) as unknown as typeof fetch);
 		await expect(port.produce("fabric-x", [{ key: "k", value: "b", dedupeKey: "d" }])).rejects.toThrow("kafka error 3");

@@ -99,7 +99,7 @@ export function migrationProblem(migrations: readonly ClickHouseMigration[]): st
 			for (const dropped of columnsOf(s, "DROP")) if (!down.some((d) => TARGET.exec(d)?.[1] === target && columnsOf(d, "ADD").includes(dropped))) return `${id}: a dropped column must be re-added by the down`;
 			for (const added of columnsOf(s, "ADD")) if (!down.some((d) => TARGET.exec(d)?.[1] === target && columnsOf(d, "DROP").includes(added))) return `${id}: an added column must be dropped by the down`;
 			if (/^CREATE TABLE\b/i.test(s) && !down.some((d) => /^DROP TABLE\b/i.test(d) && TARGET.exec(d)?.[1] === target)) return `${id}: a created table must be dropped by the down`;
-			if (/^DROP TABLE\b/i.test(s) && !down.some((d) => /^CREATE TABLE\b/i.test(d) && TARGET.exec(d)?.[1] === target)) return `${id}: a dropped table must be re-created by the down`;
+			if (/^DROP TABLE\b/i.test(s)) return `${id}: a dropped table must be re-created by the down with its exact original schema, which a DROP statement cannot prove`;
 			for (const addedIndex of indexesOf(s, "ADD")) if (!down.some((d) => indexesOf(d, "DROP").includes(addedIndex) && TARGET.exec(d)?.[1] === target)) return `${id}: an added index must be dropped by the down`;
 			for (const droppedIndex of indexesOf(s, "DROP")) if (!down.some((d) => indexesOf(d, "ADD").includes(droppedIndex) && TARGET.exec(d)?.[1] === target)) return `${id}: a dropped index must be re-added by the down`;
 			for (const addedProjection of projectionsOf(s, "ADD")) if (!down.some((d) => projectionsOf(d, "DROP").includes(addedProjection) && TARGET.exec(d)?.[1] === target)) return `${id}: an added projection must be dropped by the down`;

@@ -279,7 +279,7 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 				const rows = (await json(await http(`${instance.base}/records?timeout=${Math.floor(timeoutMs)}&max_bytes=1048576`, { headers: { accept: KAFKA_JSON } }))) as { topic: string; partition: number; offset: number; key: string; value: { dedupe_key?: string; body?: string } | null }[];
 				if (!Array.isArray(rows)) throw Object.assign(new SyntaxError("redpanda records reply is not a JSON array"), { redpandaBodyParse: true });
 				// A record some other producer wrote has no envelope: it is passed on empty for the handler to skip, never thrown on, or it would block the topic.
-				{ const seen = new Set(instance.held.map(recordKey)); for (const r of rows) { const rec = { topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` }; if (!seen.has(recordKey(rec))) { instance.held.push(rec); seen.add(recordKey(rec)); } } }
+				{ const seen = new Set(instance.held.map(recordKey)); for (const r of rows) { if (r === null || typeof r !== "object" || Array.isArray(r)) continue; const rec = { topic: r.topic, partition: r.partition, offset: r.offset, key: r.key, value: r.value?.body ?? "", dedupeKey: r.value?.dedupe_key ?? `${r.topic}/${r.partition}/${r.offset}` }; if (!seen.has(recordKey(rec))) { instance.held.push(rec); seen.add(recordKey(rec)); } } }
 				return take();
 			} catch (cause) {
 				// A forgotten instance is replaced (carrying held); a 4xx other than 404 keeps the instance for a retry on it.
