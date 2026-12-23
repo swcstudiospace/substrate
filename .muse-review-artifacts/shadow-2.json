@@ -1,19 +1,19 @@
 {
-  "briefHash": "2efea52025ddd32dadf088f9ec0f154c4609d0ef267e6db33f2e70060a4b8f8c",
+  "briefHash": "db9e3fa1735f8da482c00328b8a5da3f0bb943a33be98bfc09e946c2f76bd009",
   "verdict": {
-    "briefHash": "2efea52025ddd32dadf088f9ec0f154c4609d0ef267e6db33f2e70060a4b8f8c",
+    "briefHash": "db9e3fa1735f8da482c00328b8a5da3f0bb943a33be98bfc09e946c2f76bd009",
     "repo": "swcstudiospace/substrate",
     "pr": 381,
-    "headSha": "6674f95cbc461876e1ba211304523d925f869efd",
+    "headSha": "daf89274c4de67bb83aa49a91ab1d72345ba46e7",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,7 +22,29 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/substrate",
+        "pr": 381,
+        "headSha": "daf89274c4de67bb83aa49a91ab1d72345ba46e7",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/planning/steering.ts"
+        },
+        "title": "Steering read-back lets any process close due directives it never held, but a truncated page that names no advancing cursor resets the walk to the oldest page on every interval. A persistently malform",
+        "body": "Steering read-back lets any process close due directives it never held, but a truncated page that names no advancing cursor resets the walk to the oldest page on every interval. A persistently malformed/unreadable head page therefore indefinitely strands later due directives past the first 100 open rows, and `cursorAfter` treating a purely disjoint ahead-of-cursor page as compliant means a sink that skips rows between the previous cursor and the last returned row can silently skip stranded directives while reporting progress.\n\nChain: 1) Attacker who can enqueue/open many directives (or influence log/sink ordering) fills the oldest read-back page with held/not-yet-due or malformed rows and creates a due directive beyond STEERING_READ_BACK_LIMIT that the expiring process never restored (boot restore failed or queued by a stopped process). 2) expireStale reads one page per min(10m,TTL) interval; applyReadBack->cursorAfter sees no cursor > previous (all malformed, or sink re-offers head) and resets readBackCursor=null with READ_BACK_NO_CURSOR. 3) Every later pass re-reads the same head page and never reaches the stranded due directive, so it is never closed as timeout/declined at its deadline and remains open in the durable log indefinitely. 4) Combined with a disjoint ahead jump (no re-offered row to trigger the <=previous guard), cursorAfter accepts the last entry as next cursor, so rows omitted between previous cursor and that entry are skipped without error, again leaving due directives stranded while reports show progress, defeating the acknowledgement deadline this change adds.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: steering.ts applyReadBack/cursorAfter code plus durable tests pinning no-cursor restart and head-page malformed rows; no deterministic D-ref this round\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -57,12 +79,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1798018590990,
-    "signature": "244532afac38c4900dbb14f154603f0ced33a78b880f03044e9f5a42c7c80737"
+    "synthesisAt": 1798018928686,
+    "signature": "396600300839aa51f5c4dc07168ae7373acaaabdf5b62a1130a5ac69d47e32b6"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +203,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 3,
-    "openNits": 0,
-    "minorDeduction": 1.5,
+    "openMajors": 1,
+    "openMinors": 2,
+    "openNits": 1,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -210,19 +232,19 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/mcp-server/src/planning/steering.ts|security|Steering read-back lets any process close due directives it never held, but a truncated page that names no advancing cur"
+    ],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering.ts|correctness|Throttle guard 'if (last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) re",
-      "packages/mcp-server/src/planning/steering.ts|correctness|applyReadBack calls doRestore on filtered entries under the lock, but doRestore also loads entries that are due; doExpir",
-      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter requires entryQueuedAtMs(entry)!==null in addition to a well-formed id and createdAtMs, so a page whose last",
-      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter returns the last cursor-valid entry in returned order, but only rejects it when it is <= previous. If a sink",
-      "packages/mcp-server/src/planning/steering.ts|correctness|fetchReadBack reserves lastReadBackMs=nowMs before the await but captures readBackCursor outside the lock, while a concu",
-      "packages/mcp-server/src/planning/steering.ts|runtime|expireWithReadBack fetches outside the lock using this.readBackCursor captured at fetch start, but fetchReadBack sets la"
+      "packages/mcp-server/src/planning/steering.ts|correctness|The doc comment on STEERING_READ_BACK_INTERVAL_MS says a directive this process never loaded is closed at most one inter",
+      "packages/mcp-server/src/planning/steering.ts|correctness|doExpireStale now adds `record.queuedAtMs >= 0` to the due test. This silently changes behavior for any queued in-memory",
+      "packages/mcp-server/src/planning/steering.ts|pattern-consistency|The doc comments for STEERING_READ_BACK_LIMIT and the read-back say the page is read and parsed under the inbox lock. Th",
+      "packages/mcp-server/src/planning/steering.ts|security|The new read-back treats any still-open row in the durable steering log as authoritative: applyReadBack offers due, not-"
     ]
   },
   "perLens": [
@@ -249,9 +271,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -263,7 +285,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-381-6674f95cbc46",
+    "runId": "ci-swcstudiospace/substrate-381-daf89274c4de",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

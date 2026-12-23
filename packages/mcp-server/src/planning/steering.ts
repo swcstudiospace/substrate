@@ -100,14 +100,17 @@ export const STEERING_EXPIRY_SWEEP_BOUNDS_S = { min: 1, max: 3_600 } as const;
 export const STEERING_EXPIRY_BATCH = 100;
 /**
  * The most still-open directives one read-back takes from the durable log, oldest first, before the pass closes what is due.
- * The page is read and parsed under the inbox lock, so it is held to the expiry batch: one pass never reads, restores, or
- * closes more than {@link STEERING_EXPIRY_BATCH} directives. A longer log is walked one page per pass.
+ * The fetch runs outside the inbox lock; only applying the fetched page (parsing and restoring it) runs under it, so it is
+ * held to the expiry batch: one pass never restores or closes more than {@link STEERING_EXPIRY_BATCH} directives. A longer
+ * log is walked one page per read-back interval.
  */
 export const STEERING_READ_BACK_LIMIT = STEERING_EXPIRY_BATCH;
 /**
  * The longest an expiry pass goes without reading the durable log back (capped at the TTL). Passes in between close
  * only what the inbox holds, so the steady-state sweep costs no database round trip; a directive this process never
- * loaded is closed at most this long after its deadline (its audited time is still the deadline).
+ * loaded on the first page of the walk is closed at most this long after its deadline, but one N pages deep waits
+ * roughly N intervals after its deadline, because each page of the walk is paced by this interval (its audited time
+ * is still the deadline).
  */
 export const STEERING_READ_BACK_INTERVAL_MS = 10 * 60_000;
 /** The failure code a sink built without a read port answers a read with (`steering-store.ts`): nothing to read back, not a failure. */
@@ -387,7 +390,7 @@ export interface SteeringExpiryReport {
 	failed: SteeringExpiryFailure[];
 	/** Due but not attempted this pass, because of the batch bound or an audit outage that ended the pass. */
 	deferred: number;
-	/** True when this pass's read-back of the durable log hit {@link STEERING_READ_BACK_LIMIT}: one page was read, and the next pass reads the page after it. */
+	/** True when this pass's read-back of the durable log hit {@link STEERING_READ_BACK_LIMIT}: one page was read, and the next read-back (one interval later) reads the page after it. */
 	readBackTruncated: boolean;
 	/**
 	 * The read-back's failure code when the durable log could not be read, else null. The pass still closes what the
@@ -732,7 +735,7 @@ export class SteeringInbox {
 		for (const record of this.records.values()) {
 			if (record.state !== "queued") continue;
 			report.checked += 1;
-			if (ttlMs !== null && record.queuedAtMs >= 0 && nowMs - record.queuedAtMs >= ttlMs) due.push(record);
+			if (ttlMs !== null && nowMs - record.queuedAtMs >= ttlMs) due.push(record);
 		}
 		if (ttlMs === null) return report;
 		due.sort((a, b) => a.queuedAtMs - b.queuedAtMs || compareText(a.directive.id, b.directive.id));
@@ -779,14 +782,15 @@ export class SteeringInbox {
 	}
 
 	/**
-	 * Restores the durable log's open directives that are past their deadline and that this inbox does not already hold,
-	 * through the sink's optional read port, and answers whether the page was cut short at {@link STEERING_READ_BACK_LIMIT}
+	 * Fetches the durable log's open directives through the sink's optional read port, outside the inbox lock; the fetched
+	 * page is parsed and applied under the lock by `applyReadBack`, which restores only the entries past their deadline
+	 * that this inbox does not already hold. Answers whether the page was cut short at {@link STEERING_READ_BACK_LIMIT}
 	 * and the read's failure code, if any. Never audits, never throws.
 	 * Entries whose directive this inbox already holds are dropped before the restore, so a directive held here —
 	 * queued, delivered, or acknowledged — is never reset by the read-back. Entries not yet due are dropped too: the
 	 * read-back exists to close directives at their deadline, not to take over one another process may still serve.
 	 * The read runs at most once per {@link STEERING_READ_BACK_INTERVAL_MS} (capped at the TTL), so a pass in between
-	 * costs no round trip. A truncated page is reported, and the next pass reads the page after its last directive, so
+	 * costs no round trip. A truncated page is reported, and the next read-back (one interval later) reads the page after its last directive, so
 	 * open directives beyond a page of held ones are still reached; a complete read starts the next walk from the oldest.
 	 * A truncated page that names no cursor past the previous one answers {@link STEERING_READ_BACK_NO_CURSOR_CODE} and
 	 * restarts the walk from the oldest on the next read, so a stalled page cannot strand every directive beyond it forever.
