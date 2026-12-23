@@ -1,19 +1,19 @@
 {
-  "briefHash": "0072040e3cfa7aaf89446b22f3bef05f4472563d8be7fcf78575a10e34a93584",
+  "briefHash": "1bca9df97ce59f8d977ec1443bfc6cdc32e331c6de9448bb4a02f9dcd09f5f42",
   "verdict": {
-    "briefHash": "0072040e3cfa7aaf89446b22f3bef05f4472563d8be7fcf78575a10e34a93584",
+    "briefHash": "1bca9df97ce59f8d977ec1443bfc6cdc32e331c6de9448bb4a02f9dcd09f5f42",
     "repo": "swcstudiospace/substrate",
     "pr": 381,
-    "headSha": "481440af1bacd7835cb175177fa1df8a698a598a",
+    "headSha": "a576e9d0ffa4312f783a316fdd8d2309f6ef0df1",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,31 +22,7 @@
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/substrate",
-        "pr": 381,
-        "headSha": "481440af1bacd7835cb175177fa1df8a698a598a",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/planning/steering.ts",
-          "lineStart": 753,
-          "side": "RIGHT"
-        },
-        "title": "Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short cadence this turns the capped DB poll into a per-pass durable-log scan under at",
-        "body": "Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short cadence this turns the capped DB poll into a per-pass durable-log scan under attacker-controlled backlog growth.\n\nChain: 1) An authorized but malicious/compromised agent (or any principal able to enqueue steering directives) queues >STEERING_READ_BACK_LIMIT (100) open directives that remain queued/not-yet-acknowledged, filling the oldest page. 2) Each expireStale pass reads that page; because it is truncated and cursorAfter yields a strictly advancing cursor, readBackCursor becomes non-null. 3) The throttle guard only applies when after===null (no cursor); with a cursor set, every subsequent pass is exempt and performs another readOpenDirectives DB round-trip plus doRestore filtering under the single inbox lock, regardless of STEERING_READ_BACK_INTERVAL_MS/TTL cap. 4) The attacker keeps the backlog >100 (queueing more as earlier ones expire/get acked, or leaving held/not-due entries that are filtered out but still count toward truncation/cursor advance), so the walk never completes (readBackCursor never reset to null) and lastReadBackMs is updated without ever throttling the next page. 5) Result: the 60s-class expiry sweeper (SteeringExpirySweeper in steering-delivery.ts) now hits the durable log on every pass instead of at most once per min(10min,TTL), under the inbox lock, degrading/contending all steering enqueue/ack operations — a lock-held DB DoS the throttle was explicitly added to prevent, reachable only by composing the cursor-exemption with the truncated/held-page behaviour.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: incumbent shadow findings list truncated-page throttle bypass in steering.ts, and the test suite pins reads on consecutive passes (expireStale at T+TTL and T+TTL+1) when truncated, confirming the exemption is by design in code and tests\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -66,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -81,12 +57,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -185,17 +161,17 @@
         }
       ]
     },
-    "synthesisAt": 1798016756912,
-    "signature": "2cf9a7b3d74c6b44d1a64ee8244921f6f87d4927a00845497ba8743adb6ad310"
+    "synthesisAt": 1798017068971,
+    "signature": "c9ffe8e7a767131e0e6c65d4e8f32d97ca6feb0af99fba7e90cfa0bfe40d0514"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -205,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 4,
+    "openMajors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -234,21 +210,16 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "packages/mcp-server/src/planning/steering.ts|security|Truncated read-back pages bypass the throttle indefinitely, and combined with the sweeper running expireStale on a short"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "packages/mcp-server/src/planning/steering.ts|correctness|In readBackOpenDirectives the only try/catch wraps the sink call. Subsequent unvalidated-container accesses can throw an",
-      "packages/mcp-server/src/planning/steering.ts|correctness|cursorAfter returns null immediately when the last sound entry is at-or-before the previous cursor, without scanning ear",
-      "packages/mcp-server/src/planning/steering.ts|runtime|The throttle exemption for an in-progress walk (`after === null` check) means a truncated walk reads one page per expire",
-      "packages/mcp-server/src/planning/steering.ts|runtime|readBackOpenDirectives still sets lastReadBackMs on a successful truncated page that advances the cursor (this.lastReadB",
-      "packages/mcp-server/src/planning/steering.ts|security|SteeringExpirySweeper/SteeringInbox.readBackOpenDirectives + timestamped audit: a stranded due directive is closed audit",
-      "packages/mcp-server/src/planning/steering.ts|security|readBackOpenDirectives throttle-bypass on truncated advancing pages composed with audit-before-removal: truncated succes"
+      "packages/mcp-server/src/planning/steering.ts|correctness|When a truncated page has no cursor advance (every row malformed, or the sink ignores `after`), `readBackCursor` stays o",
+      "packages/mcp-server/src/planning/steering.ts|runtime|The read-back throttle is `nowMs >= last && nowMs - last < interval`. If the clock moves backwards (`nowMs < last`), the",
+      "packages/mcp-server/src/planning/steering.ts|security|No exploitable chain requiring driver-verifiable corroboration was identified in this diff beyond the already-reported t"
     ]
   },
   "perLens": [
@@ -275,9 +246,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -289,7 +260,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-381-481440af1bac",
+    "runId": "ci-swcstudiospace/substrate-381-a576e9d0ffa4",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

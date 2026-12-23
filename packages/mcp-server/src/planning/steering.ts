@@ -760,8 +760,8 @@ export class SteeringInbox {
 	 * The read runs at most once per {@link STEERING_READ_BACK_INTERVAL_MS} (capped at the TTL), so a pass in between
 	 * costs no round trip. A truncated page is reported, and the next pass reads the page after its last directive, so
 	 * open directives beyond a page of held ones are still reached; a complete read starts the next walk from the oldest.
-	 * A truncated page that names no cursor past the previous one keeps that cursor, answers {@link STEERING_READ_BACK_NO_CURSOR_CODE},
-	 * and is read again only after the interval.
+	 * A truncated page that names no cursor past the previous one answers {@link STEERING_READ_BACK_NO_CURSOR_CODE} and
+	 * restarts the walk from the oldest on the next read, so a stalled page cannot strand every directive beyond it forever.
 	 * A sink with no read port — or one built without a reader, which answers `READ_UNAVAILABLE` — has nothing to read
 	 * back. Any other failure, answered or thrown, is returned as its code (`UNKNOWN` unless a short upper-case identifier)
 	 * and waits out the interval like a complete read, so a failing sink is not queried on every pass; the caller still
@@ -774,7 +774,7 @@ export class SteeringInbox {
 		const last = this.lastReadBackMs;
 		// The interval paces every read-back — starting a walk, each next page of an in-progress walk, and a
 		// stalled walk alike — so a truncated or non-advancing page cannot turn the sweep into a read loop.
-		if (last !== null && nowMs >= last && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) return { truncated: false, errorCode: null };
+		if (last !== null && nowMs - last < Math.min(STEERING_READ_BACK_INTERVAL_MS, ttlMs)) return { truncated: false, errorCode: null };
 		let result: SteeringOpenReadResult;
 		try {
 			result = await read.call(this.deps.history, { limit: STEERING_READ_BACK_LIMIT, ...(after === null ? {} : { after }) });
@@ -823,10 +823,15 @@ export class SteeringInbox {
 			// The next pass reads after the furthest advancing entry of the page, so a malformed or older tail
 			// row does not send the walk back to the oldest and strand every directive after it. A page that
 			// names no cursor past the previous one — every entry is malformed, or the sink ignored `after` —
-			// keeps the previous cursor rather than restarting from the oldest, is reported, and waits out the
-			// interval like any other read, so the stalled page is not read again on every pass.
+			// resets the cursor (above), is reported, and waits out the interval like any other read, so the
+			// stalled page is not read again on every pass and the next walk starts from the oldest.
 			const next = cursorAfter(entries, after);
 			if (next === null) {
+				// Recovery: restart the walk from the oldest on the next read instead of keeping the
+				// previous cursor, which would re-read this same stalled page forever and strand every
+				// open directive beyond it. The restarted walk re-reads the earlier pages (idempotent)
+				// and can advance again once the stalled page's rows are gone or readable.
+				this.readBackCursor = null;
 				this.lastReadBackMs = nowMs;
 				return { truncated, errorCode: STEERING_READ_BACK_NO_CURSOR_CODE };
 			}

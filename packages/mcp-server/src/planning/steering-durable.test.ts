@@ -790,7 +790,7 @@ describe("acknowledgement deadline", () => {
 		expect(reads[1]).toEqual({ limit: STEERING_READ_BACK_LIMIT, after: { createdAtMs: 1_000, directiveId: "d-1" } });
 	});
 
-	test("a truncated page that names no cursor keeps the previous one, is reported, and is not re-read before the interval", async () => {
+	test("a truncated page that names no cursor restarts the walk from the oldest, is reported, and is not re-read before the interval", async () => {
 		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
 		const held = directive({ id: "d-1" });
 		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
@@ -813,10 +813,10 @@ describe("acknowledgement deadline", () => {
 		expect(reads).toHaveLength(2);
 		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
-		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
+		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT }]);
 	});
 
-	test("a sink that ignores the cursor is reported, and the walk does not fall back to the oldest", async () => {
+	test("a sink that ignores the cursor is reported, and the walk restarts from the oldest instead of stalling", async () => {
 		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
 		const held = directive({ id: "d-1" });
 		const history: SteeringHistorySink = {
@@ -833,10 +833,10 @@ describe("acknowledgement deadline", () => {
 		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
 		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
-		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
+		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT }]);
 	});
 
-	test("a truncated page ending before the previous cursor stalls instead of walking backwards", async () => {
+	test("a truncated page ending before the previous cursor restarts instead of walking backwards or stalling", async () => {
 		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
 		const held = directive({ id: "d-1" });
 		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
@@ -858,7 +858,52 @@ describe("acknowledgement deadline", () => {
 		expect(reads).toHaveLength(2);
 		await inbox.expireStale(T0 + 3 * TTL);
 		const cursor = { createdAtMs: 1_000, directiveId: "d-1" };
-		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }]);
+		expect(reads).toEqual([{ limit: STEERING_READ_BACK_LIMIT }, { limit: STEERING_READ_BACK_LIMIT, after: cursor }, { limit: STEERING_READ_BACK_LIMIT }]);
+	});
+
+	test("after a no-cursor stall the restarted walk reaches a due directive beyond the stalled page", async () => {
+		const reads: Array<{ limit: number; after?: { createdAtMs: number; directiveId: string } }> = [];
+		const held = directive({ id: "d-1" });
+		const answers: Array<{ entries: unknown[]; truncated: boolean }> = [
+			{ entries: [{ directive: held, queuedAtMs: T0 + TTL }], truncated: true },
+			{ entries: [{ directive: { id: "not a valid id" }, queuedAtMs: T0 }], truncated: true },
+			{ entries: [{ directive: held, queuedAtMs: T0 + TTL }], truncated: true },
+			{ entries: [{ directive: directive({ id: "d-2" }), queuedAtMs: T0 }], truncated: false },
+		];
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async (options): Promise<SteeringOpenReadResult> => {
+				reads.push(options);
+				return { ok: true, value: answers[reads.length - 1] ?? { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		await inbox.restore([{ directive: held, queuedAtMs: T0 + TTL }]);
+		expect(await inbox.expireStale(T0 + TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: null });
+		expect(await inbox.expireStale(T0 + 2 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: STEERING_READ_BACK_NO_CURSOR_CODE });
+		expect(await inbox.expireStale(T0 + 3 * TTL)).toMatchObject({ readBackTruncated: true, readBackErrorCode: null });
+		expect(reads[2]).toEqual({ limit: STEERING_READ_BACK_LIMIT });
+		expect(await inbox.expireStale(T0 + 4 * TTL)).toMatchObject({ expired: ["d-2"], readBackTruncated: false });
+	});
+
+	test("a backwards clock step is within the read-back interval, so the log is not read on every pass", async () => {
+		let reads = 0;
+		const history: SteeringHistorySink = {
+			append: async () => {},
+			readOpenDirectives: async (): Promise<SteeringOpenReadResult> => {
+				reads += 1;
+				return { ok: true, value: { entries: [], truncated: false } };
+			},
+		};
+		const inbox = new SteeringInbox({ history, clock: new ManualClock(T0), policy: { allowlist: [HUMAN], ratePerMin: 10, ackTtlMs: TTL } });
+		await inbox.expireStale(T0 + TTL);
+		expect(reads).toBe(1);
+		await inbox.expireStale(T0);
+		expect(reads).toBe(1);
+		await inbox.expireStale(T0 + TTL + 1);
+		expect(reads).toBe(1);
+		await inbox.expireStale(T0 + 2 * TTL);
+		expect(reads).toBe(2);
 	});
 
 	test("a malformed read-back result is reported and the pass still closes what the inbox holds", async () => {
