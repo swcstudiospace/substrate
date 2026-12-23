@@ -14,15 +14,8 @@
  *
  * Error classification is by HTTP status: 401/403 is `auth`, 5xx is `unavailable`, anything else non-2xx is
  * `bad-response`; a thrown fetch is `timeout` when it is an abort/timeout and `unavailable` otherwise, and an
- * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. The query POST
- * and every page GET send `redirect: "error"` (a redirect would carry the query and credentials off the
- * validated endpoint), so a 3xx answer — returned, as a mock may, or thrown as a fetch refusal, on the
- * first page or a later one — is `bad-response`, matching the initial POST's explicit 3xx handling
- * without widening the closed reason union. Point `DATABEND_URL` at the final endpoint instead. No URL,
- * SQL or credentials ever appear in a reason. Thrown causes are walked deeply (`cause` chains and
- * `AggregateError.errors`, with codes) because Bun/undici nest fetch failures several levels down, and
- * the outermost error carrying a specific signal (breaker, page HTTP status, redirect, timeout) wins;
- * a pagination-shape `databend:` message is only the fallback when no deeper cause carries one.
+ * open breaker (`BreakerOpenError`, whose message carries "circuit open") is `breaker-open`. No URL, SQL or
+ * credentials ever appear in a reason.
  *
  * The production caller hands in a `gatedFetch` over this plane's circuit breaker (the `databend` aux
  * plane), so an open breaker answers `breaker-open` without a request. `probe()` caches its last
@@ -334,73 +327,32 @@ function errorName(cause: unknown): string {
 	return cause instanceof Error ? cause.name : "";
 }
 
+function errorMessage(cause: unknown): string {
+	return cause instanceof Error ? cause.message : "";
+}
+
 function isTimeout(cause: unknown): boolean {
 	const name = errorName(cause);
 	return name === "TimeoutError" || name === "AbortError";
 }
 
-const MAX_ERROR_CHAIN_DEPTH = 100;
-const MAX_ERROR_CHAIN_NODES = 1000;
-
-/** The specific fetch redirect refusal (`redirect: "error"`), by code/name or exact refusal wording — never any message merely containing "redirect". */
-function isFetchRedirectRefusal(err: Error): boolean {
-	// Bun reports the refusal as code `UnexpectedRedirect`; undici as `ERR_FETCH_REDIRECT` or one of the messages below.
-	if (errorCode(err) === "UnexpectedRedirect" || errorCode(err) === "ERR_FETCH_REDIRECT" || err.name === "ERR_FETCH_REDIRECT") return true;
-	const message = err.message.trim().toLowerCase();
-	return message === "fetch redirect mode is set to error" || message === "redirect mode is error" || message === "redirect mode is set to error" || message === "fetch redirect mode is set to 'error'" || message === "redirect mode is set to 'error'";
-}
-
-/** Every error reachable from `cause` through `cause` chains and `AggregateError.errors`, in BFS (strictly outermost-first) order, cycle-safe and depth/visited-capped, iteratively so a deep crafted chain cannot overflow the stack. Bun/undici nest fetch failures several levels deep, so a one-level check misses them. */
-function errorChain(cause: unknown): Error[] {
-	const seen = new Set<unknown>();
-	const chain: Error[] = [];
-	const queue: { node: Error; depth: number }[] = [];
-	const enqueue = (node: unknown, depth: number): void => {
-		if (!(node instanceof Error) || seen.has(node) || depth > MAX_ERROR_CHAIN_DEPTH || queue.length >= MAX_ERROR_CHAIN_NODES) return;
-		seen.add(node);
-		queue.push({ node, depth });
-	};
-	enqueue(cause, 0);
-	for (let head = 0; head < queue.length; head += 1) {
-		const { node, depth } = queue[head] as { node: Error; depth: number };
-		chain.push(node);
-		enqueue((node as { cause?: unknown }).cause, depth + 1);
-		const errors: unknown = (node as { errors?: unknown }).errors;
-		if (Array.isArray(errors)) for (const inner of errors) enqueue(inner, depth + 1);
-	}
-	return chain;
-}
-
-function errorCode(cause: Error): string {
-	const code: unknown = (cause as { code?: unknown }).code;
-	return typeof code === "string" ? code : "";
-}
-
 /** The closed reason for a thrown cause: the breaker's refusal keeps its name, a timeout keeps its, the rest is unavailable. */
 function classifyThrown(cause: unknown): DatabendReason {
-	const chain = errorChain(cause);
-	// Outermost specific signal wins, checked per error in chain order: a deep `circuit open` or
-	// `databend:` must not outrank a top-level timeout/redirect, and a `databend:` wrapper must not
-	// mask the timeout/redirect it wraps.
-	for (const err of chain) {
-		if (err.name === "BreakerOpenError" || err.message.includes("circuit open")) return "breaker-open";
-		// A later page's HTTP failure classifies like the initial POST's, explicitly including 3xx.
-		const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(err.message);
-		if (pageHttp !== null) {
-			const status = Number(pageHttp[1]);
-			if (status === 401 || status === 403) return "auth";
-			if (status > 299 && status < 400) return "bad-response";
-			if (status > 499) return "unavailable";
-			return "bad-response";
-		}
-		// `redirect: "error"` refuses a 3xx fetch by throwing, often nested deep (or in an
-		// AggregateError/code): a bad response wherever it surfaces, as a returned 3xx is.
-		if (isFetchRedirectRefusal(err)) return "bad-response";
-		if (isTimeout(err) || errorCode(err) === "ETIMEDOUT") return "timeout";
+	if (errorName(cause) === "BreakerOpenError") return "breaker-open";
+	if (errorMessage(cause).includes("circuit open")) return "breaker-open";
+	// A later page's HTTP failure classifies like the initial POST's, not as a thrown fetch.
+	const pageHttp = /databend page (?:failed \()?http (\d{3})\)?/i.exec(errorMessage(cause));
+	if (pageHttp !== null) {
+		const status = Number(pageHttp[1]);
+		if (status === 401 || status === 403) return "auth";
+		if (status > 499) return "unavailable";
+		return "bad-response";
 	}
-	// Pagination-shape failures raised by followDatabendPages are a bad response, not
-	// unavailability — but only when no cause in the chain carries a specific signal above.
-	if (chain.some((err) => err.message.startsWith("databend:"))) return "bad-response";
+	// Bun refuses a 3xx under `redirect: "error"` by throwing with this code: the server answered, wrongly.
+	if (cause instanceof Error && (cause as { code?: unknown }).code === "UnexpectedRedirect") return "bad-response";
+	// Pagination-shape failures raised by followDatabendPages are a bad response, not unavailability.
+	if (errorMessage(cause).startsWith("databend:")) return "bad-response";
+	if (isTimeout(cause)) return "timeout";
 	return "unavailable";
 }
 
@@ -526,7 +478,6 @@ async function sendQuery(state: DatabendState, sql: string, timeoutMs: number, s
 		if (!response.ok) {
 			if (response.status === 401) return { ok: false, reason: "auth" };
 			if (response.status === 403) return { ok: false, reason: "auth" };
-			if (response.status > 299 && response.status < 400) return { ok: false, reason: "bad-response" };
 			if (response.status > 499) return { ok: false, reason: "unavailable" };
 			return { ok: false, reason: "bad-response" };
 		}

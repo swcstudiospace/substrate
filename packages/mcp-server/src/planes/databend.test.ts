@@ -84,30 +84,28 @@ function sqlOf(call: Call): string {
 }
 
 describe("probe", () => {
-	test("a real redirect refused by the runtime's own fetch is bad-response, and the target is never asked", async () => {
+	test("a redirect on the first request or on a later page is refused by the runtime's fetch and reads as bad-response", async () => {
 		let followed = 0;
+		let firstRedirects = true;
 		const server = Bun.serve({
 			port: 0,
 			hostname: "127.0.0.1",
 			fetch: (request) => {
-				if (new URL(request.url).pathname === "/elsewhere") followed += 1;
+				const { pathname } = new URL(request.url);
+				if (pathname === "/elsewhere") followed += 1;
+				if (pathname === "/v1/query/" && !firstRedirects) return Response.json({ id: "q1", state: "Running", schema: [{ name: "version", type: "String" }], data: [], next_uri: "/v1/query/q1/page/1", error: null });
 				return new Response("", { status: 307, headers: { location: "/elsewhere" } });
 			},
 		});
 		try {
 			const client = createDatabendClient({ ...CONFIG, url: `http://127.0.0.1:${server.port}` }, {});
-			expect(await client.probe()).toEqual({ ok: false, reason: "bad-response" });
+			expect(await client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
+			firstRedirects = false;
+			expect(await client.query("SELECT 1")).toEqual({ ok: false, reason: "bad-response" });
 			expect(followed).toBe(0);
 		} finally {
 			server.stop(true);
 		}
-	});
-
-	test("a signal behind many sibling errors is still found inside the node cap", async () => {
-		const siblings = Array.from({ length: 700 }, () => new Error("connect failed"));
-		const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
-		const fake = fakeDatabend([new AggregateError([...siblings, timeout], "fetch failed")]);
-		expect(await clientFor(CONFIG, fake.fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
 	});
 
 	test("ok: version and latency are answered, cached for the snapshot, and sent with Basic auth", async () => {
@@ -137,40 +135,6 @@ describe("probe", () => {
 
 		const forbidden = fakeDatabend([new Response("", { status: 403 })]);
 		expect(await clientFor(CONFIG, forbidden.fetch).client.probe()).toEqual({ ok: false, reason: "auth" });
-
-		const redirected = fakeDatabend([new Response("", { status: 302 })]);
-		expect(await clientFor(CONFIG, redirected.fetch).client.probe()).toEqual({ ok: false, reason: "bad-response" });
-
-		const redirectThrow = fakeDatabend([new TypeError("fetch redirect mode is set to error")]);
-		expect(await clientFor(CONFIG, redirectThrow.fetch).client.probe()).toEqual({ ok: false, reason: "bad-response" });
-
-		// Deep nesting (Bun/undici `fetch failed` -> cause chains / AggregateError + code) still classifies.
-		const deepRedirect = Object.assign(new Error("redirect mode is error"), { code: "ERR_FETCH_REDIRECT" });
-		const nestedRedirect = new TypeError("fetch failed", { cause: new Error("wrapper", { cause: deepRedirect }) });
-		expect(await clientFor(CONFIG, fakeDatabend([nestedRedirect]).fetch).client.probe()).toEqual({ ok: false, reason: "bad-response" });
-		const aggRedirect = new AggregateError([new Error("connect failed"), deepRedirect], "fetch failed");
-		expect(await clientFor(CONFIG, fakeDatabend([aggRedirect]).fetch).client.probe()).toEqual({ ok: false, reason: "bad-response" });
-		// Outermost specific signal wins: a `databend:` wrapper must not mask a wrapped timeout,
-		// and a top-level timeout must not lose to a deep `circuit open`.
-		const wrappedTimeout = new Error("databend: paged result incomplete", { cause: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
-		expect(await clientFor(CONFIG, fakeDatabend([wrappedTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
-		const topTimeout = Object.assign(new Error("timed out", { cause: new Error("databend circuit open") }), { name: "TimeoutError" });
-		expect(await clientFor(CONFIG, fakeDatabend([topTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
-		const deepBreaker = new Error("fetch failed", { cause: new Error("inner", { cause: new Error("databend circuit open") }) });
-		expect(await clientFor(CONFIG, fakeDatabend([deepBreaker]).fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
-		const deepTimeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
-		const nestedTimeout = new TypeError("fetch failed", { cause: new Error("wrapper", { cause: deepTimeout }) });
-		expect(await clientFor(CONFIG, fakeDatabend([nestedTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
-		// F-3: an unrelated message merely containing "redirect" is unavailable, not bad-response.
-		expect(await clientFor(CONFIG, fakeDatabend([new Error("proxy redirect lookup failed")]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
-		// F-4: BFS outermost-first — a shallow cause timeout outranks a deep breaker inside AggregateError.errors.
-		const deepBreakerInErrors = new Error("connect failed", { cause: new Error("inner", { cause: new Error("databend circuit open") }) });
-		const aggWithCauseTimeout = new AggregateError([deepBreakerInErrors], "fetch failed", { cause: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
-		expect(await clientFor(CONFIG, fakeDatabend([aggWithCauseTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
-		// F-5: a very deep crafted cause chain is capped, not a stack overflow.
-		let deepChain: Error = Object.assign(new Error("timed out"), { name: "TimeoutError" });
-		for (let i = 0; i < 5000; i += 1) deepChain = new Error("wrapper", { cause: deepChain });
-		expect(await clientFor(CONFIG, fakeDatabend([deepChain]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
 
 		const breaker = fakeDatabend([new BreakerOpenError("databend", 3000)]);
 		expect(await clientFor(CONFIG, breaker.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
@@ -517,20 +481,6 @@ describe("paged results", () => {
 		const cyclic = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : page("Running", [2], "/v1/query/q1/page/1")), cyclicSeen).query("SELECT n");
 		expect(cyclic.ok).toBe(false);
 		expect(cyclicSeen).toEqual(["POST /v1/query/ auth", "GET /v1/query/q1/page/1 auth"]);
-	});
-
-	test("a later page 3xx classifies as bad-response, returned or thrown as a redirect refusal", async () => {
-		for (const status of [301, 302, 307]) {
-			const returned = await client((path) => (path === "/v1/query/" ? page("Running", [1], "/v1/query/q1/page/1") : new Response("", { status }))).query("SELECT n");
-			expect(returned).toEqual({ ok: false, reason: "bad-response" });
-		}
-		const redirectClient = createDatabendClient(config, {
-			fetch: async (input) => {
-				if (String(input).endsWith("/v1/query/")) return page("Running", [1], "/v1/query/q1/page/1");
-				throw new TypeError("fetch failed", { cause: Object.assign(new Error("redirect mode is error"), { code: "ERR_FETCH_REDIRECT" }) });
-			},
-		});
-		expect(await redirectClient.query("SELECT n")).toEqual({ ok: false, reason: "bad-response" });
 	});
 
 	test("a later page 401/403 classifies as auth, not timeout/unavailable", async () => {

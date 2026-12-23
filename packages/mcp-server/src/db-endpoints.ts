@@ -25,7 +25,7 @@ const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
 const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
 /** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
 const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
-/** The exact `sslmode` spellings drivers accept (case-insensitive): `sslmode`, `ssl-mode`, `ssl_mode`. Anything else is a parameter the driver ignores. */
+/** The `sslmode` spellings Bun's Postgres client reads, in any case; `db-endpoints.test.ts` holds the client to that. Anything else is a parameter it ignores. */
 const PG_SSLMODE_NAMES: ReadonlySet<string> = new Set(["sslmode", "ssl-mode", "ssl_mode"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
@@ -128,12 +128,11 @@ export function pgSslModes(url: URL): string[] {
 	return [...url.searchParams.entries()].filter(([name]) => PG_SSLMODE_NAMES.has(name.toLowerCase())).map(([, value]) => value.toLowerCase());
 }
 
-/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. The one TLS predicate every caller shares. */
-export function requiresTls(url: URL): boolean {
+/** Whether a URL can only connect over TLS. A Postgres URL says so with exactly one `sslmode`, and may not redirect its host in the query string. */
+function requiresTls(url: URL): boolean {
 	if (url.protocol === "https:" || url.protocol === "rediss:") return true;
 	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return false;
 	if (pgHostRedirect(url)) return false;
-	// libpq and many drivers accept exactly `sslmode`/`ssl-mode`/`ssl_mode` and case-insensitive names/values (`VERIFY-FULL`), and a proxy pooler may be the consumer, so match those spellings exactly instead of trusting only Bun's. A looser spelling (extra `-`/`_` anywhere) is a parameter the driver ignores, so it must not count as TLS. Conflicting duplicates still do not count.
 	const modes = pgSslModes(url);
 	return modes.length === 1 && PG_TLS_MODES.has(modes[0] ?? "");
 }

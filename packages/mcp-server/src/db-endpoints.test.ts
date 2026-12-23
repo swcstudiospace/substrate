@@ -6,6 +6,7 @@
  * names SUBSTRATE_DB_PROXY_ALLOW and never echoes the entry.
  */
 import { describe, expect, test } from "bun:test";
+import { SQL } from "bun";
 import { loadConfig } from "./config.ts";
 import { type DbPlane, type EndpointClass, classifyEndpoint, cloudEndpoint, hasEndpointTarget, parseCloudSuffixes, parseProxyAllow, pgRedirectTargetsLoopback } from "./db-endpoints.ts";
 
@@ -278,5 +279,21 @@ describe("the PGSERVICE refusal (config.ts)", () => {
 			// With no suffix listed nothing changes, so a stray libpq service env var cannot refuse an existing boot.
 			expect(loadConfig({ SUBSTRATE_PG_URL: pg, ...service })).toBeDefined();
 		}
+	});
+});
+
+describe("the runtime's Postgres client agrees with the TLS check", () => {
+	const options = (query: string) => new SQL(`postgres://u:p@db.example.test:5432/x${query}`).options as unknown as { sslMode: number; hostname: string };
+
+	test("every accepted sslmode spelling is read as verify-full", () => {
+		const verifyFull = options("?sslmode=verify-full").sslMode;
+		expect(verifyFull).not.toBe(options("?sslmode=require").sslMode);
+		for (const query of ["?ssl-mode=verify-full", "?ssl_mode=verify-full", "?SSLMODE=verify-full", "?sslmode=VERIFY-FULL"]) {
+			expect(options(query).sslMode).toBe(verifyFull);
+		}
+	});
+
+	test("a host query parameter does not retarget a loopback URL", () => {
+		expect((new SQL("postgres://u:p@127.0.0.1:5432/x?host=db.example.test").options as unknown as { hostname: string }).hostname).toBe("127.0.0.1");
 	});
 });
