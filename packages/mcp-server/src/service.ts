@@ -8269,7 +8269,9 @@ export class Substrate {
 	/** The dedupe key of the last anchor gap announced by this process. */
 	private announcedAnchorGap: string | null = null;
 	/** A publish already in flight for a gap, so a concurrent caller waits for its outcome instead of being told "already" blind. */
-	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published"> } | null = null;
+	private anchorGapInFlight: { key: string; promise: Promise<"announced" | "not-published" | "already"> } | null = null;
+	/** The newest announceAnchorGap caller's gap key (null for a clear), recorded synchronously at entry so a publisher that has not yet reached the broker can be superseded by it. */
+	private anchorGapLatest: { seq: number; key: string | null } | null = null;
 	/** Bumped whenever the gap clears, so an in-flight publish started before the clear cannot mark the gap announced afterwards. */
 	private anchorGapGeneration = 0;
 	/** Monotonic call sequence for announceAnchorGap: only the latest caller may publish after waiting out an in-flight publish. */
@@ -8284,12 +8286,13 @@ export class Substrate {
 		const row = status.anchor;
 		const seq = ++this.anchorGapSeq;
 		const alert = row === undefined ? null : anchorGapAlert({ lagHours: row.gapHours, uncovered: row.uncoveredHours, more: row.more, newestAnchoredHour: row.newestAnchoredHour ?? null }, Date.parse(status.checkedAt));
+		this.anchorGapLatest = { seq, key: alert?.dedupeKey ?? null };
 		// Serialize against any in-flight publish (same or different key, or a clear): wait for it to settle, then re-evaluate, so two gaps never publish concurrently and the last writer is deterministic.
 		while (this.anchorGapInFlight !== null) {
 			const inFlight = this.anchorGapInFlight;
 			const outcome = await inFlight.promise;
 			if (this.anchorGapInFlight === inFlight) this.anchorGapInFlight = null;
-			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "announced" ? "already" : "not-published";
+			if (alert !== null && inFlight.key === alert.dedupeKey) return outcome === "not-published" ? "not-published" : "already";
 		}
 		// Superseded while waiting (a newer read, including a clear that was itself blocked on the in-flight publish): do not publish or clear based on this stale snapshot; the newer caller decides.
 		if (seq !== this.anchorGapSeq) return alert === null ? "none" : "already";
@@ -8297,7 +8300,11 @@ export class Substrate {
 		if (this.announcedAnchorGap === alert.dedupeKey) return "already";
 		if (this.natsPlane === null) return "not-published";
 		const generation = this.anchorGapGeneration;
-		const promise = (async (): Promise<"announced" | "not-published"> => {
+		const promise = (async (): Promise<"announced" | "not-published" | "already"> => {
+			// Yield one tick before touching the broker so a concurrent newer caller (invoked synchronously right after this one) can supersede this gap and this stale publish never reaches the broker; a newer same-key caller does not supersede, it waits for this publish below.
+			await Promise.resolve();
+			const latest = this.anchorGapLatest;
+			if (latest !== null && latest.seq > seq && latest.key !== alert.dedupeKey) return "already";
 			let published: { ok: boolean };
 			try { published = await this.natsPlane?.publish(alert.subject, alert.payload, { dedupeKey: alert.dedupeKey }) ?? { ok: false }; } catch { published = { ok: false }; }
 			if (!published.ok) return "not-published";

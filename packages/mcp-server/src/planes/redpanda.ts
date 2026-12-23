@@ -220,6 +220,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 	};
 	// A forgotten instance can surface as 404, a 5xx, a timeout/AbortError, or a non-JSON error from json() parsing — all lack a useful 404 status on the latter two. Replace (carrying held) on any of those; only a 4xx other than 404 is a caller/config error worth keeping the instance for.
 	const shouldReplaceInstance = (cause: unknown): boolean => { const s = (cause as { status?: unknown }).status; return s === undefined || s === 404 || (typeof s === "number" && s >= 500); };
+	// On commit only a proven-forgotten instance (404) is replaced: dropping on a transient 5xx/timeout would strand the caller with no instance to retry the same offsets on ("no consumer instance for group"), forcing a replay from the oldest record instead. Any other failure keeps the instance so the same commit can be retried on it.
+	const shouldReplaceOnCommit = (cause: unknown): boolean => (cause as { status?: unknown }).status === 404;
 	const savedHeld = new Map<string, RedpandaRecord[]>();
 	const drop = async (group: string, keepHeld = false): Promise<void> => {
 		const have = instances.get(group);
@@ -275,8 +277,8 @@ export function createRedpandaPort(proxyUrl: string, fetchImpl: typeof fetch = f
 			try {
 				await json(await control(`${have.base}/offsets`, "POST", { partitions: offsets.map((o) => ({ topic: o.topic, partition: o.partition, offset: o.offset + 1 })) }));
 			} catch (cause) {
-				// A forgotten instance is replaced carrying held records; a 4xx other than 404 keeps the instance and its server-side position for a retry of the same held batch.
-				if (shouldReplaceInstance(cause)) await drop(group, true);
+				// A forgotten instance (404) is replaced carrying held records; any other failure (a transient 5xx, a timeout, a 4xx) keeps the instance and its server-side position so the same commit can be retried on it immediately.
+				if (shouldReplaceOnCommit(cause)) await drop(group, true);
 				throw cause;
 			}
 			have.held = have.held.filter((r) => !(have.delivered.has(recordKey(r)) && offsets.some((o) => o.topic === r.topic && o.partition === r.partition && r.offset <= o.offset)));

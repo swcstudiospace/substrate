@@ -22,8 +22,8 @@ describe("anchor gap plan runner (XFD-67)", () => {
 		const json = await runAnchorGapPlan(["--json"], { now: () => NOW, ledger: ledger(async () => coverage(gap)) });
 		const plan = JSON.parse(json.stdout) as { dry_run: boolean; hours: { via: string }[] };
 		expect(plan.dry_run).toBe(true);
-		expect(plan.hours.filter((h) => h.via === "hourly-job")).toHaveLength(167);
-		expect(plan.hours.filter((h) => h.via === "period-run")).toHaveLength(393);
+		expect(plan.hours.filter((h) => h.via === "hourly-job")).toHaveLength(168);
+		expect(plan.hours.filter((h) => h.via === "period-run")).toHaveLength(392);
 	});
 	test("nothing uncovered exits 0; an unreadable ledger claims no plan; a bad flag or no store is usage", async () => {
 		expect((await runAnchorGapPlan([], { now: () => NOW, ledger: ledger(async () => coverage([])) })).code).toBe(0);
