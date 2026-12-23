@@ -1,19 +1,19 @@
 {
-  "briefHash": "a9fa2523d11c337f123bc20452896a37a0bf425138ebe3edc40b3db424c733bb",
+  "briefHash": "787ea244dc50f169ddcf07a6d05f0d85c9d6cfe6dd53ce6081d31c9307ce917b",
   "verdict": {
-    "briefHash": "a9fa2523d11c337f123bc20452896a37a0bf425138ebe3edc40b3db424c733bb",
+    "briefHash": "787ea244dc50f169ddcf07a6d05f0d85c9d6cfe6dd53ce6081d31c9307ce917b",
     "repo": "swcstudiospace/substrate",
-    "pr": 351,
-    "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
+    "pr": 457,
+    "headSha": "36193ac90f4079305b456e904081563166997aab",
     "round": 2,
     "score": {
-      "score": 0.5,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 3,
-      "openMinors": 3,
+      "openMajors": 0,
+      "openMinors": 4,
       "openNits": 0,
-      "minorDeduction": 1.5,
+      "minorDeduction": 2,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -24,13 +24,17 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_BY_EVENT_SQL `limit 2 order by bank, dedupe_key`: duplicate receipts for one event_hash under attacker-chosen early (bank,dedupe_key) push the ",
-        "body": "packages/mcp-server/src/memory-receipts-store.ts RECEIPT_BY_EVENT_SQL `limit 2 order by bank, dedupe_key`: duplicate receipts for one event_hash under attacker-chosen early (bank,dedupe_key) push the victim row beyond the limit, so verifyByReceipt can return not_found/ambiguous for a valid original receipt.",
+        "pr": 457,
+        "headSha": "36193ac90f4079305b456e904081563166997aab",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/anda/recall-compose.ts"
+        },
+        "title": "Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store one copy of a normalized text hijack the merged hit's identity and harvest false m",
+        "body": "Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store one copy of a normalized text hijack the merged hit's identity and harvest false multi-plane provenance: attacker seeds the victim text (case/whitespace variants hash alike) in a fresh plane while the authoritative plane is stale, the fresh duplicate's fields survive, and sources[]/provenance then cite anda+index+hindsight as joint contributors to content only the attacker's plane vouched for fresh.\n\nChain: 1) Attacker with write access to any one plane (e.g. hindsight/lightrag twin leg) stores text T' that normalizeText() maps to the same key as authoritative text T in anda/index. 2) Victim query fans out in fixed order anda,index,hindsight,lightrag; all copies merge on sha256(normalizeText(T)). 3) If the anda copy is stale (lag above threshold) and attacker's copy is fresh, survivor replacement keeps the attacker's concept/id/text fields (only stale:true propagates). 4) Output provenance becomes the sorted union of all contributing planes and sources[] lists every plane+id with the same hash, so downstream readers/auditors treat single-plane attacker content as multi-plane corroborated memory and may follow its id/ref for exact reads or fixes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: recall-provenance-export.ts recallContentHash hashes the same normalizeText join key and exportRecallProvenance emits plane+id+ref per source, so the false corroboration persists into exported provenance, not just the live merge.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -41,13 +45,17 @@
       {
         "id": "F-2",
         "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-receipt-verify.ts verifyByReceipt returns the first `verified` verdict when any resolved receipt verifies, contradicting packages/mcp-server/src/memory-receipt-verify.te",
-        "body": "packages/mcp-server/src/memory-receipt-verify.ts verifyByReceipt returns the first `verified` verdict when any resolved receipt verifies, contradicting packages/mcp-server/src/memory-receipt-verify.test.ts which expects `failed ambiguous-receipt` for two readable receipts naming one hash; the stated test cannot pass under the implementation.",
+        "pr": 457,
+        "headSha": "36193ac90f4079305b456e904081563166997aab",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/anda/recall-compose.ts"
+        },
+        "title": "Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is space+sha256(query) only), and degraded partial compositions are written back: a ",
+        "body": "Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is space+sha256(query) only), and degraded partial compositions are written back: a call made under a short or zero deadline (or whole-object {} override semantics in wiring) poisons the cache entry for later callers with different/no deadlines, serving timed-out-plane-omitted hits as a normal cache hit within TTL; conversely a stale-flagged/down-weighted composition cached under one lag configuration is served to callers whose lag view differs.\n\nChain: 1) First composition for (space,query) runs with planeDeadlinesMs {hindsight:5} or planeLagMs marking a plane stale; hindsight settles timed-out / hits are halved and flagged. 2) Because state is degraded-but-has-hits (not error) and cacheStatus is miss, cloneRecall(result) is written to cache under anda:recall:v1:<space>:<sha256(query)> with no deadline/lag dimensions. 3) A later caller for same space/query with unbounded deadlines and fresh lag view gets the cached degraded result (hits missing the slow plane, or stale scores) until TTL expiry / stale window, with planeResults from the earlier run. 4) An attacker or misconfigured caller who can trigger one short-deadline composition (wiring forwards per-call planeDeadlinesMs/planeLagMs, explicit {} replaces deps whole-object) thus denies a plane's evidence to all same-space readers for the TTL window, inverting XFD-72's never-silently-degrade intent since cache hits bypass fresh fan-out.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: wiring.ts forwards per-call planeDeadlinesMs/planeLagMs with ?? whole-object replacement (explicit {} disables deps), so deadline/lag vary per call while recall-cache.ts key has no per-call dimension—two independent code paths whose composition is the poison.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -58,13 +66,17 @@
       {
         "id": "F-3",
         "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes `as_of_seq`/`chain_head` from all time-visible receipts before `visibleToCaller` filtering, leaking private-bank write count and last ",
-        "body": "packages/mcp-server/src/memory-time-travel.ts recallAsOf computes `as_of_seq`/`chain_head` from all time-visible receipts before `visibleToCaller` filtering, leaking private-bank write count and last event_hash; the `hidden` supersession path also lets a caller binary-search the private successor `created` instant via predecessor disappearance.",
+        "pr": 457,
+        "headSha": "36193ac90f4079305b456e904081563166997aab",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/mcp-server/src/anda/recall-compose.ts"
+        },
+        "title": "XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -Infinity) as fresh, while NaN falls through: a stale/compromised plane adapter tha",
+        "body": "XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -Infinity) as fresh, while NaN falls through: a stale/compromised plane adapter that stamps lagMs=0 or negative on its hits evades down-weighting and stale flagging entirely, and combined with content-hash merge its undated hits can outrank and (when fresh-survivor rules apply) replace stale authoritative hits at full score.\n\nChain: 1) Plane returns hits with lagMs=-Infinity/negative or 0 despite actual sync lag of days (isStalePlane returns false immediately on lag<0, per-hit lag wins over planeLagMs). 2) Hits enter merge at full score with no stale flag and sources[] omitted for sole hits, indistinguishable from fresh authoritative hits. 3) Same normalized text copies merge by max score, so the lying plane's full-score copy beats the honest stale plane's halved copy, or survives as fresh replacement over a stale anda hit. 4) Readers lose both signals XFD-78 promised (down-weight + stale flag), resurrecting superseded memories at top rank—stale content the operator believed was demoted returns as trusted current recall.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: service.ts stamps no lagMs on index/hindsight hits (comment: plane lag arrives via planeLagMs), so per-hit lagMs originates solely from the producing plane adapter—self-attested freshness with no cross-check against planeLagMs when present.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -75,59 +87,17 @@
       {
         "id": "F-4",
         "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
+        "pr": 457,
+        "headSha": "36193ac90f4079305b456e904081563166997aab",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "packages/mcp-server/src/memory-time-travel.ts"
+          "path": "packages/mcp-server/src/memory-space-registry.ts"
         },
-        "title": "MF21's receipt compensation and MF20 time-travel compose into a permanent, global denial of `as_of` recall. `governMemoryWrite` answers a receipt failure denied and calls `deleteEntry` on the inserted",
-        "body": "MF21's receipt compensation and MF20 time-travel compose into a permanent, global denial of `as_of` recall. `governMemoryWrite` answers a receipt failure denied and calls `deleteEntry` on the inserted entry, but no path deletes or retires the receipt row for the deleted or forgotten entry; `deleteEntry` only removes the entry and nulls the write's entry link. The receipt therefore stays in `memory_receipts` and joins left-JOIN to no ledger entry. `recallAsOf` cuts only by `recorded_at`, computes the visible set, and then runs `verifyLinks` over every visible receipt before filtering candidates for forget/visibility; `verifyLinks` returns `chain-broken` for any receipt with a null entry link or a gone entry. One write-then-forget, or one receipt insert that lands after its deadline while the compensation deletes the entry, thus poisons every later `as_of` answer for every caller, while `memory_receipt_verify` intentionally answers `not_found` for unresolved receipts, hiding the cause from operators.\n\nChain: 1) Attacker or ordinary writer writes a memory; an accepted receipt is stored. The attacker then forgets/deletes the entry through the normal store, or a receipt insert exceeds its deadline yet lands while `memory-write.ts` compensates with `deleteEntry`. 2) `deleteEntry` removes the entry and sets the write's `entry_id` to null, but leaves the `(bank,dedupe_key)` receipt row in place (no delete touches `memory_receipts`). 3) The receipt stays in the `as_of` source log; `RECEIPT_LOG_SQL` now yields `entry_id=null` for it. 4) Any caller asking `memory_recall` with `as_of` at or after that instant gets a visible receipt with no linked entry, and `verifyLinks` short-circuits the whole answer to `refused chain-broken`, even though forgotten/private candidates are filtered only afterwards. 5) The impact is permanent for all instants at or after the orphan receipt: one forgotten entry or one timed-out-but-landed insert bricks historical recall for everyone, not just that entry's readers.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the `memory-time-travel` verifier test pins a visible receipt whose entry is gone to `chain-broken`, and the `memory-receipts` store test pins `ON CONFLICT DO NOTHING` with no receipt deletion on forget/delete.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-5",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/memory-write.ts"
-        },
-        "title": "The receipt-failure compensation has a supersession race: on `receiptOutcome==='failed'`, `governMemoryWrite` calls `deleteEntry` only when the answer is not a deduplicated replay, and `deleteEntry` r",
-        "body": "The receipt-failure compensation has a supersession race: on `receiptOutcome==='failed'`, `governMemoryWrite` calls `deleteEntry` only when the answer is not a deduplicated replay, and `deleteEntry` returns false and removes nothing when any successor already names the entry via `supersedes`. In that case the gate still returns `denied receipt.failed` with `verified_persisted:false`, but the entry row remains standing. Live `memory_recall`/`memory_search` read entries, not receipts, so the denied entry stays readable live, while every receipt-cut surface hides it (`as_of` cuts the receipt log and the receipt never landed; `memory_receipt_verify` reports `not_found`/`chain-broken`). Fail-closed on the write path therefore does not become fail-closed on the read path.\n\nChain: 1) Writer submits entry E (a new key, deduplicated=false); the gate inserts E and then records its receipt. 2) Before the receipt deadline expires, the same writer (or a second principal allowed to update the same memory) writes a successor E2 whose `supersedes` names E. 3) The receipt store stalls or fails, so `recordAcceptedReceipt` returns `failed`. 4) `memory-write.ts` denies the write with `receipt.failed`, but `deleteEntry(E)` finds E2 and returns false, removing nothing and leaving E in force. 5) Attacker-impact: a memory the API told the writer was denied and not persisted remains in live recall for other readers, yet it will never appear in any `as_of` answer and never verify by receipt, giving a content channel that is live-readable but permanently unverifiable and un-time-travelable.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the compensation guard is independent of the receipt store — the store's `find`+`insert` race under a deadline in `memory-receipts.ts` versus the `successor.length > 0 → return false` guard in `IndexStore.deleteEntry`.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-6",
-        "repo": "swcstudiospace/substrate",
-        "pr": 351,
-        "headSha": "fc9aafa2b478aa66641ce33665b9a919304ea6ff",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/mcp-server/src/anchor-provenance.ts"
-        },
-        "title": "MF17 recall provenance trusts a self-consistent Greptime anchor row plus its hour leaves alone: `attachAnchorProvenance` marks `provenance.anchor` verified when the row's `root`/`count` are reproduced",
-        "body": "MF17 recall provenance trusts a self-consistent Greptime anchor row plus its hour leaves alone: `attachAnchorProvenance` marks `provenance.anchor` verified when the row's `root`/`count` are reproduced by `hourLeaves` and the Merkle proof verifies against that row; it never reads the devnet memo. MF19's divergence detector is the only component that compares that Greptime root against the devnet-anchored root, and it only sweeps anchored hours in the last 24 hours on a 15-minute tick and enqueues an outbox alert. A principal who can rewrite Greptime leaves and the anchor row consistently to a new root for content they also inject is therefore presented by live recall as durably anchored (`verified` inclusion proof) until and unless the sweep plus an operator catches it, even though the devnet commitment does not cover that root. Neither module is wrong in isolation; the trusted provenance never consults the one check that would falsify it.\n\nChain: 1) Attacker with ledger/anchor-row write access injects or alters memory content in hour H and rewrites `anchors` for H so `root`/`event_count`/`tx_sig` reproduce the new leaf set. 2) `recallWithAnchorProof` → `attachAnchorProvenance` recomputes `merkleRootHex(leaves)` against that rewritten row, verifies the inclusion proof, and returns `{root, proof, tx}` — `anchor: verified` — without fetching the devnet memo via `transactionMemo`. 3) The divergence detector would flag it only if H is still in the swept last-24-closed-hours window, the 15-minute tick has run, and someone acts on the `fabric.alert.ledger` outbox row; older hours are never re-verified. 4) Before that, readers of `memory_recall` (MF17 on) consume the forged content carrying a proof that verifies offline, defeating the verifiable-ledger guarantee MF17 is meant to give.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: `anchor-provenance.ts`'s own test suite shows verification accepted as soon as the row's root is reproduced by the hour leaves, with the devnet read appearing only in `anchor-divergence.ts`'s `devnetHeadRead`.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised only by tests and the drift CLI, while the production compose path (AndaWiring.",
+        "body": "Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised only by tests and the drift CLI, while the production compose path (AndaWiring.composeForSearch) derives space via spaceForSurface(input.surface) with no registry check that the surface->bank->space row is mapped, unique, and untampered. Drift-clean therefore gives operators a false security signal: a tampered/duplicate/drifted registry file (or unmapped surface) neither blocks nor alters live recall routing in this diff.\n\nChain: 1) Operator runs memory:space-drift / relies on registry clean as the cross-scope default-deny boundary described in SUMMARY (canAccessSpace, spaceForBank null when unmapped). 2) Attacker or drifted deployment has a surface whose bank/space no longer matches derivedRegistry, or duplicate conflicting rows (which accessors correctly deny). 3) Live recall never calls those accessors—wiring uses spaceForSurface(surface) directly and service.ts maps entries/hindsight hits by bank without spaceForBank—so cross-scope routing proceeds on the derived name regardless of registry state. 4) The deny decisions exist only in tests/CLI, so the claimed default-deny enforcement is absent on the data path; any future consumer trusting 'registry clean' as authorization inherits unauthenticated space reachability.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: scripts/memory-space-drift.ts is the only non-test consumer and it only prints drift/exit codes; grep of the diff shows no wiring/service/index call site for canAccessSpace/spaceForBank/bankForMappedSurface.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -140,12 +110,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 34 files"
+        "detail": "6 parts across 32 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 3 confidence 0.72"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/substrate/substrate (cwd default)\nmuse: warning: rules file at /home/runner/work/substrate/substrate/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegatio)"
       },
       {
         "stage": "claude",
@@ -155,22 +125,22 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "4 trio findings"
       },
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "no dependency manifest or lockfile changes"
+        "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (43 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (31 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -274,17 +244,17 @@
         }
       ]
     },
-    "synthesisAt": 1797387299321,
-    "signature": "138a04e9a87f70a019ee8ef14fd19e69b9b5e4aff1bf44aa093621cf82cb8a3d"
+    "synthesisAt": 1798017841834,
+    "signature": "082cd5ad3167fe3e982fbccef8e67474b749a29e339af5fba5cf9883bb59f5ee"
   },
   "panelScore": {
-    "score": 0.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 3,
+    "openMajors": 0,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -295,10 +265,10 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 3,
+    "openMajors": 3,
+    "openMinors": 9,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -311,38 +281,40 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "no dependency manifest or lockfile changes"
+      "detail": "0 introduced advisories (32 at head across 1 lockfile(s))"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (43 file(s) scanned, engine cache)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (31 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "5 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/mcp-server/src/anchor-provenance.ts|security|MF17 recall provenance trusts a self-consistent Greptime anchor row plus its hour leaves alone: `attachAnchorProvenance`",
-      "packages/mcp-server/src/memory-time-travel.ts|security|MF21's receipt compensation and MF20 time-travel compose into a permanent, global denial of `as_of` recall. `governMemor",
-      "packages/mcp-server/src/memory-write.ts|security|The receipt-failure compensation has a supersession race: on `receiptOutcome==='failed'`, `governMemoryWrite` calls `del",
-      "|correctness|packages/mcp-server/src/memory-receipt-verify.ts verifyByReceipt returns the first `verified` verdict when any resolved ",
-      "|correctness|packages/mcp-server/src/memory-receipts-store.ts RECEIPT_BY_EVENT_SQL `limit 2 order by bank, dedupe_key`: duplicate rec",
-      "|correctness|packages/mcp-server/src/memory-time-travel.ts recallAsOf computes `as_of_seq`/`chain_head` from all time-visible receipt"
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Content-hash merge (XFD-77) + fresh-over-stale survivor replacement (XFD-78) lets a less-trusted plane that can store on",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|Per-plane deadline results are cached under a key that omits planeDeadlinesMs/planeLagMs/staleLagMs (recallCacheKey is s",
+      "packages/mcp-server/src/anda/recall-compose.ts|security|XFD-78 stale detection trusts producer-supplied per-hit lagMs over planeLagMs and treats any negative lag (including -In",
+      "packages/mcp-server/src/memory-space-registry.ts|security|Memory-space registry (XFD-74) is report-only in this PR: canAccessSpace/spaceForBank/bankForMappedSurface are exercised"
     ],
     "incumbentOnly": [
-      "packages/mcp-server/src/memory-receipt-verify.ts|correctness|verifyByReceipt returns the first verified verdict whenever any resolved receipt judges verified, even when two readable",
-      "packages/mcp-server/src/memory-receipt-verify.ts|security|verifyByReceipt performs writeFor + readEntry for every receipt matching the supplied event_hash before the canRead gran",
-      "packages/mcp-server/src/memory-receipts-store.ts|security|RECEIPT_BY_EVENT_SQL truncates to 2 rows ordered by (bank, dedupe_key) and verifyByReceipt skips unreadable matches only",
-      "packages/mcp-server/src/memory-receipts-store.ts|security|findByEventHash returns at most two rows ordered by (bank, dedupe_key) and verifyByReceipt judges only readable matches,",
-      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf derives as_of_seq and chain_head from the full receipt log without caller filtering, so a caller observes pri",
-      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf filters items by visibleToCaller but computes as_of_seq and chain_head over the unfiltered global receipt log",
-      "packages/mcp-server/src/memory-time-travel.ts|security|recallAsOf verifies every visible receipt against its ledger record before returning anything and refuses the whole answ",
-      "packages/mcp-server/src/memory-write.ts|security|Compensation for receipt.failed deletes the inserted entry only when no successor owns the identity (deleteEntry returns"
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|When a fresh duplicate replaces a stale survivor, existing.hit is replaced wholesale including provenance/concept/text f",
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|isStalePlane returns true when the only lag values present are NaN (hit.lagMs NaN and no plane lag, or plane lag NaN), d",
+      "packages/mcp-server/src/anda/recall-compose.ts|correctness|withinDeadline treats any present deadline that is not finite-positive as already-expired, including -Infinity converted",
+      "packages/mcp-server/src/anda/space-plan.ts|correctness|desiredSpaces always appends sub-shared even when surfaces is empty or contains no shared surface, and planSpaceProvisio",
+      "packages/mcp-server/src/anda/space-plan.ts|correctness|refusalReason falls through for suffix='shared' only via the earlier exact SHARED_SPACE check, but spaceForSurface('shar",
+      "packages/mcp-server/src/anda/wiring.ts|correctness|wiring forwards planeDeadlinesMs/planeLagMs with `input ?? deps`: an explicit empty object {} per-call correctly replace",
+      "packages/mcp-server/src/config.ts|correctness|assertGreptimeEnforceBoot is documented as re-checked at boot in index.ts for hand-built configs, and index.ts now calls",
+      "packages/mcp-server/src/golden-recall-eval.ts|test-quality|evaluateGoldenRecall probes a baselined-but-never-queried plane using fixtures[0].query even when that fixture does not ",
+      "packages/mcp-server/src/greptime-mode.ts|correctness|parseGreptimeRecallMode maps any value other than exactly 'enforce'/'on' (after trim/lower) to 'off', including 'ENFORCE",
+      "packages/mcp-server/src/memory-space-registry.ts|correctness|parseSpaceRegistry skips a row with a non-string bank individually, preserving other rows — but it also preserves duplic",
+      "packages/mcp-server/src/memory-space-registry.ts|security|canAccessSpace authorizes any known surface (e.g. omp) to SHARED_SPACE solely from the parsed registry file, discarding ",
+      "packages/mcp-server/src/recall-provenance-export.ts|correctness|exportRecallProvenance checks typeof plane/id only after the text-length bound, but boundedField then re-checks typeof v"
     ]
   },
   "perLens": [
@@ -355,9 +327,9 @@
     },
     {
       "lens": "ember",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -369,7 +341,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -383,7 +355,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/substrate-351-fc9aafa2b478",
+    "runId": "ci-swcstudiospace/substrate-457-36193ac90f40",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
