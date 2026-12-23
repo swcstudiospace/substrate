@@ -1,5 +1,5 @@
 /**
- * The Superset alert bridge (v1.19 phase 133, XFD-48): one webhook delivery of a fired alert becomes one `fabric.alert.superset`
+ * The Superset alert bridge (v1.19 phase 133, XFD-48): one webhook delivery of a fired alert becomes one `fabric.alert.superset.fired`
  * event. The event is numbers only. The alert's name, text, description and link stay here, because a chart title or a query
  * result can quote what an agent wrote.
  *
@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import type { NatsPlane } from "../planes/nats.ts";
 
-export const SUPERSET_ALERT_SUBJECT = "fabric.alert.superset";
+export const SUPERSET_ALERT_SUBJECT = "fabric.alert.superset.fired";
 /** Longer than Superset's whole retry run, shorter than the shortest alert schedule worth having. */
 export const REPEAT_WINDOW_MS = 5 * 60_000;
 /** Distinct deliveries remembered at once; past it the oldest is forgotten and the broker's own window still applies. */

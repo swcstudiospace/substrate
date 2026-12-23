@@ -23,7 +23,7 @@ function harness(options: { mode?: "shadow" | "off"; fail?: number } = {}) {
 }
 
 describe("Superset alert to fabric event", () => {
-	test("one alert is one event on fabric.alert.superset, and it carries numbers only", async () => {
+	test("one alert is one event on fabric.alert.superset.fired, and it carries numbers only", async () => {
 		const { sent, bridge } = harness();
 		expect(await bridge.deliver(body())).toBe("published");
 		expect(sent.map(({ subject, payload }) => [subject, JSON.parse(payload)])).toEqual([[SUPERSET_ALERT_SUBJECT, { alerts: 1, chart_id: 4, dashboard_id: null }]]);

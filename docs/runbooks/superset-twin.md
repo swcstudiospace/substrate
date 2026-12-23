@@ -55,7 +55,7 @@ Go through this on the running twin before anyone else uses it. The smoke checks
 
 ## Alerts
 
-`POST /superset/alert` takes a Superset alert webhook and publishes one `fabric.alert.superset` event: `{ alerts, chart_id, dashboard_id }`, numbers only. Repeats of one delivery inside five minutes are answered and not published again.
+`POST /superset/alert` takes a Superset alert webhook and publishes one `fabric.alert.superset.fired` event: `{ alerts, chart_id, dashboard_id }`, numbers only. Repeats of one delivery inside five minutes are answered and not published again.
 
 | Answer | Meaning | Superset then |
 | --- | --- | --- |

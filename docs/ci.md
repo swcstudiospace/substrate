@@ -8,7 +8,7 @@ The gate is six checks, run in this order. `bun run verify` runs them locally; `
 | `types` | `bunx tsc --noEmit` | the whole workspace typechecks |
 | `lint` | `bunx biome lint --reporter=summary .` | Biome reports no error and no warning: every rule that used to warn is an error now, and the tree has none left |
 | `tests` | `bun test` | the full suite passes |
-| `python` | `uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests` | the miner and dispatcher Python suites pass, in an ephemeral environment pinned to the versions they were verified with |
+| `python` | `uv run --no-project --with httpx==0.28.1 --with pytest==9.1.1 python -m pytest packages/miner/tests packages/dispatcher/tests infra/vps/embed-standby` | the miner, dispatcher and embed standby bridge Python suites pass, in an ephemeral environment pinned to the versions they were verified with |
 | `locks` | `bun run check:phase-close` | the event vocabulary, store lock, audit policy and redaction locks hold |
 | `audit` (opt-in) | `bun scripts/audit-gate.ts` | no high or critical advisory in the lockfile, except the accepted risks below; needs the network |
 
@@ -160,4 +160,4 @@ The 2026-10-09 status (under Switching it on) is history. On 2026-11-07 the repo
 - Keep `permissions: contents: read` and `persist-credentials: false`. No secrets belong in this file; the database password is a scratch value for a container that lives for one job.
 - Change a gate command in `scripts/verify.ts` and in the workflow together; the drift test names whichever one you forgot.
 - The job and step names are stable on purpose: they are what a branch-protection rule would require.
-- The Python suites in `packages/miner/tests` and `packages/dispatcher/tests` run in the `python` step of `verify` and in the `verify` job. Their dependencies come from `uv run --no-project` with exact pins; keep those pins in sync with the packages' declared `httpx>=0.27` and `pytest>=8.0`.
+- The Python suites in `packages/miner/tests`, `packages/dispatcher/tests` and `infra/vps/embed-standby` run in the `python` step of `verify` and in the `verify` job. Their dependencies come from `uv run --no-project` with exact pins; keep those pins in sync with the packages' declared `httpx>=0.27` and `pytest>=8.0`.
