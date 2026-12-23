@@ -194,7 +194,7 @@ describe("the counter gate (XFD-24)", () => {
 		for (const policy of ["volatile-lru", "volatile-lfu", "volatile-ttl"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
 		expect(counterInvariant("cache_mode:other\nmaxmemory_policy:noeviction")).toBe("evicts-counters");
 		for (const policy of ["allkeys-lru", "allkeys-random"]) expect(counterInvariant(`maxmemory_policy:${policy}`)).toBe("evicts-counters");
-		for (const reply of [null, "", "used_memory:1", "maxmemory_policy:"]) expect(counterInvariant(reply)).toBe("unproven");
+		for (const reply of [null, "", "used_memory:1", "maxmemory_policy:", "cache_mode:\nmaxmemory_policy:noeviction", "cache_mode: \nmaxmemory_policy:noeviction"]) expect(counterInvariant(reply)).toBe("unproven");
 	});
 
 	test("decision matrix: only enforce, with counters on the cache and the invariant not proven, refuses", () => {

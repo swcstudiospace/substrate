@@ -3003,7 +3003,7 @@ function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, 
 	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {
-		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=require, verify-ca or verify-full`);
+		throw new ConfigError(`${variable} is a plaintext URL to a cloud endpoint; use https://, rediss://, or a postgres URL with sslmode=require or verify-full`);
 	}
 	if (cloud === "tls" && authoritative) {
 		throw new ConfigError(`${variable} is a cloud endpoint, but it holds authoritative data, which stays local; point it at the local store`);
@@ -3060,7 +3060,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	const result: DbEndpointSettings = { policy, allow, cloudSuffixes, classes };
 	const teiUrl = env.TEI_URL?.trim();
 	if (teiUrl) {
-		// TEI is an embedding service, not a data plane: the plaintext-cloud refusal is scoped to DB/cache/warehouse URLs (F-15).
+		refuseCloudUrl("TEI_URL", teiUrl, cloudSuffixes, false);
 		const teiClass = classifyEndpoint("tei", teiUrl, allow, cloudSuffixes);
 		result.tei = teiClass;
 		if (policy === "enforce" && teiClass === "direct") {
@@ -3072,7 +3072,7 @@ function loadDbEndpointSettings(env: Record<string, string | undefined>): DbEndp
 	}
 	const chosenAndaUrl = andaUrlFrom(env);
 	if (chosenAndaUrl) {
-		// Anda likewise: not a data plane, so no plaintext-cloud boot refusal here (F-15); its class still reports direct under enforce/compliance.
+		refuseCloudUrl(chosenAndaUrl.variable, chosenAndaUrl.url, cloudSuffixes, false);
 		const andaClass = classifyEndpoint("anda", chosenAndaUrl.url, allow, cloudSuffixes);
 		result.anda = andaClass;
 		if (policy === "enforce" && andaClass === "direct") {

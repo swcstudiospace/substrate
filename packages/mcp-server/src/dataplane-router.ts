@@ -57,7 +57,8 @@ export type PlaneStates = Partial<Record<PlaneResourceName, NatsRowState>>;
 export function routeDataClass(dataClass: DataClass, states: PlaneStates, options: { enabled: boolean }): Route {
 	const today = TODAY[dataClass];
 	if (!options.enabled) return { dataClass, stores: today, reason: "router-off" };
-	if (isAuthoritative(dataClass)) return { dataClass, stores: today, reason: "authoritative" };
+	// Legacy contract: `cache` reported `authoritative` here before placement existed; keep that reason in this router (placeRoute, the new API, treats cache as derived-cloud-ok).
+	if (isAuthoritative(dataClass) || dataClass === "cache") return { dataClass, stores: today, reason: "authoritative" };
 	const candidate = CANDIDATE[dataClass];
 	if (candidate === undefined) return { dataClass, stores: today, reason: "no-candidate" };
 	if (states[candidate] !== "ok") return { dataClass, stores: today, reason: "plane-not-ok" };

@@ -16,6 +16,16 @@ export function databendCloudConfig(settings: NonNullable<CloudPlaneSettings["da
 /** A coverage read is many statements in a row (one table UNION, one count per view, plus stale/provenance), each under its own timeout, so the plane deadline must cover every statement or it fires mid-batch while statements progress. */
 const COVERAGE_TIMEOUTS = 1 + WH_VIEWS.length + 2;
 
+const anySignal = (signals: readonly AbortSignal[]): AbortSignal => {
+	if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+	const controller = new AbortController();
+	for (const signal of signals) {
+		if (signal.aborted) controller.abort(signal.reason);
+		else signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+	}
+	return controller.signal;
+};
+
 /** `local`, with its reads served by the twin while placement routes to it. A twin that answers a failure counts as a failed call. */
 export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient, plane: CloudPlane, timeoutMs: number): DatabendClient {
 	// A caller-supplied signal is forwarded on both paths: combined with the plane deadline for the twin (either
@@ -28,7 +38,7 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 				// The plane deadline aborts the twin's in-flight request, so a timed-out read does not leak a hung statement in the background (F-6).
 				const controller = new AbortController();
 				const timer = setTimeout(() => controller.abort(), ms);
-				const signal = caller === undefined ? controller.signal : AbortSignal.any([controller.signal, caller]);
+				const signal = caller === undefined ? controller.signal : anySignal([controller.signal, caller]);
 				return plane.read(async () => {
 					const answer = await read(cloud, signal);
 					if (answer.ok) return answer;
@@ -44,7 +54,7 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 				// statements×timeoutMs with only per-statement limits, far past the caller's budget.
 				const controller = new AbortController();
 				const timer = setTimeout(() => controller.abort(), ms);
-				const signal = caller === undefined ? controller.signal : AbortSignal.any([controller.signal, caller]);
+				const signal = caller === undefined ? controller.signal : anySignal([controller.signal, caller]);
 				return read(local, signal).finally(() => clearTimeout(timer));
 			},
 		});
@@ -54,7 +64,7 @@ export function withWarehouseCloud(local: DatabendClient, cloud: DatabendClient,
 		probe: (ms) => local.probe(ms),
 		// search() takes no timeout in the client interface; its statements use the client's own timeoutMs, which databendCloudConfig sets to this same timeoutMs, so the plane deadline is threaded explicitly here to match.
 		search: (text, limit, opts) => placed((client, sig) => client.search(text, limit, { ...opts, signal: sig }), timeoutMs, opts?.signal),
-		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal, false),
+		coverage: (signal) => placed((client, sig) => client.coverage(sig), timeoutMs * COVERAGE_TIMEOUTS, signal, true),
 		snapshot: () => local.snapshot(),
 	};
 }

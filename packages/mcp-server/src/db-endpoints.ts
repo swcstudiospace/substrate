@@ -24,7 +24,7 @@ export type CloudSuffixes = readonly string[];
 const NO_CLOUD_SUFFIXES: CloudSuffixes = [];
 const SUFFIX_ENTRY = /^\.?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/i;
 /** The libpq modes that refuse a server without TLS. `prefer` and `allow` fall back to plaintext, so they do not count. */
-const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-ca", "verify-full"]);
+const PG_TLS_MODES: ReadonlySet<string> = new Set(["require", "verify-full"]);
 
 const ALLOW_ENTRY = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+):([0-9]+)$/i;
 const LOOPBACK_IPV4 = /^127(\.\d{1,3}){3}$/;

@@ -25,7 +25,7 @@ describe("routeDataClass", () => {
 	});
 	test("authoritative and queue classes can never be re-routed by any input", () => {
 		for (const c of ["ledger"] as const) expect(routeDataClass(c, ALL_OK, { enabled: true })).toEqual({ dataClass: c, stores: TODAY[c], reason: "authoritative" });
-		expect(routeDataClass("cache", ALL_OK, { enabled: true })).toEqual({ dataClass: "cache", stores: TODAY.cache, reason: "no-candidate" });
+		expect(routeDataClass("cache", ALL_OK, { enabled: true })).toEqual({ dataClass: "cache", stores: TODAY.cache, reason: "authoritative" });
 		expect(routeDataClass("event-queue", ALL_OK, { enabled: true })).toEqual({ dataClass: "event-queue", stores: ["nats"], reason: "no-candidate" });
 		expect(TODAY.ledger).toEqual(["greptime"]);
 		expect(TODAY.cache).toEqual(["dragonfly"]);

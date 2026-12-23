@@ -42,6 +42,8 @@ import { bufferRunner, createDesktopDriver } from "./desktop/driver.ts";
 import { auditToolCalls, createObservability } from "./observe.ts";
 import { createHttpServer } from "./server.ts";
 import { Substrate } from "./service.ts";
+import { createReadThroughCache } from "./cache.ts";
+import { counterGateRefusal, counterInvariant, readInfoMemory } from "./fabric/dragonfly-readiness.ts";
 import { SloNotifier } from "./slo-notify.ts";
 import { DROPPED_METRIC, MetricsHistorySampler } from "./metrics-history.ts";
 import { DocsLagTimer } from "./docs-lag-timer.ts";
@@ -71,6 +73,17 @@ try {
 	}
 	throw error;
 }
+// F-29: probe the counter invariant before constructing Substrate, so a refusal dials no plane/cache beyond this one bounded INFO read.
+if (config.dragonflyGate === "enforce" && config.cacheEnabled) {
+	const probeCache = createReadThroughCache(config);
+	const refusal = counterGateRefusal({ gate: config.dragonflyGate, countersOnCache: config.cacheEnabled, invariant: counterInvariant(await readInfoMemory(probeCache.redisClient(), config.cacheCommandTimeoutMs)) });
+	if (refusal !== null) {
+		const detail = refusal === "evicts-counters" ? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)" : "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
+		process.exitCode = refusal === "evicts-counters" ? 78 : 75;
+		await new Promise<void>((resolve) => { process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`, () => resolve()); });
+		process.exit(process.exitCode);
+	}
+}
 const observability = createObservability(config);
 const substrate = new Substrate(
 	config,
@@ -78,21 +91,7 @@ const substrate = new Substrate(
 	observability.observer,
 	{ auditCalls: (caller, calls, transport) => auditToolCalls(observability, caller.surface, calls, transport) },
 );
-// v1.19 phase 131 (XFD-24): under SUBSTRATE_DRAGONFLY_GATE=enforce the cache must prove it will not evict the counters it holds.
-// A cache that says it does is a configuration error (78, the unit stays down); one that did not answer is retried by the unit (75).
-const counterRefusal = await substrate.counterGateRefusal();
-if (counterRefusal !== null) {
-	// Stop constructor-started planes before exiting, so nothing writes or dials after the refusal line (F-17).
-	await substrate.stopFabricDataplane().catch(() => undefined);
-	const detail =
-		counterRefusal === "evicts-counters"
-			? "the cache evicts keys that carry counters; run it with a noeviction policy (Dragonfly: without --cache_mode)"
-			: "the cache did not prove that it keeps counters; it must answer INFO memory with its maxmemory_policy";
-	process.exitCode = counterRefusal === "evicts-counters" ? 78 : 75;
-	await new Promise<void>((resolve) => { process.stderr.write(`[substrate] refused — SUBSTRATE_DRAGONFLY_GATE=enforce: ${detail}, set SUBSTRATE_CACHE=0, or set the gate to off\n`, () => resolve()); });
-	// Top-level module cannot return; exiting after the flush above (F-7) avoids truncating stderr/leaking sockets mid-write.
-	process.exit(process.exitCode);
-}
+// The counter-gate refusal already ran before Substrate was constructed (above).
 substrate.startPlanningPoll();
 
 for (const problem of await observability.start()) {

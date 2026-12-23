@@ -59,7 +59,9 @@ export function assertIndexRead(text: string): void {
 				i += 1;
 			}
 			if (i >= text.length) throw new CloudWriteRefused("unterminated quoted identifier");
-			// Quoted identifiers were already checked above; strip them so their words are not re-matched as bare SQL.
+			// A quoted administrative function name still executes, so refuse it here; other quoted identifiers are names, stripped so their words are not re-matched as bare SQL.
+			const quoted = text.slice(0, i);
+			if (/\b(pg_advisory\w*|pg_try_advisory\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_notify|pg_sleep|pg_read_file|pg_ls\w*|pg_stat_file|dblink\w*|lo_\w+|set_config|nextval|setval)\b/i.test(quoted.slice(quoted.indexOf('"') + 1))) throw new CloudWriteRefused("the statement writes, locks or changes the session");
 			bare += " ";
 		} else if (ch === "-" && (text[i + 1] ?? "") === "-") {
 			while (i < text.length && (text[i] ?? "") !== "\n") i += 1;
@@ -200,7 +202,7 @@ export class TimescaleCloudPlane extends CloudPlane {
 				} catch (cause) {
 					if (!(cause instanceof CloudWriteRefused)) throw cause;
 					refused = cause;
-					return null;
+					throw cause;
 				}
 			}),
 		);

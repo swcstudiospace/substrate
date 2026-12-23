@@ -123,7 +123,9 @@ describe("the counter gate refuses boot under SUBSTRATE_DRAGONFLY_GATE=enforce (
 			socket: {
 				data(socket, chunk) {
 					const text = chunk.toString();
-					socket.write(text.includes("HELLO") ? "%1\r\n$5\r\nproto\r\n:3\r\n" : text.includes("INFO") ? `$${info.length}\r\n${info}\r\n` : "+OK\r\n");
+					let replies = "";
+					for (const match of text.matchAll(/HELLO|INFO/gi)) replies += match[0].toUpperCase() === "HELLO" ? "%1\r\n$5\r\nproto\r\n:3\r\n" : `$${info.length}\r\n${info}\r\n`;
+					socket.write(replies === "" ? "+OK\r\n" : replies);
 				},
 			},
 		});
