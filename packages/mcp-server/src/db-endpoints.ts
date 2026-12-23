@@ -220,7 +220,9 @@ export function classifyEndpoint(plane: DbPlane | "tei" | "anda" | "databend" | 
 	const redirected = pgUrlHasHostRedirect(url);
 	// A redirect provably to loopback is loopback, matching the `refuseCloudUrl` exemption; otherwise boot classification would refuse URLs the exemption accepts (F-8).
 	if (redirected && pgRedirectTargetsLoopback(url)) return "loopback";
-	if ((!redirected || suffixes.length === 0) && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
+	// No suffix exemption (F-80): a redirected URL whose target is not provably loopback is `direct` below
+	// even with no suffix listed, so endpoint-policy enforce cannot be evaded by loopback-labelled redirect.
+	if (!redirected && (target.host === "localhost" || target.host === "[::1]" || LOOPBACK_IPV4.test(target.host))) {
 		return "loopback";
 	}
 	// Before the proxy list, so a listed host:port cannot turn a plaintext cloud URL into an accepted one.

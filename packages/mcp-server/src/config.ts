@@ -2992,8 +2992,13 @@ function refuseCloudUrl(variable: string, url: string, suffixes: CloudSuffixes, 
 	// Only once a cloud suffix is listed: with none listed nothing changes, so a stray libpq service env var cannot refuse an existing boot (F-7).
 	if (authoritative && suffixes.length > 0 && isPostgresUrl(url)) {
 		if (pgUrlHasHostRedirect(url) && !pgRedirectTargetsLoopback(url)) throw new ConfigError(`${variable} uses a Postgres host redirect, so its peer cannot be shown to be local; point it at the local store directly`);
-		// Raw-scheme Postgres detection: an unparseable/multi-host URL that WHATWG rejects still reaches libpq, whose service file can redirect it to a cloud host (F-49).
-		if (env.PGSERVICE?.trim() || env.PGSERVICEFILE?.trim()) throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
+		// A service file can only name the peer when the URL names no host itself: an explicit URL host
+		// overrides service-file values, so a stray PGSERVICE/PGSERVICEFILE in a shared environment must not
+		// refuse an explicit-host boot (F-79). A hostless URL's peer could still come from the service file (F-49).
+		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url)?.[1] ?? "";
+		const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
+		const explicitHost = (hostPort.startsWith("[") ? hostPort.slice(0, hostPort.indexOf("]") + 1) : hostPort.split(":")[0] ?? "").trim();
+		if (env.PGSERVICE?.trim() && explicitHost === "") throw new ConfigError(`${variable} is affected by a Postgres service file in the environment, so its peer cannot be shown to be local; point it at the local store directly`);
 	}
 	const cloud = cloudEndpoint(url, suffixes);
 	if (cloud === "plaintext") {

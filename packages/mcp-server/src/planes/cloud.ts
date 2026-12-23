@@ -39,29 +39,23 @@ export class CloudPlane extends PlaneCore {
 	protected override async run<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {
 		let timedOut = false;
 		const deadline = ms ?? this.deadlineMs;
-		// PlaneCore races this same deadline and reports its own timeout reason; the timer/`TimeoutError` here only
-		// preserve that classification when the work itself throws it. The (possibly injected/fake) clock must never
-		// reclassify an error as a timeout or vice-versa (F-57).
-		const timer = setTimeout(() => {
-			timedOut = true;
+		// PlaneCore races this same deadline and reports its own timeout reason; a `TimeoutError` thrown by the work
+		// itself is the only other timeout signal (F-57/F-69). No independent timer: one firing at the deadline
+		// would reclassify a generic error thrown just after it as a timeout, and its firing order against the
+		// deadline race is nondeterministic.
+		const result = await super.run(async () => {
+			try {
+				return await work();
+			} catch (cause) {
+				if (cause instanceof Error && cause.name === "TimeoutError") timedOut = true;
+				throw cause;
+			}
 		}, deadline);
-		try {
-			const result = await super.run(async () => {
-				try {
-					return await work();
-				} catch (cause) {
-					if (cause instanceof Error && cause.name === "TimeoutError") timedOut = true;
-					throw cause;
-				}
-			}, deadline);
-			if (result.ok) this.lastFailure = null;
-			else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" ? "timeout" : result.reason;
-			// A skipped outcome (off, or breaker open) carries no fault of its own and must not erase the last real
-			// failure: the timeout-vs-error distinction stands until a call actually succeeds (F-4).
-			return result;
-		} finally {
-			clearTimeout(timer);
-		}
+		if (result.ok) this.lastFailure = null;
+		else if (result.outcome === "failed") this.lastFailure = timedOut || result.reason === "timeout" ? "timeout" : result.reason;
+		// A skipped outcome (off, or breaker open) carries no fault of its own and must not erase the last real
+		// failure: the timeout-vs-error distinction stands until a call actually succeeds (F-4).
+		return result;
 	}
 
 	read<T>(work: () => Promise<T>, ms?: number): Promise<PlaneCallResult<T>> {

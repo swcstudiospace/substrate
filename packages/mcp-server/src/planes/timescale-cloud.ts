@@ -122,10 +122,13 @@ export function readOnlySql(sql: SQL): SQL {
 		const first = args[0];
 		if (Array.isArray(first) && "raw" in first) assertIndexRead(first.join(" $1 "));
 		else if (typeof first === "string") assertIndexRead(first);
-		else if (!Array.isArray(first)) throw new CloudWriteRefused("the client's call form is not available");
+		// A bare array (no template `raw`) is a direct call, not a tagged template: refusing it here keeps an
+		// arbitrary statement array from reaching the real client unchecked (F-68).
+		else throw new CloudWriteRefused("the client's call form is not available");
 		return Reflect.apply(sql as (...a: unknown[]) => unknown, sql, args);
 	}) as unknown as SQL & Record<string, unknown>;
 	wrapper.unsafe = (text: string, params?: unknown[]) => {
+		if (typeof text !== "string") throw new CloudWriteRefused("the client's call form is not available");
 		assertIndexRead(text);
 		return sql.unsafe(text, params);
 	};
@@ -136,6 +139,7 @@ export function readOnlySql(sql: SQL): SQL {
 	const ALLOWED = new Set<string>(["unsafe", ...SQL_VALUE_HELPERS]);
 	return new Proxy(wrapper, {
 		get(target, property) {
+			if (property === Symbol.toPrimitive) return () => "[object SQL]";
 			if (typeof property === "symbol") return property === Symbol.toStringTag ? "SQL" : undefined;
 			if (property === "then" || property === "catch" || property === "finally") return undefined;
 			if (ALLOWED.has(property)) return Reflect.get(target, property, target);

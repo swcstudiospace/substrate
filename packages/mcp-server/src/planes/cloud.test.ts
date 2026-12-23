@@ -229,6 +229,12 @@ describe("XFD-23: the hosted index copy is read-only", () => {
 		const proxied = readOnlySql(secret as never) as unknown as Record<string, unknown>;
 		expect(proxied.url).toBeUndefined();
 		expect(proxied.options).toBeUndefined();
+		// A bare-array direct call is not a tagged template and must not reach the real client (F-68).
+		const sent: string[] = [];
+		const direct = readOnlySql(recordingSql([], sent)) as unknown as (first: unknown) => unknown;
+		expect(() => direct(["delete from t"])).toThrow(CloudWriteRefused);
+		expect(() => direct(["select 1"])).toThrow(CloudWriteRefused);
+		expect(sent).toEqual([]);
 	});
 
 	test("an empty copy is not up, so it cannot hide the local rows", async () => {

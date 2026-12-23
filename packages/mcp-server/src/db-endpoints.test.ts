@@ -231,6 +231,9 @@ describe("the cloud-tls class (XFD-21)", () => {
 		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?port=9999", NONE, CLOUD)).toBe("loopback");
 		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?host=localhost", NONE, CLOUD)).toBe("loopback");
 		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?service=x", NONE, CLOUD)).toBe("direct");
+		// No-suffix list is no exemption (F-80): a non-loopback redirect target is direct, a loopback one stays loopback.
+		expect(classifyEndpoint("postgres", redirected, NONE)).toBe("direct");
+		expect(classifyEndpoint("postgres", "postgres://127.0.0.1/db?host=localhost", NONE)).toBe("loopback");
 	});
 
 	test("the proxy list cannot turn a plaintext cloud URL into an accepted one", () => {
