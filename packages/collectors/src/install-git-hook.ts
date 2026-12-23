@@ -16,10 +16,9 @@
  * the repository), in the background with a hard timeout, and always exits 0. `substrate corpus hook install|uninstall|status`
  * uses the functions below; uninstalling removes only our block.
  */
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { GIT_DEADLINE_MS } from "./git-context.ts";
+import { boundedGit } from "./git-context.ts";
 
 const MARKER = "Agent Substrate — git post-commit collector";
 const SOURCE = join(import.meta.dir, "git", "post-commit");
@@ -42,8 +41,8 @@ function writeHook(path: string): void {
 }
 
 function hooksDir(repo: string): string | null {
-	const result = spawnSync("git", ["-C", repo, "rev-parse", "--git-path", "hooks"], { encoding: "utf8", timeout: GIT_DEADLINE_MS });
-	if (result.status !== 0) return null;
+	const result = boundedGit(["-C", repo, "rev-parse", "--git-path", "hooks"]);
+	if (result.status !== 0 || result.stdout === undefined) return null;
 	const relative = result.stdout.trim();
 	return resolve(repo, relative);
 }

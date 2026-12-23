@@ -1,6 +1,6 @@
 /** Every git call on an agent hook path is bounded: a hung git answers nothing instead of holding the agent. */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,6 +37,54 @@ describe("git deadlines", () => {
 			expect(child.stdout.toString().trim()).toBe("acme/widgets feature/x");
 		} finally {
 			rmSync(slowBin, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	test("boundedGit retries a slow first attempt and does not retry a real failure", () => {
+		const slowBin = mkdtempSync(join(tmpdir(), "ut-bounded-git-"));
+		try {
+			writeFileSync(
+				join(slowBin, "git"),
+				`#!/bin/sh\nc="${slowBin}/count"\nn=$(cat "$c" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" > "$c"\nif [ "$n" -le 1 ]; then sleep 3; fi\necho "https://github.com/acme/widgets.git"\n`,
+			);
+			chmodSync(join(slowBin, "git"), 0o755);
+			const module = join(import.meta.dir, "git-context.ts");
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"]); console.log(r.status, r.stdout?.trim(), r.timedOut);`], {
+				env: { ...process.env, PATH: `${slowBin}:${process.env.PATH ?? ""}` },
+			});
+			expect(child.stdout.toString().trim()).toBe("0 https://github.com/acme/widgets.git false");
+		} finally {
+			rmSync(slowBin, { recursive: true, force: true });
+		}
+		const failBin = mkdtempSync(join(tmpdir(), "ut-bounded-git-fail-"));
+		try {
+			writeFileSync(join(failBin, "git"), `#!/bin/sh\necho x >> "${failBin}/count"\nexit 1\n`);
+			chmodSync(join(failBin, "git"), 0o755);
+			const module = join(import.meta.dir, "git-context.ts");
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["check-ignore", "-q", ".substrate"]); console.log(r.status, r.stdout, r.timedOut);`], {
+				env: { ...process.env, PATH: `${failBin}:${process.env.PATH ?? ""}` },
+			});
+			expect(child.stdout.toString().trim()).toBe("1 undefined false");
+			expect(readFileSync(join(failBin, "count"), "utf8")).toBe("x\n");
+		} finally {
+			rmSync(failBin, { recursive: true, force: true });
+		}
+	}, 30_000);
+
+	test("boundedGit kills a TERM-ignoring git instead of hanging on it", () => {
+		const hangBin = mkdtempSync(join(tmpdir(), "ut-hang-git-"));
+		try {
+			writeFileSync(join(hangBin, "git"), "#!/bin/sh\ntrap '' TERM\nexec sleep 20\n");
+			chmodSync(join(hangBin, "git"), 0o755);
+			const module = join(import.meta.dir, "git-context.ts");
+			const started = performance.now();
+			const child = Bun.spawnSync([process.execPath, "-e", `import { boundedGit } from ${JSON.stringify(module)}; const r = boundedGit(["remote", "get-url", "origin"]); console.log(r.timedOut, r.status, r.stdout);`], {
+				env: { ...process.env, PATH: `${hangBin}:${process.env.PATH ?? ""}` },
+			});
+			expect(child.stdout.toString().trim()).toBe("true null undefined");
+			expect(performance.now() - started).toBeLessThan(20_000);
+		} finally {
+			rmSync(hangBin, { recursive: true, force: true });
 		}
 	}, 30_000);
 });

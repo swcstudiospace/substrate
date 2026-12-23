@@ -12,6 +12,11 @@ describe("blank integer settings", () => {
 		for (const invalid of ["abc", "7410x", "-1"]) expect(loadConfig({ SUBSTRATE_PORT: invalid }).port).toBe(7410);
 	});
 
+	test("an out-of-range SUBSTRATE_PORT keeps the default port instead of failing at listen", () => {
+		for (const invalid of ["65536", "99999"]) expect(loadConfig({ SUBSTRATE_PORT: invalid }).port).toBe(7410);
+		expect(loadConfig({ SUBSTRATE_PORT: "65535" }).port).toBe(65535);
+	});
+
 	test("a blank SUBSTRATE_LEASE_TTL_SECONDS keeps the default TTL", () => {
 		const unset = loadConfig({}).leaseTtlSeconds;
 		expect(loadConfig({ SUBSTRATE_LEASE_TTL_SECONDS: " " }).leaseTtlSeconds).toBe(unset);

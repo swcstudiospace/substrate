@@ -1809,10 +1809,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 	}
 	const cachePreload = cache.cacheEnabled ? cachePreloadRequested : { ...cachePreloadRequested, enabled: false };
 	const planning = loadPlanningSettings(env);
-	// Blank reads as unset above; a non-numeric or negative value must not
-	// pass through as port NaN either — it keeps the default port.
+	// Blank reads as unset above; a non-numeric, negative or over-maximum
+	// value must not pass through as port NaN either — it keeps the default
+	// port, so a bad port never reaches listen().
 	const parsedPort = Number(env.SUBSTRATE_PORT?.trim() || 7410);
-	const port = Number.isInteger(parsedPort) && parsedPort >= 0 ? parsedPort : 7410;
+	const port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 7410;
 	return {
 		...readHandoffKeys(env),
 		leaseTtlSeconds: normalizeTtlSeconds(Number.isFinite(leaseTtl) ? leaseTtl : undefined),

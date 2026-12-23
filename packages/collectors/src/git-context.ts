@@ -11,24 +11,37 @@ import { spawnSync } from "node:child_process";
 /** The longest a git call on an agent hook path may run on its first attempt. */
 export const GIT_DEADLINE_MS = 2_000;
 
+/** What one bounded git call came back as: the exit status, its stdout on success, and whether both attempts timed out. */
+export interface BoundedGitResult {
+	status: number | null;
+	stdout: string | undefined;
+	timedOut: boolean;
+}
+
 /**
- * Run git and return its stdout, or undefined when it answers nothing.
+ * Run git bounded: `SIGKILL` on timeout (a TERM-ignoring child cannot hang
+ * the caller), and a timed-out attempt is retried once at twice the
+ * deadline before giving up.
  *
  * A timeout is not the same answer as a missing origin or branch: on a
  * loaded system a working git can miss the first deadline, and treating
- * that as no-repo/no-branch silently misattributes the event. So a
- * timed-out attempt is retried once at twice the deadline before giving
- * up; the retry is still bounded, and a timeout after it is not cached
- * by `repoSlug`, so the next caller tries again.
+ * that as no-repo/no-branch silently misattributes the event. The retry
+ * is still bounded, and a timeout after it is not cached by `repoSlug`,
+ * so the next caller tries again. Every git call on an agent hook path
+ * goes through here so no call site reads a slow git as no answer.
  */
-function gitStdout(args: string[]): string | undefined {
+export function boundedGit(args: string[], options: { cwd?: string } = {}): BoundedGitResult {
 	for (const timeout of [GIT_DEADLINE_MS, GIT_DEADLINE_MS * 2]) {
-		const result = spawnSync("git", args, { encoding: "utf8", timeout, killSignal: "SIGKILL" });
-		if (result.status === 0) return result.stdout;
+		const result = spawnSync("git", args, { cwd: options.cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
 		const timedOut = (result.error as { code?: string } | undefined)?.code === "ETIMEDOUT";
-		if (!timedOut) return undefined;
+		if (!timedOut) return { status: result.status, stdout: result.status === 0 ? result.stdout : undefined, timedOut: false };
 	}
-	return undefined;
+	return { status: null, stdout: undefined, timedOut: true };
+}
+
+/** Run git and return its stdout, or undefined when it answers nothing. */
+function gitStdout(args: string[]): string | undefined {
+	return boundedGit(args).stdout;
 }
 
 const slugCache = new Map<string, string | undefined>();

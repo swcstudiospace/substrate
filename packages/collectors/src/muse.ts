@@ -23,11 +23,10 @@
  * 304 leaves `BRIEF.md` alone (counted `unchanged`) instead of fetching and
  * rewriting the same text every pass.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { redact } from "../../mcp-server/src/redact.ts";
-import { branchFor, GIT_DEADLINE_MS, repoSlug } from "./git-context.ts";
+import { boundedGit, branchFor, repoSlug } from "./git-context.ts";
 import { graphIdForWorktree } from "./worktree-graph.ts";
 
 /** Briefs move slowly. `--watch` sleeps this long between passes. */
@@ -309,11 +308,11 @@ export function ensurePointer(repo: string, counters: MuseCounters): "written" |
 export function ensureExclude(repo: string): void {
 	const relative = ".substrate";
 	if (!existsSync(join(repo, relative))) return;
-	const ignored = spawnSync("git", ["-C", repo, "check-ignore", "-q", relative], { encoding: "utf8", timeout: GIT_DEADLINE_MS });
+	const ignored = boundedGit(["-C", repo, "check-ignore", "-q", relative]);
 	// Only 1 means "not ignored": 0 is ignored, and a failure or timeout is no answer, so nothing is written.
 	if (ignored.status !== 1) return;
-	const located = spawnSync("git", ["-C", repo, "rev-parse", "--git-path", "info/exclude"], { encoding: "utf8", timeout: GIT_DEADLINE_MS });
-	if (located.status !== 0) return;
+	const located = boundedGit(["-C", repo, "rev-parse", "--git-path", "info/exclude"]);
+	if (located.status !== 0 || located.stdout === undefined) return;
 	const reported = located.stdout.trim();
 	if (!reported) return;
 	const excludePath = isAbsolute(reported) ? reported : join(repo, reported);

@@ -76,7 +76,7 @@ import { runSpool } from "./spool.ts";
 import { runMigrationHealth } from "./migration-health.ts";
 import { runWarehouse } from "./warehouse.ts";
 import { runEvents } from "./events.ts";
-import { GIT_DEADLINE_MS } from "../../collectors/src/git-context.ts";
+import { boundedGit } from "../../collectors/src/git-context.ts";
 import { spoolConfig } from "../../collectors/src/spool.ts";
 import { runSession } from "./session/command.ts";
 import { createSessionRegistryClient } from "./session/registry-client.ts";
@@ -127,8 +127,7 @@ function timeout(): number {
 }
 
 function git(args: string[], cwd = process.cwd()): string {
-	const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: GIT_DEADLINE_MS });
-	return result.status === 0 ? result.stdout.trim() : "";
+	return boundedGit(args, { cwd }).stdout?.trim() ?? "";
 }
 
 /** owner/name from the origin remote, matching what ultrathink records. */
