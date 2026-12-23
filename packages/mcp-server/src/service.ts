@@ -4093,7 +4093,7 @@ export class Substrate {
 		return runtime;
 	}
 
-	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. A read. */
+	/** `graph_continuum`: each node's kernel state from its history, and whether the ledger and the flow agree. The read first resyncs the graph, so a store lagging since a restart or a lost flow message heals on this read (ADR 0028). */
 	async graphContinuum(callerSurface: Surface | null, input: { graph_id?: unknown }): Promise<{ status: number; body: Record<string, unknown> }> {
 		if (this.continuum === null) return { status: 503, body: { ok: false, error: "continuum.disabled", problem: "the Graph Phase Continuum is off: set SUBSTRATE_GPC=shadow or enforce" } };
 		if (typeof input.graph_id !== "string") return { status: 400, body: { ok: false, error: "continuum.invalid", problem: "graph_id is required" } };
@@ -4101,6 +4101,8 @@ export class Substrate {
 		if (gate !== null) return { status: 403, body: gate.body };
 		const graphId = normalizeIdentifier(input.graph_id) ?? input.graph_id;
 		try {
+			this.continuum.resync(graphId);
+			await this.continuum.idle();
 			return { status: 200, body: { ok: true, ...(await this.continuum.report(graphId)), runtime: this.continuum.stats() } };
 		} catch (cause) {
 			return { status: 503, body: { ok: false, error: "continuum.unavailable", problem: redact(String(cause)) } };

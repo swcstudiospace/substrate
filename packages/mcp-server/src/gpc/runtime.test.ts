@@ -82,6 +82,15 @@ describe("enforce", () => {
 		expect(await w.runtime.refusal("g1", batch)).toMatchObject({ index: 2, code: "state-mismatch" });
 	});
 
+	test("a duplicated candidate in one batch is a replay, not a second application", async () => {
+		const w = world();
+		const activate = t(1, "PHASE_QUEUED", "PHASE_EXECUTING");
+		expect(await w.runtime.refusal("g1", [activate, activate])).toBeNull();
+		const blocked = t(3, "PHASE_EXECUTING", "PHASE_BLOCKED");
+		const discussing = t(2, "PHASE_QUEUED", "PHASE_EXECUTING");
+		expect(await w.runtime.refusal("g1", [blocked, discussing, blocked])).toBeNull();
+	});
+
 	test("phase work stops while the continuum ledger does not answer", async () => {
 		const w = world();
 		w.databend.state.down = true;
@@ -116,6 +125,41 @@ describe("recording", () => {
 		await w.runtime.idle();
 		expect(w.flow.published.length).toBeGreaterThan(publishedBefore);
 		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
+	});
+
+	test("a flow lost after the publish cache was primed is republished by the next sync, without a resync", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		w.flow.forget();
+		const publishedBefore = w.flow.published.length;
+		w.runtime.noteStored("g1");
+		await w.runtime.idle();
+		expect(w.flow.published.length).toBeGreaterThan(publishedBefore);
+		expect((await w.runtime.report("g1")).agreement).toBe("agreed");
+	});
+
+	test("a flow divergence arising after the cache was primed is alerted on the next sync", async () => {
+		const w = world("shadow");
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		const record = w.flow.published[0];
+		if (record === undefined) throw new Error("no flow record");
+		expect((await w.flow.flow.publish([{ ...record, to_state: "landed" }])).ok).toBe(true);
+		w.runtime.noteStored("g1");
+		await w.runtime.idle();
+		expect(w.alerts).toEqual(["g1/n1:flow"]);
+		expect((await w.runtime.report("g1")).nodes).toMatchObject([{ node_id: "n1", flow: "diverged" }]);
+	});
+
+	test("attempts ended in a sync whose flow step fails are still exported, exactly once", async () => {
+		const w = world("shadow");
+		w.flow.state.down = true;
+		await w.store(t(1, "PHASE_QUEUED", "PHASE_EXECUTING"));
+		await w.store(t(2, "PHASE_EXECUTING", "PHASE_BLOCKED"));
+		expect(w.spans).toHaveLength(1);
+		w.flow.state.down = false;
+		w.runtime.noteStored("g1");
+		await w.runtime.idle();
+		expect(w.spans.map((span) => [span.attributes["gpc.attempt"], span.attributes["gpc.ended_by"]])).toEqual([[1, "BLOCK"]]);
 	});
 
 	test("a ledger head that contradicts the history is alerted once, reported diverged and never rewritten", async () => {

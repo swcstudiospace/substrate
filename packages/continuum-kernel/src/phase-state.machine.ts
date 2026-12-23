@@ -120,7 +120,8 @@ export const phaseStateMachine = setup({
     recordGateReject: assign(({ context, event }) => ({
       holdReason: event.type === 'GATE_REJECT' ? event.reason : context.holdReason,
       holdOrigin: 'gated',
-      gateQuestion: undefined,
+      // gateQuestion deliberately preserved: RESUME returns to the gate, question intact.
+
       history: [
         ...context.history,
         {

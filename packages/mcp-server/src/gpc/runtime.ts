@@ -103,7 +103,7 @@ export class GpcRuntime {
 	private readonly turns = new Map<string, Promise<unknown>>();
 	private readonly queued = new Set<string>();
 	private readonly failed = new Set<string>();
-	/** Each node's last step confirmed on the flow, so a sync reads only the heads it does not know. */
+	/** Each node's last step confirmed on the flow; bookkeeping only — syncs re-read the flow head rather than trusting it. */
 	private readonly published = new Map<string, number>();
 	private readonly alerted = new Set<string>();
 	private readonly counts = { refused: 0, recorded: 0, sync_failed: 0, diverged: 0 };
@@ -204,6 +204,7 @@ export class GpcRuntime {
 				const found = [...folds.values()].flatMap((fold) => fold.refusals).find((refusal) => !refused.has(refusal.key));
 				if (found !== undefined) return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
 				accepted.push(candidate);
+				stored.add(candidate.key);
 				refused = refusedKeys(folds);
 			}
 			return null;
@@ -223,6 +224,7 @@ export class GpcRuntime {
 				const found = added[0] as GpcRefusal;
 				return this.refuse(index, found.code, found.key === candidate.key ? found.detail : `it would invalidate the recorded transition ${found.key}: ${found.detail}`);
 			}
+			stored.add(candidate.key);
 		}
 		return null;
 	}
@@ -255,6 +257,12 @@ export class GpcRuntime {
 		const appended = await this.deps.ledger.append([...folds.values()].flatMap((fold) => fold.records));
 		if (!appended.ok) return this.syncFailed(graphId, `ledger ${appended.reason}`);
 		this.counts.recorded += appended.value.length;
+		// Export before the heads/flow steps below, which can fail after the append: on retry these ids are
+		// already known, so `fresh` would be empty and the ended attempts would never be exported.
+		const fresh = new Set(appended.value);
+		const spans = [...folds.values()].flatMap((fold) => attemptSpans(fold, fresh));
+		// Telemetry is best effort: a lost span never fails or delays the record.
+		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
 		const heads = await this.deps.ledger.heads(graphId);
 		if (!heads.ok) return this.syncFailed(graphId, `ledger ${heads.reason}`);
 		for (const fold of folds.values()) {
@@ -262,14 +270,11 @@ export class GpcRuntime {
 			if (compareHead(mine, heads.value.get(fold.node_id) ?? null) === "diverged") this.divergence(graphId, fold.node_id, "ledger");
 			if (this.deps.flow === null) continue;
 			const key = `${graphId}\0${fold.node_id}`;
-			let through = this.published.get(key);
-			if (through === undefined) {
-				const head = await this.deps.flow.head(graphId, fold.node_id);
-				if (!head.ok) return this.syncFailed(graphId, `flow ${head.reason}`);
-				if (compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
-				through = head.value?.node_seq ?? 0;
-			}
-			const after = through;
+			// Re-read the flow head on every sync: a primed cache would miss messages lost since, and divergences arising after it.
+			const head = await this.deps.flow.head(graphId, fold.node_id);
+			if (!head.ok) return this.syncFailed(graphId, `flow ${head.reason}`);
+			if (compareHead(mine, head.value) === "diverged") this.divergence(graphId, fold.node_id, "flow");
+			const after = head.value?.node_seq ?? 0;
 			const sent = await this.deps.flow.publish(fold.records.filter((record) => record.node_seq > after));
 			if (!sent.ok) {
 				this.published.delete(key);
@@ -278,10 +283,6 @@ export class GpcRuntime {
 			this.published.set(key, Math.max(after, mine.node_seq));
 		}
 		this.failed.delete(graphId);
-		const fresh = new Set(appended.value);
-		const spans = [...folds.values()].flatMap((fold) => attemptSpans(fold, fresh));
-		// Telemetry is best effort: a lost span never fails or delays the record.
-		if (spans.length > 0) void this.deps.exportSpans?.(spans).catch(() => {});
 	}
 
 	private divergence(graphId: string, nodeId: string, store: "ledger" | "flow"): void {

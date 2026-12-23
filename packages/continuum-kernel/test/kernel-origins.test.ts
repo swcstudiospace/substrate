@@ -70,8 +70,10 @@ test('GATE_REJECT sets origin=gated; RESUME returns to the gate; REPROPOSE clear
   let snap = a.getSnapshot();
   assert.equal(snap.value, 'held');
   assert.equal(snap.context.holdOrigin, 'gated');
+  assert.equal(snap.context.gateQuestion, 'Proceed?');
   a.send({ type: 'RESUME', at: T });
   assert.equal(a.getSnapshot().value, 'gated');
+  assert.equal(a.getSnapshot().context.gateQuestion, 'Proceed?');
 
   const b = start();
   b.send({ type: 'ACTIVATE', at: T });
