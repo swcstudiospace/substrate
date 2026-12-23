@@ -339,18 +339,33 @@ function isTimeout(cause: unknown): boolean {
 	return name === "TimeoutError" || name === "AbortError";
 }
 
-/** Every error reachable from `cause` through `cause` chains and `AggregateError.errors`, outermost first, cycle-safe. Bun/undici nest fetch failures (e.g. `TypeError: fetch failed` -> redirect refusal) several levels deep, so a one-level check misses them. */
+const MAX_ERROR_CHAIN_DEPTH = 100;
+const MAX_ERROR_CHAIN_NODES = 1000;
+
+/** The specific fetch redirect refusal (`redirect: "error"`), by code/name or exact refusal wording — never any message merely containing "redirect". */
+function isFetchRedirectRefusal(err: Error): boolean {
+	if (errorCode(err) === "ERR_FETCH_REDIRECT" || err.name === "ERR_FETCH_REDIRECT") return true;
+	const message = err.message.trim().toLowerCase();
+	return message === "fetch redirect mode is set to error" || message === "redirect mode is error" || message === "redirect mode is set to error" || message === "fetch redirect mode is set to 'error'" || message === "redirect mode is set to 'error'";
+}
+
+/** Every error reachable from `cause` through `cause` chains and `AggregateError.errors`, in BFS (strictly outermost-first) order, cycle-safe and depth/visited-capped, iteratively so a deep crafted chain cannot overflow the stack. Bun/undici nest fetch failures several levels deep, so a one-level check misses them. */
 function errorChain(cause: unknown): Error[] {
 	const seen = new Set<unknown>();
 	const chain: Error[] = [];
-	const visit = (node: unknown): void => {
-		if (!(node instanceof Error) || seen.has(node)) return;
+	const queue: { node: Error; depth: number }[] = [];
+	const enqueue = (node: unknown, depth: number): void => {
+		if (!(node instanceof Error) || seen.has(node) || depth > MAX_ERROR_CHAIN_DEPTH || chain.length + queue.length >= MAX_ERROR_CHAIN_NODES) return;
 		seen.add(node);
-		chain.push(node);
-		if (Array.isArray((node as { errors?: unknown }).errors)) for (const inner of (node as { errors: unknown[] }).errors) visit(inner);
-		visit((node as { cause?: unknown }).cause);
+		queue.push({ node, depth });
 	};
-	visit(cause);
+	enqueue(cause, 0);
+	for (let head = 0; head < queue.length && chain.length < MAX_ERROR_CHAIN_NODES; head += 1) {
+		const { node, depth } = queue[head] as { node: Error; depth: number };
+		chain.push(node);
+		enqueue((node as { cause?: unknown }).cause, depth + 1);
+		if (Array.isArray((node as { errors?: unknown }).errors)) for (const inner of (node as { errors: unknown[] }).errors) enqueue(inner, depth + 1);
+	}
 	return chain;
 }
 
@@ -378,7 +393,7 @@ function classifyThrown(cause: unknown): DatabendReason {
 		}
 		// `redirect: "error"` refuses a 3xx fetch by throwing, often nested deep (or in an
 		// AggregateError/code): a bad response wherever it surfaces, as a returned 3xx is.
-		if (/redirect/i.test(err.message) || errorCode(err) === "ERR_FETCH_REDIRECT") return "bad-response";
+		if (isFetchRedirectRefusal(err)) return "bad-response";
 		if (isTimeout(err) || errorCode(err) === "ETIMEDOUT") return "timeout";
 	}
 	// Pagination-shape failures raised by followDatabendPages are a bad response, not

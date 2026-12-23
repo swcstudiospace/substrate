@@ -135,6 +135,16 @@ describe("probe", () => {
 		const deepTimeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
 		const nestedTimeout = new TypeError("fetch failed", { cause: new Error("wrapper", { cause: deepTimeout }) });
 		expect(await clientFor(CONFIG, fakeDatabend([nestedTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
+		// F-3: an unrelated message merely containing "redirect" is unavailable, not bad-response.
+		expect(await clientFor(CONFIG, fakeDatabend([new Error("proxy redirect lookup failed")]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
+		// F-4: BFS outermost-first — a shallow cause timeout outranks a deep breaker inside AggregateError.errors.
+		const deepBreakerInErrors = new Error("connect failed", { cause: new Error("inner", { cause: new Error("databend circuit open") }) });
+		const aggWithCauseTimeout = new AggregateError([deepBreakerInErrors], "fetch failed", { cause: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
+		expect(await clientFor(CONFIG, fakeDatabend([aggWithCauseTimeout]).fetch).client.probe()).toEqual({ ok: false, reason: "timeout" });
+		// F-5: a very deep crafted cause chain is capped, not a stack overflow.
+		let deepChain: Error = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+		for (let i = 0; i < 5000; i += 1) deepChain = new Error("wrapper", { cause: deepChain });
+		expect(await clientFor(CONFIG, fakeDatabend([deepChain]).fetch).client.probe()).toEqual({ ok: false, reason: "unavailable" });
 
 		const breaker = fakeDatabend([new BreakerOpenError("databend", 3000)]);
 		expect(await clientFor(CONFIG, breaker.fetch).client.probe()).toEqual({ ok: false, reason: "breaker-open" });
