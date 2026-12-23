@@ -45,17 +45,8 @@ describe("Superset alert to fabric event", () => {
 		clock.ms += REPEAT_WINDOW_MS;
 		expect(await bridge.deliver(body())).toBe("published");
 		expect(sent).toHaveLength(3);
-		expect(sent[2]?.msgId).toBe(sent[0]?.msgId);
-	});
-
-	test("a retry after a restart across a window boundary maps to the same broker key", async () => {
-		const first = harness();
-		first.clock.ms = 1_001 * REPEAT_WINDOW_MS - 1_000;
-		await first.bridge.deliver(body());
-		const restarted = harness();
-		restarted.clock.ms = 1_001 * REPEAT_WINDOW_MS + 1_000;
-		await restarted.bridge.deliver(body());
-		expect(restarted.sent.map((message) => message.msgId)).toEqual(first.sent.map((message) => message.msgId));
+		// A genuinely new identical alert after the window gets a new broker key, not a duplicate the broker drops.
+		expect(sent[2]?.msgId).not.toBe(sent[0]?.msgId);
 	});
 
 	test("a failed publish is reported, and its retry publishes under the key the first attempt used", async () => {

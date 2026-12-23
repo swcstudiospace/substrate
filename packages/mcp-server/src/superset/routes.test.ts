@@ -31,7 +31,7 @@ async function start(env: Record<string, string | undefined>) {
 function twin() {
 	const superset = fakeSuperset();
 	closing.push(superset.stop);
-	return { superset, env: { ...TOKENS, SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: superset.url, SUBSTRATE_SUPERSET_USER: "svc", SUBSTRATE_SUPERSET_PASSWORD: "pw" } };
+	return { superset, env: { ...TOKENS, SUBSTRATE_OPERATOR_TOKENS: "tok-omp", SUBSTRATE_TOKEN_HERMES: "tok-hermes", SUBSTRATE_SUPERSET: "on", SUBSTRATE_SUPERSET_URL: superset.url, SUBSTRATE_SUPERSET_USER: "svc", SUBSTRATE_SUPERSET_PASSWORD: "pw" } };
 }
 const alert = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "a", header: { chart_id: 1 } }) };
 
@@ -48,6 +48,8 @@ describe("the flag", () => {
 		for (const name of ["SUBSTRATE_SUPERSET_URL", "SUBSTRATE_SUPERSET_USER", "SUBSTRATE_SUPERSET_PASSWORD"]) expect(() => loadConfig({ ...on, [name]: "" })).toThrow(ConfigError);
 		expect(() => loadConfig({ ...on, SUBSTRATE_SUPERSET_URL: "http://hunter2.example" })).toThrow(/^SUBSTRATE_SUPERSET_URL must be/);
 		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET: "true" }).superset).toBeNull();
+		// Credentials are verbatim: whitespace is part of the password, not trimmed away.
+		expect(loadConfig({ ...on, SUBSTRATE_SUPERSET_PASSWORD: " hunter2 " }).superset?.password).toBe(" hunter2 ");
 	});
 });
 
@@ -116,7 +118,10 @@ describe("the embedded view's iframe src", () => {
 			expect(() => renderView({ ...view, embedUrl })).toThrow();
 		}
 		const door = { plane: { guestView: async () => ({ ok: true as const, value: { token: "tok", embedUrl: "javascript:alert(1)" } }) }, alerts: { deliver: async () => "published" as const } };
-		expect([ (await viewRoute(door, { surface: "omp" }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp" }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
+		expect([ (await viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).status, await Promise.resolve(viewRoute(door, { surface: "omp", isOperator: true }, "ledger", "nonce")).then((a) => a.body) ]).toEqual([503, JSON.stringify({ error: "Superset did not answer", reason: "error" })]);
+		// A non-operator and an `anonymous` caller are refused by the route itself.
+		expect((await viewRoute(door, { surface: "hermes", isOperator: false }, "ledger", "nonce")).status).toBe(403);
+		expect((await viewRoute(door, { surface: "anonymous", isOperator: false }, "ledger", "nonce")).status).toBe(401);
 	});
 
 	test("quotes and spaces in an https embed URL, and a hostile nonce, cannot break out of their attributes", () => {

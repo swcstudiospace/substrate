@@ -53,7 +53,13 @@ export class SupersetAlertBridge {
 		const plane = this.plane();
 		if (plane === null) return "nats-off";
 		const atMs = this.now();
-		for (const [digest, entry] of this.seen) if (atMs - entry.atMs >= REPEAT_WINDOW_MS || this.seen.size > MAX_REMEMBERED) this.seen.delete(digest);
+		for (const [digest, entry] of [...this.seen]) if (atMs - entry.atMs >= REPEAT_WINDOW_MS) this.seen.delete(digest);
+		// Past the cap, forget only the oldest entries, not every entry.
+		while (this.seen.size > MAX_REMEMBERED) {
+			const oldest = this.seen.keys().next().value;
+			if (oldest === undefined) break;
+			this.seen.delete(oldest);
+		}
 
 		const digest = createHash("sha256").update(body).digest("hex");
 		const earlier = this.seen.get(digest);
@@ -65,7 +71,10 @@ export class SupersetAlertBridge {
 			if (current !== undefined && current !== earlier) return (await current.sent) ? "repeat" : "not-published";
 		}
 		const firstMs = earlier?.atMs ?? atMs;
-		const sent = plane.publish(SUPERSET_ALERT_SUBJECT, payload, { dedupeKey: `superset-alert:${digest.slice(0, 32)}` }).then(
+		// The key carries the window of the first delivery of this alert: retries of a failed
+		// publish reuse it, but a genuinely new identical alert a window later gets a new key
+		// the broker cannot drop as a duplicate of the old one.
+		const sent = plane.publish(SUPERSET_ALERT_SUBJECT, payload, { dedupeKey: `superset-alert:${digest.slice(0, 32)}:${Math.floor(firstMs / REPEAT_WINDOW_MS)}` }).then(
 			(result) => result.ok,
 			() => false,
 		);

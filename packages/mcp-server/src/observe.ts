@@ -355,10 +355,19 @@ export function createObservability(
 	let readPlaneGauges: (() => Promise<PlaneGaugeReading>) | null = null;
 	let planeGauges: PlaneGaugeReading | null = null;
 	if (gaugesPlanes) installPlaneGauges(instruments.registry, () => planeGauges);
+	let planeGaugesInFlight: Promise<void> | null = null;
 	async function refreshPlaneGauges(): Promise<void> {
-		if (readPlaneGauges === null) return;
-		// A read that failed leaves no reading, so the gauges lose their points rather than repeat old ones.
-		planeGauges = await readPlaneGauges().catch(() => null);
+		const read = readPlaneGauges;
+		if (read === null) return;
+		// Single-flight: the exporter and every /metrics scrape call this, and overlapping
+		// reads would race on planeGauges (last finisher wins) while duplicating the reads.
+		planeGaugesInFlight ??= (async () => {
+			// A read that failed leaves no reading, so the gauges lose their points rather than repeat old ones.
+			planeGauges = await read().catch(() => null);
+		})().finally(() => {
+			planeGaugesInFlight = null;
+		});
+		return planeGaugesInFlight;
 	}
 	let checkpointTimer: ReturnType<typeof setInterval> | null = null;
 	/** One write at a time: a slow disk must not pile up `.part` renames. */

@@ -28,20 +28,32 @@ export interface SupersetDoor {
 const json = (status: number, value: unknown): RouteAnswer => ({ status, contentType: "application/json", body: JSON.stringify(value) });
 const OFF = json(404, { error: "Superset is off", reason: "superset-off" });
 const NO_IDENTITY = json(401, { error: "the Superset routes need an authenticated surface", reason: "unauthenticated" });
+const NOT_OPERATOR = json(403, { error: "the Superset routes are operator-only", reason: "operator-required" });
+
+/** The caller the routes decide on, judged here rather than trusting how the caller was built:
+ * no surface, an empty one, or the `anonymous` of an open server is unauthenticated; an
+ * authenticated non-operator may neither mint a guest token nor fire an alert. */
+function routeCallerRefusal(caller: { surface: string | null; isOperator?: boolean | undefined }): RouteAnswer | null {
+	if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") return NO_IDENTITY;
+	if (!caller.isOperator) return NOT_OPERATOR;
+	return null;
+}
 
 /** Superset gives up on a 4xx and tries a 5xx again, so only a publish that may yet succeed is a 5xx. */
 const ALERT_STATUS: Readonly<Record<SupersetAlertOutcome, number>> = { published: 202, repeat: 200, malformed: 400, "nats-off": 409, "not-published": 503 };
 
-export async function alertRoute(door: SupersetDoor, caller: { surface: string | null }, readBody: () => Promise<string>): Promise<RouteAnswer> {
+export async function alertRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, readBody: () => Promise<string>): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	if (caller.surface === null) return NO_IDENTITY;
+	const refusal = routeCallerRefusal(caller);
+	if (refusal !== null) return refusal;
 	const outcome = await door.alerts.deliver(await readBody());
 	return json(ALERT_STATUS[outcome], { outcome });
 }
 
-export async function viewRoute(door: SupersetDoor, caller: { surface: string | null }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
+export async function viewRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	if (caller.surface === null) return NO_IDENTITY;
+	const refusal = routeCallerRefusal(caller);
+	if (refusal !== null) return refusal;
 	const title = dashboard !== null && Object.hasOwn(OPS_DASHBOARDS, dashboard) ? OPS_DASHBOARDS[dashboard] : undefined;
 	if (dashboard === null || title === undefined) return json(400, { error: `dashboard must be one of ${Object.keys(OPS_DASHBOARDS).join(", ")}` });
 	const view = await door.plane.guestView(dashboard, caller.surface);

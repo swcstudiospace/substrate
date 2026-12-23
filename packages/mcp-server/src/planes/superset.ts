@@ -18,8 +18,10 @@ export interface SupersetSettings {
 /** The settings, or null while the flag is off. Throws {@link PlaneConfigError} naming the variable only. */
 export function loadSupersetSettings(env: Record<string, string | undefined>): SupersetSettings | null {
 	if (env.SUBSTRATE_SUPERSET?.trim().toLowerCase() !== "on") return null;
-	const username = env.SUBSTRATE_SUPERSET_USER?.trim() ?? "";
-	const password = env.SUBSTRATE_SUPERSET_PASSWORD?.trim() ?? "";
+	// Credentials are used verbatim: a password (or user) with leading/trailing whitespace is
+	// a different credential, and trimming it like a toggle would silently present the wrong one.
+	const username = env.SUBSTRATE_SUPERSET_USER ?? "";
+	const password = env.SUBSTRATE_SUPERSET_PASSWORD ?? "";
 	if (username === "") throw new PlaneConfigError("SUBSTRATE_SUPERSET_USER is required while SUBSTRATE_SUPERSET is on");
 	if (password === "") throw new PlaneConfigError("SUBSTRATE_SUPERSET_PASSWORD is required while SUBSTRATE_SUPERSET is on");
 	return { url: parsePlaneUrl("SUBSTRATE_SUPERSET_URL", env.SUBSTRATE_SUPERSET_URL), username, password };
@@ -128,7 +130,7 @@ export function createSupersetPort(settings: SupersetSettings, fetchImpl: typeof
 				found.map(async (row) => ({
 					slug: typeof row.slug === "string" ? row.slug : `id-${String(row.id)}`,
 					title: text(row.dashboard_title),
-					charts: rows((await session.get(`/api/v1/dashboard/${String(row.id)}/charts`)).result).map((chart) => {
+					charts: rows((await session.get(`/api/v1/dashboard/${encodeURIComponent(String(row.id))}/charts`)).result).map((chart) => {
 						const params = record(chart.form_data);
 						return { name: text(chart.slice_name), dataset: names.get(String(params.datasource).split("__")[0] ?? "") ?? null, params };
 					}),

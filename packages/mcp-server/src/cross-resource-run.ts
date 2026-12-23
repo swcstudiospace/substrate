@@ -20,7 +20,9 @@
  * Exit codes: 0 clean (or a backfill that ran to its bound); 1 incomplete: a store failed, is absent or cannot answer;
  * 2 usage; 3 the check found a difference.
  */
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
 import { z } from "zod";
@@ -179,8 +181,34 @@ export function cursorFilePorts(path: string | null, scope: string): Pick<Backfi
 		},
 		async saveCursor(cursor) {
 			if (path === null) throw new Error("no cursor file");
-			writeFileSync(`${path}.tmp`, `${JSON.stringify({ scope, cursor })}\n`, { mode: 0o600 });
-			renameSync(`${path}.tmp`, path);
+			// An unpredictable temp name opened O_EXCL (never following a pre-planted symlink at a
+			// predictable path), fsynced before the rename and the directory fsynced after it, so a
+			// crash cannot leave a torn cursor standing where the old one was.
+			for (let attempt = 0; attempt < 8; attempt++) {
+				const tmp = `${path}.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
+				let fd: number;
+				try {
+					fd = openSync(tmp, "wx", 0o600);
+				} catch (cause) {
+					if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
+					throw cause;
+				}
+				try {
+					writeFileSync(fd, `${JSON.stringify({ scope, cursor })}\n`, "utf8");
+					fsyncSync(fd);
+				} finally {
+					closeSync(fd);
+				}
+				renameSync(tmp, path);
+				const dir = openSync(dirname(path) || ".", "r");
+				try {
+					fsyncSync(dir);
+				} finally {
+					closeSync(dir);
+				}
+				return;
+			}
+			throw new Error("could not create a cursor temp file");
 		},
 	};
 }

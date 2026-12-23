@@ -114,6 +114,9 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 	const held = isReference ? reference.held : hold(read.rows);
 	const counts = { missing: 0, extra: 0, differing: 0, damaged: 0, conflicting: held.conflicting.length };
 	const hashes = new Set(held.conflicting.map((row) => row.hash));
+	// One divergent row is one mismatch however many categories it falls in (a damaged extra row
+	// is both damaged and extra): the total counts distinct divergent ids, the categories may overlap.
+	const divergent = new Set<string>(held.conflicting.map((row) => row.id));
 	let unjudged = 0;
 	let degradedSkew = 0;
 	for (const row of held.byId.values()) {
@@ -122,6 +125,7 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 		else if (damaged(row)) {
 			counts.damaged += 1;
 			hashes.add(row.hash);
+			divergent.add(row.id);
 		}
 	}
 	let compared = 0;
@@ -138,6 +142,7 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 				compared += 1;
 				counts.missing += 1;
 				hashes.add(expected.hash);
+				divergent.add(id);
 				continue;
 			}
 			if (row.hash === "") continue;
@@ -145,6 +150,7 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 			if (row.hash !== expected.hash) {
 				counts.differing += 1;
 				hashes.add(row.hash);
+				divergent.add(id);
 			}
 		}
 		if (!reference.truncated) {
@@ -152,10 +158,11 @@ function judge(store: ManifestStore, read: ManifestRead, reference: { store: Man
 				if (reference.held.byId.has(id)) continue;
 				counts.extra += 1;
 				hashes.add(row.hash);
+				divergent.add(id);
 			}
 		}
 	}
-	const total = counts.missing + counts.extra + counts.differing + counts.damaged + counts.conflicting;
+	const total = divergent.size;
 	const incomplete = read.truncated || unjudged > 0 || reference === null || reference.truncated;
 	return {
 		...base,
@@ -233,7 +240,7 @@ function summarize(leg: TripleLeg, read: ManifestRead): LegSummary {
 		state: "read",
 		count: ids.size,
 		head: head === null ? null : HEX64.test(head.hash) ? head.hash : "malformed",
-		damaged: whole ? read.rows.filter(damaged).length : null,
+		damaged: whole ? new Set(read.rows.filter(damaged).map((row) => row.id)).size : null,
 		viewBreaks: read.viewBreaks ?? null,
 		reason: read.truncated ? "read truncated" : null,
 	};

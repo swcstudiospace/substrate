@@ -56,6 +56,14 @@ describe("content-hash verifier (XFD-31)", () => {
 		expect(iceberg?.mismatches).toEqual({ total: 1, missing: 0, extra: 0, differing: 0, damaged: 0, conflicting: 1 });
 	});
 
+	test("a damaged extra row is one mismatch in total, however many categories it falls in", () => {
+		const rows = events();
+		const extra = { id: "evt_extra", tsMs: START, hash: h("extra"), recomputed: h("other body") };
+		const reads: ManifestReads = { ...agreeing(), timescale: read([...whole(rows), extra]) };
+		const timescale = verifyManifests(PERIOD, reads, NOW).stores[1];
+		expect(timescale?.mismatches).toMatchObject({ extra: 1, damaged: 1, total: 1 });
+	});
+
 	test("a truncated, failed or unhashed store is never a match, and an absent one says so", () => {
 		const reads: ManifestReads = {
 			greptime: read(whole(events())),

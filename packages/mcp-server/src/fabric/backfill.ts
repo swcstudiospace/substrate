@@ -102,6 +102,7 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		// A source that hands back the cursor it was given would loop for ever.
 		if (page.cursor === cursor) return stop("source-failed");
 		let fresh: BackfillItem<Row>[];
+		let refused = false;
 		try {
 			const held = await ports.existing(page.items);
 			fresh = page.items.filter((item) => {
@@ -109,7 +110,14 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 				seen.add(item.contentHash);
 				return true;
 			});
-			if (options.apply && fresh.length > 0) report.written += await ports.write(fresh);
+			if (options.apply && fresh.length > 0) {
+				const took = await ports.write(fresh);
+				// A plane that took fewer rows than it was handed refused the rest for good in this
+				// run: count what it took, but never advance the cursor past the refused rows.
+				if (!Number.isSafeInteger(took) || took < 0 || took > fresh.length) refused = true;
+				else report.written += took;
+				if (took !== fresh.length) refused = true;
+			}
 		} catch {
 			return stop("plane-failed");
 		}
@@ -117,6 +125,7 @@ export async function runBackfill<Row>(plane: BackfillPlane, ports: BackfillPort
 		report.fresh += fresh.length;
 		report.duplicates += page.items.length - fresh.length;
 		report.ranges.push({ from: first.at, to: last.at, rows: page.items.length, fresh: fresh.length });
+		if (refused) return stop("plane-failed");
 		if (options.apply) {
 			try {
 				await ports.saveCursor(page.cursor);
