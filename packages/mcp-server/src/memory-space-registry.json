@@ -212,6 +212,11 @@
       "space": "sub-swarm-a30-custody"
     },
     {
+      "surface": "duet",
+      "bank": "sub-duet",
+      "space": "sub-duet"
+    },
+    {
       "surface": "substrate",
       "bank": "sub-substrate",
       "space": "sub-substrate"
