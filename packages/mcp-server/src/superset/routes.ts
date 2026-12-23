@@ -33,10 +33,9 @@ const NOT_OPERATOR = json(403, { error: "the Superset routes are operator-only",
 /** The caller the routes decide on, judged here rather than trusting how the caller was built:
  * no surface, an empty one, or the `anonymous` of an open server is unauthenticated; an
  * authenticated non-operator may neither mint a guest token nor fire an alert. */
-function routeCallerRefusal(caller: { surface: string | null; isOperator?: boolean | undefined }): RouteAnswer | null {
+function routeCaller(caller: { surface: string | null; isOperator?: boolean | undefined }): { surface: string } | RouteAnswer {
 	if (caller.surface === null || caller.surface === "" || caller.surface === "anonymous") return NO_IDENTITY;
-	if (!caller.isOperator) return NOT_OPERATOR;
-	return null;
+	return caller.isOperator ? { surface: caller.surface } : NOT_OPERATOR;
 }
 
 /** Superset gives up on a 4xx and tries a 5xx again, so only a publish that may yet succeed is a 5xx. */
@@ -44,19 +43,19 @@ const ALERT_STATUS: Readonly<Record<SupersetAlertOutcome, number>> = { published
 
 export async function alertRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, readBody: () => Promise<string>): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	const refusal = routeCallerRefusal(caller);
-	if (refusal !== null) return refusal;
+	const who = routeCaller(caller);
+	if ("status" in who) return who;
 	const outcome = await door.alerts.deliver(await readBody());
 	return json(ALERT_STATUS[outcome], { outcome });
 }
 
 export async function viewRoute(door: SupersetDoor, caller: { surface: string | null; isOperator?: boolean | undefined }, dashboard: string | null, nonce: string): Promise<RouteAnswer> {
 	if (door.plane === null) return OFF;
-	const refusal = routeCallerRefusal(caller);
-	if (refusal !== null) return refusal;
+	const who = routeCaller(caller);
+	if ("status" in who) return who;
 	const title = dashboard !== null && Object.hasOwn(OPS_DASHBOARDS, dashboard) ? OPS_DASHBOARDS[dashboard] : undefined;
 	if (dashboard === null || title === undefined) return json(400, { error: `dashboard must be one of ${Object.keys(OPS_DASHBOARDS).join(", ")}` });
-	const view = await door.plane.guestView(dashboard, caller.surface);
+	const view = await door.plane.guestView(dashboard, who.surface);
 	if (!view.ok) return json(503, { error: "Superset did not answer", reason: view.outcome === "failed" ? view.reason : view.outcome });
 	const origin = embedOrigin(view.value.embedUrl);
 	if (origin === null) return json(503, { error: "Superset did not answer", reason: "error" });
