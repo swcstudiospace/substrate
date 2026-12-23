@@ -18,16 +18,26 @@ SpacetimeDB lets any client that can reach a database call its reducers, so the 
 - `init` records the publishing identity as the owner.
 - Every reducer and the drain procedure require an operator. The owner grants and revokes operators with
   `grant_operator` / `revoke_operator`.
-- Only the owner sets the bridge URL (`set_bridge_url`, https only); the drain calls nothing else.
+- Only the owner sets the bridge URL (`set_bridge_url`, https only) and the bridge token (`set_bridge_token`, at
+  least 32 characters); the drain calls nothing else and sends nothing without the token.
 - Tables are private. Operators read dispatches and steering commands through `operator_dispatches` and
   `operator_steering_commands`.
+
+## Delivery
+
+The drain POSTs `{ request_id, kind, payload }` with `Authorization: Bearer <token>`. It delivers at least once, so
+the bridge must verify the token and de-duplicate on `request_id`. A request whose intent no longer holds (a steering
+command already decided, a question already answered or its dispatch ended) is marked `failed` without being sent. A
+failed delivery goes back to `pending` with exponential backoff; a claim older than five minutes is taken again; after
+five attempts the row is `failed` with the last error. Kinds are fixed: `plane.publish`, `ledger.append`,
+`anchor.submit`, `thread.project`, `hitl.question`.
 
 ## Before publishing
 
 Publishing is the owner's step: `spacetime login`, then `spacetime publish <name> --server maincloud` from this
-directory. Two points to settle first:
+directory. One point to settle first:
 
 1. **Reachability.** A procedure on SpacetimeDB Cloud cannot reach a private-network bridge. Either the bridge gets a
    public, authenticated HTTPS endpoint, or delivery is turned around: a self-hosted operator client subscribes,
    claims seam rows and reports results, with no inbound endpoint at all. The second needs no credential in the cloud.
-2. **Bridge authentication**, if the procedure keeps pushing: how a secret reaches the module on SpacetimeDB Cloud.
+

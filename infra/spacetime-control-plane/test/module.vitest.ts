@@ -9,6 +9,7 @@ import { createModuleTestHarness, TestAuth, type TestHttpResponse } from 'spacet
 import spacetimedb, {
   init,
   setBridgeUrl,
+  setBridgeToken,
   registerSession,
   openDispatch,
   claimDispatch,
@@ -31,6 +32,7 @@ const tx = <T,>(body: (ctx: Ctx) => T): T => harness.withReducerTx(auth, body);
 const reply = (code: number, body: string): TestHttpResponse => ({ code, headers: { entries: [] }, version: { tag: 'Http11' }, body });
 tx((ctx) => init(ctx, {}));
 tx((ctx) => setBridgeUrl(ctx, { url: 'https://bridge.invalid/seam' }));
+tx((ctx) => setBridgeToken(ctx, { token: 't'.repeat(32) }));
 
 function seedSessionAndDispatch() {
   tx((ctx) => registerSession(ctx, { session_id: 's1', principal: 'claude-seat', surface: 'kanbanos' }));

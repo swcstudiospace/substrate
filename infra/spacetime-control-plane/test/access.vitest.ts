@@ -11,6 +11,7 @@ import spacetimedb, {
   grantOperator,
   revokeOperator,
   setBridgeUrl,
+  setBridgeToken,
   registerSession,
   openDispatch,
   answerHitl,
@@ -66,6 +67,10 @@ test('the drain only ever calls the owner-set https URL', () => {
   assert.throws(() => drainSeamRequests(drainAs(noHttp), { limit: 10 }), /no bridge URL/);
   assert.throws(() => asCaller(owner, (ctx) => setBridgeUrl(ctx, { url: 'http://bridge.invalid/seam' })), /must be https/);
   asCaller(owner, (ctx) => setBridgeUrl(ctx, { url: 'https://bridge.invalid/seam' }));
+  assert.throws(() => drainSeamRequests(drainAs(noHttp), { limit: 10 }), /no bridge token/);
+  assert.throws(() => asCaller(stranger, (ctx) => setBridgeToken(ctx, { token: 't'.repeat(32) })), /not an operator/);
+  assert.throws(() => asCaller(owner, (ctx) => setBridgeToken(ctx, { token: 'short' })), /at least 32/);
+  asCaller(owner, (ctx) => setBridgeToken(ctx, { token: 't'.repeat(32) }));
   const called: string[] = [];
   const delivered = drainSeamRequests(
     drainAs((_t, request) => {

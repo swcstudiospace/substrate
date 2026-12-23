@@ -13,6 +13,7 @@ import { createModuleTestHarness, TestAuth, type TestHttpResponse } from 'spacet
 import spacetimedb, {
   init,
   setBridgeUrl,
+  setBridgeToken,
   registerSession,
   closeSession,
   openDispatch,
@@ -38,6 +39,7 @@ const tx = <T,>(body: (ctx: Ctx) => T): T => harness.withReducerTx(auth, body);
 const reply = (code: number, body: string): TestHttpResponse => ({ code, headers: { entries: [] }, version: { tag: 'Http11' }, body });
 tx((ctx) => init(ctx, {}));
 tx((ctx) => setBridgeUrl(ctx, { url: 'https://bridge.invalid/seam' }));
+tx((ctx) => setBridgeToken(ctx, { token: 't'.repeat(32) }));
 
 // ---------------------------------------------------------------- DF-048
 test('DF-048: session mirror — register opens, close flips in the same cycle', () => {
@@ -92,7 +94,14 @@ function reducerTable(): Record<string, Record<string, string>> {
       } catch {
         /* illegal transitions throw SenderError — state must be unchanged */
       }
-      table[state][ev] = tx((ctx) => ctx.db.cpDispatch.dispatch_id.find(id))?.state ?? 'missing';
+      const row = tx((ctx) => ctx.db.cpDispatch.dispatch_id.find(id));
+      assert.ok(row, `dispatch ${id} vanished`);
+      table[state][ev] = row.state;
+      // The table's context contract holds in every cell, not just the state name.
+      const cell = `${state} x ${ev} -> ${row.state}`;
+      assert.equal(row.hitl_question !== '', row.state === 'hitl_wait', `open question (${cell})`);
+      assert.equal(row.outcome !== '', ['completed', 'failed', 'cancelled'].includes(row.state), `outcome (${cell})`);
+      assert.equal(row.claimed_by !== '', path.includes('CLAIM') || (state === 'queued' && ev === 'CLAIM'), `claimant (${cell})`);
     }
   }
   return table;
